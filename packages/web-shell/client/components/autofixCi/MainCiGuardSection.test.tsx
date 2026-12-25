@@ -149,9 +149,6 @@ describe('MainCiGuardSection', () => {
     expect(screen.getByTestId('main-ci-guard-settings')).not.toBeNull();
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     await expectHealth('Healthy');
-    expect(probeAutofixCi).toHaveBeenCalledWith(
-      { branch: 'main', applyRerun: false },
-      'ws-1',
-    );
+    expect(probeAutofixCi).toHaveBeenCalledWith({ applyRerun: false }, 'ws-1');
   });
 });

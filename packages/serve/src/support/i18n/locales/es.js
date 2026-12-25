@@ -383,6 +383,7 @@ export default {
   'toolDisplayName.CronList': 'Listar tareas programadas',
   'toolDisplayName.CronDelete': 'Eliminar tarea programada',
   'toolDisplayName.AutofixPr': 'Autocorregir PR',
+  'toolDisplayName.AutofixCi': 'Autocorregir CI',
   'toolDisplayName.LoopWakeup': 'Despertar bucle',
   'toolDisplayName.CreateSubSession': 'Crear subsesión',
   'toolDisplayName.ListSubSessions': 'Listar subsesiones',

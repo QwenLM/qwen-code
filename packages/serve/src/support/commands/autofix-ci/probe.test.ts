@@ -526,6 +526,8 @@ describe('autofix-ci probe funnel', () => {
     const rerunProvider = makeProvider({
       tipSha: tip,
       runs: [ciRun({ id: 55, headSha: tip, conclusion: 'failure' })],
+      jobs: [ciJob({ id: 551 })],
+      log: 'runner\tThe runner has received a shutdown signal',
       rerunFn: async () => void (reruns += 1),
     });
     expect(await ciRerun(55, rerunProvider)).toEqual({

@@ -753,7 +753,11 @@ export async function runProbe(
       : findLastGreenSha(filteredRuns.filter((run) => run.headSha !== tipSha));
     let lastGreenSha: string | null;
     if (proposedGreenSha === null) {
-      lastGreenSha = tipComplete ? null : previousBaseline;
+      lastGreenSha =
+        previousBaseline !== null &&
+        (!tipComplete || previousBaseline !== tipSha)
+          ? previousBaseline
+          : null;
     } else if (proposedGreenSha === tipSha) {
       lastGreenSha = tipComplete ? proposedGreenSha : previousBaseline;
     } else {
@@ -1356,6 +1360,20 @@ export async function runRerunCi(options: {
         `Run ${options.runId} is already on attempt ${run.runAttempt}; refusing to re-run more than once.`,
       );
     }
+    const { summary } = await analyzeFailedRun({
+      provider,
+      host: repoInfo.host,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+      run,
+      infraFailurePatterns: config.infraFailurePatterns,
+    });
+    if (!summary.allInfra) {
+      throw new AutofixCiRefusal(
+        'rerun_failed',
+        `Run ${options.runId} did not match infrastructure-only failure patterns; refusing automatic re-run.`,
+      );
+    }
     try {
       await provider.rerunFailedJobs({
         host: repoInfo.host,
@@ -1451,19 +1469,30 @@ export const probeCommand: CommandModule<
         default: false,
         describe: 'Ignore local signature cooldown window',
       }),
-  handler: withCiRefusalHandler(async (argv) => {
-    const result = await runProbe({
-      repo: argv.repo,
-      host: argv.host,
-      branch: argv.branch,
-      applyRerun: argv['apply-rerun'],
-      force: argv.force,
-      respectPollInterval: argv.gate,
-    });
-    if (shouldEmitProbeOutput(argv.gate, result.actionable)) {
-      writeStdoutLine(JSON.stringify(result));
+  handler: async (argv) => {
+    const execute = async () => {
+      const result = await runProbe({
+        repo: argv.repo,
+        host: argv.host,
+        branch: argv.branch,
+        applyRerun: argv['apply-rerun'],
+        force: argv.force,
+        respectPollInterval: argv.gate,
+      });
+      if (shouldEmitProbeOutput(argv.gate, result.actionable)) {
+        writeStdoutLine(JSON.stringify(result));
+      }
+    };
+    if (argv.gate) {
+      try {
+        await execute();
+      } catch {
+        // --gate is a cron probe: stay silent and exit 0 on transient errors.
+      }
+      return;
     }
-  }),
+    await withCiRefusalHandler(execute)(argv);
+  },
 };
 
 export const ciLogCommand: CommandModule<

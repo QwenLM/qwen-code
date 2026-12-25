@@ -116,7 +116,9 @@ export function formatEventDetailChip(
     }
   }
   if (item.ciGuardAlert?.prNumber) {
-    return `Draft PR #${item.ciGuardAlert.prNumber}`;
+    return t('eventInbox.side.draftPr', {
+      pr: item.ciGuardAlert.prNumber,
+    });
   }
   if (item.durationMs !== undefined) {
     return formatEventDuration(item.durationMs, t);

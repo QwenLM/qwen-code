@@ -277,7 +277,13 @@ export async function readAutofixCiStatus(
       recentAttempts: result.recentAttempts,
     };
   } catch (err) {
-    if (err instanceof AutofixCiRefusal && err.code === 'invalid_config') {
+    if (
+      err instanceof AutofixCiRefusal &&
+      err.code === 'invalid_config' &&
+      /Could not resolve GitHub owner\/repo|Invalid --repo|Invalid --host/.test(
+        err.message,
+      )
+    ) {
       return {
         v: 1,
         available: false,
@@ -340,7 +346,12 @@ function persistWorkspaceCiGuardPatch(
   if (statExists) {
     let fd: number;
     try {
-      fd = openSync(settingsPath, constants.O_RDONLY | NO_FOLLOW);
+      fd = openSync(
+        settingsPath,
+        constants.O_RDONLY |
+          NO_FOLLOW |
+          (typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0),
+      );
     } catch {
       throw new AutofixCiRefusal(
         'settings_unreadable',
@@ -545,12 +556,18 @@ async function handlePutConfig(
   try {
     assertGenerationOpen?.();
     const resolved = resolveRepoRootWithinWorkspace(workspaceCwd);
-    if (resolved.kind === 'subdirectory' || resolved.kind === 'missing') {
+    if (
+      resolved.kind === 'subdirectory' ||
+      resolved.kind === 'missing' ||
+      resolved.kind === 'not_repo'
+    ) {
       throw new AutofixCiRefusal(
         'not_git_repo',
         resolved.kind === 'missing'
           ? `Workspace directory does not exist: ${workspaceCwd}`
-          : 'Workspace directory is a subdirectory of a Git repository; refusing to write settings outside the workspace root.',
+          : resolved.kind === 'not_repo'
+            ? 'Workspace directory is not a Git repository root; refusing to save ciGuard settings.'
+            : 'Workspace directory is a subdirectory of a Git repository; refusing to write settings outside the workspace root.',
       );
     }
     if (parsed.data.enabled === true && isOperatorCiGuardEnabledLockedOff()) {

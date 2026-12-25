@@ -577,46 +577,49 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     repo: string;
     prNumber: number;
   }): Promise<CiOpenPr | null> {
+    let out: string;
     try {
-      const out = await this.execGh(
+      out = await this.execGh(
         ['api', `repos/${repo.owner}/${repo.repo}/pulls/${repo.prNumber}`],
         { host: repo.host, retry: true },
       );
-      if (!out) return null;
-      const p = JSON.parse(out) as Record<string, unknown>;
-      if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-      if (asString(p['state']).toLowerCase() !== 'open') return null;
-      const head =
-        p['head'] && typeof p['head'] === 'object'
-          ? (p['head'] as Record<string, unknown>)
-          : {};
-      const base =
-        p['base'] && typeof p['base'] === 'object'
-          ? (p['base'] as Record<string, unknown>)
-          : {};
-      const user =
-        p['user'] && typeof p['user'] === 'object'
-          ? (p['user'] as Record<string, unknown>)
-          : {};
-      const number = asNumber(p['number']);
-      if (number <= 0) return null;
-      const authorLogin = asString(user['login']);
-      const authorAssociation = asString(p['author_association']);
-      return {
-        number,
-        title: asString(p['title']),
-        url: asString(p['html_url']),
-        isDraft: Boolean(p['draft']),
-        headRefName: asString(head['ref']),
-        baseRefName: asString(base['ref']),
-        headRefOid: asString(head['sha']),
-        body: asString(p['body']),
-        ...(authorLogin ? { authorLogin } : {}),
-        ...(authorAssociation ? { authorAssociation } : {}),
-      };
-    } catch {
-      return null;
+    } catch (err) {
+      const message = `${String((err as { stderr?: unknown } | null)?.stderr ?? '')} ${err instanceof Error ? err.message : String(err)}`;
+      if (/\(HTTP 404\)|\bHTTP 404\b/i.test(message)) return null;
+      throw err;
     }
+    if (!out) return null;
+    const p = JSON.parse(out) as Record<string, unknown>;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    if (asString(p['state']).toLowerCase() !== 'open') return null;
+    const head =
+      p['head'] && typeof p['head'] === 'object'
+        ? (p['head'] as Record<string, unknown>)
+        : {};
+    const base =
+      p['base'] && typeof p['base'] === 'object'
+        ? (p['base'] as Record<string, unknown>)
+        : {};
+    const user =
+      p['user'] && typeof p['user'] === 'object'
+        ? (p['user'] as Record<string, unknown>)
+        : {};
+    const number = asNumber(p['number']);
+    if (number <= 0) return null;
+    const authorLogin = asString(user['login']);
+    const authorAssociation = asString(p['author_association']);
+    return {
+      number,
+      title: asString(p['title']),
+      url: asString(p['html_url']),
+      isDraft: Boolean(p['draft']),
+      headRefName: asString(head['ref']),
+      baseRefName: asString(base['ref']),
+      headRefOid: asString(head['sha']),
+      body: asString(p['body']),
+      ...(authorLogin ? { authorLogin } : {}),
+      ...(authorAssociation ? { authorAssociation } : {}),
+    };
   }
 
   async rerunFailedJobs(repo: {

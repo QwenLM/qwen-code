@@ -11,7 +11,9 @@ import type { EventInboxItem } from './event-inbox-types';
 import styles from './EventInboxPanel.module.css';
 
 export function matchesInboxBinding(item: EventInboxItem, filter: string) {
-  if (filter === 'all' || !matchesEventInboxFilter(item, 'pr')) return true;
+  if (filter === 'all' || !item.card || !matchesEventInboxFilter(item, 'pr')) {
+    return true;
+  }
   const card = item.card;
   const summary = card?.prSummary;
   const candidates =

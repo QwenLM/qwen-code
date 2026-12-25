@@ -23,6 +23,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   HOSTNAME_RE,
   normalizeGhHostForUrl,
@@ -54,6 +55,8 @@ import {
 
 const NO_FOLLOW =
   typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+const NONBLOCK =
+  typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
 const MAX_STATE_BYTES = 1024 * 1024;
 const STALE_LOCK_MS = 30 * 60 * 1000;
 
@@ -311,7 +314,7 @@ function parseFixStrategy(
 function readRegularTextFile(filePath: string): string | null {
   let fd: number;
   try {
-    fd = openSync(filePath, constants.O_RDONLY | NO_FOLLOW);
+    fd = openSync(filePath, constants.O_RDONLY | NO_FOLLOW | NONBLOCK);
   } catch {
     return null;
   }
@@ -440,6 +443,8 @@ function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
     if (system.error || user.error || defaults.error) return false;
     const enabled = system.value ?? user.value ?? defaults.value ?? false;
     if (!enabled) return true;
+    const ideTrust = ideContextStore.getWorkspaceTrust(root);
+    if (ideTrust !== undefined) return ideTrust;
     const folders = loadTrustedFoldersFresh();
     if (folders.errors.length > 0) return false;
     const trusted = new LoadedTrustedFolders(
@@ -1012,7 +1017,7 @@ export function parseGitHubRemoteUrl(
   try {
     const url = new URL(trimmed);
     const hostPart =
-      (url.protocol === 'http:' || url.protocol === 'https:') && url.port
+      url.port && !(url.protocol === 'ssh:' && url.port === '22')
         ? `${url.hostname}:${url.port}`
         : url.hostname;
     const host = normalizeGhHostForUrl(hostPart);
@@ -1044,16 +1049,42 @@ export function resolveGitHubRepo(
     ...preferred,
     ...existingRemotes.filter((name) => !preferred.includes(name)),
   ];
+  const requestedHost = opts.host
+    ? normalizeGhHostForUrl(opts.host)
+    : undefined;
+  if (requestedHost && !HOSTNAME_RE.test(requestedHost)) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `Invalid --host "${opts.host}"`,
+    );
+  }
+  const parsedRemotes: Array<{
+    name: string;
+    host: string;
+    owner: string;
+    repo: string;
+  }> = [];
   let matchedRemote = remoteCandidates[0] ?? 'origin';
   let fromRemote: { host: string; owner: string; repo: string } | null = null;
+  let hostMatched = false;
   for (const name of remoteCandidates) {
     const url = gitOpt('-C', root, 'remote', 'get-url', name);
     if (!url) continue;
     const parsed = parseGitHubRemoteUrl(url);
-    if (parsed) {
+    if (!parsed) continue;
+    parsedRemotes.push({ name, ...parsed });
+    if (
+      requestedHost &&
+      !hostMatched &&
+      parsed.host.toLowerCase() === requestedHost.toLowerCase()
+    ) {
       matchedRemote = name;
       fromRemote = parsed;
-      break;
+      hostMatched = true;
+    }
+    if (!fromRemote) {
+      matchedRemote = name;
+      fromRemote = parsed;
     }
   }
 
@@ -1065,26 +1096,29 @@ export function resolveGitHubRepo(
       );
     }
     const [owner, repo] = opts.repo.split('/') as [string, string];
-    const requestedHost = opts.host
-      ? normalizeGhHostForUrl(opts.host)
-      : undefined;
-    let exactRemote = matchedRemote;
-    let exactHost = fromRemote?.host;
-    for (const name of remoteCandidates) {
-      const url = gitOpt('-C', root, 'remote', 'get-url', name);
-      if (!url) continue;
-      const parsed = parseGitHubRemoteUrl(url);
+    let exactRemote = '';
+    let exactHost: string | undefined;
+    for (const remote of parsedRemotes) {
       if (
-        parsed &&
-        parsed.owner.toLowerCase() === owner.toLowerCase() &&
-        parsed.repo.toLowerCase() === repo.toLowerCase() &&
+        remote.owner.toLowerCase() === owner.toLowerCase() &&
+        remote.repo.toLowerCase() === repo.toLowerCase() &&
         (!requestedHost ||
-          parsed.host.toLowerCase() === requestedHost.toLowerCase())
+          remote.host.toLowerCase() === requestedHost.toLowerCase())
       ) {
-        exactRemote = name;
-        exactHost = parsed.host;
+        exactRemote = remote.name;
+        exactHost = remote.host;
         break;
       }
+    }
+    if (!exactRemote) {
+      const fallback = requestedHost
+        ? parsedRemotes.find(
+            (remote) =>
+              remote.host.toLowerCase() === requestedHost.toLowerCase(),
+          )
+        : parsedRemotes.find((remote) => remote.name === matchedRemote);
+      exactRemote = fallback?.name ?? matchedRemote;
+      exactHost = fallback?.host ?? fromRemote?.host;
     }
     const host = requestedHost ?? exactHost ?? 'github.com';
     if (!HOSTNAME_RE.test(host)) {
@@ -1102,7 +1136,7 @@ export function resolveGitHubRepo(
       'Could not resolve GitHub owner/repo from git remotes; pass --repo owner/repo',
     );
   }
-  const host = opts.host ? normalizeGhHostForUrl(opts.host) : fromRemote.host;
+  const host = requestedHost ?? fromRemote.host;
   if (!HOSTNAME_RE.test(host)) {
     throw new AutofixCiRefusal(
       'invalid_config',

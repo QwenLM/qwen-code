@@ -148,6 +148,40 @@ const ZH_TW_COPY: Copy = {
   saveFailed: '儲存主幹 CI 守護設定失敗',
 };
 
+const JA_COPY: Copy = {
+  title: 'ブランチ CI ガード',
+  enable: 'オフ',
+  disable: 'オン',
+  checkNow: '今すぐ確認',
+  checking: '確認中…',
+  settings: '設定',
+  unavailable: 'このワークスペースに GitHub リポジトリが見つかりません',
+  modeLabel: 'モード',
+  strategyLabel: '戦略',
+  intervalLabel: '間隔（分）',
+  draftPr: 'ドラフト PR',
+  health: {
+    unknown: '未確認',
+    healthy: '正常',
+    failing: '異常',
+    fixing: '修正中',
+    waiting: '実行中',
+  },
+  modes: {
+    triage_only: '診断のみ',
+    draft_pr: 'ドラフト PR',
+    draft_pr_and_watch: 'ドラフト PR + 監視',
+  },
+  strategies: {
+    fix_or_revert: '修正またはロールバック',
+    fix_only: '修正のみ',
+    revert_only: 'ロールバックのみ',
+  },
+  loadFailed: 'ブランチ CI ガードの状態を読み込めませんでした',
+  probeFailed: 'ブランチ CI の確認に失敗しました',
+  saveFailed: 'ブランチ CI ガードの設定を更新できませんでした',
+};
+
 const RU_COPY: Copy = {
   title: 'Защита CI ветки',
   enable: 'Выкл.',
@@ -231,6 +265,7 @@ function copyForLocale(locale?: string): Copy {
     return ZH_TW_COPY;
   }
   if (normalized === 'zh' || normalized.startsWith('zh-')) return ZH_COPY;
+  if (normalized === 'ja' || normalized.startsWith('ja-')) return JA_COPY;
   if (normalized === 'ru' || normalized.startsWith('ru-')) return RU_COPY;
   if (normalized === 'ar' || normalized.startsWith('ar-')) return AR_COPY;
   return EN_COPY;
@@ -275,7 +310,7 @@ export function MainCiGuardSection({
 }: MainCiGuardSectionProps) {
   const copy = copyForLocale(locale);
   const [status, setStatus] = useState<DaemonAutofixCiStatus | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -374,7 +409,7 @@ export function MainCiGuardSection({
     setProbing(true);
     try {
       const res = await actions.probeAutofixCi(
-        { branch: status.branch || undefined, applyRerun: false },
+        { applyRerun: false },
         workspaceId,
       );
       if (mountedRef.current && epoch === requestEpochRef.current) {
@@ -446,6 +481,7 @@ export function MainCiGuardSection({
               variant={status.config.enabled ? 'default' : 'outline'}
               role="switch"
               aria-checked={status.config.enabled}
+              aria-label={`${copy.title}: ${status.config.enabled ? copy.disable : copy.enable}`}
               disabled={saving}
               data-testid="main-ci-guard-toggle"
               className="h-7 px-2 text-xs"

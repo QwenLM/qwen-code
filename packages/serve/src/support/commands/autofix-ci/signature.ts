@@ -11,11 +11,15 @@ import {
   type CiOpenPr,
 } from './types.js';
 import {
+  clearCallableSkipAliasState,
+  createCallableSkipAliasState,
   hasOpenTestCallArgumentPhase,
   JS_SKIP_COMPUTED_OPTION_RE,
   JS_SKIP_OPTION_RE,
   optionTextHasAddedSkip,
   scanJsTestCallsOnLine,
+  testExtendRhsStatus,
+  trackCallableSkipAliases,
   type TestCallOptionTracker,
 } from './signature-test-calls.js';
 
@@ -1462,54 +1466,55 @@ function stripCommentsAndMaskStrings(
 }
 
 const JS_SKIP_SHORTHAND_LINE_RE =
-  /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
+  /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf|fixme)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
-  /(?:^|[;\s{(=!:,])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
-  /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
-const PENDING_TEST_CONTEXT_RE = /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*$/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*\??\.?\s*$/;
+const PENDING_TEST_CONTEXT_RE =
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context|this)\s*$/;
 const PENDING_ROOT_SKIP_RE =
-  /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
+  /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/;
 const PENDING_CONTEXT_SKIP_RE =
-  /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<|\.\s*(?:each|for)\b)/;
+  /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CALLBACK_CONTEXT_SKIP_RE =
-  /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
+  /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CONTEXT_DOT_RE =
-  /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:\?\.|\.)\s*$/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context|this)\s*(?:\?\.|\.)\s*$/;
 const PENDING_LONE_DOT_RE = /^\s*(?:\?\.|\.)\s*$/;
 const PENDING_BARE_SKIP_LINE_RE =
-  /^\s*(?:\?\.|\.)?\s*(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*$/;
+  /^\s*(?:\?\.|\.)?\s*(?:skip|todo|skipIf|runIf|fixme)\b(?:\s*\?\.\s*)?\s*$/;
 const PENDING_BARE_CONTEXT_SKIP_RE =
-  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<|\.\s*(?:each|for)\b)/;
+  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf|fixme)\b(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CALLBACK_BARE_CONTEXT_SKIP_RE =
-  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
+  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf|fixme)\b(?:\s*\?\.\s*)?\s*(?:\(|`|<|\.\s*(?:each|for)\b)/;
 const PENDING_CONTEXT_SKIP_KEY_RE =
-  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*$/;
+  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf|fixme)\b(?:\s*\?\.\s*)?\s*$/;
 const PENDING_TEST_SKIP_ACCESS_RE =
-  /(?:^|[;\s{(=!:,])(?:(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*|(?:t|ctx|context|this))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])\s*$/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*|(?:t|ctx|context|this))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])\s*$/;
 const PENDING_CALL_OPEN_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:each|for)\b|(?:\?\.\s*)?(?:`|\(|<))/;
 const TEST_OR_HOOK_CALL_RE =
-  /\b(?:test|it|describe|beforeEach|afterEach|before|after)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/;
+  /\b(?:test|it|describe|suite|beforeEach|afterEach|before|after)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/;
 
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function extractCallbackHeaderParams(line: string): string[] | null {
   const paren =
-    /(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?\)\s*(?::[^=;{}]*)?=>/.exec(
+    /(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)\s*(?::[^=;{}]*)?=>/.exec(
       line,
     );
   if (paren) return paren[1] ? [paren[1]] : [];
   const single = /(?:async\s+)?\b([A-Za-z_$][\w$]*)\s*=>/.exec(line);
   if (single) return [single[1]!];
   const fn =
-    /(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)?\s*\)/.exec(
+    /(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)/.exec(
       line,
     );
   if (fn) return fn[1] ? [fn[1]] : [];
@@ -1527,7 +1532,9 @@ function hasUnclosedParen(line: string): boolean {
 
 function findFirstCallbackIndex(line: string): number {
   const call =
-    /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(line);
+    /\b(?:test|it|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(
+      line,
+    );
   const start = call ? call.index : 0;
   let parenDepth = 0;
   let braceDepth = 0;
@@ -1546,6 +1553,36 @@ function findFirstCallbackIndex(line: string): number {
     }
   }
   return -1;
+}
+
+function isCallbackParameterOccurrence(
+  line: string,
+  nameStart: number,
+  nameEnd: number,
+): boolean {
+  const open = line.lastIndexOf('(', nameStart);
+  if (open < 0) return false;
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < line.length; i++) {
+    if (line[i] === '(') depth++;
+    else if (line[i] === ')') {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0 || nameEnd > close) return false;
+  const after = line.slice(close + 1);
+  return /^\s*(?::[^=;{}]*)?\s*(?:=>|\{)/.test(after);
+}
+
+function isStandaloneCallbackParamLine(line: string): boolean {
+  return /^\s*(?:\.\.\.)?[A-Za-z_$][\w$]*\s*(?::[^,)]*)?(?:=[^,)]*)?,?\s*$/.test(
+    line,
+  );
 }
 
 function lineSuppliesOptionBindingBefore(
@@ -1570,6 +1607,9 @@ function lineSuppliesOptionBindingBefore(
     const nameStart = m.index + m[0].length - name.length;
     const before = line.slice(0, nameStart);
     const after = line.slice(m.index + m[0].length);
+    if (isCallbackParameterOccurrence(line, nameStart, m.index + m[0].length)) {
+      continue;
+    }
     if (/^\s*(?:\.|\?\.\s*(?!\()|\[)/.test(after)) continue;
     if (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) continue;
     return true;
@@ -1583,7 +1623,7 @@ function hasNamedContextSkipAccess(
 ): boolean {
   for (const name of names) {
     const re = new RegExp(
-      `(?<![\\w$.])(${escapeRegExp(name)})\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
+      `(?<![\\w$.])(${escapeRegExp(name)})\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf|fixme)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf|fixme)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
     );
     if (re.test(line)) return true;
   }
@@ -1627,20 +1667,20 @@ function hasScopedNamedContextSkipAccess(
 }
 
 const JS_SKIP_SHORTHAND_MEMBER_RE =
-  /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=[,}]|$)/;
+  /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?=[,}]|$)/;
 const JS_OBJECT_LITERAL_OPEN_RE =
   /(?:=\s*\{|\breturn\s*\{|\?\s*\{|(?:&&|\|\|)\s*\{)/;
 const JS_PAREN_OBJECT_OPEN_RE = /(?:,\s*\{|\(\s*\(?\s*\(?\s*\{)/;
 const JS_SKIP_BRACKET_KEY_LINE_RE =
-  /^\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*,?\s*$/;
+  /^\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*,?\s*$/;
 
 const SHORTHAND_OBJECT_BLOCK_RE = /\{([^{}]*)\}/g;
 const SHORTHAND_OBJECT_CONTENT_RE =
-  /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:,|$))/;
+  /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?=\s*(?:,|$))/;
 const SHORTHAND_SINGLE_CONTENT_RE =
-  /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*,?\s*$/;
+  /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*,?\s*$/;
 const SKIP_ONLY_PROPERTY_CONTENT_RE =
-  /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*:\s*[^,{}]+,?\s*$/;
+  /^\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*:\s*[^,{}]+,?\s*$/;
 
 function isSkipOnlyOptionContent(content: string): boolean {
   return (
@@ -1649,9 +1689,9 @@ function isSkipOnlyOptionContent(content: string): boolean {
   );
 }
 const SHORTHAND_ASSIGN_RE =
-  /(?:^|[;,{]\s*)(?:(?:const|let|var)\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)*([A-Za-z_$][\w$]*)\s*(?::\s*[^=,;]+?)?\s*=(?!=)/g;
+  /(?:^|[;,{]\s*)(?:(?:const|let|var)\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)*([A-Za-z_$][\w$]*)\s*(?::\s*[^=,;]+?)?\s*(?:(?:\|\||&&|\?\?)=|=(?!=))/g;
 const SHORTHAND_TEST_CALL_RE =
-  /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/g;
+  /\b(?:test|it|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/g;
 const SHORTHAND_GUARD_CALL_RE = /\b(?:expect|assert)\s*\(/g;
 const SHORTHAND_AFTER_PARAM_RE =
   /\s*(?:[=:](?:[^),]|<[^<>]*>)*)?\)+\s*(?::[^;\n]*)?(?:=>|\{)/y;
@@ -1660,10 +1700,10 @@ const JS_DESTRUCTURE_PARAM_CLOSE_RE =
 
 function isSkipDestructuringParameter(line: string): boolean {
   return (
-    /\((?:[^()]|\([^()]*\))*\{\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)\b[^{}]*\}\s*(?::[^)]*)?\)\s*=>/.test(
+    /\((?:[^()]|\([^()]*\))*\{\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)\b[^{}]*\}\s*(?::[^)]*)?\)\s*=>/.test(
       line,
     ) ||
-    /\bfunction\b[^(]*\([^)]*\{\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)\b[^{}]*\}/.test(
+    /\bfunction\b[^(]*\([^)]*\{\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)\b[^{}]*\}/.test(
       line,
     )
   );
@@ -1847,7 +1887,7 @@ function lineHasTruthyOptionProperty(line: string): boolean {
 }
 
 const JS_OPTION_PROPERTY_LINE_START_RE =
-  /^\s*(?:\[\s*[^\]]+\s*\]|['"`]?(?:skip|todo|skipIf|runIf)['"`]?)\s*:/;
+  /^\s*(?:\[\s*[^\]]+\s*\]|['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*:/;
 
 function isBareOptionPropertyLine(line: string): boolean {
   return (
@@ -1887,7 +1927,7 @@ function findOptionObjectOpen(
   kind: 'assign' | 'return' | 'arrow';
 } | null {
   const assign =
-    /(?:^|[;{}])\s*(?:(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*[^;{}]*?\{/.exec(
+    /(?:^|[;{}])\s*(?:(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*(?:(?:\|\||&&|\?\?)=|=(?!=))\s*[^;{}]*?\{/.exec(
       line,
     );
   if (assign) {
@@ -2431,7 +2471,7 @@ function applyLineOptionBindings(
 ): void {
   trackPendingOptionSources(state, line, isAdded, lineStartDepth);
   const re =
-    /(?:^|[;{,]\s*)\s*(?:(?:export\s+(?:default\s+)?)?((?:const|let|var))\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=,;{}]*)?\s*=(?![=>])/g;
+    /(?:^|[;{,]\s*)\s*(?:(?:export\s+(?:default\s+)?)?((?:const|let|var))\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=,;{}]*)?\s*(?:(?:\|\||&&|\?\?)=|=(?![=>]))/g;
   const matches: Array<{
     name: string;
     declared: boolean;
@@ -2462,7 +2502,16 @@ function applyLineOptionBindings(
     const segment = expressionPrefix(
       line.slice(match.segmentStart, match.segmentEnd),
     );
-    const spread = spreadTaintFromBindings(segment, state);
+    const taintedNames = new Set(
+      [...state.bindings]
+        .filter(([, binding]) => binding.tainted)
+        .map(([name]) => name),
+    );
+    const maskedSegment = maskShadowingSingleLineFunctionSpans(
+      segment,
+      taintedNames,
+    );
+    const spread = spreadTaintFromBindings(maskedSegment, state);
     let sourceAdded = spread.added;
     let hasTaintedSource = spread.hit;
     if (!hasTaintedSource) {
@@ -2476,7 +2525,7 @@ function applyLineOptionBindings(
       }
     }
     if (!hasTaintedSource) {
-      const reference = referenceTaintFromBindings(segment, state);
+      const reference = referenceTaintFromBindings(maskedSegment, state);
       if (reference.hit) {
         hasTaintedSource = true;
         sourceAdded = reference.added;
@@ -2789,9 +2838,9 @@ type DestructureAliasState = {
 
 const DESTRUCTURE_DECL_OPEN_RE = /\b(?:const|let|var)\s*\{/;
 const DESTRUCTURE_SKIP_KEY_RE =
-  /(?:^|[{,\s])(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=[,}=:]|$)/;
+  /(?:^|[{,\s])(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?=[,}=:]|$)/;
 const AWAIT_ALIAS_ROOT_RE =
-  /^\s*(?:=\s*)?\(*\s*(?:it|test|describe|t|ctx|context|this)\b/;
+  /^\s*(?:=\s*)?\(*\s*(?:it|test|describe|suite|t|ctx|context|this)\b/;
 const ALIAS_ASSIGN_TAIL_RE = /^\s*(?::[^=]*)?\s*=\s*(.*)$/;
 
 function createDestructureAliasState(): DestructureAliasState {
@@ -2925,9 +2974,9 @@ type CastAliasState = {
 
 const CAST_ALIAS_START_RE = /=(?!=)/;
 const CAST_ALIAS_ACCESS_RE =
-  /(?:\??\.\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
+  /(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/;
 const CAST_ALIAS_ROOT_START_RE =
-  /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|t|ctx|context|this)\b/;
+  /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)\b/;
 const CAST_ALIAS_PENDING_RHS_RE =
   /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\s*$/;
 const CAST_ALIAS_POST_CAST_MEMBER_RE =
@@ -3036,6 +3085,7 @@ function isCastAliasRhs(rhs: string): boolean {
   if (!root) return false;
   const rest = rhs.slice(root[0].length);
   if (/;\s*$/.test(rest)) return false;
+  if (testExtendRhsStatus(rhs) === 'balanced') return true;
   const castKeyword = /\b(?:as|satisfies)\b/.exec(rest);
   const preCast = castKeyword ? rest.slice(0, castKeyword.index) : rest;
   if (/[.[(,{}=]/.test(preCast)) return false;
@@ -3058,7 +3108,7 @@ function hasTaintedCastSkipAccess(
   if (state.taintedVars.size === 0) return false;
   for (const name of state.taintedVars) {
     const re = new RegExp(
-      `(?<![\\w$])${escapeRegExp(name)}(?![\\w$])\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf)`,
+      `(?<![\\w$])${escapeRegExp(name)}(?![\\w$])\\s*(?:\\??\\.\\s*|\\??\\s*\\[\\s*['"\`])(?:skip|todo|skipIf|runIf|fixme)`,
     );
     if (re.test(line)) return true;
   }
@@ -3207,6 +3257,18 @@ function maskShadowingSingleLineFunctionSpans(
   return out;
 }
 
+function maskOptionBindingShadows(
+  line: string,
+  state: OptionBindingState,
+): string {
+  const names = new Set(
+    [...state.bindings]
+      .filter(([, binding]) => binding.tainted)
+      .map(([name]) => name),
+  );
+  return maskShadowingSingleLineFunctionSpans(line, names);
+}
+
 function trackCastAlias(
   state: CastAliasState,
   sanitized: string,
@@ -3267,6 +3329,15 @@ function trackCastAliasAfterClear(
     const eqIndex = sanitized.indexOf('=');
     const rhs = sanitized.slice(eqIndex + 1);
     const targetVar = castAliasTargetVar(sanitized.slice(0, eqIndex));
+    const simpleRhs = rhs.replace(/;\s*$/, '').trim();
+    if (
+      targetVar &&
+      /^[A-Za-z_$][\w$]*$/.test(simpleRhs) &&
+      state.taintedVars.has(simpleRhs)
+    ) {
+      addTaintedVar(state, targetVar);
+      return false;
+    }
     if (isCastAliasRhs(rhs)) {
       state.active = true;
       state.hasAdded = isAdded;
@@ -3280,6 +3351,21 @@ function trackCastAliasAfterClear(
         if (targetVar) addTaintedVar(state, targetVar);
         return false;
       }
+    }
+    if (
+      targetVar &&
+      rhs.includes(',') &&
+      isCastAliasRhs(rhs.slice(0, rhs.indexOf(',')).trim())
+    ) {
+      addTaintedVar(state, targetVar);
+      return false;
+    }
+    if (targetVar && testExtendRhsStatus(rhs) === 'unclosed') {
+      state.active = true;
+      state.hasAdded = isAdded;
+      state.hasRoot = true;
+      state.aliasVar = targetVar;
+      return false;
     }
     if (CAST_ALIAS_PENDING_RHS_RE.test(rhs)) {
       state.active = true;
@@ -3298,17 +3384,17 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
 }> = [
   {
     label: 'js_ts_test_skip',
-    re: /(?:^|[;\s{(=!:,])(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential|each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*(?:\?\.)?\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|`[^`]*`))?)*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)(?:\s*\??\.\s*(?:each|for|concurrent|sequential)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*\s*(?:\?\.)?\s*(?:\(|`|<)|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/,
+    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)\s*(?:\??\.\s*(?:concurrent|sequential|describe|each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*(?:\?\.)?\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|`[^`]*`))?)*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)(?:\s*\??\.\s*(?:each|for|concurrent|sequential)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*\s*(?:\?\.)?\s*(?:\(|`|<)|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/,
     matchesFile: isJsTsTestFile,
   },
   {
     label: 'js_ts_xtest_skip',
-    re: /(?:^|[;\s{(=!:,])(?:xit|xtest|xdescribe)\s*(?:\?\.)?\s*\(/,
+    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:xit|xtest|xdescribe)\s*(?:\?\.)?\s*\(/,
     matchesFile: isJsTsTestFile,
   },
   {
     label: 'js_ts_test_skip',
-    re: /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<)/,
+    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context|this)\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<)/,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -3365,10 +3451,12 @@ function detectJsTestSkipsInSource(
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
     awaitingEachTemplateClose: boolean;
+    optionRefs: Array<{ name: string; added: boolean; index: number }>;
   } = {
     callStack: [],
     awaitingEachCall: false,
     awaitingEachTemplateClose: false,
+    optionRefs: [],
   };
   let pendingTestRoot = false;
   let pendingTestContext = false;
@@ -3387,6 +3475,7 @@ function detectJsTestSkipsInSource(
   let inBlockComment = false;
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
+  const callableSkipAliases = createCallableSkipAliasState();
   const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
@@ -3522,6 +3611,17 @@ function detectJsTestSkipsInSource(
     }
     jsParenDepth = Math.max(0, jsParenDepth + jsParenDelta);
     applyLineOptionBindings(optionBindings, sanitized, isAdded, lineStartDepth);
+    if (
+      trackCallableSkipAliases(
+        callableSkipAliases,
+        sanitized,
+        isAdded,
+        lineStartDepth,
+        jsBraceDepth,
+      )
+    ) {
+      hits.add('js_ts_test_skip');
+    }
     const openedFunctionVar = extractOpenFunctionVar(sanitized);
     if (openedFunctionVar) {
       functionVarStack.push({
@@ -3575,7 +3675,11 @@ function detectJsTestSkipsInSource(
         }
       }
     } else if (pendingCallbackCall || lineHasTestOrHookCall) {
-      if (/^\s*(?:async\s+)?\(\s*$/.test(sanitized)) {
+      if (
+        /(?:^|,)\s*(?:async\s+)?(?:function\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*)?\(\s*$/.test(
+          sanitized,
+        )
+      ) {
         pendingCallbackParamList = true;
         pendingCallbackParamNames = [];
       } else {
@@ -3637,6 +3741,10 @@ function detectJsTestSkipsInSource(
       optionFrameStack.length > 0
         ? optionFrameStack[optionFrameStack.length - 1]!
         : null;
+    const maskedOptionLine = maskOptionBindingShadows(
+      sanitized,
+      optionBindings,
+    );
     let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
     if (
       !optionOpen &&
@@ -3662,7 +3770,10 @@ function detectJsTestSkipsInSource(
           functionVarStack,
           lineStartDepth,
         );
-        const tailSpread = spreadTaintFromBindings(tail, optionBindings);
+        const tailSpread = spreadTaintFromBindings(
+          maskedOptionLine.slice(optionOpen.braceIndex + 1),
+          optionBindings,
+        );
         if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
           taintOptionBinding(
             optionBindings,
@@ -3688,7 +3799,10 @@ function detectJsTestSkipsInSource(
       optionFrameStack.length > 0
         ? optionFrameStack[optionFrameStack.length - 1]!
         : null;
-    const lineSpread = spreadTaintFromBindings(sanitized, optionBindings);
+    const lineSpread = spreadTaintFromBindings(
+      maskedOptionLine,
+      optionBindings,
+    );
     if (lineHasTruthyOptionProperty(sanitized) || lineSpread.hit) {
       if (activeOptionFrame?.owner) {
         taintOptionBinding(
@@ -3723,7 +3837,7 @@ function detectJsTestSkipsInSource(
       }
     }
     const pendingRef = pendingOpenAssignVar
-      ? referenceTaintFromBindings(sanitized, optionBindings)
+      ? referenceTaintFromBindings(maskedOptionLine, optionBindings)
       : { hit: false, added: false };
     if (pendingOpenAssignVar && pendingRef.hit) {
       taintOptionBinding(
@@ -3769,16 +3883,31 @@ function detectJsTestSkipsInSource(
     const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
     if (
       optionBindings.bindings.size > 0 &&
+      !(pendingCallbackParamList && isStandaloneCallbackParamLine(sanitized)) &&
       (hasOpenTestCallArgumentPhase(jsCallState.callStack) ||
-        /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
+        /\b(?:test|it|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
           sanitized,
         ))
     ) {
       const callbackStart = findFirstCallbackIndex(sanitized);
+      const maskedBindingsLine = maskShadowingSingleLineFunctionSpans(
+        sanitized,
+        new Set(
+          [...optionBindings.bindings]
+            .filter(([, binding]) => binding.tainted)
+            .map(([name]) => name),
+        ),
+      );
       for (const [name, binding] of optionBindings.bindings) {
         if (!binding.tainted) continue;
         if (!isAdded && !binding.added) continue;
-        if (lineSuppliesOptionBindingBefore(sanitized, name, callbackStart)) {
+        if (
+          lineSuppliesOptionBindingBefore(
+            maskedBindingsLine,
+            name,
+            callbackStart,
+          )
+        ) {
           hits.add('js_ts_test_skip');
           break;
         }
@@ -3928,6 +4057,22 @@ function detectJsTestSkipsInSource(
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
+    for (const ref of jsCallState.optionRefs) {
+      const binding = optionBindings.bindings.get(ref.name);
+      if (!binding?.tainted || !(ref.added || binding.added)) continue;
+      const maskedForRef = maskShadowingSingleLineFunctionSpans(
+        sanitized,
+        new Set([ref.name]),
+      );
+      if (
+        maskedForRef.slice(ref.index, ref.index + ref.name.length) !== ref.name
+      ) {
+        continue;
+      }
+      hits.add('js_ts_test_skip');
+      break;
+    }
+    jsCallState.optionRefs.length = 0;
     while (callbackContextScopes.length > 0) {
       const top = callbackContextScopes[callbackContextScopes.length - 1]!;
       if (top.expressionBound && jsParenDepth < (top.parenDepthFloor ?? 1)) {
@@ -4001,10 +4146,12 @@ export function detectAddedTestSkips(
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
     awaitingEachTemplateClose: boolean;
+    optionRefs: Array<{ name: string; added: boolean; index: number }>;
   } = {
     callStack: [],
     awaitingEachCall: false,
     awaitingEachTemplateClose: false,
+    optionRefs: [],
   };
   let pendingTestRoot = false;
   let pendingTestContext = false;
@@ -4025,6 +4172,7 @@ export function detectAddedTestSkips(
   let inPyTripleQuote: '"""' | "'''" | null = null;
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
+  const callableSkipAliases = createCallableSkipAliasState();
   const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
@@ -4058,6 +4206,7 @@ export function detectAddedTestSkips(
     jsCallState.callStack.length = 0;
     jsCallState.awaitingEachCall = false;
     jsCallState.awaitingEachTemplateClose = false;
+    jsCallState.optionRefs.length = 0;
     pendingTestRoot = false;
     pendingTestContext = false;
     pendingContextDot = false;
@@ -4080,6 +4229,7 @@ export function detectAddedTestSkips(
     pendingAliasDot = false;
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
+    clearCallableSkipAliasState(callableSkipAliases);
     clearOptionBindingState(optionBindings);
     callbackContextScopes.length = 0;
     jsBraceDepth = 0;
@@ -4257,6 +4407,17 @@ export function detectAddedTestSkips(
         isAdded,
         lineStartDepth,
       );
+      if (
+        trackCallableSkipAliases(
+          callableSkipAliases,
+          sanitized,
+          isAdded,
+          lineStartDepth,
+          jsBraceDepth,
+        )
+      ) {
+        hits.add('js_ts_test_skip');
+      }
       const openedFunctionVar = extractOpenFunctionVar(sanitized);
       if (openedFunctionVar) {
         functionVarStack.push({
@@ -4310,7 +4471,11 @@ export function detectAddedTestSkips(
           }
         }
       } else if (pendingCallbackCall || lineHasTestOrHookCall) {
-        if (/^\s*(?:async\s+)?\(\s*$/.test(sanitized)) {
+        if (
+          /(?:^|,)\s*(?:async\s+)?(?:function\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*)?\(\s*$/.test(
+            sanitized,
+          )
+        ) {
           pendingCallbackParamList = true;
           pendingCallbackParamNames = [];
         } else {
@@ -4372,6 +4537,10 @@ export function detectAddedTestSkips(
         optionFrameStack.length > 0
           ? optionFrameStack[optionFrameStack.length - 1]!
           : null;
+      const maskedOptionLine = maskOptionBindingShadows(
+        sanitized,
+        optionBindings,
+      );
       let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
       if (
         !optionOpen &&
@@ -4397,7 +4566,10 @@ export function detectAddedTestSkips(
             functionVarStack,
             lineStartDepth,
           );
-          const tailSpread = spreadTaintFromBindings(tail, optionBindings);
+          const tailSpread = spreadTaintFromBindings(
+            maskedOptionLine.slice(optionOpen.braceIndex + 1),
+            optionBindings,
+          );
           if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
             taintOptionBinding(
               optionBindings,
@@ -4423,7 +4595,10 @@ export function detectAddedTestSkips(
         optionFrameStack.length > 0
           ? optionFrameStack[optionFrameStack.length - 1]!
           : null;
-      const lineSpread = spreadTaintFromBindings(sanitized, optionBindings);
+      const lineSpread = spreadTaintFromBindings(
+        maskedOptionLine,
+        optionBindings,
+      );
       if (lineHasTruthyOptionProperty(sanitized) || lineSpread.hit) {
         if (activeOptionFrame?.owner) {
           taintOptionBinding(
@@ -4458,7 +4633,7 @@ export function detectAddedTestSkips(
         }
       }
       const pendingRef = pendingOpenAssignVar
-        ? referenceTaintFromBindings(sanitized, optionBindings)
+        ? referenceTaintFromBindings(maskedOptionLine, optionBindings)
         : { hit: false, added: false };
       if (pendingOpenAssignVar && pendingRef.hit) {
         taintOptionBinding(
@@ -4505,16 +4680,33 @@ export function detectAddedTestSkips(
       const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
       if (
         optionBindings.bindings.size > 0 &&
+        !(
+          pendingCallbackParamList && isStandaloneCallbackParamLine(sanitized)
+        ) &&
         (hasOpenTestCallArgumentPhase(jsCallState.callStack) ||
-          /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
+          /\b(?:test|it|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
             sanitized,
           ))
       ) {
         const callbackStart = findFirstCallbackIndex(sanitized);
+        const maskedBindingsLine = maskShadowingSingleLineFunctionSpans(
+          sanitized,
+          new Set(
+            [...optionBindings.bindings]
+              .filter(([, binding]) => binding.tainted)
+              .map(([name]) => name),
+          ),
+        );
         for (const [name, binding] of optionBindings.bindings) {
           if (!binding.tainted) continue;
           if (!isAdded && !binding.added) continue;
-          if (lineSuppliesOptionBindingBefore(sanitized, name, callbackStart)) {
+          if (
+            lineSuppliesOptionBindingBefore(
+              maskedBindingsLine,
+              name,
+              callbackStart,
+            )
+          ) {
             hits.add('js_ts_test_skip');
             break;
           }
@@ -4664,6 +4856,23 @@ export function detectAddedTestSkips(
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
+      for (const ref of jsCallState.optionRefs) {
+        const binding = optionBindings.bindings.get(ref.name);
+        if (!binding?.tainted || !(ref.added || binding.added)) continue;
+        const maskedForRef = maskShadowingSingleLineFunctionSpans(
+          sanitized,
+          new Set([ref.name]),
+        );
+        if (
+          maskedForRef.slice(ref.index, ref.index + ref.name.length) !==
+          ref.name
+        ) {
+          continue;
+        }
+        hits.add('js_ts_test_skip');
+        break;
+      }
+      jsCallState.optionRefs.length = 0;
       while (callbackContextScopes.length > 0) {
         const top = callbackContextScopes[callbackContextScopes.length - 1]!;
         if (top.expressionBound && jsParenDepth < (top.parenDepthFloor ?? 1)) {

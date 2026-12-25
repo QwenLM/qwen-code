@@ -29,7 +29,6 @@ import {
   selectTabItems,
   type EventInboxAckMap,
 } from './event-inbox-model';
-
 function makeCard(overrides: Partial<SessionCard> = {}): SessionCard {
   return {
     sessionId: 'sess-1',
@@ -47,7 +46,6 @@ function makeCard(overrides: Partial<SessionCard> = {}): SessionCard {
     ...overrides,
   };
 }
-
 describe('event-inbox-model', () => {
   it('synthesizes baseline P0/P1/P2 events sorted by severity and kind priority', () => {
     const cards: SessionCard[] = [

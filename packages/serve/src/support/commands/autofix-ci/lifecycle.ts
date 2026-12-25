@@ -246,6 +246,15 @@ export async function runPrepare(options: {
   provider?: CiGuardProvider;
   now?: () => number;
 }): Promise<PrepareResult> {
+  if (
+    options.runId !== undefined &&
+    (!Number.isSafeInteger(options.runId) || options.runId <= 0)
+  ) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `Invalid run id "${String(options.runId)}"; expected a positive integer.`,
+    );
+  }
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
@@ -1103,10 +1112,37 @@ export async function runPublish(options: {
   provider?: CiGuardProvider;
   now?: () => number;
 }): Promise<PublishResult> {
-  if (!options.reproCommand.trim() || !options.verifyCommand.trim()) {
+  if (
+    typeof options.reproCommand !== 'string' ||
+    !options.reproCommand.trim() ||
+    typeof options.verifyCommand !== 'string' ||
+    !options.verifyCommand.trim()
+  ) {
     throw new AutofixCiRefusal(
       'invalid_config',
       'Both --repro-cmd (fail-before) and --verify-cmd (pass-after) are required before publishing a fix PR.',
+    );
+  }
+  if (options.title !== undefined && typeof options.title !== 'string') {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Invalid --title value; expected a single string.',
+    );
+  }
+  if (options.summary !== undefined && typeof options.summary !== 'string') {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Invalid --summary value; expected a single string.',
+    );
+  }
+  if (
+    options.strategy !== undefined &&
+    options.strategy !== 'fix' &&
+    options.strategy !== 'revert'
+  ) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Invalid --strategy value; expected "fix" or "revert".',
     );
   }
   const provider = options.provider ?? new GitHubActionsCiProvider();
@@ -2021,7 +2057,19 @@ export async function runReconcile(options: {
         continue;
       }
       const initialMarker = parseAutofixCiMarker(pr.body);
-      const freshPr = await loadPrState(pr.number);
+      let freshPr: CiOpenPr | null;
+      try {
+        freshPr = await loadPrState(pr.number);
+      } catch (err) {
+        const reason = `Could not refresh PR #${pr.number} before closing: ${err instanceof Error ? err.message : String(err)}`;
+        blockedDrafts.push(`#${pr.number} (${reason})`);
+        skippedPrs.push({
+          number: pr.number,
+          url: pr.url,
+          reason,
+        });
+        continue;
+      }
       const freshPrReason = prIneligibleReason(freshPr, initialMarker);
       if (freshPrReason) {
         skippedPrs.push({
@@ -2101,10 +2149,16 @@ export async function runReconcile(options: {
         skippedPrs.push({ number: pr.number, url: pr.url, reason });
         continue;
       }
-      const finalPrReason = prIneligibleReason(
-        await loadPrState(pr.number),
-        initialMarker,
-      );
+      let finalPr: CiOpenPr | null;
+      try {
+        finalPr = await loadPrState(pr.number);
+      } catch (err) {
+        const reason = `Could not refresh PR #${pr.number} before closing: ${err instanceof Error ? err.message : String(err)}`;
+        blockedDrafts.push(`#${pr.number} (${reason})`);
+        skippedPrs.push({ number: pr.number, url: pr.url, reason });
+        continue;
+      }
+      const finalPrReason = prIneligibleReason(finalPr, initialMarker);
       if (finalPrReason) {
         blockedDrafts.push(`#${pr.number} (${finalPrReason})`);
         skippedPrs.push({

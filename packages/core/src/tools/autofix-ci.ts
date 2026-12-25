@@ -170,9 +170,9 @@ class AutofixCiInvocation extends BaseToolInvocation<
 
   private virtualShellCommand(): string {
     const safeArgs = buildAutofixCiArgs(this.params).map((arg) => {
-      const flattened = arg.replace(/[\r\n]+/g, ' ');
-      if (/^[A-Za-z0-9._/:=-]+$/.test(flattened)) return flattened;
-      return `'${flattened.replace(/'/g, "'\\''")}'`;
+      const escaped = arg.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+      if (/^[A-Za-z0-9._/:=-]+$/.test(escaped)) return escaped;
+      return `'${escaped.replace(/'/g, "'\\''")}'`;
     });
     return `qwen autofix-ci ${safeArgs.join(' ')}`;
   }
