@@ -241,8 +241,15 @@ export class FakeImportBackend {
   lastCommitDigest: string | null = null;
   activationEpoch = 0;
   sealCount = 0;
+  private leaseUntil = 0;
+  private activeWriterId: string | undefined;
+  private activeWriterToken: string | null = null;
 
   readonly transactions: Array<Record<string, unknown>> = [];
+  private readonly committedCommands = new Map<
+    string,
+    { contentDigest: unknown; receipt: Record<string, unknown> }
+  >();
   readonly resources = new Map<
     string,
     { bytes: Buffer; kind: string; schemaVersion: number; digest: string }
@@ -258,8 +265,18 @@ export class FakeImportBackend {
   readonly completions: Array<Record<string, unknown>> = [];
   readonly failures: Array<Record<string, unknown>> = [];
   readonly proxySourceHeaders: Array<Record<string, string | null>> = [];
+  presignedCalls = 0;
+  proxySourceCalls = 0;
 
   presignedStatus: number | undefined;
+  presignedHandler?: (info: {
+    range: string | null;
+    count: number;
+  }) => Response | Promise<Response>;
+  proxySourceHandler?: (info: {
+    range: string | null;
+    count: number;
+  }) => Response | Promise<Response>;
   heartbeatHandler?: (
     body: Record<string, unknown>,
     count: number,
@@ -274,6 +291,10 @@ export class FakeImportBackend {
   ) => Response | undefined | Promise<Response | undefined>;
 
   constructor(readonly sourceData: Buffer) {}
+
+  expireActiveLease(): void {
+    this.leaseUntil = 0;
+  }
 
   readonly fetch: typeof fetch = async (input, init) => {
     const signal = init?.signal ?? undefined;
@@ -307,6 +328,13 @@ export class FakeImportBackend {
     const headers = new Headers(init?.headers);
 
     if (url.origin === 'http://127.0.0.1:19000') {
+      this.presignedCalls += 1;
+      if (this.presignedHandler) {
+        return this.presignedHandler({
+          range: headers.get('range'),
+          count: this.presignedCalls,
+        });
+      }
       if (this.presignedStatus !== undefined) {
         return new Response('forbidden', { status: this.presignedStatus });
       }
@@ -317,12 +345,19 @@ export class FakeImportBackend {
     if (url.pathname.startsWith(importPrefix)) {
       const suffix = url.pathname.slice(importPrefix.length);
       if (suffix === '/source') {
+        this.proxySourceCalls += 1;
         this.proxySourceHeaders.push({
           authorization: headers.get('authorization'),
           tenant: headers.get('x-qwen-tenant-id'),
           claim: headers.get('x-qwen-import-claim-generation'),
           range: headers.get('range'),
         });
+        if (this.proxySourceHandler) {
+          return this.proxySourceHandler({
+            range: headers.get('range'),
+            count: this.proxySourceCalls,
+          });
+        }
         return serveBytesWithRange(this.sourceData, headers.get('range'));
       }
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<
@@ -365,11 +400,51 @@ export class FakeImportBackend {
     if (url.pathname.startsWith(sessionPrefix)) {
       const suffix = url.pathname.slice(sessionPrefix.length);
       if (suffix === '/writers:acquire') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<
+          string,
+          unknown
+        >;
+        const writerId = String(body['writerId']);
+        const token = headers.get('x-qwen-managed-writer-token');
+        const leaseActive =
+          this.state === 'ACTIVE' && Date.now() < this.leaseUntil;
+        if (leaseActive) {
+          if (
+            writerId === this.activeWriterId &&
+            token === this.activeWriterToken
+          ) {
+            this.leaseUntil = Date.now() + 300_000;
+            return jsonResponse({
+              writerGeneration: this.writerGeneration,
+              leaseUntil: this.leaseUntil,
+              journalRevision: this.transactions.length,
+              committedSequence: this.committedSequence,
+              ...(this.lastCommitDigest === null
+                ? {}
+                : { lastCommitDigest: this.lastCommitDigest }),
+              activationEpoch: this.activationEpoch,
+              state: this.state,
+              replayed: true,
+            });
+          }
+          return jsonResponse(
+            {
+              error: {
+                code: 'managed_session_writer_conflict',
+                message: 'Writer lease is currently held.',
+              },
+            },
+            409,
+          );
+        }
         this.writerGeneration += 1;
         this.state = 'ACTIVE';
+        this.leaseUntil = Date.now() + 300_000;
+        this.activeWriterId = writerId;
+        this.activeWriterToken = token;
         return jsonResponse({
           writerGeneration: this.writerGeneration,
-          leaseUntil: Date.now() + 300_000,
+          leaseUntil: this.leaseUntil,
           journalRevision: this.transactions.length,
           committedSequence: this.committedSequence,
           ...(this.lastCommitDigest === null
@@ -394,8 +469,19 @@ export class FakeImportBackend {
         });
       }
       if (suffix === '/writers:seal') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<
+          string,
+          unknown
+        >;
+        if (Number(body['writerGeneration']) !== this.writerGeneration) {
+          return jsonResponse(
+            { error: { code: 'managed_session_writer_conflict' } },
+            409,
+          );
+        }
         this.sealCount += 1;
         this.state = 'SEALED';
+        this.leaseUntil = 0;
         return jsonResponse({
           writerGeneration: this.writerGeneration,
           state: 'SEALED',
@@ -441,6 +527,38 @@ export class FakeImportBackend {
             this.transactions.length + 1,
           );
           if (override) return override;
+        }
+        if (
+          this.state !== 'ACTIVE' ||
+          Number(body['writerGeneration']) !== this.writerGeneration
+        ) {
+          return jsonResponse(
+            { error: { code: 'managed_session_writer_conflict' } },
+            409,
+          );
+        }
+        const cmdKey = `${String(body['operation'])}:${String(body['commandId'])}`;
+        const existingCmd = this.committedCommands.get(cmdKey);
+        if (existingCmd !== undefined) {
+          if (existingCmd.contentDigest !== body['contentDigest']) {
+            return jsonResponse(
+              { error: { code: 'managed_session_idempotency_conflict' } },
+              409,
+            );
+          }
+          return jsonResponse({ ...existingCmd.receipt, replayed: true });
+        }
+        if (
+          Number(body['expectedJournalRevision']) !==
+            this.transactions.length ||
+          Number(body['expectedCommittedSequence']) !==
+            this.committedSequence ||
+          (body['previousCommitDigest'] ?? null) !== this.lastCommitDigest
+        ) {
+          return jsonResponse(
+            { error: { code: 'managed_session_writer_conflict' } },
+            409,
+          );
         }
         const resources = (body['resources'] ?? []) as Array<
           Record<string, unknown>
@@ -490,7 +608,7 @@ export class FakeImportBackend {
         this.committedSequence = Number(body['lastSequence']);
         this.lastCommitDigest = (body['commitDigest'] as string | null) ?? null;
         this.activationEpoch = Number(body['activationEpoch']);
-        return jsonResponse({
+        const receipt = {
           journalRevision,
           transactionId: body['transactionId'],
           commandId: body['commandId'],
@@ -500,7 +618,14 @@ export class FakeImportBackend {
           committedSequence: body['lastSequence'],
           commitDigest: body['commitDigest'],
           replayed: false,
-        });
+        };
+        if (typeof body['commandId'] === 'string') {
+          this.committedCommands.set(cmdKey, {
+            contentDigest: body['contentDigest'],
+            receipt,
+          });
+        }
+        return jsonResponse(receipt);
       }
       if (suffix === '/resources:allocate') {
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<

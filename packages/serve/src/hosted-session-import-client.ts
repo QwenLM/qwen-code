@@ -28,6 +28,7 @@ const DEFAULT_RETRY_DELAY_MS = 250;
 const MAX_TRANSIENT_RETRIES = 2;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const CONTENT_RANGE_PATTERN = /^bytes (\d+)-(\d+)\/(\d+|\*)$/u;
+const REMOTE_ERROR_CODE_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 export type HostedSessionImportPhase =
   | 'INDEXING'
@@ -112,22 +113,30 @@ export function resolveInternalSourceUrl(
   return resolved;
 }
 
+function concatChunks(chunks: readonly Buffer[], total: number): Buffer {
+  return chunks.length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total);
+}
+
 function extractRemoteErrorCode(body: unknown): string {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return '';
   }
   const record = body as Record<string, unknown>;
-  if (typeof record['code'] === 'string') return record['code'];
-  const nested = record['error'];
-  if (
-    typeof nested === 'object' &&
-    nested !== null &&
-    !Array.isArray(nested) &&
-    typeof (nested as Record<string, unknown>)['code'] === 'string'
-  ) {
-    return (nested as Record<string, unknown>)['code'] as string;
+  let candidate: unknown = record['code'];
+  if (typeof candidate !== 'string') {
+    const nested = record['error'];
+    if (
+      typeof nested === 'object' &&
+      nested !== null &&
+      !Array.isArray(nested)
+    ) {
+      candidate = (nested as Record<string, unknown>)['code'];
+    }
   }
-  return '';
+  return typeof candidate === 'string' &&
+    REMOTE_ERROR_CODE_PATTERN.test(candidate)
+    ? candidate
+    : '';
 }
 
 async function readBoundedBytes(
@@ -155,7 +164,7 @@ async function readBoundedBytes(
         Buffer.from(value.buffer, value.byteOffset, value.byteLength),
       );
     }
-    return chunks.length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total);
+    return concatChunks(chunks, total);
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     throw error;
@@ -167,6 +176,7 @@ async function readBoundedBytes(
 async function parseErrorResponse(
   response: Response,
   route: string,
+  allowSuperseded: boolean,
 ): Promise<never> {
   const bytes = await readBoundedBytes(
     response,
@@ -182,7 +192,11 @@ async function parseErrorResponse(
     }
   }
   const remoteCode = extractRemoteErrorCode(parsed);
-  if (response.status === 409 && remoteCode === 'import_claim_superseded') {
+  if (
+    allowSuperseded &&
+    response.status === 409 &&
+    remoteCode === 'import_claim_superseded'
+  ) {
     throw new ImportClaimSupersededError();
   }
   throw new HostedSessionImportHttpError(
@@ -234,6 +248,36 @@ function isTransientError(error: unknown, signal?: AbortSignal): boolean {
     return RETRYABLE_STATUSES.has(error.status);
   }
   return error instanceof TypeError || isAbortError(error, undefined);
+}
+
+async function withTransientRetries<T>(
+  operation: () => Promise<T>,
+  options: {
+    readonly retryable: boolean;
+    readonly retryDelayMs: number;
+    readonly signal?: AbortSignal;
+  },
+): Promise<T> {
+  const maxAttempts = options.retryable ? MAX_TRANSIENT_RETRIES + 1 : 1;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    options.signal?.throwIfAborted();
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (
+        attempt + 1 >= maxAttempts ||
+        !isTransientError(error, options.signal)
+      ) {
+        throw error;
+      }
+      await delay(options.retryDelayMs * (attempt + 1), undefined, {
+        signal: options.signal,
+      });
+    }
+  }
+  throw lastError;
 }
 
 export interface HostedSessionImportByteSourceOptions {
@@ -353,7 +397,7 @@ export function createHostedSessionImportByteSource(
             : options.byteLength,
       };
     }
-    await parseErrorResponse(response, route);
+    await parseErrorResponse(response, route, target === 'proxy');
     throw new Error('Unreachable');
   };
 
@@ -444,10 +488,8 @@ export function createHostedSessionImportByteSource(
     options.signal?.throwIfAborted();
     if (length <= 0) return Buffer.alloc(0);
     const range = { start, end: start + length - 1 };
-    let lastError: unknown;
-    for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
-      options.signal?.throwIfAborted();
-      try {
+    return withTransientRetries(
+      async () => {
         const chunks: Buffer[] = [];
         let total = 0;
         for await (const chunk of openStream(range)) {
@@ -456,23 +498,14 @@ export function createHostedSessionImportByteSource(
           );
           total += chunk.byteLength;
         }
-        return chunks.length === 0
-          ? Buffer.alloc(0)
-          : Buffer.concat(chunks, total);
-      } catch (error) {
-        lastError = error;
-        if (
-          attempt === MAX_TRANSIENT_RETRIES ||
-          !isTransientError(error, options.signal)
-        ) {
-          throw error;
-        }
-        await delay(retryDelayMs * (attempt + 1), undefined, {
-          signal: options.signal,
-        });
-      }
-    }
-    throw lastError;
+        return concatChunks(chunks, total);
+      },
+      {
+        retryable: true,
+        retryDelayMs,
+        signal: options.signal,
+      },
+    );
   }
 
   return { openStream, readRange };
@@ -578,11 +611,8 @@ export function createHostedSessionImportControlClient(options: {
     const url = `${root}${suffix}`;
     const route = `POST session-import${suffix}`;
     const serialized = JSON.stringify(body);
-    let lastError: unknown;
-    const attempts = retryable ? MAX_TRANSIENT_RETRIES + 1 : 1;
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      signal?.throwIfAborted();
-      try {
+    return withTransientRetries(
+      async () => {
         const response = await fetchFn(url, {
           method: 'POST',
           headers: {
@@ -594,7 +624,7 @@ export function createHostedSessionImportControlClient(options: {
           signal: combineSignals(signal, timeoutMs),
         });
         if (!response.ok) {
-          await parseErrorResponse(response, route);
+          await parseErrorResponse(response, route, true);
         }
         const bytes = await readBoundedBytes(
           response,
@@ -610,15 +640,9 @@ export function createHostedSessionImportControlClient(options: {
           !Array.isArray(parsed)
           ? (parsed as Record<string, unknown>)
           : {};
-      } catch (error) {
-        lastError = error;
-        if (attempt + 1 >= attempts || !isTransientError(error, signal)) {
-          throw error;
-        }
-        await delay(retryDelayMs * (attempt + 1), undefined, { signal });
-      }
-    }
-    throw lastError;
+      },
+      { retryable, retryDelayMs, signal },
+    );
   };
 
   return {

@@ -77,6 +77,22 @@ describe('Hosted Harness JSONL session import worker', () => {
     );
     expect(badSourceUrl.status).toBe(400);
 
+    // Limits and source byteLength ceilings → 400.
+    const hugeBytes = await postStart(
+      app,
+      makeStartBody(data, {
+        source: { url: TEST_PRESIGNED_URL, byteLength: 2 * 1024 ** 3 },
+      }),
+    );
+    expect(hugeBytes.status).toBe(400);
+    const hugeLineLimit = await postStart(
+      app,
+      makeStartBody(data, {
+        limits: { maxLineBytes: 64 * 1024 * 1024 },
+      }),
+    );
+    expect(hugeLineLimit.status).toBe(400);
+
     // Path traversal on internalSourcePath → 400.
     const escapingPath = await postStart(
       app,
@@ -133,6 +149,26 @@ describe('Hosted Harness JSONL session import worker', () => {
     expect(dup.status).toBe(202);
     expect(dup.body.deduplicated).toBe(true);
 
+    // Different tenant/session scope reusing the same importId must NOT dedup
+    // or supersede the active scope (with capacity=1 it hits busy 503 instead).
+    const otherScope = await postStart(
+      app,
+      makeStartBody(data, {
+        tenantId: 'tenant-other',
+        claimGeneration: 5,
+        store: {
+          baseUrl: TEST_STORE_BASE_URL,
+          tenantId: 'tenant-other',
+          workspaceId: TEST_WORKSPACE_ID,
+          writerId: TEST_BOOT_ID,
+          writerToken: TEST_WRITER_TOKEN,
+          leaseDurationMs: 60_000,
+        },
+      }),
+    );
+    expect(otherScope.status).toBe(503);
+    expect(otherScope.body.code).toBe('hosted_session_import_busy');
+
     // Different import exceeds maxConcurrentImports=1 → 503.
     const busy = await postStart(
       app,
@@ -146,6 +182,67 @@ describe('Hosted Harness JSONL session import worker', () => {
     await vi.waitFor(() => expect(controller.activeCount()).toBe(0));
     expect(controller.freeSlots()).toBe(1);
     expect(activeOperations()).toBe(0);
+
+    // Post-completion redelivery of same (scope, importId, claimGeneration)
+    // deduplicates via tombstone without re-running or re-sealing.
+    const postCompleteDup = await postStart(app, makeStartBody(data));
+    expect(postCompleteDup.status).toBe(202);
+    expect(postCompleteDup.body.deduplicated).toBe(true);
+    expect(backend.completions).toHaveLength(1);
+    expect(backend.sealCount).toBe(1);
+
+    // insecureOrigin matching origin is admitted; mismatched HTTP store/source are 400.
+    const originBackend = new FakeImportBackend(data);
+    const originHarness = createTestHarnessApp(originBackend, controllers, {
+      insecureOrigin: 'http://control-plane.internal:8080',
+    });
+    const mismatchedStore = await postStart(
+      originHarness.app,
+      makeStartBody(data, {
+        store: {
+          baseUrl: 'http://other.internal:8080',
+          tenantId: TEST_TENANT_ID,
+          workspaceId: TEST_WORKSPACE_ID,
+          writerId: TEST_BOOT_ID,
+          writerToken: TEST_WRITER_TOKEN,
+          allowInsecureHttp: true,
+          leaseDurationMs: 60_000,
+        },
+      }),
+    );
+    expect(mismatchedStore.status).toBe(400);
+    const mismatchedSource = await postStart(
+      originHarness.app,
+      makeStartBody(data, {
+        source: {
+          url: 'http://other.internal:8080/staging/a.jsonl',
+          byteLength: data.byteLength,
+        },
+      }),
+    );
+    expect(mismatchedSource.status).toBe(400);
+    const matchedOrigin = await postStart(
+      originHarness.app,
+      makeStartBody(data, {
+        source: {
+          url: 'http://control-plane.internal:8080/internal/managed-session-store/v1/session-imports/imp_019abcdef/source',
+          internalSourcePath: `/internal/managed-session-store/v1/session-imports/${TEST_IMPORT_ID}/source`,
+          byteLength: data.byteLength,
+          expectedSha256: createHash('sha256').update(data).digest('hex'),
+        },
+        store: {
+          baseUrl: 'http://control-plane.internal:8080',
+          tenantId: TEST_TENANT_ID,
+          workspaceId: TEST_WORKSPACE_ID,
+          writerId: TEST_BOOT_ID,
+          writerToken: TEST_WRITER_TOKEN,
+          allowInsecureHttp: true,
+          leaseDurationMs: 60_000,
+        },
+      }),
+    );
+    expect(matchedOrigin.status).toBe(202);
+    await vi.waitFor(() => expect(originBackend.completions).toHaveLength(1));
   });
 
   it('runs end-to-end import, seals a cold-loadable hot journal, and projects post-compaction history', async () => {
@@ -393,6 +490,8 @@ describe('Hosted Harness JSONL session import worker', () => {
     expect(backendJournal.failures).toHaveLength(0);
     expect(backendJournal.transactions.length).toBe(4);
     const priorBatch0 = backendJournal.publicBatches[0]!;
+    // Simulate lease expiry after crashed worker before replacement acquires.
+    backendJournal.expireActiveLease();
 
     backendJournal.commitTransactionHook = undefined;
     backendJournal.publicBatches.length = 0;
@@ -427,9 +526,45 @@ describe('Hosted Harness JSONL session import worker', () => {
           key.startsWith('commitMessage:') ||
           key.startsWith('settleTurn:') ||
           key.startsWith('compactContext:') ||
-          key.startsWith('renameSession:'),
+          key.startsWith('renameSession:') ||
+          key.startsWith('commitCheckpoint:'),
       );
     expect(new Set(contentCommands).size).toBe(contentCommands.length);
+    // Cold-load the resumed session against the strict store to prove chain integrity.
+    const resumedKey = {
+      tenantId: TEST_TENANT_ID,
+      workspaceId: TEST_WORKSPACE_ID,
+      sessionId: TEST_SESSION_ID,
+    };
+    const resumedStores = createHttpManagedSessionStores({
+      baseUrl: TEST_STORE_BASE_URL,
+      sessionKey: resumedKey,
+      writerId: TEST_BOOT_ID,
+      writerToken: TEST_WRITER_TOKEN,
+      fetchFn: backendJournal.fetch,
+    });
+    const resumedSession = await openManagedSession({
+      runtimeBaseDir: '/workspace',
+      transcriptPath: '',
+      sessionId: TEST_SESSION_ID,
+      sessionKey: resumedKey,
+      cwd: '/workspace',
+      version: 'hosted-harness/1',
+      workerId: TEST_BOOT_ID,
+      activationLeaseDurationMs: 60_000,
+      journalStore: resumedStores.journalStore,
+      resourceStore: resumedStores.resourceStore,
+    });
+    try {
+      expect(
+        (await resumedSession.authority.restoreBundle()).recoveryStatus,
+      ).toBe('ok');
+      expect(
+        (await resumedSession.authority.harnessRunAuthorization()).status,
+      ).toBe('runnable');
+    } finally {
+      await resumedSession.close();
+    }
   });
 
   it('aborts quietly without calling :fail on cancellation, 409 fencing, or newer claimGeneration', async () => {
@@ -576,5 +711,151 @@ describe('Hosted Harness JSONL session import worker', () => {
       failureCode: 'empty_import_transcript',
       retryable: false,
     });
+
+    // Transient/remote HTTP failure reports retryable: true and sanitizes hostile code.
+    const transientBackend = new FakeImportBackend(data);
+    transientBackend.publicBatchHandler = () =>
+      jsonResponse({ code: 'bad\ncode\u001b[31m' }, 500);
+    const transientHarness = createTestHarnessApp(
+      transientBackend,
+      controllers,
+    );
+    const res3 = await postStart(transientHarness.app, makeStartBody(data));
+    expect(res3.status).toBe(202);
+    await vi.waitFor(() => expect(transientBackend.failures).toHaveLength(1));
+    expect(transientBackend.failures[0]).toMatchObject({
+      failureCode: 'hosted_session_import_http_error',
+      retryable: true,
+    });
+    expect(transientBackend.completions).toHaveLength(0);
+  });
+
+  it('enforces byte-source integrity guards, transient retries, and presigned-host isolation', async () => {
+    const data = sampleMultiTurnJsonl();
+    const withoutSha = (extra: Record<string, unknown> = {}) =>
+      makeStartBody(data, {
+        source: {
+          url: TEST_PRESIGNED_URL,
+          byteLength: data.byteLength,
+          ...extra,
+        },
+      });
+
+    // 1. Hostile presigned 409 import_claim_superseded must NOT spoof fencing;
+    //    it falls back to the authenticated internal proxy and completes.
+    const spoofBackend = new FakeImportBackend(data);
+    spoofBackend.presignedHandler = () =>
+      jsonResponse({ code: 'import_claim_superseded' }, 409);
+    const spoofHarness = createTestHarnessApp(spoofBackend, controllers);
+    expect(
+      (
+        await postStart(
+          spoofHarness.app,
+          withoutSha({
+            internalSourcePath: `/internal/managed-session-store/v1/session-imports/${TEST_IMPORT_ID}/source`,
+          }),
+        )
+      ).status,
+    ).toBe(202);
+    await vi.waitFor(() => expect(spoofBackend.completions).toHaveLength(1));
+    expect(spoofBackend.proxySourceCalls).toBeGreaterThanOrEqual(1);
+
+    // 2. Later-read 403 on presigned URL switches to proxy and stays sticky on proxy.
+    const stickyBackend = new FakeImportBackend(data);
+    stickyBackend.presignedHandler = ({ count, range }) => {
+      if (count >= 2) return new Response('expired', { status: 403 });
+      return range
+        ? new Response(null, { status: 403 })
+        : new Response(new Uint8Array(data), { status: 200 });
+    };
+    const stickyHarness = createTestHarnessApp(stickyBackend, controllers);
+    expect(
+      (
+        await postStart(
+          stickyHarness.app,
+          withoutSha({
+            internalSourcePath: `/internal/managed-session-store/v1/session-imports/${TEST_IMPORT_ID}/source`,
+          }),
+        )
+      ).status,
+    ).toBe(202);
+    await vi.waitFor(() => expect(stickyBackend.completions).toHaveLength(1));
+    expect(stickyBackend.presignedCalls).toBe(2);
+    expect(stickyBackend.proxySourceCalls).toBeGreaterThanOrEqual(2);
+
+    // 3. Wrong Content-Range on Range read → invalid_content_range, zero batches.
+    const badRangeBackend = new FakeImportBackend(data);
+    badRangeBackend.presignedHandler = ({ range }) =>
+      range
+        ? new Response(new Uint8Array(data.subarray(0, 10)), {
+            status: 206,
+            headers: { 'content-range': `bytes 999-1008/${data.byteLength}` },
+          })
+        : new Response(new Uint8Array(data), { status: 200 });
+    const badRangeHarness = createTestHarnessApp(badRangeBackend, controllers);
+    expect((await postStart(badRangeHarness.app, withoutSha())).status).toBe(
+      202,
+    );
+    await vi.waitFor(() => expect(badRangeBackend.failures).toHaveLength(1));
+    expect(badRangeBackend.failures[0]).toMatchObject({
+      failureCode: 'invalid_content_range',
+      retryable: true,
+    });
+    expect(badRangeBackend.publicBatches).toHaveLength(0);
+
+    // 4. 200 ignoring Range at offset > 0 → range_not_supported.
+    const noRangeBackend = new FakeImportBackend(data);
+    noRangeBackend.presignedHandler = () =>
+      new Response(new Uint8Array(data), { status: 200 });
+    const noRangeHarness = createTestHarnessApp(noRangeBackend, controllers);
+    expect((await postStart(noRangeHarness.app, withoutSha())).status).toBe(
+      202,
+    );
+    await vi.waitFor(() => expect(noRangeBackend.failures).toHaveLength(1));
+    expect(noRangeBackend.failures[0]).toMatchObject({
+      failureCode: 'range_not_supported',
+      retryable: true,
+    });
+
+    // 5. Oversized body past declared byteLength → source_length_mismatch.
+    const overflowBackend = new FakeImportBackend(data);
+    overflowBackend.presignedHandler = () =>
+      new Response(
+        new Uint8Array(Buffer.concat([data, Buffer.from('extra')])),
+        { status: 200 },
+      );
+    const overflowHarness = createTestHarnessApp(overflowBackend, controllers);
+    expect((await postStart(overflowHarness.app, withoutSha())).status).toBe(
+      202,
+    );
+    await vi.waitFor(() => expect(overflowBackend.failures).toHaveLength(1));
+    expect(overflowBackend.failures[0]).toMatchObject({
+      failureCode: 'source_length_mismatch',
+      retryable: true,
+    });
+
+    // 6. Transient 503 on a Range read retries and succeeds.
+    const retryBackend = new FakeImportBackend(data);
+    let injected503 = false;
+    retryBackend.presignedHandler = ({ range }) => {
+      if (range && !injected503) {
+        injected503 = true;
+        return new Response('busy', { status: 503 });
+      }
+      if (!range) return new Response(new Uint8Array(data), { status: 200 });
+      const match = /^bytes=(\d+)-(\d+)$/u.exec(range)!;
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]), data.byteLength - 1);
+      return new Response(new Uint8Array(data.subarray(start, end + 1)), {
+        status: 206,
+        headers: {
+          'content-range': `bytes ${start}-${end}/${data.byteLength}`,
+        },
+      });
+    };
+    const retryHarness = createTestHarnessApp(retryBackend, controllers);
+    expect((await postStart(retryHarness.app, withoutSha())).status).toBe(202);
+    await vi.waitFor(() => expect(retryBackend.completions).toHaveLength(1));
+    expect(injected503).toBe(true);
   });
 });

@@ -281,6 +281,7 @@ import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
   HOSTED_PACKAGE_PREPARATION_PREFIX,
+  HOSTED_SESSION_IMPORT_PREFIX,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
@@ -2707,6 +2708,7 @@ export function createServeApp(
         req.path === '/side-queries' ||
         req.path.startsWith('/side-queries/') ||
         req.path.startsWith(`${HOSTED_PACKAGE_PREPARATION_PREFIX}/`) ||
+        req.path.startsWith(`${HOSTED_SESSION_IMPORT_PREFIX}/`) ||
         (poolEnabled && req.path.startsWith('/internal/hosted-harness/v1/')) ||
         req.path.startsWith('/session/')
       )

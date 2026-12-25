@@ -25,6 +25,10 @@ import {
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
+  DEFAULT_MAX_IMPORT_LINE_BYTES,
+  DEFAULT_MAX_IMPORT_RECORDS,
+  MAX_HOT_JOURNAL_BYTES_CAP,
+  MAX_HOT_TOOL_RESULT_BYTES,
   ManagedSessionJsonlImportError,
   planManagedSessionJsonlImport,
   type ManagedSessionJsonlImportPlan,
@@ -58,6 +62,12 @@ const debugLogger = createDebugLogger('HOSTED_SESSION_IMPORT');
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const DEFAULT_DETERMINISTIC_FALLBACK_TIMESTAMP_MS = Date.UTC(2026, 0, 1);
+const MAX_IMPORT_SOURCE_BYTES = 1024 * 1024 * 1024;
+const MAX_IMPORT_HOT_TURNS_CAP = 2_000;
+const MAX_IMPORT_PUBLIC_BATCH_TURNS_CAP = 500;
+const MAX_IMPORT_PUBLIC_BATCH_BYTES_CAP = 16 * 1024 * 1024;
+const MAX_IMPORT_TURN_DISPLAY_BYTES_CAP = 16 * 1024 * 1024;
+const MAX_COMPLETED_TOMBSTONES = 256;
 const MAX_DEFINITION_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC_MESSAGE_CHARS = 512;
 const MAX_PRIOR_DANGLING_TURNS = 500_000;
@@ -217,13 +227,21 @@ function requireBoundedString(
 function optionalNonNegativeInt(
   value: unknown,
   label: string,
+  max?: number,
 ): number | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    (max !== undefined && value > max)
+  ) {
     throw new StartRequestValidationError(
       400,
       'invalid_hosted_session_import',
-      `${label} must be a non-negative safe integer.`,
+      max === undefined
+        ? `${label} must be a non-negative safe integer.`
+        : `${label} must be a non-negative safe integer at most ${max}.`,
     );
   }
   return value;
@@ -232,8 +250,9 @@ function optionalNonNegativeInt(
 function optionalPositiveInt(
   value: unknown,
   label: string,
+  max?: number,
 ): number | undefined {
-  const parsed = optionalNonNegativeInt(value, label);
+  const parsed = optionalNonNegativeInt(value, label, max);
   if (parsed !== undefined && parsed < 1) {
     throw new StartRequestValidationError(
       400,
@@ -408,6 +427,7 @@ function parseStartRequest(
   const byteLength = optionalNonNegativeInt(
     rawSource['byteLength'],
     'source.byteLength',
+    MAX_IMPORT_SOURCE_BYTES,
   );
   if (byteLength === undefined) {
     throw new StartRequestValidationError(
@@ -538,6 +558,10 @@ function parseStartRequest(
       'checkpoint',
       CHECKPOINT_KEYS,
     );
+    // phase, lastPublicSequence, and journalRevision are accepted and
+    // type-checked for forward compatibility with Phase 3 control-plane
+    // checkpoints; resume ordering is driven by nextPublicBatchIndex,
+    // nextHotRecordIndex, and the acquired journal head.
     if (
       rawCheckpoint['phase'] !== undefined &&
       typeof rawCheckpoint['phase'] !== 'string'
@@ -578,34 +602,42 @@ function parseStartRequest(
       maxLineBytes: optionalPositiveInt(
         rawLimits['maxLineBytes'],
         'limits.maxLineBytes',
+        DEFAULT_MAX_IMPORT_LINE_BYTES,
       ),
       maxRecords: optionalPositiveInt(
         rawLimits['maxRecords'],
         'limits.maxRecords',
+        DEFAULT_MAX_IMPORT_RECORDS,
       ),
       hotJournalMaxBytes: optionalPositiveInt(
         rawLimits['hotJournalMaxBytes'],
         'limits.hotJournalMaxBytes',
+        MAX_HOT_JOURNAL_BYTES_CAP,
       ),
       hotJournalMaxTurns: optionalPositiveInt(
         rawLimits['hotJournalMaxTurns'],
         'limits.hotJournalMaxTurns',
+        MAX_IMPORT_HOT_TURNS_CAP,
       ),
       publicBatchTurns: optionalPositiveInt(
         rawLimits['publicBatchTurns'],
         'limits.publicBatchTurns',
+        MAX_IMPORT_PUBLIC_BATCH_TURNS_CAP,
       ),
       publicBatchMaxBytes: optionalPositiveInt(
         rawLimits['publicBatchMaxBytes'],
         'limits.publicBatchMaxBytes',
+        MAX_IMPORT_PUBLIC_BATCH_BYTES_CAP,
       ),
       maxTurnDisplayBytes: optionalPositiveInt(
         rawLimits['maxTurnDisplayBytes'],
         'limits.maxTurnDisplayBytes',
+        MAX_IMPORT_TURN_DISPLAY_BYTES_CAP,
       ),
       maxHotToolResultBytes: optionalPositiveInt(
         rawLimits['maxHotToolResultBytes'],
         'limits.maxHotToolResultBytes',
+        MAX_HOT_TOOL_RESULT_BYTES,
       ),
     };
   }
@@ -661,6 +693,15 @@ function isWriterFencedError(cause: unknown): boolean {
   );
 }
 
+function safeFailureCode(
+  candidate: string | undefined,
+  fallback: string,
+): string {
+  return candidate !== undefined && STABLE_ID_PATTERN.test(candidate)
+    ? candidate
+    : fallback;
+}
+
 function classifyFailureCode(cause: unknown): {
   readonly failureCode: string;
   readonly retryable: boolean;
@@ -669,11 +710,20 @@ function classifyFailureCode(cause: unknown): {
     return { failureCode: cause.code, retryable: false };
   }
   if (cause instanceof HostedSessionImportHttpError) {
-    return { failureCode: cause.remoteCode, retryable: true };
+    return {
+      failureCode: safeFailureCode(
+        cause.remoteCode,
+        'hosted_session_import_http_error',
+      ),
+      retryable: true,
+    };
   }
   if (cause instanceof ManagedSessionStoreHttpError) {
     return {
-      failureCode: cause.remoteCode || 'managed_session_store_error',
+      failureCode: safeFailureCode(
+        cause.remoteCode,
+        'managed_session_store_error',
+      ),
       retryable: true,
     };
   }
@@ -730,12 +780,26 @@ export interface HostedSessionImportController {
 }
 
 interface ActiveImportJob {
-  readonly importId: string;
+  readonly scopeKey: string;
   readonly claimGeneration: number;
   readonly abort: AbortController;
   readonly markShutdown: () => void;
   readonly markSuperseded: () => void;
   readonly done: Promise<void>;
+}
+
+function importScopeKey(request: {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly importId: string;
+}): string {
+  return JSON.stringify([
+    request.tenantId,
+    request.workspaceId,
+    request.sessionId,
+    request.importId,
+  ]);
 }
 
 export function registerHostedSessionImport(
@@ -749,7 +813,25 @@ export function registerHostedSessionImport(
   const heartbeatIntervalMs =
     options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const activeJobs = new Map<string, ActiveImportJob>();
+  // Bounded FIFO tombstones prevent a post-completion redelivery of the same
+  // (scope, claimGeneration) from reopening the sealed session.
+  const completedGenerations = new Map<string, number>();
   let closed = false;
+
+  const recordCompletedGeneration = (
+    scopeKey: string,
+    claimGeneration: number,
+  ): void => {
+    const existing = completedGenerations.get(scopeKey);
+    if (existing !== undefined && existing >= claimGeneration) return;
+    completedGenerations.delete(scopeKey);
+    completedGenerations.set(scopeKey, claimGeneration);
+    while (completedGenerations.size > MAX_COMPLETED_TOMBSTONES) {
+      const oldest = completedGenerations.keys().next().value;
+      if (oldest === undefined) break;
+      completedGenerations.delete(oldest);
+    }
+  };
 
   const runImportJob = async (
     request: ParsedImportStartRequest,
@@ -1105,6 +1187,10 @@ export function registerHostedSessionImport(
         },
         abort.signal,
       );
+      recordCompletedGeneration(
+        importScopeKey(request),
+        request.claimGeneration,
+      );
     } catch (error) {
       await stopHeartbeat();
       const stopReason = getStopReason();
@@ -1194,9 +1280,26 @@ export function registerHostedSessionImport(
         return;
       }
 
-      const jobKey = `${parsed.importId}:${parsed.claimGeneration}`;
+      const scopeKey = importScopeKey(parsed);
+      const jobKey = `${scopeKey}:${parsed.claimGeneration}`;
+      const completedGeneration = completedGenerations.get(scopeKey);
+      if (completedGeneration !== undefined) {
+        if (parsed.claimGeneration < completedGeneration) {
+          res.status(409).json({ code: 'import_claim_superseded' });
+          return;
+        }
+        if (parsed.claimGeneration === completedGeneration) {
+          res.status(202).json({
+            accepted: true,
+            importId: parsed.importId,
+            claimGeneration: parsed.claimGeneration,
+            deduplicated: true,
+          });
+          return;
+        }
+      }
       const sameImportJobs = [...activeJobs.values()].filter(
-        (job) => job.importId === parsed.importId,
+        (job) => job.scopeKey === scopeKey,
       );
       if (
         sameImportJobs.some(
@@ -1220,7 +1323,7 @@ export function registerHostedSessionImport(
         return;
       }
       const activeDistinctImports = new Set(
-        [...activeJobs.values()].map((job) => job.importId),
+        [...activeJobs.values()].map((job) => job.scopeKey),
       ).size;
       if (
         sameImportJobs.length === 0 &&
@@ -1256,7 +1359,7 @@ export function registerHostedSessionImport(
         finishOperation?.();
       });
       activeJobs.set(jobKey, {
-        importId: parsed.importId,
+        scopeKey,
         claimGeneration: parsed.claimGeneration,
         abort,
         markShutdown: () => {
