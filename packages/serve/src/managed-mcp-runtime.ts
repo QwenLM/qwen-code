@@ -318,9 +318,10 @@ export class ManagedMcpRuntime {
       readonly fingerprint: string;
     }
   >();
-  // Replayable settled results (raw resource/prompt reads and confirmed
-  // releases) are bounded independently of the tombstone ring so a flood of
-  // tool calls cannot discard a result HostedMcpSession still needs to persist.
+  // Replayable settled results (raw resource/prompt reads and settled
+  // `mcp-release` outcomes, including error settlements) are bounded
+  // independently of the tombstone ring so a flood of tool calls cannot
+  // discard a result HostedMcpSession still needs to persist.
   private readonly evictedReplays = new Map<
     string,
     {
@@ -1507,8 +1508,9 @@ export class ManagedMcpRuntime {
       // compare the original catalog and revalidate the same connection.
       if (this.isRecoverableConfigure(entry)) continue;
       // Preserve a compact fingerprint tombstone so retries never re-execute;
-      // confirmed `mcp-release` successes and raw resource/prompt operations
-      // keep their replay view in a separate bounded store so a flood of tool
+      // every settled `mcp-release` outcome (including error settlements such
+      // as `managed_mcp_binding_conflict`) and raw resource/prompt operation
+      // keeps its replay view in a separate bounded store so a flood of tool
       // calls cannot discard a result HostedMcpSession still needs to persist.
       const replayView =
         entry.kind === 'mcp-release' || entry.rawOperation

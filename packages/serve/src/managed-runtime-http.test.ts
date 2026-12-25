@@ -229,6 +229,42 @@ describe('managed-runtime-http', () => {
     expect(quotedProfileOnly.status).toBe(200);
     expect(JSON.parse(quotedProfileOnly.body)).toEqual({ body: { a: 1 } });
 
+    const escapedQuotedProfile = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      {
+        'content-type': 'application/json; profile="a\\"b;charset=latin1"',
+      },
+      '{"a":1}',
+    );
+    expect(escapedQuotedProfile.status).toBe(200);
+    expect(JSON.parse(escapedQuotedProfile.body)).toEqual({
+      body: { a: 1 },
+    });
+
+    const escapedQuotedCharset = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json; charset="utf\\-8"' },
+      '{"a":1}',
+    );
+    expect(escapedQuotedCharset.status).toBe(200);
+    expect(JSON.parse(escapedQuotedCharset.body)).toEqual({
+      body: { a: 1 },
+    });
+
+    const unterminatedQuote = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json; profile="a;charset=utf-8' },
+      '{"a":1}',
+    );
+    expect(unterminatedQuote.status).toBe(200);
+    expect(JSON.parse(unterminatedQuote.body)).toEqual({ body: null });
+
     const gzipped = await sendRaw(
       port,
       'POST',

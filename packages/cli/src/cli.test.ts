@@ -1365,6 +1365,13 @@ describe('runCliEntry', () => {
         const checkWorkerCached = async (args: string[]) => {
           enableSpy.mockClear();
           delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+          const worker =
+            args[0] === 'managed-runtime-worker'
+              ? mocks.runManagedRuntimeAttestationWorker
+              : mocks.runManagedRuntimeBootstrapWorker;
+          worker.mockImplementationOnce(() => {
+            expect(enableSpy).toHaveBeenCalledTimes(1);
+          });
           await runCliEntry(args);
           expect(enableSpy).toHaveBeenCalledTimes(1);
           expect(
