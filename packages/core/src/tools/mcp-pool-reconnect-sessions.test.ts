@@ -10,6 +10,7 @@
 import * as GenAiLib from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MCPServerConfig } from '../config/config.js';
+import type { LlmClient } from '../core/client.js';
 import {
   fake,
   fakeMcpToTool,
@@ -149,6 +150,37 @@ describe('a server whose connection is lost', () => {
     expect(fake.connects).toHaveLength(reached);
   });
 
+  it.each<[string, () => Promise<void>]>([
+    ['fails', () => Promise.reject(new Error('no chat'))],
+    ['hangs', () => new Promise(() => {})],
+  ])(
+    'is announced to the model of every session, also if that %s',
+    async (_, end) => {
+      const w = world({ reconnectDelayMs: DELAY });
+      const sessions = await connected(w, http('far'));
+      const seen: string[][] = [];
+      for (const session of sessions) {
+        vi.spyOn(session.config, 'getLlmClient').mockReturnValue({
+          setTools: () => {
+            seen.push(toolsOf(session));
+            return end();
+          },
+        } as unknown as LlmClient);
+      }
+
+      down('far');
+      await later();
+      expect(seen).toEqual([]);
+      up('far');
+      await eventually(() => expect(seen).toEqual([['far_v0'], ['far_v0']]));
+      const { length } = fake.connects;
+      await later();
+
+      expect(fake.connects).toHaveLength(length);
+      expect(seen).toHaveLength(2);
+    },
+  );
+
   it('comes back with the filters the session has by then', async () => {
     const w = world({ reconnectDelayMs: DELAY });
     const config = { ...http('far') } as MCPServerConfig;
@@ -209,6 +241,40 @@ describe('a server whose connection is lost', () => {
     expect(toolsOf(a!)).toEqual(['one_v0']);
   });
 
+  it.each([true, false])(
+    'answers a restart by hand during an attempt with its result (%s)',
+    async (works) => {
+      const w = world({ reconnectDelayMs: DELAY });
+      const [a, b] = await connected(w, http('far'));
+      const attempt = holdConnect('far');
+      drop('far');
+      await eventually(() => expect(fake.connects).toHaveLength(3));
+
+      let results: unknown;
+      void w.pool.restartByName('srv').then((all) => (results = all));
+      await settle();
+      expect(results).toBeUndefined();
+      if (works) attempt.open();
+      else attempt.fail();
+      await eventually(() => expect(results).toBeDefined());
+
+      expect(results).toEqual([
+        expect.objectContaining(
+          works
+            ? { restarted: true }
+            : {
+                restarted: false,
+                reason: expect.stringContaining('far is down'),
+              },
+        ),
+      ]);
+      await eventually(() =>
+        expect([toolsOf(a!), toolsOf(b!)]).toEqual([['far_v0'], ['far_v0']]),
+      );
+      expect(openTargets()).toEqual(['far', 'far']);
+    },
+  );
+
   it('is tried again after a restart by hand that failed', async () => {
     const w = world({ reconnectDelayMs: DELAY });
     const [a, b] = await connected(w, stdio('one'));
@@ -264,6 +330,22 @@ describe('a server that is down when a session starts', () => {
 
     expect(fake.connects).toEqual(['one']);
     expect(toolsOf(a!)).toEqual([]);
+  });
+
+  it('is connected later when a failed add at runtime had replaced it', async () => {
+    const { open } = world({ reconnectDelayMs: DELAY });
+    const a = open('a', { srv: http('far') });
+    await discover(a);
+    down('one');
+    unreachable.set('far', true);
+
+    await expect(add(a, 'one')).rejects.toThrow();
+    await later();
+    expect(toolsOf(a)).toEqual([]);
+    up('far');
+
+    await eventually(() => expect(toolsOf(a)).toEqual(['far_v0']));
+    expect(openTargets()).toEqual(['far']);
   });
 
   it('is not tried again when it was added at runtime and rolled back', async () => {

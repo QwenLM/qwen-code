@@ -68,6 +68,7 @@ import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
 import { isAuthError } from './mcp-retry.js';
+import { McpOAuthRefreshUnavailableError } from '../mcp/silent-oauth-client-provider.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -606,7 +607,7 @@ export class McpClientManager {
           resources: this.cliConfig.getResourceRegistry(),
         }),
         () => this.eventEmitter?.emit('mcp-client-update', this.clients),
-        (name) => this.restorePooledConnection(name),
+        (name) => this.reconnectPooled(name),
       );
     }
 
@@ -727,11 +728,54 @@ export class McpClientManager {
    * configuration says for the name again: the server the add had shadowed.
    */
   private restoreConfigured(name: string): void {
-    this.restorePooledConnection(name).catch((error) => {
+    this.restorePooledConnection(name).catch(async (error) => {
       debugLogger.error(
         `Restoring MCP server '${name}' after a failed add failed: ${redactMcpServerError(name, getErrorMessage(error))}`,
       );
+      const config = this.getEffectiveMcpServers()[name];
+      if (config && !(error instanceof BudgetExhaustedError)) {
+        await this.reconnectIfDown(name, config, error);
+      }
     });
+  }
+
+  /**
+   * Connecting a server through the pool failed. Has the pool try again when
+   * it may only be down: a remote server that nobody has to sign in to first.
+   * A command that does not start is usually wrong or missing.
+   */
+  private async reconnectIfDown(
+    name: string,
+    config: MCPServerConfig,
+    error: unknown,
+  ): Promise<void> {
+    // The shared pool is injected by the ACP daemon, where opening a local
+    // browser is invalid. Record the OAuth requirement so a mediated client
+    // can authenticate.
+    const needsLogin =
+      (await probeMcpServerForOAuth(name, config)) || isAuthError(error);
+    if (
+      hasNetworkTransport(config) &&
+      // There is a login; its token could not be refreshed just now.
+      (!needsLogin || error instanceof McpOAuthRefreshUnavailableError)
+    ) {
+      this.pooled?.reconnectLater(name, connectionIdOf(name, config));
+    }
+  }
+
+  /** The pool connects a server again that the session waits for. */
+  private async reconnectPooled(name: string): Promise<void> {
+    await this.restorePooledConnection(name);
+    // The model may have been told that the tools are gone. The sessions that
+    // follow this one do not wait for that.
+    this.cliConfig
+      .getLlmClient()
+      ?.setTools()
+      .catch((error) => {
+        debugLogger.error(
+          `Updating the model's tools after '${name}' reconnected failed: ${getErrorMessage(error)}`,
+        );
+      });
   }
 
   /**
@@ -1934,19 +1978,7 @@ export class McpClientManager {
               );
               return;
             }
-            // The shared pool is injected by the ACP daemon, where opening
-            // a local browser is invalid. Record the OAuth requirement so a
-            // mediated client can authenticate.
-            const needsLogin = await probeMcpServerForOAuth(name, config);
-            // A command that does not start is usually wrong or missing; a
-            // remote server may only be down.
-            if (
-              !needsLogin &&
-              !isAuthError(result.error) &&
-              hasNetworkTransport(config)
-            ) {
-              pooled.reconnectLater(name, connectionIdOf(name, config));
-            }
+            await this.reconnectIfDown(name, config, result.error);
             debugLogger.error(
               `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(result.error))}`,
             );

@@ -1150,6 +1150,11 @@ export class McpClient {
         applyConfigFilters: opts?.applyConfigFilters ?? true,
         resources,
       };
+      // A 2025-protocol client also counts as disconnected after an error that
+      // the listing recovered from. It would not report the real loss then.
+      if (this.pooled && !this.isDisconnecting) {
+        this.updateStatus(MCPServerStatus.CONNECTED);
+      }
       return { tools, prompts, resources };
     } catch (error) {
       // Same carrier as `connect()`'s catch: the manager swallows this error

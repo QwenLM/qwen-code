@@ -148,6 +148,8 @@ export class McpTransportPool {
    * of entries the pool has already given up. `drainAll` waits for them.
    */
   private readonly settling = new Set<Promise<unknown>>();
+  /** What the attempt of a per-session entry ended with: its error, if any. */
+  private readonly attempts = new WeakMap<PoolEntry, Promise<unknown>>();
   // Another attempt changes neither missing access nor a full budget.
   private readonly reconnects = new McpPoolReconnects(
     (error) => error instanceof BudgetExhaustedError || isAuthError(error),
@@ -432,15 +434,14 @@ export class McpTransportPool {
         const started = Date.now();
         try {
           // An entry that is still connecting has nothing to restart, and
-          // a second connect on its client would outlive both.
+          // a second connect on its client would outlive both. Its attempt
+          // tells whether the server can be reached.
           if (entry.currentState === 'spawning') {
-            return {
-              entryIndex: entry.entryIndex,
-              restarted: false,
-              reason: 'the server is still connecting',
-            };
+            const error = await this.attempts.get(entry);
+            if (error) throw error;
+          } else {
+            await entry.restart();
           }
-          await entry.restart();
           //
           // re-arm the drain timer if the restarted entry has no
           // subscribers. `doRestart` unconditionally cancels both
@@ -1178,8 +1179,10 @@ export class McpTransportPool {
     this.entries.set(id, entry);
     this.unpooledIds.add(id);
     // Until the attempt has connected, or has closed what it opened.
-    let settled: () => void = () => {};
-    this.track(new Promise<void>((resolve) => (settled = resolve)));
+    let settled: (error?: unknown) => void = () => {};
+    const attempt = new Promise<unknown>((resolve) => (settled = resolve));
+    this.attempts.set(entry, attempt);
+    this.track(attempt);
 
     const wait = this.trackWait(sessionId, options?.signal);
     // Gone from the pool and the budget within the abort itself.
@@ -1208,7 +1211,7 @@ export class McpTransportPool {
       // constructor registered, and evicts the entry through `onClosed`.
       this.evictEntry(id, entry);
       const closed = closeAttempt(entry, client, transport, handshake).then(
-        settled,
+        () => settled(err),
       );
       // Whoever gave the attempt up is told at once; nothing it holds
       // depends on the client having closed.

@@ -346,10 +346,29 @@ describe('a server with a stored login', () => {
       }
     },
   );
+
+  it('whose token cannot be refreshed when a session starts is connected later', async () => {
+    const { state, url } = await serve('2025');
+    Object.assign(tokens, {
+      credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
+      valid: null,
+      failure: 'transient',
+    });
+    state.refuse = () => 401;
+    const s = session({ httpUrl: url });
+    await s.connect();
+    await attempts();
+    expect(s.tools()).toEqual([]);
+
+    Object.assign(tokens, { valid: 't', failure: undefined });
+    state.refuse = () => undefined;
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 5000);
+  });
 });
 
 /**
- * A process on the 2025 protocol. The one that finds the marker file sends
+ * A process on the 2025 protocol that also writes a line which is no message
+ * while it is asked for its lists. The one that finds the marker file sends
  * its tools and exits while the other lists are still open.
  */
 const STDIO_SERVER = `
@@ -370,6 +389,7 @@ const STDIO_SERVER = `
           serverInfo: { name: 'test', version: '1' },
         }
       : lists[method];
+    if (method === 'tools/list') process.stdout.write('{"listing":"tools"}\\n');
     process.stdout.write(
       JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n',
       () => {

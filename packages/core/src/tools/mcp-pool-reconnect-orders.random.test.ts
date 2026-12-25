@@ -130,6 +130,15 @@ async function sequence(seed: number): Promise<string[]> {
     for (let i = 0; i < 300 && !condition(); i++) await settle();
     return condition();
   };
+  /** Whether attempts to connect come to an end. */
+  const quiet = async () => {
+    for (let i = 0; i < 50; i++) {
+      const { length } = fake.connects;
+      await settle();
+      if (fake.connects.length === length) return true;
+    }
+    return false;
+  };
 
   const serverStep = async () => {
     // What happens to a server reaches this side as an event of its own.
@@ -261,9 +270,9 @@ async function sequence(seed: number): Promise<string[]> {
     );
   }
   // The third session may still be on its way to another server.
-  const status = () => getMCPServerStatus('srv');
-  await until(() => status() === MCPServerStatus.CONNECTED);
+  check(await quiet(), 'attempts go on with nothing lost');
   await settlePool(pool);
+  const status = getMCPServerStatus('srv');
 
   if (!closed) {
     check(
@@ -283,17 +292,11 @@ async function sequence(seed: number): Promise<string[]> {
       `${session.id} shows a tool of a closed connection`,
     );
   }
-  check(
-    status() === MCPServerStatus.CONNECTED,
-    `the shared status is ${status()}`,
-  );
+  check(status === MCPServerStatus.CONNECTED, `the shared status is ${status}`);
   check(
     fake.live.size === pool.getSnapshot().total,
     `${fake.live.size} connections open, ${pool.getSnapshot().total} held`,
   );
-  const { length } = fake.connects;
-  await settle();
-  check(fake.connects.length === length, 'attempts go on with nothing lost');
 
   // Whoever leaves while servers are down leaves nothing behind.
   for (const target of TARGETS) unreachable.set(target, true);
@@ -302,9 +305,9 @@ async function sequence(seed: number): Promise<string[]> {
   for (const session of alive) await close(session);
   recover();
   await settlePool(pool);
-  const last = fake.connects.length;
+  const { length } = fake.connects;
   await settle();
-  check(fake.connects.length === last, 'attempts go on without a session');
+  check(fake.connects.length === length, 'attempts go on without a session');
   check(
     fake.live.size + fake.processes.size + pool.getSnapshot().total === 0,
     'connections are left at the end',
