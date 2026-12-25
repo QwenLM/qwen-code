@@ -1750,7 +1750,7 @@ function ManagedSessionsContent({
     if (requestFailureRef.current) {
       const composer = composerRef.current;
       if (
-        composer &&
+        typeof composer?.submit === 'function' &&
         (composer.getText() || composer.getReplyQuotes?.().length)
       ) {
         composer.submit();
