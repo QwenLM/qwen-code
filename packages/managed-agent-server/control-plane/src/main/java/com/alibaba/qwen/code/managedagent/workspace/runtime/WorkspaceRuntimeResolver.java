@@ -232,12 +232,20 @@ public final class WorkspaceRuntimeResolver {
         return authority.isExternal(binding);
     }
 
+    public boolean localTerminalEnabled() {
+        return webTerminal && measuredTools && !managedExtensions.isEnabled();
+    }
+
+    public boolean hasConfiguredMount(ContextBinding binding) {
+        return mounts.containsKey(new Storage(binding.getTenantId(), binding.getStorageId()));
+    }
+
     public boolean localTerminalCapable(SessionRecord session) {
         ContextBinding binding = session.workspace();
         if (binding == null) {
             return false;
         }
-        if (!webTerminal || !measuredTools || managedExtensions.isEnabled()) {
+        if (!localTerminalEnabled()) {
             return false;
         }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
@@ -584,7 +592,18 @@ public final class WorkspaceRuntimeResolver {
         if (configured != null) {
             return configured;
         }
-        Path root = authority.createdStorageRoot(binding.getTenantId(), binding.getStorageId());
+        return createdMount(authority.createdStorageRoot(binding.getTenantId(), binding.getStorageId()));
+    }
+
+    public boolean listMountAvailable(ContextBinding binding, Map<String, Path> roots) {
+        try {
+            return local && (hasConfiguredMount(binding) || createdMount(roots.get(binding.getStorageId())) != null);
+        } catch (RuntimeBrokerException unavailable) {
+            return false;
+        }
+    }
+
+    private static Mount createdMount(Path root) {
         if (root == null) {
             return null;
         }

@@ -219,9 +219,9 @@ public class WorkspaceStorageGuard {
         verify(binding.getTenantId(), binding.getStorageId(), binding.getCwdRelative(), true);
     }
 
-    public Path createdStorageRoot(String tenantId, String storageId) {
-        return createdRoots.resolve(tenantId, storageId, false);
-    }
+    public Path createdStorageRoot(String tenantId, String storageId) { return createdRoots.resolve(tenantId, storageId, false); }
+
+    Map<String, Path> listCreatedRoots(String tenant, List<String> storages) { return createdRoots.listRoots(tenant, storages); }
 
     Path verifiedRoot(ContextBinding binding) {
         if (!enabled) {
