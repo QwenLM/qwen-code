@@ -534,4 +534,128 @@ describe('createInboxManageAgent - eighth review regressions', () => {
     ).toBe(true);
     expect(h.state.settings.policies[0]?.name).toBe('Renamed dead');
   });
+
+  it('keeps a pending mode-upgrade proposal unchanged across repeated mining', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.mode = 'assist';
+    h.state.settings.instructions = '';
+    h.state.settings.policies = [
+      makePolicy({
+        id: 'p-mode-upgrade',
+        eventKinds: ['turn_completed'],
+        mode: 'observe',
+        instructions: '',
+        allowedActions: ['defer'],
+        allowedPlaybooks: [],
+      }),
+    ];
+    h.state.revision++;
+    for (let i = 1; i <= 3; i++) {
+      appendEpisode(h, `mode-${i}`, {
+        eventKind: 'turn_completed',
+        prSignals: [],
+        proposedAction: 'defer',
+        humanAction: 'accept',
+        outcome: 'completed',
+      });
+    }
+    const first = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const proposal = first.created.find(
+      (p) =>
+        p.kind === 'update_policy' && p.targetPolicyId === 'p-mode-upgrade',
+    );
+    expect(proposal?.draftPolicy?.mode).toBe('assist');
+    expect(proposal?.evidenceEpisodeIds).toHaveLength(3);
+    const second = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    expect(second.created).toEqual([]);
+    expect(second.skippedExisting).toBe(1);
+    expect(h.proposalService.get(proposal!.id).status).toBe('pending');
+  });
+
+  it('allows new live episodes to replace policy proposal evidence', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.mode = 'assist';
+    h.state.settings.instructions = '';
+    h.state.settings.policies = [];
+    h.state.revision++;
+    const appendAcceptedDefer = (id: string) => {
+      h.episodeStore.append({
+        id,
+        source: 'live',
+        workspaceId: 'ws-a',
+        correlationKey: `corr-${id}`,
+        eventKind: 'turn_completed',
+        prSignals: [],
+        sessionOwnership: 'developer',
+        hadActiveWatch: false,
+        proposedAction: 'defer',
+        humanAction: 'accept',
+        outcome: 'completed',
+        summary: id,
+        recordedAt: h.state.nowMs - 2_000,
+      });
+    };
+    for (let i = 1; i <= 4; i++) appendAcceptedDefer(`old-${i}`);
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const proposal = mined.created.find((p) => p.kind === 'create_policy');
+    expect(proposal?.draftPolicy?.allowedActions).toEqual(['defer']);
+    h.episodeStore.clear('ws-a');
+    for (let i = 1; i <= 4; i++) appendAcceptedDefer(`new-${i}`);
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Apply with rotated evidence',
+        payload: { proposalId: proposal!.id },
+      },
+      'ws-a',
+    );
+    expect(h.apply(preview).applied).toBe(true);
+    expect(
+      h.state.settings.policies.some(
+        (policy) => policy.id === proposal!.draftPolicy!.id,
+      ),
+    ).toBe(true);
+  });
+
+  it('accepts a full editedPolicy equal to the bound draft', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.mode = 'assist';
+    h.state.settings.instructions = '';
+    h.state.settings.policies = [];
+    h.state.revision++;
+    for (let i = 1; i <= 4; i++) {
+      appendEpisode(h, `full-${i}`, {
+        eventKind: 'turn_completed',
+        prSignals: [],
+        proposedAction: 'defer',
+        humanAction: 'accept',
+        outcome: 'completed',
+      });
+    }
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const proposal = mined.created.find((p) => p.kind === 'create_policy');
+    expect(proposal?.draftPolicy).toBeDefined();
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Apply identical draft edit',
+        payload: {
+          proposalId: proposal!.id,
+          editedPolicy: structuredClone(proposal!.draftPolicy!),
+        },
+      },
+      'ws-a',
+    );
+    expect(h.apply(preview).applied).toBe(true);
+    expect(
+      h.state.settings.policies.some(
+        (policy) => policy.id === proposal!.draftPolicy!.id,
+      ),
+    ).toBe(true);
+  });
 });

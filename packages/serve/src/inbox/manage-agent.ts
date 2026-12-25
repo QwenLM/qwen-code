@@ -1206,6 +1206,16 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     );
   }
 
+  function assertPolicyProposalEvidence(
+    target: InboxPolicyProposal,
+    cache?: Map<string, InboxEpisode[]>,
+  ) {
+    bad(
+      loadAllEpisodes([target.workspaceId], cache).length > 0,
+      'Proposal evidence is no longer available',
+    );
+  }
+
   function lookupExperience(id: string): InboxExperienceEntry | undefined {
     try {
       return deps.experienceStore.get(id);
@@ -1275,6 +1285,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         kind,
         targetPolicy,
         episodes,
+        evidenceEpisodeIds: targetProp.evidenceEpisodeIds,
         requireDefaultRuntime: true,
       });
       if (candidate !== draft) {
@@ -1290,7 +1301,9 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           kind: 'tighten_policy',
           targetPolicy: draft,
           episodes,
+          evidenceEpisodeIds: targetProp.evidenceEpisodeIds,
           requireDefaultRuntime: true,
+          allowSamePolicy: true,
         });
       }
     } catch (error) {
@@ -1587,8 +1600,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           targetProp.status === 'pending',
           'Inbox proposal is no longer pending',
         );
-        assertProposalEvidence(targetProp, episodeCache);
         if (targetProp.kind === 'experience_candidate') {
+          assertProposalEvidence(targetProp, episodeCache);
           bad(
             rawPayload['editedPolicy'] === undefined,
             'editedPolicy is not allowed for experience proposals',
@@ -1657,6 +1670,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           };
           break;
         }
+        assertPolicyProposalEvidence(targetProp, episodeCache);
         let editedPolicy: InboxAgentPolicy | undefined;
         if (rawPayload['editedPolicy'] !== undefined) {
           const patchRes = editedPolicyPatchSchema.safeParse(
@@ -1692,6 +1706,14 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         const validationEpisodes = loadAllEpisodes(
           [targetProp.workspaceId],
           episodeCache,
+        );
+        const existingTarget =
+          targetProp.kind === 'create_policy'
+            ? undefined
+            : cur.policies.find((p) => p.id === targetProp.targetPolicyId);
+        bad(
+          !existingTarget || !samePolicyState(existingTarget, candidatePolicy),
+          'Policy already matches the proposed state',
         );
         const targetPolicy = assertPolicyProposalReady(
           targetProp,
@@ -2153,7 +2175,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
                 targetPolicy,
                 loadAllEpisodes([targetProp.workspaceId], episodeCache),
               );
-              assertProposalEvidence(targetProp, episodeCache);
+              assertPolicyProposalEvidence(targetProp, episodeCache);
             } else {
               assertProposalEvidence(targetProp, episodeCache);
               const de = targetProp.draftExperience;

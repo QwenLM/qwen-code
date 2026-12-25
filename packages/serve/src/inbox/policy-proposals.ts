@@ -583,6 +583,7 @@ function collectWorkspaceCandidates(
           target,
           undefined,
           episodes,
+          { evidenceEpisodeIds: draft.evidenceEpisodeIds },
         )
       ) {
         droppedFps.add(proposalFingerprint(draft));
@@ -952,6 +953,7 @@ export function createInboxPolicyProposalService(
                   isWorkspaceVisible: deps.isWorkspaceVisible,
                   targetPolicy,
                   episodes,
+                  evidenceEpisodeIds: proposal.evidenceEpisodeIds,
                 });
               } catch {
                 stale = true;
@@ -1029,6 +1031,7 @@ export function createInboxPolicyProposalService(
               isWorkspaceVisible: deps.isWorkspaceVisible,
               targetPolicy: target,
               episodes,
+              evidenceEpisodeIds: proposal.evidenceEpisodeIds,
             });
           } catch {
             const { snoozeUntil: _s, ...rest } = proposal;
@@ -1290,6 +1293,7 @@ export function createInboxPolicyProposalService(
                 isWorkspaceVisible: deps.isWorkspaceVisible,
                 targetPolicy: target,
                 episodes: liveEpisodes,
+                evidenceEpisodeIds: draft.evidenceEpisodeIds,
               });
             } catch {
               continue;
@@ -1672,6 +1676,7 @@ export function createInboxPolicyProposalService(
         targetPolicy: previousPolicy ?? undefined,
         episodes: validationEpisodes,
         requireDefaultRuntime: options?.requireDefaultRuntime === true,
+        evidenceEpisodeIds: existing.evidenceEpisodeIds,
       });
       const nextSettings: InboxAgentSettings = {
         ...cfg,
@@ -1711,13 +1716,7 @@ export function createInboxPolicyProposalService(
           'Proposal replay changed; review and confirm again',
         );
       }
-      const liveEpisodeIds = new Set(
-        validationEpisodes.map((episode) => episode.id),
-      );
-      if (
-        existing.evidenceEpisodeIds.length === 0 ||
-        existing.evidenceEpisodeIds.some((id) => !liveEpisodeIds.has(id))
-      ) {
+      if (validationEpisodes.length === 0) {
         throw new InboxProposalError(
           409,
           'Proposal evidence is no longer available',

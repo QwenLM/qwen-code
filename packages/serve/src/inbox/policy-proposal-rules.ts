@@ -467,10 +467,7 @@ export const isActionSupported = (
     (a !== 'archive_session' || s.session.archive === 'on_completion')) ||
   (a === 'dispatch_playbook' &&
     playbooks.some((pb) => ALLOWED_PLAYBOOKS.has(pb))) ||
-  (a === 'create_session' &&
-    s.executionModelServiceId === undefined &&
-    s.session.allowCreate &&
-    !s.session.useWorktree);
+  (a === 'create_session' && s.session.allowCreate && !s.session.useWorktree);
 export function hasAutoGrant(
   settings: InboxAgentSettings,
   ws: string,
@@ -525,7 +522,9 @@ export interface AssertDraftPolicyNoEscalationInput {
   requireEffectiveActions?: boolean;
   requireEpisodeMatch?: boolean;
   requireDefaultRuntime?: boolean;
+  allowSamePolicy?: boolean;
   episodes?: readonly InboxEpisode[];
+  evidenceEpisodeIds?: readonly string[];
 }
 function deny(cond: boolean, msg: string): void {
   if (cond) throw new InboxProposalError(403, msg);
@@ -544,7 +543,9 @@ export function assertDraftPolicyNoEscalation(
     requireEffectiveActions = true,
     requireEpisodeMatch = true,
     requireDefaultRuntime = false,
+    allowSamePolicy = false,
     episodes,
+    evidenceEpisodeIds,
   } = input;
   deny(
     !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
@@ -584,6 +585,12 @@ export function assertDraftPolicyNoEscalation(
     d.mode === 'automatic' && !hasAutoGrant(cur, ws, d),
     'Draft policy cannot escalate mode above assist without prior automatic grant',
   );
+  if (t && kind !== 'create_policy' && !allowSamePolicy) {
+    deny(
+      policySemanticallyEqual(d, t),
+      'Draft policy must change the target policy',
+    );
+  }
   const retained = kind === 'create_policy' ? undefined : (retainedPolicy ?? t);
   const retainedActions = new Set(retained?.allowedActions ?? []);
   const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
@@ -594,11 +601,16 @@ export function assertDraftPolicyNoEscalation(
       a !== 'create_session' ||
       (cur.session.strategy ?? 'prefer_existing') !== 'existing_only' ||
       (episodes === undefined && requireEffectiveActions);
+    const createRuntimeAllowed =
+      a !== 'create_session' ||
+      cur.executionModelServiceId === undefined ||
+      (episodes === undefined && requireEffectiveActions);
     const currentlySupported =
       a === 'archive_session'
         ? cur.session.archive === 'on_completion'
         : isActionSupported(a, cur, d.allowedPlaybooks) &&
           createStrategyAllowed &&
+          createRuntimeAllowed &&
           (!requireDefaultRuntime ||
             a !== 'create_session' ||
             (cur.session.strategy ?? 'prefer_existing') === 'new_per_case');
@@ -670,7 +682,11 @@ export function assertDraftPolicyNoEscalation(
       t,
       undefined,
       episodes,
-      { requireMatchedEpisode: requireEpisodeMatch, requireDefaultRuntime },
+      {
+        requireMatchedEpisode: requireEpisodeMatch,
+        requireDefaultRuntime,
+        evidenceEpisodeIds,
+      },
     )
   ) {
     deny(
@@ -722,7 +738,12 @@ function actionApplicableToEpisode(
           (strategy === 'new_per_case' && ep.sessionOwnership === 'developer'))
       );
     case 'dispatch_playbook':
-      return actionablePr && ep.sessionOwnership === 'agent_private';
+      return (
+        actionablePr &&
+        (ep.sessionOwnership === 'agent_private' ||
+          (ep.sessionOwnership === 'developer' &&
+            ep.proposedAction === 'dispatch_playbook'))
+      );
     default:
       return true;
   }
@@ -943,6 +964,21 @@ export function buildTightenCandidate(
     policy,
   );
 }
+function policySemanticallyEqual(
+  a: InboxAgentPolicy,
+  b: InboxAgentPolicy,
+): boolean {
+  const normalize = (p: InboxAgentPolicy) => ({
+    ...p,
+    workspaceIds: uniqSorted(p.workspaceIds),
+    eventKinds: uniqSorted(p.eventKinds),
+    prSignals: p.prSignals ? uniqSorted(p.prSignals) : p.prSignals,
+    allowedActions: uniqSorted(p.allowedActions),
+    allowedPlaybooks: uniqSorted(p.allowedPlaybooks),
+  });
+  return isDeepStrictEqual(normalize(a), normalize(b));
+}
+
 function derivePolicyId(
   parts: unknown[],
   existingIds: ReadonlySet<string>,
@@ -1073,6 +1109,14 @@ export function buildPositiveCandidate(
     )
   )
     return undefined;
+  const plannedCovered = policyScopeCovers(
+    plannedSettings,
+    g.workspaceId,
+    g,
+    desiredMode,
+    actions,
+    playbooks,
+  );
   const evidenceEpisodeIds = dom.episodes
     .map((ep) => ep.id)
     .slice(0, MAX_EXPERIENCE_EVIDENCE_IDS);
@@ -1122,6 +1166,14 @@ export function buildPositiveCandidate(
       allowedActions: mergedActions,
       allowedPlaybooks: mergedPbs,
     };
+    if (policySemanticallyEqual(draftPolicy, updatable)) continue;
+    if (
+      plannedCovered &&
+      !plannedSettings.policies.some((policy) =>
+        policySemanticallyEqual(policy, draftPolicy),
+      )
+    )
+      continue;
     if (
       excludedFps.has(
         proposalFingerprint({
@@ -1136,12 +1188,23 @@ export function buildPositiveCandidate(
     if (
       !candidatePolicyActionsAreEffective(
         'update_policy',
+        settings,
+        g.workspaceId,
+        draftPolicy,
+        updatable,
+        { actions, playbooks },
+        workspaceEpisodes,
+        { evidenceEpisodeIds },
+      ) ||
+      !candidatePolicyActionsAreEffective(
+        'update_policy',
         plannedSettings,
         g.workspaceId,
         draftPolicy,
         updatable,
         { actions, playbooks },
         workspaceEpisodes,
+        { evidenceEpisodeIds },
       )
     )
       continue;
@@ -1178,6 +1241,14 @@ export function buildPositiveCandidate(
     allowedActions: actions,
     allowedPlaybooks: playbooks,
   };
+  if (plannedCovered) {
+    if (
+      !plannedSettings.policies.some((policy) =>
+        policySemanticallyEqual(policy, draftPolicy),
+      )
+    )
+      return undefined;
+  }
   if (
     excludedFps.has(
       proposalFingerprint({
@@ -1197,6 +1268,7 @@ export function buildPositiveCandidate(
       undefined,
       undefined,
       workspaceEpisodes,
+      { evidenceEpisodeIds },
     )
   )
     return undefined;
