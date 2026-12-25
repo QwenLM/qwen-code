@@ -234,6 +234,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
                             List.of("WebShellWorkspaceFileReadRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileSaveController.SaveRequest.class,
+                            List.of("WebShellWorkspaceFileSaveRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.UploadQueryRequest.class,
                             List.of("WebShellWorkspaceFileUploadQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.QueryResult.class,
@@ -1877,6 +1879,12 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/workspaces/files/read")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\",\"cwdRelative\":\".\",\"path\":\"a.txt\",\"expectedScopeRevision\":\"old\"}");
+        exchange(drift, "webShellWorkspaceFilesSave", 409,
+                post(WEB_SHELL + "/workspaces/files/save").header(TENANT, workspaceTenant).principal(actor),
+                """
+                {"workspaceId":"ws-default","cwdRelative":".","path":"a.txt","expectedScopeRevision":"%s",
+                 "expectedSha256":"%s","text":"updated","uploadId":"%s"}
+                """.formatted("a".repeat(64), "b".repeat(64), UUID.randomUUID()));
         exchange(drift, "webShellWorkspaceFilesUpload", 409,
                 post(WEB_SHELL + "/workspaces/files/upload")
                         .header(TENANT, workspaceTenant).principal(actor)

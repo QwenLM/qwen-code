@@ -13,6 +13,7 @@ import {
   isUnverifiableIdentityError,
   openNoFollow,
 } from '../utils/no-follow-open.js';
+import { resetUsageCoverageIndexCacheForTesting } from './usage-coverage-index.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
@@ -46,6 +47,7 @@ const historyCache = new Map<string, IncrementalUsageHistoryEntry>();
 
 export function resetPersistedUsageHistoryIncrementalCacheForTesting(): void {
   historyCache.clear();
+  resetUsageCoverageIndexCacheForTesting();
 }
 
 function fileStamp(st: fs.BigIntStats): string {
