@@ -56,6 +56,10 @@ export interface PrSuggestionFillTracker {
     expand?: () => void,
   ): boolean;
   track(record: PrSuggestionFillRecord): void;
+  untrack(
+    record: PrSuggestionFillRecord,
+    previous?: PrSuggestionFillRecord | null,
+  ): void;
   syncDraft(
     text: string,
     scope: PrSuggestionFillScope | string | undefined,
@@ -211,6 +215,23 @@ export function matchesPrFillScope(
   return true;
 }
 
+function sameFillRecord(
+  a: PrSuggestionFillRecord | null | undefined,
+  b: PrSuggestionFillRecord,
+): boolean {
+  return Boolean(
+    a &&
+      a.owner === b.owner &&
+      a.key === b.key &&
+      a.kind === b.kind &&
+      a.prompt === b.prompt &&
+      a.sessionId === b.sessionId &&
+      a.workspaceCwd === b.workspaceCwd &&
+      a.prUrl === b.prUrl &&
+      a.prHeadSha === b.prHeadSha,
+  );
+}
+
 function normalizePrBase(base: string): string {
   return base
     .toLowerCase()
@@ -222,18 +243,48 @@ function normalizePrBase(base: string): string {
 function prFillExplicitIds(text: string): string[] {
   const ids: string[] = [];
   const re =
-    /((?:https?:\/\/)?(?:www\.)?[^\s/]{1,255}\/[^\s/]{1,255}\/[^\s/]{1,255})\/pull\/(\d+)/gi;
+    /((?:https?:\/\/)?(?:www\.)?[A-Za-z0-9][^\s/]{0,254}\/[^\s/]{1,255}\/[^\s/]{1,255})\/pull\/(\d+)/gi;
   for (const m of text.matchAll(re)) {
     ids.push(`${normalizePrBase(m[1])}#${Number(m[2])}`);
   }
   return ids;
 }
 
-function prFillShorthandNumbers(text: string): number[] {
+function prFillRepoShorthands(
+  text: string,
+): Array<{ repo: string; number: number }> {
+  const out: Array<{ repo: string; number: number }> = [];
+  for (const m of text.matchAll(
+    /([\w.-]{1,255})\/([\w.-]{1,255})\/pull\/(\d+)/g,
+  )) {
+    out.push({
+      repo: `${m[1]}/${m[2]}`.toLowerCase(),
+      number: Number(m[3]),
+    });
+  }
+  for (const m of text.matchAll(/([\w.-]{1,255})\/([\w.-]{1,255})#(\d+)/g)) {
+    out.push({
+      repo: `${m[1]}/${m[2]}`.toLowerCase(),
+      number: Number(m[3]),
+    });
+  }
+  return out;
+}
+
+function prFillBareNumbers(text: string): number[] {
   const nums: number[] = [];
-  const re =
-    /\bpull\/(\d+)|\bPR\s*#?(\d+)|\bPR-(\d+)|\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi;
-  for (const m of text.matchAll(re)) {
+  for (const m of text.matchAll(/\bpull\/(\d+)/g)) {
+    if (
+      m.index >= 2 &&
+      text[m.index - 1] === '/' &&
+      !/\s/.test(text[m.index - 2])
+    )
+      continue;
+    nums.push(Number(m[1]));
+  }
+  const otherRe =
+    /\b(?:pulls|merge_requests)\/(\d+)|\bPR\s*#?(\d+)|\bPR-(\d+)|\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi;
+  for (const m of text.matchAll(otherRe)) {
     nums.push(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
   }
   return nums;
@@ -272,11 +323,19 @@ export function isDerivedFromPrSuggestionFill(
       // Explicit links compare host, repository and number together.
       mentionsOther = explicitIds.some((id) => id !== recordId);
     } else {
-      // No explicit host link: number-only shorthand fallback (bare #N is
-      // ambiguous with issue numbers and job names, so it is not a PR ref).
-      const numbers = prFillShorthandNumbers(submittedText);
-      mentionsRecord = mentionsRecord || numbers.includes(recordNumber);
-      mentionsOther = numbers.some((n) => n !== recordNumber);
+      // Repo-qualified shorthands compare repo and number; bare shorthands
+      // compare number only. Plain #N stays issue-like and is not a PR ref.
+      const recordOwnerRepo = recordBase.split('/').slice(-2).join('/');
+      for (const ref of prFillRepoShorthands(submittedText)) {
+        if (ref.repo === recordOwnerRepo && ref.number === recordNumber) {
+          mentionsRecord = true;
+        } else {
+          mentionsOther = true;
+        }
+      }
+      const bare = prFillBareNumbers(submittedText);
+      mentionsRecord = mentionsRecord || bare.includes(recordNumber);
+      mentionsOther = mentionsOther || bare.some((n) => n !== recordNumber);
     }
     // The draft is about a different PR only when it references another PR
     // without still referencing the filled one (intact prompt or kept URL).
@@ -409,6 +468,19 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       writeStoredLastFill(lastFill);
     },
 
+    untrack(record, previous = null) {
+      const scope: PrSuggestionFillScope = {
+        sessionId: record.sessionId,
+        workspaceCwd: record.workspaceCwd,
+      };
+      if (sameFillRecord(readStoredLastFill(scope), record)) {
+        writeStoredLastFill(previous, scope);
+      }
+      if (sameFillRecord(lastFill, record)) {
+        lastFill = previous;
+      }
+    },
+
     syncDraft(text, scopeOrSessionId, workspaceCwd) {
       if (text.trim() !== '') return;
       const scope: PrSuggestionFillScope =
@@ -450,13 +522,14 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       return () => {
         if (committed) return;
         committed = true;
-        writeStoredLastFill(null, record);
-        if (
-          lastFill &&
-          matchesPrFillScope(lastFill, scope) &&
-          lastFill.owner === target.owner &&
-          lastFill.key === target.key
-        ) {
+        const recordScope: PrSuggestionFillScope = {
+          sessionId: record.sessionId,
+          workspaceCwd: record.workspaceCwd,
+        };
+        if (sameFillRecord(readStoredLastFill(recordScope), record)) {
+          writeStoredLastFill(null, recordScope);
+        }
+        if (sameFillRecord(lastFill, record)) {
           lastFill = null;
         }
         if (handledListeners.size > 0) {

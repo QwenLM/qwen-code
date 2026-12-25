@@ -527,8 +527,14 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       isShellMode: () => false,
       focus: () => undefined,
     } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
-    // Mimic selectFollowupChip: commits the editor draft synchronously on return.
-    const submit = vi.fn((_prompt: string, commit: () => void) => {
+    // Like handleSubmit + selectFollowupChip: snapshot fill commit at submit
+    // start, then run the editor draft commit synchronously on return.
+    let capturedAdmission: (() => void) | undefined;
+    const submit = vi.fn((prompt: string, commit: () => void) => {
+      capturedAdmission = tracker.prepareSubmit(prompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      });
       commit();
       return true;
     });
@@ -569,42 +575,102 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         (area.nextElementSibling as HTMLButtonElement).click();
       });
       expect(submit).toHaveBeenCalledWith(retargeted, expect.any(Function));
-      expect(decideInboxCase).not.toHaveBeenCalled();
-      expect(readInboxAckMap()).toEqual({});
-      // Admission of the retargeted prompt must still skip the original PR.
-      tracker.prepareSubmit(retargeted, {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      })?.();
+      expect(capturedAdmission).toBeUndefined();
+      expect(tracker.getLastFill()).toBeNull();
       expect(decideInboxCase).not.toHaveBeenCalled();
       expect(readInboxAckMap()).toEqual({});
 
-      // 2) Send the intact details prompt: no sync before admission, sync at it.
+      // Let FollowupSuggestions' microtask firing guard reset.
+      await act(async () => {});
+
+      // 2) Send the intact details prompt: editor commit ran and cleared the
+      // tracked record, but no sync happens until admission commit runs.
       act(() => {
         stage.host
           .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
           .click();
       });
       area = document.querySelector('textarea')!;
-      const intact = area.value;
       act(() => {
         (area.nextElementSibling as HTMLButtonElement).click();
       });
+      expect(capturedAdmission).toBeDefined();
+      expect(tracker.getLastFill()).toBeNull();
       expect(decideInboxCase).not.toHaveBeenCalled();
       expect(readInboxAckMap()).toEqual({});
 
-      const commitAdmission = tracker.prepareSubmit(intact, {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
-      expect(commitAdmission).toBeDefined();
-      await act(async () => commitAdmission!());
+      await act(async () => capturedAdmission!());
       expect(readInboxAckMap()[inboxId]).toBeDefined();
       expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith('case-123', {
         choice: 'cancel',
         revision: 1,
         expectedHead: HEAD_A,
       });
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('restores previous fill when a details submit is rejected by the editor', async () => {
+    const pr = makePr(123, PR_A_URL, HEAD_A);
+    const { client, decideInboxCase } = createInboxClient([]);
+    const tracker = createPrSuggestionFillTracker();
+    let draft = '';
+    const editor = {
+      getText: () => draft,
+      insertText: (chunk: string) => {
+        draft += chunk;
+      },
+      isShellMode: () => false,
+      focus: () => undefined,
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const submit = vi.fn((_prompt: string, _commit: () => void) => false);
+    const stage = mountStage();
+    try {
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr)}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+        />,
+      );
+      act(() => {
+        stage.host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="ci"]',
+          )!
+          .click();
+      });
+      const previous = tracker.getLastFill()!;
+      expect(previous).not.toBeNull();
+
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr)}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+          details
+          submit={submit}
+        />,
+      );
+      act(() => {
+        stage.host
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+          .click();
+      });
+      const area = document.querySelector('textarea')!;
+      act(() => {
+        (area.nextElementSibling as HTMLButtonElement).click();
+      });
+      expect(submit).toHaveBeenCalled();
+      expect(tracker.getLastFill()).toBe(previous);
+      expect(decideInboxCase).not.toHaveBeenCalled();
     } finally {
       stage.cleanup();
     }

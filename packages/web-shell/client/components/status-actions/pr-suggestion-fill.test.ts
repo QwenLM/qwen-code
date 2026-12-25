@@ -289,6 +289,13 @@ describe('isDerivedFromPrSuggestionFill', () => {
         fixCiRecord,
       ),
     ).toBe(true);
+    // Same-PR scheme-less URL inside parentheses still matches.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, '(github.com/org/repo/pull/42)'),
+        fixCiRecord,
+      ),
+    ).toBe(true);
     // Explicit PR shorthands (not bare #N) to a different PR must not match.
     for (const shorthand of [
       'PR 99',
@@ -297,6 +304,9 @@ describe('isDerivedFromPrSuggestionFill', () => {
       'PR-99',
       'merge request 99',
       'pull/424',
+      'org/repo#99',
+      'other/repo/pull/42',
+      'x/y#42',
     ]) {
       expect(
         isDerivedFromPrSuggestionFill(
@@ -326,13 +336,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
     }
     // Bare #N is ambiguous with issue numbers / job names and must not veto a
     // draft that otherwise matches the fill's boilerplate lines.
-    for (const issueish of [
-      '#42',
-      '#99',
-      'org/repo#99',
-      'Fixes issue #45',
-      'build (#2)',
-    ]) {
+    for (const issueish of ['#42', '#99', 'Fixes issue #45', 'build (#2)']) {
       expect(
         isDerivedFromPrSuggestionFill(
           fixCiRecord.prompt.replaceAll(PR_URL, issueish),
@@ -605,6 +609,32 @@ describe('createPrSuggestionFillTracker', () => {
       }),
     ).toBeUndefined();
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('committing an older fill does not wipe a newer fill sharing owner and key', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const recordA: PrSuggestionFillRecord = { ...fixCiRecord, kind: 'ci' };
+    const recordB: PrSuggestionFillRecord = {
+      ...fixCiRecord,
+      kind: 'review',
+      prompt: `Review changes for ${PR_URL}\nCheck tests before merging.`,
+    };
+    tracker.track(recordA);
+    const commitA = tracker.prepareSubmit(recordA.prompt, {
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+    });
+    expect(commitA).toBeDefined();
+    // User tracks a newer action for the same PR before A is admitted.
+    tracker.track(recordB);
+    commitA!();
+    expect(tracker.getLastFill()).toBe(recordB);
+    expect(
+      tracker.prepareSubmit(recordB.prompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      }),
+    ).toBeDefined();
   });
 });
 
