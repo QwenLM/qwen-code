@@ -375,7 +375,7 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
             repo: metaResult.meta.repoSlug,
             prNumber,
           };
-          currentHeadSha = metaResult.meta.headSha;
+          currentHeadSha = metaResult.meta.headSha.toLowerCase();
         }
 
         const cached = await readCachedPrReviewGuide(
@@ -512,7 +512,10 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
           return;
         }
 
-        const meta: WorkspaceGitHubPrReviewGuideMeta = metaResult.meta;
+        const meta: WorkspaceGitHubPrReviewGuideMeta = {
+          ...metaResult.meta,
+          headSha: metaResult.meta.headSha.toLowerCase(),
+        };
         const cacheKey: PrReviewGuideCacheKey = {
           workspaceId: runtime.workspaceId,
           host: meta.host,

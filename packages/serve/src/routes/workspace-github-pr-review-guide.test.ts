@@ -939,4 +939,48 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(res.status).toBe(503);
     expect(generateFn).not.toHaveBeenCalled();
   });
+
+  it('normalizes uppercase metadata headSha so explicit queries and meta reads agree', async () => {
+    const upperSha = HEAD_SHA_1.toUpperCase();
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const { app, fetchMeta } = createApp({
+      runtimes: [primary],
+      fetchMeta: async () => makeMeta({ headSha: upperSha }),
+    });
+
+    const post = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(post.status).toBe(200);
+    expect(post.body).toMatchObject({
+      status: 'ready',
+      stale: false,
+      currentHeadSha: HEAD_SHA_1,
+    });
+    expect(post.body.guide.headSha).toBe(HEAD_SHA_1);
+
+    for (const suffix of [
+      `?repo=QwenLM/qwen-code&headSha=${upperSha}`,
+      `?repo=QwenLM/qwen-code&headSha=${HEAD_SHA_1}`,
+      '',
+    ]) {
+      const get = await request(app).get(
+        `/workspaces/${primary.workspaceId}/github/prs/42/review-guide${suffix}`,
+      );
+      expect(get.status).toBe(200);
+      expect(get.body).toMatchObject({
+        status: 'ready',
+        stale: false,
+        cached: true,
+        currentHeadSha: HEAD_SHA_1,
+      });
+    }
+    expect(fetchMeta).toHaveBeenCalled();
+    expect(generateFn).toHaveBeenCalledTimes(1);
+  });
 });
