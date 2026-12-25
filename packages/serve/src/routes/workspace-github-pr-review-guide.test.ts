@@ -404,6 +404,7 @@ describe('workspace-github-pr-review-guide routes', () => {
   });
 
   it('coalesces concurrent POST requests for the same (workspace, host, repo, prNumber, headSha) via single-flight dedup', async () => {
+    let capturedSignal: AbortSignal | undefined;
     let releaseGeneration!: () => void;
     let markStarted!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -416,6 +417,7 @@ describe('workspace-github-pr-review-guide routes', () => {
       _prompt: string,
       signal: AbortSignal,
     ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent> {
+      capturedSignal = signal;
       markStarted();
       await gate;
       if (signal.aborted) return;
@@ -442,10 +444,13 @@ describe('workspace-github-pr-review-guide routes', () => {
 
     // Supertest requests are lazy until `.then(...)` is invoked; kick off all
     // three concurrently before awaiting the started barrier.
-    const req1 = request(app)
+    const req1Test = request(app)
       .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
-      .send({})
-      .then((res) => res);
+      .send({});
+    const req1 = req1Test.then(
+      (res) => res,
+      () => undefined,
+    );
     const req2 = request(app)
       .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
       .send({})
@@ -457,6 +462,12 @@ describe('workspace-github-pr-review-guide routes', () => {
 
     await started;
 
+    // Aborting one of three subscribers must not cancel the shared generation.
+    req1Test.abort();
+    await req1;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(capturedSignal?.aborted).toBe(false);
+
     // A concurrent GET sees `inFlight: true`.
     const statusDuringFlight = await request(app).get(
       `/workspaces/${primary.workspaceId}/github/prs/42/review-guide?repo=QwenLM/qwen-code&headSha=${HEAD_SHA_1}`,
@@ -465,12 +476,11 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(statusDuringFlight.body.inFlight).toBe(true);
 
     releaseGeneration();
-    const [r1, r2, r3] = await Promise.all([req1, req2, req3]);
-    expect(r1.status).toBe(200);
+    const [r2, r3] = await Promise.all([req2, req3]);
     expect(r2.status).toBe(200);
     expect(r3.status).toBe(200);
-    expect(r1.body.guide).toEqual(r2.body.guide);
     expect(r2.body.guide).toEqual(r3.body.guide);
+    expect(r2.body.guide?.headSha).toBe(HEAD_SHA_1);
     expect(generateFn).toHaveBeenCalledTimes(1);
     expect(fetchFiles).toHaveBeenCalledTimes(1);
   });
