@@ -6,7 +6,6 @@
 
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,16 +15,15 @@ import request from 'supertest';
 import { afterEach, expect, it } from 'vitest';
 import { createInboxCaseStore, type InboxCase } from '../inbox/case-store.js';
 import { InboxEvents } from '../inbox/events.js';
+import { listenForInboxTest } from '../inbox/inbox-fixtures.test-helper.js';
 import { registerInboxAgentCaseRoutes } from './inbox-agent-cases.js';
 const base = '/daemon/inbox/agent/cases';
 const headers = { Authorization: 'Bearer test', 'x-gate': 'yes' };
 let dir: string;
-const servers: Server[] = [];
 afterEach(() => {
-  while (servers.length) servers.pop()!.close();
   rmSync(dir, { recursive: true, force: true });
 });
-function setup(
+async function setup(
   onDecision?: (decision?: {
     caseId: string;
     workspaceId: string;
@@ -83,7 +81,7 @@ function setup(
       else res.sendStatus(401);
     },
   });
-  const http = request(app);
+  const http = request(await listenForInboxTest(app));
   const body = {
     revision: c.revision,
     decisionId: c.decision!.id,
@@ -95,7 +93,7 @@ function setup(
   return { access, http, body, id, post, postTo, store, signal };
 }
 it('gates requests and rechecks visibility on every endpoint', async () => {
-  const { access, http, id, post, body } = setup();
+  const { access, http, id, post, body } = await setup();
   await http.get(base).expect(401).expect('Cache-Control', 'no-store');
   await http.get(base).set('x-gate', 'yes').expect(403);
   await http
@@ -114,7 +112,7 @@ it('gates requests and rechecks visibility on every endpoint', async () => {
     .expect(503, { error: 'Inbox cases unavailable' });
 });
 it('paginates visible cases and rejects malformed filters', async () => {
-  const { http, id } = setup();
+  const { http, id } = await setup();
   const get = (query: string) => http.get(`${base}?${query}`).set(headers);
   const first = await get('limit=1').expect(200);
   expect(first.body.items[0].id).toBe(id);
@@ -132,7 +130,7 @@ it('paginates visible cases and rejects malformed filters', async () => {
     await get(query).expect(400);
 });
 it('accepts one tab only and never reuses the proposal revision', async () => {
-  const { post, body, access, store, id, http } = setup();
+  const { post, body, access, store, id, http } = await setup();
   access.revision++;
   await post(body).expect(409);
   access.revision--;
@@ -153,7 +151,7 @@ it('accepts one tab only and never reuses the proposal revision', async () => {
   ]);
 });
 it('rejects stale approvals but allows cancel or retry, including held cases without a decision', async () => {
-  const { post, postTo, body, access, store, id, signal } = setup();
+  const { post, postTo, body, access, store, id, signal } = await setup();
   const other = store.list().items.find((c) => c.id !== id)!;
   const otherAnalysis = store.analyze(other.id, other.revision);
   const stale = store.propose(
@@ -241,7 +239,9 @@ it('rejects stale approvals but allows cancel or retry, including held cases wit
 });
 it('reports explicit retry decisions with their workspace and correlation', async () => {
   const seen: Array<Record<string, unknown> | undefined> = [];
-  const { post, body, id, store } = setup((decision) => seen.push(decision));
+  const { post, body, id, store } = await setup((decision) =>
+    seen.push(decision),
+  );
   const expected = store.get(id).case;
   await post({ revision: body.revision, choice: 'retry' }).expect(200);
   expect(seen.at(-1)).toMatchObject({
@@ -252,7 +252,7 @@ it('reports explicit retry decisions with their workspace and correlation', asyn
   });
 });
 it('only accepts scoped redirects and forces a new decision', async () => {
-  const { post, body } = setup();
+  const { post, body } = await setup();
   await post({ ...body, sessionId: 'local' }).expect(400);
   await post({ ...body, extra: true }).expect(400);
   const redirect = { ...body, choice: 'redirect' };
@@ -269,7 +269,7 @@ it.each([
 ] as const)(
   'keeps stale approval blocked but consumes %s',
   async (choice, state) => {
-    const { post, body, access } = setup();
+    const { post, body, access } = await setup();
     access.revision++;
     await post({ ...body, choice: 'accept' }).expect(409);
     const result = (await post({ ...body, choice }).expect(200)).body;
@@ -285,7 +285,7 @@ it.each([
 );
 
 it('cancels stale proposals and human-review cases without a decision', async () => {
-  const { post, body, access, http, store } = setup();
+  const { post, body, access, http, store } = await setup();
   access.revision++;
   await post(body).expect(409);
   const cancelled = await post({ ...body, choice: 'cancel' }).expect(200);
@@ -316,7 +316,7 @@ it('cancels stale proposals and human-review cases without a decision', async ()
 });
 
 it('keeps the baseline case wire shape without a manual flag', async () => {
-  const { http, id, store, signal } = setup();
+  const { http, id, store, signal } = await setup();
   const held = store.ingest(
     {
       ...signal,
@@ -360,7 +360,7 @@ it.each([
   ['defer', 'deferred'],
   ['cancel', 'cancelled'],
 ])('consumes %s without dispatch', async (choice, state) => {
-  const { post, body, store, id } = setup();
+  const { post, body, store, id } = await setup();
   const result = (await post({ ...body, choice }).expect(200)).body;
   expect(result.state).toBe(state);
   if (choice !== 'cancel') {
@@ -490,11 +490,7 @@ async function setupHeadGuardedClient(historySize = 0) {
       return sawLiveAttention ? 'current' : 'unavailable';
     },
   });
-  const server = app.listen(0);
-  servers.push(server);
-  await new Promise<void>((resolve) =>
-    server.once('listening', () => resolve()),
-  );
+  const server = await listenForInboxTest(app);
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const client = new DaemonClient({ baseUrl, token: 'test' });
   return { client, ingestPr, store, inboxOnlyUpdate };
