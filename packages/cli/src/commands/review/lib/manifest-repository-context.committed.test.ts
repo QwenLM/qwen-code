@@ -62,7 +62,8 @@ const expectedManifest = {
       paths: ['packages/web-shell/client/**'],
       relatedPaths: [
         'packages/web-shell/client/adapters/**',
-        'packages/web-shell/client/completions/**',
+        'packages/web-shell/client/completions/slashCompletion.ts',
+        'packages/web-shell/client/completions/sendCompletion.ts',
         'packages/web-shell/client/hooks/**',
       ],
     },
@@ -102,8 +103,10 @@ const relatedPathSentinels: Readonly<Record<string, string>> = {
   'packages/core/src/config/**': 'packages/core/src/config/config.ts',
   'packages/web-shell/client/adapters/**':
     'packages/web-shell/client/adapters/types.ts',
-  'packages/web-shell/client/completions/**':
+  'packages/web-shell/client/completions/slashCompletion.ts':
     'packages/web-shell/client/completions/slashCompletion.ts',
+  'packages/web-shell/client/completions/sendCompletion.ts':
+    'packages/web-shell/client/completions/sendCompletion.ts',
   'packages/web-shell/client/hooks/**':
     'packages/web-shell/client/hooks/useMessages.ts',
 };

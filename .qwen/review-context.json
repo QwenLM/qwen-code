@@ -36,7 +36,8 @@
       "paths": ["packages/web-shell/client/**"],
       "relatedPaths": [
         "packages/web-shell/client/adapters/**",
-        "packages/web-shell/client/completions/**",
+        "packages/web-shell/client/completions/slashCompletion.ts",
+        "packages/web-shell/client/completions/sendCompletion.ts",
         "packages/web-shell/client/hooks/**"
       ]
     },
