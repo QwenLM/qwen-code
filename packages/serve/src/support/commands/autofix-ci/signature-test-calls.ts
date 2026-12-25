@@ -342,7 +342,7 @@ function maskForBraceScan(source: string): string {
 
 function flattenTypeBraces(text: string): string {
   let out = text;
-  for (let n = 0; n < 4; n++) {
+  for (let n = 0; n < 16; n++) {
     const next = out.replace(/\{[^{}]*\}/g, '()');
     if (next === out) break;
     out = next;
@@ -423,13 +423,18 @@ function frameKindBeforeBrace(
   masked: string,
   braceIndex: number,
   parentKind: string,
+  lastClassPos: number,
 ): string {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
-  // A class header longer than the narrow window still names the body.
+  // A class header longer than the narrow window still names the body; the
+  // tracked keyword position avoids rescanning a fixed window per brace.
   let classBefore = before;
-  if (!/\bclass\b/.test(classBefore) && braceIndex > 400) {
-    const wide = masked.slice(Math.max(0, braceIndex - 2048), braceIndex - 400);
-    if (/\bclass\b/.test(wide)) classBefore = wide + before;
+  if (
+    !/\bclass\b/.test(classBefore) &&
+    lastClassPos >= 0 &&
+    braceIndex - lastClassPos <= 4096
+  ) {
+    classBefore = masked.slice(lastClassPos, braceIndex);
   }
   // Braces inside generic constraints or heritage call arguments must not
   // hide the class keyword from the body classification.
@@ -492,8 +497,17 @@ export function prepareSourceLines(
     block: { startLine: number; endLine: number; closed: boolean };
   }> = [];
   let line = 1;
+  let lastClassPos = -1;
   for (let i = 0; i < masked.length; i++) {
     const ch = masked[i]!;
+    if (
+      ch === 'c' &&
+      masked.startsWith('class', i) &&
+      !/[\w$]/.test(masked[i - 1] ?? ' ') &&
+      !/[\w$]/.test(masked[i + 5] ?? ' ')
+    ) {
+      lastClassPos = i;
+    }
     if (ch === '\n') {
       line++;
       continue;
@@ -507,7 +521,12 @@ export function prepareSourceLines(
           i,
           stack[stack.length - 1]!.kind,
         ),
-        kind: frameKindBeforeBrace(masked, i, stack[stack.length - 1]!.kind),
+        kind: frameKindBeforeBrace(
+          masked,
+          i,
+          stack[stack.length - 1]!.kind,
+          lastClassPos,
+        ),
         closed: false,
       });
       continue;
