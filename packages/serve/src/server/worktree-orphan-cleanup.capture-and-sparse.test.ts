@@ -9,10 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {
-  readWorktreeSnapshotMeta,
-  restoreWorktreeSnapshot,
-} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { readWorktreeSnapshotMeta } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   checkoutChangeDigestForTesting,
   executeWorktreeCleanup,
@@ -27,7 +24,7 @@ describe('executeWorktreeCleanup — capture races, sparse checkout and ownershi
   let repoParent: string;
   let repoRoot: string;
   let caseSensitiveFilesystem: boolean;
-  const { archives, archiveMetas, planFor, editAtCaptureStart, carriedPlan } =
+  const { archives, archiveMetas, planFor, editAtCaptureStart } =
     useOrphanCleanupFixture({
       onState: (state) => {
         repoParent = state.repoParent;
