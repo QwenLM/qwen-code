@@ -93,7 +93,7 @@ public class Session {
      */
     public void start() throws SessionControlException {
         // A live CLI discovers SDK servers only once, during its first initialization.
-        if (mcp != null && transport.isAvailable()) {
+        if (mcp != null && !mcp.isClosed() && transport.isAvailable()) {
             return;
         }
         try {
@@ -103,6 +103,7 @@ public class Session {
             }
             if (mcp != null) {
                 mcp.close();
+                mcp = null;
             }
             mcp = servers.length == 0 ? null : new McpRuntime(transport, servers);
             String request = CLIControlRequest.create(new CLIControlInitializeRequest()).toString();
@@ -113,6 +114,7 @@ public class Session {
         } catch (Exception e) {
             if (mcp != null) {
                 mcp.close();
+                mcp = null;
             }
             if (servers.length > 0) {
                 try {
@@ -132,8 +134,10 @@ public class Session {
      */
     public void close() throws SessionControlException {
         try {
-            if (mcp != null) {
-                mcp.close();
+            McpRuntime active = mcp;
+            mcp = null;
+            if (active != null) {
+                active.close();
             }
             transport.close();
         } catch (Exception e) {
@@ -216,7 +220,7 @@ public class Session {
      */
     public void resumeSession(String sessionId) throws SessionControlException {
         if (StringUtils.isNotBlank(sessionId)) {
-            if (mcp != null && transport.isAvailable() && !sessionId.equals(getSessionId())) {
+            if (mcp != null && !mcp.isClosed() && transport.isAvailable() && !sessionId.equals(getSessionId())) {
                 close();
             }
             transport.getTransportOptions().setResumeSessionId(sessionId);
@@ -358,6 +362,9 @@ public class Session {
             if (active != null || e.getCause() instanceof TimeoutException || e.getCause() instanceof InterruptedException) {
                 if (active != null) {
                     active.close();
+                    if (mcp == active) {
+                        mcp = null;
+                    }
                 }
                 try {
                     transport.close();

@@ -303,6 +303,10 @@ final class McpRuntime {
         return workers.awaitTermination(seconds, TimeUnit.SECONDS);
     }
 
+    synchronized boolean isClosed() {
+        return workers.isShutdown();
+    }
+
     synchronized void close() {
         cancelAll();
         deadlines.shutdownNow();

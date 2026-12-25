@@ -109,6 +109,44 @@ class McpRuntimeTest {
     }
 
     @Test
+    void closedRuntimeIsReinitializedEvenWhenTransportStaysAvailable() throws Exception {
+        Wire sticky = new Wire() {
+            @Override
+            public void close() {
+                closedSignal.countDown();
+            }
+
+            @Override
+            public void inputWaitForMultiLine(String message, Function<String, Boolean> read) {
+                if ("user".equals(JSON.parseObject(message).getString("type"))) {
+                    assertFalse(read.apply(call("echo").toJSONString()));
+                    try {
+                        assertEquals("hello", result().getJSONArray("content").getJSONObject(0).getString("text"));
+                    } catch (InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                    assertTrue(read.apply("{'type':'result','subtype':'success','is_error':false}"));
+                    return;
+                }
+                super.inputWaitForMultiLine(message, read);
+            }
+        };
+        server.tool("echo", "Echo", schema, args -> args.getString("value"));
+        Session session = new Session(sticky, server);
+        try {
+            assertEquals(1, sticky.handshakes);
+            session.resumeSession("new");
+            assertEquals(2, sticky.handshakes);
+            session.close();
+            session.start();
+            assertEquals(3, sticky.handshakes);
+            session.sendPrompt("ping", new com.alibaba.qwen.code.cli.session.event.consumers.SessionEventSimpleConsumers());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
     void switchingSessionClearsOldSystemMessage() throws Exception {
         Wire sessions = new Wire() {
             @Override

@@ -5,8 +5,11 @@ import com.alibaba.qwen.code.cli.transport.TransportOptions;
 import com.alibaba.qwen.code.cli.utils.MyConcurrentUtils;
 import com.alibaba.qwen.code.cli.utils.Timeout;
 
+import java.io.Closeable;
 import java.io.EOFException;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -49,8 +52,10 @@ public class ProcessTransport implements Transport {
     protected final Consumer<String> errorHandler;
 
     static final long STARTUP_SECONDS = 25;
+    Timeout startupTimeout = new Timeout(STARTUP_SECONDS, TimeUnit.SECONDS);
     private final ReentrantLock writeLock = new ReentrantLock();
     private final AtomicBoolean reading = new AtomicBoolean(false);
+    private final Set<ProcessHandle> trackedDescendants = ConcurrentHashMap.newKeySet();
 
     /**
      * Constructs a new ProcessTransport with default options.
@@ -100,8 +105,8 @@ public class ProcessTransport implements Transport {
     @Override
     public void start() throws IOException {
         TransportOptionsAdapter transportOptionsAdapter = new TransportOptionsAdapter(transportOptions);
-        this.turnTimeout = transportOptionsAdapter.getHandledTransportOptions().getTurnTimeout();
-        this.messageTimeout = transportOptionsAdapter.getHandledTransportOptions().getMessageTimeout();
+        Timeout nextTurnTimeout = transportOptionsAdapter.getHandledTransportOptions().getTurnTimeout();
+        Timeout nextMessageTimeout = transportOptionsAdapter.getHandledTransportOptions().getMessageTimeout();
 
         String[] commandArgs = transportOptionsAdapter.buildCommandArgs();
         log.debug("trans to command args: {}", transportOptionsAdapter);
@@ -120,74 +125,143 @@ public class ProcessTransport implements Transport {
             processEnv.putAll(env);
         }
 
-        if (stdout != null) {
-            stdout.drain();
-            stdout = null;
+        Process nextProcess = processBuilder.start();
+        Output previousStdout = clearStdout();
+        this.turnTimeout = nextTurnTimeout;
+        this.messageTimeout = nextMessageTimeout;
+        process = nextProcess;
+        trackedDescendants.clear();
+        trackDescendants(nextProcess);
+        processInput = new BufferedWriter(new OutputStreamWriter(nextProcess.getOutputStream(), StandardCharsets.UTF_8));
+        processOutput = new BufferedReader(new InputStreamReader(nextProcess.getInputStream(), StandardCharsets.UTF_8));
+        processError = new BufferedReader(new InputStreamReader(nextProcess.getErrorStream(), StandardCharsets.UTF_8));
+        startErrorReading(nextProcess, processError);
+        if (previousStdout != null) {
+            previousStdout.drain();
         }
-        process = processBuilder.start();
-        processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
-        processOutput = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-        processError = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8));
-        startErrorReading();
     }
 
     /** {@inheritDoc} */
     @Override
     public void close() throws IOException {
         // Signal EOF before terminating a launcher (e.g. qwen.cmd) that owns CLI children.
-        try (BufferedReader output = processOutput; BufferedReader error = processError) {
-            try {
-                // A blocked pipe writer holds the BufferedWriter lock. Stop the child first in that case.
-                if (writeLock.tryLock()) {
-                    try {
-                        if (processInput != null) {
-                            processInput.close();
-                        }
-                    } finally {
-                        writeLock.unlock();
+        Process current = process;
+        BufferedReader output = processOutput;
+        BufferedReader error = processError;
+        boolean forced = false;
+        try {
+            // A blocked pipe writer holds the BufferedWriter lock. Stop the child first in that case.
+            if (writeLock.tryLock()) {
+                try {
+                    if (processInput != null) {
+                        processInput.close();
                     }
-                } else if (process != null && process.isAlive()) {
-                    process.descendants().forEach(ProcessHandle::destroyForcibly);
-                    process.toHandle().destroyForcibly();
+                } finally {
+                    writeLock.unlock();
+                }
+            } else if (current != null) {
+                forced = true;
+                forceDestroyTree(current);
+            }
+        } finally {
+            try {
+                if (stdout != null || (current != null && current.isAlive())) {
+                    output().drain();
                 }
             } finally {
                 try {
-                    if (stdout != null || (process != null && process.isAlive())) {
-                        output().drain();
+                    if (current != null && !forced) {
+                        stopProcess(current);
                     }
                 } finally {
-                    if (process != null && process.isAlive()) {
-                        stopProcess();
+                    if (current != null) {
+                        // Close raw pipes without synchronizing on BufferedReader monitors held by blocked readers.
+                        closeQuietly(current.getInputStream());
+                        closeQuietly(current.getErrorStream());
+                    } else if (stdout == null) {
+                        closeQuietly(output);
+                        closeQuietly(error);
                     }
                 }
             }
         }
     }
 
-    private void stopProcess() {
-        List<ProcessHandle> children = process.descendants().collect(Collectors.toList());
+    private void trackDescendants(Process target) {
+        if (target != null && target.isAlive()) {
+            target.descendants().forEach(trackedDescendants::add);
+        }
+    }
+
+    private void forceDestroyTree(Process target) {
+        trackDescendants(target);
+        trackedDescendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+        if (target.isAlive()) {
+            target.toHandle().destroyForcibly();
+            try {
+                target.waitFor(500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void stopProcess(Process target) {
+        trackDescendants(target);
+        List<ProcessHandle> children = trackedDescendants.stream().collect(Collectors.toList());
         try {
-            if (process.waitFor(3, TimeUnit.SECONDS) && children.stream().noneMatch(ProcessHandle::isAlive)) {
+            if (target.isAlive()) {
+                if (target.waitFor(3, TimeUnit.SECONDS) && children.stream().noneMatch(ProcessHandle::isAlive)) {
+                    return;
+                }
+                trackDescendants(target);
+                children = trackedDescendants.stream().collect(Collectors.toList());
+                children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroy);
+                target.destroy();
+                target.waitFor(500, TimeUnit.MILLISECONDS);
+            } else if (children.stream().anyMatch(ProcessHandle::isAlive)) {
+                children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroy);
+                for (ProcessHandle child : children) {
+                    if (child.isAlive()) {
+                        try {
+                            child.onExit().get(500, TimeUnit.MILLISECONDS);
+                        } catch (ExecutionException | TimeoutException ignored) {
+                            // Fall through to forcible termination below.
+                        }
+                    }
+                }
+            } else {
                 return;
             }
-            children.addAll(process.descendants().collect(Collectors.toList()));
-            children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroy);
-            process.destroy();
-            process.waitFor(500, TimeUnit.MILLISECONDS);
             for (ProcessHandle child : children) {
                 if (child.isAlive()) {
                     child.destroyForcibly();
                 }
             }
-            if (process.isAlive()) {
-                process.waitFor(500, TimeUnit.MILLISECONDS);
+            if (target.isAlive()) {
+                target.waitFor(500, TimeUnit.MILLISECONDS);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
             children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
-            if (process.isAlive()) {
-                process.destroyForcibly();
+            if (target.isAlive()) {
+                target.destroyForcibly();
+                try {
+                    target.waitFor(500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+
+    private static void closeQuietly(Closeable closeable) {
+        if (closeable != null) {
+            try {
+                closeable.close();
+            } catch (IOException ignored) {
+                // Best-effort cleanup during close.
             }
         }
     }
@@ -203,10 +277,11 @@ public class ProcessTransport implements Transport {
         private final ArrayBlockingQueue<Object> lines = new ArrayBlockingQueue<>(64);
         private volatile boolean draining;
 
-        Output(BufferedReader source) {
+        Output(BufferedReader source, Runnable onLine) {
             Thread reader = new Thread(() -> {
                 try {
                     for (String line = source.readLine(); line != null; line = source.readLine()) {
+                        onLine.run();
                         if (!draining) {
                             lines.put(line);
                         }
@@ -220,6 +295,8 @@ public class ProcessTransport implements Transport {
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                } finally {
+                    closeQuietly(source);
                 }
             }, "sdk-cli-stdout");
             reader.setDaemon(true);
@@ -247,9 +324,16 @@ public class ProcessTransport implements Transport {
 
     private volatile Output stdout;
 
+    private synchronized Output clearStdout() {
+        Output previous = stdout;
+        stdout = null;
+        return previous;
+    }
+
     private synchronized Output output() {
         if (stdout == null) {
-            stdout = new Output(processOutput);
+            Process current = process;
+            stdout = new Output(processOutput, () -> trackDescendants(current));
         }
         return stdout;
     }
@@ -283,7 +367,8 @@ public class ProcessTransport implements Transport {
 
     @Override
     public void exchangeControl(String message, Function<String, Boolean> callback, boolean initialize) throws IOException {
-        readUntil(message, callback, Long.MAX_VALUE, initialize ? TimeUnit.SECONDS.toNanos(STARTUP_SECONDS) : Long.MAX_VALUE, () -> false);
+        long limit = initialize ? startupTimeout.getUnit().toNanos(startupTimeout.getValue()) : Long.MAX_VALUE;
+        readUntil(message, callback, Long.MAX_VALUE, limit, () -> false);
     }
 
     private void readUntil(String message, Function<String, Boolean> callback, long perMessage, long limit, BooleanSupplier toolRunning) throws IOException {
@@ -325,6 +410,7 @@ public class ProcessTransport implements Transport {
     @Override
     public void inputNoWaitResponse(String message) throws IOException {
         log.debug("input message to process: {}", message);
+        trackDescendants(process);
         BufferedWriter writer = processInput;
         writeLock.lock();
         try {
@@ -336,14 +422,15 @@ public class ProcessTransport implements Transport {
         }
     }
 
-    private void startErrorReading() {
+    private void startErrorReading(Process target, BufferedReader errorReader) {
         MyConcurrentUtils.asyncRun(() -> {
             try {
                 for (;;) {
-                    final String line = processError.readLine();
+                    final String line = errorReader.readLine();
                     if (line == null) {
                         break;
                     }
+                    trackDescendants(target);
                     if (errorHandler != null) {
                         try {
                             MyConcurrentUtils.runAndWait(() -> errorHandler.accept(line), messageTimeout);
@@ -354,6 +441,8 @@ public class ProcessTransport implements Transport {
                 }
             } catch (IOException e) {
                 log.warn("Failed read error {}, caused by {}", e.getMessage(), e.getCause(), e);
+            } finally {
+                closeQuietly(errorReader);
             }
         }, (e, t) -> log.warn("read error {}", t.getMessage(), t));
     }
