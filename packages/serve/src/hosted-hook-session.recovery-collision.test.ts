@@ -504,11 +504,12 @@ it.each(['started', 'lost', 'resumed', 'reacquired'] as const)(
 it('waits for the Worker to stop a cancelled Hook during a Runtime recovery', async () => {
   started = 'running';
   cancelReply = 'running';
-  collisions = { 'hook-status': 1 };
   const cancel = new AbortController();
   beforeAnswer = (kind) => {
     if (kind === 'hook-execute') cancel.abort();
   };
+  // The status reads wait as long as before, although the cancel is confirmed.
+  holdClaim('hook-status', 150_000);
 
   await expect(
     hooks.fire(
@@ -519,7 +520,7 @@ it('waits for the Worker to stop a cancelled Hook during a Runtime recovery', as
     ),
   ).resolves.toMatchObject({ continue: false });
   expect(count(received, 'hook-cancel')).toBe(1);
-  expect(count(received, 'hook-status')).toBe(2);
+  expect(count(forwarded, 'hook-status')).toBe(1);
   expect(execution()).toMatchObject({ execution: 'settled', reason: null });
 });
 
