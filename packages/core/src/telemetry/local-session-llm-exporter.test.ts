@@ -117,6 +117,15 @@ function createRuntimeConfig(
   };
 }
 
+async function initLocalTelemetry(dir: string): Promise<void> {
+  await initializeTelemetry(
+    createRuntimeConfig({
+      getTelemetryEnabled: () => false,
+      getLocalSessionTraceDir: () => dir,
+    }),
+  );
+}
+
 describe('local-session-llm-exporter', () => {
   const dirsToCleanup: string[] = [];
 
@@ -230,90 +239,57 @@ describe('local-session-llm-exporter', () => {
 
   it('maps OTEL_TRACES_SAMPLER env settings and wraps with local LLM capture', () => {
     const traceId = '1'.repeat(32);
-    const cases: Array<{
-      env: NodeJS.ProcessEnv;
-      llm: SamplingDecision;
-      nonLlm: SamplingDecision;
-    }> = [
-      {
-        env: { OTEL_TRACES_SAMPLER: 'always_on' },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: { OTEL_TRACES_SAMPLER: 'always_off' },
-        llm: SamplingDecision.RECORD,
-        nonLlm: SamplingDecision.NOT_RECORD,
-      },
-      {
-        env: {
-          OTEL_TRACES_SAMPLER: 'traceidratio',
-          OTEL_TRACES_SAMPLER_ARG: '0',
-        },
-        llm: SamplingDecision.RECORD,
-        nonLlm: SamplingDecision.NOT_RECORD,
-      },
-      {
-        env: {
-          OTEL_TRACES_SAMPLER: 'traceidratio',
-          OTEL_TRACES_SAMPLER_ARG: '1',
-        },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: {
+    const sampled = SamplingDecision.RECORD_AND_SAMPLED;
+    const recorded = SamplingDecision.RECORD;
+    const off = SamplingDecision.NOT_RECORD;
+    const cases: Array<
+      [NodeJS.ProcessEnv, SamplingDecision, SamplingDecision]
+    > = [
+      [{ OTEL_TRACES_SAMPLER: 'always_on' }, sampled, sampled],
+      [{ OTEL_TRACES_SAMPLER: 'always_off' }, recorded, off],
+      [
+        { OTEL_TRACES_SAMPLER: 'traceidratio', OTEL_TRACES_SAMPLER_ARG: '0' },
+        recorded,
+        off,
+      ],
+      [
+        { OTEL_TRACES_SAMPLER: 'traceidratio', OTEL_TRACES_SAMPLER_ARG: '1' },
+        sampled,
+        sampled,
+      ],
+      [
+        {
           OTEL_TRACES_SAMPLER: 'traceidratio',
           OTEL_TRACES_SAMPLER_ARG: 'invalid',
         },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: { OTEL_TRACES_SAMPLER: 'traceidratio' },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: { OTEL_TRACES_SAMPLER: 'parentbased_always_off' },
-        llm: SamplingDecision.RECORD,
-        nonLlm: SamplingDecision.NOT_RECORD,
-      },
-      {
-        env: {
+        sampled,
+        sampled,
+      ],
+      [{ OTEL_TRACES_SAMPLER: 'traceidratio' }, sampled, sampled],
+      [{ OTEL_TRACES_SAMPLER: 'parentbased_always_off' }, recorded, off],
+      [
+        {
           OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
           OTEL_TRACES_SAMPLER_ARG: '0',
         },
-        llm: SamplingDecision.RECORD,
-        nonLlm: SamplingDecision.NOT_RECORD,
-      },
-      {
-        env: {
+        recorded,
+        off,
+      ],
+      [
+        {
           OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
           OTEL_TRACES_SAMPLER_ARG: '1',
         },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: { OTEL_TRACES_SAMPLER: 'parentbased_always_on' },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: {},
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
-      {
-        env: { OTEL_TRACES_SAMPLER: 'unknown' },
-        llm: SamplingDecision.RECORD_AND_SAMPLED,
-        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
-      },
+        sampled,
+        sampled,
+      ],
+      [{ OTEL_TRACES_SAMPLER: 'parentbased_always_on' }, sampled, sampled],
+      [{}, sampled, sampled],
+      [{ OTEL_TRACES_SAMPLER: 'unknown' }, sampled, sampled],
     ];
-    for (const testCase of cases) {
+    for (const [env, expectedLlm, expectedNonLlm] of cases) {
       const sampler = new LocalLlmRecordingSampler(
-        createEnvConfiguredOtelSampler(testCase.env),
+        createEnvConfiguredOtelSampler(env),
       );
       const llm = sampler.shouldSample(
         otelContext.active(),
@@ -331,8 +307,8 @@ describe('local-session-llm-exporter', () => {
         {},
         [],
       );
-      expect(llm.decision).toBe(testCase.llm);
-      expect(nonLlm.decision).toBe(testCase.nonLlm);
+      expect(llm.decision).toBe(expectedLlm);
+      expect(nonLlm.decision).toBe(expectedNonLlm);
     }
   });
 
@@ -689,12 +665,7 @@ describe('local-session-llm-exporter', () => {
   it('skips managed side-query spans without standard llm request attributes', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-side-'));
     dirsToCleanup.push(dir);
-    await initializeTelemetry(
-      createRuntimeConfig({
-        getTelemetryEnabled: () => false,
-        getLocalSessionTraceDir: () => dir,
-      }),
-    );
+    await initLocalTelemetry(dir);
     const tracer = trace.getTracer('qwen-code');
     const span = tracer.startSpan('qwen-code.llm_request', {
       kind: SpanKind.CLIENT,
@@ -720,12 +691,7 @@ describe('local-session-llm-exporter', () => {
     const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
     process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = '32';
     try {
-      await initializeTelemetry(
-        createRuntimeConfig({
-          getTelemetryEnabled: () => false,
-          getLocalSessionTraceDir: () => dir,
-        }),
-      );
+      await initLocalTelemetry(dir);
       const sessionId = '12345678-1234-4123-8123-1234567890ab';
       const executionId = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
       const promptId = 'p'.repeat(64);
@@ -784,12 +750,7 @@ describe('local-session-llm-exporter', () => {
     const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
     process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = '8';
     try {
-      await initializeTelemetry(
-        createRuntimeConfig({
-          getTelemetryEnabled: () => false,
-          getLocalSessionTraceDir: () => dir,
-        }),
-      );
+      await initLocalTelemetry(dir);
       const { span } = startLLMRequestSpanWithContext(
         'mock-model',
         'prompt-short',
@@ -825,12 +786,7 @@ describe('local-session-llm-exporter', () => {
   it('normalizes local failureReason consistently with span attributes', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-reason-'));
     dirsToCleanup.push(dir);
-    await initializeTelemetry(
-      createRuntimeConfig({
-        getTelemetryEnabled: () => false,
-        getLocalSessionTraceDir: () => dir,
-      }),
-    );
+    await initLocalTelemetry(dir);
 
     const rawSecret = 'raw upstream error sk-secret-12345';
     const invalid = startLLMRequestSpanWithContext(
@@ -909,12 +865,7 @@ describe('local-session-llm-exporter', () => {
     const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
     process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = '8';
     try {
-      await initializeTelemetry(
-        createRuntimeConfig({
-          getTelemetryEnabled: () => false,
-          getLocalSessionTraceDir: () => dir,
-        }),
-      );
+      await initLocalTelemetry(dir);
       const failures: Array<{
         executionId: string;
         errorType?: string;
@@ -1003,12 +954,7 @@ describe('local-session-llm-exporter', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-sdk-'));
     dirsToCleanup.push(dir);
 
-    await initializeTelemetry(
-      createRuntimeConfig({
-        getTelemetryEnabled: () => false,
-        getLocalSessionTraceDir: () => dir,
-      }),
-    );
+    await initLocalTelemetry(dir);
     expect(isTelemetrySdkInitialized()).toBe(true);
     const nonLlmSpan = trace.getTracer('test').startSpan('qwen-code.tool_call');
     expect(nonLlmSpan.isRecording()).toBe(false);

@@ -101,20 +101,8 @@ function makeStats(
       totals: bucket,
       sources: {
         main: bucket,
-        hook: makeBucket({
-          total: 0,
-          success: 0,
-          prompt: 0,
-          candidates: 0,
-          cached: 0,
-        }),
-        compression: makeBucket({
-          total: 0,
-          success: 0,
-          prompt: 0,
-          candidates: 0,
-          cached: 0,
-        }),
+        hook: makeBucket(EMPTY_BUCKET_COUNTS),
+        compression: makeBucket(EMPTY_BUCKET_COUNTS),
       },
       models: [
         {
@@ -124,18 +112,66 @@ function makeStats(
           metrics: bucket,
         },
       ],
-      overflow: makeBucket({
-        total: 0,
-        success: 0,
-        prompt: 0,
-        candidates: 0,
-        cached: 0,
-      }),
+      overflow: makeBucket(EMPTY_BUCKET_COUNTS),
       recent: [],
       modelBreakdownOmitted: false,
       samplesTruncated: true,
     },
     ...overrides,
+  };
+}
+
+const EMPTY_BUCKET_COUNTS = {
+  total: 0,
+  success: 0,
+  prompt: 0,
+  candidates: 0,
+  cached: 0,
+};
+
+function setSnapshotFailures(
+  stats: ManagedDiagnosticStats,
+  overrides: Partial<{
+    http: number;
+    transport: number;
+    timeout: number;
+    other: number;
+  }>,
+) {
+  const failures = {
+    http: 0,
+    transport: 0,
+    timeout: 0,
+    other: 0,
+    ...overrides,
+  };
+  stats.statistics!.totals.failures = { ...failures };
+  const model = stats.statistics!.models[0];
+  if (model) model.metrics.failures = { ...failures };
+}
+
+type SnapshotRecentSample = NonNullable<
+  NonNullable<ManagedDiagnosticStats['statistics']>['recent']
+>[number];
+
+function makeErrorSample(
+  executionId: string,
+  at: number,
+  failureKind = 'timeout',
+): SnapshotRecentSample {
+  return {
+    executionId,
+    source: 'main',
+    modelKey: MODEL_KEY,
+    at,
+    outcome: 'error',
+    durationMs: 100,
+    ttftMs: null,
+    generationMs: null,
+    outputTokens: null,
+    failureKind,
+    statusCode: null,
+    backoffRetryOrdinal: 0,
   };
 }
 
@@ -549,18 +585,7 @@ describe('managed local OTel per-request telemetry integration', () => {
   it('keeps cumulative failure counts while adopting better OTel recent failure samples', () => {
     const base = 1_700_000_040_000;
     const stats = makeStats('sess-fail');
-    stats.statistics!.totals.failures = {
-      http: 61,
-      transport: 0,
-      timeout: 0,
-      other: 0,
-    };
-    stats.statistics!.models[0]!.metrics.failures = {
-      http: 61,
-      transport: 0,
-      timeout: 0,
-      other: 0,
-    };
+    setSnapshotFailures(stats, { http: 61 });
     const recent = Array.from({ length: 50 }, (_, i) => ({
       at: base + i * 1_000,
       kind: '429',
@@ -580,12 +605,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(snapshot.models[MODEL_KEY]?.failures?.recent).toHaveLength(50);
 
     const totalsStats = makeStats('sess-fail');
-    totalsStats.statistics!.totals.failures = {
-      http: 61,
-      transport: 0,
-      timeout: 0,
-      other: 0,
-    };
+    setSnapshotFailures(totalsStats, { http: 61 });
     totalsStats.statistics = { ...totalsStats.statistics!, models: [] };
     const totalsSnapshot = managedDiagnosticStatsToPanelSnapshot(
       totalsStats,
@@ -601,34 +621,8 @@ describe('managed local OTel per-request telemetry integration', () => {
   it('dedupes snapshot and OTel recent failures by executionId while keeping distinct executions', () => {
     const base = 1_700_000_040_000;
     const stats = makeStats('sess-dedup');
-    stats.statistics!.totals.failures = {
-      http: 0,
-      transport: 0,
-      timeout: 1,
-      other: 0,
-    };
-    stats.statistics!.models[0]!.metrics.failures = {
-      http: 0,
-      transport: 0,
-      timeout: 1,
-      other: 0,
-    };
-    stats.statistics!.recent = [
-      {
-        executionId: 'exec-same',
-        source: 'main',
-        modelKey: MODEL_KEY,
-        at: base + 1_000,
-        outcome: 'error',
-        durationMs: 100,
-        ttftMs: null,
-        generationMs: null,
-        outputTokens: null,
-        failureKind: 'timeout',
-        statusCode: null,
-        backoffRetryOrdinal: 0,
-      },
-    ];
+    setSnapshotFailures(stats, { timeout: 1 });
+    stats.statistics!.recent = [makeErrorSample('exec-same', base + 1_000)];
     const telemetry = {
       ...makeTelemetry('sess-dedup', 1),
       recordCount: 1,
@@ -687,32 +681,10 @@ describe('managed local OTel per-request telemetry integration', () => {
   it('unions failure kinds for disjoint snapshot and OTel execution samples', () => {
     const base = 1_700_000_040_000;
     const stats = makeStats('sess-union');
-    stats.statistics!.totals.failures = {
-      http: 0,
-      transport: 0,
-      timeout: 3,
-      other: 0,
-    };
-    stats.statistics!.models[0]!.metrics.failures = {
-      http: 0,
-      transport: 0,
-      timeout: 3,
-      other: 0,
-    };
-    stats.statistics!.recent = Array.from({ length: 3 }, (_, i) => ({
-      executionId: `legacy-${i + 1}`,
-      source: 'main',
-      modelKey: MODEL_KEY,
-      at: base + 1_000 + i * 1_000,
-      outcome: 'error',
-      durationMs: 100,
-      ttftMs: null,
-      generationMs: null,
-      outputTokens: null,
-      failureKind: 'timeout',
-      statusCode: null,
-      backoffRetryOrdinal: 0,
-    }));
+    setSnapshotFailures(stats, { timeout: 3 });
+    stats.statistics!.recent = Array.from({ length: 3 }, (_, i) =>
+      makeErrorSample(`legacy-${i + 1}`, base + 1_000 + i * 1_000),
+    );
     const telemetry = {
       ...makeTelemetry('sess-union', 1),
       recordCount: 10,
@@ -1062,32 +1034,10 @@ describe('managed local OTel per-request telemetry integration', () => {
   it('does not double-count overlapping failures when the winning snapshot recent window is truncated', () => {
     const base = 1_700_000_040_000;
     const stats = makeStats('sess-long-fail');
-    stats.statistics!.totals.failures = {
-      http: 0,
-      transport: 0,
-      timeout: 60,
-      other: 0,
-    };
-    stats.statistics!.models[0]!.metrics.failures = {
-      http: 0,
-      transport: 0,
-      timeout: 60,
-      other: 0,
-    };
-    stats.statistics!.recent = Array.from({ length: 20 }, (_, i) => ({
-      executionId: `exec-${41 + i}`,
-      source: 'main',
-      modelKey: MODEL_KEY,
-      at: base + (41 + i) * 1_000,
-      outcome: 'error',
-      durationMs: 100,
-      ttftMs: null,
-      generationMs: null,
-      outputTokens: null,
-      failureKind: 'timeout',
-      statusCode: null,
-      backoffRetryOrdinal: 0,
-    }));
+    setSnapshotFailures(stats, { timeout: 60 });
+    stats.statistics!.recent = Array.from({ length: 20 }, (_, i) =>
+      makeErrorSample(`exec-${41 + i}`, base + (41 + i) * 1_000),
+    );
     const telemetry = {
       ...makeTelemetry('sess-long-fail', 1),
       recordCount: 50,
@@ -1111,18 +1061,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     });
     expect(sameKind.models[MODEL_KEY]?.failures?.recent).toHaveLength(50);
 
-    stats.statistics!.models[0]!.metrics.failures = {
-      http: 60,
-      transport: 0,
-      timeout: 0,
-      other: 0,
-    };
-    stats.statistics!.totals.failures = {
-      http: 60,
-      transport: 0,
-      timeout: 0,
-      other: 0,
-    };
+    setSnapshotFailures(stats, { http: 60 });
     const crossBucket = managedDiagnosticStatsToPanelSnapshot(
       stats,
       undefined,
