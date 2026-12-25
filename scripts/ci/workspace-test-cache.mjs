@@ -70,10 +70,7 @@ function defaultRoot() {
   );
 }
 
-export function defaultRuntimeContext(
-  env = process.env,
-  runtime = process,
-) {
+export function defaultRuntimeContext(env = process.env, runtime = process) {
   return {
     platform: runtime.platform,
     arch: runtime.arch,
@@ -244,15 +241,11 @@ function gitWorktreeEntryBlob(filePath) {
 
 export function collectRepoFiles(root, commit) {
   if (commit) {
-    return execFileSync(
-      'git',
-      ['ls-tree', '-r', '-z', '--full-tree', commit],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        maxBuffer: 256 * 1024 * 1024,
-      },
-    )
+    return execFileSync('git', ['ls-tree', '-r', '-z', '--full-tree', commit], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+    })
       .split('\0')
       .filter(Boolean)
       .map((line) => {

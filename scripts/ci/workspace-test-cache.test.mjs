@@ -426,14 +426,14 @@ describe('cache persistence and fail-closed filtering', () => {
     assert.equal(loaded.valid, true);
     const allTargets = resolveWorkspaceTargets(sampleWorkspaces, []);
     const filtered = filterPassedWorkspaces(allTargets, sigs, loaded);
-    assert.deepEqual(
-      filtered.skipped.map((entry) => entry.dir).sort(),
-      ['packages/cli', 'packages/core'],
-    );
-    assert.deepEqual(
-      filtered.pending.map((entry) => entry.dir).sort(),
-      ['packages/channels/base', 'packages/channels/base/nested'],
-    );
+    assert.deepEqual(filtered.skipped.map((entry) => entry.dir).sort(), [
+      'packages/cli',
+      'packages/core',
+    ]);
+    assert.deepEqual(filtered.pending.map((entry) => entry.dir).sort(), [
+      'packages/channels/base',
+      'packages/channels/base/nested',
+    ]);
   });
 });
 
@@ -615,9 +615,7 @@ describe('workspace-test-cache CLI end-to-end', () => {
 describe('repository integration invariants', () => {
   it('discovers real repo workspaces and verifies all extra/shared input paths exist', () => {
     const workspaces = discoverWorkspaces(repoRoot);
-    const testCiDirs = workspaces
-      .filter((w) => w.hasTestCi)
-      .map((w) => w.dir);
+    const testCiDirs = workspaces.filter((w) => w.hasTestCi).map((w) => w.dir);
     assert.ok(testCiDirs.includes('packages/core'));
     assert.ok(testCiDirs.includes('packages/cli'));
     assert.ok(testCiDirs.includes('packages/web-shell'));
