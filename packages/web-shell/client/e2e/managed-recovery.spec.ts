@@ -471,6 +471,48 @@ test.describe('reattach on a short touch viewport', () => {
     ).toBe(true);
     expect(scenario.errors).toEqual([]);
   });
+
+  test('keeps the Russian success notice and five-line draft inside the short viewport @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+      sessionCount: 8,
+    });
+    await page.locator('[data-web-shell-external-reattach-trigger]').click();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    const success = page.locator('[data-web-shell-external-reattach-success]');
+    await expect(success).toBeVisible();
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await textarea.fill('Первая\nВторая\nТретья\nЧетвёртая\nПятая');
+    await expectTranscriptReadable(page);
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    const submitBox = await submit.boundingBox();
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.y).toBeGreaterThanOrEqual(0);
+    expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(320);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 320, height: 480 });
+    await expectTranscriptReadable(page);
+    await expect(submit).toBeEnabled();
+    const narrowBox = await submit.boundingBox();
+    expect(narrowBox).not.toBeNull();
+    expect(narrowBox!.y + narrowBox!.height).toBeLessThanOrEqual(480);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+
+    const closeBox = await success.locator('button').boundingBox();
+    expect(closeBox).not.toBeNull();
+    await page.touchscreen.tap(
+      closeBox!.x + closeBox!.width / 2,
+      closeBox!.y + closeBox!.height / 2,
+    );
+    await expect(success).toHaveCount(0);
+    await expect(page.locator('[data-conversation-search]')).toHaveCount(0);
+    expect(scenario.errors).toEqual([]);
+  });
 });
 
 test.describe('reattach on a portrait touch viewport', () => {

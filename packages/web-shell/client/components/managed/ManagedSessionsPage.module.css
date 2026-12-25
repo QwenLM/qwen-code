@@ -319,3 +319,15 @@
     inset-inline-end: 0.25rem;
   }
 }
+
+@media (max-height: 520px) {
+  :global([data-web-shell-external-reattach-success][data-slot='alert']) {
+    padding-block: 0;
+    line-height: 0.875rem;
+  }
+
+  :global([data-web-shell-external-reattach-success])
+    :global([data-slot='alert-description']) {
+    line-height: 0.875rem;
+  }
+}
