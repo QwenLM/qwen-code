@@ -598,7 +598,13 @@ function episodeHasUsableAction(
   );
 }
 
-type SessionContext = 'general' | 'archive' | 'create' | 'reuse' | 'resume';
+type SessionContext =
+  | 'general'
+  | 'archive'
+  | 'passive'
+  | 'create'
+  | 'reuse'
+  | 'resume';
 
 function accessContexts(
   item: EffectiveAccess,
@@ -610,18 +616,27 @@ function accessContexts(
   if (item.conflicted || item.mode <= modeRank('off')) return contexts;
   if (!refreshActionable(scope)) {
     for (const action of item.actions) {
-      if (action === 'resume_session') continue;
       if (
-        scopeActionApplicable(
+        !scopeActionApplicable(
           action,
           item,
           scope,
           settings,
           requireDefaultRuntime,
         )
-      ) {
+      )
+        continue;
+      if (scope.eventKind !== 'pr_attention') {
         contexts.add('general');
         break;
+      }
+      // The same PR scope can refresh to pending checks or lose its primary signal.
+      if (action === 'defer' || action === 'escalate_human')
+        contexts.add('passive');
+      if (!scope.refreshSignals.length) {
+        if (action !== 'archive_session') contexts.add('general');
+        if (settings.session.archive === 'on_completion')
+          contexts.add('archive');
       }
     }
     return contexts;

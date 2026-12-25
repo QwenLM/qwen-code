@@ -193,7 +193,7 @@ export interface InboxManageAgentDeps {
   >;
   proposalService: Pick<
     InboxPolicyProposalService,
-    'list' | 'get' | 'decide' | 'rollback'
+    'list' | 'get' | 'decide' | 'rollback' | 'policyEvidence'
   >;
   resolveModelRoute?: (modelServiceId: string) => InboxModelRoute | undefined;
   resolveDefaultModelId?: () => string | undefined;
@@ -1267,13 +1267,19 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     candidate: InboxAgentPolicy,
     cur: InboxAgentSettings,
     targetPolicy: InboxAgentPolicy | undefined,
-    episodes?: readonly InboxEpisode[],
+    episodes: readonly InboxEpisode[],
   ): void {
     const draft = targetProp.draftPolicy;
     unavail(draft);
     const kind = targetProp.kind;
     unavail(kind !== 'experience_candidate');
     try {
+      const evidence = deps.proposalService.policyEvidence(
+        targetProp,
+        cur,
+        episodes,
+      );
+      deny(evidence, 'Proposal evidence no longer supports this policy');
       const input = {
         workspaceId: targetProp.workspaceId,
         draftPolicy: candidate,
@@ -1285,7 +1291,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         kind,
         targetPolicy,
         episodes,
-        evidenceEpisodeIds: targetProp.evidenceEpisodeIds,
+        evidenceEpisodeIds: evidence.evidenceEpisodeIds,
         requireDefaultRuntime: true,
       });
       if (candidate !== draft) {
@@ -1301,7 +1307,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           kind: 'tighten_policy',
           targetPolicy: draft,
           episodes,
-          evidenceEpisodeIds: targetProp.evidenceEpisodeIds,
+          evidenceEpisodeIds: evidence.evidenceEpisodeIds,
           requireDefaultRuntime: true,
           allowSamePolicy: true,
         });
@@ -1315,7 +1321,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     targetProp: InboxPolicyProposal,
     candidate: InboxAgentPolicy,
     cur: InboxAgentSettings,
-    episodes?: readonly InboxEpisode[],
+    episodes: readonly InboxEpisode[],
   ): InboxAgentPolicy | undefined {
     const targetPolicy = resolvePolicyProposalTarget(
       targetProp,
