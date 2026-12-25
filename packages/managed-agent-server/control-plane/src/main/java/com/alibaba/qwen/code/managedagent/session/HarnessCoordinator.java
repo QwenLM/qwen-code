@@ -151,6 +151,11 @@ public class HarnessCoordinator {
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
     private static final Duration PLACEMENT_DRAIN_RETRY_DELAY =
             Duration.ofMillis(100);
+    // Another replica may be opening the Session, as a host does ahead of the
+    // first Turn. That open ends on its own, usually within a few seconds, so
+    // the Turn polls for it before it falls back to the charged retries.
+    private static final Duration FIRST_OPEN_POLL = Duration.ofMillis(200);
+    private static final Duration FIRST_OPEN_WAIT = Duration.ofSeconds(5);
 
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness,
@@ -261,7 +266,7 @@ public class HarnessCoordinator {
         }
         executor.execute(() -> {
             TurnRecord turn = store.findTurn(tenantId, sessionId, turnId).orElse(null);
-            if (turn != null && "CANCELLING".equals(turn.status())) {
+            if (turn != null && ("CANCELLING".equals(turn.status()) || harnessBlocked(turn))) {
                 dispatch(tenantId, sessionId, turnId);
             } else if (turn != null && AgentStateStore.RUNTIME_RECOVERY_BLOCKED.equals(turn.errorCode())) {
                 recoverParkedRuntime(new DispatchTarget(tenantId, sessionId, turnId));
@@ -614,6 +619,8 @@ public class HarnessCoordinator {
             boolean recoveringCancellation, AtomicBoolean leaseLost) {
         int readinessRetries = 0;
         long readinessDeadline = 0;
+        int firstOpenPolls = 0;
+        long firstOpenDeadline = 0;
         while (true) {
             try {
                 if (session.harnessBootId() == null) {
@@ -642,6 +649,18 @@ public class HarnessCoordinator {
                     return null;
                 }
             } catch (HarnessSessionRefusedFailure | HarnessHttpFailure refusal) {
+                if (session.harnessBootId() == null && !claimed.submissionAttempted()
+                        && isHeldElsewhere(refusal)) {
+                    if (firstOpenPolls++ == 0) {
+                        firstOpenDeadline = System.nanoTime()
+                                + Math.min(FIRST_OPEN_WAIT.toNanos(), preparationTimeout.toNanos());
+                    }
+                    if (!waitForLoad(claimed, leaseLost, refusal, firstOpenDeadline,
+                            FIRST_OPEN_POLL.toMillis())) {
+                        return null;
+                    }
+                    continue;
+                }
                 // Preserve ordinary retries, including on a mixed fleet. Only a
                 // known readiness refusal on the prepared, unsubmitted load may
                 // outlast them, granted a fresh window measured from the first
@@ -656,8 +675,8 @@ public class HarnessCoordinator {
                 if (readinessRetries == 0) {
                     readinessDeadline = System.nanoTime() + preparationTimeout.toNanos();
                 }
-                if (!waitForPreparedLoad(claimed, leaseLost, refusal, readinessDeadline,
-                        readinessRetries++)) {
+                if (!waitForLoad(claimed, leaseLost, refusal, readinessDeadline,
+                        retryDelay(retryInitialDelay, retryMaxDelay, readinessRetries++))) {
                     return null;
                 }
             }
@@ -674,10 +693,14 @@ public class HarnessCoordinator {
                 && "workspace_unavailable".equals(http.getErrorCode());
     }
 
-    private boolean waitForPreparedLoad(TurnRecord turn, AtomicBoolean leaseLost,
-            RuntimeException refusal, long deadline, int attempt) {
-        long retryAt = System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(retryDelay(retryInitialDelay, retryMaxDelay, attempt));
+    private static boolean isHeldElsewhere(RuntimeException error) {
+        return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
+                && "hosted_session_already_attached".equals(http.getErrorCode());
+    }
+
+    private boolean waitForLoad(TurnRecord turn, AtomicBoolean leaseLost,
+            RuntimeException refusal, long deadline, long delayMillis) {
+        long retryAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMillis);
         while (true) {
             if (leaseLost.get() || !preparationTurnActive(turn)) {
                 return false;
@@ -723,20 +746,9 @@ public class HarnessCoordinator {
         SessionRecord session = store.requireSession(claimed.tenantId(),
                 claimed.sessionId());
         if (harnessBlocked(claimed)) {
-            String holder;
-            try {
-                holder = harness.pullHolderBoot(claimed.tenantId(), claimed.sessionId());
-                if (holder != null && holder.equals(session.harnessBootId())) {
-                    // The holder's pusher reports a block that persists with its own end marker.
-                    return handOffToHolder(claimed, holder, leaseLost);
-                }
-            } catch (RuntimeException error) {
-                LOG.warn("Managed Harness recovery observation deferred tenant={} session={} turn={}",
-                        claimed.tenantId(), claimed.sessionId(), claimed.turnId(), error);
-                return parkBlockedHarness(claimed, leaseLost);
-            }
-            // The Harness that reported the block is gone, so nothing can report again. The Turn takes the
-            // takeover load below, as if that Harness had died before its report.
+            // The takeover load below looks for new evidence, so it must reach the Harness. A cached attachment
+            // would answer for it. A block that persists is reported again by the pusher.
+            harness.discardManagedRecovery(claimed.tenantId(), claimed.sessionId());
         }
         // A bound Session re-attaches through the takeover load: failures
         // here wait on the prior generation's lease, a wait bounded by that
@@ -789,7 +801,8 @@ public class HarnessCoordinator {
         }
         boolean recoveringCancellation =
                 "CANCELLING".equals(claimed.status());
-        if (!recoveringCancellation
+        // The recheck of a blocked Turn repeats, so it must not keep the Runtime warm.
+        if (!recoveringCancellation && !harnessBlocked(claimed)
                 && !prepareRuntime(session, claimed, leaseLost)) {
             return false;
         }
@@ -1219,25 +1232,10 @@ public class HarnessCoordinator {
                 && AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode());
     }
 
-    private boolean parkBlockedHarness(TurnRecord turn, AtomicBoolean leaseLost) {
-        // Unavailable evidence retains the original unsettled park.
-        if (leaseLost.get()) {
-            return false;
-        }
-        boolean parked = store.markTurnRecoveryBlocked(turn.tenantId(), turn.sessionId(),
-                turn.turnId(), owner, AgentStateStore.HARNESS_RECOVERY_BLOCKED,
-                "The Hosted Harness outcome remains unconfirmed; awaiting its journal.");
-        if (parked) {
-            recordDispatchState("parked_harness_recovery",
-                    AgentStateStore.HARNESS_RECOVERY_BLOCKED, false, true);
-        }
-        return parked;
-    }
-
     // A Session whose work poller is reached only through its poll never streams. The holder takes the Turn's
     // lease first, since a pusher that starts before it would be refused, and then pushes from the consumed
-    // cursor. A push the Harness refuses takes the lease back and throws, so the caller can retry or park the
-    // Turn. Any other failure may hide a pusher that did start, so its lease is left to lapse.
+    // cursor. A push the Harness refuses takes the lease back and throws, so the caller can retry the Turn. Any
+    // other failure may hide a pusher that did start, so its lease is left to lapse.
     private boolean handOffToHolder(TurnRecord turn, String holderBoot, AtomicBoolean leaseLost) {
         requireLease(leaseLost);
         long deadlineNanos = System.nanoTime() + leaseDuration.toNanos();

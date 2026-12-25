@@ -82,6 +82,17 @@ continuation or explicit recovery of their original bootstrap operation; an oper
 cannot replace their package selection. Cold management loads stay passive so a failed
 bootstrap can be repaired without admitting inference.
 
+The first Turn and the bootstrap may arrive in either order, from different replicas.
+While the exact initial `apply` is `committed` but not yet `active`, a Session without
+any Turn admits its first one instead of answering `session_config_recovery_required`;
+nothing waits in admission. A second Turn, `recovery_required`, a recovery to previous
+content, a later reconfiguration and a command that differs from the receipt stay
+refused. A Turn cannot be marked as submitted to the Harness while the installation is
+unsettled, so an owner lost during activation leaves the original operation
+reconcilable. When the Session has never been bound to a Harness and another replica is
+still opening it, dispatch polls for that open for a few seconds, honouring cancellation
+and lease loss, before it spends its ordinary retries.
+
 SSH child execution requires a newly persisted public-child contract and the enabled
 extension execution profile. Deployment changes do not promote an older Session.
 Parent and child retain their own Runtime owners and credentials. A package launch
