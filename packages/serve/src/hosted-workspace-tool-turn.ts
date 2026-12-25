@@ -219,6 +219,7 @@ import {
   normalizeWorkspaceRelativePath,
 } from './managed-workspace-binding.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBroker,
   hostedRuntimeSessionId,
   HostedWorkspaceBrokerRejection,
@@ -6018,6 +6019,7 @@ export class HostedWorkspaceToolTurn {
                 publishResource: (kind, bytes) =>
                   this.session.resources.publish(kind, bytes),
                 broker: this.broker,
+                signal,
               })
             : undefined;
         for (const { ordinal, request } of prepBatch.calls) {
@@ -6092,6 +6094,7 @@ export class HostedWorkspaceToolTurn {
                       // execution's turn id, exactly what the publisher's
                       // register reference names on the checkpoint axis.
                       this.promptId,
+                      signal,
                     )
                   : null;
               executionCallId =
@@ -6101,6 +6104,7 @@ export class HostedWorkspaceToolTurn {
                   request.digest,
                   this.confined ? undefined : request.inputDigest,
                   this.promptId,
+                  signal,
                 ));
             } catch (cause) {
               if (
@@ -7536,6 +7540,8 @@ export class HostedWorkspaceToolTurn {
           ? 630_000
           : undefined,
       this.mcp !== undefined,
+      false,
+      BROKER_CLAIM_WAIT_MS,
     );
     this.workerRestart.noteRefusal(result);
     const shellResult =
@@ -7547,7 +7553,7 @@ export class HostedWorkspaceToolTurn {
       : undefined;
     if (receipt?.deliveryStatus === 'blocked') {
       await this.recordToolMeasurements(executionCallId, receipt.outcomeRef);
-      await this.broker.acknowledge(executionCallId, receipt);
+      await this.broker.acknowledge(executionCallId, receipt, signal);
       throw new Error('Complete Shell output was not admitted.');
     }
     const { converted, outcome, artifacts } = formatHostedBrokerToolResult({
@@ -7567,7 +7573,8 @@ export class HostedWorkspaceToolTurn {
     await this.recordToolMeasurements(executionCallId, outcomeRef);
     await this.commit('tool_result', converted, model);
     await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
-    if (receipt) await this.broker.acknowledge(executionCallId, receipt);
+    if (receipt)
+      await this.broker.acknowledge(executionCallId, receipt, signal);
     responses.push(...converted);
     return artifacts;
   }

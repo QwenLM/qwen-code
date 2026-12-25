@@ -53,6 +53,7 @@ import {
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBrokerRejection,
   type HostedWorkspaceBroker,
 } from './hosted-workspace-broker.js';
@@ -5863,12 +5864,15 @@ it('executes against the declarations actually advertised before a catalog repla
     expect.any(AbortSignal),
     630_000,
     true,
+    false,
+    BROKER_CLAIM_WAIT_MS,
   );
   expect(broker.prepare).toHaveBeenCalledWith(
     expect.any(String),
     expect.stringMatching(/^sha256:/u),
     undefined,
     'prompt',
+    expect.any(AbortSignal),
   );
   expect(mcp.toolInput).toHaveBeenCalledWith(
     call.name,
@@ -6101,6 +6105,8 @@ it('gives a long foreground Shell its requested timeout plus observation slack',
     signal,
     360_000,
     false,
+    false,
+    BROKER_CLAIM_WAIT_MS,
   );
 });
 
@@ -6365,6 +6371,7 @@ it.each([false, true])(
       expect(broker.acknowledge).toHaveBeenCalledWith(
         'execution-shell',
         receipt,
+        expect.any(AbortSignal),
       );
       await turn.consumeResults();
       await turn.finish();

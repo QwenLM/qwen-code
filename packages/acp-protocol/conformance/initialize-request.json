@@ -1,0 +1,35 @@
+{
+  "protocolVersion": 1,
+  "_meta": {
+    "qwen.dev/sessionRetirementReceipt": 1,
+    "qwen.daemon.activeWorkHeartbeat": {
+      "v": 1,
+      "intervalMs": 15000,
+      "categories": [
+        "agent",
+        "monitor",
+        "notification",
+        "shell",
+        "session",
+        "workflow",
+        "tool"
+      ]
+    },
+    "qwen.daemon.channelStartupProfile": { "v": 1 },
+    "qwen.daemon.channelLiveness": { "v": 1 },
+    "qwen.daemon.modelRouteHealth": 1,
+    "qwen-code/private-parent-capability": "conformance-parent"
+  },
+  "clientCapabilities": {
+    "_meta": {
+      "qwen.goalProposals": true,
+      "qwen.asyncUserQuestions": true,
+      "qwen.structuredQuestions": true,
+      "qwen.videoArtifacts": true,
+      "qwen.mcpAppHost": true,
+      "qwen.modRows": ["AssistantMessage", "Thinking"]
+    },
+    "fs": { "readTextFile": false, "writeTextFile": true }
+  },
+  "clientInfo": { "name": "qwen-serve-bridge", "version": "0" }
+}

@@ -68,6 +68,7 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useAppCommandPalette } from './components/sidebar/command-palette-app-wiring';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
@@ -592,6 +593,11 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import {
+  filePreviewId,
+  reconcileDaemonFilesTabs,
+  resolveDaemonPanelFileScope,
+} from './components/artifacts/daemon-workspace-files';
 import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
@@ -827,6 +833,11 @@ import {
   useAppTranscriptSummary,
 } from './hooks/useAppTranscriptSummary';
 import { useSessionSources } from './hooks/useSessionSources';
+import {
+  SessionSourceNavigation,
+  useSessionSourceNavigation,
+  type HostSessionSourceOpener,
+} from './components/sources/session-source-navigation';
 import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
@@ -1755,6 +1766,8 @@ export interface WebShellProps extends ThemePresetOptions {
    */
   assistantFeedback?: WebShellAssistantFeedbackOptions;
   getAssistantSourcesIcon?: WebShellSourceIconResolver;
+  /** Resolve host access on render and click. Omit for display only. */
+  getSessionSourceOpener?: HostSessionSourceOpener;
   sourceReferences?: readonly WebShellSourceReference[];
   /** Custom renderer inserted before the built-in chat composer toolbar controls. */
   renderComposerToolbarStart?: ComposerToolbarStartRenderer;
@@ -3720,6 +3733,7 @@ export function App({
   renderAssistantTurnFooter,
   assistantFeedback,
   getAssistantSourcesIcon,
+  getSessionSourceOpener,
   sourceReferences,
   renderComposerToolbarStart,
   renderComposerToolbarEnd,
@@ -4999,9 +5013,8 @@ export function App({
   // re-runs (branch change, focus, poll) keep the live value to avoid flicker.
   const gitStatusWorkspaceCwdRef = useRef<string | undefined>(undefined);
   /** Worktree metadata for the current session (set after creation). */
-  const [sessionWorktree, setSessionWorktree] = useState<
-    { slug: string; path: string; branch: string } | undefined
-  >(undefined);
+  const [sessionWorktree, setSessionWorktree] =
+    useState<DaemonSessionSummary['worktree']>(undefined);
   /** Branch metadata for the current session (set after creation with branch mode). */
   const [sessionBranch, setSessionBranch] = useState<
     { name: string; baseBranch: string } | undefined
@@ -6127,12 +6140,29 @@ export function App({
     sideTaskRestoreAvailable &&
     connection.capabilities?.features.includes('session_archive_idle_guard') ===
       true;
+  const fileScope = resolveDaemonPanelFileScope(
+    workspace.capabilities,
+    panelWorkspaceCwd,
+    activeWorkspaceCwd,
+    effectiveSessionContext,
+    connection.sessionId,
+    sessionWorktree,
+    currentSessionSummary,
+    workspaceContextActive,
+    gitModeIntent.mode === 'worktree',
+    pendingSessionContext,
+  );
   const filesAvailable =
-    workspaceContextActive &&
-    rightPanelItems.includes('files') &&
-    Boolean(
-      resolveArtifactWorkspaceOwner(workspace.capabilities, panelWorkspaceCwd),
+    rightPanelItems.includes('files') && Boolean(fileScope);
+  useEffect(() => {
+    if (!fileScope) return;
+    const reconciled = reconcileDaemonFilesTabs(artifactPanelTabs, fileScope);
+    if (reconciled.staleIds.length === 0) return;
+    setArtifactPanelTabs(reconciled.tabs);
+    setActiveArtifactPanelTabId((active) =>
+      active && reconciled.moved[active] ? reconciled.moved[active] : active,
     );
+  }, [artifactPanelTabs, fileScope]);
   const webPreviewAvailable =
     workspaceContextActive && rightPanelItems.includes('webPreview');
   const trajectoryAvailable = rightPanelItems.includes('trajectory');
@@ -8963,18 +8993,14 @@ export function App({
     [getDefaultReviewPanelWidth],
   );
   const openFilesPanel = useCallback(() => {
-    const owner = resolveArtifactWorkspaceOwner(
-      workspace.capabilities,
-      panelWorkspaceCwd,
-    );
-    if (!filesAvailable || !owner) return;
+    if (!filesAvailable || !fileScope) return;
     rememberArtifactPanelTrigger();
     const tab: ArtifactPanelTab = {
-      id: `files:${owner.id ?? owner.cwd}`,
+      id: fileScope.id,
       kind: 'files',
       title: t('files.title'),
-      workspaceCwd: owner.cwd,
-      workspaceId: owner.id,
+      workspaceCwd: fileScope.workspaceCwd,
+      workspaceId: fileScope.workspaceId,
     };
     setArtifactPanelTabs((tabs) =>
       tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -8985,12 +9011,11 @@ export function App({
     );
     setArtifactPanelOpen(true);
   }, [
-    panelWorkspaceCwd,
+    fileScope,
     filesAvailable,
     getMaxArtifactPanelWidth,
     rememberArtifactPanelTrigger,
     t,
-    workspace.capabilities,
   ]);
   const openSubagentPanelForSession = useCallback(
     (tool: ACPToolCall, sessionId: string, workspaceCwd?: string) => {
@@ -9374,6 +9399,7 @@ export function App({
       change: TurnOutputFileChange | string,
       previewWorkspaceCwd?: string,
       previewWorkspaceId?: string,
+      filesTabId?: string,
     ) => {
       const path = typeof change === 'string' ? change : change.path;
       const previewContent =
@@ -9381,7 +9407,9 @@ export function App({
           ? undefined
           : getFileChangePreviewContent(change);
       const tab: ArtifactPanelTab = {
-        id: `file:${previewWorkspaceCwd ?? ''}:${path}`,
+        id: filesTabId
+          ? filePreviewId(filesTabId, path)
+          : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
         title: displayPath(path, previewWorkspaceCwd),
         workspacePath: path,
@@ -12042,10 +12070,12 @@ export function App({
   const {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
     handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -15625,7 +15655,14 @@ export function App({
       const sessionIdAtCall = connection.sessionId;
       const result = await sessionActions.handoffWorktree(to);
       if (connectionRef.current.sessionId !== sessionIdAtCall) return;
-      setSessionWorktree(result.worktree ?? undefined);
+      const nextWorktree = result.worktree ?? undefined;
+      setSessionWorktree(nextWorktree);
+      setCurrentSessionSummary((previous) =>
+        previous &&
+        (!previous.sessionId || previous.sessionId === sessionIdAtCall)
+          ? { ...previous, worktree: nextWorktree }
+          : previous,
+      );
     },
     [sessionActions, connection.sessionId],
   );
@@ -19107,8 +19144,8 @@ export function App({
           await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
         }
         advanceComposerSource(changingTarget);
-        selectedWorkspaceCwdRef.current = workspaceCwd;
-        setSelectedWorkspaceCwd(workspaceCwd);
+        selectedWorkspaceCwdRef.current = targetCwd;
+        setSelectedWorkspaceCwd(targetCwd);
         setPendingSessionContext(
           targetCwd ? { kind: 'workspace', cwd: targetCwd } : undefined,
         );
@@ -20676,6 +20713,26 @@ export function App({
       showChat,
     ],
   );
+  const resolveSessionSource = useSessionSourceNavigation({
+    parentSessionId: connection.sessionId,
+    view: [mainView, activePanel, managedMode, navigation?.revision],
+    settingsView: [settingsInitialCategory, settingsInitialScope],
+    settingsWorkspace: secondarySettingsWorkspaceCwd ?? uiLanguageWorkspaceCwd,
+    context: {
+      owner: sourcesState.owner,
+      connectionRef,
+      workspaceCapabilitiesRef,
+    },
+    prepareSessionLoad: sessionActions.prepareSessionLoad,
+    openSession: handleOpenSessionFromOverview,
+    openRemote: daemonTarget ? openRemoteSession : undefined,
+    lockedWorkspaceCwd,
+    lockedWorkspaceCwdRef,
+    getHostOpener: getSessionSourceOpener,
+    sessionOpenInvocationRef,
+    isKnownLiveWorkspaceCwd,
+    reportError,
+  });
   const handleOpenManagedSessionFromOverview = useCallback(
     (sessionId: string, workspaceId?: string) => {
       if (sessionId !== managedSessionId || workspaceId !== undefined) {
@@ -26510,6 +26567,31 @@ export function App({
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
   ]);
+  const appCommandPalette = useAppCommandPalette({
+    workspaceSettings: targetedWorkspaceSettings,
+    settingsAvailable,
+    settingsPresentation,
+    workspaceSettingsWritable: !sessionIsStandalone,
+    hasLiveSetup: !liveSidebarEnabled && Boolean(liveSetup?.supported),
+    hasModelManagement: Boolean(settingsModelProps),
+    commands,
+    onOpenSettingTarget: handleOpenSettingTarget,
+    projectFeaturesAvailable,
+    onSelectWorkspace: handleSelectComposerWorkspace,
+    selectedWorkspaceCwd: workspaceContextActive ? activeWorkspaceCwd : null,
+    setPluginInitialTab,
+    openPanel,
+    onOpenTokenUsage: connection.sessionId ? openComposerUsagePanel : undefined,
+    onOpenContextUsage: contextUsageAvailable
+      ? openCurrentContextUsagePanel
+      : undefined,
+    shortcutDisabled: modalDialogOpen || artifactPanelFullscreen,
+    editorRef,
+    closePanel,
+    showChat,
+    closeMobileDrawer,
+    expandMobileComposerIfCollapsed,
+  });
 
   const welcomeHeaderProps = useMemo(
     () => ({
@@ -27907,6 +27989,7 @@ export function App({
       reviewChanges.length > 0 ? reviewChanges : latestReviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
+    fileScope,
     currentSessionId: connection.sessionId ?? undefined,
     currentModel: currentModel || undefined,
     loading: artifactsLoading,
@@ -28260,6 +28343,7 @@ export function App({
             embedded
             initialCategory={settingsInitialCategory}
             initialScope={settingsInitialScope}
+            focusRequest={settingsFocusRequest}
             onNavigationChange={handleSettingsNavigationChange}
             onOpenDaemonStatus={
               canOpenDaemonStatus ? handleOpenDaemonStatus : undefined
@@ -28681,6 +28765,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
@@ -29291,6 +29376,7 @@ export function App({
                     closeMobileDrawer();
                     openPanel('settings');
                   }}
+                  commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
                       ? () => {
@@ -29593,8 +29679,8 @@ export function App({
                       explicitWelcomeSelection.current = undefined;
                     }
                     advanceComposerSource(changingTarget);
-                    selectedWorkspaceCwdRef.current = workspaceCwd;
-                    setSelectedWorkspaceCwd(workspaceCwd);
+                    selectedWorkspaceCwdRef.current = targetWorkspaceCwd;
+                    setSelectedWorkspaceCwd(targetWorkspaceCwd);
                     setPendingSessionContext(
                       targetWorkspaceCwd
                         ? { kind: 'workspace', cwd: targetWorkspaceCwd }
@@ -32333,6 +32419,7 @@ export function App({
         </ModelHealthEnabledContext.Provider>
         </ModelChannelsEnabledContext.Provider>
         </ImageProxyContext.Provider>
+        </SessionSourceNavigation.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

@@ -25,6 +25,8 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import type { ManagedStatusProvider } from './status/managed-status-types';
+export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -74,6 +76,12 @@ export type ManagedWorkspaceFileQueryRequest = ManagedWorkspaceFileLocator &
 export type ManagedWorkspaceFileReadRequest = ManagedWorkspaceFileLocator &
   Omit<
     components['schemas']['WebShellWorkspaceFileReadRequest'],
+    'sessionId' | 'workspaceId' | 'cwdRelative'
+  >;
+
+export type ManagedWorkspaceFileSaveRequest = ManagedWorkspaceFileLocator &
+  Omit<
+    components['schemas']['WebShellWorkspaceFileSaveRequest'],
     'sessionId' | 'workspaceId' | 'cwdRelative'
   >;
 
@@ -199,6 +207,8 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
+export type ManagedExternalReattachResult =
+  components['schemas']['ExternalReattachResult'];
 export type ManagedTurnCancelOperation =
   components['schemas']['WebShellCommandOperation'];
 
@@ -311,6 +321,7 @@ export interface ManagedAgentSessionSummary {
     cwdRelative: string;
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
+    filesSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;
@@ -515,6 +526,7 @@ export type ManagedModelHealthSnapshot =
   components['schemas']['ManagedModelHealthSnapshot'];
 
 export interface ManagedAgentProvider {
+  readonly status?: ManagedStatusProvider;
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
   readonly userMessages?: {
@@ -570,6 +582,13 @@ export interface ManagedAgentProvider {
       turnId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionRecovery>;
+    confirmReattach?(
+      sessionId: string,
+      options: ManagedAgentCommandOptions & {
+        reason?: string;
+        requestId?: string;
+      },
+    ): Promise<ManagedExternalReattachResult>;
   };
   queryCancelOperation(
     sessionId: string,
@@ -834,6 +853,10 @@ export interface ManagedAgentProvider {
       request: ManagedWorkspaceFileReadRequest,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellWorkspaceFileSnapshot']>;
+    save?(
+      request: ManagedWorkspaceFileSaveRequest,
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellWorkspaceFileUploadResult']>;
     upload?(
       request: ManagedWorkspaceFileUploadRequest,
       data: Blob,

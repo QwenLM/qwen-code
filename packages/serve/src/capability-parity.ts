@@ -392,7 +392,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_file_write: {
     standing: 'managed',
-    evidence: 'tool:write_file,tool:edit',
+    evidence: 'surface:WORKSPACE_FILES_SAVE,tool:write_file,tool:edit',
   },
   workspace_file_upload: {
     standing: 'managed',
@@ -482,11 +482,17 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR discussion route',
   ),
+  workspace_github_pr_discussion_actions: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion actions route',
+  ),
   workspace_github_pr_file_diff: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR file diff route',
   ),
   workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR viewed-files sync route',
+  ),
+  workspace_github_pr_review_guide: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR review guide route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -905,6 +911,19 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PR_WATCH_BINDING_LIST',
   'PR_WATCH_BINDING_RETIRE',
   'PR_WATCH_INJECT',
+  // Internal operator fleet-ops API and embedded console on the isolated
+  // internal listener (operator credential required), never a client
+  // capability.
+  'OPS_CLUSTER_SUMMARY',
+  'OPS_HARNESS_DRAIN',
+  'OPS_HARNESS_FLEET',
+  'OPS_QUEUES_SUMMARY',
+  'OPS_RECOVERY_INBOX',
+  'OPS_TENANTS_TOP',
+  'OPS_TENANT_THROTTLE',
+  'OPS_UI_INDEX',
+  'OPS_UI_SCRIPT',
+  'OPS_UI_STYLES',
 ]);
 
 /**
@@ -922,6 +941,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
  * Workspace and user instructions are stored records pinned per Session, not
  * the daemon's QWEN.md files.
+ * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
+ * surface (summary, sessions, incidents, channel-delivery retry, usage, and
+ * performance) rather than the single-host daemon status document.
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -958,6 +980,12 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_CONTEXT',
   'SIDE_QUERY_GET',
   'SIDE_QUERY_LIST',
+  'STATUS_CHANNEL_DELIVERIES_RETRY',
+  'STATUS_INCIDENTS_QUERY',
+  'STATUS_PERFORMANCE_QUERY',
+  'STATUS_SESSIONS_QUERY',
+  'STATUS_SUMMARY',
+  'STATUS_USAGE_QUERY',
   'USER_INSTRUCTIONS_GET',
   'USER_INSTRUCTIONS_SET',
   'USER_MESSAGE_GET',

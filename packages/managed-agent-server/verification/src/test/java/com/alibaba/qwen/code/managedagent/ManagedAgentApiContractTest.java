@@ -234,6 +234,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
                             List.of("WebShellWorkspaceFileReadRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileSaveController.SaveRequest.class,
+                            List.of("WebShellWorkspaceFileSaveRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.UploadQueryRequest.class,
                             List.of("WebShellWorkspaceFileUploadQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.QueryResult.class,
@@ -1877,6 +1879,12 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/workspaces/files/read")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\",\"cwdRelative\":\".\",\"path\":\"a.txt\",\"expectedScopeRevision\":\"old\"}");
+        exchange(drift, "webShellWorkspaceFilesSave", 409,
+                post(WEB_SHELL + "/workspaces/files/save").header(TENANT, workspaceTenant).principal(actor),
+                """
+                {"workspaceId":"ws-default","cwdRelative":".","path":"a.txt","expectedScopeRevision":"%s",
+                 "expectedSha256":"%s","text":"updated","uploadId":"%s"}
+                """.formatted("a".repeat(64), "b".repeat(64), UUID.randomUUID()));
         exchange(drift, "webShellWorkspaceFilesUpload", 409,
                 post(WEB_SHELL + "/workspaces/files/upload")
                         .header(TENANT, workspaceTenant).principal(actor)
@@ -2198,6 +2206,24 @@ class ManagedAgentApiContractTest {
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
         exchange(drift, "deleteAcpConnection", 404, delete("/acp").header(TENANT, tenant)
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
+        exchange(drift, "queryManagedStatusSummary", 200,
+                post(WEB_SHELL + "/status/summary").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusSessions", 200,
+                post(WEB_SHELL + "/status/sessions/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusIncidents", 200,
+                post(WEB_SHELL + "/status/incidents/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "retryManagedStatusChannelDeliveries", 404,
+                post(WEB_SHELL + "/status/channel-deliveries/retry").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"channelId\":\"missing-channel\",\"deliveryId\":\"missing-delivery\",\"idempotencyKey\":\"contract-retry\"}");
+        exchange(drift, "queryManagedStatusUsage", 200,
+                post(WEB_SHELL + "/status/usage/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"range\":\"today\",\"heatmapDays\":365}");
+        exchange(drift, "queryManagedStatusPerformance", 200,
+                post(WEB_SHELL + "/status/performance/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"window\":\"1h\"}");
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(

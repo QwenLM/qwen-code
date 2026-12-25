@@ -3478,12 +3478,17 @@ describe('HTTP Managed Session store', () => {
     const { stores, session } = await bootStoresAndSession(server);
     try {
       expect(stores.supportsSuspensionPlacementRelease()).toBe(false);
+      expect(stores.supportsStepHandOver()).toBe(false);
       server.suspensionPlacementRelease = true;
+      server.stepHandOver = true;
       await stores.assertWritable();
       expect(stores.supportsSuspensionPlacementRelease()).toBe(true);
+      expect(stores.supportsStepHandOver()).toBe(true);
       server.suspensionPlacementRelease = false;
+      server.stepHandOver = false;
       await stores.assertWritable();
       expect(stores.supportsSuspensionPlacementRelease()).toBe(false);
+      expect(stores.supportsStepHandOver()).toBe(false);
     } finally {
       await session.close().catch(() => undefined);
     }
@@ -7173,10 +7178,12 @@ describe('HTTP Managed Session store', () => {
     await expect(stores.ingestEvents(request)).rejects.toThrow(
       'writer is not active',
     );
-    await expect(
-      stores.ingestEvents({ ...request, end: 'parked' }),
-    ).resolves.toMatchObject({ cursor: 2, terminal: false });
-    expect(ingested.at(-1)).toMatchObject({ end: 'parked' });
+    for (const end of ['parked', 'handed_over'] as const) {
+      await expect(
+        stores.ingestEvents({ ...request, end }),
+      ).resolves.toMatchObject({ cursor: 2, terminal: false });
+      expect(ingested.at(-1)).toMatchObject({ end });
+    }
   });
 
   it('gives up on a persistently contended guard at the request deadline', async () => {
@@ -10911,6 +10918,7 @@ class FakeManagedSessionStore {
   backgroundActionParking = false;
   wakeActionParking = false;
   suspensionPlacementRelease = false;
+  stepHandOver = false;
   readonly sealBodies: Array<Record<string, unknown>> = [];
   private activationLease?: ManagedSessionActivationLease;
   readonly commits: Array<Record<string, unknown>> = [];
@@ -11379,6 +11387,7 @@ class FakeManagedSessionStore {
       ...(this.suspensionPlacementRelease
         ? { suspensionPlacementRelease: true }
         : {}),
+      ...(this.stepHandOver ? { stepHandOver: true } : {}),
       ...(this.activationLease
         ? { activationLease: this.activationLease }
         : {}),
