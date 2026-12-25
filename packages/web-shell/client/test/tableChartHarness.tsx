@@ -12,7 +12,7 @@ import {
 import type { TableSelection } from '../components/table-selection/selection';
 import { TooltipProvider } from '../components/ui/tooltip';
 
-export const tableChartSelection: TableSelection = {
+const tableChartSelection: TableSelection = {
   source: 'CSV',
   path: 'orders.csv',
   columns: [2, 0, 4],
@@ -131,9 +131,6 @@ export function createTableChartHarness() {
     selection,
     get host() {
       return host;
-    },
-    set host(value: HTMLElement) {
-      host = value;
     },
     get portal() {
       return portal;
