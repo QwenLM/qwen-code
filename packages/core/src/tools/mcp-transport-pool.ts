@@ -350,6 +350,15 @@ export class McpTransportPool {
       matching.map(async (entry) => {
         const started = Date.now();
         try {
+          // An entry that is still connecting has nothing to restart, and
+          // a second connect on its client would outlive both.
+          if (entry.currentState === 'spawning') {
+            return {
+              entryIndex: entry.entryIndex,
+              restarted: false,
+              reason: 'the server is still connecting',
+            };
+          }
           await entry.restart();
           //
           // re-arm the drain timer if the restarted entry has no

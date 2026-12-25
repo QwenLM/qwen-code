@@ -837,33 +837,29 @@ export class ToolRegistry {
     this.config.getResourceRegistry().removeResourcesByServer(serverName);
 
     try {
+      // The server is disabled from this call on, not from the moment its
+      // client has closed: a discovery or an add that starts while it closes
+      // must already see it disabled, or it would connect the server again
+      // behind a configuration that says it is off. This also keeps the
+      // exclusion ahead of the status entry dropped below, so doctorChecks
+      // never sees a missing status for a server not yet marked disabled.
+      const currentExcluded = this.config.getExcludedMcpServers() || [];
+      const alreadyExcluded =
+        !this.config.isSafeMode?.() &&
+        this.config.isFirstPartyRuntimeMcpServer?.(serverName)
+          ? isMcpServerExcluded(serverName, currentExcluded)
+          : matchesAnyServerPattern(serverName, currentExcluded);
+      if (!alreadyExcluded) {
+        this.config.setExcludedMcpServers([...currentExcluded, serverName]);
+      }
       // Disconnect the MCP client
       await this.mcpClientManager.disconnectServer(serverName);
     } finally {
-      try {
-        // Update the exclusion list before dropping the status entry,
-        // so a server is already marked as disabled by the time it
-        // disappears from the registry. Otherwise there's a (currently
-        // synchronous, but easy to widen) window where doctorChecks
-        // would observe a missing status (falling back to DISCONNECTED)
-        // while isMcpServerDisabled still returns false, mis-reporting
-        // an intentional disable as a connectivity failure.
-        const currentExcluded = this.config.getExcludedMcpServers() || [];
-        const alreadyExcluded =
-          !this.config.isSafeMode?.() &&
-          this.config.isFirstPartyRuntimeMcpServer?.(serverName)
-            ? isMcpServerExcluded(serverName, currentExcluded)
-            : matchesAnyServerPattern(serverName, currentExcluded);
-        if (!alreadyExcluded) {
-          this.config.setExcludedMcpServers([...currentExcluded, serverName]);
-        }
-      } finally {
-        // Always drop the server from the global status registry — even
-        // if disconnect or the exclusion-list update throws — so the
-        // Footer's MCP health pill stops counting it as "offline". A
-        // leftover entry would resurrect the bug.
-        removeMCPServerStatus(serverName);
-      }
+      // Always drop the server from the global status registry — even
+      // if disconnect or the exclusion-list update throws — so the
+      // Footer's MCP health pill stops counting it as "offline". A
+      // leftover entry would resurrect the bug.
+      removeMCPServerStatus(serverName);
     }
   }
 

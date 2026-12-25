@@ -1594,36 +1594,20 @@ export class McpClientManager {
 
     this.stopHealthCheck(serverName);
 
-    // Ensure we don't leak an existing connection for this server.
+    // The name belongs to this request's client before the client it
+    // replaces has closed: a request that arrives while that one closes
+    // replaces this client, not the other way round.
     const existingClient = this.clients.get(serverName);
     if (existingClient) {
-      try {
-        existingClient.clearOAuthState?.();
-        await existingClient.disconnect();
-      } catch (error) {
-        debugLogger.error(
-          `Error stopping client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
-        );
-      } finally {
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
-        // Purge the OLD config's tools/prompts before rediscovery. `discover()`
-        // only adds/overwrites by name and never purges, and `disconnect()`
-        // doesn't touch the registries — so when this path reconnects a server
-        // whose config CHANGED (the incremental fingerprint-diff branch), any
-        // tool the new config drops or renames would otherwise linger,
-        // selectable by the model but bound to the now-closed client. Clearing
-        // here also keeps the failure path clean (a rediscovery that throws
-        // leaves no stale entries behind). Mirrors `removeServer` /
-        // `addRuntimeMcpServer`'s replace branch. Same-config reconnects
-        // (`/mcp reconnect`, health monitor, OAuth) simply re-register the
-        // identical set immediately after.
-        this.purgeServerRegistries(serverName);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-      }
+      this.connectedConfigKeys.delete(serverName);
+      // Purge the OLD config's tools/prompts before rediscovery. `discover()`
+      // only adds/overwrites by name and never purges, and `disconnect()`
+      // doesn't touch the registries — so when this path reconnects a server
+      // whose config changed in place, tools the new config no longer
+      // exposes would otherwise linger, bound to the closed client.
+      this.purgeServerRegistries(serverName);
     }
 
-    // For SDK MCP servers, pass the sendSdkMcpMessage callback.
     const sdkCallback = isSdkMcpServerConfig(serverConfig)
       ? this.sendSdkMcpMessage
       : undefined;
@@ -1640,12 +1624,26 @@ export class McpClientManager {
 
     this.clients.set(serverName, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
+    const isCurrent = () => this.clients.get(serverName) === client;
+
+    if (existingClient) {
+      try {
+        existingClient.clearOAuthState?.();
+        await existingClient.disconnect();
+      } catch (error) {
+        debugLogger.error(
+          `Error stopping client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
+        );
+      }
+    }
 
     try {
+      if (!isCurrent()) throw replacedByNewerRequest(serverName);
       await client.connect();
       await client.discover(cliConfig, {
         discoveryStartedAt,
       });
+      if (!isCurrent()) throw replacedByNewerRequest(serverName);
       this.refreshToolsOnListChanged(serverName, client);
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
@@ -1695,13 +1693,24 @@ export class McpClientManager {
       // `discoverAllMcpTools` (bulk) catch and `readResource`
       // (lazy spawn) catch. All three paths now use the same
       // weReserved-driven cleanup.
-      if (weReservedSlot) {
+      if (!isCurrent()) {
+        // A newer request took the name while this one was connecting; the
+        // slot and whatever is registered under the name are its own now.
+        try {
+          await client.disconnect({ suppressStatusUpdate: true });
+        } catch {
+          // best-effort transport cleanup
+        }
+      } else if (weReservedSlot) {
+        this.releaseSlotName(serverName);
+        this.clients.delete(serverName);
+        this.connectedConfigKeys.delete(serverName);
         // transport
         // leak — when `connect()` succeeded (transport established)
         // but `discover()` later threw, deleting the client without
         // calling `disconnect()` left the stdio child process /
         // socket alive until Node exits. Best-effort disconnect
-        // here closes the transport before dropping our reference.
+        // here closes the transport after dropping our reference.
         // Errors from disconnect are intentionally swallowed
         // (we're already in a discovery-failure catch; double-
         // throwing would lose the original error context).
@@ -1710,9 +1719,6 @@ export class McpClientManager {
         } catch {
           // best-effort transport cleanup
         }
-        this.releaseSlotName(serverName);
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
       }
       // Log the error but don't throw: callers expect best-effort discovery.
       debugLogger.error(
@@ -2001,25 +2007,19 @@ export class McpClientManager {
     // be force-closed unless another session re-acquires.
     const pooled = this.pooled?.unbind(serverName);
 
+    // Everything kept under the server's name is given up before the first
+    // await: a request that arrives while the old client closes owns the
+    // name, and must not find its state deleted when the close returns.
     const client = this.clients.get(serverName);
     if (client) {
-      try {
-        client.clearOAuthState?.();
-        await client.disconnect();
-      } catch (error) {
-        debugLogger.error(
-          `Error disconnecting client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
-        );
-      } finally {
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
-        this.consecutiveFailures.delete(serverName);
-        this.isReconnecting.delete(serverName);
-        this.serverDiscoveryPromises.delete(serverName);
-        this.discoveryTimerStarts.delete(serverName);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-      }
-    } else if (pooled) {
+      this.clients.delete(serverName);
+      this.connectedConfigKeys.delete(serverName);
+      this.consecutiveFailures.delete(serverName);
+      this.isReconnecting.delete(serverName);
+      this.serverDiscoveryPromises.delete(serverName);
+      this.discoveryTimerStarts.delete(serverName);
+    }
+    if (client || pooled) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     // explicit operator-driven disconnect releases the budget
@@ -2033,6 +2033,16 @@ export class McpClientManager {
     // method, so reconnect still doesn't release the slot.
     this.releaseSlotName(serverName);
     this.dropRefusalEntry(serverName);
+    if (client) {
+      try {
+        client.clearOAuthState?.();
+        await client.disconnect();
+      } catch (error) {
+        debugLogger.error(
+          `Error disconnecting client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
+        );
+      }
+    }
   }
 
   getDiscoveryState(): MCPDiscoveryState {
@@ -2779,16 +2789,11 @@ export class McpClientManager {
       this.bundledStaticRegistered = false;
       this.resetBundledGeneratedUiState(false);
     }
+    // Everything kept under the server's name is given up before the first
+    // await: a request that arrives while the old client closes owns the
+    // name, and must not find its state deleted when the close returns.
     const client = this.clients.get(serverName);
     if (client) {
-      try {
-        client.clearOAuthState?.();
-        await client.disconnect();
-      } catch (error) {
-        debugLogger.error(
-          `Error disconnecting removed server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
-        );
-      }
       this.clients.delete(serverName);
       this.stopHealthCheck(serverName);
       this.consecutiveFailures.delete(serverName);
@@ -2818,6 +2823,16 @@ export class McpClientManager {
     removeMCPServerStatus(serverName);
 
     this.eventEmitter?.emit('mcp-client-update', this.clients);
+    if (client) {
+      try {
+        client.clearOAuthState?.();
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch (error) {
+        debugLogger.error(
+          `Error disconnecting removed server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
+        );
+      }
+    }
   }
 
   async readResource(
@@ -2857,6 +2872,25 @@ export class McpClientManager {
         );
       }
       return pooled.client.readResource(uri, options);
+    }
+    if (
+      this.pooled &&
+      serverConfig &&
+      !isSdkMcpServerConfig(serverConfig) &&
+      !this.clients.has(serverName)
+    ) {
+      // A server of the pool that this session lost or never connected is
+      // reached through the pool again, not through a client of its own
+      // that the pool and the workspace limit would know nothing about.
+      if (this.cliConfig.isMcpServerPendingApproval?.(serverName)) {
+        throw new Error(`MCP server '${serverName}' is pending approval.`);
+      }
+      const outcome = await this.pooled.bind(serverName, serverConfig).outcome;
+      if (outcome.status === 'failed') throw outcome.error;
+      if (outcome.status === 'superseded') {
+        throw new Error(`MCP server '${serverName}' is no longer connected.`);
+      }
+      return outcome.connection.client.readResource(uri, options);
     }
 
     let client = this.clients.get(serverName);
@@ -3383,36 +3417,35 @@ export class McpClientManager {
       throw spawnFailed(name, outcome.error);
     }
 
-    // A direct client: the name leaves the pool first.
+    // A direct client: the name leaves the pool, and belongs to this
+    // request's client before the client it replaces has closed. A request
+    // that arrives meanwhile replaces this one, not the other way round.
     this.pooled?.unbind(name);
     this.stopHealthCheck(name);
-    if (existingClient) {
-      try {
-        await existingClient.disconnect();
-      } catch {
-        /* best effort */
-      }
-    }
-    let client: McpClient | undefined;
+    const client = new McpClient(
+      name,
+      config,
+      this.toolRegistry,
+      this.cliConfig.getPromptRegistry(),
+      this.cliConfig.getWorkspaceContext(),
+      this.cliConfig.getDebugMode(),
+      isSdkMcpServerConfig(config) ? this.sendSdkMcpMessage : undefined,
+    );
+    this.clients.set(name, client);
+    this.eventEmitter?.emit('mcp-client-update', this.clients);
+    const isCurrent = () => this.clients.get(name) === client;
     try {
-      // Standalone mode: create a per-session McpClient
-      const sdkCallback = isSdkMcpServerConfig(config)
-        ? this.sendSdkMcpMessage
-        : undefined;
-      client = new McpClient(
-        name,
-        config,
-        this.toolRegistry,
-        this.cliConfig.getPromptRegistry(),
-        this.cliConfig.getWorkspaceContext(),
-        this.cliConfig.getDebugMode(),
-        sdkCallback,
-      );
-      this.clients.set(name, client);
-      this.eventEmitter?.emit('mcp-client-update', this.clients);
+      if (existingClient) {
+        try {
+          await existingClient.disconnect();
+        } catch {
+          /* best effort */
+        }
+      }
+      if (!isCurrent()) throw replacedByNewerRequest(name);
       await client.connect();
       await client.discover(this.cliConfig);
-      if (this.clients.get(name) !== client) throw replacedByNewerRequest(name);
+      if (!isCurrent()) throw replacedByNewerRequest(name);
       this.refreshToolsOnListChanged(name, client);
       this.connectedConfigKeys.set(
         name,
@@ -3421,39 +3454,37 @@ export class McpClientManager {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
       toolCount = this.toolRegistry.getToolsByServer(name).length;
     } catch (err) {
-      if (client && this.clients.get(name) !== client) {
+      if (!isCurrent()) {
         // A newer request took the name while this one was connecting: the
         // overlay, the registrations and the slot are its own now.
         try {
-          await client.disconnect();
+          await client.disconnect({ suppressStatusUpdate: true });
         } catch {
           /* best effort */
         }
         throw spawnFailed(name, replacedByNewerRequest(name));
       }
-      // Spawn failed — roll back Config overlay + budget reservation
+      // Spawn failed — roll back Config overlay + budget reservation, and
+      // any partial state (including tools/prompts/resources from a partial
+      // discover) so a failed runtime add leaves nothing behind. All of it
+      // before the client is closed, while the name is still this request's.
       this.cliConfig.removeRuntimeMcpServer(name);
       if (budget) {
         budget.drop(name, this);
       } else if (this.budgetMode !== 'off') {
         this.releaseSlotName(name);
       }
-      // Clean up any partial state (including tools/prompts/resources from a
-      // partial discover) so a failed runtime add leaves nothing behind.
       this.purgeServerRegistries(name);
       removeMCPServerStatus(name);
-      const failedClient = this.clients.get(name);
-      if (failedClient) {
-        try {
-          await failedClient.disconnect();
-        } catch {
-          /* best effort */
-        }
-      }
       this.clients.delete(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
+      try {
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch {
+        /* best effort */
+      }
       throw spawnFailed(name, err);
     }
 
@@ -3492,19 +3523,13 @@ export class McpClientManager {
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
     const wasShadowingSettings = name in settingsServers;
 
+    // Everything kept under the server's name is given up before the first
+    // await: an add that arrives while the old client closes owns the name,
+    // and must not find its tools or its slot gone when the close returns.
     const poolConn = this.pooled?.unbind(name);
-
-    // Disconnect standalone client
     const client = this.clients.get(name);
-    if (client) {
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
-      this.clients.delete(name);
-      this.eventEmitter?.emit('mcp-client-update', this.clients);
-    } else if (poolConn) {
+    if (client) this.clients.delete(name);
+    if (client || poolConn) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
 
@@ -3525,6 +3550,14 @@ export class McpClientManager {
       budget.drop(name, this);
     } else if (this.budgetMode !== 'off') {
       this.releaseSlotName(name);
+    }
+
+    if (client) {
+      try {
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch {
+        /* best effort */
+      }
     }
 
     return {

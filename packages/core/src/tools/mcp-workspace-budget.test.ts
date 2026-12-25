@@ -199,6 +199,17 @@ describe('WorkspaceMcpBudget', () => {
       expect(budget.getRefusedServerNames()).toEqual(['b', 'c']);
     });
 
+    it('stops reporting a server as refused once it has a slot', () => {
+      const budget = mk(1, 'enforce');
+      hold(budget, 'a');
+      expect(hold(budget, 'b')).toBe('refused');
+      budget.recordRefusal('b', 'stdio');
+      expect(budget.getRefusedServerNames()).toEqual(['b']);
+      drop(budget, 'a');
+      expect(hold(budget, 'b')).toBe('reserved');
+      expect(budget.getRefusedServerNames()).toEqual([]);
+    });
+
     it('clears refused names at start of next bulk pass', () => {
       const budget = mk(1, 'enforce');
       budget.beginBulkPass();

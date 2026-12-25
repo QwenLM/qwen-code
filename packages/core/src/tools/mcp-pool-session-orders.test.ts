@@ -52,8 +52,15 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
     const toolName = () =>
       `${self.target}_v${fake.version.get(self.target) ?? 0}`;
     Object.assign(self, {
-      connect: async (transport: { target?: string }) => {
-        self.target = transport.target ?? 'sdk';
+      connect: async (transport: {
+        target?: string;
+        url?: URL;
+        _url?: URL;
+      }) => {
+        const url = transport._url ?? transport.url;
+        self.target =
+          transport.target ??
+          (url ? new URL(String(url)).pathname.slice(1) : 'sdk');
         self.closed = false;
         fake.connects.push(self.target);
         const stopped = new Promise<never>((_, reject) => {
@@ -84,6 +91,7 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
             resources: [{ uri: `x://${toolName()}`, name: toolName() }],
           };
         }
+        if (request.method === 'resources/read') return { contents: [] };
         throw Object.assign(new Error('Method not found'), { code: -32601 });
       },
       listResources: async () => ({
@@ -134,6 +142,9 @@ function holdConnect(target: string) {
 }
 
 const stdio = (target: string) => new MCPServerConfig(target);
+/** A server on a transport the pool does not share between sessions. */
+const http = (target: string) =>
+  ({ httpUrl: `http://127.0.0.1:9/${target}` }) as MCPServerConfig;
 const sdk = () => ({ type: 'sdk' }) as unknown as MCPServerConfig;
 
 interface Session {
@@ -292,13 +303,15 @@ describe('a connection attempt that finishes after the session moved on', () => 
 
     await remove(a);
     connect.open();
-    await expect(added).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+    await added.catch(() => {});
     await settle();
 
     expect(toolsOf(a)).toEqual([]);
     expect(a.config.getRuntimeMcpServers()['srv']).toBeUndefined();
     expect(openTargets()).toEqual([]);
     expect(budget.getReservedSlots()).toEqual([]);
+    // The add is told that it did not happen.
+    await expect(added).rejects.toBeInstanceOf(McpServerSpawnFailedError);
   });
 
   it('leaves the tools of the server that replaced it', async () => {
@@ -311,7 +324,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
     await add(a, 'two');
     expect(toolsOf(a)).toEqual(['two_v0']);
     slow.open();
-    await expect(first).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+    await first.catch(() => {});
     await settle();
 
     expect(toolsOf(a)).toEqual(['two_v0']);
@@ -320,6 +333,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
     expect(openTargets()).toEqual(['two']);
     expect(budget.getReservedSlots()).toEqual(['srv']);
     expect(a.manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+    await expect(first).rejects.toBeInstanceOf(McpServerSpawnFailedError);
   });
 
   it('does not undo the server that replaced it when it fails', async () => {
@@ -404,6 +418,67 @@ describe('a connection attempt that finishes after the session moved on', () => 
     expect(openTargets()).toEqual([]);
   });
 
+  it('does not connect a server that is being disabled', async () => {
+    const { open } = world();
+    const a = open('a', { srv: stdio('one') });
+    await a.manager.discoverAllMcpToolsIncremental(a.config);
+
+    const disabled = a.registry.disableMcpServer('srv');
+    const pass = a.manager.discoverAllMcpToolsIncremental(a.config);
+    const added = add(a, 'two');
+    await Promise.all([disabled, pass, added.catch(() => {})]);
+    await settle();
+
+    expect(a.config.isMcpServerDisabled('srv')).toBe(true);
+    expect(toolsOf(a)).toEqual([]);
+    expect(openTargets()).toEqual([]);
+    await expect(added).rejects.toThrow(/excludedMcpServers/);
+  });
+
+  it('keeps the server added while the removed one was still closing', async () => {
+    const { budget, open } = world({ cap: 1 });
+    const a = open('a');
+    await add(a, 'sdk');
+
+    const removed = remove(a);
+    const added = add(a, 'one');
+    await Promise.all([removed, added]);
+    await settle();
+
+    expect(toolsOf(a)).toEqual(['one_v0']);
+    expect(openTargets()).toEqual(['one']);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+    expect(a.manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+
+    const disconnected = a.registry.disconnectServer('srv');
+    const again = add(a, 'sdk');
+    await Promise.all([disconnected, again]);
+    await settle();
+    expect(toolsOf(a)).toEqual(['sdk_v0']);
+    expect(openTargets()).toEqual(['sdk']);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+  });
+
+  it('leaves nothing open when a server is restarted while it connects', async () => {
+    const { pool, budget, open } = world();
+    const a = open('a');
+    const connect = holdConnect('one');
+    const added = a.manager.addRuntimeMcpServer('srv', http('one'), 'client');
+    added.catch(() => {});
+    await settle();
+
+    await expect(pool.restartByName('srv')).resolves.toMatchObject([
+      { restarted: false },
+    ]);
+    await remove(a);
+    connect.open();
+    await settle();
+
+    expect(fake.connects).toEqual(['one']);
+    expect(openTargets()).toEqual([]);
+    expect(budget.getReservedSlots()).toEqual([]);
+  });
+
   it('joins a second request for the same server instead of connecting twice', async () => {
     const { open } = world();
     const a = open('a', { srv: stdio('one') });
@@ -481,6 +556,25 @@ describe('a session keeps what it asked for', () => {
     expect(toolsOf(a)).toEqual(['one_v0']);
     expect(a.manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
     expect(openTargets()).toEqual(['one']);
+  });
+
+  it('reads a resource of a lost server through the pool again', async () => {
+    const { budget, pool, open } = world({ cap: 1 });
+    const a = open('a', { srv: stdio('one') });
+    const b = open('b', { srv: stdio('one') });
+    await a.manager.discoverAllMcpToolsIncremental(a.config);
+    await b.manager.discoverAllMcpToolsIncremental(b.config);
+    await a.manager.disconnectServer('srv');
+    expect(toolsOf(a)).toEqual([]);
+
+    await a.manager.readResource('srv', 'x://one_v0');
+
+    // No connection of its own next to the shared one.
+    expect(fake.connects).toEqual(['one']);
+    expect(entriesOf(pool)).toMatchObject([{ refs: 2 }]);
+    expect(toolsOf(a)).toEqual(['one_v0']);
+    expect(a.manager.getMcpDirectClientCount()).toBe(0);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
   });
 
   it('can be closed and loaded again under the same id', async () => {

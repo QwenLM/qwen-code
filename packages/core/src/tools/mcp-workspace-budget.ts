@@ -170,6 +170,14 @@ export class WorkspaceMcpBudget {
       return 'refused';
     }
     this.holders.set(serverName, new Set([holder]));
+    // A server that got its slot is no longer a refused one.
+    this.pendingRefusalNames.delete(serverName);
+    this.pendingRefusalTransports.delete(serverName);
+    if (this.lastRefusedServerNames.includes(serverName)) {
+      this.lastRefusedServerNames = this.lastRefusedServerNames.filter(
+        (name) => name !== serverName,
+      );
+    }
     this.evaluateState();
     return 'reserved';
   }
