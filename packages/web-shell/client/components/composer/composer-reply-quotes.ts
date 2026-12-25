@@ -260,7 +260,8 @@ export function useComposerReplyQuotes({
 
   const decodeHistory = useCallback(
     (text: string, allowQuotes = !shellModeRef.current): string => {
-      if (!allowQuotes || !text.startsWith('> [')) {
+      if (!allowQuotes) return text;
+      if (!text.startsWith('> [')) {
         replaceReplyQuotes([]);
         return text;
       }

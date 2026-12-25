@@ -19,6 +19,10 @@ import {
 import type { WebShellComposerTag } from '../../customization';
 import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import {
+  getPromptHistoryStorageKey,
+  getShellHistoryStorageKey,
+} from '../../hooks/useInputHistory';
+import {
   getComposerDraftStorageKey,
   useComposerCore,
   type EditorHandle,
@@ -573,10 +577,100 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       const key = localStorage.key(index);
       if (
         key?.startsWith('qwen-web-shell-history') ||
+        key?.startsWith('qwen-web-shell-command-history') ||
         key?.startsWith('qwen-web-shell-session-draft:')
       ) {
         localStorage.removeItem(key);
       }
     }
+  });
+
+  it('preserves unsent quotes when touch shell history recall runs', () => {
+    const shellKey = getShellHistoryStorageKey();
+    localStorage.setItem(shellKey, JSON.stringify(['echo hi']));
+    const sessionId = 'sess-touch-shell-history-quote';
+    const h = mountCore({ touch: true, sessionId });
+    const quote = createReplyQuote({
+      messageId: 'assistant-shell-history',
+      text: 'Unsent shell quote',
+    })!;
+    try {
+      act(() => {
+        h.getLatest().handle.addReplyQuote?.(quote);
+      });
+      act(() => {
+        h.getLatest().setShellMode(true);
+      });
+      act(() => h.getLatest().pressEditingKey('up'));
+      expect(h.getLatest().mobileComposer?.value).toBe('echo hi');
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    } finally {
+      localStorage.removeItem(shellKey);
+      localStorage.removeItem(
+        `${getComposerDraftStorageKey(sessionId, undefined)}:reply-quotes`,
+      );
+    }
+  });
+
+  it('decodes quote chips for touch prompt-history recall', () => {
+    const promptKey = getPromptHistoryStorageKey();
+    const quote = createReplyQuote({
+      messageId: 'assistant-touch-history',
+      text: 'Touch history excerpt',
+    })!;
+    const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
+    localStorage.setItem(promptKey, JSON.stringify([expanded]));
+    try {
+      const h = mountCore({
+        touch: true,
+        sessionId: 'sess-touch-prompt-history-quote',
+      });
+      act(() => h.getLatest().pressEditingKey('up'));
+      expect(h.getLatest().mobileComposer?.value).toBe('Why?');
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    } finally {
+      localStorage.removeItem(promptKey);
+    }
+  });
+
+  it('reports the current draft after an async accepted shell submit with quotes', () => {
+    let commit: (() => void) | undefined;
+    let metadata: { isCurrentDraft?: () => boolean } | undefined;
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+        submitMetadata?: { isCurrentDraft?: () => boolean },
+      ) => {
+        commit = commitAccepted;
+        metadata = submitMetadata;
+        return false;
+      },
+    );
+    const h = mountCore({
+      touch: true,
+      sessionId: 'sess-async-shell-draft',
+      onSubmit,
+    });
+    const quote = createReplyQuote({
+      messageId: 'assistant-async-shell',
+      text: 'Async shell quote',
+    })!;
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+    });
+    act(() => {
+      h.getLatest().setShellMode(true);
+    });
+    act(() => {
+      h.getLatest().handle.setText('echo hi');
+      h.getLatest().handle.submit();
+    });
+    expect(commit).toEqual(expect.any(Function));
+    act(() => commit!());
+    expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    expect(metadata?.isCurrentDraft?.()).toBe(true);
   });
 });

@@ -222,6 +222,19 @@ it('compares duplicate context candidates across double spaces before choosing',
   expect(range?.startContainer.parentElement).toBe(root.lastElementChild);
 });
 
+it('uses the full selection length when resolving compact cross-block matches', () => {
+  const root = document.createElement('div');
+  const text = `xx${'y'.repeat(103)}`;
+  root.innerHTML = `<p>${text}</p>`;
+  const range = findConversationSearchRange(root, {
+    snippet: 'xx y',
+    matchStart: 0,
+    matchEnd: 4,
+    matchLength: text.length,
+  });
+  expect(range?.toString()).toBe(text);
+});
+
 it('keeps suffix scoring aligned across collapsed whitespace for long selections', () => {
   const root = document.createElement('div');
   const rendered = Array.from(
