@@ -4,12 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { createPrimaryRuntimeCredentialGate } from './auth.js';
 import {
   isManagedLocalWorkerManagementUrl,
@@ -32,8 +42,17 @@ const options = {
     operatorToken: 'java-operator-test',
   },
 };
-const app = express();
-mountManagedLocalWorkerManagement(app, options);
+const router = express();
+mountManagedLocalWorkerManagement(router, options);
+const app = createServer(router);
+beforeAll(async () => {
+  // Supertest always connects to 127.0.0.1, even when it listens on a wildcard.
+  app.listen(0, '127.0.0.1');
+  await once(app, 'listening');
+});
+afterAll(async () => {
+  await new Promise<void>((resolve) => app.close(() => resolve()));
+});
 const upstream = vi.fn<typeof fetch>();
 beforeEach(() => {
   vi.stubGlobal('fetch', upstream.mockReset());
@@ -99,11 +118,14 @@ it('uses only server credentials and the supported discovery query', async () =>
 it.each(['/nodes/pwn_1', '/workspaces'])(
   'reads %s without extra query parameters',
   async (path) => {
-    upstream.mockResolvedValueOnce(Response.json({}));
+    upstream.mockResolvedValueOnce(
+      Response.json(path === '/workspaces' ? { workspaces: [] } : {}),
+    );
     await request(app)
       .get(`${base}${path}?includeRevoked=true`)
       .set('Authorization', auth)
       .expect(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
     expect(upstream.mock.calls[0]?.[0]).toBe(
       `https://gateway.example${base}${path}`,
     );
@@ -629,36 +651,62 @@ it('proxies exact pairing node status lookups and preserves pairing error codes'
   expect(upstream).toHaveBeenCalledTimes(2);
 });
 
-it('lists only Java-confirmed workspaces and keeps prior state on Java lookup failure', async () => {
+it('lists only Java-confirmed workspaces with one signed query per page', async () => {
   const unconfirmed = { ...workspace, workspaceId: 'pw_unconfirmed' };
+  const listed = { workspaces: [workspace, unconfirmed] };
+  const list = () =>
+    request(app).get(`${base}/workspaces`).set('Authorization', auth);
   upstream
+    .mockResolvedValueOnce(Response.json(listed))
+    .mockResolvedValueOnce(Response.json({ data: [], hasMore: false }))
+    .mockResolvedValueOnce(Response.json(listed))
     .mockResolvedValueOnce(
-      Response.json({ workspaces: [workspace, unconfirmed] }),
+      Response.json({
+        data: [{ workspaceId: 'other' }],
+        hasMore: true,
+        nextCursor: 'next',
+      }),
     )
     .mockResolvedValueOnce(
-      Response.json({ workspaceId: workspace.workspaceId }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({ error: 'not_found' }, { status: 404 }),
+      Response.json({
+        data: [{ workspaceId: workspace.workspaceId }],
+        hasMore: false,
+      }),
     );
-  await request(app)
-    .get(`${base}/workspaces`)
-    .set('Authorization', auth)
-    .expect(200, { workspaces: [workspace] });
-  expect(upstream.mock.calls[2]?.[1]).toMatchObject({
-    body: Buffer.from(JSON.stringify({ workspaceId: unconfirmed.workspaceId })),
+  await list().expect(200, { workspaces: [] });
+  await list().expect(200, { workspaces: [workspace] });
+  expect(upstream).toHaveBeenCalledTimes(5);
+  const [url, init] = upstream.mock.calls[4]!;
+  expect(url).toBe(
+    `${options.java.url}/api/agent/web-shell/v1/workspaces/query`,
+  );
+  expect(JSON.parse(String(init?.body))).toEqual({
+    limit: 100,
+    cursor: 'next',
   });
+  const headers = new Headers(init?.headers);
+  expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);
+  expect(headers.get('X-Qwen-Tenant-Id')).toBe(options.tenantId);
+  expect(headers.get('X-Qwen-Actor-Id')).toBe(options.actorId);
+});
 
-  upstream
-    .mockResolvedValueOnce(Response.json({ workspaces: [workspace] }))
-    .mockResolvedValueOnce(Response.json({}, { status: 503 }));
-  await request(app)
-    .get(`${base}/workspaces`)
-    .set('Authorization', auth)
-    .expect(502, {
-      error: {
-        code: 'worker_gateway_request_failed',
-        message: 'Worker Gateway request failed',
-      },
-    });
+it('fails the workspace list when Java discovery is unavailable or incomplete', async () => {
+  for (const response of [
+    new Response(null, { status: 503 }),
+    Response.json({ data: [], hasMore: true }),
+    Response.json({ data: [null], hasMore: false }),
+  ]) {
+    upstream
+      .mockResolvedValueOnce(Response.json({ workspaces: [workspace] }))
+      .mockResolvedValueOnce(response);
+    await request(app)
+      .get(`${base}/workspaces`)
+      .set('Authorization', auth)
+      .expect(502, {
+        error: {
+          code: 'worker_gateway_request_failed',
+          message: 'Worker Gateway request failed',
+        },
+      });
+  }
 });

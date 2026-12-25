@@ -248,18 +248,20 @@ async function gatewayErrorCode(
   return 'worker_gateway_request_failed';
 }
 
-async function javaWorkspaceVisible(
+async function readJavaWorkspaces(
   java: WorkerJavaOptions,
-  workspaceId: string,
   tenantId: string,
   actorId: string,
-): Promise<boolean> {
-  const path = '/api/agent/web-shell/v1/workspaces/get';
-  const body = Buffer.from(JSON.stringify({ workspaceId }), 'utf8');
+  payload: { workspaceId: string } | { limit: number; cursor?: string },
+  signal: AbortSignal,
+): Promise<Record<string, unknown> | undefined> {
+  const lookup = 'workspaceId' in payload;
+  const path = `/api/agent/web-shell/v1/workspaces/${lookup ? 'get' : 'query'}`;
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
   const response = await fetch(`${java.url}${path}`, {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(15_000),
+    signal,
     headers: {
       ...signedManagedHeaders({
         method: 'POST',
@@ -274,24 +276,89 @@ async function javaWorkspaceVisible(
     },
     body,
   });
-  if (response.status === 404) {
-    await response.body?.cancel();
-    return false;
-  }
   if (!response.ok) {
     await response.body?.cancel();
+    if (lookup && response.status === 404) return undefined;
     throw new Error('Java workspace lookup failed');
   }
   const result = await readBoundJson(response);
-  if (
-    !result ||
-    typeof result !== 'object' ||
-    Array.isArray(result) ||
-    (result as Record<string, unknown>)['workspaceId'] !== workspaceId
-  ) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new Error('Invalid Java workspace response');
+  }
+  return result as Record<string, unknown>;
+}
+
+async function javaWorkspaceVisible(
+  java: WorkerJavaOptions,
+  workspaceId: string,
+  tenantId: string,
+  actorId: string,
+): Promise<boolean> {
+  const result = await readJavaWorkspaces(
+    java,
+    tenantId,
+    actorId,
+    { workspaceId },
+    AbortSignal.timeout(15_000),
+  );
+  if (!result) return false;
+  if (result['workspaceId'] !== workspaceId) {
     throw new Error('Invalid Java workspace response');
   }
   return true;
+}
+
+function hasWorkspaceId(value: unknown): value is { workspaceId: string } {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    'workspaceId' in value &&
+    typeof value.workspaceId === 'string' &&
+    value.workspaceId.length > 0
+  );
+}
+
+async function listBoundWorkspaces(
+  java: WorkerJavaOptions,
+  tenantId: string,
+  actorId: string,
+  records: unknown,
+  signal: AbortSignal,
+) {
+  if (!Array.isArray(records)) throw new Error('Invalid workspace list');
+  const workspaces = (records as unknown[]).filter(hasWorkspaceId);
+  // A Gateway record can outlive a failed Java registration. Refresh is read-only.
+  const missing = new Set(workspaces.map((workspace) => workspace.workspaceId));
+  let cursor: string | undefined;
+  while (missing.size) {
+    const page = await readJavaWorkspaces(
+      java,
+      tenantId,
+      actorId,
+      { limit: 100, cursor },
+      signal,
+    );
+    if (
+      !page ||
+      !Array.isArray(page['data']) ||
+      typeof page['hasMore'] !== 'boolean'
+    ) {
+      throw new Error('Invalid Java workspace list');
+    }
+    for (const item of page['data'] as unknown[]) {
+      if (!hasWorkspaceId(item)) {
+        throw new Error('Invalid Java workspace summary');
+      }
+      missing.delete(item.workspaceId);
+    }
+    if (!page['hasMore']) break;
+    const next = page['nextCursor'];
+    if (typeof next !== 'string' || !next || next === cursor) {
+      throw new Error('Invalid Java workspace cursor');
+    }
+    cursor = next;
+  }
+  return workspaces.filter((workspace) => !missing.has(workspace.workspaceId));
 }
 
 async function javaOperatorPost(
@@ -381,7 +448,11 @@ async function confirmJavaWorkspace(
   }
 }
 
-async function gatewayJson(response: Response, path: string, token?: string) {
+async function gatewayJson(
+  response: Response,
+  path: string,
+  token?: string,
+): Promise<Record<string, unknown>> {
   if (!response.body) throw new Error('Missing gateway response');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -432,7 +503,7 @@ async function gatewayJson(response: Response, path: string, token?: string) {
     }
     return { pairingId, displayName, enrollmentToken, expiresAt };
   }
-  return result;
+  return result as Record<string, unknown>;
 }
 
 export function mountManagedLocalWorkerManagement(
@@ -571,29 +642,15 @@ export function mountManagedLocalWorkerManagement(
         }
         const result = await gatewayJson(response, req.path, managementToken);
         if (req.method === 'GET' && req.path === '/workspaces') {
-          const listed = (result as Record<string, unknown>)['workspaces'];
-          if (Array.isArray(listed)) {
-            const confirmed: unknown[] = [];
-            for (const item of listed) {
-              if (!item || typeof item !== 'object' || Array.isArray(item)) {
-                continue;
-              }
-              const workspaceId = (item as Record<string, unknown>)[
-                'workspaceId'
-              ];
-              if (typeof workspaceId !== 'string' || !workspaceId) continue;
-              if (
-                await javaWorkspaceVisible(java, workspaceId, tenantId, actorId)
-              ) {
-                confirmed.push(item);
-              }
-            }
-            res.json({
-              ...(result as Record<string, unknown>),
-              workspaces: confirmed,
-            });
-            return;
-          }
+          const workspaces = await listBoundWorkspaces(
+            java,
+            tenantId,
+            actorId,
+            result['workspaces'],
+            signal,
+          );
+          res.json({ workspaces });
+          return;
         }
         if (req.method === 'POST' && req.path === '/workspaces') {
           const input = res.locals['workerInput'] as

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -229,8 +230,9 @@ describe('ManagedLocalPersonalWorker', () => {
     await worker.pair(input);
     await worker.start();
     const child = worker['child']!;
+    const received = once(child, 'message');
     child.send({ event: 'ack', at: Date.now() + 60_000 });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await received;
     expect((await worker.status()).gatewayState).not.toBe('online');
     child.send('offline');
     await vi.waitFor(async () => {
