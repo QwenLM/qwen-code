@@ -90,6 +90,7 @@ interface TestRootAliasShadowState {
     depth: number;
   } | null;
   expressionShadows: string[];
+  expressionOpen: boolean;
   hoistedVarShadows: Array<{
     names: string[];
     startLine: number;
@@ -113,6 +114,7 @@ function testRootAliasShadowState(
       pendingArrow: null,
       pendingDestructure: null,
       expressionShadows: [],
+      expressionOpen: false,
       hoistedVarShadows: [],
       lineNumber: 0,
     };
@@ -462,6 +464,14 @@ function prepareTestRootAliasShadows(
       (opensAllmanBlock && endDepth >= shadow.depth),
   );
   const activeScoped = [...state.shadows, ...pendingScoped];
+  if (
+    state.expressionShadows.length > 0 &&
+    !state.expressionOpen &&
+    line.trim().length > 0 &&
+    !/^[.?:,[\]()+\-*/%&|^<>]/.test(line.trimStart())
+  ) {
+    state.expressionShadows = [];
+  }
   const activeExpression = new Set(state.expressionShadows);
   if (state.pendingArrow) {
     const pending = state.pendingArrow;
@@ -572,7 +582,12 @@ function prepareTestRootAliasShadows(
   }
   const expressionEnd = line.indexOf(';');
   const expressionLimit = expressionEnd >= 0 ? expressionEnd : line.length;
-  if (expressionEnd >= 0) state.expressionShadows.length = 0;
+  if (expressionEnd >= 0) {
+    state.expressionShadows.length = 0;
+    state.expressionOpen = false;
+  } else if (state.expressionShadows.length > 0) {
+    state.expressionOpen = /[([{,?:+\-*/%&|=.<>]$/.test(line.trimEnd());
+  }
   return (name, index) => {
     if (
       state.hoistedVarShadows.some(

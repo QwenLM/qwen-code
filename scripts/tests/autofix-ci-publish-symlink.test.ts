@@ -57,6 +57,12 @@ function setupRepo() {
     JSON.stringify({ ciGuard: { enabled: true } }),
   );
   writeCalc(cloneDir, ADD, 'initial green');
+  writeFileSync(
+    join(cloneDir, 'alias.test.js'),
+    "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
+  );
+  gitIn(cloneDir, 'add', 'alias.test.js');
+  gitIn(cloneDir, 'commit', '-m', 'add alias test');
   const brokenSha = writeCalc(cloneDir, SUB, 'break add');
   gitIn(cloneDir, 'push', '-u', 'origin', 'main');
   gitIn(cloneDir, 'remote', 'set-url', 'origin', GITHUB_URL);
@@ -145,4 +151,30 @@ describe('autofix-ci publish symlink guard', () => {
       });
     },
   );
+
+  it('passes candidate source into the diff guard for zero-context patches', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeFileSync(join(prepared.worktreePath, 'calc.js'), ADD);
+    writeFileSync(
+      join(prepared.worktreePath, 'alias.test.js'),
+      "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\nfoo.skip('x', () => {});\n",
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.js', 'alias.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip alias');
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+        provider,
+      }),
+    ).rejects.toMatchObject({ code: 'test_skip_detected' });
+  });
 });
