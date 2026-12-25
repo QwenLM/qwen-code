@@ -82,6 +82,11 @@ export function buildGatedManualRunPrompt(
   ].join('\n');
 }
 
+// cronParser matches the scheduler process's local Date fields.
+export function schedulerTimeZone(): string | undefined {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+}
+
 export function buildScheduledTaskRunPrompt(input: {
   id: string;
   name?: string;
@@ -94,6 +99,7 @@ export function buildScheduledTaskRunPrompt(input: {
 }): string {
   const name = cleanMetadataLine(input.name ?? input.id) || input.id;
   const cron = cleanMetadataLine(input.cron);
+  const zone = schedulerTimeZone();
   const body =
     input.gate && input.trigger === 'manual'
       ? buildGatedManualRunPrompt(input.gate, input.prompt)
@@ -101,7 +107,7 @@ export function buildScheduledTaskRunPrompt(input: {
   return [
     `Scheduled task: ${name}`,
     `Task ID: ${input.id}`,
-    `Schedule: ${cron}`,
+    `Schedule: ${cron}${zone ? ` (timezone: ${zone})` : ''}`,
     `Triggered at: ${new Date(input.triggeredAt).toISOString()}`,
     `Trigger: ${input.trigger}`,
     'Session: new chat for this run',

@@ -97,6 +97,7 @@ let root: Root | null = null;
 async function mount(
   tasks: MockTask[],
   opts: {
+    language?: 'en' | 'zh-CN';
     onOpenSession?: (sessionId: string) => void;
     onRunPrompt?: (
       prompt: string,
@@ -181,7 +182,7 @@ async function mount(
     await act(async () => {
       root!.render(
         <WebShellPortalRootContext.Provider value={portalRoot}>
-          <I18nProvider language="en">
+          <I18nProvider language={nextOpts.language ?? 'en'}>
             <ScheduledTasksDialog
               onRunPrompt={nextOpts.onRunPrompt ?? vi.fn()}
               onCreateViaChat={vi.fn()}
@@ -339,11 +340,40 @@ describe('ScheduledTasksDialog editing', () => {
     await flush();
   }
 
+  it('labels the first schedule even with no existing tasks', async () => {
+    await mount(Object.assign([], { schedulerTimeZone: 'UTC' }));
+    click(findButton('New scheduled task'));
+    expect(document.body.textContent).toContain('Schedule timezone UTC');
+  });
+
+  it('labels the list and edit preview with the daemon zone', async () => {
+    const schedulerTimeZone = 'Europe/Paris';
+    await mount(Object.assign([baseTask({})], { schedulerTimeZone }));
+    const label = 'Schedule timezone Europe/Paris';
+    expect(document.body.textContent).toContain(label);
+    click(document.querySelector('[aria-label="Edit"]'));
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain(label);
+  });
+
+  it('formats local timestamps in the UI language', async () => {
+    const lastFiredAt = 1_700_001_000_000;
+    const nextRunAt = lastFiredAt + 60_000;
+    await mount([baseTask({ lastFiredAt, nextRunAt })], { language: 'zh-CN' });
+    const local = (ms: number) => new Date(ms).toLocaleString('zh-CN');
+    const last = `${local(lastFiredAt)} (浏览器本地时间`;
+    expect(document.body.textContent).toContain(last);
+    const selector = '[data-testid="scheduled-task-next-run"]';
+    const pill = document.querySelector<HTMLElement>(selector);
+    expect(pill?.title).toContain(local(nextRunAt));
+  });
+
   it('hides session binding without the daemon capability', async () => {
     await mount([], { currentSession });
 
     click(findButton('New scheduled task'));
 
+    expect(document.body.textContent).toContain('Schedule timezone unknown');
     expect(document.body.textContent).not.toContain('Current conversation');
   });
 
@@ -558,7 +588,7 @@ describe('ScheduledTasksDialog editing', () => {
     expect(text).toContain('Gate: ./probe.sh --gate');
     // A failing gate leads with its outcome and reason.
     expect(text).toContain(
-      `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString()} · 2 failures`,
+      `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString('en')} (Browser local time ${Intl.DateTimeFormat().resolvedOptions().timeZone}) · 2 failures`,
     );
     click(document.querySelector('button[aria-expanded]'));
     const items = Array.from(document.querySelectorAll('li')).map(

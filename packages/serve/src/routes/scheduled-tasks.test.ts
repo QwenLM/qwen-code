@@ -463,7 +463,11 @@ describe('scheduled-tasks routes', () => {
   it('returns an empty list initially', async () => {
     const res = await request(h.app).get('/scheduled-tasks');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ v: 1, tasks: [] });
+    expect(res.body).toEqual({
+      v: 1,
+      schedulerTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      tasks: [],
+    });
   });
 
   it('creates a task (normalized view) and lists it', async () => {

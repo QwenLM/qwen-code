@@ -33,6 +33,29 @@ export type TranslateFn = (
   vars?: Record<string, string | number>,
 ) => string;
 
+export function scheduleZoneLabel(t: TranslateFn, zone?: string): string {
+  return zone
+    ? `${t('scheduledTasks.timeZone')} ${zone}`
+    : t('scheduledTasks.unknownTimeZone');
+}
+
+export function describeCronWithZone(
+  cron: string,
+  t: TranslateFn,
+  zone?: string,
+): string {
+  return `${describeCron(cron, t)} (${scheduleZoneLabel(t, zone)})`;
+}
+
+export function localTimeLabel(
+  date: Date,
+  t: TranslateFn,
+  language: string,
+): string {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `${date.toLocaleString(language)} (${t('scheduledTasks.localTime')}${zone ? ` ${zone}` : ''})`;
+}
+
 export function parseHhmm(time: string): { hh: number; mm: number } | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
   if (!m) return null;
@@ -272,6 +295,7 @@ export function formatCountdown(msRemaining: number, t: TranslateFn): string {
 export function describeLastRun(
   task: { createdAt: number; lastFiredAt: number | null; gate?: string | null },
   t: TranslateFn,
+  language: string,
 ): string {
   const createdMinute = task.createdAt - (task.createdAt % 60_000);
   if (task.lastFiredAt === null || task.lastFiredAt <= createdMinute) {
@@ -279,7 +303,7 @@ export function describeLastRun(
   }
   let when: string;
   try {
-    when = new Date(task.lastFiredAt).toLocaleString();
+    when = localTimeLabel(new Date(task.lastFiredAt), t, language);
   } catch {
     return t('scheduledTasks.never');
   }

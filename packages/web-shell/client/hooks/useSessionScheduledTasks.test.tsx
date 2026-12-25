@@ -170,7 +170,7 @@ afterEach(() => {
 
 describe('useSessionScheduledTasks', () => {
   it('merges session-bound durable tasks and in-memory session cron/wakeup tasks sorted by active + nextRunAt', async () => {
-    sdkMock.workspaceActions.listScheduledTasks.mockResolvedValue([
+    const tasks = [
       durableTask({ id: 'durable-other', sessionId: 'session-2' }),
       durableTask({
         id: 'durable-paused',
@@ -184,7 +184,10 @@ describe('useSessionScheduledTasks', () => {
         enabled: true,
         nextRunAt: 40_000,
       }),
-    ]);
+    ];
+    sdkMock.workspaceActions.listScheduledTasks.mockResolvedValue(
+      Object.assign(tasks, { schedulerTimeZone: 'UTC' }),
+    );
     renderHarness({
       sessionId: 'session-1',
       workspaceId: 'ws-secondary',
@@ -213,6 +216,7 @@ describe('useSessionScheduledTasks', () => {
       'durable-active',
       'durable-paused',
     ]);
+    expect(latest?.tasks[1]).toMatchObject({ schedulerTimeZone: 'UTC' });
     expect(latest?.activeCount).toBe(2);
     expect(latest?.activeSessionCount).toBe(1);
     expect(latest?.nextRunAt).toBe(20_000);

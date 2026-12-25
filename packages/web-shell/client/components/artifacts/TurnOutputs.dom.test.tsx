@@ -1496,6 +1496,9 @@ describe('TurnOutputs artifact downloads', () => {
       (node) => node.textContent === 'summary.html',
     );
     const scheduledTitle = nodes.find((node) => node.textContent === taskTitle);
+    expect(container.textContent).toContain(
+      'Daily at 09:00 (Schedule timezone unknown)',
+    );
     expect(artifactTitle?.className.split(/\s+/)).toEqual(
       expect.arrayContaining([styles.title, styles.artifactTitle]),
     );

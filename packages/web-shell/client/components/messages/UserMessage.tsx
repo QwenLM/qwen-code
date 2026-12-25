@@ -18,7 +18,10 @@ import {
 } from '../ui/tooltip';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { FileAttachmentContent } from '../FileAttachmentContent';
-import { describeCron } from '../dialogs/scheduledTasksSchedule';
+import {
+  describeCronWithZone,
+  localTimeLabel,
+} from '../dialogs/scheduledTasksSchedule';
 import {
   getComposerTagDisplay,
   getComposerTagIconUrl,
@@ -124,6 +127,7 @@ interface ScheduledTaskRunContent {
   name: string;
   id: string;
   cron: string;
+  schedulerTimeZone?: string;
   triggeredAt: string;
   trigger: 'scheduled' | 'manual';
   prompt: string;
@@ -155,10 +159,13 @@ function parseScheduledTaskRunContent(
   if (values.some(([prefix, line]) => !line?.startsWith(prefix))) return null;
   const trigger = lines[4]!.slice('Trigger: '.length);
   if (trigger !== 'scheduled' && trigger !== 'manual') return null;
+  const schedule = lines[2]!.slice('Schedule: '.length);
+  const zone = / \(timezone: ([\w+./:-]+)\)$/.exec(schedule);
   return {
     name: lines[0]!.slice('Scheduled task: '.length),
     id: lines[1]!.slice('Task ID: '.length),
-    cron: lines[2]!.slice('Schedule: '.length),
+    cron: zone ? schedule.slice(0, zone.index) : schedule,
+    schedulerTimeZone: zone?.[1],
     triggeredAt: lines[3]!.slice('Triggered at: '.length),
     trigger,
     prompt: content.slice(separatorIndex + separator.length),
@@ -170,7 +177,7 @@ function ScheduledTaskRunMessage({ run }: { run: ScheduledTaskRunContent }) {
   const triggeredAt = new Date(run.triggeredAt);
   const triggeredAtLabel = Number.isNaN(triggeredAt.getTime())
     ? run.triggeredAt
-    : triggeredAt.toLocaleString(language);
+    : localTimeLabel(triggeredAt, t, language);
   return (
     <div
       className={styles.scheduledTaskRun}
@@ -190,7 +197,9 @@ function ScheduledTaskRunMessage({ run }: { run: ScheduledTaskRunContent }) {
       <div className={styles.scheduledTaskMeta}>
         <span className={styles.scheduledTaskMetaItem} title={run.cron}>
           <span>{t('scheduledTasks.runContext.schedule')}</span>
-          <code>{describeCron(run.cron, t)}</code>
+          <code>
+            {describeCronWithZone(run.cron, t, run.schedulerTimeZone)}
+          </code>
         </span>
         <span className={styles.scheduledTaskMetaItem}>
           <span>{t('scheduledTasks.runContext.triggeredAt')}</span>

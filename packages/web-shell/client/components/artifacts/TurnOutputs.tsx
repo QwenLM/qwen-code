@@ -15,7 +15,7 @@ import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
-import { describeCron } from '../dialogs/scheduledTasksSchedule';
+import { describeCronWithZone } from '../dialogs/scheduledTasksSchedule';
 import {
   artifactDisplayName,
   formatArtifactSize,
@@ -507,7 +507,8 @@ function TurnOutputsComponent({
         <ScheduledTaskCard
           key={task.toolCallId}
           task={task}
-          scheduleLabel={describeCron(task.cron, t)}
+          // The creation snapshot has no record of the original scheduler zone.
+          scheduleLabel={describeCronWithZone(task.cron, t)}
           onOpen={() => openScheduledTask(task)}
         />
       ))}
@@ -840,7 +841,7 @@ function ScheduledTaskCard({
         </span>
         <div className={styles.artifactInfo}>
           <div className={styles.title}>{task.title}</div>
-          <div className={styles.artifactMeta}>
+          <div className={styles.scheduleMeta}>
             {[
               scheduleLabel,
               task.recurring

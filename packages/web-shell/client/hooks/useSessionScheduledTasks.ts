@@ -33,6 +33,7 @@ export type ScheduledTaskActionErrorHandler = (
 
 export interface SessionDurableScheduledTask {
   scope: 'durable';
+  schedulerTimeZone?: string;
   id: string;
   title: string;
   prompt: string;
@@ -127,9 +128,11 @@ function summarizePrompt(prompt: string): string {
 function toDurableEntry(
   task: DaemonScheduledTask,
   workspaceId?: string,
+  schedulerTimeZone?: string,
 ): SessionDurableScheduledTask {
   return {
     scope: 'durable',
+    schedulerTimeZone,
     id: task.id,
     title: task.name?.trim() || summarizePrompt(task.prompt) || task.id,
     prompt: task.prompt,
@@ -223,6 +226,7 @@ export function useSessionScheduledTasks(options: {
   if (!ownerRef.current?.isCurrent()) ownerRef.current = ownerGuard.capture();
   const owner = ownerRef.current;
 
+  const [schedulerTimeZone, setSchedulerTimeZone] = useState<string>();
   const [durableTasks, setDurableTasks] = useState<DaemonScheduledTask[]>([]);
   const [sessionScopedTasks, setSessionScopedTasks] = useState<
     DaemonSessionScheduledTaskStatus[]
@@ -301,6 +305,7 @@ export function useSessionScheduledTasks(options: {
         ) {
           return;
         }
+        setSchedulerTimeZone(list.schedulerTimeZone);
         setDurableTasks(
           list.filter(
             (task) =>
@@ -659,7 +664,9 @@ export function useSessionScheduledTasks(options: {
   const tasks = useMemo<readonly SessionScheduledTask[]>(() => {
     const combined: SessionScheduledTask[] = [
       ...sessionScopedTasks.map(toSessionEntry),
-      ...durableTasks.map((task) => toDurableEntry(task, workspaceId)),
+      ...durableTasks.map((task) =>
+        toDurableEntry(task, workspaceId, schedulerTimeZone),
+      ),
     ];
     combined.sort((a, b) => {
       if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
@@ -669,7 +676,7 @@ export function useSessionScheduledTasks(options: {
       return a.createdAt - b.createdAt;
     });
     return combined;
-  }, [durableTasks, sessionScopedTasks, workspaceId]);
+  }, [durableTasks, sessionScopedTasks, workspaceId, schedulerTimeZone]);
 
   const activeCount = useMemo(
     () => tasks.filter((task) => task.enabled).length,

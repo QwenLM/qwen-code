@@ -875,7 +875,9 @@ export interface DaemonWorkspaceActions
   // surface. The aggregated Web Shell view fans `listScheduledTasks` out over
   // every trusted workspace and threads each task's `workspaceId` back into the
   // mutations.
-  listScheduledTasks(workspaceId?: string): Promise<DaemonScheduledTask[]>;
+  listScheduledTasks(
+    workspaceId?: string,
+  ): Promise<DaemonScheduledTask[] & { schedulerTimeZone?: string }>;
   changePrLifecycle?(
     task: DaemonScheduledTask,
     action: 'link' | 'pause' | 'resume' | 'stop',

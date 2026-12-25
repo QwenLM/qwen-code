@@ -1115,6 +1115,7 @@ describe('EnvironmentPanel', () => {
       scope: 'durable' as const,
       id: 'd-1',
       title: 'Nightly report',
+      schedulerTimeZone: 'UTC',
       prompt: 'Generate nightly summary',
       cronExpr: '0 9 * * *',
       recurring: true,
@@ -1178,6 +1179,9 @@ describe('EnvironmentPanel', () => {
     );
     expect(section).not.toBeNull();
     expect(section?.textContent).toContain('Nightly report');
+    expect(section?.textContent).toContain(
+      'Daily at 09:00 (Schedule timezone UTC)',
+    );
     expect(section?.textContent).toContain('Persistent');
     expect(section?.textContent).toContain('Re-check CI run');
     expect(section?.textContent).toContain('Loop');

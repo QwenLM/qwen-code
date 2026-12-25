@@ -26,7 +26,7 @@ describe('scheduled task run metadata', () => {
     ).toBe(
       'Scheduled task: Hourly review\n' +
         'Task ID: task-1\n' +
-        'Schedule: 0 * * * *\n' +
+        `Schedule: 0 * * * * (timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone})\n` +
         'Triggered at: 1970-01-01T00:00:00.123Z\n' +
         'Trigger: scheduled\n' +
         'Session: new chat for this run\n\n' +

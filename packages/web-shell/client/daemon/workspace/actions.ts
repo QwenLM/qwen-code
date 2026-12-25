@@ -1114,8 +1114,15 @@ export function createDaemonWorkspaceActions({
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
-      const data = (await res.json()) as { tasks?: DaemonScheduledTask[] };
-      return Array.isArray(data.tasks) ? data.tasks : [];
+      const data = (await res.json()) as {
+        tasks?: DaemonScheduledTask[];
+        schedulerTimeZone?: string;
+      };
+      const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      // Preserve the array API and carry daemon metadata even for the first task.
+      return typeof data.schedulerTimeZone === 'string'
+        ? Object.assign(tasks, { schedulerTimeZone: data.schedulerTimeZone })
+        : tasks;
     },
 
     async changePrLifecycle(task, action, workspaceId) {

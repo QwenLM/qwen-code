@@ -98,6 +98,7 @@ import {
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import {
   buildScheduledTaskRunPrompt,
+  schedulerTimeZone,
   scheduledTaskRunSessionName,
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
@@ -1136,7 +1137,11 @@ function registerScheduledTaskCrudRoutes(
           readCronTasks(target.workspaceCwd),
         );
         if (!requireOpenGeneration(target, res)) return;
-        res.status(200).json({ v: 1, tasks: tasks.map(toView) });
+        res.status(200).json({
+          v: 1,
+          schedulerTimeZone: schedulerTimeZone(),
+          tasks: tasks.map(toView),
+        });
       } catch (err) {
         if (sendActivityGateError(res, err)) return;
         // A malformed/corrupt file throws (fix-or-delete contract) rather than
