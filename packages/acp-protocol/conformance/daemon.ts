@@ -48,19 +48,23 @@ const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
 /** The child did not send this in time. */
 export class NotReceivedError extends Error {
   constructor(
+    readonly kind: MessageKind,
     readonly method: MethodName,
-    /** The names of what it sent instead. */
-    readonly received: string[],
+    /** What it sent instead. */
+    readonly received: readonly Received[],
     waitMs: number,
   ) {
+    const sent = received.map((message) => `${message.kind} ${message.method}`);
     super(
-      `no matching ${method} from the child within ${waitMs} ms; it sent: ${received.join(', ') || 'nothing'}`,
+      `no matching ${kind} ${method} from the child within ${waitMs} ms; it sent: ${sent.join(', ') || 'nothing'}`,
     );
   }
 }
 
+export type MessageKind = 'request' | 'notification';
+
 interface Received {
-  kind: 'request' | 'notification';
+  kind: MessageKind;
   method: string;
   params: Params;
 }
@@ -157,7 +161,7 @@ export async function startDaemon(
   };
 
   const next =
-    (kind: Received['kind']) =>
+    (kind: MessageKind) =>
     async (
       method: MethodName,
       matches: (params: Params) => boolean = () => true,
@@ -181,8 +185,7 @@ export async function startDaemon(
         );
         if (index >= 0) return received.splice(index, 1)[0]!.params;
         if (Date.now() >= deadline) {
-          const names = received.map((message) => message.method);
-          throw new NotReceivedError(method, names, waitMs);
+          throw new NotReceivedError(kind, method, received, waitMs);
         }
         await setTimeout(20);
       }
