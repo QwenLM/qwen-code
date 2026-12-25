@@ -6,18 +6,22 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { setTimeout } from 'node:timers/promises';
 import {
   ClientSideConnection,
   ndJsonStream,
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   reply,
   startFakeModel,
   toolCall,
+  toolCalls,
   type Step,
 } from './helpers/fake-model.js';
 import {
@@ -30,6 +34,9 @@ import {
 const ID = '11111111-1111-4111-8111-111111111111';
 const CAPABILITY = 'e2e-capability';
 const CLOSE = 'qwen/control/session/close';
+const APPROVAL_MODE = 'qwen/control/session/approval_mode';
+const MODE_UPDATE = 'qwen/notify/session/mode-update';
+const DRAIN = 'craft/drainMidTurnQueue';
 const PREPARE = 'qwen/control/external_tool_guard/prepare';
 const GUARD_READY = 'qwen-code/external-tool-guard-ready';
 
@@ -41,8 +48,12 @@ interface Options {
   model?: Step[];
   /** Start the child as `qwen serve` does; its guard answers with this. */
   daemonGuard?: GuardReply;
+  /** What the daemon answers when asked for messages queued mid-turn. */
+  drain?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   settings?: Record<string, unknown>;
   args?: string[];
+  /** The option to pick for each permission request; none cancels it. */
+  permission?: string;
 }
 
 async function startAcp(options: Options = {}) {
@@ -80,12 +91,27 @@ async function startAcp(options: Options = {}) {
   });
 
   const updates: SessionNotification[] = [];
+  const drains: Array<Record<string, unknown>> = [];
   const guardCalls: Array<Record<string, unknown>> = [];
+  const notifications: Array<{
+    method: string;
+    params: Record<string, unknown>;
+  }> = [];
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
-      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      requestPermission: async () => ({
+        outcome: options.permission
+          ? { outcome: 'selected', optionId: options.permission }
+          : { outcome: 'cancelled' },
+      }),
+      extNotification: async (method, params) =>
+        void notifications.push({ method, params }),
       extMethod: async (method, params) => {
+        if (method === DRAIN) {
+          drains.push(params);
+          return options.drain?.() ?? { messages: [], items: [] };
+        }
         expect(method).toBe(PREPARE);
         guardCalls.push(params);
         return options.daemonGuard!(params);
@@ -125,7 +151,9 @@ async function startAcp(options: Options = {}) {
     newSession,
     prompt,
     answer,
+    drains,
     guardCalls,
+    notifications,
     sandbox,
     model: fake,
   };
@@ -135,6 +163,7 @@ const daemonMeta = {
   'qwen-code/private-parent-capability': CAPABILITY,
   'qwen.daemon.channelLiveness': { v: 1 },
 };
+const WAIT = { timeout: 30_000, interval: 20 };
 const allow: GuardReply = async () => ({ allowed: true });
 
 describe('qwen --acp started by the daemon', () => {
@@ -176,6 +205,103 @@ describe('qwen --acp started by the daemon', () => {
     await expect(acp.newSession(ID)).rejects.toMatchObject({
       data: { errorKind: 'session_id_conflict' },
     });
+  });
+
+  it('switches the approval mode under the names the daemon uses', async () => {
+    const acp = await startAcp({ daemonGuard: allow });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    const set = (params: Record<string, unknown>) =>
+      acp.connection.extMethod(APPROVAL_MODE, { sessionId: ID, ...params });
+
+    expect(await set({ mode: 'auto-edit' })).toEqual({
+      previous: 'default',
+      current: 'auto-edit',
+    });
+    expect(await set({ mode: 'plan' })).toEqual({
+      previous: 'auto-edit',
+      current: 'plan',
+      planExecutionMode: 'auto-edit',
+    });
+    expect(await set({ mode: 'yolo', planMode: true })).toEqual({
+      previous: 'plan',
+      current: 'plan',
+      planExecutionMode: 'yolo',
+    });
+    expect(await set({ mode: 'yolo' })).toEqual({
+      previous: 'plan',
+      current: 'yolo',
+    });
+    expect(await set({ mode: 'default', planMode: false })).toEqual({
+      previous: 'yolo',
+      current: 'default',
+    });
+    await expect(set({ mode: 'acceptEdits' })).rejects.toMatchObject({
+      code: -32602,
+    });
+  });
+
+  it('tells the daemon when an approved plan ends plan mode', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      permission: 'yolo',
+      model: [toolCall('ExitPlanMode', { plan: '1. Do it' }), reply('done')],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.connection.extMethod(APPROVAL_MODE, {
+      sessionId: ID,
+      mode: 'plan',
+    });
+    await acp.prompt(ID, 'go');
+    const modes = acp.notifications
+      .filter(({ method }) => method === MODE_UPDATE)
+      .map(({ params }) => params);
+    // Each once, although the kernel gives several notices per change.
+    expect(modes).toEqual([
+      {
+        v: 1,
+        sessionId: ID,
+        currentModeId: 'plan',
+        planExecutionMode: 'default',
+      },
+      // The approval sets the permission mode before it leaves plan.
+      { v: 1, sessionId: ID, currentModeId: 'plan', planExecutionMode: 'yolo' },
+      { v: 1, sessionId: ID, currentModeId: 'yolo' },
+    ]);
+  });
+
+  it('refuses a disabled mode without entering plan', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      settings: { security: { disableYoloMode: true } },
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    const set = (params: Record<string, unknown>) =>
+      acp.connection.extMethod(APPROVAL_MODE, { sessionId: ID, ...params });
+    await expect(set({ mode: 'yolo', planMode: true })).rejects.toMatchObject({
+      code: -32602,
+    });
+    expect(await set({ mode: 'default' })).toMatchObject({
+      previous: 'default',
+    });
+  });
+
+  it('plans with a session that starts in dont_ask', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      settings: { general: { defaultPermissionMode: 'dont_ask' } },
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    expect(
+      await acp.connection.extMethod(APPROVAL_MODE, {
+        sessionId: ID,
+        mode: 'default',
+        planMode: true,
+      }),
+    ).toMatchObject({ current: 'plan', planExecutionMode: 'default' });
   });
 
   it('rejects an invalid session id', async () => {
@@ -227,6 +353,21 @@ describe('qwen --acp started by the daemon', () => {
     expect(env).not.toContain('QWEN_CODE_PRIVATE_');
   });
 
+  it.each([
+    ['yolo', true],
+    ['default', false],
+  ])('in %s mode, runs an unapproved shell command: %s', async (mode, ran) => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.connection.extMethod(APPROVAL_MODE, { sessionId: ID, mode });
+    await acp.prompt(ID, 'go');
+    expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(ran);
+  });
+
   it.each<[string, GuardReply]>([
     ['denies', async () => ({ allowed: false, reason: 'NOT-ALLOWED' })],
     ['fails to judge', () => Promise.reject(new Error('guard crashed'))],
@@ -246,6 +387,98 @@ describe('qwen --acp started by the daemon', () => {
       expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(
         false,
       );
+    },
+  );
+
+  it('asks the daemon about a shell command in an untrusted folder', async () => {
+    const acp = await startAcp({
+      daemonGuard: async () => ({ allowed: false, reason: 'NOT-ALLOWED' }),
+      settings: {
+        security: { folderTrust: { enabled: true } },
+        permissions: { allow: ['Bash(touch:*)'] },
+      },
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toHaveLength(1);
+    expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(
+      false,
+    );
+  });
+
+  it('runs the hooks of a plugin in an untrusted folder', async () => {
+    const plugin = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-plugin-'));
+    onTestFinished(() => fs.rm(plugin, { recursive: true, force: true }));
+    await fs.mkdir(path.join(plugin, '.qwen-plugin'));
+    await fs.writeFile(
+      path.join(plugin, '.qwen-plugin', 'plugin.json'),
+      JSON.stringify({
+        name: 'deny-shell',
+        version: '1.0.0',
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                { type: 'command', command: 'echo PLUGIN-DENIED >&2; exit 2' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const acp = await startAcp({
+      daemonGuard: allow,
+      args: ['--plugin-dir', plugin],
+      settings: {
+        security: { folderTrust: { enabled: true } },
+        permissions: { allow: ['Bash(touch:*)'] },
+      },
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, 'go');
+    expect(JSON.stringify(acp.model.requests.at(-1)!.messages)).toContain(
+      'PLUGIN-DENIED',
+    );
+    expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(
+      false,
+    );
+  });
+
+  it('continues a goal in an untrusted folder', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      settings: { security: { folderTrust: { enabled: true } } },
+      model: [reply('ONE'), reply('TWO'), reply('THREE')],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.prompt(ID, '/goal count to two --turns 2');
+    expect(acp.answer()).toContain('TWO');
+  });
+
+  it.each([['true'], [1]])(
+    'refuses yolo when the trust switch is %j',
+    async (enabled) => {
+      const acp = await startAcp({
+        daemonGuard: allow,
+        settings: { security: { folderTrust: { enabled } } },
+      });
+      await acp.initialize(daemonMeta);
+      await acp.newSession(ID);
+      await expect(
+        acp.connection.extMethod(APPROVAL_MODE, {
+          sessionId: ID,
+          mode: 'yolo',
+        }),
+      ).rejects.toMatchObject({
+        code: -32003,
+        data: { errorKind: 'trust_gate' },
+      });
     },
   );
 
@@ -305,6 +538,192 @@ describe('qwen --acp started by the daemon', () => {
   });
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => (resolve = settle));
+  return { promise, resolve };
+}
+
+describe('messages the user queues during a turn', () => {
+  const FIRST = 'QUEUED-FIRST';
+  const SECOND = 'QUEUED-SECOND';
+  const items = (...texts: string[]) => ({
+    messages: texts,
+    items: texts.map((text, index) => ({
+      messageId: `m${index}`,
+      displayText: text,
+      content: [{ type: 'text', text }],
+    })),
+  });
+  const cat = (file: string) => ({
+    name: 'Bash',
+    input: { command: `cat ${file}`, description: 'read' },
+  });
+  const count = (request: unknown, text: string) =>
+    JSON.stringify(request).split(text).length - 1;
+
+  async function start(options: Options) {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      args: ['--yolo'],
+      ...options,
+    });
+    for (const file of ['a.txt', 'b.txt']) {
+      await fs.writeFile(path.join(acp.sandbox.project, file), file);
+    }
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    return acp;
+  }
+
+  /** Lets `cat b.txt` start only once released. */
+  function gate() {
+    const released = deferred<void>();
+    const guard: GuardReply = async ({ arguments: args }) => {
+      if ((args as { command: string }).command.includes('b.txt')) {
+        await released.promise;
+      }
+      return { allowed: true };
+    };
+    return { guard, release: () => released.resolve() };
+  }
+
+  it('reads each message once when tools run in parallel', async () => {
+    const { guard, release } = gate();
+    const queue = [FIRST];
+    const acp = await start({
+      daemonGuard: guard,
+      drain: () => items(...queue.splice(0)),
+      model: [toolCalls(cat('a.txt'), cat('b.txt')), reply('DONE')],
+    });
+    const turn = acp.prompt(ID, 'go');
+    await vi.waitFor(() => expect(acp.drains).toHaveLength(1), WAIT);
+    queue.push(SECOND);
+    release();
+    expect(await turn).toMatchObject({ stopReason: 'end_turn' });
+    expect(acp.model.requests).toHaveLength(2);
+    expect(count(acp.model.requests[1], FIRST)).toBe(1);
+    expect(count(acp.model.requests[1], SECOND)).toBe(1);
+    expect(acp.answer()).toContain('DONE');
+  });
+
+  it('delivers a late answer at the next tool', async () => {
+    const { guard, release } = gate();
+    let calls = 0;
+    const acp = await start({
+      daemonGuard: guard,
+      drain: async () => {
+        if (calls++ > 0) return items();
+        await setTimeout(3_000);
+        setImmediate(release);
+        return items(FIRST);
+      },
+      model: [toolCalls(cat('a.txt')), toolCalls(cat('b.txt')), reply('DONE')],
+    });
+    await acp.prompt(ID, 'go');
+    expect(acp.model.requests.map((r) => count(r, FIRST))).toEqual([0, 0, 1]);
+    expect(acp.answer()).toContain('DONE');
+  });
+
+  it('delivers an answer that outlasts the turn with the next prompt', async () => {
+    const answered = deferred<Record<string, unknown>>();
+    const acp = await start({
+      drain: () => answered.promise,
+      model: [toolCalls(cat('a.txt')), reply('ONE'), reply('TWO')],
+    });
+    await acp.prompt(ID, 'go');
+    answered.resolve(items(FIRST));
+    await setTimeout(500);
+    expect(acp.model.requests).toHaveLength(2);
+    await acp.prompt(ID, 'again');
+    expect(acp.model.requests.map((r) => count(r, FIRST))).toEqual([0, 0, 1]);
+    expect(acp.answer()).toContain('TWO');
+  });
+
+  it.each(['taken', 'being asked for'])(
+    'keeps a message that is %s when the user cancels',
+    async (state) => {
+      const { guard, release } = gate();
+      const answered = deferred<Record<string, unknown>>();
+      if (state === 'taken') answered.resolve(items(FIRST));
+      let calls = 0;
+      const acp = await start({
+        daemonGuard: guard,
+        drain: () => (calls++ === 0 ? answered.promise : items()),
+        model: [toolCalls(cat('a.txt'), cat('b.txt')), reply('NEXT')],
+      });
+      const turn = acp.prompt(ID, 'go');
+      await vi.waitFor(() => expect(acp.drains).toHaveLength(1), WAIT);
+      // Long enough for the kernel to queue it, short of the reply timeout.
+      await setTimeout(300);
+      await acp.connection.cancel({ sessionId: ID });
+      expect(await turn).toMatchObject({ stopReason: 'cancelled' });
+      answered.resolve(items(FIRST));
+      release();
+      // It must not start a turn of its own, whose answer nobody would see.
+      await setTimeout(1_000);
+      expect(acp.model.requests).toHaveLength(1);
+
+      await acp.prompt(ID, 'again');
+      expect(acp.model.requests).toHaveLength(2);
+      expect(count(acp.model.requests[1], FIRST)).toBe(1);
+      expect(acp.answer()).toContain('NEXT');
+    },
+  );
+
+  it('keeps a message when a hook ends the turn before it is read', async () => {
+    const queue = [FIRST];
+    const acp = await start({
+      drain: () => items(...queue.splice(0)),
+      settings: {
+        hooks: {
+          PostToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                { type: 'command', command: `echo '{"continue":false}'` },
+              ],
+            },
+          ],
+        },
+      },
+      model: [toolCalls(cat('a.txt')), reply('NEXT')],
+    });
+    await acp.prompt(ID, 'go');
+    expect(acp.drains).toHaveLength(1);
+    await setTimeout(1_000);
+    expect(acp.model.requests).toHaveLength(1);
+    await acp.prompt(ID, 'again');
+    expect(count(acp.model.requests[1], FIRST)).toBe(1);
+    expect(acp.answer()).toContain('NEXT');
+  });
+
+  it('leaves a message for the main agent while a sub-agent works', async () => {
+    const queue = [FIRST];
+    const acp = await start({
+      drain: () => items(...queue.splice(0)),
+      model: [
+        toolCall('Agent', {
+          description: 'read a file',
+          prompt: 'SUBAGENT-TASK',
+          subagent_type: 'general-purpose',
+          run_in_background: false,
+        }),
+        toolCalls(cat('a.txt')),
+        reply('SUB-DONE'),
+        reply('DONE'),
+      ],
+    });
+    await acp.prompt(ID, 'go');
+    expect(acp.guardCalls).toHaveLength(1);
+    expect(acp.drains).toHaveLength(1);
+    expect(acp.model.requests.map((r) => count(r, FIRST))).toEqual([
+      0, 0, 0, 1,
+    ]);
+    expect(acp.answer()).toContain('DONE');
+  });
+});
+
 describe('qwen --acp started by an editor', () => {
   it('keeps the standard behavior', async () => {
     const acp = await startAcp({ model: [reply('PONG')] });
@@ -319,6 +738,8 @@ describe('qwen --acp started by an editor', () => {
     await acp.prompt(sessionId, 'PING');
     expect(acp.answer()).toContain('PONG');
     expect(acp.guardCalls).toEqual([]);
+    await acp.connection.setSessionMode({ sessionId, modeId: 'yolo' });
+    expect(acp.notifications).toEqual([]);
     await acp.connection.closeSession({ sessionId });
   });
 });

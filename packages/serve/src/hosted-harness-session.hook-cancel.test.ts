@@ -150,8 +150,11 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
   /** The old host is never closed: its writer is only taken over. */
   async function loseTurn(
     reached: () => void | Promise<void>,
-    claimable = true,
-    approvalMode = 'yolo',
+    {
+      claimable = true,
+      approvalMode = 'yolo',
+      toolProfile = FILE_PROFILE as string,
+    } = {},
   ) {
     const server = await app(true);
     const created = await headers(supertest(server).post('/session'))
@@ -159,7 +162,7 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
         sessionId: SESSION_ID,
         sessionScope: 'thread',
         managedSessionStore: store(),
-        toolProfile: FILE_PROFILE,
+        toolProfile,
         approvalMode,
         hookCatalog: hookPin,
       })
@@ -176,7 +179,7 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
         supertest(replacement).post(`/session/${SESSION_ID}/load`),
       ).send({
         managedSessionStore: storeFor(BOOT_ID_2),
-        toolProfile: FILE_PROFILE,
+        toolProfile,
         hookCatalog: hookPin,
         passiveManagedRuntimeRecovery: true,
         ...(cancellation
@@ -276,15 +279,23 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     },
   );
 
-  it.each([
-    ['read_file', { file_path: 'a.txt' }, true],
-    // Its file history is unsettled, so only the cancellation may load it.
-    ['write_file', CALL.args, false],
-  ])('stops a running %s through the cancel route', async (name, args, ok) => {
+  const ownerOf = (broker: unknown) =>
+    (broker as HostedWorkspaceBroker).runtimeSessionId;
+
+  /** Loses a Turn whose tool runs, then loads it for a cancellation. */
+  async function loseTool(
+    name: string,
+    args: Record<string, unknown>,
+    options: { claimable?: boolean; toolProfile?: string } = {},
+  ) {
     const call = { ...CALL, name, args };
+    let owner: string | undefined;
     let stopped = false;
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
-      EXECUTION_ID,
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockImplementation(
+      async function (this: HostedWorkspaceBroker) {
+        owner = this.runtimeSessionId;
+        return EXECUTION_ID;
+      },
     );
     vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockImplementation(
       async () => ({ state: stopped ? 'settled' : 'prepared' }),
@@ -306,35 +317,102 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
           signal,
         ) as never,
     );
-    const { replacement, load, owner, takesNextMessage } = await loseTurn(
+    const lost = await loseTurn(
       () => expect(execute).toHaveBeenCalledOnce(),
-      ok,
+      options,
     );
     const hooks = executed();
+    const release = vi.mocked(HostedWorkspaceBroker.prototype.release);
+    release.mockClear();
 
-    const recovery = (await load().expect(200)).body._meta[
-      'qwen.daemon.managedRuntimeRecovery'
-    ] as { phase: string; checkpointId: string; activationId: string };
-    expect(recovery.phase).toBe('await_runtime');
+    /** Cancels through the route the load reported, on the original owner. */
+    const cancelTool = async () => {
+      const recovery = (await lost.load().expect(200)).body._meta[
+        'qwen.daemon.managedRuntimeRecovery'
+      ] as { phase: string; checkpointId: string; activationId: string };
+      expect(recovery.phase).toBe('await_runtime');
+      expect(await outcomeOf(PROMPT_ID)).toBeUndefined();
+
+      await lost
+        .owner(
+          supertest(lost.replacement).post(
+            `/session/${SESSION_ID}/managed-runtime/cancel`,
+          ),
+        )
+        .send({
+          promptId: PROMPT_ID,
+          checkpointId: recovery.checkpointId,
+          activationId: recovery.activationId,
+        })
+        .expect(200);
+
+      expect(cancel).toHaveBeenCalledWith(EXECUTION_ID);
+      expect(cancel.mock.contexts.map(ownerOf)).toEqual([owner]);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(await outcomeOf(PROMPT_ID)).toBe('cancelled');
+      expect(executed()).toBe(hooks);
+      await lost.takesNextMessage();
+    };
+    const released = () => release.mock.contexts.map(ownerOf);
+    return { ...lost, cancel, cancelTool, released, owner: () => owner! };
+  }
+
+  it.each([
+    ['read_file', { file_path: 'a.txt' }, true],
+    // Its file history is unsettled, so only the cancellation may load it.
+    ['write_file', CALL.args, false],
+  ])(
+    'stops a running %s through the cancel route',
+    async (name, args, claimable) => {
+      const { cancelTool, released, owner } = await loseTool(name, args, {
+        claimable,
+      });
+      await cancelTool();
+      expect(released()).toContain(owner());
+    },
+  );
+
+  it('keeps an owner that the Hooks of the next load use again', async () => {
+    // An extension's Hooks run under the same id in every load.
+    const id = `extensions-components-${'a'.repeat(64)}`;
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'runtimeSessionId',
+      'get',
+    ).mockReturnValue(id);
+    const { cancelTool, released } = await loseTool('read_file', {
+      file_path: 'a.txt',
+    });
+    await cancelTool();
+    expect(released()).toEqual([]);
+  });
+
+  it('stops a running Shell where the Broker says it runs', async () => {
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'registerPublisher',
+    ).mockResolvedValue('1');
+    const named = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'executionOwner')
+      .mockResolvedValue(undefined);
+    const { load, blocked, cancel, cancelTool, owner } = await loseTool(
+      'run_shell_command',
+      { command: 'sleep 60', is_background: false },
+      { toolProfile: 'hosted-workspace-shell/1' },
+    );
+    // Without a proven owner the Turn stays as it is.
+    await load().expect(409);
+    expect(await blocked()).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
     expect(await outcomeOf(PROMPT_ID)).toBeUndefined();
 
-    await owner(
-      supertest(replacement).post(
-        `/session/${SESSION_ID}/managed-runtime/cancel`,
-      ),
-    )
-      .send({
-        promptId: PROMPT_ID,
-        checkpointId: recovery.checkpointId,
-        activationId: recovery.activationId,
-      })
-      .expect(200);
-
-    expect(cancel).toHaveBeenCalledWith(EXECUTION_ID);
-    expect(execute).toHaveBeenCalledOnce();
-    expect(await outcomeOf(PROMPT_ID)).toBe('cancelled');
-    expect(executed()).toBe(hooks);
-    await takesNextMessage();
+    named.mockResolvedValue(owner());
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'readSettledShellResult',
+    ).mockResolvedValue(undefined);
+    await cancelTool();
+    expect(named).toHaveBeenCalledWith(EXECUTION_ID);
   });
 
   it('ends the approval a lost Turn was waiting for', async () => {
@@ -358,8 +436,7 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     );
     const { load, blocked, takesNextMessage } = await loseTurn(
       async () => expect(await actionStates()).toEqual(['requested']),
-      true,
-      'default',
+      { approvalMode: 'default' },
     );
     await load(false).expect(200);
     expect(await blocked()).toBe(true);

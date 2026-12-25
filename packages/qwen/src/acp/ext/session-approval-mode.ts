@@ -1,0 +1,108 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { RequestError } from '@agentclientprotocol/sdk';
+import type { Config } from '@qwen-code/core';
+import { normalizeSessionId } from '../session-id.js';
+
+// The daemon's name for each kernel permission mode. `plan` is missing: the
+// kernel keeps it as a separate state.
+const MODES = [
+  { name: 'default', kernel: 'default' },
+  { name: 'auto-edit', kernel: 'acceptEdits' },
+  { name: 'auto', kernel: 'auto' },
+  { name: 'yolo', kernel: 'yolo' },
+] as const;
+
+type ModeConfig = Pick<Config, 'getPermissionMode' | 'isPlanMode'>;
+
+export interface SessionApprovalModeHost {
+  isLive(sessionId: string): boolean;
+  config(
+    sessionId: string,
+  ): ModeConfig & Pick<Config, 'isPlanEnabled' | 'setPermissionMode'>;
+  setPlanMode(sessionId: string, active: boolean): Promise<unknown>;
+}
+
+export async function handleSessionApprovalMode(
+  params: Record<string, unknown>,
+  host: SessionApprovalModeHost,
+): Promise<Record<string, unknown>> {
+  const rawSessionId = params['sessionId'];
+  if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  const requested = MODES.find(({ name }) => name === params['mode']);
+  if (!requested && params['mode'] !== 'plan') {
+    throw RequestError.invalidParams(
+      undefined,
+      `Invalid approval mode; allowed: plan, ${MODES.map(({ name }) => name).join(', ')}`,
+    );
+  }
+  const planMode = params['planMode'];
+  if (planMode !== undefined && (typeof planMode !== 'boolean' || !requested)) {
+    throw RequestError.invalidParams(
+      undefined,
+      'planMode must be a boolean with a non-plan execution mode',
+    );
+  }
+  const sessionId = normalizeSessionId(rawSessionId);
+  if (!host.isLive(sessionId)) {
+    throw RequestError.invalidParams(
+      undefined,
+      `Session not found: ${sessionId}`,
+    );
+  }
+
+  const config = host.config(sessionId);
+  const plan = !requested || planMode === true;
+  const previous = describeApprovalMode(config).mode;
+  if (plan && !config.isPlanEnabled()) {
+    throw RequestError.invalidParams(undefined, 'Plan mode is disabled.');
+  }
+  try {
+    // The permission mode goes first: the kernel may refuse it, and a refused
+    // request must change nothing. With plan enabled, only `dontAsk` can still
+    // block plan, and no requested mode is `dontAsk`. Nothing is awaited in
+    // between, so no tool call sees the new mode without plan.
+    if (requested) {
+      config.setPermissionMode(requested.kernel, { trigger: 'remote' });
+    }
+    if (plan !== config.isPlanMode()) await host.setPlanMode(sessionId, plan);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // The kernel refuses for several reasons under one error class. The daemon
+    // rebuilds its typed trust error from this kind.
+    if (message.includes('untrusted folder')) {
+      throw new RequestError(-32003, message, { errorKind: 'trust_gate' });
+    }
+    throw RequestError.invalidParams(undefined, message);
+  }
+
+  const current = describeApprovalMode(config);
+  return {
+    previous,
+    current: current.mode,
+    ...(current.planExecutionMode
+      ? { planExecutionMode: current.planExecutionMode }
+      : {}),
+  };
+}
+
+/** The session's mode in the daemon's terms. */
+export function describeApprovalMode(config: ModeConfig): {
+  mode: string;
+  planExecutionMode?: string;
+} {
+  const kernelMode = config.getPermissionMode();
+  // The daemon has no name for `dontAsk`, which only settings or a direct
+  // client can select.
+  const mode =
+    MODES.find(({ kernel }) => kernel === kernelMode)?.name ?? 'default';
+  return config.isPlanMode()
+    ? { mode: 'plan', planExecutionMode: mode }
+    : { mode };
+}

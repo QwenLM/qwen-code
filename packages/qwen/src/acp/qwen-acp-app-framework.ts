@@ -13,6 +13,8 @@ import {
   TOOL_GUARD_PROVIDER_ENV,
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
+import { DaemonHookRunner } from './daemon-hook-runner.js';
+import { DaemonMidTurnPlugin } from './daemon-mid-turn.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
 
@@ -21,10 +23,29 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   // otherwise inherit these variables.
   private readonly parentCapability = takeEnv(PRIVATE_PARENT_CAPABILITY_ENV);
   private readonly toolGuard = createToolGuard();
+  private readonly midTurn = new DaemonMidTurnPlugin();
+
+  constructor(
+    ...[signal, settings, input]: ConstructorParameters<typeof AcpAppFramework>
+  ) {
+    super(
+      signal,
+      settings,
+      process.env[PRIVATE_PARENT_CAPABILITY_ENV] === undefined
+        ? input
+        : {
+            ...input,
+            createHookRunner: (config) => new DaemonHookRunner(config),
+          },
+    );
+  }
 
   protected override createAppPlugins(): readonly AppPlugin[] {
-    const plugins = super.createAppPlugins();
-    return this.toolGuard ? [...plugins, this.toolGuard] : plugins;
+    return [
+      ...super.createAppPlugins(),
+      this.midTurn,
+      ...(this.toolGuard ? [this.toolGuard] : []),
+    ];
   }
 
   override createAcpServer(params: AcpServerParams): AcpServer {
@@ -32,6 +53,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
     return new QwenAcpServer(params, {
       parentCapability: this.parentCapability,
       toolGuardInstalled: this.toolGuard !== undefined,
+      midTurn: this.midTurn,
     });
   }
 }

@@ -12,25 +12,39 @@ import {
   type InitializeResponse,
   type NewSessionRequest,
   type NewSessionResponse,
+  type PromptRequest,
 } from '@agentclientprotocol/sdk';
 import {
+  CHANNEL_LIVENESS_META_KEY,
+  EXTERNAL_TOOL_GUARD_READY_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REQUESTED_SESSION_ID_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  CHILD_NOTIFICATIONS,
+  MID_TURN_SEND_NOW_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
 import { getSessionTranscriptPath } from '@qwen-code/core';
 import {
-  CHANNEL_LIVENESS_META_KEY,
   CHANNEL_LIVENESS_VERSION,
-  PRIVATE_PARENT_CAPABILITY_META_KEY,
-  REQUESTED_SESSION_ID_META_KEY,
-  TOOL_GUARD_READY_META_KEY,
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import { handleChannelPing } from './ext/channel-ping.js';
+import {
+  describeApprovalMode,
+  handleSessionApprovalMode,
+} from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
+import type { DaemonMidTurnPlugin, MidTurnEvent } from './daemon-mid-turn.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { parseRequestedSessionId, sessionIdConflict } from './session-id.js';
+
+type ThreadUserMessage = Parameters<
+  AcpServerParams['manager']['submitMessage']
+>[2];
 
 type ExtHandler = (
   params: Record<string, unknown>,
@@ -40,10 +54,12 @@ export interface QwenAcpServerOptions {
   /** The secret a private parent must repeat in `initialize`. */
   readonly parentCapability: string | undefined;
   readonly toolGuardInstalled: boolean;
+  readonly midTurn?: DaemonMidTurnPlugin;
 }
 
 export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
+  private readonly reportedModes = new WeakMap<object, string>();
   private readonly startingSessionIds = new Set<string>();
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
 
@@ -52,6 +68,28 @@ export class QwenAcpServer extends AcpServer {
     private readonly options: QwenAcpServerOptions,
   ) {
     super(params);
+    options.midTurn?.connect(params.connection, {
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      submit: async (sessionId, uuid, content) => {
+        await this.manager.submitMessage(
+          this.getCallContext(sessionId),
+          sessionId,
+          {
+            type: 'user',
+            message: {
+              role: 'user',
+              content: content as ThreadUserMessage['message']['content'],
+            },
+            parent_tool_use_id: null,
+            uuid,
+          },
+        );
+      },
+      // Not the manager's method, which is async: this must take effect before
+      // the kernel looks for the next turn.
+      recall: (sessionId, uuid) =>
+        void this.manager.requireSession(sessionId).cancelQueuedMessage(uuid),
+    });
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
       [
@@ -68,6 +106,22 @@ export class QwenAcpServer extends AcpServer {
             close: (sessionId) => this.closeSession({ sessionId }),
           }),
       ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
+        (request) =>
+          handleSessionApprovalMode(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            config: (sessionId) =>
+              this.manager.requireSession(sessionId).requireConfig(),
+            setPlanMode: (sessionId, active) =>
+              this.manager.setPlanMode(
+                this.getCallContext(sessionId),
+                sessionId,
+                active,
+              ),
+          }),
+      ],
+      [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
     ]);
   }
 
@@ -85,7 +139,7 @@ export class QwenAcpServer extends AcpServer {
       meta[CHANNEL_LIVENESS_META_KEY] = { v: CHANNEL_LIVENESS_VERSION };
     }
     if (this.options.toolGuardInstalled) {
-      meta[TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
+      meta[EXTERNAL_TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
     }
     return Object.keys(meta).length > 0
       ? { ...response, _meta: { ...response._meta, ...meta } }
@@ -125,6 +179,87 @@ export class QwenAcpServer extends AcpServer {
 
   protected override resolveNewSessionId(params: NewSessionRequest): string {
     return requestedSessionId(params) ?? super.resolveNewSessionId(params);
+  }
+
+  /**
+   * Ends the turn. The daemon asks for this only while it holds a message, and
+   * prompts with what it holds as soon as the turn is over.
+   */
+  private async sendMidTurnNow(
+    request: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { sessionId } = request;
+    if (typeof sessionId !== 'string' || sessionId.length === 0) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    // Not just an interrupt, which would show the aborted turn as an error.
+    if (this.manager.isLive(sessionId)) await this.cancel({ sessionId });
+    return {};
+  }
+
+  /** Puts the messages the last turn did not read ahead of the prompt. */
+  protected override decorateUserMessage(
+    params: PromptRequest,
+    message: ThreadUserMessage,
+  ): ThreadUserMessage {
+    const [first] = params.prompt;
+    // A command has to stay the first text of its message.
+    if (first?.type === 'text' && first.text.trimStart().startsWith('/')) {
+      return message;
+    }
+    const held =
+      this.options.midTurn?.takeHeld(params.sessionId, message.uuid!) ?? [];
+    if (held.length === 0) return message;
+    const { content } = message.message;
+    return {
+      ...message,
+      message: {
+        ...message.message,
+        content: [
+          ...held,
+          ...(typeof content === 'string'
+            ? [{ type: 'text', text: content }]
+            : content),
+        ] as ThreadUserMessage['message']['content'],
+      },
+    };
+  }
+
+  /**
+   * Tells the daemon about a mode the session changed by itself, such as by
+   * leaving plan. The kernel's own ACP update does not cover plan.
+   */
+  protected override onThreadEvent(
+    sessionId: string,
+    event: MidTurnEvent & { notice?: { kind: string } },
+  ): void {
+    this.options.midTurn?.onThreadEvent(sessionId, event);
+    if (
+      this.options.parentCapability === undefined ||
+      (event.notice?.kind !== 'statusChanged' &&
+        event.notice?.kind !== 'planModeChanged') ||
+      !this.manager.isLive(sessionId)
+    ) {
+      return;
+    }
+    const config = this.manager.requireSession(sessionId).requireConfig();
+    const { mode, planExecutionMode } = describeApprovalMode(config);
+    const key = `${mode}:${planExecutionMode}`;
+    if (this.reportedModes.get(config) === key) return;
+    this.reportedModes.set(config, key);
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+        v: 1,
+        sessionId,
+        currentModeId: mode,
+        ...(planExecutionMode ? { planExecutionMode } : {}),
+      })
+      .catch(() => {
+        // Advisory: the connection is gone, and the daemon with it.
+      });
   }
 
   private verifyParent(supplied: unknown): void {

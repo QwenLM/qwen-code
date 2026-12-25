@@ -30,7 +30,13 @@ export function registerInboxAgentCaseRoutes(
     runtimeToken?: string;
     strictGate: RequestHandler;
     store: InboxCaseStore;
-    onDecision?: () => void;
+    onDecision?: (decision?: {
+      caseId: string;
+      workspaceId: string;
+      correlationKey: string;
+      sessionId?: string;
+      choice?: string;
+    }) => void;
   },
 ) {
   const authorized = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
@@ -78,8 +84,21 @@ export function registerInboxAgentCaseRoutes(
     `${base}/:id/decision`,
     ...gates,
     handle((req) => {
-      const result = deps.store.decide(String(req.params['id']), req.body);
-      deps.onDecision?.();
+      const caseId = String(req.params['id']);
+      const result = deps.store.decide(caseId, req.body);
+      const choice =
+        req.body &&
+        typeof req.body === 'object' &&
+        typeof (req.body as { choice?: unknown }).choice === 'string'
+          ? (req.body as { choice: string }).choice
+          : undefined;
+      deps.onDecision?.({
+        caseId,
+        workspaceId: result.workspaceId,
+        correlationKey: result.correlationKey,
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        ...(choice ? { choice } : {}),
+      });
       return result;
     }),
   );
