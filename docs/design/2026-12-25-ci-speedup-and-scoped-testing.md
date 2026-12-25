@@ -96,7 +96,7 @@ PR changes a single package or a few unit tests:
     `integration_no_ak`, and `web_shell_e2e_smoke`, while running
     ESLint/Prettier/actionlint/shellcheck/yamllint, full `HELPER_TESTS`, and
     the referencing `scripts/tests` suites (`select-scripts-tests.mjs
-    --ci-meta-for-files`, fed by `git diff --name-only --no-renames`) inside
+--ci-meta-for-files`, fed by `git diff --name-only --no-renames`) inside
     `lint_and_static`.
   - Removes the verified path-string false-positive READMEs from
     `TEST_READ_MARKDOWN` and upgrades `classify-profile.test.mjs` to enforce
@@ -121,7 +121,7 @@ PR changes a single package or a few unit tests:
   `scripts/tests` suites edited by or referencing the PR diff (failing closed
   to `--ci-meta` when the base diff is unavailable). `Lint & Static` gates
   `Run .github/scripts helper tests` on `(full || ci_meta_only) && scripts_unit
-  != 'true' && run_ci_meta_tests != 'false'`. Post-merge `main` pushes,
+!= 'true' && run_ci_meta_tests != 'false'`. Post-merge `main` pushes,
   `merge_group`, `workflow_dispatch`, and any PR touching core CI files keep
   the full meta-test and helper batteries.
 - **Parallel affected-workspace and targeted extra-test execution in `run-unit-test-lanes.sh`**:
