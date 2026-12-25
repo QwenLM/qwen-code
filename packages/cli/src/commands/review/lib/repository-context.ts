@@ -16,7 +16,7 @@ export const REPOSITORY_CONTEXT_VERSION = 1 as const;
 // review-context manifest, whose merged relatedPaths expansion already
 // resolves more files than the old 128 bound allowed — a calibration sitting
 // exactly at the repository's own worst case breaks on the next landed file.
-export const MAX_ARRAY_ITEMS = 256;
+export const MAX_ARRAY_ITEMS = 512;
 const MAX_PROVIDER_LENGTH = 64;
 export const MAX_LABEL_LENGTH = 120;
 export const MAX_TOKEN_LENGTH = 160;
