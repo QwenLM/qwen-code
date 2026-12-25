@@ -409,7 +409,19 @@ export function registerHostedSessionOpenRoutes({
         ? { recoveryRequired: true }
         : {}),
       ...(recovery
-        ? { _meta: { 'qwen.daemon.managedRuntimeRecovery': recovery } }
+        ? {
+            _meta: {
+              'qwen.daemon.managedRuntimeRecovery': {
+                ...recovery,
+                // The control plane keeps published text up to here (#22430).
+                savedReplySequence: session.managed.authority.findLastEvent(
+                  (event) =>
+                    event.kind === 'message.committed' &&
+                    event.payload['role'] === 'assistant',
+                )?.sequence,
+              },
+            },
+          }
         : {}),
     });
   };
