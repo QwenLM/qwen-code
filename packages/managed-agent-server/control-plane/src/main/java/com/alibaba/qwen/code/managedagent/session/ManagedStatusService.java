@@ -38,6 +38,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
@@ -89,6 +90,45 @@ public class ManagedStatusService {
     private final ManagedAgentSettings settings;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    static {
+        OBJECT_MAPPER.addMixIn(ChannelDeliveryRetryResult.class, RetryResultMixin.class);
+        OBJECT_MAPPER.addMixIn(ChannelDeliveryBatchRetryResult.class, BatchRetryResultMixin.class);
+        OBJECT_MAPPER.addMixIn(BatchRetryStored.class, BatchRetryStoredMixin.class);
+    }
+
+    abstract static class RetryResultMixin {
+        @JsonAlias("channel_id")
+        abstract String channelId();
+
+        @JsonAlias("delivery_id")
+        abstract String deliveryId();
+
+        @JsonAlias("resent_delivery_id")
+        abstract String resentDeliveryId();
+    }
+
+    abstract static class BatchRetryResultMixin {
+        @JsonAlias("channel_id")
+        abstract String channelId();
+
+        @JsonAlias("delivery_id")
+        abstract String deliveryId();
+
+        @JsonAlias("resent_delivery_id")
+        abstract String resentDeliveryId();
+
+        @JsonAlias("accepted_count")
+        abstract int acceptedCount();
+
+        @JsonAlias("skipped_count")
+        abstract int skippedCount();
+    }
+
+    abstract static class BatchRetryStoredMixin {
+        @JsonAlias("target_delivery_ids")
+        abstract List<String> targetDeliveryIds();
+    }
 
     private final ObjectProvider<ManagedChannelService> channelServiceProvider;
     private final Clock clock;
