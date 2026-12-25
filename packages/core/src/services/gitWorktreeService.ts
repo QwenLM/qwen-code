@@ -894,11 +894,13 @@ export async function worktreeHasWork(
             entry,
             (rel) => isSymlinkEntry(worktreePath, rel),
             worktreeRoot,
+            { waiveSymlinks: options?.uncarriedOnly !== true },
           )))
       ) {
         waived = 'disposable-output';
       } else if (
         (status === '!!' || status === '??') &&
+        !(status === '!!' && options?.uncarriedOnly === true) &&
         (await isSymlinkEntry(worktreePath, entry))
       ) {
         waived = 'symlink';

@@ -733,4 +733,61 @@ describe('WebShellSidebar move session', () => {
       workspaceCwd: '/tmp/project',
     });
   });
+
+  it('does not follow the starting session when navigation changes during a bulk move', async () => {
+    connection.sessionId = 's2';
+    active.sessions = [makeSession('s1'), makeSession('s2')];
+    active.data = active.sessions;
+    const firstMove = Promise.withResolvers<DaemonSessionMoveResult>();
+    workspace.client.moveSession.mockImplementation((sessionId: string) =>
+      sessionId === 's1'
+        ? firstMove.promise
+        : Promise.resolve({ sessionId, workspaceCwd: OTHER_CWD }),
+    );
+    renderSidebar({}, 's2');
+    await flushSidebar();
+
+    const selectToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    )!;
+    act(() => click(selectToggle));
+    await flushSidebar();
+    const checkboxes = [
+      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+    ];
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      click(checkboxes[0]!);
+      click(checkboxes[1]!);
+    });
+    await flushSidebar();
+
+    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-bulk-move]',
+    )!;
+    act(() => click(bulkMoveBtn));
+    await flushSidebar();
+    const targetBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('/tmp/other'))!;
+    await act(async () => {
+      click(targetBtn);
+      await Promise.resolve();
+    });
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      window.history.replaceState(null, '', '/session/s9');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      firstMove.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD });
+    });
+    await flushSidebar();
+
+    expect(workspace.client.moveSession).toHaveBeenCalledTimes(2);
+    expect(loadSession).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/session/s9');
+  });
 });

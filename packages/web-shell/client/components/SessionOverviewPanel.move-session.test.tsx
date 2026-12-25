@@ -178,6 +178,41 @@ describe('SessionOverviewPanel session move', () => {
     portalRoot.remove();
   });
 
+  function installMatchMediaMock(mobile: boolean) {
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(
+        (query: string): MediaQueryList =>
+          ({
+            matches: query === '(max-width: 767px)' ? mobile : false,
+            media: query,
+            onchange: null,
+            addListener: () => {},
+            removeListener: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => true,
+          }) as MediaQueryList,
+      ),
+    });
+    return {
+      restore() {
+        Object.defineProperty(window, 'matchMedia', {
+          configurable: true,
+          writable: true,
+          value: original,
+        });
+      },
+    };
+  }
+
+  const flushTimers = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+
   async function renderPanel() {
     await act(async () => {
       root.render(
@@ -269,5 +304,122 @@ describe('SessionOverviewPanel session move', () => {
       targetCwd: '/repo/b',
       workspaceCwd: '/repo/a',
     });
+  });
+
+  it('fits all seven desktop row actions in the widened actions column', async () => {
+    connectionState.capabilities = {
+      ...connectionState.capabilities!,
+      features: [
+        ...(connectionState.capabilities?.features ?? []),
+        'workspace_session_metadata',
+        'session_export',
+      ],
+    };
+    await renderPanel();
+
+    const headerCells = [
+      ...container.querySelectorAll<HTMLTableCellElement>('thead th'),
+    ];
+    const actionsHeader = headerCells[headerCells.length - 1]!;
+    expect(actionsHeader.textContent).toContain('Actions');
+    expect(actionsHeader.style.width).toBe('220px');
+    const firstRow = container.querySelector('tbody tr');
+    expect(firstRow).not.toBeNull();
+    const actionsCell = firstRow!.querySelector('td:last-child');
+    expect(
+      actionsCell?.querySelectorAll('button').length,
+    ).toBeGreaterThanOrEqual(7);
+  });
+
+  it('restores focus to the row action trigger after closing the mobile move dialog', async () => {
+    const media = installMatchMediaMock(true);
+    try {
+      await renderPanel();
+      const rowTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-row-actions]',
+      )!;
+      await act(async () => {
+        rowTrigger.click();
+        await Promise.resolve();
+      });
+      await flushTimers();
+
+      const moveItem = portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-move]',
+      );
+      expect(moveItem).not.toBeNull();
+      await act(async () => {
+        moveItem!.click();
+        await Promise.resolve();
+      });
+      await flushTimers();
+
+      const closeButton = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] [data-dialog-close]',
+      );
+      expect(closeButton).not.toBeNull();
+      await act(async () => {
+        closeButton!.click();
+        await Promise.resolve();
+      });
+      await flushTimers();
+      expect(document.activeElement).toBe(rowTrigger);
+    } finally {
+      media.restore();
+    }
+  });
+
+  it('restores focus to the batch More button after closing the mobile move dialog', async () => {
+    const media = installMatchMediaMock(true);
+    try {
+      await renderPanel();
+      const selectToggle = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-mobile-select-toggle]',
+      )!;
+      await act(async () => {
+        selectToggle.click();
+        await Promise.resolve();
+      });
+      const checkbox = container.querySelector<HTMLElement>(
+        'button[role="checkbox"][aria-label="Select Plain Session"]',
+      );
+      expect(checkbox).not.toBeNull();
+      await act(async () => {
+        checkbox!.click();
+        await Promise.resolve();
+      });
+      const batchMore = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-mobile-batch-more]',
+      )!;
+      expect(batchMore.disabled).toBe(false);
+      await act(async () => {
+        batchMore.click();
+        await Promise.resolve();
+      });
+      await flushTimers();
+
+      const moveItem = portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-mobile-batch-move]',
+      );
+      expect(moveItem).not.toBeNull();
+      await act(async () => {
+        moveItem!.click();
+        await Promise.resolve();
+      });
+      await flushTimers();
+
+      const closeButton = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] [data-dialog-close]',
+      );
+      expect(closeButton).not.toBeNull();
+      await act(async () => {
+        closeButton!.click();
+        await Promise.resolve();
+      });
+      await flushTimers();
+      expect(document.activeElement).toBe(batchMore);
+    } finally {
+      media.restore();
+    }
   });
 });

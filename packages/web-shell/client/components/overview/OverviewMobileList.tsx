@@ -194,7 +194,10 @@ export interface OverviewMobileListProps {
   onStartRename: (card: SessionCard) => void;
   onStartBindPr: (card: SessionCard) => void;
   onExport: (card: SessionCard) => void;
-  onRequestMove?: (card: SessionCard) => void;
+  onRequestMove?: (
+    card: SessionCard,
+    restoreFocusTarget?: HTMLElement | null,
+  ) => void;
   onRequestControl: (mutation: 'cancel' | 'release', card: SessionCard) => void;
   onRequestArchive: (card: SessionCard) => void;
   onRequestDelete: (card: SessionCard) => void;
@@ -571,8 +574,12 @@ export function OverviewMobileList({
                 ? t('sidebar.moveRunningDisabled')
                 : undefined,
               dataAttr: { 'data-web-shell-session-move': '' },
-              onClick: () =>
-                runMenuAction(() => onRequestMove(liveActionCard!)),
+              onClick: () => {
+                const restoreFocusTarget = actionTriggerRef.current;
+                runMenuAction(() =>
+                  onRequestMove(liveActionCard!, restoreFocusTarget),
+                );
+              },
             })}
           {canArchive &&
             renderActionButton({

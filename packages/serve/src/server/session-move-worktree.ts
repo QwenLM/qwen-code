@@ -13,6 +13,7 @@ import {
   GitWorktreeService,
   WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
+  isDisposableIgnoredEntry,
   readWorktreeSessionMarkerStrict,
   worktreeBranchForSlug,
   worktreeHasWork,
@@ -30,7 +31,7 @@ import type {
   DaemonWorktreeInfo,
 } from '@qwen-code/sdk/daemon';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
-import { cloneEnvironment } from '../workspace-git-clone.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { readRuntimeWorktreeRootForRoute } from './worktree-root.js';
 
@@ -42,6 +43,13 @@ const GIT_NO_EXEC_CONFIG = [
   '-c',
   'core.hooksPath=/dev/null',
 ] as const;
+
+const GIT_NO_EXEC_DIFF_FLAGS = ['--no-ext-diff', '--no-textconv'] as const;
+
+const WORKSPACE_GIT_ENV_PASSTHROUGH = new Set([
+  'git_config_global',
+  'git_config_nosystem',
+]);
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const WORKTREE_SESSION_TMP_PATTERN = new RegExp(
@@ -131,6 +139,20 @@ export interface StagedWorktreeMoveEntry {
   readonly staged: StagedWorktreeMove;
 }
 
+function workspaceGitEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    const normalized = key.toLowerCase();
+    if (
+      normalized.startsWith('git_') &&
+      !WORKSPACE_GIT_ENV_PASSTHROUGH.has(normalized)
+    ) {
+      delete env[key];
+    }
+  }
+  return { ...env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANG: 'C' };
+}
+
 async function runGitText(
   cwd: string,
   args: readonly string[],
@@ -141,7 +163,7 @@ async function runGitText(
     {
       cwd,
       encoding: 'utf8',
-      env: cloneEnvironment(),
+      env: workspaceGitEnvironment(),
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -158,7 +180,7 @@ async function runGitBuffer(
     {
       cwd,
       encoding: 'buffer',
-      env: cloneEnvironment(),
+      env: workspaceGitEnvironment(),
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -173,7 +195,7 @@ async function runGitWithStdin(
   await new Promise<void>((resolve, reject) => {
     const child = spawn('git', [...GIT_NO_EXEC_CONFIG, ...args], {
       cwd,
-      env: cloneEnvironment(),
+      env: workspaceGitEnvironment(),
       stdio: ['pipe', 'ignore', 'pipe'],
     });
     let stderr = '';
@@ -304,7 +326,7 @@ export async function classifyRepoRelationship(
 
 function isWithinRoot(candidate: string, root: string): boolean {
   const rel = path.relative(root, candidate);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || isContainedRelative(rel);
 }
 
 async function readFirstTranscriptCwd(
@@ -383,9 +405,15 @@ async function captureWorktreeStateSnapshot(
       'diff',
       '--cached',
       '--binary',
+      ...GIT_NO_EXEC_DIFF_FLAGS,
       'HEAD',
     ]),
-    runGitBuffer(worktreePath, ['--no-optional-locks', 'diff', '--binary']),
+    runGitBuffer(worktreePath, [
+      '--no-optional-locks',
+      'diff',
+      '--binary',
+      ...GIT_NO_EXEC_DIFF_FLAGS,
+    ]),
   ]);
   const untracked = await listUntrackedEntries(worktreePath);
   const untrackedParts: string[] = [];
@@ -448,7 +476,7 @@ async function hasProtectedWorkspaceInside(
     const real = await fs.promises.realpath(cwd).catch(() => cwd);
     const candidate = normalizeContainmentPath(real);
     const rel = path.relative(checkout, candidate);
-    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+    if (rel === '' || isContainedRelative(rel)) {
       return true;
     }
   }
@@ -546,6 +574,64 @@ async function listDeletedToDirectory(repoTop: string): Promise<string[]> {
   return removed;
 }
 
+async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
+  worktreePath: string,
+  worktreeRoot?: string,
+): Promise<boolean> {
+  const deletedDirs = await listDeletedToDirectory(worktreePath);
+  if (deletedDirs.length === 0) return false;
+  const raw = await runGitText(worktreePath, [
+    '--no-optional-locks',
+    'ls-files',
+    '--others',
+    '--ignored',
+    '--exclude-standard',
+    '--full-name',
+    '-z',
+    '--',
+    ...deletedDirs,
+  ]);
+  for (const entry of raw.split('\0')) {
+    if (!entry) continue;
+    if (
+      entry === WORKTREE_SESSION_FILE ||
+      WORKTREE_SESSION_TMP_PATTERN.test(entry)
+    ) {
+      continue;
+    }
+    if (isDisposableIgnoredEntry(entry, worktreeRoot)) continue;
+    const segments = entry.split('/');
+    let disposableAncestor = false;
+    for (let i = 1; i < segments.length; i++) {
+      const dir = segments.slice(0, i).join('/');
+      if (isDisposableIgnoredEntry(`${dir}/`, worktreeRoot)) {
+        disposableAncestor = true;
+        break;
+      }
+    }
+    if (disposableAncestor) continue;
+    return true;
+  }
+  return false;
+}
+
+async function hasUncarriedWorktreeState(
+  worktreePath: string,
+  worktreeRoot?: string,
+): Promise<boolean> {
+  const [hasCoreWork, hasHiddenIgnored] = await Promise.all([
+    worktreeHasWork(worktreePath, undefined, {
+      ...(worktreeRoot ? { worktreeRoot } : {}),
+      uncarriedOnly: true,
+    }),
+    hasUncarriedIgnoredEntriesUnderDeletedDirectories(
+      worktreePath,
+      worktreeRoot,
+    ),
+  ]);
+  return hasCoreWork || hasHiddenIgnored;
+}
+
 async function carryDirtyStateAcrossRepos(
   sourceWorktreePath: string,
   targetWorktreePath: string,
@@ -555,6 +641,7 @@ async function carryDirtyStateAcrossRepos(
     'diff',
     '--cached',
     '--binary',
+    ...GIT_NO_EXEC_DIFF_FLAGS,
     'HEAD',
   ]);
   if (stagedPatch.length > 0) {
@@ -568,6 +655,7 @@ async function carryDirtyStateAcrossRepos(
     '--no-optional-locks',
     'diff',
     '--binary',
+    ...GIT_NO_EXEC_DIFF_FLAGS,
   ]);
   if (unstagedPatch.length > 0) {
     await runGitWithStdin(
@@ -742,10 +830,10 @@ export async function preflightWorktreeSessionMove(params: {
   // worktree and removes the source checkout. Refuse when the source holds
   // state that carry cannot represent (ignored files, hidden index bits,
   // paused git operations, populated gitlinks) so removal cannot lose it.
-  const uncarried = await worktreeHasWork(sourceWorktreeReal, undefined, {
-    ...(sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : {}),
-    uncarriedOnly: true,
-  }).catch(() => true);
+  const uncarried = await hasUncarriedWorktreeState(
+    sourceWorktreeReal,
+    sourceWorktreeRoot,
+  ).catch(() => true);
   if (uncarried) {
     throw new SessionMoveError(sessionId, 'worktree_conflict');
   }
@@ -1196,10 +1284,10 @@ export async function finalizeWorktreeSessionMove(params: {
       return true;
     }
     try {
-      return await worktreeHasWork(plan.sourceWorktreeReal, undefined, {
-        ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
-        uncarriedOnly: true,
-      });
+      return await hasUncarriedWorktreeState(
+        plan.sourceWorktreeReal,
+        plan.worktreeRoot,
+      );
     } catch {
       return true;
     }
@@ -1283,6 +1371,7 @@ export async function finalizeWorktreeSessionMove(params: {
   if (
     plan.relation === 'separate_clone' &&
     plan.sourceBranch &&
+    staged.createdTargetBranch === plan.sourceBranch &&
     plan.sourceBranch === worktreeBranchForSlug(plan.sidecar.slug)
   ) {
     await deleteLocalBranchIfAt(

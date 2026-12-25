@@ -193,7 +193,7 @@ export async function executeSidebarSingleMove(params: {
       current.navigation?.historyRevision === navigation?.historyRevision &&
       (current.currentSessionIdentity === startingIdentity ||
         !current.currentSessionId) &&
-      (releaseSource === undefined || releaseSource(true))
+      (releaseSource ? releaseSource(true) : navigation === undefined)
     ) {
       current.handleLoadSession(
         startingId,
@@ -416,7 +416,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 navigation?.historyRevision &&
               (current.currentSessionIdentity === startingIdentity ||
                 !current.currentSessionId) &&
-              (releaseSource === undefined || releaseSource(true))
+              (releaseSource ? releaseSource(true) : navigation === undefined)
             ) {
               current.handleLoadSession(
                 startingId,

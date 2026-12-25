@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type RefObject } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -27,6 +27,7 @@ interface MoveSessionDialogProps {
   sessionCount?: number;
   skippedCount?: number;
   hasWorktreeSession?: boolean;
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
   onSubmit: (targetCwd: string) => void;
   onClose: () => void;
 }
@@ -38,6 +39,7 @@ export function MoveSessionDialog({
   sessionCount,
   skippedCount,
   hasWorktreeSession,
+  modalRestoreFocusRef,
   onSubmit,
   onClose,
 }: MoveSessionDialogProps) {
@@ -68,6 +70,7 @@ export function MoveSessionDialog({
       title={title}
       subtitle={subtitle}
       size="sm"
+      modalRestoreFocusRef={modalRestoreFocusRef}
       onClose={onClose}
       aria-busy={busy}
     >

@@ -182,4 +182,86 @@ describe('useOverviewSessionMove', () => {
     ).toEqual({ '/repo/a\0other': true });
     expect(onOpenSession).toHaveBeenCalledWith('child', '/repo/b');
   });
+
+  it('keeps moveSubmitting busy while reloadData is pending and blocks a second submit', async () => {
+    const reload = Promise.withResolvers<void>();
+    const reloadStarted = Promise.withResolvers<void>();
+    const reloadData = vi.fn(() => {
+      reloadStarted.resolve();
+      return reload.promise;
+    });
+    const moveSession = vi.fn(
+      async (sessionId: string, options: { targetCwd: string }) => ({
+        sessionId,
+        workspaceCwd: options.targetCwd,
+      }),
+    );
+    act(() => {
+      root.render(
+        <Harness options={makeOptions({ moveSession, reloadData })} />,
+      );
+    });
+    act(() => {
+      latest.requestMoveCards([CARD]);
+    });
+    let submission: Promise<void> | undefined;
+    await act(async () => {
+      submission = latest.submitMove('/repo/b');
+      await reloadStarted.promise;
+    });
+    expect(moveSession).toHaveBeenCalledTimes(1);
+    expect(latest.moveSubmitting).toBe(true);
+
+    await act(async () => {
+      await latest.submitMove('/repo/b');
+    });
+    expect(moveSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      reload.resolve();
+      await submission;
+    });
+    expect(latest.moveSubmitting).toBe(false);
+  });
+
+  it('tracks all moved IDs and follows with history replacement', async () => {
+    const fromTo = vi.fn();
+    const trackSessionMove = vi.fn(() => fromTo);
+    const onOpenSession = vi.fn();
+    const moveSession = vi.fn(
+      async (sessionId: string, options: { targetCwd: string }) => ({
+        sessionId,
+        workspaceCwd: options.targetCwd,
+        movedSessionIds: [sessionId],
+      }),
+    );
+    act(() => {
+      root.render(
+        <Harness
+          options={makeOptions({
+            moveSession,
+            navigation: { trackSessionMove },
+            onOpenSession,
+            isCurrentCard: () => true,
+          })}
+        />,
+      );
+    });
+    act(() => {
+      latest.requestMoveCards([CARD]);
+    });
+    await act(async () => {
+      await latest.submitMove('/repo/b');
+    });
+
+    expect(trackSessionMove).toHaveBeenCalledWith('session-a', undefined);
+    expect(fromTo).toHaveBeenCalledWith('ws-b');
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'session-a',
+      '/repo/b',
+      undefined,
+      undefined,
+      { historyMode: 'replace' },
+    );
+  });
 });
