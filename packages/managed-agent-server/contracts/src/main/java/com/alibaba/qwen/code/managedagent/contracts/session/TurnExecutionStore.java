@@ -75,6 +75,13 @@ public interface TurnExecutionStore {
             String owner);
 
     /**
+     * Releases the lease of a Turn that its Harness left between two steps. Its
+     * published output is complete, so the next Harness must not retract it.
+     */
+    public void handOverTurn(String tenantId, String sessionId, String turnId,
+            String owner, String harnessBootId);
+
+    /**
      * #14387: durably marks an active Turn whose recovery was refused —
      * the error code stays on the still-active row for the child result
      * relay to classify from, and the dispatch lease is released so the
