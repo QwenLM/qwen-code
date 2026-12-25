@@ -80,6 +80,12 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected,
+            String evidenceId, Instant time) {
+        return delegate.abandonFenced(expected, evidenceId, time);
+    }
+
+    @Override
     public ToolExecutionRecord settlePrepared(ToolExecutionRecord expected,
             Map<String, Object> result, Instant settlementTime) {
         return delegate.settlePrepared(expected, result, settlementTime);

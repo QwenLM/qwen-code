@@ -474,6 +474,60 @@ class HarnessCoordinatorProvisioningTest {
         }
     }
 
+    private static HarnessHttpFailure heldElsewhere() {
+        return new HarnessHttpFailure("Held", null, 409, "{}", Map.of("code", "hosted_session_already_attached"));
+    }
+
+    @Test
+    void firstTurnWaitsForAnotherReplicaToFinishOpeningTheSession() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false, Duration.ofSeconds(30))) {
+            fixture.warming.complete(null);
+            AtomicInteger opens = new AtomicInteger();
+            when(fixture.harness.createOrLoad("tenant", "session", false)).thenAnswer(call -> {
+                if (opens.incrementAndGet() <= 2) {
+                    throw heldElsewhere();
+                }
+                return fixture.load();
+            });
+            fixture.start();
+            fixture.join();
+            assertThat(opens.get()).isEqualTo(3);
+            verify(fixture.store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyBoolean());
+            verify(fixture.harness).submit(eq("tenant"), eq("session"), eq("prompt"), any(), anyString(), eq("turn"), any());
+            assertThat(fixture.failureCode).isNull();
+        }
+    }
+
+    @Test
+    void anOpenThatOutlastsTheWaitIsChargedOnce() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofMillis(300), false)) {
+            fixture.warming.complete(null);
+            fixture.refusal = heldElsewhere();
+            fixture.start();
+            fixture.join();
+            verify(fixture.harness, times(2)).createOrLoad("tenant", "session", false);
+            verify(fixture.store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), anyLong(), eq(false));
+            verify(fixture.store, never()).markSubmissionAttempted(anyString(), anyString(), anyString(), anyString());
+        }
+    }
+
+    @Test
+    void cancellationEndsTheWaitForAnotherReplicasOpen() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(5), false)) {
+            fixture.warming.complete(null);
+            when(fixture.harness.createOrLoad("tenant", "session", false)).thenAnswer(call -> {
+                fixture.current = turn(0, false, "CANCELLING", null);
+                throw heldElsewhere();
+            });
+            fixture.start();
+            fixture.join();
+            verify(fixture.harness).createOrLoad("tenant", "session", false);
+            verify(fixture.store).cancelBeforeAdmission(eq("tenant"), eq("session"), eq("turn"), anyString());
+        }
+    }
+
     @Test
     void repeatedContentionExhaustsTheWaitWindowWithTheOriginalCode() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofMillis(300), false, Duration.ofMillis(2))) {
