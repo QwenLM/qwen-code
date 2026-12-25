@@ -720,7 +720,7 @@ function ManagedSessionsContent({
     detail.refreshSummary,
     detail.summaryRequestSeq,
     recoveryRequestClock,
-    detail.summaryTurnConflict,
+    detail.summaryTurnConflictRef,
   );
   const confirmExternalReattach = useMemo(
     () =>

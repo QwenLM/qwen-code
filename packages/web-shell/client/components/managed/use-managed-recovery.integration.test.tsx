@@ -80,7 +80,7 @@ describe('useManagedRecovery with useManagedSession', () => {
       session.refreshSummary,
       session.summaryRequestSeq,
       clock,
-      session.summaryTurnConflict,
+      session.summaryTurnConflictRef,
     );
     const cancel = useManagedTurnCancel(
       provider,
@@ -871,6 +871,48 @@ describe('useManagedRecovery with useManagedSession', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(latest!.session.summaryTurnConflict).toBe(false);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+  });
+
+  it('lets the resync restore confirmation when refresh itself discovers a turn conflict', async () => {
+    const first = Promise.withResolvers<ManagedAgentSessionSummary>();
+    const resync = Promise.withResolvers<ManagedAgentSessionSummary>();
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(summary(true))
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(summary(false))
+      .mockReturnValueOnce(resync.promise);
+    const query = vi.fn().mockResolvedValue(summary(true).recovery);
+    const provider = {
+      ...sessionProvider(getSession),
+      recovery: { query, recheck: vi.fn() },
+    };
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={provider} />);
+    });
+
+    let refresh!: Promise<void>;
+    await act(async () => {
+      latest!.recovery.invalidateActions();
+      refresh = latest!.recovery.refresh();
+      await latest!.session.refreshSummary();
+    });
+    await act(async () => {
+      first.resolve({
+        ...summary(false),
+        activeTurnId: 't2',
+        recovery: { ...summary(false).recovery, turnId: 't2' },
+      });
+      await refresh;
+    });
+    expect(latest!.session.summaryTurnConflict).toBe(true);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+    expect(query).not.toHaveBeenCalled();
+
+    await act(async () => resync.resolve(summary(true)));
     expect(latest!.session.summaryTurnConflict).toBe(false);
     expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
   });

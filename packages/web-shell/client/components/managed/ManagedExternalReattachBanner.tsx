@@ -147,7 +147,7 @@ export function ManagedExternalReattachBanner({
   return (
     <div
       className={cn(
-        'flex flex-col gap-2 max-sm:gap-0 [@media(max-height:520px)]:gap-0',
+        '@container flex flex-col gap-2 max-sm:gap-0 [@media(max-height:520px)]:gap-0',
         className,
       )}
       data-web-shell-external-reattach-container
@@ -190,7 +190,7 @@ export function ManagedExternalReattachBanner({
             'managed.recovery.externalReattach.bannerTitle',
           )}
           data-web-shell-external-reattach-banner
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] bg-[var(--warning-bg)] px-3 py-2 text-sm text-foreground max-sm:gap-1 max-sm:py-1 [@media(max-height:520px)]:gap-1 [@media(max-height:520px)]:py-1"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] bg-[var(--warning-bg)] px-3 py-2 text-sm text-foreground @max-[40rem]:gap-1 @max-[40rem]:py-1 [@media(max-height:520px)]:gap-1 [@media(max-height:520px)]:py-1"
         >
           <div className="flex min-w-0 flex-1 items-start gap-2 [@media(max-height:520px)]:hidden">
             <RotateCcwIcon
@@ -201,7 +201,7 @@ export function ManagedExternalReattachBanner({
               <p className="font-medium leading-snug text-foreground">
                 {recoveryText('managed.recovery.externalReattach.bannerTitle')}
               </p>
-              <p className="text-xs leading-relaxed text-muted-foreground max-sm:hidden [@media(max-height:520px)]:hidden">
+              <p className="text-xs leading-relaxed text-muted-foreground @max-[40rem]:hidden [@media(max-height:520px)]:hidden">
                 {recoveryText(
                   'managed.recovery.externalReattach.bannerDescription',
                 )}
@@ -214,7 +214,7 @@ export function ManagedExternalReattachBanner({
             variant="outline"
             size="sm"
             disabled={!interactive}
-            className="h-auto min-h-7 shrink-0 whitespace-normal py-1 text-center leading-snug max-sm:w-full"
+            className="h-auto min-h-7 shrink-0 whitespace-normal py-1 text-center leading-snug @max-[40rem]:w-full"
             data-web-shell-external-reattach-trigger
             onClick={() => {
               setSuccessNotice(undefined);

@@ -1556,5 +1556,7 @@ export function useManagedSession(
     applyTitle,
     markSessionClosed,
     getLatestSummaryRequestSeq,
+    // A refresh can resume before React commits the matching conflict state.
+    summaryTurnConflictRef,
   };
 }

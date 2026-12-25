@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -100,7 +106,7 @@ export function useManagedRecovery(
   refreshSummary: () => Promise<ManagedAgentSessionSummary | undefined>,
   summaryRequestSeq?: number,
   requestClock?: ManagedRequestClock,
-  turnConflict?: boolean,
+  turnConflictRef?: RefObject<boolean>,
 ) {
   const fallbackClockRef = useRef<ManagedRequestClock | null>(null);
   if (!fallbackClockRef.current) {
@@ -155,8 +161,6 @@ export function useManagedRecovery(
   );
   const latestIssuedQuerySeqRef = useRef(0);
   const confirmActionFloorRef = useRef(0);
-  const turnConflictRef = useRef(turnConflict === true);
-  turnConflictRef.current = turnConflict === true;
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
@@ -199,7 +203,6 @@ export function useManagedRecovery(
     lastAppliedSummaryStampRef.current = undefined;
     latestIssuedQuerySeqRef.current = 0;
     confirmActionFloorRef.current = 0;
-    turnConflictRef.current = false;
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -373,7 +376,7 @@ export function useManagedRecovery(
       summaryRequestSeq,
       confirmActionFloorRef.current,
     );
-    if (turnConflictRef.current) {
+    if (turnConflictRef?.current) {
       recoveryForPublish = withoutConfirmReattach(recoveryForPublish);
     }
     const decision = accept(recoveryForPublish);
@@ -392,13 +395,14 @@ export function useManagedRecovery(
     publishHeld,
     summary,
     summaryRequestSeq,
+    turnConflictRef,
   ]);
 
   const read = useCallback(async () => {
     const api = provider.recovery;
     const abort = lifetime.current;
     if (!api || !sessionId || !abort || abort.signal.aborted) return;
-    if (turnConflictRef.current) return;
+    if (turnConflictRef?.current) return;
     const querySeq = clock.next();
     latestIssuedQuerySeqRef.current = querySeq;
     const startedSummaryRevision = summaryRevisionRef.current;
@@ -457,7 +461,7 @@ export function useManagedRecovery(
       if (decision.held) {
         setPending(true);
         publishHeld(
-          turnConflictRef.current
+          turnConflictRef?.current
             ? withoutConfirmReattach(decision.value)
             : decision.value,
         );
@@ -466,7 +470,7 @@ export function useManagedRecovery(
       }
       setPending(false);
       const previous = publish(
-        turnConflictRef.current ? withoutConfirmReattach(next) : next,
+        turnConflictRef?.current ? withoutConfirmReattach(next) : next,
       );
       if (block) clearActionBlock();
       if (
@@ -500,6 +504,7 @@ export function useManagedRecovery(
     sessionId,
     key,
     hasSummaryRequestSeq,
+    turnConflictRef,
   ]);
 
   useEffect(() => {
@@ -553,7 +558,7 @@ export function useManagedRecovery(
       () => undefined,
     );
     if (abort.signal.aborted || !api) return;
-    if (turnConflictRef.current) return;
+    if (turnConflictRef?.current) return;
     if (
       !hasSummaryRequestSeq &&
       summaryRevisionRef.current !== startedSummaryRevision &&
@@ -632,7 +637,7 @@ export function useManagedRecovery(
       if (decision.held) {
         setPending(true);
         publishHeld(
-          turnConflictRef.current
+          turnConflictRef?.current
             ? withoutConfirmReattach(decision.value)
             : decision.value,
         );
@@ -640,7 +645,7 @@ export function useManagedRecovery(
         return;
       }
       setPending(false);
-      publish(turnConflictRef.current ? withoutConfirmReattach(next) : next);
+      publish(turnConflictRef?.current ? withoutConfirmReattach(next) : next);
       if (block) clearActionBlock();
       if (
         refreshedSummary &&
@@ -663,6 +668,7 @@ export function useManagedRecovery(
     clientId,
     sessionId,
     hasSummaryRequestSeq,
+    turnConflictRef,
   ]);
 
   const summaryVerdict = summary?.recovery;
@@ -673,7 +679,7 @@ export function useManagedRecovery(
       value.reasonCode !== summaryVerdict.reasonCode ||
       value.turnId !== summaryVerdict.turnId);
   const displayedValue =
-    value && (actionBlock || turnConflictRef.current)
+    value && (actionBlock || turnConflictRef?.current)
       ? {
           ...value,
           actions: { ...value.actions, confirmReattach: false },

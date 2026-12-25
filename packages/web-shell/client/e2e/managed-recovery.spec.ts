@@ -48,6 +48,7 @@ async function installRecovery(
     language?: 'en' | 'zh-CN' | 'ru';
     theme?: 'light' | 'dark';
     reattach?: boolean;
+    sessionCount?: number;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
     onRecoveryQuery?: (route: Route) => Promise<boolean> | boolean;
@@ -191,8 +192,14 @@ async function installRecovery(
       });
     if (path.endsWith('/runtime-nodes/query'))
       return route.fulfill({ json: { supported: false, data: [] } });
-    if (path.endsWith('/sessions/query'))
-      return route.fulfill({ json: { data: [summary], hasMore: false } });
+    if (path.endsWith('/sessions/query')) {
+      const data = Array.from({ length: options.sessionCount ?? 1 }, (_, i) =>
+        i === 0
+          ? summary
+          : { ...summary, sessionId: `other-${i}`, title: `Other ${i}` },
+      );
+      return route.fulfill({ json: { data, hasMore: false } });
+    }
     if (path.endsWith('/sessions/get')) {
       if (await options.onSummaryGet?.(route)) return;
       return route.fulfill({ json: summary });
@@ -959,6 +966,57 @@ test('request failure stays in the message stream on a narrow English screen', a
   expect(scenario.errors).toEqual([]);
 });
 
+test.describe('reattach with stacked session navigation', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('keeps send reachable on a short wide touch screen @smoke', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 720, height: 600 });
+    const scenario = await installRecovery(page, false, { reattach: true });
+    await page.locator('textarea[data-web-shell-composer-editor]').fill('Hi');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    const box = (await submit.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect
+      .poll(() => scenario.writes.map(({ path }) => path))
+      .toEqual([expect.stringMatching(/\/turns\/submit$/)]);
+    expect(scenario.errors).toEqual([]);
+  });
+
+  test('keeps search clear of success with multiple sessions and a multiline draft @smoke', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+      sessionCount: 8,
+    });
+    await page.locator('[data-web-shell-external-reattach-trigger]').click();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    const success = page.locator('[data-web-shell-external-reattach-success]');
+    await expect(success).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toHaveCount(0);
+    await page
+      .locator('textarea[data-web-shell-composer-editor]')
+      .fill('1\n2\n3\n4\n5');
+    await expectTranscriptReadable(page);
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toBeInViewport({ ratio: 1 });
+    const box = (await success.locator('button').boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(success).toHaveCount(0);
+    await expect(page.locator('[data-conversation-search]')).toHaveCount(0);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
 test.describe('reattach layout across the compact portrait breakpoint', () => {
   test.use({
     viewport: { width: 360, height: 641 },
@@ -987,6 +1045,9 @@ test.describe('reattach layout across the compact portrait breakpoint', () => {
     await page.locator('[data-web-shell-external-reattach-confirm]').click();
     const success = page.locator('[data-web-shell-external-reattach-success]');
     await expect(success).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toHaveCount(0);
     await expectTranscriptReadable(page);
     const closeBox = await success.locator('button').boundingBox();
     expect(closeBox).not.toBeNull();

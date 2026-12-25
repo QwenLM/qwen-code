@@ -255,88 +255,47 @@
   min-height: 0;
 }
 
-/* The external-reattach banner shares the compact composer footer; keep the
-   transcript seed small enough that the send control and recovery trigger stay
-   inside the visible viewport on narrow and short screens. */
-@media (max-width: 640px) {
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    .chatTranscript {
-    min-height: 48px;
+/* Stacked navigation and wrapped headers can leave very different amounts
+   of space at the same viewport height. Measure the remaining pane. */
+@media (width < 48rem) and (height > 520px), (width < 480px) {
+  .standaloneGrid:has([data-web-shell-external-reattach-container]) {
+    grid-template-rows: fit-content(25%) minmax(0, 1fr);
+    row-gap: 0.5rem;
   }
 }
 
-@media (max-width: 640px) and (orientation: portrait) {
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    .chatTranscript {
-    min-height: 8px;
-  }
-
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    :global([data-web-shell-mobile-composer])
-    :global([data-web-shell-composer-surface]) {
-    --chat-editor-composer-cap: min(480px, max(116px, calc(100dvh - 540px)));
-    --chat-editor-max-height: var(--chat-editor-composer-cap);
-  }
-
-  .chatSurface:has([data-web-shell-external-reattach-success])
-    :global([data-web-shell-mobile-composer])
-    :global([data-web-shell-composer-surface]) {
-    --chat-editor-composer-cap: min(480px, max(116px, calc(100dvh - 560px)));
-    --chat-editor-max-height: var(--chat-editor-composer-cap);
-  }
+.standalonePane:has([data-web-shell-external-reattach-container]) {
+  container: managed-reattach / size;
 }
 
-@media (max-width: 640px) and (orientation: portrait) and (max-height: 600px) {
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    .chatTranscript {
-    min-height: 0;
-  }
-}
-
-/* Short portrait with the reattach banner: keep a readable transcript and
-   keep the search trigger off the banner by collapsing static workspace
-   chrome and the composer hint until there is room again. */
-@media (max-width: 640px) and (orientation: portrait) and (max-height: 760px) {
-  .standalonePane:has([data-web-shell-external-reattach-container])
-    .standaloneMetaRow,
-  .standalonePane:has([data-web-shell-external-reattach-container])
-    .standaloneSecondaryChrome,
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    .composerFixedHint {
+@container managed-reattach (max-height: 600px) {
+  .standaloneMetaRow,
+  .standaloneSecondaryChrome,
+  .composerFixedHint {
     display: none;
   }
+}
 
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    .chatTranscript {
-    min-height: 48px;
-  }
+.chatSurface:has([data-web-shell-external-reattach-container]) {
+  container-type: size;
+  overflow-y: auto;
+}
 
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    :global([data-web-shell-mobile-composer])
-    :global([data-web-shell-composer-surface]) {
-    --chat-editor-composer-cap: min(480px, max(140px, calc(100dvh - 540px)));
-    --chat-editor-max-height: var(--chat-editor-composer-cap);
-  }
+.chatSurface:has([data-web-shell-external-reattach-container]) .chatTranscript {
+  min-height: 48px;
+}
 
-  .chatSurface:has([data-web-shell-external-reattach-success])
-    :global([data-web-shell-mobile-composer])
-    :global([data-web-shell-composer-surface]) {
-    --chat-editor-composer-cap: min(480px, max(140px, calc(100dvh - 560px)));
-    --chat-editor-max-height: var(--chat-editor-composer-cap);
-  }
+.chatSurface:has([data-web-shell-external-reattach-container])
+  :global([data-web-shell-mobile-composer])
+  :global([data-web-shell-composer-surface]) {
+  --chat-editor-composer-cap: clamp(140px, 100cqh - 192px, 480px);
+  --chat-editor-max-height: var(--chat-editor-composer-cap);
 }
 
 @media (max-height: 520px) {
   .chatSurface:has([data-web-shell-external-reattach-container])
     .chatTranscript {
     min-height: 40px;
-  }
-
-  .chatSurface:has([data-web-shell-external-reattach-container])
-    :global([data-web-shell-mobile-composer])
-    :global([data-web-shell-composer-surface]) {
-    --chat-editor-composer-cap: min(480px, max(116px, calc(60dvh - 44px)));
-    --chat-editor-max-height: var(--chat-editor-composer-cap);
   }
 }
 
