@@ -829,7 +829,7 @@ import {
 import { useSessionSources } from './hooks/useSessionSources';
 import {
   SessionSourceNavigation,
-  sessionSourceNavigation,
+  useSessionSourceNavigation,
   type HostSessionSourceOpener,
 } from './components/sources/session-source-navigation';
 import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
@@ -20684,26 +20684,23 @@ export function App({
       showChat,
     ],
   );
-  const resolveSessionSource = useMemo(
-    () =>
-      sessionSourceNavigation(
-        connection.sessionId,
-        { owner: sourcesState.owner, connectionRef, workspaceCapabilitiesRef },
-        handleOpenSessionFromOverview,
-        daemonTarget ? openRemoteSession : undefined,
-        lockedWorkspaceCwd,
-        getSessionSourceOpener,
-      ),
-    [
-      connection.sessionId,
-      sourcesState.owner,
-      handleOpenSessionFromOverview,
-      daemonTarget,
-      openRemoteSession,
-      lockedWorkspaceCwd,
-      getSessionSourceOpener,
-    ],
-  );
+  const resolveSessionSource = useSessionSourceNavigation({
+    parentSessionId: connection.sessionId,
+    context: {
+      owner: sourcesState.owner,
+      connectionRef,
+      workspaceCapabilitiesRef,
+    },
+    prepareSessionLoad: sessionActions.prepareSessionLoad,
+    openSession: handleOpenSessionFromOverview,
+    openRemote: daemonTarget ? openRemoteSession : undefined,
+    lockedWorkspaceCwd,
+    lockedWorkspaceCwdRef,
+    getHostOpener: getSessionSourceOpener,
+    sessionOpenInvocationRef,
+    isKnownLiveWorkspaceCwd,
+    reportError,
+  });
   const handleOpenManagedSessionFromOverview = useCallback(
     (sessionId: string, workspaceId?: string) => {
       if (sessionId !== managedSessionId || workspaceId !== undefined) {

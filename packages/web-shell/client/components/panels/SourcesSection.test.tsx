@@ -3,11 +3,14 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
+import type { DaemonSessionActions } from '../../daemon/session/types';
 import { I18nProvider } from '../../i18n';
 import { SourcesSection, type SourcesState } from './SourcesSection';
 import {
   SessionSourceNavigation,
   sessionSourceNavigation,
+  useSessionSourceNavigation,
   type HostSessionSourceOpener,
 } from '../sources/session-source-navigation';
 
@@ -158,7 +161,11 @@ describe('delegated sessions in Sources', () => {
     try {
       button('Open session local')!.click();
       button('Open session remote')!.click();
-      expect(openLocal).toHaveBeenCalledExactlyOnceWith('child', '/a & b');
+      expect(openLocal).toHaveBeenCalledExactlyOnceWith(
+        'child',
+        '/a & b',
+        expect.any(Function),
+      );
       expect(openRemote).toHaveBeenCalledExactlyOnceWith(
         {
           sessionId: 'other',
@@ -212,6 +219,111 @@ describe('delegated sessions in Sources', () => {
     };
     button('Open session local')!.click();
     expect(openLocal).not.toHaveBeenCalled();
+  });
+
+  function renderPreparedLocal(
+    prepareSessionLoad: DaemonSessionActions['prepareSessionLoad'],
+  ) {
+    const openSession = vi.fn();
+    const reportError = vi.fn();
+    const sessionOpenInvocationRef = { current: 0 };
+    function LocalSource() {
+      const resolve = useSessionSourceNavigation({
+        parentSessionId: 'parent',
+        context: {
+          owner: { isCurrent: () => true },
+          connectionRef: { current: { workspaceCwd: '/parent' } },
+          workspaceCapabilitiesRef: {
+            current: { workspaces: [localWorkspace] },
+          },
+        },
+        prepareSessionLoad,
+        openSession,
+        openRemote: undefined,
+        lockedWorkspaceCwdRef: { current: undefined },
+        sessionOpenInvocationRef,
+        isKnownLiveWorkspaceCwd: () => false,
+        reportError,
+      });
+      return (
+        <button type="button" onClick={resolve(local)}>
+          Open session
+        </button>
+      );
+    }
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => root!.render(<LocalSource />));
+    return {
+      button: container.querySelector('button')!,
+      openSession,
+      reportError,
+      sessionOpenInvocationRef,
+    };
+  }
+
+  it('hands a successful load to navigation once, after the child is ready', async () => {
+    const load =
+      Promise.withResolvers<
+        Awaited<ReturnType<DaemonSessionActions['prepareSessionLoad']>>
+      >();
+    const prepare = vi.fn(() => load.promise);
+    const { button, openSession } = renderPreparedLocal(prepare);
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(local.sessionId, {
+      kind: 'workspace',
+      cwd: local.workspaceCwd,
+    });
+    expect(openSession).not.toHaveBeenCalled();
+
+    const session = { sessionId: local.sessionId } as DaemonSessionClient;
+    const discard = vi.fn(async () => {});
+    await act(async () => load.resolve({ session, discard }));
+    expect(openSession).toHaveBeenCalledExactlyOnceWith(
+      local.sessionId,
+      local.workspaceCwd,
+      { kind: 'workspace', cwd: local.workspaceCwd },
+      session,
+    );
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected child load in the parent without navigating', async () => {
+    const error = new Error('Workspace is not trusted');
+    const { button, openSession, reportError } = renderPreparedLocal(
+      vi.fn().mockRejectedValue(error),
+    );
+    await act(async () => button.click());
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      error,
+      'Failed to open session',
+    );
+    expect(openSession).not.toHaveBeenCalled();
+  });
+
+  it('discards the loaded child if another navigation has taken over', async () => {
+    const load =
+      Promise.withResolvers<
+        Awaited<ReturnType<DaemonSessionActions['prepareSessionLoad']>>
+      >();
+    const { button, openSession, sessionOpenInvocationRef } =
+      renderPreparedLocal(() => load.promise);
+    act(() => button.click());
+    sessionOpenInvocationRef.current++;
+
+    const discard = vi.fn(async () => {});
+    await act(async () =>
+      load.resolve({
+        session: { sessionId: local.sessionId } as DaemonSessionClient,
+        discard,
+      }),
+    );
+    expect(discard).toHaveBeenCalledOnce();
+    expect(openSession).not.toHaveBeenCalled();
   });
 
   it('honors workspace locks and delegates external access to the host while the parent is current', () => {
