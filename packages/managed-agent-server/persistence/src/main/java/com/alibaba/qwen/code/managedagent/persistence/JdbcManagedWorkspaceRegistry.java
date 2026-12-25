@@ -133,8 +133,25 @@ public class JdbcManagedWorkspaceRegistry
     @Override
     public Set<String> unsupportedFileStorageIds(String tenantId,
             Collection<String> storageIds) {
-        return JdbcExternalWorkspaceOwnership.unsupportedFileStorageIds(jdbc,
-                tenantId, storageIds);
+        Set<String> distinct = new HashSet<>();
+        for (String storageId : storageIds) {
+            if (storageId != null) {
+                distinct.add(storageId);
+            }
+        }
+        if (tenantId == null || distinct.isEmpty()) {
+            return Set.of();
+        }
+        String placeholders = String.join(", ",
+                Collections.nCopies(distinct.size(), "?"));
+        List<Object> arguments = new ArrayList<>(distinct.size() + 1);
+        arguments.add(tenantId);
+        arguments.addAll(distinct);
+        return Set.copyOf(jdbc.queryForList(
+                "SELECT storage_id FROM ma_storage WHERE tenant_id = ?"
+                        + " AND storage_kind NOT IN ('LOCAL', 'SSH_LOCAL')"
+                        + " AND storage_id IN (" + placeholders + ")",
+                String.class, arguments.toArray()));
     }
 
     public boolean externalFilesAllowed(ContextBinding binding) {
