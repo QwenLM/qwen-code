@@ -12,7 +12,12 @@ import type {
   ChildUnderTest,
   MethodName,
 } from './child-under-test.js';
-import { NotReceivedError, startDaemon, type Daemon } from './daemon.js';
+import {
+  NotReceivedError,
+  startDaemon,
+  type Daemon,
+  type MessageKind,
+} from './daemon.js';
 import {
   callTool,
   startFakeModel,
@@ -129,7 +134,7 @@ export const conformance = {
     define(
       `child -> daemon request ${method}`,
       child.unsupported.childToDaemonRequests?.[method],
-      isNeverSent(method),
+      isNeverSent('request', method),
       body,
     );
   },
@@ -139,14 +144,19 @@ export const conformance = {
     define(
       `child -> daemon notification ${method}`,
       child.unsupported.childToDaemonNotifications?.[method],
-      isNeverSent(method),
+      isNeverSent('notification', method),
       body,
     );
   },
 };
 
-const isNeverSent = (method: MethodName) => (failure: unknown) =>
-  failure instanceof NoToolError ||
-  (failure instanceof NotReceivedError &&
-    failure.method === method &&
-    !failure.received.includes(method));
+// One name can be both a request and a notification.
+const isNeverSent =
+  (kind: MessageKind, method: MethodName) => (failure: unknown) =>
+    failure instanceof NoToolError ||
+    (failure instanceof NotReceivedError &&
+      failure.kind === kind &&
+      failure.method === method &&
+      !failure.received.some(
+        (message) => message.kind === kind && message.method === method,
+      ));
