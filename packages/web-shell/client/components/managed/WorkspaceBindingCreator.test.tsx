@@ -3157,7 +3157,7 @@ describe('WorkspaceBindingCreator', () => {
       const expected = {
         version: '',
         cwd,
-        currentModel: modelKey('agent-a', 'model-x'),
+        currentModel: 'model-x',
         currentMode,
       };
       expect(renderWelcomeHeader).toHaveBeenLastCalledWith(expected);
@@ -3581,8 +3581,8 @@ describe('WorkspaceBindingCreator', () => {
       });
       await render();
       expect(editorMocks.props!.availableModels).toEqual([
-        { id: agentKey('agent-b'), label: 'Model B' },
-        { id: agentKey('agent-a'), label: 'Model A' },
+        { id: agentKey('agent-b'), hostModelId: 'agent-b', label: 'Model B' },
+        { id: agentKey('agent-a'), hostModelId: 'agent-a', label: 'Model A' },
       ]);
       expect(editorMocks.props!.currentModel).toBe(agentKey(selectedAgent));
       await sendInitial('Read README');

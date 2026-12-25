@@ -48,8 +48,9 @@ export function useManagedCreationModel(
   const knownRef = useRef<
     | {
         preferences: NonNullable<typeof preferences>;
-        byWorkspace: Map<string, ManagedModelPreferencesSnapshot>;
-        last?: ManagedModelPreferencesSnapshot;
+        models: ManagedModelPreferencesSnapshot['models'];
+        user?: ManagedModelPreferencesSnapshot['user'];
+        workspaces: Map<string, ManagedModelPreferencesSnapshot['workspace']>;
       }
     | undefined
   >(undefined);
@@ -63,51 +64,37 @@ export function useManagedCreationModel(
       request?.abort();
       request = new AbortController();
       const { signal } = request;
-      setState((previous) => {
-        const retained =
-          previous?.preferences === preferences &&
-          previous.workspaceId === workspaceId
-            ? previous.value
-            : undefined;
-        return {
-          preferences,
-          workspaceId,
-          status: 'loading',
-          ...(retained ? { value: retained } : {}),
-        };
-      });
+      setState({ preferences, workspaceId, status: 'loading' });
       void preferences
         .query({ workspaceId }, { signal })
         .then((value) => {
           if (signal.aborted) return;
           let known = knownRef.current;
           if (!known || known.preferences !== preferences) {
-            known = { preferences, byWorkspace: new Map() };
+            known = {
+              preferences,
+              models: value.models,
+              user: value.user,
+              workspaces: new Map(),
+            };
             knownRef.current = known;
+          } else {
+            known.models = value.models;
+            known.user = value.user;
           }
-          known.byWorkspace.set(workspaceId, value);
-          known.last = value;
+          known.workspaces.set(workspaceId, value.workspace);
           supportedRef.current = preferences;
           setState({ preferences, workspaceId, status: 'ready', value });
         })
         .catch((error: unknown) => {
           if (signal.aborted) return;
-          setState((previous) => {
-            const unsupported =
-              isUnsupportedPreferencesError(error) &&
-              (!workspaceId || supportedRef.current !== preferences);
-            const retained =
-              !unsupported &&
-              previous?.preferences === preferences &&
-              previous.workspaceId === workspaceId
-                ? previous.value
-                : undefined;
-            return {
-              preferences,
-              workspaceId,
-              status: unsupported ? 'unsupported' : 'failed',
-              ...(retained ? { value: retained } : {}),
-            };
+          const unsupported =
+            isUnsupportedPreferencesError(error) &&
+            (!workspaceId || supportedRef.current !== preferences);
+          setState({
+            preferences,
+            workspaceId,
+            status: unsupported ? 'unsupported' : 'failed',
           });
         });
     };
@@ -133,17 +120,17 @@ export function useManagedCreationModel(
     knownRef.current && knownRef.current.preferences === preferences
       ? knownRef.current
       : undefined;
-  const knownWorkspace = known?.byWorkspace.get(workspaceId);
-  const knownLast = known?.last;
+  const workspaceKnown = Boolean(known?.workspaces.has(workspaceId));
+  const workspacePreference = known?.workspaces.get(workspaceId);
   const snapshot =
     current?.status === 'ready'
       ? current.value
-      : failed
-        ? (current.value ??
-          knownWorkspace ??
-          (knownLast
-            ? { models: knownLast.models, user: knownLast.user }
-            : undefined))
+      : failed && known
+        ? {
+            models: known.models,
+            ...(known.user ? { user: known.user } : {}),
+            ...(workspacePreference ? { workspace: workspacePreference } : {}),
+          }
         : undefined;
   const catalog = new Map(
     snapshot?.models.map((model) => [model.modelId, model]),
@@ -197,6 +184,7 @@ export function useManagedCreationModel(
     models.find((item) => item.agentId === handoffAgent) ??
     (handoffAgent === fallback.agentId ? fallbackOption : undefined);
   const manual = models.find((item) => item.key === explicit);
+  const manualUnresolved = Boolean(explicit) && !manual;
   const inherited = manual || handoff ? undefined : preferred;
   const selectedPreset =
     manual ??
@@ -217,7 +205,7 @@ export function useManagedCreationModel(
     reasoningEffort: inherited?.reasoningEffort,
     loading,
     failed,
-    retryRequired: failed && !manual && !current?.value && !knownWorkspace,
+    retryRequired: failed && (manualUnresolved || (!manual && !workspaceKnown)),
     retry: () => setRetryCount((count) => count + 1),
   };
 }

@@ -20,6 +20,7 @@ import {
   TOUCH_COMPOSER_QUERY,
 } from '../hooks/useIsTouchComposer';
 import type {
+  WebShellModelPickerContext,
   WebShellModelPickerItemContext,
   WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
@@ -1174,5 +1175,139 @@ describe('ChatEditor model hover card and mobile slider', () => {
     ).not.toBeNull();
     expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
     localStorage.clear();
+  });
+
+  it('keeps internal selection keys while exposing raw model ids to host picker content and callbacks', () => {
+    const internalKey = 'model:qwen-code:model-x';
+    const rawMount = vi.fn<
+      WebShellModelPickerMount<WebShellModelPickerItemContext>
+    >((target, context) => {
+      target.textContent = `Raw ${context.model.id}`;
+      return { update: vi.fn(), dispose: vi.fn() };
+    });
+    const internalMount = vi.fn(() => null);
+    const mountHeader = vi.fn<
+      WebShellModelPickerMount<WebShellModelPickerContext>
+    >(() => null);
+    const mountDetails = vi.fn<
+      WebShellModelPickerMount<WebShellModelPickerItemDetailsContext>
+    >((target, context) => {
+      target.textContent = `Details ${context.model.id}`;
+      return { update: vi.fn(), dispose: vi.fn() };
+    });
+    const toolbarModels: string[] = [];
+    const onSelectModel = vi.fn();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: internalKey,
+      availableModels: [
+        {
+          id: 'agent:qwen-code',
+          hostModelId: 'qwen-code',
+          label: 'Server default',
+        },
+        { id: internalKey, hostModelId: 'model-x', label: 'Model X' },
+      ],
+      modelPickerScope: scope,
+      onSelectModel,
+      customization: {
+        modelPicker: {
+          mountHeader,
+          mountItemDetails: mountDetails,
+          displayContentByModelId: {
+            'model-x': rawMount,
+            [internalKey]: internalMount,
+          },
+        },
+        renderComposerToolbarStart: ({ currentModel }) => {
+          toolbarModels.push(currentModel);
+          return null;
+        },
+      },
+    });
+    open(container);
+    const rawRow = row('model-x');
+    expect(rawRow.textContent).toContain('Raw model-x');
+    expect(
+      document.querySelector(`[data-model-id="${internalKey}"]`),
+    ).toBeNull();
+    expect(rawMount).toHaveBeenCalledTimes(1);
+    expect(internalMount).not.toHaveBeenCalled();
+    expect(rawMount.mock.calls[0]![1]).toMatchObject({
+      ...scope,
+      currentModelId: 'model-x',
+      model: { id: 'model-x', label: 'Model X' },
+      isSelected: true,
+    });
+    expect(mountHeader.mock.calls[0]![1]).toMatchObject({
+      currentModelId: 'model-x',
+    });
+    expect(toolbarModels.at(-1)).toBe('model-x');
+    act(() => rawRow.focus());
+    const card = document.querySelector('[data-web-shell-model-hover-card]')!;
+    expect(card.textContent).toContain('Details model-x');
+    expect(mountDetails.mock.calls[0]![1]).toMatchObject({
+      currentModelId: 'model-x',
+      model: { id: 'model-x', label: 'Model X' },
+    });
+    act(() => rawRow.click());
+    expect(onSelectModel).toHaveBeenCalledWith(internalKey);
+  });
+
+  it('uses the raw id for host content on same-named options while selecting distinct internal keys', () => {
+    const fallbackKey = 'agent:qwen-code';
+    const collisionKey = 'model:qwen-code:qwen-code';
+    const onSelectModel = vi.fn();
+    const mount = vi.fn<
+      WebShellModelPickerMount<WebShellModelPickerItemContext>
+    >((target, context) => {
+      target.textContent = `Host ${context.model.id}`;
+      return { update: vi.fn(), dispose: vi.fn() };
+    });
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: collisionKey,
+      availableModels: [
+        {
+          id: fallbackKey,
+          hostModelId: 'qwen-code',
+          label: 'Server default',
+        },
+        { id: collisionKey, hostModelId: 'qwen-code', label: 'Collision' },
+      ],
+      modelPickerScope: scope,
+      onSelectModel,
+      customization: {
+        modelPicker: { displayContentByModelId: { 'qwen-code': mount } },
+      },
+    });
+    open(container);
+    const rows = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-model-id="qwen-code"]',
+      ),
+    );
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.every((item) => item.textContent?.includes('Host qwen-code')),
+    ).toBe(true);
+    expect(mount).toHaveBeenCalledTimes(2);
+    expect(mount.mock.calls.map(([, context]) => context.isSelected)).toEqual([
+      false,
+      true,
+    ]);
+    expect(mount.mock.calls.map(([, context]) => context.model.id)).toEqual([
+      'qwen-code',
+      'qwen-code',
+    ]);
+    act(() => rows[0]!.click());
+    open(container);
+    const reopenedRows = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-model-id="qwen-code"]',
+      ),
+    );
+    act(() => reopenedRows[1]!.click());
+    expect(onSelectModel.mock.calls).toEqual([[fallbackKey], [collisionKey]]);
   });
 });

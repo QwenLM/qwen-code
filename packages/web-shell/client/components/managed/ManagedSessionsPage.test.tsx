@@ -14,7 +14,6 @@ import {
   sideQueryContext,
 } from './managed-side-query.test-fixtures';
 import * as pendingStorage from './managed-pending-storage';
-import { managedModelKey } from './use-managed-creation-model';
 import { I18nProvider } from '../../i18n';
 import {
   WebShellCustomizationProvider,
@@ -6599,7 +6598,7 @@ describe('ManagedSessionsPage', () => {
     expect(renderWelcomeHeader).toHaveBeenCalled();
     expect(renderWelcomeFooter).toHaveBeenCalledWith(
       expect.objectContaining({
-        currentModel: managedModelKey({ agentId: 'agent-a' }),
+        currentModel: 'agent-a',
       }),
     );
     expect(container.textContent).toContain('HOST-CREATION-WELCOME');

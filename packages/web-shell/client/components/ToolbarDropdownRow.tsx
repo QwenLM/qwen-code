@@ -99,6 +99,7 @@ function LockIcon() {
 }
 
 export interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
+  hostModelId?: string;
   description?: string;
   reasoningPreview?: DaemonReasoningControls;
   icon?: ReactNode;
@@ -161,6 +162,7 @@ export function ToolbarDropdownRow({
   const [customActive, setCustomActive] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const selected = item.id === activeId && !item.disabled;
+  const hostModelId = item.hostModelId ?? item.id;
   const activeHealth = !item.disabled ? health : undefined;
   const activeHealthSummary = activeHealth
     ? formatModelHealthMetric(activeHealth, language)
@@ -168,14 +170,16 @@ export function ToolbarDropdownRow({
   const vendor = pickerContext ? resolveModelVendor(item) : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
-    entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
+    entries && Object.hasOwn(entries, hostModelId)
+      ? entries[hostModelId]
+      : undefined;
   const context = useMemo(
     () =>
       pickerContext && rowElement
         ? {
             ...pickerContext,
             model: {
-              id: item.id,
+              id: hostModelId,
               label: item.label,
               disabled: Boolean(item.disabled),
               tooltip: item.tooltip,
@@ -189,7 +193,7 @@ export function ToolbarDropdownRow({
     [
       pickerContext,
       rowElement,
-      item.id,
+      hostModelId,
       item.label,
       item.disabled,
       item.tooltip,
@@ -281,7 +285,7 @@ export function ToolbarDropdownRow({
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
       data-web-shell-unavailable-model={item.disabled ? '' : undefined}
-      data-model-id={item.id}
+      data-model-id={hostModelId}
       onPointerEnter={(event) => {
         if (event.pointerType === 'touch') return;
         if (item.disabled) onClearHover?.();
@@ -373,7 +377,7 @@ export function ToolbarDropdownRow({
   return item.disabled ? (
     <UnavailableModelTooltip
       enabled={!customActive}
-      model={{ id: item.id, label: item.label, tooltip: item.tooltip }}
+      model={{ id: hostModelId, label: item.label, tooltip: item.tooltip }}
       mount={itemTooltipMount}
       side={itemTooltipSide}
     >

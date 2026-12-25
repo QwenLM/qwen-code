@@ -786,12 +786,15 @@ export function WorkspaceBindingCreator({
       ? currentOptions?.approvalMode
       : undefined;
   const pendingModelKey = pending ? managedModelKey(pending) : undefined;
-  const composerFooterModel = pending
+  const editorCurrentModel = pending
     ? pendingModelKey &&
       availableModels.some((item) => item.key === pendingModelKey)
       ? pendingModelKey
       : (pending.modelId ?? pending.agentId)
     : selectedModel;
+  const composerFooterModel = pending
+    ? (pending.modelId ?? pending.agentId)
+    : (selectedPreset.modelId ?? selectedPreset.agentId);
   const selectionModelHealthById = modelHealthById
     ? new Map([
         ...modelHealthById.entries(),
@@ -1970,7 +1973,7 @@ export function WorkspaceBindingCreator({
               contextChipPlacement="below"
               mobileControlsRow
               gitContextControl={worktreeControl}
-              currentModel={composerFooterModel}
+              currentModel={editorCurrentModel}
               modelControlsDisabled={
                 busy || workspaceCreating || Boolean(pending)
               }
@@ -2025,6 +2028,7 @@ export function WorkspaceBindingCreator({
               }}
               availableModels={availableModels.map((item) => ({
                 id: item.key,
+                hostModelId: item.modelId ?? item.agentId,
                 label: item.label,
               }))}
               modelHealthById={selectionModelHealthById}

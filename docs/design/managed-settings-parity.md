@@ -8,7 +8,7 @@ Managed standalone lacks the Daemon Settings page. Share navigation, search and 
 
 ## Design
 
-Use authenticated Managed Web Shell operations for new-session model and optional effort as one selection. Store by tenant and actor, optionally qualified by a validated workspace. Reset removes that layer. Offer only server-approved options. The creation form resolves explicit choice before workspace, user and existing defaults; never carry effort across models. Distinguish agent-default selections from catalog models even when an id matches the agent id. A transient preference refresh failure keeps the last known catalog and selection, offers retry, and blocks unconfirmed fallback submissions. Freeze the selection on retry. Existing sessions and Daemon writes stay unchanged.
+Use authenticated Managed Web Shell operations for new-session model and optional effort as one selection. Store by tenant and actor, optionally qualified by a validated workspace. Reset removes that layer. Offer only server-approved options. The creation form resolves explicit choice before workspace, user and existing defaults; never carry effort across models. Distinguish agent-default selections from catalog models even when an id matches the agent id, while exposing raw model IDs to host picker content and callbacks. A transient preference refresh failure reuses the latest confirmed catalog and personal default, keeps each workspace's confirmed override layer, preserves a resolvable explicit choice, offers retry, and blocks unresolved explicit choices or unconfirmed workspace fallback submissions. Freeze the selection on retry. Existing sessions and Daemon writes stay unchanged.
 
 ## Acceptance
 
