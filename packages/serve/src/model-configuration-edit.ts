@@ -1059,10 +1059,19 @@ export function planModelConfigurationPatch(
         (declaresName ||
           workspaceInheritedFromUnchangedUser ||
           workspacePinsEndpointInheritsName);
+      // A workspace that only declares model.name inherits the user's baseUrl,
+      // which the merge already updates; copying the user's endpoint into the
+      // shareable workspace file would leak it and pin a redundant value. Only
+      // rewrite a workspace endpoint pin the workspace actually declares (or
+      // pin locally when the edited model is workspace-owned).
       const writesBaseUrl =
         baseUrlChanged &&
         exactUrlMatch &&
-        (declaresSelection || workspaceInheritedFromUnchangedUser);
+        (selectionScope === SettingScope.User
+          ? declaresSelection
+          : scope === SettingScope.Workspace
+            ? declaresSelection || workspaceInheritedFromUnchangedUser
+            : declaresBaseUrl);
       if (writesName) {
         writes.push({
           scope: selectionScope,

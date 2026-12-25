@@ -1184,4 +1184,29 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     loaded.setValues(plan.writes);
     expect(readUser().model.name).toBe('gpt-4.1');
   });
+
+  it('does not copy the user endpoint into a name-only workspace on a user baseUrl edit', () => {
+    const oldUrl = 'https://usr-gw.example/v1';
+    writeUser({
+      model: { name: 'gpt-4o', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { name: 'gpt-4o' } });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.scope === 'user',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      baseUrl: 'https://new-gw.example/v1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(
+      plan.writes.some(
+        (w) => w.scope === SettingScope.Workspace && w.key === 'model.baseUrl',
+      ),
+    ).toBe(false);
+    loaded.setValues(plan.writes);
+    expect(readWorkspace().model.baseUrl).toBeUndefined();
+  });
 });
