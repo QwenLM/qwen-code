@@ -47,11 +47,11 @@ For a session S (one `McpClientManager`), a server name N and the workspace pool
 
 In scope: everything that reaches a server through the pool — shared stdio and WebSocket entries and the per-session HTTP and SSE entries — for discovery, restore, runtime add and remove, disconnect, disable, enable, stop and session close; the workspace budget.
 
-Clients a manager owns directly (SDK servers hosted by the ACP client, and every server when the pool is off) keep their own connect-and-register path, which the interactive CLI shares. They are hardened, not redesigned: a name is given up before the old client's close is awaited, a client that was disconnected while it discovered registers nothing, a newer client under the same name is never overwritten by an older request, and the slot of a runtime-added server goes with the client. I2, I4, I6, I8 and I9 are tested for them, including the handover of a name between a pooled and a directly owned server in both directions.
+Clients a manager owns directly (SDK servers hosted by the ACP client, and every server when the pool is off) keep their own connect-and-register path, which the interactive CLI shares. They are hardened, not redesigned: a name is given up before the old client's close is awaited, a client that was disconnected while it discovered registers nothing, a newer client under the same name is never overwritten by an older request, and the slot of a runtime-added server goes with the client. I2, I4, I6, I8 and, for local processes, I9 are tested for them, including the handover of a name between a pooled and a directly owned server in both directions.
 
 Out of scope, with reasons:
 
-- **Moving directly owned clients onto bindings.** It is the natural next step but changes the path the interactive CLI uses. One gap remains until then: a resource read that lazily connects an SDK server can connect it twice when it races a runtime add of the same name.
+- **Moving directly owned clients onto bindings.** It is the natural next step but changes the path the interactive CLI uses. Two gaps remain until then, both as on `main`: a resource read that lazily connects an SDK server can connect it twice when it races a runtime add of the same name; and a directly owned client of a remote server that is given up during its handshake is closed at once, so a session the server opens for that handshake is left for the server to expire. The second one concerns the workspace's own manager, which does not use the pool, and managers without a pool.
 - **One process-wide status per name for sessions that use the name differently.** The map holds one value per name. It is made true for the pool connections of a name (I7). When two sessions use one name and at least one of them has a client of its own for it (an SDK server), each such client still writes the value directly, so the value can describe the other session's server. The per-session status is true in every case.
 - **Automatic reconnect and repair of a lost pooled connection.** Both build on `bind` and come afterwards.
 - **One budget for both modes.** The per-session budget of a manager without a pool and the workspace budget stay two mechanisms.
@@ -124,5 +124,5 @@ The manager states what it wants and never applies an attempt's result itself:
 
 ## Follow-ups
 
-- Move directly owned clients (SDK servers) onto bindings, which closes the gap named under Scope and lets the process-wide status follow them as well.
+- Move directly owned clients (SDK servers) onto bindings, which closes the gaps named under Scope and lets the process-wide status follow them as well.
 - Build automatic reconnect and pooled repair on `bind`.
