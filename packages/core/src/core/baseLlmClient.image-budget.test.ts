@@ -374,6 +374,18 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
     expect(sentParts().some((part) => part.inlineData)).toBe(true);
   });
 
+  it('keeps a request that was too short under the flat estimate as well', async () => {
+    // 31 000 tokens of text beside the 4K image: 168 tokens of room under
+    // the flat estimate, −1 882 now. The request was too short before the
+    // charge grew, so the image is not what made it so and goes out with it.
+    useImageModel();
+
+    await askWithImage(31_000, fourK);
+
+    expect(sentBudget()).toBeUndefined();
+    expect(sentParts().some((part) => part.inlineData)).toBe(true);
+  });
+
   it('replaces only the image whose charge grew', async () => {
     // The same text with a 1×1 PNG beside the 4K one: the small image is
     // priced as the base priced it and stays; only the 4K charge, 2 450 over
