@@ -480,6 +480,49 @@ describe('remote OAuth security alerts and structured logging', () => {
     );
   });
 
+  it('counts a single oauth_session_evicted event when an evicted session has a failing revoke listener', async () => {
+    const fakeProvider = await startFakeGitHubProvider({
+      subject: '42',
+      login: 'alice',
+    });
+    providerClose = fakeProvider.close;
+    const { runtime, records } = mountOAuthApp({
+      providerBaseUrl: fakeProvider.baseUrl,
+      maxSessions: 1,
+    });
+
+    const first = runtime.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '42',
+      displayName: '@alice',
+    });
+    runtime.sessionStore.registerSessionConnection(first.session.id, () => {
+      throw new Error('simulated eviction teardown error');
+    });
+
+    runtime.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '42',
+      displayName: '@alice',
+    });
+
+    const alerts = runtime.alertMonitor.getSnapshot().alerts;
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.code).toBe('oauth_session_evicted');
+    expect(alerts[0]!.count).toBe(1);
+    expect(
+      records.filter((r) => r.context?.['event'] === 'oauth.session.evicted'),
+    ).toHaveLength(1);
+    expect(
+      records.filter(
+        (r) =>
+          r.context?.['event'] === 'oauth.session.revoke_disconnect_failed',
+      ),
+    ).toHaveLength(1);
+  });
+
   it('enforces auth, CSRF, primary-listener scope, and body validation on POST /auth/oauth/alerts/ack', async () => {
     const fakeProvider = await startFakeGitHubProvider({
       subject: '42',

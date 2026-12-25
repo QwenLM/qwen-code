@@ -72,6 +72,7 @@ export interface RemoteOAuthSessionStoreOptions {
     sessionId: string,
     providerId: string | undefined,
     error: unknown,
+    eviction: boolean,
   ) => void;
 }
 
@@ -178,6 +179,7 @@ export class RemoteOAuthSessionStore {
         sessionId: string,
         providerId: string | undefined,
         error: unknown,
+        eviction: boolean,
       ) => void)
     | undefined;
 
@@ -310,7 +312,11 @@ export class RemoteOAuthSessionStore {
       }
       if (oldestHash === undefined || oldestRecord === undefined) break;
       this.#sessions.delete(oldestHash);
-      this.#notifySessionRevoked(oldestRecord.id, oldestRecord.providerId);
+      this.#notifySessionRevoked(
+        oldestRecord.id,
+        oldestRecord.providerId,
+        true,
+      );
       this.#onSessionEvicted?.(oldestRecord);
     }
 
@@ -468,7 +474,11 @@ export class RemoteOAuthSessionStore {
     return removed.length;
   }
 
-  #notifySessionRevoked(sessionId: string, providerId?: string): void {
+  #notifySessionRevoked(
+    sessionId: string,
+    providerId?: string,
+    eviction = false,
+  ): void {
     const listeners = this.#revokeListeners.get(sessionId);
     if (!listeners) return;
     this.#revokeListeners.delete(sessionId);
@@ -485,7 +495,7 @@ export class RemoteOAuthSessionStore {
             err instanceof Error ? err.message : String(err)
           }`,
         );
-        this.#onRevokeListenerError?.(sessionId, providerId, err);
+        this.#onRevokeListenerError?.(sessionId, providerId, err, eviction);
       }
     }
   }

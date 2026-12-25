@@ -241,8 +241,10 @@ export function createRemoteOAuthRuntime(
         },
       );
     },
-    onRevokeListenerError: (sessionId, providerId) => {
-      alertMonitor.recordSessionEvicted(providerId);
+    onRevokeListenerError: (sessionId, providerId, _error, eviction) => {
+      if (!eviction) {
+        alertMonitor.recordSessionEvicted(providerId);
+      }
       options.daemonLog?.warn?.(
         'OAuth session revocation disconnect listener failed',
         {
