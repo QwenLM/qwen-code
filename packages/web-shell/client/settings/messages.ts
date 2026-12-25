@@ -1001,6 +1001,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '永続化された ACP および daemon セッションに、プロセス間の書き込みフェンスを有効にします。有効値は ACP または daemon プロセスの起動時に固定されます。同時に書き込む ACP または daemon はすべてこの設定をオンにする必要があります。対話型および headless の書き込み側はこのプロトコルに参加しません。',
   'settings.description.experimental.streamingToolDispatch':
     'イベントバス上で、OpenAI Responses が単一のツール呼び出し完了（response.output_item.done）を通知した時点で、条件を満たすローカル読み取り専用ツール（read_file、grep_search、glob、list_directory）を直ちに開始し、モデルストリーム全体の終了を待ちません。ツールライフサイクル Hook、Mod ツール Hook、マネージドなリモート実行、または制限付き headless ツール予算がある場合は、標準のバッチ経路に戻ります。QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 または =0 で上書きできます。プロジェクトの `.env` や `settings.env` ではこの変数を設定できません。',
+  'settings.description.experimental.swarm':
+    '/swarm で使う、Swarm の共有メッセージボードによるマルチセッション編成を有効にします（実験的）。Agent Team とも Agent 連携とも独立しており、一方のスイッチは他方を含意しません。環境変数 QWEN_CODE_ENABLE_SWARM=1 でも有効にできます。',
   'settings.description.fastModel':
     'プロンプト提案と投機実行に使うモデルです。空欄の場合はメインモデルを使います。より小さく速いモデル（例: qwen3-coder-flash）は遅延とコストを下げられます。',
   'settings.description.general.cleanupPeriodDays':
@@ -1148,6 +1150,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     'ACP セッション書き込みリースを有効化',
   'settings.label.experimental.streamingToolDispatch':
     'ストリーミング中のツール先行実行',
+  'settings.label.experimental.swarm': 'Swarm オーケストレーションを有効化',
   'settings.label.general.cleanupPeriodDays': 'クリーンアップ周期（日）',
   'settings.label.general.displayLanguage': '言語: 表示翻訳',
   'settings.label.general.enableAutoUpdate': '自動更新を有効化',
@@ -1925,6 +1928,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': '启用 Agent 协作',
   'settings.description.experimental.agentCollaboration':
     '启用持久化的工作区 Agent 在共享任务线程上协作（实验性）。与 Agent Team 相互独立：两个开关互不隐含。启用只表示允许协作；把 Agent 开放给外部调用方、信任某个连接、注册 host 仍各自需要显式配置。也可通过 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 环境变量启用。',
+  'settings.label.experimental.swarm': '启用 Swarm 编排',
+  'settings.description.experimental.swarm':
+    '启用 Swarm 共享消息板多会话编排，通过 /swarm 使用（实验性）。与 Agent Team 和 Agent 协作相互独立：任一开关都不隐含另一个。也可通过 QWEN_CODE_ENABLE_SWARM=1 环境变量启用。',
   'settings.label.experimental.mods': 'Mods（实验性）',
   'settings.description.experimental.mods':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
@@ -2727,6 +2733,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить сотрудничество агентов',
   'settings.description.experimental.agentCollaboration':
     'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
+  'settings.label.experimental.swarm': 'Включить оркестрацию Swarm',
+  'settings.description.experimental.swarm':
+    'Включить оркестрацию Swarm на общей доске сообщений для нескольких сессий через /swarm (экспериментально). Независимо от Agent Team и сотрудничества агентов: ни один переключатель не подразумевает другой. Также включается QWEN_CODE_ENABLE_SWARM=1.',
   'settings.label.experimental.streamingToolDispatch':
     'Потоковая диспетчеризация инструментов',
   'settings.description.experimental.streamingToolDispatch':
@@ -3475,6 +3484,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': 'تفعيل تعاون الوكلاء',
   'settings.description.experimental.agentCollaboration':
     'تفعيل تعاون وكلاء مساحة العمل الدائمين عبر خيوط المهام المشتركة (تجريبي).',
+  'settings.label.experimental.swarm': 'تفعيل تنسيق Swarm',
+  'settings.description.experimental.swarm':
+    'تفعيل تنسيق Swarm متعدد الجلسات عبر لوحة الرسائل المشتركة من خلال /swarm (تجريبي). مستقل عن Agent Team وعن تعاون الوكلاء: لا يعني أيٌّ منهما الآخر. يمكن تفعيله أيضًا عبر QWEN_CODE_ENABLE_SWARM=1.',
   'settings.label.experimental.streamingToolDispatch':
     'إرسال الأدوات أثناء البث',
   'settings.description.experimental.streamingToolDispatch':

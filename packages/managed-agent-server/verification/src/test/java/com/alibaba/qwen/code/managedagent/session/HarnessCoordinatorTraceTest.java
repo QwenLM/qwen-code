@@ -224,7 +224,7 @@ class HarnessCoordinatorTraceTest {
         SessionRecord boundSession = new SessionRecord("tenant", "session", "agent", "1", "title", "ACTIVE",
                 "boot-old", "epoch-1", 1L, 1L, 0L, 1L, 1L, null, 1L, null, null, null, null, 0, null);
         HarnessRuntimeRecovery blockedRecovery = new HarnessRuntimeRecovery(
-                "ckpt-1", "act-1", "prompt-3", List.of(), true, false, false);
+                "ckpt-1", "act-1", "prompt-3", List.of(), true, false, false, null);
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-3"), any(), any()))
                 .thenReturn(Optional.of(takeoverTurn));
         when(store.requireSession("tenant", "session")).thenReturn(boundSession);

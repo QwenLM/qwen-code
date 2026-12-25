@@ -119,7 +119,7 @@ test('keeps new-chat Workflow informational without creating a session @smoke', 
   ).toHaveLength(0);
 });
 
-test('toggles only session Workflow, remains usable while busy, and preserves effort @smoke', async ({
+test('toggles only session Workflow, remains usable while busy, and preserves effort', async ({
   page,
   baseURL,
 }, testInfo) => {
@@ -184,7 +184,7 @@ test('toggles only session Workflow, remains usable while busy, and preserves ef
   await page.screenshot({ path: testInfo.outputPath('workflow-busy-off.png') });
 });
 
-test('preserves requested on when unavailable, permits off, and clears omitted support @smoke', async ({
+test('preserves requested on when unavailable, permits off, and clears omitted support', async ({
   page,
   baseURL,
 }, testInfo) => {
@@ -220,7 +220,7 @@ test('preserves requested on when unavailable, permits off, and clears omitted s
   ]);
 });
 
-test('shows a dismissible toolbar chip while Workflow is requested @smoke', async ({
+test('shows a dismissible toolbar chip while Workflow is requested', async ({
   page,
   baseURL,
 }, testInfo) => {

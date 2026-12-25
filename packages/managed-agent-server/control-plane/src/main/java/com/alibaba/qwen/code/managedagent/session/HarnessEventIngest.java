@@ -173,9 +173,16 @@ public class HarnessEventIngest {
         if (!ended) {
             TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
                     .orElse(turn);
-            boolean stateSupportsMarker = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
-                    ? "RUNNING".equals(current.status())
-                    : ACTIVE.contains(current.status()) && !"CANCELLING".equals(current.status());
+            boolean parked = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end());
+            if (parked && "RUNNING".equals(current.status())) {
+                // The answer came while the Harness parked. Its writer is sealed, so only a new
+                // dispatch can continue the Turn; keeping the lease would delay that until it lapses.
+                store.handOverTurn(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
+                        request.writerId());
+                return;
+            }
+            boolean stateSupportsMarker = !parked && ACTIVE.contains(current.status())
+                    && !"CANCELLING".equals(current.status());
             if (stateSupportsMarker) {
                 throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
                         "The Turn no longer accepts the end marker.",

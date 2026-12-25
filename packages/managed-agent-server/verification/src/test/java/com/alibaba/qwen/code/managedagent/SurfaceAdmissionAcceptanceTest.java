@@ -556,6 +556,13 @@ public class SurfaceAdmissionAcceptanceTest {
                     }
                 }
             }
+            case SESSION_PR_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "session_not_found");
+                expect(entry, READER, 403, "session_operation_forbidden");
+                expectAdmitted(entry, OPERATOR);
+                expectAdmitted(entry, OWNER_RANK);
+            }
             case READER_ACTOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -2140,6 +2147,11 @@ public class SurfaceAdmissionAcceptanceTest {
                     ? "{\"expected_compaction_revision\":0}"
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\""
                             + nextKey() + "\",\"expectedCompactionRevision\":0}";
+            case SESSION_PR_BIND -> "{\"sessionId\":\"" + session
+                    + "\",\"ref\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_UNBIND -> "{\"sessionId\":\"" + session
+                    + "\",\"number\":1,\"url\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_REFRESH -> "{\"sessionId\":\"" + session + "\"}";
             case SESSION_LIST -> "{}";
             case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
@@ -2204,6 +2216,10 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
+            case WORKSPACE_FILES_SAVE -> """
+                    {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",
+                     "expectedSha256":"%s","text":"updated","uploadId":"11111111-1111-4111-8111-111111111111"}
+                    """.formatted("a".repeat(64), "b".repeat(64));
             case WORKSPACE_FILES_UPLOAD_QUERY -> "{\"uploadId\":\"11111111-1111-4111-8111-111111111111\"}";
             case WORKSPACE_DIRECTORIES -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\"}";
             case SESSION_OPTIONS -> "{\"agentId\":\"qwen-code\"}";

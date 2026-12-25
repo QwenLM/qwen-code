@@ -63,6 +63,30 @@ and sends it again if the Hook is still running; the Worker accepts a repeated
 cancellation. After the Worker confirms that it is stopping the Hook, status
 reads use the full budget again.
 
+A status read can also end without an answer: the connection breaks, no reply
+comes in time, a proxy answers with an error page, or the Broker reports a 5xx
+error of its own or of its call to the Worker. That proves nothing about the
+Hook, and a read is safe to repeat. The Turn therefore asks again every 100 ms,
+as it does for a running Hook, until it has had no answer for 180 seconds. A
+cancellation without an answer is repeated in the same way. The Turn still stops
+at once when the Worker does not know the Hook or the Broker refuses with a 4xx
+code, for example after the Runtime was lost. A dispatch without an answer is
+never repeated. The one status read that a drain or a later Turn makes for an
+unsettled Hook is not repeated either; the next one corrects its record.
+
+The tools of a Turn wait in the same way. The Turn repeats the reservation, the
+start, the status reads, the cancellation, and the Tool v2 acknowledgement of
+its tools for up to 180 seconds. Before, a refused reservation blocked the Turn
+after 25 seconds. A refused start blocked it only when the observation window
+ended, minutes later, because the reservation stayed `prepared` and nothing
+started it. A refused status read made the Turn cancel a healthy tool and block.
+A start refused for the whole time now ends as refused, without a status read,
+because the Worker never received it. Cancelling the Turn ends the repeats of a
+refused reservation, start, status read, or acknowledgement, and the
+cancellation of a reserved tool goes out at once. Callers outside a Turn, such
+as an automation gate or the recovery of an interrupted Turn, keep the 30-second
+budget and their own retries.
+
 ## Verification
 
 Force acquire and file-history bind onto separate Broker replicas sharing one
@@ -78,8 +102,13 @@ once, and the Turn continues when the claim lapses. Cancel a running Hook while
 its status read is refused: the cancellation goes out at once. Refuse the
 cancellation to the last, lose its reply, and lose the Broker right after it
 confirmed: the first ends as unknown without a status read, the second is sent
-again, and the third keeps the confirmed result. In the Hangzhou acceptance run,
-verify exact file bytes, the original Turn's terminal event, and Session cleanup.
+again, and the third keeps the confirmed result. Lose the reply to a status read:
+the Hook runs once and the Turn continues. Lose a Broker during a recovery and
+let a tool's reservation, start, status read, and acknowledgement each meet its
+claim: the tool starts once and the Turn continues when the claim lapses. Cancel
+the Turn in each of these states: a tool that was not started never starts, and
+a running one is cancelled at once. In the Hangzhou acceptance run, verify exact
+file bytes, the original Turn's terminal event, and Session cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes
 
