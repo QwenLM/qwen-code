@@ -78,6 +78,33 @@ describe('CronScheduler queued fire cancellation signals', () => {
       expect(pending()).toEqual([]);
     });
 
+    it.each([
+      { method: 'delete', recurring: false },
+      { method: 'delete', recurring: true },
+      { method: 'cancelSessionCron', recurring: false },
+      { method: 'cancelSessionCron', recurring: true },
+    ] as const)(
+      '$method notifies after removing an unfired session cron (recurring=$recurring)',
+      async ({ method, recurring }) => {
+        const job = scheduler.create('* * * * *', 'check the batch', recurring);
+        job.createdByWorkChainId = 'chain-1';
+        const onCancelled = vi.fn(() => {
+          expect(scheduler.hasWorkFromChain('chain-1')).toBe(false);
+        });
+        const onFire = vi.fn();
+        scheduler.setJobCancelledListener(onCancelled);
+        scheduler.start(onFire);
+        expect(scheduler.hasWorkFromChain('chain-1')).toBe(true);
+
+        expect(await scheduler[method](job.id)).toBe(true);
+        expect(onCancelled).toHaveBeenCalledOnce();
+        expect(onFire).not.toHaveBeenCalled();
+
+        expect(await scheduler[method](job.id)).toBe(false);
+        expect(onCancelled).toHaveBeenCalledOnce();
+      },
+    );
+
     it('aborts cancelSignal on delete() and cancelSessionCron() for recurring jobs while preserving one-shots, expired final fires, and wakeups', async () => {
       const cancelledCalls = vi.fn();
       scheduler.setJobCancelledListener(cancelledCalls);

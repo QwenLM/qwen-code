@@ -10210,6 +10210,9 @@ export class Session implements SessionContext {
       this.#pruneCancelledCronQueue();
       this.channelDeliveries.settleRuns();
     });
+    scheduler.setGateSkippedListener?.(() => {
+      this.channelDeliveries.settleRuns();
+    });
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
       if (job.cancelSignal?.aborted) return;
@@ -10425,6 +10428,7 @@ export class Session implements SessionContext {
       () => {
         const scheduler = this.config.getCronScheduler();
         scheduler.setJobCancelledListener?.(null);
+        scheduler.setGateSkippedListener?.(null);
         scheduler.stop();
       },
     );

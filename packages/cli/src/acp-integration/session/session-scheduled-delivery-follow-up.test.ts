@@ -62,6 +62,7 @@ describe('Session scheduled delivery follow-up', () => {
   let scheduler: Record<string, unknown>;
   /** The chain that armed the wakeup or recurring job still scheduled. */
   let armedBy: string | undefined;
+  let gateSkipped: (() => void) | null;
   let shells: Array<
     Record<'id' | 'status' | 'description', string> & {
       todoWorkChainId?: string;
@@ -128,6 +129,7 @@ describe('Session scheduled delivery follow-up', () => {
   beforeEach(async () => {
     shells = [];
     armedBy = undefined;
+    gateSkipped = null;
     mockBackgroundShellRegistry.getAll.mockImplementation(() => shells);
     scheduler = {
       size: 1,
@@ -139,6 +141,9 @@ describe('Session scheduled delivery follow-up', () => {
       }),
       stop: vi.fn(),
       setJobCancelledListener: vi.fn(),
+      setGateSkippedListener: (listener: (() => void) | null) => {
+        gateSkipped = listener;
+      },
       getExitSummary: vi.fn().mockReturnValue(undefined),
     };
     mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
@@ -264,7 +269,11 @@ describe('Session scheduled delivery follow-up', () => {
     /** Per turn, the chain it continued; a turn registers more than once. */
     const continuedChains = () => [
       ...new Map(
-        vi.mocked(mockConfig.startAutomaticActiveTodoWorkChain).mock.calls,
+        vi
+          .mocked(mockConfig.startAutomaticActiveTodoWorkChain)
+          .mock.calls.map(
+            ([promptId, continuedFrom]) => [promptId, continuedFrom] as const,
+          ),
       ).values(),
     ];
 
@@ -314,6 +323,23 @@ describe('Session scheduled delivery follow-up', () => {
       await check(armedBy, '72 rows verified.', { deletes: true });
       await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
     });
+  });
+
+  it('delivers the buffered report when the last cron gate settles without a fire', async () => {
+    await runTask(['batch'], 'Waiting for the batch.');
+    armedBy = cronChain();
+
+    send.mockResolvedValueOnce(say(final.text));
+    finishShell('batch');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    await idle();
+    // Let the background turn's own delivery check see the gate still pending.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(delivered()).toEqual([interim]);
+
+    armedBy = undefined;
+    gateSkipped?.();
+    await vi.waitFor(() => expect(delivered()).toEqual([interim, final]));
   });
 
   it('keeps replies to other work in the session out of the Channel', async () => {
