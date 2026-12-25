@@ -1,0 +1,367 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '../../i18n';
+import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { getSwarmMemberColor } from './swarm-helpers';
+import type { SwarmBoardMessage, SwarmMemberRecord } from './swarm-types';
+import styles from './SwarmPanel.module.css';
+
+const LONG_POST_CHAR_LIMIT = 320;
+const LONG_POST_LINE_LIMIT = 6;
+
+export interface SwarmBoardTabProps {
+  posts: readonly SwarmBoardMessage[];
+  members: readonly SwarmMemberRecord[];
+  head: number;
+  lastSeenHead: number;
+  onMarkCaughtUp: (seq: number) => void;
+  fromFilter: string;
+  onFromFilterChange: (value: string) => void;
+  jumpTargetSeq: number | null;
+  onJumpHandled: () => void;
+}
+
+function isLongPost(text: string): boolean {
+  if (text.length > LONG_POST_CHAR_LIMIT) return true;
+  return text.split(/\r?\n/).length > LONG_POST_LINE_LIMIT;
+}
+
+function renderTextWithSeqRefs(
+  text: string,
+  validSeqs: ReadonlySet<number>,
+  onJumpToSeq: (seq: number) => void,
+) {
+  const parts = text.split(/(#\d+)/g);
+  return parts.map((part, idx) => {
+    const match = /^#(\d+)$/.exec(part);
+    if (match) {
+      const seq = Number(match[1]);
+      if (validSeqs.has(seq)) {
+        return (
+          <button
+            key={`${seq}-${idx}`}
+            type="button"
+            className={styles.seqRefLink}
+            data-testid={`swarm-board-ref-${seq}`}
+            onClick={() => onJumpToSeq(seq)}
+          >
+            #{seq}
+          </button>
+        );
+      }
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
+
+export function SwarmBoardTab({
+  posts,
+  members,
+  head,
+  lastSeenHead,
+  onMarkCaughtUp,
+  fromFilter,
+  onFromFilterChange,
+  jumpTargetSeq,
+  onJumpHandled,
+}: SwarmBoardTabProps) {
+  const { t } = useI18n();
+  const [search, setSearch] = useState('');
+  const [toFilter, setToFilter] = useState('');
+  const [follow, setFollow] = useState(true);
+  const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
+  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
+  const postRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const memberByLower = useMemo(
+    () => new Map(members.map((m) => [m.name.toLowerCase(), m] as const)),
+    [members],
+  );
+
+  const validSeqs = useMemo(
+    () => new Set(posts.map((post) => post.seq)),
+    [posts],
+  );
+
+  const senders = useMemo(() => {
+    const set = new Set<string>();
+    for (const post of posts) set.add(post.agent);
+    return [...set];
+  }, [posts]);
+
+  const recipients = useMemo(() => {
+    const set = new Set<string>();
+    let hasAll = false;
+    for (const post of posts) {
+      if (post.all) hasAll = true;
+      for (const m of post.mentions) set.add(m);
+    }
+    const list = [...set].sort();
+    return hasAll ? ['all', ...list] : list;
+  }, [posts]);
+
+  const filteredPosts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const fromLower = fromFilter.toLowerCase();
+    const toLower = toFilter.toLowerCase();
+
+    return posts.filter((post) => {
+      if (fromLower && post.agent.toLowerCase() !== fromLower) return false;
+      if (toLower) {
+        if (toLower === 'all') {
+          if (!post.all) return false;
+        } else if (!post.mentions.some((m) => m.toLowerCase() === toLower)) {
+          return false;
+        }
+      }
+      if (q) {
+        const seqStr = `#${post.seq}`;
+        const matches =
+          post.text.toLowerCase().includes(q) ||
+          post.agent.toLowerCase().includes(q) ||
+          seqStr.includes(q) ||
+          post.mentions.some((m) => m.toLowerCase().includes(q));
+        if (!matches) return false;
+      }
+      return true;
+    });
+  }, [fromFilter, posts, search, toFilter]);
+
+  const jumpToSeq = (seq: number) => {
+    const currentlyVisible = filteredPosts.some((p) => p.seq === seq);
+    if (!currentlyVisible) {
+      setSearch('');
+      onFromFilterChange('');
+      setToFilter('');
+    }
+    setFollow(false);
+    setHighlightedSeq(seq);
+    window.setTimeout(() => {
+      const node = postRefs.current.get(seq);
+      if (node && typeof node.scrollIntoView === 'function') {
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 0);
+  };
+
+  useEffect(() => {
+    if (jumpTargetSeq === null) return;
+    jumpToSeq(jumpTargetSeq);
+    onJumpHandled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpTargetSeq]);
+
+  useEffect(() => {
+    if (highlightedSeq === null) return;
+    const timer = window.setTimeout(() => {
+      setHighlightedSeq((cur) => (cur === highlightedSeq ? null : cur));
+    }, 2_200);
+    return () => window.clearTimeout(timer);
+  }, [highlightedSeq]);
+
+  useEffect(() => {
+    if (!follow) return;
+    if (
+      bottomRef.current &&
+      typeof bottomRef.current.scrollIntoView === 'function'
+    ) {
+      bottomRef.current.scrollIntoView({ behavior: 'auto', block: 'end' });
+    }
+  }, [follow, head, filteredPosts.length]);
+
+  const firstUnreadIndex = useMemo(
+    () => filteredPosts.findIndex((p) => p.seq > lastSeenHead),
+    [filteredPosts, lastSeenHead],
+  );
+
+  return (
+    <>
+      <div className={styles.toolbar} data-testid="swarm-board-toolbar">
+        <input
+          type="search"
+          className={styles.searchInput}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={t('swarm.board.searchPlaceholder')}
+          aria-label={t('swarm.board.searchPlaceholder')}
+          data-testid="swarm-board-search"
+        />
+
+        <select
+          className={styles.filterSelect}
+          value={fromFilter}
+          onChange={(e) => onFromFilterChange(e.target.value)}
+          aria-label={t('swarm.board.fromLabel')}
+          data-testid="swarm-board-from-filter"
+        >
+          <option value="">
+            {t('swarm.board.fromLabel')}: {t('swarm.board.allFilter')}
+          </option>
+          {senders.map((sender) => (
+            <option key={sender} value={sender}>
+              @{sender}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className={styles.filterSelect}
+          value={toFilter}
+          onChange={(e) => setToFilter(e.target.value)}
+          aria-label={t('swarm.board.toLabel')}
+          data-testid="swarm-board-to-filter"
+        >
+          <option value="">
+            {t('swarm.board.toLabel')}: {t('swarm.board.allFilter')}
+          </option>
+          {recipients.map((target) => (
+            <option key={target} value={target}>
+              @{target}
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          className={styles.toggleButton}
+          aria-pressed={follow}
+          data-testid="swarm-board-follow"
+          onClick={() => {
+            const next = !follow;
+            setFollow(next);
+            if (next && head > lastSeenHead) {
+              onMarkCaughtUp(head);
+            }
+          }}
+        >
+          {t('swarm.board.follow')}
+        </button>
+      </div>
+
+      {posts.length === 0 ? (
+        <div className={styles.emptyCard}>{t('swarm.board.empty')}</div>
+      ) : filteredPosts.length === 0 ? (
+        <div className={styles.emptyCard}>{t('swarm.board.noMatches')}</div>
+      ) : (
+        <div className={styles.boardList} data-testid="swarm-board-list">
+          {filteredPosts.map((post, index) => {
+            const sender = memberByLower.get(post.agent.toLowerCase());
+            const color = sender
+              ? getSwarmMemberColor(sender)
+              : getSwarmMemberColor({ name: post.agent, role: 'worker' });
+            const long = isLongPost(post.text);
+            const expanded = Boolean(expandedSeqs[post.seq]);
+            const displayText =
+              long && !expanded
+                ? `${post.text.slice(0, LONG_POST_CHAR_LIMIT)}…`
+                : post.text;
+            const targetLabel = post.all
+              ? '@all'
+              : post.mentions.length > 0
+                ? post.mentions.map((m) => `@${m}`).join(', ')
+                : t('swarm.board.broadcastTarget');
+
+            return (
+              <Fragment key={post.seq}>
+                {index === firstUnreadIndex && lastSeenHead > 0 && (
+                  <div
+                    className={styles.newDivider}
+                    data-testid="swarm-board-new-divider"
+                  >
+                    <span>{t('swarm.board.newDivider')}</span>
+                    <button
+                      type="button"
+                      className={styles.inlineActionLink}
+                      onClick={() => onMarkCaughtUp(head)}
+                    >
+                      {t('swarm.board.markCaughtUp')}
+                    </button>
+                  </div>
+                )}
+
+                <article
+                  ref={(el) => {
+                    if (el) {
+                      postRefs.current.set(post.seq, el);
+                    } else {
+                      postRefs.current.delete(post.seq);
+                    }
+                  }}
+                  className={`${styles.boardPostCard} ${
+                    highlightedSeq === post.seq
+                      ? styles.boardPostHighlighted
+                      : ''
+                  }`}
+                  data-testid={`swarm-board-post-${post.seq}`}
+                  data-highlighted={
+                    highlightedSeq === post.seq ? 'true' : undefined
+                  }
+                >
+                  <div className={styles.postHeader}>
+                    <div className={styles.postRoute}>
+                      <span
+                        className={styles.avatarDot}
+                        style={{ backgroundColor: color }}
+                        aria-hidden="true"
+                      />
+                      <span className={styles.postSender}>@{post.agent}</span>
+                      <span className={styles.postArrow} aria-hidden="true">
+                        →
+                      </span>
+                      <span className={styles.postTarget}>{targetLabel}</span>
+                      {post.kind === 'brief' && (
+                        <span className={styles.statePill} data-tone="live">
+                          {t('swarm.board.kindBrief')}
+                        </span>
+                      )}
+                      {post.kind === 'system' && (
+                        <span className={styles.statePill} data-tone="idle">
+                          {t('swarm.board.kindSystem')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className={styles.postMeta}>
+                      <span className={styles.seqBadge}>#{post.seq}</span>
+                      <span>
+                        {formatRelativeTime(new Date(post.ts).toISOString(), t)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className={styles.postBody}>
+                    {renderTextWithSeqRefs(displayText, validSeqs, jumpToSeq)}
+                  </p>
+
+                  {long && (
+                    <button
+                      type="button"
+                      className={styles.inlineActionLink}
+                      onClick={() =>
+                        setExpandedSeqs((prev) => ({
+                          ...prev,
+                          [post.seq]: !prev[post.seq],
+                        }))
+                      }
+                    >
+                      {expanded
+                        ? t('swarm.board.collapsePost')
+                        : t('swarm.board.expandPost')}
+                    </button>
+                  )}
+                </article>
+              </Fragment>
+            );
+          })}
+          <div ref={bottomRef} />
+        </div>
+      )}
+    </>
+  );
+}

@@ -174,6 +174,16 @@ export type TurnOutputOpenRequest = (
       toolCallId?: string;
       workspaceCwd?: string;
     }
+  | {
+      id: string;
+      kind: 'swarm';
+      title: string;
+      turnId: string;
+      swarmId: string;
+      createdAt?: number;
+      toolCallId?: string;
+      workspaceCwd?: string;
+    }
 ) & {
   /** Session whose transcript produced this output. */
   sourceSessionId?: string;

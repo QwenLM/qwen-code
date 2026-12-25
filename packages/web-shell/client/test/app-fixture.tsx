@@ -921,6 +921,9 @@ const {
     }),
     getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
     getTeam: vi.fn().mockResolvedValue({ state: 'not_found', team: null }),
+    getSwarm: vi
+      .fn()
+      .mockResolvedValue({ state: 'not_found', unchanged: false, swarm: null }),
     acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
