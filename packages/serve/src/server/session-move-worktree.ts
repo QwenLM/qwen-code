@@ -33,8 +33,12 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
+import { parseWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
-import { readRuntimeWorktreeRootForRoute } from './worktree-root.js';
+import {
+  isWorktreePathInManagedRoots,
+  readRuntimeWorktreeRootForRoute,
+} from './worktree-root.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -529,6 +533,63 @@ async function hasUnmergedWorktreeCommitsAtPath(
   }
 }
 
+async function hasNestedTrackedDirGitEntry(
+  worktreePath: string,
+): Promise<boolean> {
+  const raw = await runGitText(worktreePath, [
+    '--no-optional-locks',
+    'ls-files',
+    '-z',
+  ]);
+  const dirs = new Set<string>();
+  for (const file of raw.split('\0')) {
+    if (!file) continue;
+    let dir = path.posix.dirname(file);
+    while (dir && dir !== '.') {
+      dirs.add(dir);
+      const parent = path.posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  for (const dir of dirs) {
+    try {
+      await fs.promises.lstat(path.join(worktreePath, dir, '.git'));
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function isLinkedWorktreeCheckout(
+  worktreeReal: string,
+): Promise<boolean> {
+  try {
+    const [gitDirRaw, commonDirRaw] = await Promise.all([
+      runGitText(worktreeReal, ['rev-parse', '--git-dir']),
+      runGitText(worktreeReal, ['rev-parse', '--git-common-dir']),
+    ]);
+    const resolveFromWorktree = (raw: string) => {
+      const trimmed = raw.trim();
+      return path.isAbsolute(trimmed)
+        ? trimmed
+        : path.resolve(worktreeReal, trimmed);
+    };
+    const [realGitDir, realCommonDir] = await Promise.all([
+      fs.promises.realpath(resolveFromWorktree(gitDirRaw)),
+      fs.promises.realpath(resolveFromWorktree(commonDirRaw)),
+    ]);
+    return realGitDir !== realCommonDir;
+  } catch {
+    return false;
+  }
+}
+
 async function hasNestedWorktreesOrSessionMarkers(
   worktreePath: string,
   worktreeRoot?: string,
@@ -794,21 +855,31 @@ async function hasUncarriedWorktreeState(
   worktreePath: string,
   worktreeRoot?: string,
 ): Promise<boolean> {
-  const [hasCoreWork, hasWorkspaceIgnored, hasHiddenIgnored, hasIntentToAdd] =
-    await Promise.all([
-      worktreeHasWork(worktreePath, undefined, {
-        ...(worktreeRoot ? { worktreeRoot } : {}),
-        uncarriedOnly: true,
-      }),
-      hasWorkspaceGitIgnoredEntries(worktreePath, worktreeRoot),
-      hasUncarriedIgnoredEntriesUnderDeletedDirectories(
-        worktreePath,
-        worktreeRoot,
-      ),
-      hasIntentToAddEntries(worktreePath),
-    ]);
+  const [
+    hasCoreWork,
+    hasWorkspaceIgnored,
+    hasHiddenIgnored,
+    hasIntentToAdd,
+    hasNestedGitEntry,
+  ] = await Promise.all([
+    worktreeHasWork(worktreePath, undefined, {
+      ...(worktreeRoot ? { worktreeRoot } : {}),
+      uncarriedOnly: true,
+    }),
+    hasWorkspaceGitIgnoredEntries(worktreePath, worktreeRoot),
+    hasUncarriedIgnoredEntriesUnderDeletedDirectories(
+      worktreePath,
+      worktreeRoot,
+    ),
+    hasIntentToAddEntries(worktreePath),
+    hasNestedTrackedDirGitEntry(worktreePath),
+  ]);
   return (
-    hasCoreWork || hasWorkspaceIgnored || hasHiddenIgnored || hasIntentToAdd
+    hasCoreWork ||
+    hasWorkspaceIgnored ||
+    hasHiddenIgnored ||
+    hasIntentToAdd ||
+    hasNestedGitEntry
   );
 }
 
@@ -963,6 +1034,19 @@ export async function preflightWorktreeSessionMove(params: {
     throw new SessionMoveError(sessionId, 'worktree');
   }
   const sidecar = read.session;
+  const sourceWorkspaceCwd =
+    sourceRuntime?.workspaceCwd ?? source.getProjectRoot();
+  const sourceWorkspaceReal = await fs.promises
+    .realpath(sourceWorkspaceCwd)
+    .catch(() => path.resolve(sourceWorkspaceCwd));
+  if (sidecar.workspaceCwd !== undefined) {
+    const sidecarWorkspaceReal = await fs.promises
+      .realpath(sidecar.workspaceCwd)
+      .catch(() => null);
+    if (sidecarWorkspaceReal !== sourceWorkspaceReal) {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
+    }
+  }
   if (
     sidecar.worktreeRemoved !== undefined ||
     !fs.existsSync(sidecar.worktreePath)
@@ -974,8 +1058,50 @@ export async function preflightWorktreeSessionMove(params: {
     .realpath(sidecar.worktreePath)
     .catch(() => sidecar.worktreePath);
 
+  const parsedSourceWorktreeRoot = sourceRuntime
+    ? readRuntimeWorktreeRootForRoute(sourceRuntime)
+    : parseWorktreeRoot(undefined);
+  const workspaceRoots = [sourceWorkspaceReal];
+  const sourceRepoTop = await new GitWorktreeService(sourceWorkspaceReal)
+    .getRepoTopLevel()
+    .catch(() => null);
+  if (sourceRepoTop) {
+    const realRepoTop = await fs.promises
+      .realpath(sourceRepoTop)
+      .catch(() => sourceRepoTop);
+    if (!workspaceRoots.includes(realRepoTop)) {
+      workspaceRoots.push(realRepoTop);
+    }
+  }
+  const originalCwdReal = await fs.promises
+    .realpath(sidecar.originalCwd)
+    .catch(() => null);
+  if (!originalCwdReal || !workspaceRoots.includes(originalCwdReal)) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
+  }
+  const containedInManagedRoot =
+    isWorktreePathInManagedRoots(
+      sourceWorktreeReal,
+      workspaceRoots,
+      parsedSourceWorktreeRoot,
+    ) ||
+    isWorktreePathInManagedRoots(
+      sourceWorktreeReal,
+      workspaceRoots,
+      parseWorktreeRoot(undefined),
+    );
+  if (
+    !containedInManagedRoot ||
+    !(await isLinkedWorktreeCheckout(sourceWorktreeReal))
+  ) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
+  }
+
   const marker = await readWorktreeSessionMarkerStrict(sourceWorktreeReal);
   if (marker.state === 'invalid') {
+    throw new SessionMoveError(sessionId, 'worktree_occupied');
+  }
+  if (marker.state === 'missing' && sidecar.workspaceCwd !== undefined) {
     throw new SessionMoveError(sessionId, 'worktree_occupied');
   }
   if (marker.state === 'valid') {
@@ -989,10 +1115,8 @@ export async function preflightWorktreeSessionMove(params: {
   }
 
   const sourceWorktreeRoot = sourceRuntime
-    ? readRuntimeWorktreeRootForRoute(sourceRuntime).normalized
+    ? parsedSourceWorktreeRoot.normalized
     : undefined;
-  const sourceWorkspaceCwd =
-    sourceRuntime?.workspaceCwd ?? source.getProjectRoot();
   const sourceWtService = new GitWorktreeService(
     sidecar.originalCwd || source.getProjectRoot(),
     sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : undefined,
@@ -1431,26 +1555,37 @@ export async function finalizeWorktreeSessionMove(params: {
         : undefined;
     let clean = false;
     try {
-      const [hasWork, hasWorkspaceIgnored, hasCommits, hasNested] =
-        await Promise.all([
-          worktreeHasWork(plan.sourceWorktreeReal, undefined, {
-            ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
-          }),
-          hasWorkspaceGitIgnoredEntries(
-            plan.sourceWorktreeReal,
-            plan.worktreeRoot,
-          ),
-          hasUnmergedWorktreeCommitsAtPath(
-            plan.sourceWorktreeReal,
-            plan.headCommit,
-            branchToDelete,
-          ),
-          hasNestedWorktreesOrSessionMarkers(
-            plan.sourceWorktreeReal,
-            plan.worktreeRoot,
-          ),
-        ]);
-      clean = !hasWork && !hasWorkspaceIgnored && !hasCommits && !hasNested;
+      const [
+        hasWork,
+        hasWorkspaceIgnored,
+        hasCommits,
+        hasNested,
+        hasNestedTrackedGit,
+      ] = await Promise.all([
+        worktreeHasWork(plan.sourceWorktreeReal, undefined, {
+          ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
+        }),
+        hasWorkspaceGitIgnoredEntries(
+          plan.sourceWorktreeReal,
+          plan.worktreeRoot,
+        ),
+        hasUnmergedWorktreeCommitsAtPath(
+          plan.sourceWorktreeReal,
+          plan.headCommit,
+          branchToDelete,
+        ),
+        hasNestedWorktreesOrSessionMarkers(
+          plan.sourceWorktreeReal,
+          plan.worktreeRoot,
+        ),
+        hasNestedTrackedDirGitEntry(plan.sourceWorktreeReal),
+      ]);
+      clean =
+        !hasWork &&
+        !hasWorkspaceIgnored &&
+        !hasCommits &&
+        !hasNested &&
+        !hasNestedTrackedGit;
     } catch (error) {
       onWarning?.(
         `moveSession: failed to inspect source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${error}`,

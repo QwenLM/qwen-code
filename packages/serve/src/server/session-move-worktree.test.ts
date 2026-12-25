@@ -178,16 +178,10 @@ describe('session-move-worktree', () => {
     const repoB = path.join(root, 'clone-b');
     git(root, ['clone', repoA, repoB]);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'separate-wt',
-      baseCommit,
-      { detached: true },
-    );
-    expect(created.success).toBe(true);
-    const srcWtPath = created.worktree!.path;
+    const srcWtPath = (
+      await createWorktree(repoA, 'separate-wt', baseCommit, true)
+    ).path;
     git(srcWtPath, ['checkout', '-b', 'feat/cross-clone']);
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
 
     writeFileSync(path.join(srcWtPath, 'feature.ts'), 'export const x = 1;\n');
     git(srcWtPath, ['add', 'feature.ts']);
@@ -240,14 +234,9 @@ describe('session-move-worktree', () => {
     const repoOther = path.join(root, 'repo-other');
     initRepo(repoOther);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'clean-wt',
-      baseCommit,
-      { detached: true },
-    );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = (
+      await createWorktree(repoA, 'clean-wt', baseCommit, true)
+    ).path;
 
     const target = new SessionService(repoOther, { runtimeBaseDir });
     const source = await seedWorktreeSession(
@@ -280,14 +269,9 @@ describe('session-move-worktree', () => {
     const plainDir = path.join(root, 'plain-workspace');
     mkdirSync(plainDir, { recursive: true });
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'dirty-wt',
-      baseCommit,
-      { detached: true },
-    );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = (
+      await createWorktree(repoA, 'dirty-wt', baseCommit, true)
+    ).path;
     writeFileSync(path.join(srcWtPath, 'wip.txt'), 'do not lose me\n');
 
     const target = new SessionService(plainDir, { runtimeBaseDir });
@@ -385,14 +369,9 @@ describe('session-move-worktree', () => {
     const sibling = path.join(root, 'repo-a-sibling');
     git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'rollback-wt',
-      baseCommit,
-      { detached: true },
-    );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = (
+      await createWorktree(repoA, 'rollback-wt', baseCommit, true)
+    ).path;
 
     const source = new SessionService(repoA, { runtimeBaseDir });
     const target = new SessionService(sibling, { runtimeBaseDir });
@@ -435,15 +414,10 @@ describe('session-move-worktree', () => {
     const targetBranchTip = git(repoB, ['rev-parse', 'HEAD']);
     git(repoB, ['checkout', 'main']);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'conflict-branch-wt',
-      baseCommit,
-      { detached: true },
-    );
-    const srcWtPath = created.worktree!.path;
+    const srcWtPath = (
+      await createWorktree(repoA, 'conflict-branch-wt', baseCommit, true)
+    ).path;
     git(srcWtPath, ['checkout', '-b', 'feat/same-name']);
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
     writeFileSync(path.join(srcWtPath, 'source-work.txt'), 'source commit\n');
     git(srcWtPath, ['add', 'source-work.txt']);
     git(srcWtPath, ['commit', '-m', 'source branch commit']);
@@ -483,14 +457,13 @@ describe('session-move-worktree', () => {
     git(repoA, ['commit', '-m', 'other change']);
     git(repoA, ['checkout', 'main']);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
+    const mergeWt = await createWorktree(
+      repoA,
       'merge-conflict-wt',
       baseCommit,
-      { detached: false },
+      false,
     );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = mergeWt.path;
     writeFileSync(path.join(srcWtPath, 'README.md'), 'from wt\n');
     git(srcWtPath, ['add', 'README.md']);
     git(srcWtPath, ['commit', '-m', 'wt change']);
@@ -506,7 +479,7 @@ describe('session-move-worktree', () => {
     await writeWorktreeSession(source.getWorktreeSessionPath(SESSION_ID), {
       slug: 'merge-conflict-wt',
       worktreePath: srcWtPath,
-      worktreeBranch: created.worktree!.branch,
+      worktreeBranch: mergeWt.branch,
       originalCwd: repoA,
       workspaceCwd: repoA,
       originalBranch: 'main',
@@ -526,14 +499,9 @@ describe('session-move-worktree', () => {
     const baseCommit = initRepo(repoA, 'rmfail-seed');
     const repoOther = path.join(root, 'repo-rmfail-other');
     initRepo(repoOther, 'rmfail-other');
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'rmfail-wt',
-      baseCommit,
-      { detached: true },
-    );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = (
+      await createWorktree(repoA, 'rmfail-wt', baseCommit, true)
+    ).path;
 
     const target = new SessionService(repoOther, { runtimeBaseDir });
     const source = await seedWorktreeSession(
@@ -578,14 +546,9 @@ describe('session-move-worktree', () => {
     const repoB = path.join(root, 'repo-untracked-b');
     git(root, ['clone', repoA, repoB]);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
-      'untracked-wt',
-      baseCommit,
-      { detached: true },
-    );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = (
+      await createWorktree(repoA, 'untracked-wt', baseCommit, true)
+    ).path;
     const unreadablePath = path.join(srcWtPath, 'unreadable.txt');
     writeFileSync(unreadablePath, 'secret\n');
     chmodSync(unreadablePath, 0o000);
@@ -687,20 +650,19 @@ describe('session-move-worktree', () => {
     const sibling = path.join(root, 'repo-postpub-sibling');
     git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
 
-    const sourceWtService = new GitWorktreeService(repoA);
-    const created = await sourceWtService.createUserWorktree(
+    const postpubWt = await createWorktree(
+      repoA,
       'postpub-wt',
       baseCommit,
-      { detached: false },
+      false,
     );
-    const srcWtPath = created.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(srcWtPath, SESSION_ID);
+    const srcWtPath = postpubWt.path;
 
     const target = new SessionService(sibling, { runtimeBaseDir });
     const source = await seedWorktreeSession(
       repoA,
       srcWtPath,
-      created.worktree!.branch,
+      postpubWt.branch,
       baseCommit,
       runtimeBaseDir,
       { slug: 'postpub-wt' },

@@ -134,6 +134,25 @@ export async function seedWorktreeSession(
   return source;
 }
 
+export async function linkWorktreeSession(params: {
+  repo: string;
+  slug: string;
+  baseCommit: string;
+  branch?: string;
+  sessionId?: string;
+}): Promise<{ srcWtPath: string; branch: string }> {
+  const { repo, slug, baseCommit, branch, sessionId = SESSION_ID } = params;
+  const sourceWtService = new GitWorktreeService(repo);
+  const created = await sourceWtService.createUserWorktree(slug, baseCommit, {
+    detached: branch === undefined,
+  });
+  expect(created.success).toBe(true);
+  const srcWtPath = created.worktree!.path;
+  const recordedBranch = branch ?? created.worktree!.branch;
+  await createWorktreeSessionMarkerExclusive(srcWtPath, sessionId);
+  return { srcWtPath, branch: recordedBranch };
+}
+
 export function runMove(
   source: SessionService,
   target: SessionService,

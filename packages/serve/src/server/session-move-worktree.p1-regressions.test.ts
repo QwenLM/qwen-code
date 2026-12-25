@@ -23,6 +23,11 @@ import {
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  readWorktreeSession,
+  writeWorktreeSession,
+  type WorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 
 import {
   preflightWorktreeSessionMove,
@@ -383,5 +388,116 @@ describe('session-move-worktree P1 review regressions', () => {
     expect(git(repo, ['rev-parse', `refs/heads/${worktree.branch}`])).toBe(
       commitB,
     );
+  });
+
+  it('never deletes a nested git repository inside a tracked directory', async () => {
+    const repo = path.join(root, 'nested-tracked');
+    initRepo(repo, 'nested-tracked-seed');
+    mkdirSync(path.join(repo, 'pkg'));
+    writeFileSync(path.join(repo, 'pkg', 'g.txt'), 'g\n');
+    git(repo, ['add', 'pkg/g.txt']);
+    git(repo, ['commit', '-m', 'add pkg']);
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const sib = path.join(root, 'nested-tracked-sib');
+    git(repo, ['worktree', 'add', '-b', 'nt-sib', sib, 'main']);
+    const plain = path.join(root, 'nested-tracked-plain');
+    mkdirSync(plain, { recursive: true });
+    const seedAt = (wt: { path: string; branch: string }, slug: string) =>
+      seedWorktreeSession(repo, wt.path, wt.branch, base, runtimeBaseDir, {
+        slug,
+      });
+
+    const wt1 = await createWorktree(repo, 'nt-same', base);
+    git(wt1.path, ['init', '-q', 'pkg']);
+    const s1 = await seedAt(wt1, 'nt-same');
+    await expect(
+      runMove(s1, new SessionService(sib, { runtimeBaseDir })),
+    ).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof SessionMoveError && e.reason === 'worktree_conflict',
+    );
+    expect(existsSync(path.join(wt1.path, 'pkg', '.git'))).toBe(true);
+    expect(existsSync(path.join(sib, '.qwen', 'worktrees', 'nt-same'))).toBe(
+      false,
+    );
+
+    const wt2 = await createWorktree(repo, 'nt-cross', base);
+    git(wt2.path, ['init', '-q', 'pkg']);
+    const s2 = await seedAt(wt2, 'nt-cross');
+    const res = await runMove(
+      s2,
+      new SessionService(plain, { runtimeBaseDir }),
+    );
+    expect(res.worktreeOutcome).toBe('detached_kept_source');
+    expect(res.preservedWorktreePath).toBe(wt2.path);
+    expect(existsSync(path.join(wt2.path, 'pkg', '.git'))).toBe(true);
+  });
+
+  it('attests sidecar workspace, managed root, linked checkout, and marker', async () => {
+    const repo = path.join(root, 'attest');
+    const base = initRepo(repo, 'attest-seed');
+    const sib = path.join(root, 'attest-sib');
+    git(repo, ['worktree', 'add', '-b', 'att-sib', sib, 'main']);
+    const other = path.join(root, 'attest-other');
+    initRepo(other, 'attest-other-seed');
+    writeFileSync(path.join(other, 'keep.txt'), 'keep\n');
+    const wt = await createWorktree(repo, 'attest-wt', base);
+    const source = await seedWorktreeSession(
+      repo,
+      wt.path,
+      wt.branch,
+      base,
+      runtimeBaseDir,
+      { slug: 'attest-wt' },
+    );
+    const sidecarPath = source.getWorktreeSessionPath(SESSION_ID);
+    const sidecar = (await readWorktreeSession(sidecarPath))!;
+    const writeSidecar = (patch: Partial<WorktreeSession>) =>
+      writeWorktreeSession(sidecarPath, { ...sidecar, ...patch });
+    const target = () => new SessionService(sib, { runtimeBaseDir });
+    const expectConflict = (run: Promise<unknown>) =>
+      expect(run).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof SessionMoveError && e.reason === 'worktree_conflict',
+      );
+
+    await writeSidecar({
+      worktreePath: other,
+      originalCwd: other,
+      workspaceCwd: repo,
+    });
+    await expectConflict(runMove(source, target()));
+    expect(existsSync(path.join(other, 'keep.txt'))).toBe(true);
+    await writeSidecar({ workspaceCwd: other });
+    await expectConflict(runMove(source, target()));
+
+    const nestedPrimary = path.join(
+      repo,
+      '.qwen',
+      'worktrees',
+      'nested-primary',
+    );
+    initRepo(nestedPrimary, 'nested-primary-seed');
+    await writeSidecar({ worktreePath: nestedPrimary });
+    await expectConflict(runMove(source, target()));
+    const outside = path.join(root, 'attest-outside');
+    git(repo, ['worktree', 'add', '-b', 'att-out', outside, 'main']);
+    await writeSidecar({ worktreePath: outside });
+    await expectConflict(runMove(source, target()));
+    expect(existsSync(path.join(outside, '.git'))).toBe(true);
+
+    const manual = path.join(repo, '.qwen', 'worktrees', 'manual-slot');
+    git(repo, ['worktree', 'add', '-b', 'manual-slot', manual, 'main']);
+    writeFileSync(path.join(manual, 'wip.txt'), 'wip\n');
+    await writeSidecar({
+      slug: 'manual-slot',
+      worktreePath: manual,
+      worktreeBranch: 'manual-slot',
+    });
+    await expect(runMove(source, target())).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof SessionMoveError && e.reason === 'worktree_occupied',
+    );
+    expect(readFileSync(path.join(manual, 'wip.txt'), 'utf8')).toBe('wip\n');
   });
 });

@@ -16,11 +16,7 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  GitWorktreeService,
-  WORKTREE_SESSION_FILE,
-  createWorktreeSessionMarkerExclusive,
-} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
@@ -37,6 +33,7 @@ import {
   SESSION_ID,
   git,
   initRepo,
+  linkWorktreeSession,
   makeIdleBridge,
   runMove,
   seedWorktreeSession,
@@ -50,25 +47,6 @@ function readFirstCwd(service: SessionService, sessionId: string): string {
     )[0]!,
   ) as { cwd: string };
   return first.cwd;
-}
-
-async function linkWorktreeSession(params: {
-  repo: string;
-  slug: string;
-  baseCommit: string;
-  branch?: string;
-  sessionId?: string;
-}): Promise<{ srcWtPath: string; branch: string }> {
-  const { repo, slug, baseCommit, branch, sessionId = SESSION_ID } = params;
-  const sourceWtService = new GitWorktreeService(repo);
-  const created = await sourceWtService.createUserWorktree(slug, baseCommit, {
-    detached: branch === undefined,
-  });
-  expect(created.success).toBe(true);
-  const srcWtPath = created.worktree!.path;
-  const recordedBranch = branch ?? created.worktree!.branch;
-  await createWorktreeSessionMarkerExclusive(srcWtPath, sessionId);
-  return { srcWtPath, branch: recordedBranch };
 }
 
 describe('session-move-worktree preservation', () => {

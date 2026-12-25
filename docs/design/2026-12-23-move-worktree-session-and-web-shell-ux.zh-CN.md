@@ -56,9 +56,10 @@
 1. **源 worktree 已删除或磁盘不存在**（`sidecar.worktreeRemoved !== undefined` 或 `worktreePath` 不存在）：
    - 仅搬迁对话到目标 workspace 根目录（`relocation.cwd = target.projectRoot`、`worktreeSession = null`），返回 `worktreeOutcome: 'detached_missing_source'`。
 2. **活跃源 worktree**：
+   - 使用 sidecar 路径前先做归属校验：存在 `sidecar.workspaceCwd` 时必须解析到源 workspace，`sidecar.originalCwd` 必须解析到源 workspace 或其仓库顶层，checkout 必须是严格位于托管 worktree 根（当前 `worktree.root` 或默认 `.qwen/worktrees`）内的 linked worktree（而非仓库主工作树），且带 `workspaceCwd` 的 sidecar 必须拥有属于本会话的合法 `.qwen-session` marker。任何不匹配均在任何破坏性操作前以 `worktree_conflict`（`409`）拒绝，marker 缺失或归属他人时返回 `worktree_occupied`。
    - 检查 worktree session marker（`readWorktreeSessionMarkerStrict`）：若被其他会话占用，拒绝并返回 `worktree_occupied`（`409`）。
    - 通过 `getRegisteredWorktreeBranch` 获取真实分支与 `headCommit`，并检查是否存在未解决合并冲突（`git ls-files -u`）：若存在 unmerged index，拒绝并返回 `worktree_conflict`（`409`）。
-   - 在同仓库迁移前，检查源 worktree 是否存在脏状态迁移无法携带的状态（`worktreeHasWork(..., { uncarriedOnly: true })`：非一次性 ignored 条目、`assume-unchanged`/`skip-worktree` 等隐藏索引位、intent-to-add（`git add -N`）条目、暂停中的 merge/rebase/cherry-pick/revert/bisect 操作、已初始化 gitlink），并拒绝真实路径等于源 worktree 或位于其内部的目标 workspace。若存在则以 `worktree_conflict`（`409`）拒绝，确保移除源 checkout 不会静默丢失这些状态。
+   - 在同仓库迁移前，检查源 worktree 是否存在脏状态迁移无法携带的状态（`worktreeHasWork(..., { uncarriedOnly: true })`：非一次性 ignored 条目、`assume-unchanged`/`skip-worktree` 等隐藏索引位、intent-to-add（`git add -N`）条目、暂停中的 merge/rebase/cherry-pick/revert/bisect 操作、已初始化 gitlink，以及被跟踪文件祖先目录中隐藏的嵌套 `.git` 条目），并拒绝真实路径等于源 worktree 或位于其内部的目标 workspace。若存在则以 `worktree_conflict`（`409`）拒绝，确保移除源 checkout 不会静默丢失这些状态。
    - 判定源 worktree 与目标 workspace 的仓库关系：
      - `shared_common_dir`：两者 `git rev-parse --git-common-dir` 的 realpath 相同。
      - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。
@@ -80,7 +81,7 @@
      - 写 marker、发布目标会话与 sidecar、尽力清理源 worktree 目录（不强删非托管用户分支），返回 `worktree` 与 `worktreeOutcome: 'migrated'`。
    - **跨不同仓库（`different_repo`）**：
      - 仅搬迁对话到目标 workspace 根目录（`relocation.cwd = target.projectRoot`、`worktreeSession = null`）。
-     - 检查源 worktree 是否存在任意工作状态（`worktreeHasWork` 及工作区环境 `git status --ignored=matching` 扫描以覆盖 `GIT_CONFIG_GLOBAL` excludes）、基于 `sourceWorktreeReal` 实际 `HEAD`（要求 `HEAD === headCommit`）检查是否存在除待删 slug 分支外其他 ref 不可达的提交（`for-each-ref --contains <head>`，绝不按当前 `worktree.root` 用 slug 重新拼路径）、或内部包含其他已注册 workspace、嵌套 Git worktree（`git worktree list --porcelain -z` 及 worktree 容器目录下的 `.git`/`.qwen-session` 检查）或其他会话标记。
+     - 检查源 worktree 是否存在任意工作状态（`worktreeHasWork` 及工作区环境 `git status --ignored=matching` 扫描以覆盖 `GIT_CONFIG_GLOBAL` excludes）、基于 `sourceWorktreeReal` 实际 `HEAD`（要求 `HEAD === headCommit`）检查是否存在除待删 slug 分支外其他 ref 不可达的提交（`for-each-ref --contains <head>`，绝不按当前 `worktree.root` 用 slug 重新拼路径）、或内部包含其他已注册 workspace、嵌套 Git worktree（`git worktree list --porcelain -z`、worktree 容器目录下的 `.git`/`.qwen-session` 检查，以及被跟踪目录祖先中隐藏的嵌套 `.git` 条目）或其他会话标记。
      - 源 worktree 干净且未受保护：尽力移除源 worktree（仅当分支 ref 仍指向预期提交 SHA 时才删除 slug 托管分支），返回 `worktreeOutcome: 'detached_cleaned_source'`。
      - 源 worktree 有改动或独占提交（或状态无法确认）：仅移除 session marker、完整保留源目录，返回 `worktreeOutcome: 'detached_kept_source'` 与 `preservedWorktreePath`。
    - **清理保护**：移除已迁移源 worktree 前复核已捕获的快照、不可携带状态检查与嵌套 worktree/会话标记检查；若复制后出现任何改动，或源 worktree 内含其他已注册 workspace 或嵌套 worktree，则保留源目录、移除其 session marker、回报 `preservedWorktreePath`，且共享分支留在保留源时目标保持 detached。删除分支始终以实际迁入目标的 `plan.headCommit` 作为 CAS 旧值（`update-ref -d refs/heads/<branch> <plan.headCommit>`），绝不用更晚的快照或分支当前位置。
@@ -108,9 +109,9 @@
 2. 在同一仓库的两个独立克隆之间搬迁 worktree 会话时，拉取提交并迁入无冲突分支、staged/unstaged 改动和 untracked 文件。
 3. 搬迁 worktree 会话到不同仓库（或非 Git 目录）时，会话落在目标根目录；源 worktree 干净时自动清理，存在 tracked/untracked/ignored 改动、隐藏索引位、暂停操作、submodule 内容或独占提交时保留目录并回报 `preservedWorktreePath`。
 4. 源 worktree 已删除的会话可平滑搬迁并落在目标 workspace 根目录。
-5. 源 worktree 处于合并冲突、存在迁移无法携带的状态（ignored 文件、隐藏索引位、暂停中的 Git 操作、已初始化 gitlink）或被其他会话占用时返回 `409` 且不改动两端状态；中途失败时完整回滚新建的目标 worktree。
+5. 源 worktree 处于合并冲突、存在迁移无法携带的状态（ignored 文件、隐藏索引位、暂停中的 Git 操作、已初始化 gitlink、被跟踪目录内嵌套 `.git`）、sidecar 路径未通过归属校验（workspace 不匹配、主工作树或托管根之外）或被其他会话占用/缺少本会话 marker 时返回 `409` 且不改动两端状态；中途失败时完整回滚新建的目标 worktree。
 6. 同仓库搬迁在 slug 可用时保留 `sidecar.slug`，支持目标是仓库子目录的 workspace（worktree 创建在该 workspace 下），分别保留暂存区与工作区改动，对无法复制/嵌套的 untracked 条目 fail-closed，并将 cwd 位于迁移 worktree 内的后代会话重定位到新 worktree 路径。
-7. 目标 workspace 等于或位于源 worktree 内时拒绝搬迁；即使配置 `diff.noprefix=true` 脏补丁也写入原始精确路径；快照 HEAD/分支偏离计划时拒绝 stage；含嵌套 worktree 或会话标记的源 worktree 在清理阶段保留（绝不连同嵌套 checkout 一并删除）；跨仓未合并提交检查基于会话记录的实际 worktree 路径而非按 slug 重拼路径；删除分支以 `plan.headCommit` 为条件。
+7. 目标 workspace 等于或位于源 worktree 内时拒绝搬迁；即使配置 `diff.noprefix=true` 脏补丁也写入原始精确路径；快照 HEAD/分支偏离计划时拒绝 stage；含嵌套 worktree 或会话标记（含被跟踪目录内嵌套 `.git` 条目）的源 worktree 被拒绝或保留（绝不连同嵌套 checkout 一并删除）；跨仓未合并提交检查基于会话记录的实际 worktree 路径而非按 slug 重拼路径；删除分支以 `plan.headCommit` 为条件。
 8. 批量搬迁 UI 按 `movedSessionIds` 去重组响应：已随父会话搬走的选中子会话不再重复请求，其选中状态被清理，当前会话导航使用整组已移动 ID。
 9. `MoveSessionDialog` 支持按名称或路径筛选；侧栏多选支持批量搬迁；Sessions Overview 在桌面端与移动端均支持单会话和批量搬迁。
 10. 全部语言包补齐新增 i18n key，单元测试、构建与类型检查通过。
