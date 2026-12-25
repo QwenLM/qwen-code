@@ -902,9 +902,13 @@ function redactEscapedCookieHeaders(line: string): string {
     let headerEnd: number;
     let spacedKey: boolean;
     let hasRawQuote = false;
+    let secondHeaderInSpan = false;
     if (quotedEnd >= 0) {
       headerEnd = quotedEnd;
       spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
+      secondHeaderInSpan = /(?<![A-Za-z0-9])(?:set-)?cookie\s*:/i.test(
+        line.slice(end, headerEnd),
+      );
     } else {
       hasBackslash ??= line.includes('\\');
       escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
@@ -926,6 +930,7 @@ function redactEscapedCookieHeaders(line: string): string {
     hasBackslash ??= line.includes('\\');
     const endsWithEquals = quotedEnd >= 0 && line[headerEnd - 1] === '=';
     const shouldRedact =
+      secondHeaderInSpan ||
       spacedKey ||
       hasRawQuote ||
       endsWithEquals ||
