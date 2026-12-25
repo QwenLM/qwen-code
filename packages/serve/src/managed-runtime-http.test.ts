@@ -265,6 +265,16 @@ describe('managed-runtime-http', () => {
     expect(unterminatedQuote.status).toBe(200);
     expect(JSON.parse(unterminatedQuote.body)).toEqual({ body: null });
 
+    const trailingCharsetJunk = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json; charset="utf-8"x' },
+      '{"a":1}',
+    );
+    expect(trailingCharsetJunk.status).toBe(200);
+    expect(JSON.parse(trailingCharsetJunk.body)).toEqual({ body: null });
+
     const gzipped = await sendRaw(
       port,
       'POST',
