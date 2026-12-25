@@ -25,6 +25,7 @@ import {
   createInboxEpisodeBackfill,
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
+import { createInboxCaseStore, type InboxCaseStore } from './case-store.js';
 import { createInboxEpisodeStore } from './episode-store.js';
 import {
   createInboxActionExecutor,
@@ -718,6 +719,112 @@ describe('episode-backfill', () => {
       prSignals: ['changesRequested', 'failingCi'],
       policyIds: ['policy-O2'],
       summary: 'PR #102 updated',
+    });
+  });
+  it('backfills a store-written journal using each intent snapshot', async () => {
+    const dir = makeTempDir('backfill-real-store-');
+    const runtime = makeRuntime('ws-a', dir, join(dir, 'runtime'));
+    const caseFilePath = join(dir, 'cases.json');
+    const caseStore: InboxCaseStore = createInboxCaseStore({
+      file: caseFilePath,
+      visible: () => true,
+      settingsRevision: () => 1,
+      canRedirect: () => true,
+    });
+    const head = 'a'.repeat(40);
+    const c = caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { repository: 'github.com/org/repo-a', pr: 101 },
+      event: { id: 'ci', version: '1' },
+      title: 'PR #101 CI failure',
+      summary: 'failed',
+    }).case;
+    const dispatch = (
+      signals: string[],
+      policyIds: string[],
+      turnId: string,
+    ) => {
+      const analyzed = caseStore.analyze(
+        c.id,
+        caseStore.get(c.id).case.revision,
+      );
+      const proposed = caseStore.propose(
+        c.id,
+        analyzed.revision,
+        {
+          action: 'dispatch_playbook',
+          playbookId: 'diagnose_pr_readonly',
+          targetSessionId: 's',
+          settingsRevision: 1,
+          reason: 'diagnose',
+          expectedOutcome: 'reported',
+        },
+        policyIds,
+        'automatic',
+        { head, threads: [], signals },
+      );
+      const { key } = caseStore.reserve(
+        c.id,
+        proposed.revision,
+        proposed.decision!.id,
+        's',
+      );
+      caseStore.acknowledge(c.id, key, {
+        id: `receipt-${turnId}`,
+        sessionId: 's',
+        turnId,
+      });
+      const verifying = caseStore.verify(
+        c.id,
+        caseStore.get(c.id).case.revision,
+      );
+      caseStore.recordReadOnlyDiagnosis(
+        c.id,
+        verifying.revision,
+        head,
+        `${policyIds[0]} summary`,
+      );
+      return caseStore.journal(c.id).intents.at(-1)!.decisionId;
+    };
+    const d1 = dispatch(['failingCi'], ['policy-D1'], 't1');
+    caseStore.decide(c.id, {
+      revision: caseStore.get(c.id).case.revision,
+      choice: 'retry',
+    });
+    const d2 = dispatch(['changesRequested', 'failingCi'], ['policy-D2'], 't2');
+    const nowMs = Date.now() + 1000;
+    const learning = enabledLearning();
+    const episodes = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (ws) => ws === 'ws-a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store: episodes,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtime : undefined),
+      resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtime],
+      caseFilePath,
+      now: () => nowMs,
+    });
+    expect(
+      await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 2 }),
+    ).toEqual(counts(0, 2, 0));
+    const byDecision = new Map(
+      episodes.list().items.map((item) => [item.decisionId, item]),
+    );
+    expect(byDecision.get(d1)).toMatchObject({
+      prSignals: ['failingCi'],
+      policyIds: ['policy-D1'],
+      summary: 'PR #101 CI failure',
+    });
+    expect(byDecision.get(d2)).toMatchObject({
+      prSignals: ['changesRequested', 'failingCi'],
+      policyIds: ['policy-D2'],
+      summary: 'PR #101 CI failure',
     });
   });
   it('recovers confirmed undos from real-bound audit snapshots once, ignoring pending entries', async () => {

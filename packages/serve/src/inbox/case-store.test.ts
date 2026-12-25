@@ -704,3 +704,28 @@ it('names the blocked session and case on reserve -> cancel -> turn ingest and u
   expect(store.notDelivered(c.id, key).state).toBe('cancelled');
   expect(store.ingest(turn).accepted).toBe(true);
 });
+it('snapshots the proposal dispatch context into the reserved intent', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    analysis.revision,
+    {
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+      targetSessionId: 's',
+      settingsRevision: 1,
+      reason: 'diagnose',
+      expectedOutcome: 'reported',
+    },
+    ['policy-d1'],
+    'automatic',
+    { head: 'a'.repeat(40), threads: [], signals: ['failingCi'] },
+  );
+  store.reserve(c.id, proposed.revision, proposed.decision!.id, 's');
+  expect(store.journal(c.id).intents.at(-1)).toMatchObject({
+    signals: ['failingCi'],
+    policyIds: ['policy-d1'],
+    title: 'PR',
+  });
+});
