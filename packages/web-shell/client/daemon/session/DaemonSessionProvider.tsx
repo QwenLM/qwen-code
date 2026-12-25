@@ -73,6 +73,7 @@ import {
 } from './transcript-history.js';
 import {
   AdapterSessionMismatch,
+  loadDetachedSession,
   requireWorkspaceSession,
 } from './session-adapter.js';
 import {
@@ -6172,6 +6173,33 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           return created.then((owner) => {
             if (adapter) adapterOwnedSessionsRef.current.add(owner);
             return turnNotifications.remember(owner, { kind: 'standalone' });
+          });
+        },
+        loadDetachedSession: (sessionId, context) => {
+          const caps =
+            sessionCapabilitiesRef.current ??
+            connectionRef.current.capabilities;
+          const isWorkspace = context.kind === 'workspace';
+          return loadDetachedSession({
+            client: resolveSessionClient(),
+            sessionId,
+            clientId: getStableClientId(legacyClientIdDependency),
+            workspaceCwd: isWorkspace
+              ? context.cwd
+              : resolveLiveSessionWorkspaceCwd(caps),
+            adapter: isWorkspace ? sessionAdapterRef.current : undefined,
+            adapterOwnedSessions: adapterOwnedSessionsRef.current,
+            request: {
+              timeoutMs: resolveSessionRestoreTimeouts(caps).requestTimeoutMs,
+              workspaceGeneration: workspaceGenerationRef.current,
+              sourceType: sessionSourceTypeRef.current,
+              historyPageSize: caps?.features.includes(
+                SESSION_TRANSCRIPT_PAGINATION_FEATURE,
+              )
+                ? historyPageSizeRef.current
+                : undefined,
+            },
+            summaryReplay: subagentTranscriptModeRef.current === 'summary',
           });
         },
         restoreDetachedWorktreeSession: (sessionId, workspaceCwd) => {

@@ -1151,6 +1151,13 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestCommandPalette: null as
+        | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
+        | null,
+      latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      latestSidebarOnSelectWorkspace: undefined as
+        | ((workspaceCwd: string | undefined) => void)
+        | undefined,
       lastChatEditorSetTextOptions: undefined as
         | { isolateHistory?: boolean; fillToken?: string }
         | undefined,
@@ -2793,7 +2800,12 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       managedWorkspaces?: ReactNode;
       onSearchQueryChange?: (query: string) => void;
       currentSessionActive?: boolean;
+      selectedWorkspaceCwd?: string;
+      commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
     }) => {
+      testState.latestCommandPalette = props.commandPalette ?? null;
+      testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
@@ -4964,6 +4976,9 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestCommandPalette = null;
+  testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;

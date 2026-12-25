@@ -627,6 +627,8 @@ export interface WebShellComposerInput {
   tagPlacement?: WebShellComposerTagPlacement;
   clearAttachments?: boolean;
   submit?: boolean;
+  forceSlash?: boolean;
+  preserveDraft?: boolean;
 }
 
 export interface WebShellAtItem {
@@ -709,7 +711,12 @@ export interface WebShellComposerApi {
   insertText(text: string, options?: WebShellComposerTextOptions): void;
   setText(
     text: string,
-    options?: { isolateHistory?: boolean; fillToken?: string },
+    options?: {
+      isolateHistory?: boolean;
+      fillToken?: string;
+      prepend?: boolean;
+      exitShellMode?: boolean;
+    },
   ): void;
   /** Saves the current nonblank prompt text to Input history without sending it. */
   saveCurrentDraftToHistory(): void;

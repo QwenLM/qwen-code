@@ -60,12 +60,15 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { SessionSourceNavigation } from '../sources/session-source-navigation';
+import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { RootErrorFallback } from '../RootErrorFallback';
 import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -4394,6 +4397,7 @@ function SourceDetail({
   const workspaceActions = target?.actions;
   const openExternal = useExternalLinkOpener();
   const [attempt, setAttempt] = useState(0);
+  const resolveSession = useContext(SessionSourceNavigation);
   const [data, setData] = useState<Blob>();
   const [error, setError] = useState<string>();
   const [downloadUrl, setDownloadUrl] = useState<string>();
@@ -4403,6 +4407,8 @@ function SourceDetail({
     tab.owner.isCurrent() &&
     connection.sessionId === tab.sourceSessionId &&
     connection.capabilities?.features.includes('session_sources') &&
+    (locator.type !== 'session' ||
+      connection.capabilities.features.includes('session_source_sessions')) &&
     target?.workspaceId === tab.workspaceId &&
     (Boolean(target) ||
       (tab.workspaceCwd === undefined && locator.type !== 'workspace_file')) &&
@@ -4462,6 +4468,26 @@ function SourceDetail({
       cancelled = true;
     };
   }, [attempt, valid, locator, owner, tab.sessionActions]);
+  if (valid && locator.type === 'session') {
+    const open = resolveSession(locator);
+    return (
+      <div className="flex flex-col items-start gap-3 break-all p-4">
+        <h3>{source.title}</h3>
+        <p className="text-sm text-muted-foreground">
+          {sourceLocation({ type: 'source', source })}
+        </p>
+        {open ? (
+          <Button type="button" onClick={open}>
+            {t('sources.openSession')}
+          </Button>
+        ) : (
+          <span className="text-muted-foreground">
+            {t('sources.displayOnly')}
+          </span>
+        )}
+      </div>
+    );
+  }
   if (valid && locator.type === 'url')
     return (
       <div className="flex flex-col gap-3 p-4">

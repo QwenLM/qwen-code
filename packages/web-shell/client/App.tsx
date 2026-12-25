@@ -68,6 +68,7 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useAppCommandPalette } from './components/sidebar/command-palette-app-wiring';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
@@ -828,6 +829,11 @@ import {
   useAppTranscriptSummary,
 } from './hooks/useAppTranscriptSummary';
 import { useSessionSources } from './hooks/useSessionSources';
+import {
+  SessionSourceNavigation,
+  useSessionSourceNavigation,
+  type HostSessionSourceOpener,
+} from './components/sources/session-source-navigation';
 import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
@@ -1756,6 +1762,8 @@ export interface WebShellProps extends ThemePresetOptions {
    */
   assistantFeedback?: WebShellAssistantFeedbackOptions;
   getAssistantSourcesIcon?: WebShellSourceIconResolver;
+  /** Resolve host access on render and click. Omit for display only. */
+  getSessionSourceOpener?: HostSessionSourceOpener;
   sourceReferences?: readonly WebShellSourceReference[];
   /** Custom renderer inserted before the built-in chat composer toolbar controls. */
   renderComposerToolbarStart?: ComposerToolbarStartRenderer;
@@ -3726,6 +3734,7 @@ export function App({
   renderAssistantTurnFooter,
   assistantFeedback,
   getAssistantSourcesIcon,
+  getSessionSourceOpener,
   sourceReferences,
   renderComposerToolbarStart,
   renderComposerToolbarEnd,
@@ -12067,10 +12076,12 @@ export function App({
   const {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
     handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -19132,8 +19143,8 @@ export function App({
           await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
         }
         advanceComposerSource(changingTarget);
-        selectedWorkspaceCwdRef.current = workspaceCwd;
-        setSelectedWorkspaceCwd(workspaceCwd);
+        selectedWorkspaceCwdRef.current = targetCwd;
+        setSelectedWorkspaceCwd(targetCwd);
         setPendingSessionContext(
           targetCwd ? { kind: 'workspace', cwd: targetCwd } : undefined,
         );
@@ -20701,6 +20712,26 @@ export function App({
       showChat,
     ],
   );
+  const resolveSessionSource = useSessionSourceNavigation({
+    parentSessionId: connection.sessionId,
+    view: [mainView, activePanel, managedMode, navigation?.revision],
+    settingsView: [settingsInitialCategory, settingsInitialScope],
+    settingsWorkspace: secondarySettingsWorkspaceCwd ?? uiLanguageWorkspaceCwd,
+    context: {
+      owner: sourcesState.owner,
+      connectionRef,
+      workspaceCapabilitiesRef,
+    },
+    prepareSessionLoad: sessionActions.prepareSessionLoad,
+    openSession: handleOpenSessionFromOverview,
+    openRemote: daemonTarget ? openRemoteSession : undefined,
+    lockedWorkspaceCwd,
+    lockedWorkspaceCwdRef,
+    getHostOpener: getSessionSourceOpener,
+    sessionOpenInvocationRef,
+    isKnownLiveWorkspaceCwd,
+    reportError,
+  });
   const handleOpenManagedSessionFromOverview = useCallback(
     (sessionId: string, workspaceId?: string) => {
       if (sessionId !== managedSessionId || workspaceId !== undefined) {
@@ -26535,6 +26566,31 @@ export function App({
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
   ]);
+  const appCommandPalette = useAppCommandPalette({
+    workspaceSettings: targetedWorkspaceSettings,
+    settingsAvailable,
+    settingsPresentation,
+    workspaceSettingsWritable: !sessionIsStandalone,
+    hasLiveSetup: !liveSidebarEnabled && Boolean(liveSetup?.supported),
+    hasModelManagement: Boolean(settingsModelProps),
+    commands,
+    onOpenSettingTarget: handleOpenSettingTarget,
+    projectFeaturesAvailable,
+    onSelectWorkspace: handleSelectComposerWorkspace,
+    selectedWorkspaceCwd: workspaceContextActive ? activeWorkspaceCwd : null,
+    setPluginInitialTab,
+    openPanel,
+    onOpenTokenUsage: connection.sessionId ? openComposerUsagePanel : undefined,
+    onOpenContextUsage: contextUsageAvailable
+      ? openCurrentContextUsagePanel
+      : undefined,
+    shortcutDisabled: modalDialogOpen || artifactPanelFullscreen,
+    editorRef,
+    closePanel,
+    showChat,
+    closeMobileDrawer,
+    expandMobileComposerIfCollapsed,
+  });
 
   const welcomeHeaderProps = useMemo(
     () => ({
@@ -28285,6 +28341,7 @@ export function App({
             embedded
             initialCategory={settingsInitialCategory}
             initialScope={settingsInitialScope}
+            focusRequest={settingsFocusRequest}
             onNavigationChange={handleSettingsNavigationChange}
             onOpenDaemonStatus={
               canOpenDaemonStatus ? handleOpenDaemonStatus : undefined
@@ -28706,6 +28763,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
@@ -29316,6 +29374,7 @@ export function App({
                     closeMobileDrawer();
                     openPanel('settings');
                   }}
+                  commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
                       ? () => {
@@ -29618,8 +29677,8 @@ export function App({
                       explicitWelcomeSelection.current = undefined;
                     }
                     advanceComposerSource(changingTarget);
-                    selectedWorkspaceCwdRef.current = workspaceCwd;
-                    setSelectedWorkspaceCwd(workspaceCwd);
+                    selectedWorkspaceCwdRef.current = targetWorkspaceCwd;
+                    setSelectedWorkspaceCwd(targetWorkspaceCwd);
                     setPendingSessionContext(
                       targetWorkspaceCwd
                         ? { kind: 'workspace', cwd: targetWorkspaceCwd }
@@ -32358,6 +32417,7 @@ export function App({
         </ModelHealthEnabledContext.Provider>
         </ModelChannelsEnabledContext.Provider>
         </ImageProxyContext.Provider>
+        </SessionSourceNavigation.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

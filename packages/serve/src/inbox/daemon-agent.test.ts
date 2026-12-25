@@ -961,3 +961,63 @@ it('isolates a damaged journal from settings and does not overwrite it', async (
   await f.get('/status').expect(503);
   expect(readFileSync(file, 'utf8')).toBe('{');
 });
+
+it('returns a failure-review case to retryable awaiting_user when evidence cannot refresh', async () => {
+  const head = 'a'.repeat(40);
+  const casesFile = join(home, 'audit.cases');
+  writeFileSync(
+    casesFile,
+    JSON.stringify([
+      {
+        failureReviewHead: head,
+        case: {
+          id: 'case-failure-review',
+          correlationKey: JSON.stringify(['a', 'pr', 'github.com/o/r', 7]),
+          workspaceId: 'a',
+          eventRefs: [{ id: 'pr', version: 'v2' }],
+          policyIds: [],
+          state: 'pending',
+          title: 'PR #7 failing CI',
+          summary: 'PR #7 failing CI',
+          revision: 4,
+          attempts: 2,
+          createdAt: 1,
+          updatedAt: 0,
+        },
+        seen: [{ id: 'pr', version: 'v2' }],
+        history: [],
+        feedback: [],
+        intents: [
+          {
+            key: 'key-failed',
+            decisionId: 'dec-failed',
+            action: 'dispatch_playbook',
+            playbookId: 'diagnose_pr_readonly',
+            head,
+            failure: { id: 'failure-1', sessionId: 's', terminal: 'error' },
+          },
+        ],
+        review: true,
+      },
+    ]),
+    { mode: 0o600 },
+  );
+  const f = start({ refresh: async () => false, resolvePr: () => undefined });
+  await f.enable();
+  await vi.waitFor(async () =>
+    expect(
+      (await f.get('/cases?state=awaiting_user')).body.items,
+    ).toMatchObject([{ id: 'case-failure-review', state: 'awaiting_user' }]),
+  );
+  const held = (await f.get('/cases?state=awaiting_user')).body.items[0];
+  expect(held.decision).toBeUndefined();
+  expect(
+    JSON.parse(readFileSync(casesFile, 'utf8'))[0].history.at(-1),
+  ).toMatchObject({ state: 'awaiting_user', reason: 'dispatch_failed' });
+  const retried = await f.api
+    .post(`${base}/cases/case-failure-review/decision`)
+    .set(auth)
+    .send({ revision: held.revision, choice: 'retry' })
+    .expect(200);
+  expect(retried.body.state).toBe('pending');
+});
