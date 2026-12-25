@@ -306,26 +306,43 @@ describe('DOCX generation', () => {
     expect(await readdir(workspace)).toEqual([]);
   });
 
-  it('honors cancellation during the last directory check before publication', async () => {
-    const generate = await createDocxGenerator(workspace);
-    const controller = new AbortController();
-    const fs =
-      await vi.importActual<typeof import('node:fs/promises')>(
-        'node:fs/promises',
-      );
-    vi.mocked(realpath).mockImplementation(async (directory) => {
-      const resolved = await fs.realpath(directory);
-      if (
-        (await readdir(resolved)).some((name) => name.startsWith('.qwen-docx-'))
-      ) {
-        controller.abort();
+  it.each([false, true])(
+    'cleans up only empty new directories on late cancellation (concurrent file: %s)',
+    async (concurrentFile) => {
+      const generate = await createDocxGenerator(workspace);
+      const controller = new AbortController();
+      const existing = path.join(workspace, 'reports');
+      await mkdir(existing);
+      const otherFile = path.join(existing, '2026', 'drafts', 'other.docx');
+      const fs =
+        await vi.importActual<typeof import('node:fs/promises')>(
+          'node:fs/promises',
+        );
+      vi.mocked(realpath).mockImplementation(async (directory) => {
+        const resolved = await fs.realpath(directory);
+        if (
+          (await readdir(resolved)).some((name) =>
+            name.startsWith('.qwen-docx-'),
+          )
+        ) {
+          if (concurrentFile) await writeFile(otherFile, 'keep me');
+          controller.abort();
+        }
+        return resolved;
+      });
+      await expect(
+        generate(
+          { ...input, outputPath: 'reports/2026/drafts/cancelled.docx' },
+          controller.signal,
+        ),
+      ).rejects.toThrow(/abort/i);
+      expect(controller.signal.aborted).toBe(true);
+      if (concurrentFile) {
+        expect(await readFile(otherFile, 'utf8')).toBe('keep me');
+        expect(await readdir(path.dirname(otherFile))).toEqual(['other.docx']);
+      } else {
+        expect(await readdir(existing)).toEqual([]);
       }
-      return resolved;
-    });
-    await expect(
-      generate({ ...input, outputPath: 'cancelled.docx' }, controller.signal),
-    ).rejects.toThrow(/abort/i);
-    expect(controller.signal.aborted).toBe(true);
-    expect(await readdir(workspace)).toEqual([]);
-  });
+    },
+  );
 });

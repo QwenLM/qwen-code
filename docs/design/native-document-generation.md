@@ -134,12 +134,14 @@ already exists, so there is no overwrite window between checking and publishing.
 
 The generator checks cancellation before publication and removes its temporary
 files after success or failure. Unsupported hard links or write permissions
-produce a tool error. An existing output is retained. A cleanup failure is
-reported to stderr without changing a successfully created document into a
-failed generation result. Rendering precedes directory creation. A late abort
-can leave empty parents. A hard kill can leave private `.qwen-docx-*` staging
-data. Automatic cleanup only removes this call's staging directory because
-other directories may belong to concurrent writers.
+produce a tool error. An existing output is retained. If staging directory
+cleanup fails, the server reports it to stderr and preserves the result of
+generation. Rendering precedes directory creation. If publication
+fails or the call is cancelled, the generator tries to remove only the parent
+directories this call created, deepest first. Nonrecursive removal stops at
+the first failure so concurrent writers keep their files. A hard kill can
+leave private `.qwen-docx-*` staging data. The generator never sweeps other
+calls' staging directories.
 
 The external MCP process runs with the user's filesystem permissions. Input
 and redirect checks are not an OS sandbox against another process replacing

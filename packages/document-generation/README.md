@@ -78,8 +78,10 @@ The server stages complete bytes in a private temporary directory next to the
 destination and creates the final filename using a hard link. Concurrent calls
 cannot replace an existing destination. Filesystems without hard-link support
 return a tool error. The server removes its temporary files after completion
-or failure and checks cancellation before publishing the output. A late
-cancellation may leave empty parent directories. A forced process kill can
+or failure and checks cancellation before publishing the output. If generation
+fails or is cancelled, the server also tries to remove the directories it
+created, deepest first. It leaves existing directories and any directory that
+now contains files in place. A forced process kill can
 leave a private `.qwen-docx-*` directory containing document data. Inspect
 leftovers only after stopping the server. The extension never deletes other
 calls' staging directories.

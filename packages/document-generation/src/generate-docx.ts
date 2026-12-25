@@ -12,6 +12,7 @@ import {
   open,
   realpath,
   rm,
+  rmdir,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { Document, HeadingLevel, Packer, Paragraph, Tab, TextRun } from 'docx';
@@ -197,27 +198,31 @@ export async function createDocxGenerator(workspacePath: string) {
     const parts = params.outputPath.split('/');
     const filename = parts.pop()!;
     let parent = root;
-    for (const part of parts) {
-      signal?.throwIfAborted();
-      const directory = path.join(parent, part);
-      try {
-        await mkdir(directory, { mode: 0o700 });
-      } catch (error) {
-        if (
-          !(
-            error instanceof Error &&
-            'code' in error &&
-            error.code === 'EEXIST'
-          )
-        )
-          throw error;
-      }
-      parent = await checkDirectory(root, directory);
-    }
-    const destination = path.join(parent, filename);
-    await checkDirectory(root, parent);
-    const temporaryDirectory = await mkdtemp(path.join(parent, '.qwen-docx-'));
+    const created: string[] = [];
+    let temporaryDirectory: string | undefined;
+    let published = false;
     try {
+      for (const part of parts) {
+        signal?.throwIfAborted();
+        const directory = path.join(parent, part);
+        try {
+          await mkdir(directory, { mode: 0o700 });
+          created.push(directory);
+        } catch (error) {
+          if (
+            !(
+              error instanceof Error &&
+              'code' in error &&
+              error.code === 'EEXIST'
+            )
+          )
+            throw error;
+        }
+        parent = await checkDirectory(root, directory);
+      }
+      const destination = path.join(parent, filename);
+      await checkDirectory(root, parent);
+      temporaryDirectory = await mkdtemp(path.join(parent, '.qwen-docx-'));
       const temporaryFile = path.join(temporaryDirectory, 'document.docx');
       const handle = await open(temporaryFile, 'wx', 0o600);
       try {
@@ -243,19 +248,32 @@ export async function createDocxGenerator(workspacePath: string) {
       signal?.throwIfAborted();
       // A hard link publishes complete bytes and atomically refuses EEXIST.
       await link(temporaryFile, destination);
+      published = true;
       return {
         resolvedPath: destination,
         mimeType: DOCX_MIME,
         sizeBytes: bytes.length,
       };
     } finally {
-      await rm(temporaryDirectory, { recursive: true, force: true }).catch(
-        () => {
-          process.stderr.write(
-            'Unable to remove the document temporary directory.\n',
-          );
-        },
-      );
+      if (temporaryDirectory) {
+        await rm(temporaryDirectory, { recursive: true, force: true }).catch(
+          () => {
+            process.stderr.write(
+              'Unable to remove the document temporary directory.\n',
+            );
+          },
+        );
+      }
+      if (!published) {
+        for (const directory of created.reverse()) {
+          try {
+            await rmdir(directory);
+          } catch {
+            // Another writer may now own content in this directory.
+            break;
+          }
+        }
+      }
     }
   };
 }
