@@ -1216,12 +1216,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public Map<String, Object> runContextCompression(String tenantId, String sessionId,
-            Map<String, Object> body) {
-        return prepareContextCompression(tenantId, sessionId, body).submit();
-    }
-
-    @Override
     public Map<String, Object> readContextCompression(String tenantId, String sessionId,
             String operationId) {
         reattachTakenOver(tenantId, sessionId);
@@ -1719,41 +1713,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean activateForWake(String tenantId, String sessionId) {
-        AttachmentKey key = attachmentKey(tenantId, sessionId);
-        HarnessSessionRef observed = attachments.get(key);
-        if (observed != null) {
-            // The caller reaches this verb only when the SQL wake fence
-            // shows no live writer, so a reference cached here is stale:
-            // a suspended Session's sealed writer leaves one behind
-            // until its owning path repairs it, and reporting "already
-            // attached" would strand the wake on the slow SQL scan.
-            // Remove exactly the observed reference and its marker; a
-            // concurrent load that published a newer attachment keeps
-            // it, and the recheck below then reports it attached. The
-            // management cache is published separately (a management-only
-            // load returns before the attachments publish), so its entries
-            // never alias the reference observed above: evict its own
-            // observed reference under the same per-key identity rule.
-            HarnessSessionRef observedManagement = mcpManagementAttachments.get(key);
-            removeAttachment(key, observed);
-            if (observedManagement != null) {
-                mcpManagementAttachments.remove(key, observedManagement);
-            }
-            if (attachments.containsKey(key)) {
-                return false;
-            }
-        }
-        // The relay verbs' new-work order: the Workspace checks, then a
-        // Session a prior control-plane process attached re-attaches
-        // through the takeover load, then the attachment itself.
-        requireReadyForNewWork(tenantId, sessionId, false);
-        reattachTakenOver(tenantId, sessionId);
-        attachment(tenantId, sessionId, true);
-        return true;
-    }
-
-    @Override
     public List<AttachedSession> attachedSessions() {
         return attachments.keySet().stream()
                 .map(key -> holderInstanceId == null
@@ -2171,7 +2130,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public void discardManagedRecovery(String tenantId, String sessionId) {
         // The recheck must ask the Broker again, not replay the snapshot the
         // park was decided on. Dropping the cached attachment forces the
-        // next load to re-read; a concurrent stream keeps its own ref.
+        // next load to re-read; an in-flight RPC keeps its own ref.
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         removeAttachment(key, attachments.get(key));
     }
@@ -2403,7 +2362,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
         // The snapshot of the takeover load that created the attachment is
         // handed out again only until its continue or cancel has been
-        // admitted; after that a re-entered Turn just resumes its stream.
+        // admitted; after that a re-entered Turn just resumes pushing events.
         return new Attachment(cached.getHarnessBootId(),
                 pendingRecovery.contains(key) ? HarnessSdkValues.recovery(cached.getRuntimeRecovery())
                         : null,
