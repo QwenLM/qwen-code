@@ -3874,7 +3874,11 @@ export function EnhancedTable({
       } ${isDragging ? styles.dragging : ''} ${fullscreen ? styles.fullscreenTable : ''}`}
     >
       <TooltipProvider delayDuration={300}>
-        <div className={styles.toolbar} data-selection-copy-ignore>
+        <div
+          key={`toolbar:${scope ?? ''}`}
+          className={styles.toolbar}
+          data-selection-copy-ignore
+        >
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -4036,7 +4040,6 @@ export function EnhancedTable({
             onToggleFreezeFirstColumn={toggleFreezeFirstColumnFromMenu}
           />
           <DropdownMenu
-            key={`density:${scope ?? ''}`}
             modal={false}
             onOpenChange={(open) => focusToolbarMenu(open, 'density')}
           >
@@ -4090,7 +4093,6 @@ export function EnhancedTable({
             </DropdownMenuContent>
           </DropdownMenu>
           <CustomColumnsPopover
-            key={`columns:${scope ?? ''}`}
             headers={table.headers}
             columnOrder={columnOrder}
             hiddenColumns={hiddenColumns}
@@ -4133,7 +4135,6 @@ export function EnhancedTable({
             </Button>
           )}
           <DropdownMenu
-            key={`copy:${scope ?? ''}`}
             modal={false}
             onOpenChange={(open) => focusToolbarMenu(open, 'copy')}
           >

@@ -386,6 +386,7 @@ test.describe('enhanced table fullscreen', () => {
   test('closes table dialogs when browser history leaves the chat @smoke', async ({
     page,
   }, testInfo) => {
+    test.setTimeout(120_000);
     await openFixture(page, testInfo, { theme: 'light' });
     const table = page.locator('[data-selection-copy-table]').first();
     const rail = page.locator('[data-web-shell-navigation-rail]');
@@ -420,6 +421,17 @@ test.describe('enhanced table fullscreen', () => {
       await expect(table).toBeVisible();
       await expect(firstCell).toHaveText('Item 80');
     }
+
+    await table
+      .getByRole('button', { name: 'Fullscreen', exact: true })
+      .hover();
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await expect(firstCell).toHaveText('Item 80');
 
     await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
     await expect(
