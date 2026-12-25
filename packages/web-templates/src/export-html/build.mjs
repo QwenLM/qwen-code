@@ -977,8 +977,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (component CSS 2,049,493).
 // Merging main 4fb659bc57a5 (review repository-context bound and related
 // web-shell UI) measures 2,184,712 injected JS bytes on Node 26.12.1
-// (component CSS 2,049,493). Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_712;
+// (component CSS 2,049,493).
+// Merging main d2ba5de42ff4 (review-specific OpenAI pool weights, delegated
+// sessions from Sources, undo toast, and inbox outcome feedback) measures
+// 2,185,230 injected JS bytes on Node 26.12.1. Re-track with the same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_185_230;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
