@@ -16,7 +16,15 @@ const base = '/daemon/inbox/agent/cases';
 const headers = { Authorization: 'Bearer test', 'x-gate': 'yes' };
 let dir: string;
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
-function setup() {
+function setup(
+  onDecision?: (decision?: {
+    caseId: string;
+    workspaceId: string;
+    correlationKey: string;
+    sessionId?: string;
+    choice?: string;
+  }) => void,
+) {
   dir = mkdtempSync(join(tmpdir(), 'cases-http-'));
   const access = { visible: true, revision: 1, offline: false };
   const store = createInboxCaseStore({
@@ -59,6 +67,7 @@ function setup() {
   app.use(express.json());
   registerInboxAgentCaseRoutes(app, {
     store,
+    ...(onDecision ? { onDecision } : {}),
     runtimeToken: 'test',
     strictGate: (req, res, next) => {
       if (req.get('x-gate')) next();
@@ -221,6 +230,18 @@ it('rejects stale approvals but allows cancel or retry, including held cases wit
   }).expect(200);
   expect(cancelled.body.state).toBe('cancelled');
 });
+it('reports explicit retry decisions with their workspace and correlation', async () => {
+  const seen: Array<Record<string, unknown> | undefined> = [];
+  const { post, body, id, store } = setup((decision) => seen.push(decision));
+  const expected = store.get(id).case;
+  await post({ revision: body.revision, choice: 'retry' }).expect(200);
+  expect(seen.at(-1)).toMatchObject({
+    caseId: id,
+    workspaceId: expected.workspaceId,
+    correlationKey: expected.correlationKey,
+    choice: 'retry',
+  });
+});
 it('only accepts scoped redirects and forces a new decision', async () => {
   const { post, body } = setup();
   await post({ ...body, sessionId: 'local' }).expect(400);
@@ -283,6 +304,46 @@ it('cancels stale proposals and human-review cases without a decision', async ()
     .send({ revision: human.revision, choice: 'cancel' })
     .expect(200)
     .expect((response) => expect(response.body.state).toBe('cancelled'));
+});
+
+it('keeps the baseline case wire shape without a manual flag', async () => {
+  const { http, id, store, signal } = setup();
+  const held = store.ingest(
+    {
+      ...signal,
+      event: { id: 'ready', version: 'a' },
+      source: { ...signal.source, pr: 1 },
+    },
+    'pr_ready_to_merge',
+  ).case;
+  expect(held).toMatchObject({ id, state: 'awaiting_user' });
+  const detail = await http.get(`${base}/${id}`).set(headers).expect(200);
+  const list = await http.get(base).set(headers).expect(200);
+  const cancelled = await http
+    .post(`${base}/${id}/decision`)
+    .set(headers)
+    .send({ revision: detail.body.case.revision, choice: 'cancel' })
+    .expect(200);
+  const baselineKeys = new Set([
+    'id',
+    'correlationKey',
+    'workspaceId',
+    'eventRefs',
+    'sessionId',
+    'policyIds',
+    'state',
+    'title',
+    'summary',
+    'revision',
+    'attempts',
+    'createdAt',
+    'updatedAt',
+    'decision',
+  ]);
+  for (const value of [detail.body.case, ...list.body.items, cancelled.body]) {
+    expect('manual' in value).toBe(false);
+    expect(Object.keys(value).every((key) => baselineKeys.has(key))).toBe(true);
+  }
 });
 
 it.each([
