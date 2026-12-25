@@ -441,6 +441,45 @@ it('moves focus to the stale notice when the snapshot expires', () => {
   }
 });
 
+it('does not deliver a stale focus handoff on a later commit', async () => {
+  const state = makePage();
+  const original = state.page.request;
+  const pending = Promise.withResolvers<Response>();
+  state.page.request = vi.fn((path: string, init?: RequestInit) =>
+    init?.method === 'POST' ? pending.promise : original(path, init),
+  ) as typeof state.page.request;
+  const view = render(
+    <I18nProvider language="zh-CN">
+      <button type="button">outside</button>
+      <UsageAnalysis id="usage" page={state.page} />
+    </I18nProvider>,
+  );
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '离开后不抢焦点' } });
+  act(() => field.focus());
+  fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
+  await screen.findByRole('button', { name: '取消' });
+  const outside = screen.getByRole('button', { name: 'outside' });
+  act(() => outside.focus());
+  pending.resolve(
+    Response.json({
+      content: [],
+      structuredContent: { title: '估算', summary: '仅示例' },
+    }),
+  );
+  await screen.findByRole('button', { name: '编辑问题' });
+  expect(document.activeElement).toBe(outside);
+  act(() => outside.blur());
+  expect(document.activeElement).toBe(document.body);
+  view.rerender(
+    <I18nProvider language="zh-CN">
+      <button type="button">outside</button>
+      <UsageAnalysis id="usage" page={state.page} />
+    </I18nProvider>,
+  );
+  expect(document.activeElement).toBe(document.body);
+});
+
 it('shows a specific clock-skew notice when timestamp is ahead without server calibration', () => {
   const { request } = setup(new Date(Date.now() + 10_000).toISOString());
   expect(screen.getByRole('status').textContent).toContain('时钟');

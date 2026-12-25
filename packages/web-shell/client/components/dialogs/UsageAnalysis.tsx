@@ -52,17 +52,20 @@ export function UsageAnalysis({
     if (view) setEditing(false);
   }, [view]);
   useLayoutEffect(() => {
-    const editor = section.current?.querySelector(
+    if (!section.current) return;
+    const editor = section.current.querySelector(
       'textarea',
     ) as HTMLElement | null;
-    if (focusEditor.current && editor) {
+    if (focusEditor.current) {
+      focusEditor.current = false;
+      if (!editor) return;
       editor.focus();
       lastFocused.current = editor;
-      focusEditor.current = false;
       return;
     }
     const previous = lastFocused.current;
     if (!previous || previous.isConnected) return;
+    lastFocused.current = null;
     const active = document.activeElement;
     if (active && active !== document.body) return;
     const target = collapsed
@@ -71,8 +74,8 @@ export function UsageAnalysis({
         ? statusMessage.current
         : busy
           ? cancelButton.current
-          : (section.current?.querySelector('textarea') as HTMLElement | null);
-    if (!target || !section.current?.contains(target)) return;
+          : editor;
+    if (!target || !section.current.contains(target)) return;
     target.focus();
     lastFocused.current = target;
   });
