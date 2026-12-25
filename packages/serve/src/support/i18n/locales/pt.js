@@ -7,6 +7,24 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'No modo automático, ler fora do espaço de trabalho requer aprovação manual.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'No modo automático, gravar fora do espaço de trabalho requer aprovação manual.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'No modo automático, executar comandos fora do espaço de trabalho requer aprovação manual.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'No modo automático, reescrever um commit requer aprovação manual.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'O modo automático já bloqueou esta mesma ação. Revise-a manualmente.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'O modo automático atingiu o limite de recusas consecutivas para esta ação{{detail}}. Revise-a manualmente.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'O modo automático atingiu o limite de recusas da sessão{{detail}}. Revise a ação manualmente.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'O modo automático não conseguiu classificar várias ações consecutivas. Revise esta ação manualmente.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'O modo automático não conseguiu classificar esta ação{{detail}}. Revise-a manualmente. Para continuar sem o classificador, recomendamos mudar para o modo padrão.',
   'Media upload failed. No video generation request was sent.':
     'Falha no envio da mídia. Nenhuma solicitação de geração de vídeo foi enviada.',
   'Video submission timed out.':

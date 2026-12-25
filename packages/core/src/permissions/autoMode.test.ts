@@ -867,6 +867,7 @@ describe('applyAutoModeDecision', () => {
     expect(capped.result).toMatchObject({
       kind: 'fallback',
       reason: 'consecutive_block',
+      detail: 'git reset --hard',
       requiresHumanDecision: true,
     });
   });
@@ -879,6 +880,7 @@ describe('applyAutoModeDecision', () => {
     expect(result.kind).toBe('fallback');
     if (result.kind === 'fallback') {
       expect(result.reason).toBe('classifier_unavailable');
+      expect(result.detail).toBe('timeout');
       expect(result.message).toContain('timeout');
     }
   });

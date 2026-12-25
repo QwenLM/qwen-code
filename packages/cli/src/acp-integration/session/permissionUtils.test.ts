@@ -339,6 +339,33 @@ describe('permissionUtils', () => {
     });
   });
 
+  it('tags only the AUTO guidance and keeps plain text for older clients', () => {
+    const message =
+      'Auto mode reached its session denial limit (reason). Review it manually.';
+    const content = buildPermissionRequestContent({
+      type: 'exec',
+      title: 'Run',
+      command: 'test',
+      rootCommand: 'test',
+      warnings: [message],
+      autoModeFallback: { reason: 'total_denial', message, detail: 'reason' },
+      onConfirm: async () => undefined,
+    });
+    expect(content).toEqual([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: message,
+          _meta: {
+            autoModeFallback: { reason: 'total_denial', detail: 'reason' },
+          },
+        },
+      },
+      { type: 'content', content: { type: 'text', text: message } },
+    ]);
+  });
+
   it('places classifier fallback guidance before other content', () => {
     const content = buildPermissionRequestContent({
       type: 'edit',

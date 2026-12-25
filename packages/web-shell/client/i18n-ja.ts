@@ -1302,6 +1302,24 @@ ${v.url}`
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '説明に失敗しました',
   'approval.reExplain': 'もう一度説明',
+  'approval.autoMode.external_read':
+    '自動モードでワークスペース外のファイルを読み取るには手動承認が必要です。',
+  'approval.autoMode.external_write':
+    '自動モードでワークスペース外に書き込むには手動承認が必要です。',
+  'approval.autoMode.external_directory':
+    '自動モードでワークスペース外でコマンドを実行するには手動承認が必要です。',
+  'approval.autoMode.safety_check':
+    '自動モードでコミットを書き換えるには手動承認が必要です。',
+  'approval.autoMode.classifier_blocked_retry':
+    '自動モードで以前に同じ操作がブロックされました。手動で確認してください。',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `自動モードでこの操作の連続拒否回数が上限に達しました${vars?.['detail'] ?? ''}。手動で確認してください。`,
+  'approval.autoMode.total_denial': (vars) =>
+    `自動モードでこのセッションの拒否回数が上限に達しました${vars?.['detail'] ?? ''}。手動で確認してください。`,
+  'approval.autoMode.consecutive_unavailable':
+    '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。`,
   'approval.option.allowOnce': 'はい、1 回のみ許可',
   'approval.option.approvalScopes': '承認オプション',
   'approval.option.allowOnceAndSwitchToDefault':

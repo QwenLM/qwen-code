@@ -1323,6 +1323,28 @@ export const ZH: Messages = {
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '解释失败',
   'approval.reExplain': '重新解释',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'approval.autoMode.external_read':
+          '在自动模式下，读取工作区外的文件需要手动批准。',
+        'approval.autoMode.external_write':
+          '在自动模式下，写入工作区外的文件需要手动批准。',
+        'approval.autoMode.external_directory':
+          '在自动模式下，在工作区外执行命令需要手动批准。',
+        'approval.autoMode.safety_check':
+          '在自动模式下，改写提交需要手动批准。',
+        'approval.autoMode.classifier_blocked_retry':
+          '自动模式之前已拦截过此操作。请手动审核。',
+        'approval.autoMode.consecutive_block': (vars) =>
+          `自动模式连续拒绝此操作的次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.total_denial': (vars) =>
+          `自动模式在本次会话中的拒绝次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.consecutive_unavailable':
+          '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
+        'approval.autoMode.classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+      }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',
   'approval.option.allowOnceAndSwitchToDefault': '允许一次并切换到默认模式',

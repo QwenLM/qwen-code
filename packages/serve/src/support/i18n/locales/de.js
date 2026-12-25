@@ -8,6 +8,24 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'Im Automatikmodus muss das Lesen außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'Im Automatikmodus muss das Schreiben außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'Im Automatikmodus müssen Befehle außerhalb des Arbeitsbereichs manuell genehmigt werden.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'Im Automatikmodus muss das Umschreiben eines Commits manuell genehmigt werden.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Der Automatikmodus hat genau diese Aktion bereits blockiert. Bitte manuell prüfen.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Das Limit aufeinanderfolgender Ablehnungen für diese Aktion wurde im Automatikmodus erreicht{{detail}}. Bitte manuell prüfen.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Das Sitzungslimit für Ablehnungen wurde im Automatikmodus erreicht{{detail}}. Bitte manuell prüfen.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Der Automatikmodus konnte mehrere Aktionen in Folge nicht klassifizieren. Bitte prüfen Sie diese Aktion manuell.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'Der Automatikmodus konnte diese Aktion nicht klassifizieren{{detail}}. Bitte manuell prüfen. Um ohne Klassifikator fortzufahren, empfehlen wir den Wechsel in den Standardmodus.',
   'Media upload failed. No video generation request was sent.':
     'Medien-Upload fehlgeschlagen. Es wurde keine Anfrage zur Videogenerierung gesendet.',
   'Video submission timed out.':

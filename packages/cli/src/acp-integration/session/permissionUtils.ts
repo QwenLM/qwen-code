@@ -19,6 +19,7 @@ import {
   uniqueQuestionOptions,
 } from './ask-user-elicitation.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { isStandardAutoModeMessage } from '../../i18n/auto-mode.js';
 
 const basicPermissionOptions = [
   {
@@ -161,11 +162,15 @@ export function buildPermissionRequestContent(
   const content: ToolCallContent[] = [];
 
   if (confirmation.autoModeFallback) {
+    const { reason, message, detail } = confirmation.autoModeFallback;
     content.push({
       type: 'content',
       content: {
         type: 'text',
-        text: confirmation.autoModeFallback.message,
+        text: message,
+        ...(isStandardAutoModeMessage(confirmation.autoModeFallback) && {
+          _meta: { autoModeFallback: { reason, detail } },
+        }),
       },
     });
   }

@@ -15581,6 +15581,7 @@ export class Session implements SessionContext {
               autoModeFallback = {
                 reason: outcome.reason,
                 message: outcome.message,
+                detail: outcome.detail,
               };
             }
 
@@ -15760,6 +15761,7 @@ export class Session implements SessionContext {
                 confirmationDetails,
                 autoModeFallback.reason,
                 autoModeFallback.message,
+                autoModeFallback.detail,
               );
             }
 
@@ -16135,6 +16137,7 @@ export class Session implements SessionContext {
                             confirmationDetails,
                             autoModeFallback.reason,
                             autoModeFallback.message,
+                            autoModeFallback.detail,
                           );
                       }
                       hookHandled = false;

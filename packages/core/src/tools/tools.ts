@@ -1326,6 +1326,7 @@ export interface AutoModeFallbackConfirmation {
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
   message: string;
+  detail?: string;
 }
 
 export type ToolCallConfirmationDetails = (
