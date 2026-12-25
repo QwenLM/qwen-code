@@ -5,6 +5,7 @@
  */
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { getSwarmMemberColor } from './swarm-helpers';
@@ -184,15 +185,18 @@ export function SwarmBoardTab({
   return (
     <>
       <div className={styles.toolbar} data-testid="swarm-board-toolbar">
-        <input
-          type="search"
-          className={styles.searchInput}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('swarm.board.searchPlaceholder')}
-          aria-label={t('swarm.board.searchPlaceholder')}
-          data-testid="swarm-board-search"
-        />
+        <div className={styles.searchField}>
+          <SearchIcon className={styles.searchFieldIcon} aria-hidden="true" />
+          <input
+            type="search"
+            className={styles.searchInput}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('swarm.board.searchPlaceholder')}
+            aria-label={t('swarm.board.searchPlaceholder')}
+            data-testid="swarm-board-search"
+          />
+        </div>
 
         <select
           className={styles.filterSelect}
@@ -299,6 +303,8 @@ export function SwarmBoardTab({
                       ? styles.boardPostHighlighted
                       : ''
                   }`}
+                  style={{ borderLeftColor: color }}
+                  data-kind={post.kind ?? 'post'}
                   data-testid={`swarm-board-post-${post.seq}`}
                   data-highlighted={
                     highlightedSeq === post.seq ? 'true' : undefined

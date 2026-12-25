@@ -5,7 +5,13 @@
  */
 
 import { useMemo, useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import {
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  SearchIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   getSwarmMemberColor,
@@ -97,6 +103,13 @@ export function SwarmMembersTab({
             <span
               className={styles.avatarCircle}
               style={{ backgroundColor: color }}
+              data-pulse={
+                member.awaitingApproval
+                  ? 'attention'
+                  : member.state === 'working'
+                    ? 'working'
+                    : undefined
+              }
               aria-hidden="true"
             >
               {member.name.slice(0, 1).toUpperCase()}
@@ -141,21 +154,28 @@ export function SwarmMembersTab({
         )}
 
         <div className={styles.memberMetaRow}>
-          {member.model && <span>{member.model}</span>}
-          <span className={styles.workspaceTag}>
-            {t(`swarm.members.workspace.${member.workspaceMode}`)}
-          </span>
-          <span>
-            {latestPost
-              ? t('swarm.members.latestSeq', { seq: latestPost.seq })
-              : member.lastPostSeq > 0
-                ? t('swarm.members.latestSeq', { seq: member.lastPostSeq })
-                : t('swarm.members.noPosts')}
-          </span>
-          <span>
+          <div className={styles.memberMetaLeft}>
+            {member.model && <span>{member.model}</span>}
+            <span className={styles.workspaceTag}>
+              {t(`swarm.members.workspace.${member.workspaceMode}`)}
+            </span>
+            <span>
+              {latestPost
+                ? t('swarm.members.latestSeq', { seq: latestPost.seq })
+                : member.lastPostSeq > 0
+                  ? t('swarm.members.latestSeq', { seq: member.lastPostSeq })
+                  : t('swarm.members.noPosts')}
+            </span>
+          </div>
+          <span className={styles.memberActionHint}>
             {canOpenConv
               ? t('swarm.members.openConversation')
               : t('swarm.members.filterBoard')}
+            {canOpenConv ? (
+              <ArrowUpRightIcon size={11} aria-hidden="true" />
+            ) : (
+              <ArrowRightIcon size={11} aria-hidden="true" />
+            )}
           </span>
         </div>
       </button>
@@ -171,15 +191,18 @@ export function SwarmMembersTab({
   return (
     <>
       <div className={styles.toolbar}>
-        <input
-          type="search"
-          className={styles.searchInput}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('swarm.members.searchPlaceholder')}
-          aria-label={t('swarm.members.searchPlaceholder')}
-          data-testid="swarm-members-search"
-        />
+        <div className={styles.searchField}>
+          <SearchIcon className={styles.searchFieldIcon} aria-hidden="true" />
+          <input
+            type="search"
+            className={styles.searchInput}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('swarm.members.searchPlaceholder')}
+            aria-label={t('swarm.members.searchPlaceholder')}
+            data-testid="swarm-members-search"
+          />
+        </div>
       </div>
 
       {!hasAnyVisible ? (
@@ -195,6 +218,7 @@ export function SwarmMembersTab({
                 <span className={styles.sectionEyebrow}>
                   {t('swarm.members.tierCoordinator')}
                 </span>
+                <span className={styles.sectionRuleLine} aria-hidden="true" />
                 <span className={styles.subtleMeta}>
                   {projected.totals.coordinator}
                 </span>
@@ -214,6 +238,7 @@ export function SwarmMembersTab({
                 <span className={styles.sectionEyebrow}>
                   {t('swarm.members.tierActive')}
                 </span>
+                <span className={styles.sectionRuleLine} aria-hidden="true" />
                 <span
                   className={styles.subtleMeta}
                   data-testid="swarm-tier-active-count"
@@ -236,6 +261,7 @@ export function SwarmMembersTab({
                 <span className={styles.sectionEyebrow}>
                   {t('swarm.members.tierStandingBy')}
                 </span>
+                <span className={styles.sectionRuleLine} aria-hidden="true" />
                 <span
                   className={styles.subtleMeta}
                   data-testid="swarm-tier-standing-by-count"
@@ -269,6 +295,7 @@ export function SwarmMembersTab({
                   )}
                   <span>{t('swarm.members.tierRetired')}</span>
                 </button>
+                <span className={styles.sectionRuleLine} aria-hidden="true" />
                 <span className={styles.subtleMeta}>
                   {projected.totals.retired}
                 </span>

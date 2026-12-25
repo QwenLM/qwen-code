@@ -548,20 +548,36 @@ export function SwarmGraphTab({
                   >
                     <polygon
                       points={hexPoints(pos.x, pos.y, r)}
-                      fill="var(--background)"
+                      fill={
+                        cluster.isCenter
+                          ? 'color-mix(in srgb, var(--status-running-fg) 6%, var(--background))'
+                          : 'var(--background)'
+                      }
                       stroke={
                         isSelected
                           ? 'var(--status-running-fg)'
-                          : 'var(--border)'
+                          : cluster.isCenter
+                            ? 'color-mix(in srgb, var(--status-running-fg) 42%, var(--border))'
+                            : 'var(--border)'
                       }
-                      strokeWidth={isSelected ? '2.5' : '1.5'}
+                      strokeWidth={isSelected ? '2.4' : '1.4'}
+                      strokeLinejoin="round"
+                    />
+                    <polygon
+                      points={hexPoints(pos.x, pos.y, r - 4.5)}
+                      fill="none"
+                      stroke="color-mix(in srgb, var(--foreground) 7%, transparent)"
+                      strokeWidth="0.9"
+                      strokeLinejoin="round"
                     />
                     {dashDone > 0 && (
                       <polygon
                         points={hexPoints(pos.x, pos.y, r)}
                         fill="none"
                         stroke="var(--status-done-fg)"
-                        strokeWidth="3"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                         strokeDasharray={`${dashDone.toFixed(1)} ${perim.toFixed(1)}`}
                       />
                     )}
@@ -816,10 +832,19 @@ export function SwarmGraphTab({
                       <circle
                         cx={pos.x}
                         cy={pos.y}
-                        r="18"
+                        r="21.5"
+                        fill="none"
+                        stroke={node.color}
+                        strokeOpacity={node.inactive ? 0.14 : 0.28}
+                        strokeWidth="1.5"
+                      />
+                      <circle
+                        cx={pos.x}
+                        cy={pos.y}
+                        r="17.5"
                         fill={node.color}
-                        stroke="var(--card)"
-                        strokeWidth="2"
+                        stroke="var(--background)"
+                        strokeWidth="2.2"
                       />
                       <text
                         x={pos.x}

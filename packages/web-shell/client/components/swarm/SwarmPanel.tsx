@@ -238,11 +238,13 @@ export function SwarmPanel({
 
   return (
     <div className={styles.panel} data-testid="swarm-panel">
-      <header className={styles.headerCard}>
+      <header className={styles.headerCard} data-health={connectionHealth}>
         <div className={styles.headerTop}>
           <div className={styles.headerIdentity}>
             <div className={styles.eyebrowRow}>
-              <HexagonIcon size={13} aria-hidden="true" />
+              <span className={styles.emblemBadge} aria-hidden="true">
+                <HexagonIcon size={12} />
+              </span>
               <span className={styles.eyebrow}>{t('swarm.eyebrow')}</span>
             </div>
             <h2 className={styles.swarmTitle} data-testid="swarm-title">
@@ -349,50 +351,52 @@ export function SwarmPanel({
         </button>
       </div>
 
-      {loading && !snapshot ? (
-        <div className={styles.emptyCard} role="status">
-          {t('swarm.loading')}
-        </div>
-      ) : !snapshot ? (
-        <div className={styles.emptyCard} role="status">
-          {t('swarm.notFound')}
-        </div>
-      ) : activeTab === 'overview' ? (
-        <SwarmOverviewTab
-          snapshot={snapshot}
-          selectedMember={selectedOverviewMember}
-          onSelectMember={setSelectedOverviewMember}
-          onJumpToPost={handleJumpToPost}
-        />
-      ) : activeTab === 'board' ? (
-        <SwarmBoardTab
-          posts={snapshot.posts}
-          members={snapshot.members}
-          head={snapshot.head}
-          lastSeenHead={lastSeenHead}
-          onMarkCaughtUp={setLastSeenHead}
-          fromFilter={boardFromFilter}
-          onFromFilterChange={setBoardFromFilter}
-          jumpTargetSeq={boardJumpTargetSeq}
-          onJumpHandled={() => setBoardJumpTargetSeq(null)}
-        />
-      ) : activeTab === 'members' ? (
-        <SwarmMembersTab
-          snapshot={snapshot}
-          sessionId={sessionId}
-          workspaceCwd={workspaceCwd}
-          onOpenMemberSession={onOpenMemberSession}
-          onFilterBoardByMember={handleFilterBoardByMember}
-        />
-      ) : (
-        <SwarmGraphTab
-          snapshot={snapshot}
-          sessionId={sessionId}
-          workspaceCwd={workspaceCwd}
-          onOpenMemberSession={onOpenMemberSession}
-          onFilterBoardByMember={handleFilterBoardByMember}
-        />
-      )}
+      <div key={activeTab} className={styles.tabBody}>
+        {loading && !snapshot ? (
+          <div className={styles.emptyCard} role="status">
+            {t('swarm.loading')}
+          </div>
+        ) : !snapshot ? (
+          <div className={styles.emptyCard} role="status">
+            {t('swarm.notFound')}
+          </div>
+        ) : activeTab === 'overview' ? (
+          <SwarmOverviewTab
+            snapshot={snapshot}
+            selectedMember={selectedOverviewMember}
+            onSelectMember={setSelectedOverviewMember}
+            onJumpToPost={handleJumpToPost}
+          />
+        ) : activeTab === 'board' ? (
+          <SwarmBoardTab
+            posts={snapshot.posts}
+            members={snapshot.members}
+            head={snapshot.head}
+            lastSeenHead={lastSeenHead}
+            onMarkCaughtUp={setLastSeenHead}
+            fromFilter={boardFromFilter}
+            onFromFilterChange={setBoardFromFilter}
+            jumpTargetSeq={boardJumpTargetSeq}
+            onJumpHandled={() => setBoardJumpTargetSeq(null)}
+          />
+        ) : activeTab === 'members' ? (
+          <SwarmMembersTab
+            snapshot={snapshot}
+            sessionId={sessionId}
+            workspaceCwd={workspaceCwd}
+            onOpenMemberSession={onOpenMemberSession}
+            onFilterBoardByMember={handleFilterBoardByMember}
+          />
+        ) : (
+          <SwarmGraphTab
+            snapshot={snapshot}
+            sessionId={sessionId}
+            workspaceCwd={workspaceCwd}
+            onOpenMemberSession={onOpenMemberSession}
+            onFilterBoardByMember={handleFilterBoardByMember}
+          />
+        )}
+      </div>
     </div>
   );
 }

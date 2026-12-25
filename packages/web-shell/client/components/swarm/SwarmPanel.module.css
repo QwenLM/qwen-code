@@ -4,62 +4,118 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/* ── Swarm Mission Console ────────────────────────────────────────────────
+ * Precision telemetry layout anchored to Web Shell semantic tokens.
+ * Uses hairline hierarchy, left-rail semantic accents, and subtle atmospheric
+ * depth rather than nested bordered boxes.
+ */
+
 .panel {
+  --swarm-surface-1: color-mix(in srgb, var(--card) 92%, var(--background));
+  --swarm-surface-2: color-mix(
+    in srgb,
+    var(--secondary) 62%,
+    var(--background)
+  );
+  --swarm-hairline: color-mix(in srgb, var(--border) 78%, transparent);
+  --swarm-hairline-strong: color-mix(
+    in srgb,
+    var(--foreground) 16%,
+    var(--border)
+  );
+  --swarm-accent-live: var(--status-done-fg, #10b981);
+  --swarm-accent-run: var(--status-running-fg, #3b82f6);
+  --swarm-accent-warn: var(--status-attention-fg, #f59e0b);
+  --swarm-accent-err: var(--status-error-fg, var(--destructive));
+
   display: flex;
   min-height: 100%;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px;
+  gap: 0;
+  padding: 0;
   color: var(--foreground);
+  background: var(--background);
 }
 
+/* ── Masthead ────────────────────────────────────────────────────────────── */
+
 .headerCard {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 13px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--swarm-hairline);
+  background:
+    radial-gradient(
+      120% 140% at 100% 0%,
+      color-mix(in srgb, var(--swarm-accent-live) 9%, transparent) 0%,
+      transparent 60%
+    ),
+    var(--background);
+}
+
+.headerCard[data-health='reconnecting'] {
+  background:
+    radial-gradient(
+      120% 140% at 100% 0%,
+      color-mix(in srgb, var(--swarm-accent-warn) 12%, transparent) 0%,
+      transparent 60%
+    ),
+    var(--background);
 }
 
 .headerTop {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .headerIdentity {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .eyebrowRow {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.emblemBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--swarm-accent-run) 14%, transparent);
+  color: var(--swarm-accent-run);
+  flex: none;
 }
 
 .eyebrow {
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 600;
-  letter-spacing: 0.05em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
 .swarmTitle {
   margin: 0;
   font-size: var(
-    --web-shell-text-lg,
-    calc(16px * var(--web-shell-font-scale, 1))
+    --web-shell-text-md,
+    calc(15px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: -0.015em;
   line-height: 1.3;
   word-break: break-word;
 }
@@ -69,71 +125,103 @@
   align-items: center;
   gap: 6px;
   flex: none;
+  padding-top: 2px;
 }
 
 .connectionPill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 3px 9px;
-  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   border-radius: 999px;
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 600;
+  font-weight: 650;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
 .connectionPill[data-health='live'] {
-  color: var(--status-done-fg);
-  background: color-mix(in srgb, var(--status-done-fg) 10%, transparent);
+  color: var(--swarm-accent-live);
+  background: color-mix(in srgb, var(--swarm-accent-live) 10%, transparent);
 }
 
 .connectionPill[data-health='reconnecting'] {
-  color: var(--status-attention-fg);
-  background: color-mix(in srgb, var(--status-attention-fg) 12%, transparent);
+  color: var(--swarm-accent-warn);
+  background: color-mix(in srgb, var(--swarm-accent-warn) 12%, transparent);
 }
 
 .connectionDot {
-  width: 7px;
-  height: 7px;
+  position: relative;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: currentColor;
   flex: none;
+}
+
+.connectionPill[data-health='live'] .connectionDot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  opacity: 0;
+  animation: swarm-beacon-pulse 2.2s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+@keyframes swarm-beacon-pulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.65;
+  }
+  70%,
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
 }
 
 .refreshButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
-  color: var(--foreground);
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
 }
 
 .refreshButton:hover:not(:disabled) {
   background: var(--accent);
+  color: var(--foreground);
+  border-color: var(--swarm-hairline-strong);
 }
 
 .refreshButton:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 
 .refreshButton svg {
-  width: 13px;
-  height: 13px;
+  width: 12.5px;
+  height: 12.5px;
 }
 
 .spinning {
-  animation: swarm-panel-spin 900ms linear infinite;
+  animation: swarm-panel-spin 800ms linear infinite;
 }
 
 @keyframes swarm-panel-spin {
@@ -149,11 +237,10 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 11px;
-  border: 1px solid
-    color-mix(in srgb, var(--status-attention-fg) 32%, var(--border));
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--status-attention-fg) 10%, var(--card));
+  padding: 8px 10px;
+  border-left: 2.5px solid var(--swarm-accent-warn);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--swarm-accent-warn) 10%, transparent);
   color: var(--foreground);
   font-size: var(
     --web-shell-text-xs,
@@ -163,43 +250,64 @@
 }
 
 .noticeBanner svg {
-  width: 14px;
-  height: 14px;
+  width: 13.5px;
+  height: 13.5px;
   flex: none;
   margin-top: 2px;
-  color: var(--status-attention-fg);
+  color: var(--swarm-accent-warn);
 }
+
+/* ── Navigation Tabs ─────────────────────────────────────────────────────── */
 
 .tabBar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--secondary);
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--swarm-hairline);
+  background: var(--background);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabBar::-webkit-scrollbar {
+  display: none;
 }
 
 .tabButton {
+  position: relative;
   display: inline-flex;
-  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  min-width: 72px;
-  height: 30px;
-  padding: 0 8px;
+  gap: 6px;
+  padding: 9px 10px;
   border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
   background: transparent;
   color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 600;
-  cursor: pointer;
+  font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.tabButton::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--foreground);
+  transform: scaleX(0);
+  opacity: 0;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 160ms ease;
 }
 
 .tabButton:hover {
@@ -207,56 +315,93 @@
 }
 
 .tabButton[aria-selected='true'] {
-  background: var(--card);
   color: var(--foreground);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+  font-weight: 650;
+}
+
+.tabButton[aria-selected='true']::after {
+  transform: scaleX(1);
+  opacity: 1;
 }
 
 .tabCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--swarm-surface-2);
   color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.tabButton[aria-selected='true'] .tabCount {
+  background: color-mix(in srgb, var(--foreground) 11%, transparent);
+  color: var(--foreground);
+}
+
+/* ── Main Tab Viewport ───────────────────────────────────────────────────── */
+
+.tabBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 16px 20px;
+  animation: swarm-fade-up 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes swarm-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Shared Section Structure ────────────────────────────────────────────── */
+
+.sectionBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
 
 .sectionCard {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
+  gap: 10px;
+  padding: 12px 13px;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 10px;
+  background: var(--swarm-surface-1);
 }
 
-.sectionEyebrow {
-  color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(10px * var(--web-shell-font-scale, 1))
-  );
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.goalTitle {
-  margin: 0;
-  font-size: var(
-    --web-shell-text-sm,
-    calc(14px * var(--web-shell-font-scale, 1))
-  );
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.goalSummary {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  line-height: 1.45;
+.heroCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 10px;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--secondary) 45%, transparent) 0%,
+      transparent 100%
+    ),
+    var(--swarm-surface-1);
 }
 
 .sectionHeaderRow {
@@ -266,93 +411,139 @@
   gap: 8px;
 }
 
+.sectionRuleHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sectionRuleLine {
+  flex: 1;
+  height: 1px;
+  background: var(--swarm-hairline);
+}
+
+.sectionEyebrow {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 700;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .sectionTitle {
   margin: 0;
   font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    --web-shell-text-sm,
+    calc(12.5px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--foreground);
 }
 
 .subtleMeta {
   color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
   font-variant-numeric: tabular-nums;
 }
 
-.statePill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-radius: 999px;
+.goalTitle {
+  margin: 0;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.goalSummary {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.emptyCard {
+  padding: 20px 14px;
+  border: 1px dashed var(--swarm-hairline-strong);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: center;
+  line-height: 1.5;
+}
+
+/* ── Progress Track & Metrics ────────────────────────────────────────────── */
+
+.progressHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.progressPct {
+  font-family: var(--font-mono, monospace);
   font-size: var(
     --web-shell-text-xs,
     calc(11px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.statePill[data-tone='live'] {
-  color: var(--status-running-fg);
-  background: color-mix(in srgb, var(--status-running-fg) 10%, transparent);
-}
-
-.statePill[data-tone='done'] {
-  color: var(--status-done-fg);
-  background: color-mix(in srgb, var(--status-done-fg) 10%, transparent);
-}
-
-.statePill[data-tone='attention'] {
-  color: var(--status-attention-fg);
-  background: color-mix(in srgb, var(--status-attention-fg) 12%, transparent);
-}
-
-.statePill[data-tone='error'] {
-  color: var(--status-error-fg, var(--destructive));
-  background: color-mix(
-    in srgb,
-    var(--status-error-fg, var(--destructive)) 12%,
-    transparent
-  );
-}
-
-.statePill[data-tone='idle'] {
-  color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--muted-foreground) 10%, transparent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
 }
 
 .progressTrack {
   display: flex;
-  height: 7px;
+  width: 100%;
+  height: 5px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--secondary);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  gap: 1.5px;
 }
 
 .progressFillDone {
   display: block;
   height: 100%;
-  background: var(--status-done-fg);
+  border-radius: 999px;
+  background: var(--swarm-accent-live);
+  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .progressFillReview {
   display: block;
   height: 100%;
-  background: var(--status-attention-fg);
+  border-radius: 999px;
+  background: var(--swarm-accent-warn);
+  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .progressFillRunning {
   display: block;
   height: 100%;
-  background: var(--status-running-fg);
+  border-radius: 999px;
+  background: var(--swarm-accent-run);
+  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .metricsRow {
@@ -364,43 +555,65 @@
 .metricChip {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--secondary);
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
+    --web-shell-text-3xs,
     calc(11px * var(--web-shell-font-scale, 1))
   );
   font-variant-numeric: tabular-nums;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .metricChip[data-tone='attention'] {
-  color: var(--status-attention-fg);
+  color: var(--swarm-accent-warn);
 }
 
 .metricChip[data-tone='error'] {
-  color: var(--status-error-fg, var(--destructive));
+  color: var(--swarm-accent-err);
 }
 
+/* ── Active Focus ("Running Now") ────────────────────────────────────────── */
+
 .runningList,
-.threadList,
-.boardList,
 .memberList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .runningItem {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 9px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  padding: 9px 11px;
+  border: 1px solid var(--swarm-hairline);
+  border-left: 3px solid var(--swarm-accent-run);
+  border-radius: 8px;
+  background: var(--swarm-surface-1);
+  transition: border-color 150ms ease;
+}
+
+.runningItem[data-tone='attention'] {
+  border-left-color: var(--swarm-accent-warn);
+  background: color-mix(
+    in srgb,
+    var(--swarm-accent-warn) 4%,
+    var(--swarm-surface-1)
+  );
+}
+
+.runningItem[data-tone='error'] {
+  border-left-color: var(--swarm-accent-err);
+  background: color-mix(
+    in srgb,
+    var(--swarm-accent-err) 4%,
+    var(--swarm-surface-1)
+  );
 }
 
 .runningItemTop {
@@ -414,7 +627,7 @@
 .itemTitle {
   font-size: var(
     --web-shell-text-sm,
-    calc(13px * var(--web-shell-font-scale, 1))
+    calc(12.5px * var(--web-shell-font-scale, 1))
   );
   font-weight: 600;
   line-height: 1.35;
@@ -426,9 +639,9 @@
   color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    calc(11.5px * var(--web-shell-font-scale, 1))
   );
-  line-height: 1.4;
+  line-height: 1.45;
   word-break: break-word;
 }
 
@@ -443,44 +656,67 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 7px;
+  padding: 1.5px 7px;
   border-radius: 999px;
-  background: var(--secondary);
+  background: var(--swarm-surface-2);
   color: var(--foreground);
   font-size: var(
-    --web-shell-text-xs,
+    --web-shell-text-3xs,
     calc(11px * var(--web-shell-font-scale, 1))
   );
   font-weight: 500;
 }
 
 .avatarDot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   flex: none;
 }
 
 .avatarCircle {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   color: #fff;
   font-size: 11px;
   font-weight: 700;
+  letter-spacing: -0.02em;
   flex: none;
+}
+
+.avatarCircle[data-pulse='working'] {
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--swarm-accent-run) 36%, transparent);
+}
+
+.avatarCircle[data-pulse='attention'] {
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--swarm-accent-warn) 45%, transparent);
+}
+
+/* ── Workstream Threads (Unified Hairline Accordion) ─────────────────────── */
+
+.threadList {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 10px;
+  background: var(--swarm-surface-1);
+  overflow: hidden;
 }
 
 .threadCard {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
-  overflow: hidden;
+}
+
+.threadCard + .threadCard {
+  border-top: 1px solid var(--swarm-hairline);
 }
 
 .threadToggle {
@@ -488,17 +724,18 @@
   width: 100%;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   padding: 9px 11px;
   border: 0;
   background: transparent;
   color: var(--foreground);
-  text-align: start;
+  text-align: left;
   cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
 .threadToggle:hover {
-  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
 .threadMain {
@@ -513,11 +750,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .threadChevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   color: var(--muted-foreground);
   flex: none;
 }
@@ -525,7 +763,7 @@
 .threadName {
   font-size: var(
     --web-shell-text-sm,
-    calc(13px * var(--web-shell-font-scale, 1))
+    calc(12.5px * var(--web-shell-font-scale, 1))
   );
   font-weight: 600;
   overflow: hidden;
@@ -542,32 +780,75 @@
 
 .threadRatio {
   color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
   font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
 }
 
 .threadItems {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 11px 10px;
-  border-top: 1px solid var(--border);
-  background: var(--card);
+  gap: 7px;
+  padding: 8px 12px 11px 22px;
+  border-top: 1px solid var(--swarm-hairline);
+  background: color-mix(in srgb, var(--background) 60%, transparent);
 }
 
 .threadWorkItem {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 7px 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--background);
+  padding-left: 10px;
+  border-left: 1.5px solid var(--swarm-hairline-strong);
 }
+
+/* ── Status Pills ────────────────────────────────────────────────────────── */
+
+.statePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.statePill[data-tone='done'] {
+  color: var(--swarm-accent-live);
+  background: color-mix(in srgb, var(--swarm-accent-live) 12%, transparent);
+}
+
+.statePill[data-tone='live'] {
+  color: var(--swarm-accent-run);
+  background: color-mix(in srgb, var(--swarm-accent-run) 12%, transparent);
+}
+
+.statePill[data-tone='attention'] {
+  color: var(--swarm-accent-warn);
+  background: color-mix(in srgb, var(--swarm-accent-warn) 14%, transparent);
+}
+
+.statePill[data-tone='error'] {
+  color: var(--swarm-accent-err);
+  background: color-mix(in srgb, var(--swarm-accent-err) 14%, transparent);
+}
+
+.statePill[data-tone='idle'] {
+  color: var(--muted-foreground);
+  background: var(--swarm-surface-2);
+}
+
+/* ── Coordinator Dispatch & Team Filter Chips ────────────────────────────── */
 
 .teamStrip {
   display: flex;
@@ -580,9 +861,9 @@
   flex-direction: column;
   gap: 5px;
   padding: 9px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  border-left: 2.5px solid var(--swarm-hairline-strong);
+  border-radius: 0 8px 8px 0;
+  background: var(--swarm-surface-2);
 }
 
 .coordinatorHeader {
@@ -601,32 +882,38 @@
 .memberFilterChip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--border);
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--swarm-hairline);
   border-radius: 999px;
-  background: var(--background);
-  color: var(--foreground);
+  background: transparent;
+  color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    calc(11.5px * var(--web-shell-font-scale, 1))
   );
   font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
 
 .memberFilterChip:hover {
   background: var(--accent);
+  color: var(--foreground);
 }
 
 .memberFilterChip[aria-pressed='true'] {
-  border-color: var(--foreground);
-  background: var(--secondary);
-  font-weight: 600;
+  border-color: color-mix(in srgb, var(--foreground) 35%, transparent);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: var(--foreground);
+  font-weight: 650;
 }
 
-/* Board tab */
+/* ── Toolbars & Filter Controls ──────────────────────────────────────────── */
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -634,32 +921,59 @@
   gap: 6px;
 }
 
-.searchInput {
-  flex: 1 1 150px;
+.searchField {
+  position: relative;
+  display: flex;
+  flex: 1 1 140px;
   min-width: 120px;
+  align-items: center;
+}
+
+.searchFieldIcon {
+  position: absolute;
+  left: 9px;
+  width: 12.5px;
+  height: 12.5px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+
+.searchInput {
+  width: 100%;
   height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  padding: 0 9px 0 28px;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 8px;
+  background: var(--swarm-surface-1);
   color: var(--foreground);
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
+  outline: none;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.searchInput:focus {
+  border-color: var(--swarm-accent-run);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--swarm-accent-run) 16%, transparent);
 }
 
 .filterSelect {
   height: 30px;
   padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 8px;
+  background: var(--swarm-surface-1);
   color: var(--foreground);
   font-size: var(
     --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    calc(11.5px * var(--web-shell-font-scale, 1))
   );
+  cursor: pointer;
 }
 
 .toggleButton {
@@ -667,42 +981,76 @@
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  padding: 0 10px;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 8px;
+  background: transparent;
   color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    calc(11.5px * var(--web-shell-font-scale, 1))
   );
   font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.toggleButton:hover {
+  background: var(--accent);
+  color: var(--foreground);
 }
 
 .toggleButton[aria-pressed='true'] {
-  border-color: var(--status-running-fg);
-  background: color-mix(in srgb, var(--status-running-fg) 12%, transparent);
-  color: var(--status-running-fg);
+  border-color: color-mix(in srgb, var(--swarm-accent-run) 40%, transparent);
+  background: color-mix(in srgb, var(--swarm-accent-run) 12%, transparent);
+  color: var(--swarm-accent-run);
+}
+
+/* ── Board Dispatch Stream ───────────────────────────────────────────────── */
+
+.boardList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .boardPostCard {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--card);
+  padding: 10px 12px 10px 13px;
+  border: 1px solid var(--swarm-hairline);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--swarm-surface-1);
   transition:
-    border-color 180ms ease,
-    box-shadow 180ms ease;
+    border-color 160ms ease,
+    box-shadow 180ms ease,
+    background-color 160ms ease;
+}
+
+.boardPostCard[data-kind='brief'] {
+  background: color-mix(
+    in srgb,
+    var(--swarm-accent-run) 4.5%,
+    var(--swarm-surface-1)
+  );
+}
+
+.boardPostCard[data-kind='system'] {
+  background: var(--swarm-surface-2);
+  border-style: dashed;
+  border-left-style: solid;
 }
 
 .boardPostHighlighted {
-  border-color: var(--status-running-fg);
+  border-color: var(--swarm-accent-run);
   box-shadow: 0 0 0 2px
-    color-mix(in srgb, var(--status-running-fg) 22%, transparent);
+    color-mix(in srgb, var(--swarm-accent-run) 22%, transparent);
 }
 
 .postHeader {
@@ -726,11 +1074,13 @@
 }
 
 .postSender {
-  font-weight: 700;
+  font-weight: 650;
+  color: var(--foreground);
 }
 
 .postArrow {
   color: var(--muted-foreground);
+  font-size: 11px;
 }
 
 .postTarget {
@@ -744,15 +1094,18 @@
   gap: 6px;
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
   font-variant-numeric: tabular-nums;
 }
 
 .seqBadge {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--swarm-surface-2);
   font-family: var(--font-mono, monospace);
-  font-weight: 600;
+  font-weight: 650;
   color: var(--muted-foreground);
 }
 
@@ -762,26 +1115,26 @@
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .seqRefLink {
   display: inline;
-  padding: 0 3px;
+  padding: 0 4px;
   border: 0;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--status-running-fg) 12%, transparent);
-  color: var(--status-running-fg);
+  background: color-mix(in srgb, var(--swarm-accent-run) 13%, transparent);
+  color: var(--swarm-accent-run);
   font-family: var(--font-mono, monospace);
-  font-size: inherit;
-  font-weight: 600;
+  font-size: 0.94em;
+  font-weight: 650;
   cursor: pointer;
 }
 
 .seqRefLink:hover {
-  text-decoration: underline;
+  background: color-mix(in srgb, var(--swarm-accent-run) 22%, transparent);
 }
 
 .inlineActionLink {
@@ -789,10 +1142,10 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--status-running-fg);
+  color: var(--swarm-accent-run);
   font-size: var(
     --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    calc(11.5px * var(--web-shell-font-scale, 1))
   );
   font-weight: 600;
   cursor: pointer;
@@ -806,12 +1159,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--status-running-fg);
+  margin: 2px 0;
+  color: var(--swarm-accent-run);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
   font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 .newDivider::before,
@@ -819,39 +1175,43 @@
   content: '';
   flex: 1;
   height: 1px;
-  background: color-mix(in srgb, var(--status-running-fg) 40%, transparent);
+  background: color-mix(in srgb, var(--swarm-accent-run) 42%, transparent);
 }
 
-/* Members tab */
+/* ── Members Roster ──────────────────────────────────────────────────────── */
+
 .tierSection {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .tierHeadingRow {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 2px;
 }
 
 .tierToggleButton {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 0;
+  gap: 4px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
   );
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
   cursor: pointer;
+}
+
+.tierToggleButton:hover {
+  color: var(--foreground);
 }
 
 .memberRowButton {
@@ -859,18 +1219,22 @@
   width: 100%;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--card);
+  padding: 10px 11px;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 9px;
+  background: var(--swarm-surface-1);
   color: var(--foreground);
-  text-align: start;
+  text-align: left;
   cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    transform 140ms ease;
 }
 
 .memberRowButton:hover {
-  border-color: color-mix(in srgb, var(--foreground) 30%, var(--border));
-  background: color-mix(in srgb, var(--accent) 45%, var(--card));
+  border-color: var(--swarm-hairline-strong);
+  background: color-mix(in srgb, var(--accent) 55%, var(--swarm-surface-1));
 }
 
 .memberRowTop {
@@ -882,33 +1246,60 @@
 
 .memberRowIdentity {
   display: flex;
-  min-width: 0;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .memberMetaRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 6px;
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
-  font-variant-numeric: tabular-nums;
+}
+
+.memberMetaLeft {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono, monospace);
+}
+
+.memberActionHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-foreground);
+  font-weight: 600;
+  transition: color 140ms ease;
+}
+
+.memberRowButton:hover .memberActionHint {
+  color: var(--foreground);
 }
 
 .workspaceTag {
   padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 4px;
+  background: var(--swarm-surface-2);
+  color: var(--foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-3xs,
+    calc(10px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
 }
 
-/* Graph & Replay tab */
+/* ── Graph Canvas & Studio Replay Deck ───────────────────────────────────── */
+
 .graphControlsRow {
   display: flex;
   flex-wrap: wrap;
@@ -920,153 +1311,181 @@
 .segmentedGroup {
   display: inline-flex;
   padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--secondary);
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 8px;
+  background: var(--swarm-surface-2);
 }
 
 .segmentedButton {
-  height: 26px;
-  padding: 0 10px;
+  padding: 4px 10px;
   border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(11px * var(--web-shell-font-scale, 1))
   );
   font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.segmentedButton:hover {
+  color: var(--foreground);
 }
 
 .segmentedButton[aria-pressed='true'] {
-  background: var(--card);
+  background: var(--background);
   color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .replayBar {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
+  padding: 10px 11px;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 10px;
+  background: var(--swarm-surface-1);
 }
 
 .replayRow {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .iconButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 7px;
   background: var(--background);
   color: var(--foreground);
   cursor: pointer;
+  flex: none;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
 .iconButton:hover:not(:disabled) {
   background: var(--accent);
+  border-color: var(--swarm-hairline-strong);
 }
 
 .iconButton:disabled {
-  opacity: 0.45;
+  opacity: 0.35;
   cursor: default;
 }
 
 .iconButton svg {
-  width: 13px;
-  height: 13px;
+  width: 12.5px;
+  height: 12.5px;
 }
 
 .replaySlider {
-  flex: 1 1 120px;
-  min-width: 90px;
-  accent-color: var(--status-running-fg);
+  flex: 1;
+  min-width: 72px;
+  height: 4px;
+  accent-color: var(--swarm-accent-run);
+  cursor: pointer;
 }
 
 .graphLiveButton {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--swarm-hairline);
   border-radius: 999px;
   background: var(--background);
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(10.5px * var(--web-shell-font-scale, 1))
   );
-  font-weight: 600;
+  font-weight: 650;
   cursor: pointer;
+  flex: none;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .graphLiveButton[aria-pressed='true'] {
-  border-color: var(--status-done-fg);
-  background: color-mix(in srgb, var(--status-done-fg) 12%, transparent);
-  color: var(--status-done-fg);
-}
-
-.svgFrame {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  overflow: hidden;
-}
-
-.svgCanvas {
-  display: block;
-  width: 100%;
-  height: auto;
-  min-height: 280px;
-}
-
-.graphLegend {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(11px * var(--web-shell-font-scale, 1))
-  );
-  line-height: 1.45;
+  border-color: color-mix(in srgb, var(--swarm-accent-live) 40%, transparent);
+  background: color-mix(in srgb, var(--swarm-accent-live) 11%, transparent);
+  color: var(--swarm-accent-live);
 }
 
 .replayPreview {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  padding: 7px 10px;
+  border-left: 2.5px solid var(--swarm-accent-run);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--swarm-accent-run) 7%, transparent);
   font-size: var(
     --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    calc(11.5px * var(--web-shell-font-scale, 1))
   );
 }
 
-.emptyCard {
-  padding: 18px 14px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-lg);
+.svgFrame {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--swarm-hairline);
+  border-radius: 12px;
+  background-color: var(--swarm-surface-1);
+  background-image:
+    radial-gradient(
+      circle at 50% 45%,
+      color-mix(in srgb, var(--swarm-accent-run) 6%, transparent) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      color-mix(in srgb, var(--foreground) 9%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    16px 16px;
+}
+
+.svgCanvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 256px;
+}
+
+.graphLegend {
+  margin: 0;
   color: var(--muted-foreground);
   font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
+    --web-shell-text-3xs,
+    calc(11px * var(--web-shell-font-scale, 1))
   );
-  text-align: center;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connectionPill[data-health='live'] .connectionDot::after,
+  .tabBody,
+  .spinning {
+    animation: none;
+  }
 }

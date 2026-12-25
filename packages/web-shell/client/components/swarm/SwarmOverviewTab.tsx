@@ -84,25 +84,124 @@ export function SwarmOverviewTab({
       ? (overview.runningTasks / overview.totalTasks) * 100
       : 0;
 
+  const completionPct =
+    overview.totalTasks > 0
+      ? Math.round((overview.verifiedDoneTasks / overview.totalTasks) * 100)
+      : 0;
+
   return (
     <>
-      <section className={styles.sectionCard} data-testid="swarm-goal-card">
-        <span className={styles.sectionEyebrow}>
-          {t('swarm.overview.goalLabel')}
-        </span>
+      <section className={styles.heroCard} data-testid="swarm-goal-card">
+        <div className={styles.sectionHeaderRow}>
+          <span className={styles.sectionEyebrow}>
+            {t('swarm.overview.goalLabel')}
+          </span>
+          {overview.hasPlan && (
+            <span className={styles.progressPct}>{completionPct}%</span>
+          )}
+        </div>
         <h3 className={styles.goalTitle}>{overview.goalTitle}</h3>
         {overview.goalSummary && (
           <p className={styles.goalSummary}>{overview.goalSummary}</p>
         )}
+
+        {overview.hasPlan && (
+          <div
+            className={styles.sectionBlock}
+            data-testid="swarm-progress-card"
+          >
+            <div className={styles.progressHeader}>
+              <span
+                className={styles.sectionTitle}
+                data-testid="swarm-progress-label"
+              >
+                {t('swarm.overview.progressLabel', {
+                  done: overview.verifiedDoneTasks,
+                  total: overview.totalTasks,
+                })}
+              </span>
+              <span
+                className={styles.subtleMeta}
+                data-testid="swarm-open-threads"
+              >
+                {t('swarm.overview.openThreads', {
+                  count: overview.openThreadsCount,
+                })}
+              </span>
+            </div>
+
+            <div className={styles.progressTrack} aria-hidden="true">
+              {donePct > 0 && (
+                <span
+                  className={styles.progressFillDone}
+                  style={{ width: `${donePct}%` }}
+                />
+              )}
+              {reviewPct > 0 && (
+                <span
+                  className={styles.progressFillReview}
+                  style={{ width: `${reviewPct}%` }}
+                />
+              )}
+              {runningPct > 0 && (
+                <span
+                  className={styles.progressFillRunning}
+                  style={{ width: `${runningPct}%` }}
+                />
+              )}
+            </div>
+
+            {(overview.inReviewTasks > 0 ||
+              overview.verificationFailedTasks > 0 ||
+              overview.blockedTasks > 0) && (
+              <div className={styles.metricsRow}>
+                {overview.inReviewTasks > 0 && (
+                  <span
+                    className={styles.metricChip}
+                    data-tone="attention"
+                    data-testid="swarm-metric-in-review"
+                  >
+                    {t('swarm.overview.metricInReview', {
+                      count: overview.inReviewTasks,
+                    })}
+                  </span>
+                )}
+                {overview.verificationFailedTasks > 0 && (
+                  <span
+                    className={styles.metricChip}
+                    data-tone="error"
+                    data-testid="swarm-metric-failed"
+                  >
+                    {t('swarm.overview.metricFailed', {
+                      count: overview.verificationFailedTasks,
+                    })}
+                  </span>
+                )}
+                {overview.blockedTasks > 0 && (
+                  <span
+                    className={styles.metricChip}
+                    data-tone="attention"
+                    data-testid="swarm-metric-blocked"
+                  >
+                    {t('swarm.overview.metricBlocked', {
+                      count: overview.blockedTasks,
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
-      <section className={styles.sectionCard} data-testid="swarm-running-card">
-        <div className={styles.sectionHeaderRow}>
-          <h3 className={styles.sectionTitle}>
+      <section className={styles.sectionBlock} data-testid="swarm-running-card">
+        <div className={styles.sectionRuleHeader}>
+          <span className={styles.sectionEyebrow}>
             {t('swarm.overview.runningTitle', {
               count: overview.runningFocus.length,
             })}
-          </h3>
+          </span>
+          <span className={styles.sectionRuleLine} aria-hidden="true" />
         </div>
         {overview.runningFocus.length === 0 ? (
           <p className={styles.itemDescription}>
@@ -110,320 +209,250 @@ export function SwarmOverviewTab({
           </p>
         ) : (
           <div className={styles.runningList}>
-            {overview.runningFocus.map((item) => (
-              <article
-                key={item.id}
-                className={styles.runningItem}
-                data-testid={`swarm-running-${item.id}`}
-              >
-                <div className={styles.runningItemTop}>
-                  <span className={styles.itemTitle}>{item.title}</span>
-                  <div className={styles.badgeRow}>
-                    {item.awaitingApproval && (
-                      <span className={styles.statePill} data-tone="attention">
-                        {t('swarm.overview.badgeAwaitingApproval')}
-                      </span>
-                    )}
-                    {item.inReview && (
-                      <span
-                        className={styles.statePill}
-                        data-tone="attention"
-                        data-testid={`swarm-running-${item.id}-review`}
-                      >
-                        {item.workItem?.verificationState === 'pending'
-                          ? t('swarm.overview.badgeAwaitingVerification')
-                          : t('swarm.overview.badgeInReview')}
-                      </span>
-                    )}
-                    {item.verificationFailed && (
-                      <span className={styles.statePill} data-tone="error">
-                        {t('swarm.overview.badgeVerificationFailed')}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                {item.activity && (
-                  <p className={styles.itemDescription}>{item.activity}</p>
-                )}
-                {item.ownerNames.length > 0 && (
-                  <div className={styles.badgeRow}>
-                    {item.ownerNames.map((ownerName) => {
-                      const member = memberByLower.get(ownerName.toLowerCase());
-                      const color = member
-                        ? getSwarmMemberColor(member)
-                        : getSwarmMemberColor({
-                            name: ownerName,
-                            role: 'worker',
-                          });
-                      return (
-                        <span key={ownerName} className={styles.ownerBadge}>
-                          <span
-                            className={styles.avatarDot}
-                            style={{ backgroundColor: color }}
-                            aria-hidden="true"
-                          />
-                          @{ownerName}
+            {overview.runningFocus.map((item) => {
+              const itemTone = item.verificationFailed
+                ? 'error'
+                : item.awaitingApproval || item.inReview
+                  ? 'attention'
+                  : 'live';
+              return (
+                <article
+                  key={item.id}
+                  className={styles.runningItem}
+                  data-tone={itemTone}
+                  data-testid={`swarm-running-${item.id}`}
+                >
+                  <div className={styles.runningItemTop}>
+                    <span className={styles.itemTitle}>{item.title}</span>
+                    <div className={styles.badgeRow}>
+                      {item.awaitingApproval && (
+                        <span
+                          className={styles.statePill}
+                          data-tone="attention"
+                        >
+                          {t('swarm.overview.badgeAwaitingApproval')}
                         </span>
-                      );
-                    })}
+                      )}
+                      {item.inReview && (
+                        <span
+                          className={styles.statePill}
+                          data-tone="attention"
+                          data-testid={`swarm-running-${item.id}-review`}
+                        >
+                          {item.workItem?.verificationState === 'pending'
+                            ? t('swarm.overview.badgeAwaitingVerification')
+                            : t('swarm.overview.badgeInReview')}
+                        </span>
+                      )}
+                      {item.verificationFailed && (
+                        <span className={styles.statePill} data-tone="error">
+                          {t('swarm.overview.badgeVerificationFailed')}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                )}
-              </article>
-            ))}
+                  {item.activity && (
+                    <p className={styles.itemDescription}>{item.activity}</p>
+                  )}
+                  {item.ownerNames.length > 0 && (
+                    <div className={styles.badgeRow}>
+                      {item.ownerNames.map((ownerName) => {
+                        const member = memberByLower.get(
+                          ownerName.toLowerCase(),
+                        );
+                        const color = member
+                          ? getSwarmMemberColor(member)
+                          : getSwarmMemberColor({
+                              name: ownerName,
+                              role: 'worker',
+                            });
+                        return (
+                          <span key={ownerName} className={styles.ownerBadge}>
+                            <span
+                              className={styles.avatarDot}
+                              style={{ backgroundColor: color }}
+                              aria-hidden="true"
+                            />
+                            @{ownerName}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
 
       {overview.hasPlan ? (
-        <section
-          className={styles.sectionCard}
-          data-testid="swarm-progress-card"
-        >
-          <div className={styles.sectionHeaderRow}>
-            <span
-              className={styles.sectionTitle}
-              data-testid="swarm-progress-label"
-            >
-              {t('swarm.overview.progressLabel', {
-                done: overview.verifiedDoneTasks,
-                total: overview.totalTasks,
-              })}
-            </span>
-            <span
-              className={styles.subtleMeta}
-              data-testid="swarm-open-threads"
-            >
-              {t('swarm.overview.openThreads', {
-                count: overview.openThreadsCount,
-              })}
-            </span>
-          </div>
-
-          <div className={styles.progressTrack} aria-hidden="true">
-            {donePct > 0 && (
-              <span
-                className={styles.progressFillDone}
-                style={{ width: `${donePct}%` }}
-              />
-            )}
-            {reviewPct > 0 && (
-              <span
-                className={styles.progressFillReview}
-                style={{ width: `${reviewPct}%` }}
-              />
-            )}
-            {runningPct > 0 && (
-              <span
-                className={styles.progressFillRunning}
-                style={{ width: `${runningPct}%` }}
-              />
-            )}
-          </div>
-
-          {(overview.inReviewTasks > 0 ||
-            overview.verificationFailedTasks > 0 ||
-            overview.blockedTasks > 0) && (
-            <div className={styles.metricsRow}>
-              {overview.inReviewTasks > 0 && (
-                <span
-                  className={styles.metricChip}
-                  data-tone="attention"
-                  data-testid="swarm-metric-in-review"
-                >
-                  {t('swarm.overview.metricInReview', {
-                    count: overview.inReviewTasks,
-                  })}
-                </span>
-              )}
-              {overview.verificationFailedTasks > 0 && (
-                <span
-                  className={styles.metricChip}
-                  data-tone="error"
-                  data-testid="swarm-metric-failed"
-                >
-                  {t('swarm.overview.metricFailed', {
-                    count: overview.verificationFailedTasks,
-                  })}
-                </span>
-              )}
-              {overview.blockedTasks > 0 && (
-                <span
-                  className={styles.metricChip}
-                  data-tone="attention"
-                  data-testid="swarm-metric-blocked"
-                >
-                  {t('swarm.overview.metricBlocked', {
-                    count: overview.blockedTasks,
-                  })}
-                </span>
-              )}
-            </div>
-          )}
-
-          {overview.threads.length > 0 && (
-            <>
+        overview.threads.length > 0 && (
+          <section className={styles.sectionBlock}>
+            <div className={styles.sectionRuleHeader}>
               <span className={styles.sectionEyebrow}>
                 {t('swarm.overview.threadsHeading')}
               </span>
-              <div className={styles.threadList}>
-                {overview.threads.map((thread) => {
-                  const isOpen = Boolean(expandedThreads[thread.id]);
-                  const tDone =
-                    thread.totalCount > 0
-                      ? (thread.doneCount / thread.totalCount) * 100
-                      : 0;
-                  const tReview =
-                    thread.totalCount > 0
-                      ? (thread.inReviewCount / thread.totalCount) * 100
-                      : 0;
-                  const tRunning =
-                    thread.totalCount > 0
-                      ? (thread.runningCount / thread.totalCount) * 100
-                      : 0;
-                  return (
-                    <div
-                      key={thread.id}
-                      className={styles.threadCard}
-                      data-testid={`swarm-thread-${thread.id}`}
+              <span className={styles.sectionRuleLine} aria-hidden="true" />
+            </div>
+            <div className={styles.threadList}>
+              {overview.threads.map((thread) => {
+                const isOpen = Boolean(expandedThreads[thread.id]);
+                const tDone =
+                  thread.totalCount > 0
+                    ? (thread.doneCount / thread.totalCount) * 100
+                    : 0;
+                const tReview =
+                  thread.totalCount > 0
+                    ? (thread.inReviewCount / thread.totalCount) * 100
+                    : 0;
+                const tRunning =
+                  thread.totalCount > 0
+                    ? (thread.runningCount / thread.totalCount) * 100
+                    : 0;
+                return (
+                  <div
+                    key={thread.id}
+                    className={styles.threadCard}
+                    data-testid={`swarm-thread-${thread.id}`}
+                  >
+                    <button
+                      type="button"
+                      className={styles.threadToggle}
+                      aria-expanded={isOpen}
+                      onClick={() => toggleThread(thread.id)}
                     >
-                      <button
-                        type="button"
-                        className={styles.threadToggle}
-                        aria-expanded={isOpen}
-                        onClick={() => toggleThread(thread.id)}
-                      >
-                        <div className={styles.threadMain}>
-                          <div className={styles.threadTitleRow}>
-                            {isOpen ? (
-                              <ChevronDownIcon
-                                className={styles.threadChevron}
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <ChevronRightIcon
-                                className={styles.threadChevron}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span className={styles.threadName}>
-                              {thread.title}
-                            </span>
-                          </div>
-                          <div
-                            className={styles.progressTrack}
-                            aria-hidden="true"
-                          >
-                            {tDone > 0 && (
-                              <span
-                                className={styles.progressFillDone}
-                                style={{ width: `${tDone}%` }}
-                              />
-                            )}
-                            {tReview > 0 && (
-                              <span
-                                className={styles.progressFillReview}
-                                style={{ width: `${tReview}%` }}
-                              />
-                            )}
-                            {tRunning > 0 && (
-                              <span
-                                className={styles.progressFillRunning}
-                                style={{ width: `${tRunning}%` }}
-                              />
-                            )}
-                          </div>
-                        </div>
-                        <div className={styles.threadRight}>
-                          <span className={styles.threadRatio}>
-                            {thread.doneCount}/{thread.totalCount}
-                          </span>
-                          <span
-                            className={styles.statePill}
-                            data-tone={threadStatusTone(thread.status)}
-                          >
-                            {t(`swarm.overview.threadStatus.${thread.status}`)}
+                      <div className={styles.threadMain}>
+                        <div className={styles.threadTitleRow}>
+                          {isOpen ? (
+                            <ChevronDownIcon
+                              className={styles.threadChevron}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronRightIcon
+                              className={styles.threadChevron}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className={styles.threadName}>
+                            {thread.title}
                           </span>
                         </div>
-                      </button>
+                        <div
+                          className={styles.progressTrack}
+                          aria-hidden="true"
+                        >
+                          {tDone > 0 && (
+                            <span
+                              className={styles.progressFillDone}
+                              style={{ width: `${tDone}%` }}
+                            />
+                          )}
+                          {tReview > 0 && (
+                            <span
+                              className={styles.progressFillReview}
+                              style={{ width: `${tReview}%` }}
+                            />
+                          )}
+                          {tRunning > 0 && (
+                            <span
+                              className={styles.progressFillRunning}
+                              style={{ width: `${tRunning}%` }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                      <div className={styles.threadRight}>
+                        <span className={styles.threadRatio}>
+                          {thread.doneCount}/{thread.totalCount}
+                        </span>
+                        <span
+                          className={styles.statePill}
+                          data-tone={threadStatusTone(thread.status)}
+                        >
+                          {t(`swarm.overview.threadStatus.${thread.status}`)}
+                        </span>
+                      </div>
+                    </button>
 
-                      {isOpen && (
-                        <div className={styles.threadItems}>
-                          {thread.items.map((item) => {
-                            const verified = isWorkItemVerifiedDone(item);
-                            const inReview = isWorkItemInReview(item);
-                            const failed = isWorkItemVerificationFailed(item);
-                            return (
-                              <div
-                                key={item.id}
-                                className={styles.threadWorkItem}
-                                data-testid={`swarm-workitem-${item.id}`}
-                              >
-                                <div className={styles.runningItemTop}>
-                                  <span className={styles.itemTitle}>
-                                    {item.title}
-                                  </span>
-                                  <div className={styles.badgeRow}>
-                                    {verified && (
-                                      <span
-                                        className={styles.statePill}
-                                        data-tone="done"
-                                      >
-                                        {t('swarm.overview.badgeVerified')}
-                                      </span>
-                                    )}
-                                    {inReview && (
-                                      <span
-                                        className={styles.statePill}
-                                        data-tone="attention"
-                                      >
-                                        {item.verificationState === 'pending'
-                                          ? t(
-                                              'swarm.overview.badgeAwaitingVerification',
-                                            )
-                                          : t('swarm.overview.badgeInReview')}
-                                      </span>
-                                    )}
-                                    {failed && (
-                                      <span
-                                        className={styles.statePill}
-                                        data-tone="error"
-                                      >
-                                        {t(
-                                          'swarm.overview.badgeVerificationFailed',
-                                        )}
-                                      </span>
-                                    )}
-                                  </div>
+                    {isOpen && (
+                      <div className={styles.threadItems}>
+                        {thread.items.map((item) => {
+                          const verified = isWorkItemVerifiedDone(item);
+                          const inReview = isWorkItemInReview(item);
+                          const failed = isWorkItemVerificationFailed(item);
+                          return (
+                            <div
+                              key={item.id}
+                              className={styles.threadWorkItem}
+                              data-testid={`swarm-workitem-${item.id}`}
+                            >
+                              <div className={styles.runningItemTop}>
+                                <span className={styles.itemTitle}>
+                                  {item.title}
+                                </span>
+                                <div className={styles.badgeRow}>
+                                  {verified && (
+                                    <span
+                                      className={styles.statePill}
+                                      data-tone="done"
+                                    >
+                                      {t('swarm.overview.badgeVerified')}
+                                    </span>
+                                  )}
+                                  {inReview && (
+                                    <span
+                                      className={styles.statePill}
+                                      data-tone="attention"
+                                    >
+                                      {item.verificationState === 'pending'
+                                        ? t(
+                                            'swarm.overview.badgeAwaitingVerification',
+                                          )
+                                        : t('swarm.overview.badgeInReview')}
+                                    </span>
+                                  )}
+                                  {failed && (
+                                    <span
+                                      className={styles.statePill}
+                                      data-tone="error"
+                                    >
+                                      {t(
+                                        'swarm.overview.badgeVerificationFailed',
+                                      )}
+                                    </span>
+                                  )}
                                 </div>
-                                {item.blockedReason && (
-                                  <p className={styles.itemDescription}>
-                                    {item.blockedReason}
-                                  </p>
-                                )}
-                                {item.owners.length > 0 && (
-                                  <div className={styles.badgeRow}>
-                                    {item.owners.map((owner) => (
-                                      <span
-                                        key={owner}
-                                        className={styles.ownerBadge}
-                                      >
-                                        @{owner}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </section>
+                              {item.blockedReason && (
+                                <p className={styles.itemDescription}>
+                                  {item.blockedReason}
+                                </p>
+                              )}
+                              {item.owners.length > 0 && (
+                                <div className={styles.badgeRow}>
+                                  {item.owners.map((owner) => (
+                                    <span
+                                      key={owner}
+                                      className={styles.ownerBadge}
+                                    >
+                                      @{owner}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )
       ) : (
         <div
           className={styles.emptyCard}
@@ -434,13 +463,13 @@ export function SwarmOverviewTab({
         </div>
       )}
 
-      <section
-        className={`${styles.sectionCard} ${styles.teamStrip}`}
-        data-testid="swarm-the-team-strip"
-      >
-        <span className={styles.sectionEyebrow}>
-          {t('swarm.overview.theTeamHeading')}
-        </span>
+      <section className={styles.teamStrip} data-testid="swarm-the-team-strip">
+        <div className={styles.sectionRuleHeader}>
+          <span className={styles.sectionEyebrow}>
+            {t('swarm.overview.theTeamHeading')}
+          </span>
+          <span className={styles.sectionRuleLine} aria-hidden="true" />
+        </div>
 
         <div className={styles.coordinatorCard}>
           <div className={styles.coordinatorHeader}>

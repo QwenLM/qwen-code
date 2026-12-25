@@ -977,6 +977,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '検索時に .qwenignore を尊重します。',
   'settings.description.experimental.agentCollaboration':
     '永続化されたワークスペース Agent が共有タスクスレッド上で連携できるようにします（実験的）。Agent Team とは独立しており、一方のスイッチは他方を含意しません。有効化は連携の許可だけを意味します。Agent を外部呼び出し元へ公開すること、接続を信頼すること、host を登録することは、それぞれ明示的な設定が必要です。環境変数 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 でも有効にできます。',
+  'settings.description.experimental.swarm':
+    '/swarm で起動する共有メッセージボード型のマルチセッション Swarm オーケストレーションを有効にします（実験的）。Agent Team や Agent 連携とは独立しており、再起動不要で /swarm 実行時にツールを遅延読み込みします。環境変数 QWEN_CODE_ENABLE_SWARM=1 でも有効にできます。',
   'settings.description.experimental.agentTeam':
     'agent チーム連携ツールを有効にします（実験的）。有効にすると、モデルは agent チームを作成し、team_create、team_delete、send_message、task_create、task_update、task_list で作業を調整できます。環境変数 QWEN_CODE_ENABLE_AGENT_TEAM=1 でも有効にできます。',
   'settings.description.experimental.artifact':
@@ -1131,6 +1133,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.context.fileFiltering.respectQwenIgnore':
     '.qwenignore を尊重',
   'settings.label.experimental.agentCollaboration': 'Agent 連携を有効化',
+  'settings.label.experimental.swarm': 'Swarm オーケストレーションを有効化',
   'settings.label.experimental.agentTeam': 'Agent Team を有効化',
   'settings.label.experimental.artifact': 'Artifacts を有効化',
   'settings.label.experimental.cron': 'Cron/Loop ツールを有効化',
@@ -1925,6 +1928,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': '启用 Agent 协作',
   'settings.description.experimental.agentCollaboration':
     '启用持久化的工作区 Agent 在共享任务线程上协作（实验性）。与 Agent Team 相互独立：两个开关互不隐含。启用只表示允许协作；把 Agent 开放给外部调用方、信任某个连接、注册 host 仍各自需要显式配置。也可通过 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 环境变量启用。',
+  'settings.label.experimental.swarm': '启用 Swarm 编排',
+  'settings.description.experimental.swarm':
+    '启用通过 /swarm 驱动的共享消息板多会话 Swarm 编排（实验性）。与 Agent Team、Agent 协作相互独立，开启后无需重启即可在当前会话执行 /swarm 延迟加载工具。也可通过 QWEN_CODE_ENABLE_SWARM=1 环境变量启用。',
   'settings.label.experimental.mods': 'Mods（实验性）',
   'settings.description.experimental.mods':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
@@ -2727,6 +2733,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить сотрудничество агентов',
   'settings.description.experimental.agentCollaboration':
     'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
+  'settings.label.experimental.swarm': 'Включить оркестрацию Swarm',
+  'settings.description.experimental.swarm':
+    'Включить оркестрацию нескольких сессий Swarm с общей доской сообщений через /swarm (экспериментально). Независимо от Agent Team и сотрудничества агентов; перезапуск не требуется. Также включается QWEN_CODE_ENABLE_SWARM=1.',
   'settings.label.experimental.streamingToolDispatch':
     'Потоковая диспетчеризация инструментов',
   'settings.description.experimental.streamingToolDispatch':
@@ -3475,6 +3484,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': 'تفعيل تعاون الوكلاء',
   'settings.description.experimental.agentCollaboration':
     'تفعيل تعاون وكلاء مساحة العمل الدائمين عبر خيوط المهام المشتركة (تجريبي).',
+  'settings.label.experimental.swarm': 'تفعيل تنسيق Swarm',
+  'settings.description.experimental.swarm':
+    'تفعيل تنسيق Swarm متعدد الجلسات عبر لوحة رسائل مشتركة باستخدام /swarm (تجريبي) دون الحاجة لإعادة التشغيل.',
   'settings.label.experimental.streamingToolDispatch':
     'إرسال الأدوات أثناء البث',
   'settings.description.experimental.streamingToolDispatch':
