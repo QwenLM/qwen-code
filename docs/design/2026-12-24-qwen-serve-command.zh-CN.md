@@ -35,7 +35,7 @@ yargs 解析 `serve` 或 `daemon` 之前，会像 daemon 自己那样从用户�
 
 只有前三种情况会导入 daemon。bridge 用 `process.argv[1]` 启动子进程，也就是本 CLI，因此不需要任何设置。
 
-`serve`、`daemon` 和后一类 worker 会删除继承来的会话间消息地址和令牌。外部工具守卫令牌除 `serve` 外都会删除；`serve` 会自己读取并删除它。
+`serve`、`daemon` 和后一类 worker 会删除继承来的会话间消息地址和令牌。外部工具守卫令牌也一样，只是 `serve` 会自己读取并删除它。与 0.x 一致，带 `skipsStartup` 的角色在这些处理之前就运行。
 
 内核的命令列表也声明了 `serve` 和 `daemon`，所以 `qwen --help` 会列出它们。只有选项写在命令名前面时（如 `qwen --debug serve`）才会执行到这个声明，它提示把命令名放在最前面，并以状态码 1 退出。
 
@@ -87,7 +87,7 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 依赖子进程尚未实现的私有方法的 daemon 功能会返回 `-32601`。
 - `--managed` 只把 `packages/cli` 下的入口识别为源码目录，因此从源码运行新 CLI 时，它的开发模式不生效。
 - 内核不读取 0.x 的系统设置文件，子进程只从中读取目录信任的开关。
-- 新 CLI 的 CI 会在 `packages/serve` 变化时运行，但只改动 `packages/serve` 所依赖的包时不会运行。
+- 新 CLI 的 CI 会在 `packages/serve` 和 `packages/settings` 变化时运行，但只改动 `packages/serve` 所依赖的其他包时不会运行。
 
 ## 验证
 

@@ -35,7 +35,7 @@ Before yargs parses `serve` or `daemon`, `QWEN_HOME` and `QWEN_RUNTIME_DIR` are 
 
 The daemon is imported only in the first three cases. The bridge starts its child from `process.argv[1]`, which is this CLI, so no setting is needed.
 
-An inherited peer-messaging address and token are removed for `serve`, `daemon` and the later workers. The external tool guard token is removed for all but `serve`, which reads and deletes it itself.
+An inherited peer-messaging address and token are removed for `serve`, `daemon` and the later workers. So is the external tool guard token, except that `serve` reads and deletes it itself. As in 0.x, a role with `skipsStartup` runs before any of this.
 
 The kernel's command list also declares `serve` and `daemon`, so `qwen --help` shows them. That declaration runs only when an option precedes the name, as in `qwen --debug serve`. It asks for the name first and exits with status 1.
 
@@ -87,7 +87,7 @@ In an untrusted folder the kernel refuses to run every hook of an interactive se
 - Daemon features built on private methods the child does not implement answer `-32601`.
 - `--managed` recognizes a source checkout only under `packages/cli`, so its development mode does not apply when running the new CLI from source.
 - The kernel does not read the 0.x system settings files. The child takes only the folder trust switch from them.
-- The new CLI's CI runs for changes in `packages/serve`, but not for changes only in the packages `packages/serve` builds on.
+- The new CLI's CI runs for changes in `packages/serve` and `packages/settings`, but not for changes only in the other packages `packages/serve` builds on.
 
 ## Validation
 

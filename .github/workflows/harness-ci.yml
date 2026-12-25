@@ -6,9 +6,10 @@ name: 'Harness CI'
 # workflow builds and typechecks packages/qwen with its workspace
 # dependencies instead (packages/serve brings in the 0.x core, the channels
 # and Web Shell), then runs its unit tests and its e2e suite against the
-# built CLI. A packages/serve change runs both this workflow and the full
-# profile. Harness unit tests stay with the upstream Harness repository (they
-# are named test:harness:ci, so no lane here runs them).
+# built CLI. A packages/serve or packages/settings change runs both this
+# workflow and the full profile. Harness unit tests stay with the upstream
+# Harness repository (they are named test:harness:ci, so no lane here runs
+# them).
 on:
   pull_request:
     branches:
@@ -18,6 +19,7 @@ on:
       - 'packages/harness/**'
       - 'packages/qwen/**'
       - 'packages/serve/**'
+      - 'packages/settings/**'
       - '.github/workflows/harness-ci.yml'
   workflow_dispatch:
 

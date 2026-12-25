@@ -110,11 +110,12 @@ describe('harness-ci.yml and pnpm-worktree-smoke.yml ECS routing', () => {
     );
   });
 
-  it('harness-ci.yml runs for every tree the new CLI ships from', () => {
+  it('harness-ci.yml runs for the trees the new CLI is built from', () => {
     assert.deepEqual(harnessDoc.on.pull_request.paths, [
       'packages/harness/**',
       'packages/qwen/**',
       'packages/serve/**',
+      'packages/settings/**',
       '.github/workflows/harness-ci.yml',
     ]);
   });

@@ -166,9 +166,18 @@ describe('qwen serve', () => {
     expect(stderr).toBe('bad sandbox\n');
   });
 
-  it('survives a terminal that closed under it, but no other uncaught error', () => {
-    handleUncaughtException(new Error('read EIO'));
+  it.each([
+    'read EIO',
+    'write EIO',
+    'read EAGAIN',
+    'ioctl(2) failed, EBADF',
+    'Cannot resize a pty that has already exited',
+  ])('survives a terminal that closed under it: %s', (message) => {
+    handleUncaughtException(new Error(message));
     expect(stderr).toBe('');
+  });
+
+  it('exits on any other uncaught error', () => {
     expect(() => handleUncaughtException(new Error('boom'))).toThrow(Exit);
     expect(stderr).toContain('boom');
   });
@@ -184,39 +193,51 @@ describe('qwen daemon and workers', () => {
     expect(env).toEqual([undefined, undefined, undefined]);
   });
 
-  it('looks for daemons in the runtime directory the user .env names', async () => {
-    const home = mkdtempSync(path.join(tmpdir(), 'qwen-serve-home-'));
-    onTestFinished(() => {
-      rmSync(home, { recursive: true, force: true });
+  it.each([
+    ['daemon', mocks.daemonHandler],
+    ['serve', mocks.serveHandler],
+  ])(
+    '%s uses the runtime directory the user .env names',
+    async (name, handler) => {
+      mocks.tryRunServeFastPath.mockResolvedValue(false);
+      const home = mkdtempSync(path.join(tmpdir(), 'qwen-serve-home-'));
+      onTestFinished(() => {
+        rmSync(home, { recursive: true, force: true });
+        resetServeFastPathHomeEnvBootstrapForTesting();
+      });
+      const runtimeDir = path.join(home, 'runtime');
+      mkdirSync(path.join(home, '.qwen'));
+      writeFileSync(
+        path.join(home, '.qwen', '.env'),
+        `QWEN_RUNTIME_DIR='${runtimeDir}'\n`,
+      );
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('QWEN_HOME', undefined);
+      vi.stubEnv('QWEN_RUNTIME_DIR', undefined);
       resetServeFastPathHomeEnvBootstrapForTesting();
-    });
-    const runtimeDir = path.join(home, 'runtime');
-    mkdirSync(path.join(home, '.qwen'));
-    writeFileSync(
-      path.join(home, '.qwen', '.env'),
-      `QWEN_RUNTIME_DIR='${runtimeDir}'\n`,
-    );
-    vi.stubEnv('HOME', home);
-    vi.stubEnv('USERPROFILE', home);
-    vi.stubEnv('QWEN_HOME', undefined);
-    vi.stubEnv('QWEN_RUNTIME_DIR', undefined);
-    resetServeFastPathHomeEnvBootstrapForTesting();
-    let seen: string | undefined;
-    mocks.daemonHandler.mockImplementation(() => {
-      seen = process.env['QWEN_RUNTIME_DIR'];
-    });
-    await expect(runServeEntry(['daemon'], undefined)).rejects.toThrow(Exit);
-    expect(seen).toBe(runtimeDir);
-  });
+      let seen: string | undefined;
+      handler.mockImplementation(() => {
+        seen = process.env['QWEN_RUNTIME_DIR'];
+      });
+      // Only `daemon` exits when its command returns.
+      await runServeEntry([name], undefined).catch((error: unknown) => {
+        if (!(error instanceof Exit)) throw error;
+      });
+      expect(seen).toBe(runtimeDir);
+    },
+  );
 
   it.each([
     [true, 'secret'],
     [false, undefined],
   ])(
-    'runs a worker (skipsStartup: %s) with the guard token %s',
-    async (skipsStartup, token) => {
+    'runs a worker (skipsStartup: %s) with inherited credentials: %s',
+    async (skipsStartup, value) => {
       const run = vi.fn(async () => {
-        expect(process.env[GUARD_TOKEN]).toBe(token);
+        expect(
+          [GUARD_TOKEN, ...SESSION_ENV].map((name) => process.env[name]),
+        ).toEqual([value, value, value]);
       });
       await runServeEntry(['worker'], { skipsStartup, run });
       expect(run).toHaveBeenCalledOnce();
