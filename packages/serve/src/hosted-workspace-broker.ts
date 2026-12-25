@@ -125,6 +125,20 @@ export class HostedWorkspaceBrokerRejection extends Error {
   }
 }
 
+/**
+ * Whether the Broker refused a request over a held tenant guard or another
+ * recovery of the Runtime binding. It checks both before it forwards the
+ * request to the Worker, so a request refused this way started nothing.
+ */
+export function isBrokerContention(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.status === 503 &&
+    (cause.code === 'tenant_guard_contended' ||
+      cause.code === 'runtime_reconcile_in_progress')
+  );
+}
+
 export class HostedWorkspaceBrokerTransportError extends Error {
   constructor(cause: TypeError | DOMException) {
     super(`Runtime Broker execution poll failed: ${cause.message}`, { cause });
@@ -1150,12 +1164,17 @@ export class HostedWorkspaceBroker {
     return result as unknown as ManagedMcpOperationView;
   }
 
+  /** An aborted `retrySignal` stops the repeats, never a request in flight. */
   async hookControl(
     operation: ManagedHookControl,
+    retrySignal?: AbortSignal,
   ): Promise<ManagedHookOperationView> {
     const envelope = await this.request(
       `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
       { operation },
+      false,
+      undefined,
+      retrySignal,
     );
     const result = object(envelope['result']);
     if (
@@ -1648,15 +1667,9 @@ export class HostedWorkspaceBroker {
             : undefined,
           typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
         );
-        // The Broker recovers a Runtime binding before it forwards a request to
-        // the Worker, so one refused for another recovery started nothing.
-        const contended =
-          response.status === 503 &&
-          (parsed['code'] === 'tenant_guard_contended' ||
-            parsed['code'] === 'runtime_reconcile_in_progress') &&
-          parsed['retryable'] === true;
         if (
-          contended &&
+          isBrokerContention(rejection) &&
+          parsed['retryable'] === true &&
           !retrySignal?.aborted &&
           !requestSignal?.aborted &&
           deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
