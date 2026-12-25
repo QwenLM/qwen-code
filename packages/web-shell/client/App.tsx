@@ -772,6 +772,7 @@ import {
 } from './components/sidebar/sidebar-drawer-overlays';
 import {
   isAgentCollaborationEnabledForWorkspace,
+  isCodexDiagnosticsEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
   workspaceLabelForCwd,
@@ -26811,10 +26812,15 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
+  const codexDiagnosticsAvailable = isCodexDiagnosticsEnabledForWorkspace(
+    workspace.capabilities,
+    legacyWorkspaceContextCwd,
+  );
   const { streamApi, activate } = useSessionRunStream(
     sessionAgentsApi,
     connection.sessionId,
     collaborationAvailable,
+    codexDiagnosticsAvailable,
   );
   const sessionAgentRuns = useSessionAgentRuns({
     api: streamApi,

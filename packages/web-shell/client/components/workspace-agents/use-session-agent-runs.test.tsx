@@ -220,6 +220,24 @@ describe('useSessionAgentRuns', () => {
     expect(current.streamApi).toBe(api);
   });
 
+  it('does not probe runs until local Codex diagnostics are advertised', async () => {
+    const root = createRoot(document.createElement('div'));
+    mounted.push({ root });
+    const { api } = fakeApi([frame('r1')]);
+    let current!: ReturnType<typeof useSessionRunStream>;
+    function Stream({ enabled }: { enabled: boolean }) {
+      current = useSessionRunStream(api, 's1', false, enabled);
+      return null;
+    }
+    await act(async () => root.render(<Stream enabled={false} />));
+    expect(api.listRuns).not.toHaveBeenCalled();
+    expect(current.streamApi).toBeUndefined();
+
+    await act(async () => root.render(<Stream enabled={true} />));
+    expect(api.listRuns).toHaveBeenCalledTimes(1);
+    expect(current.streamApi).toBe(api);
+  });
+
   it('retries a failed initial probe with backoff and activates on success', async () => {
     vi.useFakeTimers();
     try {

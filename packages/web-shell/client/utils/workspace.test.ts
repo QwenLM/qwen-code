@@ -14,6 +14,7 @@ import {
   disambiguateWorkspaceLabels,
   hasMultipleWorkspaces,
   isAgentCollaborationEnabledForWorkspace,
+  isCodexDiagnosticsEnabledForWorkspace,
   isNonPrimaryWorkspaceSession,
   mergeSessionsById,
   workspaceBasename,
@@ -98,6 +99,41 @@ describe('isAgentCollaborationEnabledForWorkspace', () => {
     expect(
       isAgentCollaborationEnabledForWorkspace(capabilities, '/workspace'),
     ).toBe(true);
+  });
+});
+
+describe('isCodexDiagnosticsEnabledForWorkspace', () => {
+  it('requires the workspace to advertise local Codex routes', () => {
+    expect(isCodexDiagnosticsEnabledForWorkspace(undefined, '/workspace')).toBe(
+      false,
+    );
+    expect(isCodexDiagnosticsEnabledForWorkspace(caps([]), '/workspace')).toBe(
+      false,
+    );
+    expect(
+      isCodexDiagnosticsEnabledForWorkspace(
+        caps([ws('/workspace')]),
+        '/workspace',
+      ),
+    ).toBe(false);
+    expect(
+      isCodexDiagnosticsEnabledForWorkspace(
+        caps([
+          { ...ws('/off'), codexDiagnostics: false },
+          { ...ws('/on'), codexDiagnostics: true },
+        ]),
+        '/on',
+      ),
+    ).toBe(true);
+    expect(
+      isCodexDiagnosticsEnabledForWorkspace(
+        caps([
+          { ...ws('/off'), codexDiagnostics: false },
+          { ...ws('/on'), codexDiagnostics: true },
+        ]),
+        '/off',
+      ),
+    ).toBe(false);
   });
 });
 

@@ -22,6 +22,7 @@ export function useSessionRunStream(
   api: SessionAgentsApi | undefined,
   sessionId: string | undefined,
   collaboration: boolean,
+  enabled = true,
 ) {
   const availability = useDaemonAvailabilityController();
   const [stream, setStream] = useState<{ api: SessionAgentsApi; id: string }>();
@@ -32,7 +33,7 @@ export function useSessionRunStream(
     [api, collaboration],
   );
   useEffect(() => {
-    if (!api || !sessionId || collaboration) return;
+    if (!api || !sessionId || collaboration || !enabled) return;
     const probeApi = api;
     const probeSession = sessionId;
     let disposed = false;
@@ -88,7 +89,7 @@ export function useSessionRunStream(
       clearRetry();
       unsubscribe?.();
     };
-  }, [api, sessionId, collaboration, activate, availability]);
+  }, [api, sessionId, collaboration, enabled, activate, availability]);
   const active =
     collaboration || (stream?.api === api && stream?.id === sessionId);
   return { streamApi: active ? api : undefined, activate };
