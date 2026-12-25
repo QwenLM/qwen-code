@@ -55,6 +55,24 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(result.success).toBe(true);
     return result.worktree!.path;
   }
+  it.each([
+    ['true', false],
+    ['yes', false],
+    ['false', true],
+    ['off', true],
+  ] as const)(
+    'uses the effective worktree.useRelativePaths=%s',
+    async (value, lazy) => {
+      git(root, 'config', 'worktree.useRelativePaths', String(lazy));
+      git(root, 'config', '--add', 'worktree.useRelativePaths', value);
+      const cwd = await create();
+      expect(await isLazyWorktree(cwd)).toBe(lazy);
+      expect((await fs.readdir(cwd)).includes('src')).toBe(!lazy);
+      expect(git(cwd, 'rev-parse', 'HEAD')).toBe(base);
+      expect(git(cwd, 'status', '--porcelain')).toBe('');
+    },
+  );
+
   async function interrupt(
     stage: 'partial' | 'checkout' | 'index' | 'committed',
   ) {

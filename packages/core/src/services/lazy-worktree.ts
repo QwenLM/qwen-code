@@ -136,6 +136,15 @@ export async function planLazyCheckout(
       )
     )
       return 'git-config';
+    // verifyCheckout requires absolute pointers in both directions.
+    const relativePaths = 'worktree.userelativepaths';
+    if (
+      config.split('\n').includes(relativePaths) &&
+      (
+        await runGit(root, ['config', '--bool', '--get', relativePaths])
+      ).trim() !== 'false'
+    )
+      return 'git-config';
     let huskyRoot: string | undefined;
     // worktree add finds a relative hook in the source but runs it in the new cwd.
     const hooks = (
