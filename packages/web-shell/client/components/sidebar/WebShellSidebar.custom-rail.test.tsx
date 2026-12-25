@@ -92,7 +92,7 @@ function mountSidebar(
     );
   });
   mounted.push({ root, container });
-  return { container, props };
+  return { container, props, root };
 }
 
 afterEach(() => {
@@ -458,6 +458,28 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     }
   });
 
+  it('keeps legacy footer input mounted while the Home column is hidden', () => {
+    const { root, container, props } = mountSidebar({
+      footer: { render: () => <input aria-label="Filter" /> },
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      '[aria-label="Filter"]',
+    )!;
+    input.value = 'draft';
+    for (const collapsed of [true, false]) {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar {...props} collapsed={collapsed} />
+          </I18nProvider>,
+        );
+      });
+      expect(input.isConnected).toBe(true);
+      expect(Boolean(input.closest('[hidden]'))).toBe(collapsed);
+      expect(input.value).toBe('draft');
+    }
+  });
+
   it('supports all five structured footer.slots across expanded unified dock and collapsed single-icon rail', () => {
     const slots = {
       above: () => <div data-testid="slot-above">Quota</div>,
@@ -507,7 +529,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     const collapsed = mountSidebar({
       activePage: 'plugins',
       footer: {
-        items: ['settings', 'collapse'],
+        items: ['collapse'],
         slots,
       },
     });

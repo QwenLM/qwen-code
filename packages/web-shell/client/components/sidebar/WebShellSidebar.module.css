@@ -390,6 +390,9 @@
 
 .newChatButton:focus-visible,
 .pluginButton:focus-visible,
+.railOverflowPill:focus-visible,
+.railBrandButton:focus-visible,
+.unifiedPrimaryTrigger:focus-visible,
 .footerButton:focus-visible,
 .projectRow:focus-visible,
 .sessionRow:focus-visible,
@@ -4179,7 +4182,7 @@ button.livePendingSession:hover {
   align-items: stretch;
 }
 
-.railLayout:has(> .rail) {
+.railLayout:is(:not([data-compact]), .mobileOpen):has(> .rail) {
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
@@ -4265,6 +4268,10 @@ button.livePendingSession:hover {
   display: none;
 }
 
+.railPrimary button:focus-visible {
+  outline-offset: -2px;
+}
+
 .railOverflowPill {
   flex: 0 0 auto;
   min-width: 34px;
@@ -4309,6 +4316,8 @@ button.livePendingSession:hover {
     border-color 120ms ease;
 }
 
+.railOverflowPill:focus-visible,
+.railBrandButton:focus-visible,
 .railBrandButton:hover,
 .railBrandButton[aria-current='page'] {
   border-color: color-mix(in srgb, var(--primary) 40%, var(--sidebar-border));
@@ -4417,6 +4426,7 @@ button.livePendingSession:hover {
   width: var(--expanded-sidebar-width);
   min-width: 0;
   border-top: 1px solid var(--sidebar-border);
+  border-inline-end: 1px solid var(--sidebar-border);
   background: var(--sidebar-background);
 }
 
@@ -4426,7 +4436,6 @@ button.livePendingSession:hover {
 
 .collapsed .unifiedFooter {
   width: 56px;
-  border-inline-end: 1px solid var(--sidebar-border);
 }
 
 .collapsed .unifiedFooterRow {
@@ -4481,6 +4490,16 @@ button.livePendingSession:hover {
   transition: background-color 120ms ease;
 }
 
+@media (pointer: coarse) {
+  .railBrandButton,
+  .railOverflowPill,
+  .unifiedPrimaryTrigger {
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+  }
+}
+
+.unifiedPrimaryTrigger:focus-visible,
 .unifiedPrimaryTrigger:hover,
 .unifiedPrimaryTrigger[aria-current='page'] {
   background: color-mix(
@@ -4534,17 +4553,17 @@ button.livePendingSession:hover {
 .railLayout .homeColumn {
   border-inline-end: 1px solid var(--sidebar-border);
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   width: calc(var(--expanded-sidebar-width) - 56px);
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  padding: var(--web-shell-desktop-titlebar-height, 0px) 12px 12px;
+  padding: calc(12px + var(--web-shell-desktop-titlebar-height, 0px)) 12px 12px;
   transition: opacity 160ms ease;
 }
 
-.railLayout .homeColumn:not(:has(> .topRow, > .sectionHeader)) {
-  padding-top: calc(12px + var(--web-shell-desktop-titlebar-height, 0px));
+.railLayout .homeColumn:has(> .topRow, > .sectionHeader) {
+  padding-top: var(--web-shell-desktop-titlebar-height, 0px);
 }
 
 .railLayout .homeColumn > .topRow,
@@ -4554,7 +4573,7 @@ button.livePendingSession:hover {
   align-items: center;
   min-height: 53px;
   height: 53px;
-  margin-inline: -12px;
+  margin: 0 -12px;
   padding: 0 16px;
   border-bottom: 0;
 }
@@ -4575,7 +4594,6 @@ button.livePendingSession:hover {
 }
 
 .sidebar.mobileOpen .homeColumn {
-  flex: 1 1 auto;
   width: auto;
   transition: none;
 }
@@ -4637,6 +4655,7 @@ button.livePendingSession:hover {
 
 .moreMenu .footerVersion:empty,
 .moreMenu .footerPrimary:empty,
+.moreMenu .moreExtraSection:empty,
 .moreMenu .footerVersion > div:empty,
 .moreMenu .moreBridgeSection > div:empty,
 .moreMenu [data-web-shell-more-section='views'],
@@ -4672,7 +4691,7 @@ button.livePendingSession:hover {
       button,
       [data-web-shell-font-scale-switcher]
     ),
-    [data-web-shell-more-section='extra']
+    [data-web-shell-more-section='extra']:not(:empty)
   )
   ~ :is(
     [data-web-shell-more-section='views']:has(button),
@@ -4681,7 +4700,7 @@ button.livePendingSession:hover {
       button,
       [data-web-shell-font-scale-switcher]
     ),
-    [data-web-shell-more-section='extra'],
+    [data-web-shell-more-section='extra']:not(:empty),
     [data-web-shell-more-section='meta']:has(.version, button)
   ) {
   margin-top: 4px;
@@ -4853,7 +4872,7 @@ button.livePendingSession:hover {
   transition: none;
 }
 
-.homePopover .homeColumn {
+.railLayout.homePopover .homeColumn {
   width: auto;
   padding: 12px;
   border-inline-end: 0;

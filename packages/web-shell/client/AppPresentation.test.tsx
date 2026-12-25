@@ -1823,28 +1823,30 @@ describe('App sidebar toggle shortcut (#5074 rail follow-ups)', () => {
       // A 1440px window minus the 356px rail sidebar leaves 1084px of chat
       // body. The dock budget excludes the rail, so the restored panel docks
       // instead of being force-closed by the breakpoint crossing on load.
-      const panel = container.querySelector(
-        '[data-testid="environment-panel"]:not([hidden])',
-      );
-      expect(panel).not.toBeNull();
-      expect(panel?.getAttribute('data-floating')).toBe('false');
-
-      // The layout effect still sees the old width at the start of collapse.
-      act(() =>
+      const visiblePanel = () =>
+        container.querySelector(
+          '[data-testid="environment-panel"]:not([hidden])',
+        );
+      const toggleSidebar = () =>
         container
           .querySelector<HTMLButtonElement>(
             '[data-testid="toggle-sidebar-collapse"]',
           )!
-          .click(),
-      );
-      const body = container.querySelector('[data-testid="context-body"]')!;
+          .click();
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('false');
+
+      // The layout effect still sees the old width at the start of collapse.
+      act(toggleSidebar);
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('true');
       bodyWidth = 1384;
+      const body = container.querySelector('[data-testid="context-body"]')!;
       act(() => observers.get(body)!([], {} as ResizeObserver));
-      expect(
-        container
-          .querySelector('[data-testid="environment-panel"]:not([hidden])')
-          ?.getAttribute('data-floating'),
-      ).toBe('false');
+      expect(visiblePanel()?.getAttribute('data-floating')).toBe('false');
+
+      // With reduced motion, expansion can apply the narrower width immediately.
+      bodyWidth = 956;
+      act(toggleSidebar);
+      expect(visiblePanel()).toBeNull();
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
     }

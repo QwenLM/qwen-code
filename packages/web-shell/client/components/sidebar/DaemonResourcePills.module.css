@@ -21,7 +21,7 @@
   flex-direction: column;
   align-items: stretch;
   gap: 3px;
-  width: 44px;
+  width: 52px;
   min-width: 0;
   padding: 2px 0 4px;
 }
@@ -58,12 +58,20 @@
 
 .groupRail .pill {
   width: 100%;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  justify-content: space-around;
   gap: 1px;
-  height: 22px;
-  padding: 0 3px 2px;
+  height: auto;
+  min-height: 22px;
+  padding: 1px 0 3px;
   border-radius: 5px;
-  font-size: var(--web-shell-text-3xs, 9px);
+  font-size: calc(10px * var(--web-shell-font-scale, 1));
+}
+
+.groupRail .pillValue {
+  letter-spacing: -0.03em;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .pillBar {
@@ -106,6 +114,7 @@
 }
 
 @media (pointer: coarse) {
+  .groupRail .pill,
   .pill {
     min-height: 32px;
   }

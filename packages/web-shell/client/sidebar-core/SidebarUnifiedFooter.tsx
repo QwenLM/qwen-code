@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { ChevronUpIcon } from 'lucide-react';
 import { useBrandName } from '../brandContext';
 import { useI18n } from '../i18n';
@@ -30,13 +30,13 @@ export function keepPanelOpen(event: CustomEvent<{ originalEvent: Event }>) {
 
 export interface ExpandedSidebarFooter {
   waterline?: ReactNode;
-  above?: ReactNode;
   primary?: ReactNode;
   actions?: ReactNode;
   versionLabel?: string;
 }
 
 export interface SidebarUnifiedFooterProps {
+  above?: ReactNode;
   expanded?: ExpandedSidebarFooter;
   theme: WebShellTheme;
   railFooterSlot?: ReactNode;
@@ -50,6 +50,7 @@ export interface SidebarUnifiedFooterProps {
 }
 
 export function SidebarUnifiedFooter({
+  above,
   expanded,
   theme,
   railFooterSlot,
@@ -63,50 +64,57 @@ export function SidebarUnifiedFooter({
 }: SidebarUnifiedFooterProps) {
   const { t, isRtl } = useI18n();
   const brandName = useBrandName();
-  const { waterline, above, primary, actions, versionLabel } = expanded ?? {};
+  const overflowOpener = useRef<HTMLButtonElement | null>(null);
+  const { waterline, primary, actions, versionLabel } = expanded ?? {};
   const hasRow = Boolean(moreVisible || primary || actions);
   if (!waterline && !above && !hasRow) return null;
 
-  const label = expanded
-    ? (primary ?? (
-        <>
-          <span
-            className={styles.dockStatusDot}
-            data-level={statusLevel}
-            aria-hidden="true"
-          />
-          <span className={styles.dockPrimaryLabel}>{brandName}</span>
-          {versionLabel && (
-            <span className={styles.dockVersion}>{versionLabel}</span>
-          )}
-          <ChevronUpIcon
-            size={14}
-            className={styles.dockChevron}
-            aria-hidden="true"
-          />
-        </>
-      ))
-    : (railFooterSlot ?? (
-        <>
-          <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
-          <span
-            className={styles.railStatusRing}
-            data-level={statusLevel}
-            aria-hidden="true"
-          />
-        </>
-      ));
+  const label = expanded ? (
+    (primary ?? (
+      <>
+        <span
+          className={styles.dockStatusDot}
+          data-level={statusLevel}
+          aria-hidden="true"
+        />
+        <span className={styles.dockPrimaryLabel}>{brandName}</span>
+        {versionLabel && (
+          <span className={styles.dockVersion}>{versionLabel}</span>
+        )}
+        <ChevronUpIcon
+          size={14}
+          className={styles.dockChevron}
+          aria-hidden="true"
+        />
+      </>
+    ))
+  ) : (
+    <>
+      {railFooterSlot ?? (
+        <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
+      )}
+      <span
+        className={styles.railStatusRing}
+        data-level={statusLevel}
+        aria-hidden="true"
+      />
+    </>
+  );
 
   return (
     <div
       className={styles.unifiedFooter}
       data-web-shell-unified-footer={expanded ? '' : undefined}
+      hidden={!expanded && !hasRow}
     >
       {waterline && (
         <div className={styles.unifiedFooterWaterline}>{waterline}</div>
       )}
       {above && (
-        <div className={`${styles.unifiedFooterAbove} ${styles.homeFooter}`}>
+        <div
+          hidden={!expanded}
+          className={`${styles.unifiedFooterAbove} ${styles.homeFooter}`}
+        >
           {above}
         </div>
       )}
@@ -123,6 +131,7 @@ export function SidebarUnifiedFooter({
                       : styles.railBrandButton
                   }
                   aria-label={t('sidebar.more')}
+                  title={expanded ? undefined : t('sidebar.more')}
                   aria-current={moreActive ? 'page' : undefined}
                   data-web-shell-rail-more-trigger
                   data-has-overflow={overflowNav ? 'true' : undefined}
@@ -137,7 +146,23 @@ export function SidebarUnifiedFooter({
                 className={styles.moreMenu}
                 aria-label={t('sidebar.more')}
                 data-web-shell-sidebar-more
-                onInteractOutside={keepPanelOpen}
+                onOpenAutoFocus={() => {
+                  overflowOpener.current =
+                    document.activeElement?.closest<HTMLButtonElement>(
+                      '[data-web-shell-rail-overflow-pill]',
+                    ) ?? null;
+                }}
+                onInteractOutside={(event) => {
+                  keepPanelOpen(event);
+                  if (!event.defaultPrevented) overflowOpener.current = null;
+                }}
+                onCloseAutoFocus={(event) => {
+                  if (overflowOpener.current?.isConnected) {
+                    event.preventDefault();
+                    overflowOpener.current.focus();
+                  }
+                  overflowOpener.current = null;
+                }}
               >
                 {overflowNav}
                 {overflowNav && moreContent && (

@@ -120,6 +120,7 @@ test('embedded base restores a page, retains host parameters and keeps split hid
   });
   await page.goto('/agentic-code/plugins?instanceId=abc&instanceType=dsw');
   await expectPage(page, 'plugins');
+  await expect(page.getByRole('tab', { name: 'Extensions' })).toBeFocused();
   await expect(
     page.getByRole('button', { name: 'Split View', exact: true }),
   ).toHaveCount(0);

@@ -41,9 +41,8 @@ function clampPercent(value: number): number {
 }
 
 function shortRailLabel(label: string): string {
-  const chars = Array.from(label.trim());
-  if (chars.length <= 1) return label;
-  return chars[0] ?? label;
+  // Skip the shared Arabic definite article so the initials stay distinct.
+  return Array.from(label.trim().replace(/^ال/, ''))[0] ?? label;
 }
 
 export function DaemonResourcePills({

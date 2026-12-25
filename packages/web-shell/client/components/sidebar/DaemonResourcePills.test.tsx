@@ -813,19 +813,38 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     expect(detail).not.toContain('future_issue');
   });
 
+  it('caps the expanded sidebar load bar at its threshold', () => {
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="sidebar"
+        headroom={buildDaemonResourceHeadroom({
+          loadAdmission: { ...healthySnapshots.loadAdmission, loadRatio: 3 },
+        })}
+        language="en"
+        onInspect={vi.fn()}
+      />,
+    );
+    expect(
+      el.querySelector<HTMLElement>(`.${pillStyles.pillBarFill}`)?.style.width,
+    ).toBe('100%');
+  });
+
   it('shows compact resource levels and routes each rail action', () => {
     const onInspect = vi.fn();
     const el = renderNode(
       <DaemonResourcePills
         variant="rail"
         headroom={buildDaemonResourceHeadroom(healthySnapshots)}
-        language="zh-CN"
+        language="ar"
         onInspect={onInspect}
       />,
     );
     const pills = el.querySelectorAll<HTMLButtonElement>(
       '[data-daemon-resource-pills="rail"] button',
     );
+    expect(
+      Array.from(pills, (pill) => pill.firstElementChild?.textContent),
+    ).toEqual(['ح', 'ذ', 'ق']);
     expect(
       Array.from(
         pills,

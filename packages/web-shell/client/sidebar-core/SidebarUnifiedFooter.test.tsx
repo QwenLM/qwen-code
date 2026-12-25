@@ -54,10 +54,10 @@ afterEach(() => {
 describe('SidebarUnifiedFooter', () => {
   it('renders waterline, above slot, default brand trigger, and optional actions', () => {
     mount({
+      above: <div data-testid="above-slot" />,
       expanded: {
         versionLabel: 'v0.14.2',
         waterline: <div data-testid="waterline" />,
-        above: <div data-testid="above-slot" />,
         actions: <button type="button" data-testid="action-slot" />,
       },
       statusLevel: 'warning',
@@ -70,6 +70,16 @@ describe('SidebarUnifiedFooter', () => {
     expect(dock.textContent).toContain('v0.14.2');
     expect(dock.querySelector('[data-level="warning"]')).not.toBeNull();
     expect(dock.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+  });
+
+  it('keeps the status indicator and More hint with a custom collapsed mark', () => {
+    const trigger = mount({
+      railFooterSlot: <span>AC</span>,
+      statusLevel: 'warning',
+    }).querySelector('[data-web-shell-rail-more-trigger]')!;
+    expect(trigger.textContent).toBe('AC');
+    expect(trigger.getAttribute('title')).toBe('More');
+    expect(trigger.querySelector('[data-level="warning"]')).not.toBeNull();
   });
 
   it('replaces the default trigger body with the primary slot and opens popover content', () => {

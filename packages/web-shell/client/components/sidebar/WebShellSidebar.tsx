@@ -10184,6 +10184,11 @@ export function WebShellSidebar({
                 ? 'critical'
                 : sidebarResources.headroom.highestLevel
             }
+            aboveFooter={
+              !phoneNav &&
+              !homePreviewOpen &&
+              (resolveSidebarSlot(slots?.above) ?? footerOptions?.render?.())
+            }
             expandedFooter={
               showDock
                 ? {
@@ -10192,9 +10197,6 @@ export function WebShellSidebar({
                       !selectionMode &&
                       sidebarResources.hasStrips &&
                       renderHealthStrips(),
-                    above:
-                      resolveSidebarSlot(slots?.above) ??
-                      footerOptions?.render?.(),
                     primary: resolveSidebarSlot(slots?.primary),
                     actions: resolveSidebarSlot(slots?.actions),
                     versionLabel: footerItems.has('version')

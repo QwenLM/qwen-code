@@ -103,6 +103,7 @@ export interface SidebarRailHome {
 export interface SidebarRailProps {
   entries: readonly SidebarNavEntry[];
   mobileOpen?: boolean;
+  aboveFooter?: ReactNode;
   expandedFooter?: ExpandedSidebarFooter;
   theme?: WebShellTheme;
   statusLevel?: SidebarUnifiedFooterProps['statusLevel'];
@@ -334,6 +335,7 @@ const RAIL_OVERFLOW_HEIGHT = 22 + RAIL_ITEM_GAP;
 export function SidebarRail({
   entries,
   mobileOpen,
+  aboveFooter,
   expandedFooter,
   theme = WebShellThemeId.Dark,
   statusLevel = 'normal',
@@ -417,6 +419,7 @@ export function SidebarRail({
           const button = (event.target as Element).closest('button');
           const suppressed =
             moreOpen ||
+            Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(button?.hasAttribute('data-web-shell-overload-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-disk-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-host-memory-strip')) ||
@@ -453,6 +456,7 @@ export function SidebarRail({
           const button = event.target.closest('button');
           const suppressed =
             moreOpen ||
+            Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(
               home.previewAvailable &&
                 button?.hasAttribute('data-web-shell-home-trigger'),
@@ -553,6 +557,7 @@ export function SidebarRail({
         )}
       </nav>
       <SidebarUnifiedFooter
+        above={aboveFooter}
         expanded={expandedFooter}
         theme={theme}
         railFooterSlot={railFooterSlot}

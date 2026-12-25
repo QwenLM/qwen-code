@@ -27524,25 +27524,39 @@ export function App({
     },
     [closeArtifactPanel],
   );
+  const previousDock = useRef<{
+    minDockWidth: number;
+    canDock: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
-    if (!environmentPanelOpen) return;
+    if (!environmentPanelOpen) {
+      previousDock.current = null;
+      return;
+    }
     const body = contextBodyRef.current;
     if (!body) return;
-    let previous: boolean | undefined;
     const updateWidth = () => {
       const availableWidth = body.getBoundingClientRect().width;
       if (availableWidth <= 0) return;
       // Only a breakpoint crossing should re-render the shell during a resize.
       const canDock = availableWidth >= minDockWidth;
-      if (canDock === previous) return;
+      const previous = previousDock.current;
       if (
-        previous &&
+        previous?.canDock === canDock &&
+        previous.minDockWidth === minDockWidth
+      )
+        return;
+      // Collapse can raise the threshold before the chat has grown. Expansion
+      // lowers it, so a narrower first measurement is already a real crossing.
+      if (
+        previous?.canDock &&
+        minDockWidth <= previous.minDockWidth &&
         !canDock &&
         !preserveEnvironmentPanelOnArtifactOpenRef.current
       ) {
         setEnvironmentPanelOpen(false);
       }
-      previous = canDock;
+      previousDock.current = { minDockWidth, canDock };
       setEnvironmentPanelCanDock(canDock);
     };
     const handleWindowResize = () => {
