@@ -98,6 +98,7 @@ export interface BuildSubmittedPromptOptions {
   tags: readonly WebShellComposerTag[];
   normalizedInlineTags: readonly InlineTagPlacement[];
   isShellMode: boolean;
+  forceSlash: boolean;
   activeReplyQuotes: readonly ReplyQuote[];
   restoredInputAnnotations: readonly DaemonInputAnnotation[];
   buildBasePrompt: (
@@ -120,6 +121,7 @@ export function buildSubmittedPromptAndAnnotations({
   tags,
   normalizedInlineTags,
   isShellMode,
+  forceSlash,
   activeReplyQuotes,
   restoredInputAnnotations,
   buildBasePrompt,
@@ -161,6 +163,7 @@ export function buildSubmittedPromptAndAnnotations({
     generated.map((a) => `${a.start}:${a.end}:${a.text}:${a.reference.id}`),
   );
   for (const annotation of restoredInputAnnotations) {
+    if (forceSlash) break;
     if (
       annotation.start < 0 ||
       annotation.end > basePromptText.length ||
@@ -426,6 +429,7 @@ export function useComposerReplyQuotes({
       tags: readonly WebShellComposerTag[],
       normalizedInlineTags: readonly InlineTagPlacement[],
       isShellMode: boolean,
+      forceSlash: boolean,
       useDraftQuotes: boolean,
       restoredInputAnnotations: readonly DaemonInputAnnotation[],
       buildBasePrompt: (
@@ -438,8 +442,11 @@ export function useComposerReplyQuotes({
         tags,
         normalizedInlineTags,
         isShellMode,
+        forceSlash,
         activeReplyQuotes:
-          useDraftQuotes && !isShellMode ? replyQuotesRef.current : [],
+          useDraftQuotes && !isShellMode && !forceSlash
+            ? replyQuotesRef.current
+            : [],
         restoredInputAnnotations,
         buildBasePrompt,
         emitTooLong: (current, max) =>

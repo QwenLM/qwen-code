@@ -4835,6 +4835,9 @@ export const ZH: Messages = {
   'sources.attachmentsLoadFailed': (v) =>
     `上传文件加载失败：${v?.error ?? '未知错误'}`,
   'sources.openOriginal': '打开原链接',
+  'sources.openSession': '打开会话',
+  'sources.displayOnly': '仅展示',
+  'sources.details': '来源详情',
   'sources.unavailable': '此引用在当前工作区中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '产物',

@@ -5139,6 +5139,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sources.attachmentsLoadFailed': (v) =>
     `上傳檔案載入失敗：${v?.error ?? '未知錯誤'}`,
   'sources.openOriginal': '開啟原連結',
+  'sources.openSession': '開啟會話',
+  'sources.displayOnly': '僅顯示',
+  'sources.details': '來源詳情',
   'sources.unavailable': '此引用在當前工作區中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '產物',

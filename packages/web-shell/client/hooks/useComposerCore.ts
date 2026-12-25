@@ -3139,6 +3139,7 @@ export function useComposerCore(
       view: EditorView | null,
       textOverride?: string,
       tagsOverride?: readonly WebShellComposerTag[],
+      options?: { forceSlash?: boolean; preserveDraft?: boolean },
     ) => boolean
   >(() => true);
   const prepareSubmitRef = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -4325,7 +4326,9 @@ export function useComposerCore(
     view: EditorView | null,
     textOverride?: string,
     tagsOverride?: readonly WebShellComposerTag[],
+    options?: { forceSlash?: boolean; preserveDraft?: boolean },
   ) => {
+    const { forceSlash = false, preserveDraft = false } = options ?? {};
     // A programmatic submit landing inside the finalization window is
     // dropped like any other reentrant submit; otherwise the flush
     // continuation would submit a second time after it.
@@ -4360,10 +4363,10 @@ export function useComposerCore(
               start: Math.max(0, placement.start),
             }))
         : [];
-    const tags = tagsOverride ?? composerTagsRef.current;
-    const isShellMode = shellModeRef.current;
-    const images = pastedImagesRef.current;
-    const files = pastedFilesRef.current;
+    const tags = forceSlash ? [] : (tagsOverride ?? composerTagsRef.current);
+    const isShellMode = !forceSlash && shellModeRef.current;
+    const images = forceSlash ? [] : pastedImagesRef.current;
+    const files = forceSlash ? [] : pastedFilesRef.current;
     if (
       !attachmentsEnabledRef.current &&
       (images.length > 0 || files.length > 0)
@@ -4393,6 +4396,7 @@ export function useComposerCore(
       tags,
       normalizedInlineTags,
       isShellMode,
+      forceSlash,
       textOverride === undefined,
       restoredInputAnnotationsRef.current,
       buildComposerPrompt,
@@ -4557,6 +4561,7 @@ export function useComposerCore(
         }
         const key = draftAssignment.storageKey;
         if (
+          !preserveDraft &&
           !submittedMigratedHistory &&
           key &&
           (loadComposerDraft(key) ?? '') === draftTextAtSubmit &&
@@ -4569,6 +4574,7 @@ export function useComposerCore(
         const composerText =
           viewRef.current?.state.doc.toString() ?? mobileTextRef.current;
         if (
+          !preserveDraft &&
           composerMountedRef.current &&
           submissionIdentity.sessionId === undefined &&
           editorFocusCountRef.current === editorFocusCountAtSubmit &&
@@ -4592,6 +4598,7 @@ export function useComposerCore(
         historyActionsRef.current.reset();
         recordSlashHistory();
       }
+      if (preserveDraft) return;
       historyDraftComposerTagsRef.current[isShellMode ? 'shell' : 'prompt'] =
         null;
       if (!isComposerUnchanged()) return;
@@ -6571,43 +6578,62 @@ export function useComposerCore(
 
   const setText = useCallback(
     (rawText: string, options?: ComposerTextReplacementOptions) => {
+      if (options?.exitShellMode && shellModeRef.current) {
+        shellModeRef.current = false;
+        setShellMode(false);
+      }
       const text = qRef.current.prepareRestore(rawText, !shellModeRef.current);
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
         historyBrowseActiveRef.current = false;
         dismissedMobileSlashVersionRef.current = null;
+        const nextText = options?.prepend
+          ? `${text}${mobileTextRef.current}`
+          : text;
         mobileSelectionRef.current = [text.length, text.length];
-        pendingMobileCaretRef.current = null;
-        setMobileText(text);
+        pendingMobileCaretRef.current = options?.prepend ? text.length : null;
+        setMobileText(nextText);
         closeAtMenu();
-        refreshSlashMenuForMobile(text, text.length, text.length);
+        refreshSlashMenuForMobile(nextText, text.length, text.length);
         return;
       }
       const view = viewRef.current;
       if (!view) return;
+      const prepending = options?.prepend === true && view.state.doc.length > 0;
       if (restoredInputAnnotationsRef.current.length > 0) {
         const currentText = view.state.doc.toString();
-        if (currentText !== text) {
+        const nextText = prepending ? `${text}${currentText}` : text;
+        if (currentText !== nextText) {
           restoredInputAnnotationsRef.current =
             mapRestoredInputAnnotationsAfterTextChange(
               restoredInputAnnotationsRef.current,
               currentText,
-              text,
+              nextText,
             );
           skipNextRestoredAnnotationMappingRef.current = true;
         }
       }
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
-        effects: withPromptLinkFillEffect(clearInlineTagsEffect.of(), options),
+        changes: prepending
+          ? { from: 0, insert: text }
+          : { from: 0, to: view.state.doc.length, insert: text },
+        effects: prepending
+          ? []
+          : withPromptLinkFillEffect(clearInlineTagsEffect.of(), options),
         selection: { anchor: text.length },
         scrollIntoView: true,
         annotations: options?.isolateHistory ? [isolateHistory.of('full')] : [],
       });
       view.focus();
     },
-    [closeAtMenu, isTouchComposer, refreshSlashMenuForMobile, setMobileText],
+    [
+      closeAtMenu,
+      isTouchComposer,
+      refreshSlashMenuForMobile,
+      setMobileText,
+      setShellMode,
+    ],
   );
 
   const fillShellHistoryCommand = useCallback(
@@ -6793,6 +6819,7 @@ export function useComposerCore(
       const view = viewRef.current;
       if (!view && !isTouchComposer) return;
       if (
+        !input?.forceSlash &&
         input?.tags === undefined &&
         (input?.text !== undefined || input?.tagPlacement === 'inline') &&
         !historyBrowseActiveRef.current
@@ -6801,7 +6828,8 @@ export function useComposerCore(
       }
       const inlineTags = view ? getInlineComposerTags(view) : [];
       if (input?.tagPlacement === 'inline') {
-        submitTextRef.current(view, input.text ?? '', input.tags ?? inlineTags);
+        const text = input.text ?? '';
+        submitTextRef.current(view, text, input.tags ?? inlineTags, input);
         return;
       }
       if (
@@ -6809,13 +6837,14 @@ export function useComposerCore(
         input.tags === undefined &&
         inlineTags.length > 0
       ) {
-        submitTextRef.current(view, input.text, inlineTags);
+        submitTextRef.current(view, input.text, inlineTags, input);
         return;
       }
       submitTextRef.current(
         view,
         input?.text,
         input ? (input.tags ?? []) : undefined,
+        input,
       );
     },
     [isTouchComposer, restoreDeferredDraftReferences],
