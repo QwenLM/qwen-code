@@ -17,7 +17,6 @@ import {
   workspaceFilePath,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
-import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import {
   inspectWorkspaceUpload,
   workspaceUploadRequest,
@@ -988,6 +987,9 @@ export async function executeSshBootstrap(
           device: text(expected.device),
           inode: text(expected.inode),
         };
+        const { runManagedWorkspaceGitHub } = await import(
+          './managed-workspace-github.js'
+        );
         const github = await runManagedWorkspaceGitHub(
           root,
           text(request['cwdRelative']),
