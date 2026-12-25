@@ -57,11 +57,27 @@ export const SHARED_VITEST_INPUTS = new Set([
 // Known cross-workspace files read directly by tests or vitest aliases outside
 // the workspace's declared package.json dependencies.
 export const EXTRA_WORKSPACE_TEST_INPUTS = {
+  'packages/cli': [
+    '.qwen/review-context.json',
+    'AGENTS.md',
+    'docs/users/configuration/settings.md',
+  ],
   'packages/serve': ['packages/audio-capture/src/index.ts'],
   'packages/web-shell': [
+    'packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json',
     'packages/serve/src/support/i18n/locales/zh.js',
     'packages/serve/src/support/i18n/locales/zh-TW.js',
   ],
+};
+
+// Workspaces whose build inputs affect another workspace's unit tests even
+// though package.json cannot declare that edge without introducing a cycle
+// (for example, `packages/serve` tests execute `dist/cli.js` and AST-walk
+// `packages/cli/src`, while `packages/cli` already depends on `packages/serve`).
+// Hashed into `ownTestFilesHash` after `hashWorkspaces()` finishes so the build
+// graph remains acyclic.
+export const EXTRA_WORKSPACE_TEST_DEPS = {
+  'packages/serve': ['packages/cli'],
 };
 
 function defaultRoot() {
@@ -108,6 +124,7 @@ function comparePath(a, b) {
  * @param {{
  *   context?: {platform: string, arch: string, nodeVersion: string, coverage: boolean},
  *   extraInputs?: Record<string, string[]>,
+ *   extraTestDeps?: Record<string, string[]>,
  * }} [options]
  */
 export function computeWorkspaceTestSignatures(
@@ -117,8 +134,10 @@ export function computeWorkspaceTestSignatures(
 ) {
   const context = options.context ?? defaultRuntimeContext();
   const extraInputs = options.extraInputs ?? EXTRA_WORKSPACE_TEST_INPUTS;
+  const extraTestDeps = options.extraTestDeps ?? EXTRA_WORKSPACE_TEST_DEPS;
   const sortedFiles = [...files].sort(comparePath);
   const filesByPath = new Map(sortedFiles.map((entry) => [entry.path, entry]));
+  const workspacesByDir = new Map(workspaces.map((w) => [w.dir, w]));
 
   const buildInputHashes = hashWorkspaces(workspaces, sortedFiles, false);
 
@@ -158,6 +177,18 @@ export function computeWorkspaceTestSignatures(
         const entry = filesByPath.get(extraPath);
         if (entry) {
           ownTest.update(`extra\0${entry.path}\0${entry.blob}\n`);
+        }
+      }
+    }
+
+    const extraDepDirs = extraTestDeps[ws.dir];
+    if (Array.isArray(extraDepDirs) && extraDepDirs.length > 0) {
+      const ownTest = ownTestHashes.get(ws.dir);
+      for (const depDir of [...extraDepDirs].sort()) {
+        const depWs = workspacesByDir.get(depDir);
+        const depBuildHash = depWs ? buildInputHashes[depWs.name] : undefined;
+        if (depBuildHash) {
+          ownTest.update(`extra-dep\0${depDir}\0${depBuildHash}\n`);
         }
       }
     }

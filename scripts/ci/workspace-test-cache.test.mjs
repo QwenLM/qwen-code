@@ -19,6 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   CACHE_SCHEMA_VERSION,
+  EXTRA_WORKSPACE_TEST_DEPS,
   EXTRA_WORKSPACE_TEST_INPUTS,
   SHARED_VITEST_INPUTS,
   computeWorkspaceTestSignatures,
@@ -245,7 +246,7 @@ describe('computeWorkspaceTestSignatures', () => {
     const base = computeWorkspaceTestSignatures(
       sampleWorkspaces,
       filesWithLocale,
-      { context: sampleContext, extraInputs },
+      { context: sampleContext, extraInputs, extraTestDeps: {} },
     );
     const updated = computeWorkspaceTestSignatures(
       sampleWorkspaces,
@@ -254,9 +255,62 @@ describe('computeWorkspaceTestSignatures', () => {
         'packages/serve/src/support/i18n/locales/zh.js',
         'zh-v2',
       ),
-      { context: sampleContext, extraInputs },
+      { context: sampleContext, extraInputs, extraTestDeps: {} },
     );
     assert.deepEqual(changedDirs(base, updated), ['packages/cli']);
+  });
+
+  it('tracks EXTRA_WORKSPACE_TEST_DEPS without creating build-graph cycles', () => {
+    // Mirror cli -> serve in package.json while serve's tests execute cli's
+    // build output via extraTestDeps.
+    const cyclicTestGraph = [
+      { name: '@test/serve', dir: 'packages/serve', deps: [], hasTestCi: true },
+      {
+        name: '@test/cli',
+        dir: 'packages/cli',
+        deps: ['@test/serve'],
+        hasTestCi: true,
+      },
+    ];
+    const graphFiles = [
+      { path: 'packages/serve/src/index.ts', blob: 'serve-src-1' },
+      { path: 'packages/serve/src/index.test.ts', blob: 'serve-test-1' },
+      { path: 'packages/cli/src/index.ts', blob: 'cli-src-1' },
+      { path: 'packages/cli/src/index.test.ts', blob: 'cli-test-1' },
+    ];
+    const extraTestDeps = { 'packages/serve': ['packages/cli'] };
+    const base = computeWorkspaceTestSignatures(cyclicTestGraph, graphFiles, {
+      context: sampleContext,
+      extraInputs: {},
+      extraTestDeps,
+    });
+
+    // Editing cli production source invalidates both cli and serve tests.
+    const afterCliSrc = computeWorkspaceTestSignatures(
+      cyclicTestGraph,
+      withFile(graphFiles, 'packages/cli/src/index.ts', 'cli-src-2'),
+      { context: sampleContext, extraInputs: {}, extraTestDeps },
+    );
+    assert.deepEqual(changedDirs(base, afterCliSrc), [
+      'packages/cli',
+      'packages/serve',
+    ]);
+    assert.equal(
+      base['packages/serve'].buildInputHash,
+      afterCliSrc['packages/serve'].buildInputHash,
+    );
+    assert.notEqual(
+      base['packages/serve'].ownTestFilesHash,
+      afterCliSrc['packages/serve'].ownTestFilesHash,
+    );
+
+    // Editing only a cli test file invalidates cli but keeps serve cached.
+    const afterCliTest = computeWorkspaceTestSignatures(
+      cyclicTestGraph,
+      withFile(graphFiles, 'packages/cli/src/index.test.ts', 'cli-test-2'),
+      { context: sampleContext, extraInputs: {}, extraTestDeps },
+    );
+    assert.deepEqual(changedDirs(base, afterCliTest), ['packages/cli']);
   });
 
   it('ignores docs and workflow edits and is independent of file order', () => {
@@ -493,9 +547,19 @@ describe('workspace-test-cache CLI end-to-end', () => {
       cwd: root,
     });
     execFileSync('git', ['add', '-A'], { cwd: root });
-    execFileSync('git', ['commit', '--no-verify', '-q', '-m', 'init'], {
-      cwd: root,
-    });
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'core.hooksPath=/dev/null',
+        'commit',
+        '--no-verify',
+        '-q',
+        '-m',
+        'init',
+      ],
+      { cwd: root },
+    );
 
     const cli = (...args) =>
       spawnSync(process.execPath, [scriptPath, ...args], {
@@ -633,6 +697,19 @@ describe('repository integration invariants', () => {
           existsSync(join(repoRoot, relPath)),
           true,
           `Missing EXTRA_WORKSPACE_TEST_INPUTS path: ${relPath}`,
+        );
+      }
+    }
+
+    for (const [wsDir, depDirs] of Object.entries(EXTRA_WORKSPACE_TEST_DEPS)) {
+      assert.ok(
+        workspaces.some((w) => w.dir === wsDir),
+        `Unknown workspace in EXTRA_WORKSPACE_TEST_DEPS: ${wsDir}`,
+      );
+      for (const depDir of depDirs) {
+        assert.ok(
+          workspaces.some((w) => w.dir === depDir),
+          `Unknown dep workspace in EXTRA_WORKSPACE_TEST_DEPS[${wsDir}]: ${depDir}`,
         );
       }
     }

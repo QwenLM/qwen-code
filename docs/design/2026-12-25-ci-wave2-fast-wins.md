@@ -124,10 +124,17 @@ independent areas:
     global build inputs, workspace non-test files, and transitive workspace
     dependencies.
   - `ownTestFilesHash`: SHA-256 of workspace-owned test/spec/snapshot files
-    (`isTestFile`) plus explicit cross-workspace test fixture inputs
-    (`EXTRA_WORKSPACE_TEST_INPUTS`, covering `packages/serve`'s `audio-capture`
-    vitest alias and `packages/web-shell`'s `packages/serve` zh/zh-TW locale
-    corpus reads).
+    (`isTestFile`), explicit cross-workspace test fixture inputs
+    (`EXTRA_WORKSPACE_TEST_INPUTS`, covering `packages/cli`'s reads of
+    `docs/users/configuration/settings.md`, `AGENTS.md`, and
+    `.qwen/review-context.json`; `packages/serve`'s `audio-capture` vitest
+    alias; and `packages/web-shell`'s `packages/serve` zh/zh-TW locale corpus
+    and `packages/managed-agent-server` OpenAPI contract reads), and
+    `EXTRA_WORKSPACE_TEST_DEPS` (currently `packages/serve` -> `packages/cli`,
+    hashed from `buildInputHash` after `hashWorkspaces()` finishes so
+    `packages/cli` production changes invalidate `packages/serve` tests that
+    execute `dist/cli.js` or AST-walk `packages/cli/src` without introducing a
+    `cli <-> serve` cycle in the build graph).
   - `vitestConfigHash`: SHA-256 of shared repo-level Vitest/sequencer/setup
     files (`SHARED_VITEST_INPUTS`, including `vitest.config.*`,
     `scripts/vitest-global-setup.js`, `scripts/vitest-qwen-home-pin.ts`,
@@ -176,8 +183,9 @@ independent areas:
 
 - **Hidden cross-workspace test file reads**: If a future test reads another
   workspace's files directly via `fs.readFileSync` without declaring a package
-  dependency, it must be added to `EXTRA_WORKSPACE_TEST_INPUTS` (or declared as
-  a workspace devDependency) so test cache invalidation stays sound.
+  dependency, it must be added to `EXTRA_WORKSPACE_TEST_INPUTS` or
+  `EXTRA_WORKSPACE_TEST_DEPS` (or declared as a workspace devDependency) so test
+  cache invalidation stays sound.
 - **Coverage runs on `main`**: `coverage` is hashed into the runtime context, so
   PR caches (`QWEN_CI_COVERAGE` unset) will never satisfy coverage-enabled `main`
   runs.

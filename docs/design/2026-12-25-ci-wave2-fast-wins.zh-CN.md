@@ -117,10 +117,17 @@ Linux PR 流水线的 CI 运行耗时在三个相互独立的环节存在可避�
 - 每个 workspace 的测试签名由以下四部分组合：
   - `buildInputHash`：来自 `hashWorkspaces(workspaces, files, false)`，覆盖全局
     构建输入、workspace 自身非测试文件以及传递依赖的 workspace。
-  - `ownTestFilesHash`：workspace 自身测试/规格/快照文件（`isTestFile`）以及显式
+  - `ownTestFilesHash`：workspace 自身测试/规格/快照文件（`isTestFile`）、显式
     声明的跨 workspace 测试输入（`EXTRA_WORKSPACE_TEST_INPUTS`，覆盖
-    `packages/serve` 的 `audio-capture` vitest 别名及 `packages/web-shell` 读取
-    `packages/serve` 的 `zh.js`/`zh-TW.js` 语料）的 SHA-256。
+    `packages/cli` 读取的 `docs/users/configuration/settings.md`、`AGENTS.md` 与
+    `.qwen/review-context.json`，`packages/serve` 的 `audio-capture` vitest 别
+    名，以及 `packages/web-shell` 读取的 `packages/serve` `zh.js`/`zh-TW.js` 语
+    料与 `packages/managed-agent-server` OpenAPI 契约）以及
+    `EXTRA_WORKSPACE_TEST_DEPS`（当前为 `packages/serve` -> `packages/cli`，在
+    `hashWorkspaces()` 完成后混入目标 workspace 的 `buildInputHash`，确保
+    `packages/cli` 生产源码变更会使执行 `dist/cli.js` 或扫描 `packages/cli/src`
+    的 `packages/serve` 测试失效，同时不在构建图中引入 `cli <-> serve` 循环依赖）
+    的 SHA-256。
   - `vitestConfigHash`：仓库级共享 Vitest/排序器/setup 配置
     （`SHARED_VITEST_INPUTS`，包含 `vitest.config.*`、
     `scripts/vitest-global-setup.js`、`scripts/vitest-qwen-home-pin.ts`、
@@ -166,8 +173,8 @@ Linux PR 流水线的 CI 运行耗时在三个相互独立的环节存在可避�
 
 - **隐藏的跨 workspace 测试文件读取**：若未来某测试在不声明包依赖的情况下直接用
   `fs.readFileSync` 读取其他 workspace 的文件，需要将其加入
-  `EXTRA_WORKSPACE_TEST_INPUTS`（或声明为 workspace `devDependencies`），以确保测
-  试缓存失效判定完备。
+  `EXTRA_WORKSPACE_TEST_INPUTS` 或 `EXTRA_WORKSPACE_TEST_DEPS`（或声明为
+  workspace `devDependencies`），以确保测试缓存失效判定完备。
 - **`main` 分支覆盖率任务**：由于 `coverage` 已计入运行时上下文，未开启覆盖率的
   PR 缓存不会命中开启了 `QWEN_CI_COVERAGE=1` 的 `main` 分支运行。
 - **音频预编译产物缓存指纹**：`.github/scripts/audio-prebuilds.mjs` 会将
