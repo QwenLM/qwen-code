@@ -725,6 +725,7 @@ export async function startOpenTuiUI(
     renderer,
     () => renderer.root,
   );
+  const previousSubagentApprovalSupport = config.canPromptForSubagentApproval;
   try {
     // Start the one shared initialization flight before anything can load
     // commands or submit; the turn path and the registry loader both await
@@ -769,6 +770,7 @@ export async function startOpenTuiUI(
       ? buildUiHistoryItems(resumedSession, { config, settings })
       : [];
 
+    config.canPromptForSubagentApproval = () => false;
     root.render(
       // children must sit in the props object: the provider declares it as a
       // required prop, which createElement's rest-children overloads can't fill.
@@ -868,6 +870,7 @@ export async function startOpenTuiUI(
 
     return true;
   } catch (err) {
+    config.canPromptForSubagentApproval = previousSubagentApprovalSupport;
     debugLogger.error('OpenTUI startup failed; falling back to ink:', err);
     writeStderrLine(
       `Warning: OpenTUI startup failed — ${err instanceof Error ? err.message : String(err)} (falling back to ink)`,

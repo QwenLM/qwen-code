@@ -13810,6 +13810,10 @@ export class Config {
     return false;
   }
 
+  canPromptForSubagentApproval(): boolean {
+    return true;
+  }
+
   getSkillManager(): SkillManager | null {
     return this.skillManager;
   }
