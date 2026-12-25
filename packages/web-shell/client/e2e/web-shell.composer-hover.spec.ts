@@ -117,7 +117,7 @@ test('previews the current model without focus or side effects across the portal
   expect(daemon.configOptionRequests()).toHaveLength(0);
 });
 
-test('pins the model preview on explicit click until Escape @smoke', async ({
+test('pins the model preview on explicit click until Escape', async ({
   page,
 }, testInfo) => {
   const { model, popup, picker, reloads } = await setup(page, testInfo);
@@ -147,7 +147,7 @@ test('selects a model directly from the preview', async ({
   await expect(picker).toBeHidden();
 });
 
-test('keeps the preview open into the side hover card and applies effort with zero reloads @smoke', async ({
+test('keeps the preview open into the side hover card and applies effort with zero reloads', async ({
   page,
 }, testInfo) => {
   const { model, picker, hoverCard, daemon, reloads } = await setup(
@@ -207,7 +207,7 @@ test('ignores mouse hover on a narrow viewport', async ({ page }, testInfo) => {
   await expect(page.locator('[data-web-shell-model-sheet]')).toHaveCount(0);
 });
 
-test('keeps editor focus after a hover preview closes passively @smoke', async ({
+test('keeps editor focus after a hover preview closes passively', async ({
   page,
 }, testInfo) => {
   const { model, popup, daemon, reloads } = await setup(page, testInfo, {
@@ -226,7 +226,7 @@ test('keeps editor focus after a hover preview closes passively @smoke', async (
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('reveals and highlights the selected model when a short desktop viewport shrinks the list below 420px @smoke', async ({
+test('reveals and highlights the selected model when a short desktop viewport shrinks the list below 420px', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 360 });
@@ -254,7 +254,7 @@ test('reveals and highlights the selected model when a short desktop viewport sh
   expect(backgrounds[0]).not.toBe(backgrounds[1]);
 });
 
-test('keeps a bottom selected model visible when a short desktop viewport shrinks the list @smoke', async ({
+test('keeps a bottom selected model visible when a short desktop viewport shrinks the list', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 340 });

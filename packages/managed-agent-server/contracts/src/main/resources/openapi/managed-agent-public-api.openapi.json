@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.167.0",
+    "version": "1.168.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -5760,7 +5760,7 @@
         "tags": ["WebShell"],
         "operationId": "webShellWorkspaceFilesRead",
         "x-qwen-implementation-status": "implemented",
-        "description": "Read one selection-time snapshot of a nonempty, NUL-free UTF-8 file, at most 24 KiB, using the scope revision returned by query. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.",
+        "description": "Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default attachment reads require 1 byte to 24 KiB. With editor=true and a compatible peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5802,6 +5802,75 @@
           }
         },
         "summary": "Read-only Workspace file read"
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/files/save": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceFilesSave",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Conditionally replace an existing Workspace text file",
+        "description": "Requires the current operator or owner grant, enabled Workspace files and a verified target advertising maxEditBytes. Both the scope revision and original byte digest must match. Never creates a file. On workspace_upload_pending, reconcile the original uploadId through uploads/query instead of replaying the write.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceFileSaveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed byte digest and original operation identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceFileUploadResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "description": "Text exceeds 256 KiB or the encoded request exceeds 2 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Saves require unencoded application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
       }
     },
     "/api/agent/web-shell/v1/tool-details/get": {
@@ -15918,6 +15987,10 @@
           "state": {
             "type": "string",
             "enum": ["ready", "changing", "recovery_blocked"]
+          },
+          "filesSupported": {
+            "type": "boolean",
+            "description": "Whether this bound Workspace storage supports Server-side Workspace file browsing and editing; external storage reports false."
           }
         },
         "x-qwen-implementation-status": "partial"
@@ -21302,6 +21375,12 @@
             "type": "string",
             "maxLength": 256
           },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "For directory browsing only. Reuse the original directory and expectedScopeRevision."
+          },
           "expectedScopeRevision": {
             "type": "string",
             "maxLength": 64
@@ -21338,6 +21417,10 @@
         "additionalProperties": false,
         "required": ["path", "expectedScopeRevision"],
         "properties": {
+          "editor": {
+            "type": "boolean",
+            "description": "Request an entire editor document rather than an attachment."
+          },
           "workspaceId": {
             "type": "string",
             "minLength": 1,
@@ -21361,6 +21444,76 @@
           "sessionId": {
             "type": "string",
             "format": "uuid"
+          }
+        },
+        "oneOf": [
+          {
+            "required": ["sessionId"],
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["workspaceId"]
+                },
+                {
+                  "required": ["cwdRelative"]
+                }
+              ]
+            }
+          },
+          {
+            "required": ["workspaceId", "cwdRelative"],
+            "not": {
+              "required": ["sessionId"]
+            }
+          }
+        ]
+      },
+      "WebShellWorkspaceFileSaveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "expectedScopeRevision",
+          "expectedSha256",
+          "uploadId",
+          "text"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cwdRelative": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "expectedScopeRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "expectedSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "uploadId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 262144,
+            "description": "Complete NUL-free UTF-8 text, at most 256 KiB including any BOM and line endings."
           }
         },
         "oneOf": [
@@ -21423,6 +21576,17 @@
           "truncated": {
             "type": "boolean"
           },
+          "nextCursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "maxEditBytes": {
+            "type": "integer",
+            "minimum": 262144,
+            "maximum": 262144,
+            "description": "Present only when the selected target supports full editor snapshots and conditional saves."
+          },
           "maxUploadBytes": {
             "type": "integer",
             "minimum": 8388608,
@@ -21462,8 +21626,8 @@
           },
           "byteLength": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 24576
+            "minimum": 0,
+            "maximum": 262144
           },
           "sha256": {
             "type": "string",
