@@ -38,6 +38,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
@@ -86,8 +87,10 @@ public class ManagedStatusService {
     private final StatusQueryStore queryStore;
     private final TenantQuotaStore quotaStore;
     private final ManagedAgentSettings settings;
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
     private final ObjectProvider<ManagedChannelService> channelServiceProvider;
-    private final ObjectMapper objectMapper;
     private final Clock clock;
     private volatile com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort;
 
@@ -101,13 +104,11 @@ public class ManagedStatusService {
             StatusQueryStore queryStore,
             TenantQuotaStore quotaStore,
             ManagedAgentSettings settings,
-            ObjectProvider<ManagedChannelService> channelServiceProvider,
-            ObjectMapper objectMapper) {
+            ObjectProvider<ManagedChannelService> channelServiceProvider) {
         this.queryStore = queryStore;
         this.quotaStore = quotaStore;
         this.settings = settings;
         this.channelServiceProvider = channelServiceProvider;
-        this.objectMapper = objectMapper;
         this.clock = Clock.systemUTC();
     }
 
@@ -795,7 +796,7 @@ public class ManagedStatusService {
             return null;
         }
         try {
-            return objectMapper.readValue(resultJson, BatchRetryStored.class);
+            return OBJECT_MAPPER.readValue(resultJson, BatchRetryStored.class);
         } catch (Exception parseError) {
             throw new ManagedAgentException(
                     500, "delivery_retry_failed", "Failed to read channel delivery retry receipt.");
@@ -805,7 +806,7 @@ public class ManagedStatusService {
     private String serializeBatchRetryResult(
             ChannelDeliveryBatchRetryResult result, List<String> targetDeliveryIds) {
         try {
-            return objectMapper.writeValueAsString(
+            return OBJECT_MAPPER.writeValueAsString(
                     new BatchRetryStored(result, List.copyOf(targetDeliveryIds)));
         } catch (Exception error) {
             throw new ManagedAgentException(
@@ -997,7 +998,7 @@ public class ManagedStatusService {
                     "A delivery retry with this idempotencyKey is currently in progress.");
         }
         try {
-            ChannelDeliveryRetryResult stored = objectMapper.readValue(
+            ChannelDeliveryRetryResult stored = OBJECT_MAPPER.readValue(
                     receipt.resultJson(), ChannelDeliveryRetryResult.class);
             return new ChannelDeliveryRetryResult(
                     stored.channelId(),
@@ -1013,7 +1014,7 @@ public class ManagedStatusService {
 
     private String serializeRetryResult(ChannelDeliveryRetryResult result) {
         try {
-            return objectMapper.writeValueAsString(result);
+            return OBJECT_MAPPER.writeValueAsString(result);
         } catch (Exception error) {
             throw new ManagedAgentException(
                     500, "delivery_retry_failed", "Failed to persist channel delivery retry receipt.");

@@ -316,7 +316,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         args.add(actorId);
         String sql = "SELECT sc.schedule_id, sc.workspace_id, sc.session_id, sc.state,"
                 + " sc.is_enabled,"
-                + " CASE WHEN sc.blocked_reason IS NULL THEN 0 ELSE 1 END AS blocked,"
+                + " CASE WHEN sc.state = 'live' AND sc.blocked_reason IS NOT NULL THEN 1 ELSE 0 END AS blocked,"
                 + " sc.gmt_modified,"
                 + " (SELECT o.outcome FROM ma_schedule_occurrence o"
                 + "   WHERE o.tenant_id = sc.tenant_id AND o.schedule_id = sc.schedule_id"

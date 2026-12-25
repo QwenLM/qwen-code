@@ -14,7 +14,6 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -90,7 +89,7 @@ class ManagedStatusRetryReceiptTest {
         when(provider.getIfAvailable()).thenReturn(channelService);
 
         ManagedStatusService service = new ManagedStatusService(
-                store, mock(TenantQuotaStore.class), settings, provider, new ObjectMapper());
+                store, mock(TenantQuotaStore.class), settings, provider);
 
         assertThatThrownBy(() -> service.retryChannelDelivery(
                 new TenantContext(tenantId, actorId), channelId, deliveryId, idempotencyKey))
@@ -171,7 +170,7 @@ class ManagedStatusRetryReceiptTest {
         when(provider.getIfAvailable()).thenReturn(channelService);
 
         ManagedStatusService service = new ManagedStatusService(
-                store, mock(TenantQuotaStore.class), settings, provider, new ObjectMapper());
+                store, mock(TenantQuotaStore.class), settings, provider);
 
         assertThatThrownBy(() -> service.retryChannelDelivery(
                 new TenantContext(tenantId, actorId), channelId, deliveryId, idempotencyKey))

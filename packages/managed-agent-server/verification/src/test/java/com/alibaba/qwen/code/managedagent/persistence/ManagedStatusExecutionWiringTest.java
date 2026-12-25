@@ -620,7 +620,7 @@ class ManagedStatusExecutionWiringTest {
         String blockedId = "sched-blocked-" + suffix;
         String retiredId = "sched-retired-" + suffix;
         insertSchedule(tenantId, wsId, actorId, sessionId, blockedId, "live", true, "gate failed", now);
-        insertSchedule(tenantId, wsId, actorId, sessionId, retiredId, "retired", true, null, now);
+        insertSchedule(tenantId, wsId, actorId, sessionId, retiredId, "retired", true, "gate failed", now);
 
         var summary = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
         var blocked = summary.automations().stream()

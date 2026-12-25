@@ -109,4 +109,51 @@ class ManagedOpsConsoleControllerTest {
         assertThat(js).doesNotContain("style=\"");
         assertThat(js).doesNotContain(TOKEN);
     }
+
+    @Test
+    void consoleThemeTokensKeepWcagAaContrastForPrimaryAndPurplePills() throws Exception {
+        String css = mvc.perform(get(BASE + "/styles.css"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(css).contains(
+                "--accent: #4f8cff;",
+                "--on-accent: #0b1220;",
+                "--purple: #a78bfa;",
+                "--on-purple: #0b1220;",
+                "--accent: #2563eb;",
+                "--on-accent: #fff;",
+                "--purple: #6d28d9;",
+                "--on-purple: #fff;");
+        assertThat(contrastRatio("#4f8cff", "#0b1220")).isGreaterThanOrEqualTo(4.5);
+        assertThat(contrastRatio("#a78bfa", "#0b1220")).isGreaterThanOrEqualTo(4.5);
+        assertThat(contrastRatio("#2563eb", "#ffffff")).isGreaterThanOrEqualTo(4.5);
+        assertThat(contrastRatio("#6d28d9", "#ffffff")).isGreaterThanOrEqualTo(4.5);
+    }
+
+    private static double contrastRatio(String first, String second) {
+        double lighter = Math.max(relativeLuminance(first), relativeLuminance(second));
+        double darker = Math.min(relativeLuminance(first), relativeLuminance(second));
+        return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    private static double relativeLuminance(String hex) {
+        int rgb = Integer.parseInt(hex.substring(1), 16);
+        double[] channels = {
+                ((rgb >> 16) & 255) / 255.0,
+                ((rgb >> 8) & 255) / 255.0,
+                (rgb & 255) / 255.0
+        };
+        double[] weights = {0.2126, 0.7152, 0.0722};
+        double luminance = 0.0;
+        for (int i = 0; i < channels.length; i++) {
+            double channel = channels[i];
+            double linear = channel <= 0.03928
+                    ? channel / 12.92
+                    : Math.pow((channel + 0.055) / 1.055, 2.4);
+            luminance += weights[i] * linear;
+        }
+        return luminance;
+    }
 }

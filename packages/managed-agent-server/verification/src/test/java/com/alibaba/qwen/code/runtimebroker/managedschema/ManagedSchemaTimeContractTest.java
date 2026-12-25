@@ -154,13 +154,15 @@ class ManagedSchemaTimeContractTest {
 
     private static Map<String, String> declarations() {
         Map<String, String> declarations = new LinkedHashMap<>();
-        var tables = Pattern.compile("CREATE TABLE (ma_[a-z_]+) \\((.*?)\\) ENGINE=InnoDB",
-                Pattern.DOTALL).matcher(ManagedSchema.ddl());
-        while (tables.find()) {
-            var columns = Pattern.compile("(?m)^    ([a-z0-9_]+) ([^\\n]+)")
-                    .matcher(tables.group(2));
-            while (columns.find()) {
-                declarations.put(tables.group(1) + "." + columns.group(1), columns.group(2));
+        for (ManagedSchema.MigrationScript script : ManagedSchema.migrations()) {
+            var tables = Pattern.compile("CREATE TABLE (ma_[a-z_]+) \\((.*?)\\) ENGINE=InnoDB",
+                    Pattern.DOTALL).matcher(script.sql());
+            while (tables.find()) {
+                var columns = Pattern.compile("(?m)^    ([a-z0-9_]+) ([^\\n]+)")
+                        .matcher(tables.group(2));
+                while (columns.find()) {
+                    declarations.put(tables.group(1) + "." + columns.group(1), columns.group(2));
+                }
             }
         }
         return declarations;

@@ -582,6 +582,37 @@ describe('ManagedStatusDialog', () => {
     expect(csv).toContain('unavailable');
   });
 
+  it('passes unknown heatmap cache rates through as unavailable instead of 0%', async () => {
+    const { provider, status } = createMockProvider();
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    status.queryUsage.mockResolvedValue({
+      ...makeUsage(),
+      heatmap: [{ date: todayKey, tokens: 15_000_000, cacheReadRate: null }],
+    });
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+    );
+    await act(async () =>
+      host!
+        .querySelector<HTMLButtonElement>('[data-managed-status-tab="usage"]')!
+        .click(),
+    );
+    const cell = host!.querySelector(`[data-date="${todayKey}"]`);
+    expect(cell).not.toBeNull();
+    expect(cell!.getAttribute('data-cache')).toBeNull();
+    await act(async () => {
+      cell!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(host!.textContent).toContain('Cache: —');
+    expect(host!.textContent).not.toContain('Cache: 0%');
+  });
+
   it('renders Performance tab with 4 KPI cards, inline SVG breakdown chart, and attribution', async () => {
     const { provider, status } = createMockProvider();
     await mount(
