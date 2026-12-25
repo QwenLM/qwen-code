@@ -424,6 +424,10 @@ final class ManagedSessionRetirementStore {
                 .isEmpty()) {
             throw new IllegalStateException("Session deliverable collection is incomplete");
         }
+        if (SessionOssResourceCollection.hasCollectibleExternalResourceObjects(
+                jdbc, tenant, session, operationKey)) {
+            throw new IllegalStateException("Session external resource collection is incomplete");
+        }
         var operations =
                 jdbc.queryForList(
                         "SELECT tenant_id, session_id, state FROM ma_operation"

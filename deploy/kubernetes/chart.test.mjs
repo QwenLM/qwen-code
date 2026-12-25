@@ -372,6 +372,51 @@ test('passes an optional resident Session limit to Harness Pods and fails closed
   }
 });
 
+test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async (t) => {
+  const drain = async (args) => {
+    const { spec } = find(await render(args), 'Deployment', 'fixture-harness')
+      .spec.template;
+    return {
+      grace: spec.terminationGracePeriodSeconds,
+      limit: env(spec.containers[0]).QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS
+        ?.value,
+    };
+  };
+
+  for (const args of [[], ['--set', 'harness.drainTimeoutSeconds=null']])
+    assert.deepEqual(await drain(args), { grace: 60, limit: undefined });
+  for (const [seconds, grace, limit] of [
+    [1, 16, '1000'],
+    [999999, 1000014, '999999000'],
+  ])
+    assert.deepEqual(
+      await drain(['--set', `harness.drainTimeoutSeconds=${seconds}`]),
+      { grace, limit },
+    );
+
+  // Helm reads a number in a values file as a float, and one in --set as an int.
+  const directory = await mkdtemp(join(tmpdir(), 'qwen-drain-limit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const values = join(directory, 'values.yaml');
+  await writeFile(values, 'harness:\n  drainTimeoutSeconds: 600\n');
+  assert.deepEqual(await drain(['-f', values]), {
+    grace: 615,
+    limit: '600000',
+  });
+
+  for (const [flag, value] of [
+    ['--set', '0'],
+    ['--set', '1.5'],
+    ['--set', '1000000'],
+    ['--set-string', '600'],
+  ]) {
+    await assert.rejects(
+      render([flag, `harness.drainTimeoutSeconds=${value}`]),
+      /Set harness\.drainTimeoutSeconds to an integer between 1 and 999999, or leave it empty\./,
+    );
+  }
+});
+
 test('generates a CA-signed internal TLS Secret with cluster DNS SANs and supports existingSecret', async () => {
   const objects = await render();
   const tlsSecret = find(objects, 'Secret', 'fixture-internal-tls');

@@ -312,6 +312,9 @@ describe('stallDetection', () => {
 
       const queue = getCommandQueueSnapshot();
       expect(queue.length).toBe(1);
+      expect(queue[0]?.commandMode).toBe('task-notification');
+      expect(queue[0]?.prompt).toContain('Stop this task');
+      expect(queue[0]?.prompt).not.toContain('<status>');
       expect(queue[0]?.targetAgentId).toBe('agent-1');
       expect(queue[0]?.sessionId).toBe('session-1');
 

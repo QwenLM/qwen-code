@@ -459,8 +459,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
           number: pr.number,
           url: pr.url,
           workspaceCwd: session.workspaceCwd,
-          gitCwd: session.worktree?.path,
-          gitSessionId: session.worktree ? session.sessionId : undefined,
         })
     : undefined;
   const handleSummaryClick = (event: {
@@ -505,6 +503,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         .filter(Boolean)
         .join(' ')}
       data-web-shell-session-pr-summary=""
+      data-has-autofix-badge={watch?.signal ? 'true' : undefined}
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}

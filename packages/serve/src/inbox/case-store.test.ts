@@ -1,0 +1,668 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  createInboxCaseStore,
+  type InboxCaseStore,
+  type InboxDecision,
+} from './case-store.js';
+
+let dir: string;
+let file: string;
+let store: InboxCaseStore;
+let settings: number;
+let visible: boolean;
+function open() {
+  return createInboxCaseStore({
+    file,
+    visible: () => visible,
+    settingsRevision: () => settings,
+    canRedirect: () => true,
+  });
+}
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 's3-'));
+  file = join(dir, 'cases.json');
+  settings = 1;
+  visible = true;
+  store = open();
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+const signal = {
+  workspaceId: 'w',
+  source: { repository: 'GitHub.com/Org/Repo', pr: 7 },
+  event: { id: 'ci', version: '1' },
+  title: 'PR',
+  summary: 'failed',
+};
+const changed = { ...signal, event: { id: 'ci', version: '2' } };
+const receipt = { id: 'ack', sessionId: 's', turnId: 't' };
+function propose(
+  action: InboxDecision['action'] = 'resume_session',
+  mode: 'assist' | 'automatic' = 'assist',
+) {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    analysis.revision,
+    {
+      action,
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+      ...(['resume_session', 'archive_session'].includes(action)
+        ? { targetSessionId: 's' }
+        : {}),
+    },
+    ['p'],
+    mode,
+  );
+  return {
+    id: c.id,
+    revision: proposed.revision,
+    decisionId: proposed.decision!.id,
+  };
+}
+function dispatch(action: InboxDecision['action'] = 'resume_session') {
+  const p = propose(action, 'automatic');
+  const { key, fresh } = store.reserve(p.id, p.revision, p.decisionId);
+  expect(fresh).toBe(true);
+  return { ...p, key };
+}
+it('rekeys open case refs and seen versions without bumping the case revision', () => {
+  const c = store.ingest(signal).case;
+  expect(c.eventRefs).toEqual([signal.event]);
+  store.recoverRef('ci', '1', '2');
+  const updated = store.get(c.id).case;
+  expect(updated.eventRefs).toEqual([{ id: 'ci', version: '2' }]);
+  expect(updated.revision).toBe(c.revision);
+  const duplicate = store.ingest(changed);
+  expect(duplicate).toMatchObject({ accepted: false, case: { id: c.id } });
+});
+
+it('coalesces signals, not repositories or workspaces, retaining only live versions', () => {
+  const c = store.ingest(signal).case;
+  const review = { id: 'review', version: '1' };
+  expect(
+    store.ingest({
+      ...signal,
+      source: { repository: 'github.com/org/repo', pr: 7 },
+      event: review,
+    }).case.id,
+  ).toBe(c.id);
+  expect(store.ingest(changed).case.eventRefs).toEqual([review, changed.event]);
+  expect(
+    store.ingest({
+      ...signal,
+      source: { repository: 'github.com/org/other', pr: 7 },
+      event: { id: 'other', version: '1' },
+    }).case.id,
+  ).not.toBe(c.id);
+  expect(store.ingest({ ...signal, workspaceId: 'w2' }).case.id).not.toBe(c.id);
+  expect(() =>
+    store.ingest({
+      ...signal,
+      source: { repository: 'github.com/org/other', pr: 7 },
+    }),
+  ).toThrow();
+  store = open();
+  for (let i = 0; i < 1000; i++)
+    expect(store.ingest(signal).accepted).toBe(false);
+  expect(store.get(c.id).case.revision).toBe(3);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+});
+it('separates session turns and recovers interrupted analysis', () => {
+  const a = store.ingest({
+    ...signal,
+    source: { sessionId: 's', turnId: '1' },
+  }).case;
+  const b = store.ingest({
+    ...changed,
+    source: { sessionId: 's', turnId: '2' },
+  }).case;
+  expect(a.id).not.toBe(b.id);
+  store.analyze(a.id, a.revision);
+  expect(open().get(a.id).case.state).toBe('pending');
+});
+it('binds acceptance to both revisions and invalidates ready on evidence changes', () => {
+  const p = propose();
+  const accept = () => store.decide(p.id, { ...pick(p), choice: 'accept' });
+  settings++;
+  expect(accept).toThrow();
+  settings--;
+  const ready = accept();
+  expect(accept).toThrow();
+  expect(() => store.reserve(p.id, p.revision, p.decisionId)).toThrow();
+  const reserve = () => store.reserve(p.id, ready.revision, p.decisionId);
+  settings++;
+  expect(reserve).toThrow();
+  settings--;
+  expect(store.ingest(changed).case.decision).toBeUndefined();
+  expect(reserve).toThrow();
+});
+function pick({
+  revision,
+  decisionId,
+}: {
+  revision: number;
+  decisionId: string;
+}) {
+  return { revision, decisionId };
+}
+it('rejects stale approvals but allows replanning or cancelling after settings change', () => {
+  const p = propose();
+  settings++;
+  expect(() => store.decide(p.id, { ...pick(p), choice: 'accept' })).toThrow(
+    '409',
+  );
+  const retried = store.decide(p.id, { revision: p.revision, choice: 'retry' });
+  expect(retried).toMatchObject({ state: 'pending' });
+  expect(retried.decision).toBeUndefined();
+  expect(store.journal(p.id).feedback.at(-1)).toMatchObject({
+    feedback: 'retry',
+    outcome: 'pending',
+  });
+});
+it('allows cancelling a stale proposal by revision without a decision id', () => {
+  const p = propose();
+  settings++;
+  expect(
+    store.decide(p.id, { revision: p.revision, choice: 'cancel' }).state,
+  ).toBe('cancelled');
+});
+it('recovers held cases without a decision through retry or cancel', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  expect(held.decision).toBeUndefined();
+  const retried = store.decide(c.id, {
+    revision: held.revision,
+    choice: 'retry',
+  });
+  expect(retried.state).toBe('pending');
+});
+it('allows cancelling a held case that has no decision', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  expect(
+    store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
+  ).toBe('cancelled');
+});
+it('rejects cancel and retry with a foreign decision id including when no decision exists', () => {
+  const p = propose();
+  expect(() =>
+    store.decide(p.id, {
+      revision: p.revision,
+      decisionId: 'foreign',
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'held', version: '1' },
+    source: { ...signal.source, pr: 8 },
+  }).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  for (const choice of ['cancel', 'retry'] as const) {
+    expect(() =>
+      store.decide(c.id, {
+        revision: held.revision,
+        decisionId: 'foreign',
+        choice,
+      }),
+    ).toThrow('409');
+  }
+});
+it('allows cancelling pending and analyzing cases and blocks stale proposals', () => {
+  const pending = store.ingest(signal).case;
+  expect(
+    store.decide(pending.id, { revision: pending.revision, choice: 'cancel' })
+      .state,
+  ).toBe('cancelled');
+  expect([...store.scheduling()]).toEqual([]);
+
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'an', version: '1' },
+    source: { ...signal.source, pr: 9 },
+  }).case;
+  const analyzing = store.analyze(c.id, c.revision);
+  expect(
+    store.decide(c.id, { revision: analyzing.revision, choice: 'cancel' })
+      .state,
+  ).toBe('cancelled');
+  expect(() =>
+    store.propose(
+      c.id,
+      analyzing.revision,
+      {
+        action: 'complete_case',
+        settingsRevision: 1,
+        reason: 'done',
+        expectedOutcome: 'done',
+      },
+      ['p'],
+      'automatic',
+    ),
+  ).toThrow('409');
+});
+it('keeps retry blocked while delivery is unconfirmed', () => {
+  const p = dispatch();
+  store = open();
+  const uncertain = store.get(p.id).case;
+  expect(uncertain.state).toBe('awaiting_user');
+  expect(() =>
+    store.decide(p.id, { revision: uncertain.revision, choice: 'retry' }),
+  ).toThrow('409');
+});
+it('does not publish failed writes or replace corrupt state', () => {
+  const p = propose('resume_session', 'automatic');
+  renameSync(file, file + '.saved');
+  mkdirSync(file);
+  expect(() => store.reserve(p.id, p.revision, p.decisionId)).toThrow();
+  expect(store.get(p.id).case.state).toBe('ready');
+  expect(store.journal(p.id).intents).toEqual([]);
+  rmSync(file, { recursive: true });
+  renameSync(file + '.saved', file);
+  expect(open().get(p.id).case.state).toBe('ready');
+  writeFileSync(file, '{');
+  expect(open).toThrow();
+});
+it('recovers orphaned analysis and dispatch after temporary loss of visibility without reopening', () => {
+  const c = store.ingest(signal).case;
+  store.analyze(c.id, c.revision);
+  store.recoverInterrupted(c.id);
+  expect(store.get(c.id).case.state).toBe('pending');
+  const p = dispatch();
+  store.recoverInterrupted(p.id);
+  expect(store.get(p.id).case.state).toBe('awaiting_user');
+  expect([...store.reconciling()].map((row) => row.id)).toEqual([p.id]);
+  expect(store.journal(p.id).intents[0]?.key).toBe(p.key);
+});
+
+it('quarantines uncertain delivery, reconciles once and requires current verification', () => {
+  const p = dispatch();
+  store = open();
+  const uncertain = store.get(p.id).case;
+  expect(uncertain.state).toBe('awaiting_user');
+  expect(() => store.retry(p.id, uncertain.revision)).toThrow();
+  expect(store.reserve(p.id, p.revision, p.decisionId)).toEqual({
+    fresh: false,
+    key: p.key,
+  });
+  store.ingest(changed);
+  expect(store.journal(p.id).review).toBe(true);
+  expect(() =>
+    store.acknowledge(p.id, p.key, { ...receipt, sessionId: 'wrong' }),
+  ).toThrow();
+  const running = store.acknowledge(p.id, p.key, receipt);
+  store = open();
+  expect(store.acknowledge(p.id, p.key, receipt)).toEqual(running);
+  expect(running.state).toBe('running');
+  expect(() => store.finish(p.id, running.revision, 'completed')).toThrow();
+  const verifying = store.verify(p.id, running.revision);
+  store.ingest({ ...changed, event: { id: 'ci', version: '3' } });
+  expect(() => store.finish(p.id, verifying.revision, 'completed')).toThrow();
+});
+it('suppresses terminal versions after restart but accepts new work', () => {
+  const p = dispatch();
+  const running = store.acknowledge(p.id, p.key, receipt);
+  const verifying = store.verify(p.id, running.revision);
+  store.finish(p.id, verifying.revision, 'completed');
+  store = open();
+  expect(store.ingest(signal)).toMatchObject({
+    accepted: false,
+    case: { state: 'completed' },
+  });
+  expect(store.ingest(changed).case.id).not.toBe(p.id);
+  expect(store.journal(p.id).feedback.at(-1)).toMatchObject({
+    decisionId: p.decisionId,
+    outcome: 'completed',
+  });
+});
+it('records a confirmed archive undo once without reopening terminal work', () => {
+  const p = dispatch('archive_session');
+  const running = store.acknowledge(p.id, p.key, {
+    id: 'proof',
+    sessionId: 's',
+  });
+  const verifying = store.verify(p.id, running.revision);
+  const done = store.finish(p.id, verifying.revision, 'completed');
+  const updated = store.recordUndo(p.id, done.revision, p.decisionId);
+  expect(updated.state).toBe('completed');
+  expect(() => store.recordUndo(p.id, updated.revision, p.decisionId)).toThrow(
+    '409',
+  );
+  expect(open().journal(p.id).feedback.at(-1)).toMatchObject({
+    feedback: 'undo',
+    outcome: 'restored',
+  });
+});
+it('keeps cancellation terminal even if receipt arrives late', () => {
+  const p = dispatch();
+  store.decide(p.id, {
+    choice: 'cancel',
+    decisionId: p.decisionId,
+    revision: store.get(p.id).case.revision,
+  });
+  expect(store.acknowledge(p.id, p.key, receipt).state).toBe('cancelled');
+  expect(open().ingest(signal).accepted).toBe(false);
+});
+it('routes agent-produced turns to their original case across restarts', () => {
+  const p = dispatch();
+  store.ingest(changed);
+  expect(store.journal(p.id).review).toBe(true);
+  store.acknowledge(p.id, p.key, receipt);
+  store = open();
+  const turn = {
+    ...signal,
+    event: { id: 'turn', version: 'v' },
+    source: { sessionId: 's', turnId: 't' },
+  };
+  const result = store.ingest(turn);
+  expect(result.case).toMatchObject({
+    id: p.id,
+    state: 'running',
+    attempts: 1,
+  });
+  expect(store.list().items).toHaveLength(1);
+  expect(store.ingest({ ...turn, workspaceId: 'other' }).case.id).not.toBe(
+    p.id,
+  );
+});
+it('does not reserve local actions and consumes a current completion', () => {
+  const p = propose('complete_case', 'automatic');
+  expect(() => store.reserve(p.id, p.revision, p.decisionId)).toThrow();
+  expect(store.finish(p.id, p.revision, 'completed').state).toBe('completed');
+});
+it('requires a separate plan after creation', () => {
+  const p = dispatch('create_session');
+  expect(
+    store.acknowledge(p.id, p.key, { id: 'created', sessionId: 'new' }),
+  ).toMatchObject({ state: 'pending', sessionId: 'new' });
+  store = open();
+  expect(store.reserve(p.id, p.revision, p.decisionId).fresh).toBe(false);
+  expect(() => propose('create_session', 'automatic')).toThrow('409');
+});
+it('cancels human-review and pending cases without a decision', () => {
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+    },
+    true,
+  ).case;
+  expect(human).toMatchObject({ state: 'awaiting_user' });
+  expect(human.decision).toBeUndefined();
+  expect(
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+  const other = store.ingest(
+    {
+      ...signal,
+      event: { id: 'question', version: '1' },
+      source: { sessionId: 's', turnId: '2' },
+    },
+    true,
+  ).case;
+  expect(() =>
+    store.decide(other.id, {
+      revision: other.revision + 1,
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+  const pending = store.ingest({
+    ...signal,
+    event: { id: 'other', version: '1' },
+    source: { repository: 'github.com/org/other', pr: 7 },
+  }).case;
+  expect(pending.state).toBe('pending');
+  expect(
+    store.decide(pending.id, {
+      revision: pending.revision,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+});
+
+it('rejects retry for human-review notifications and keeps their state', () => {
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+    },
+    true,
+  ).case;
+  expect(() =>
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  expect(store.get(human.id).case).toMatchObject({
+    state: 'awaiting_user',
+    revision: human.revision,
+  });
+  const legacy = JSON.parse(readFileSync(file, 'utf8'));
+  const row = legacy.find(
+    (entry: { case: { id: string } }) => entry.case.id === human.id,
+  );
+  delete row.manual;
+  writeFileSync(file, JSON.stringify(legacy));
+  store = open();
+  expect(() =>
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  const ready = store.ingest(
+    {
+      ...signal,
+      event: { id: 'ready', version: '1' },
+      source: { repository: 'github.com/org/other', pr: 8 },
+    },
+    'pr_ready_to_merge',
+  ).case;
+  expect(ready).toMatchObject({ state: 'awaiting_user' });
+  expect(() =>
+    store.decide(ready.id, {
+      revision: ready.revision,
+      choice: 'retry',
+    }),
+  ).toThrow('409');
+  expect(store.get(ready.id).case.state).toBe('awaiting_user');
+});
+
+it.each([
+  ['reject', 'awaiting_user'],
+  ['defer', 'deferred'],
+] as const)(
+  'allows %s from a stale settings revision without approving',
+  (choice, state) => {
+    const p = propose('resume_session', 'assist');
+    settings++;
+    expect(() => store.decide(p.id, { ...pick(p), choice: 'accept' })).toThrow(
+      '409',
+    );
+    expect(store.decide(p.id, { ...pick(p), choice }).state).toBe(state);
+  },
+);
+
+it('cancels a deferred stale proposal without approving', () => {
+  const p = propose('resume_session', 'assist');
+  settings++;
+  const deferred = store.decide(p.id, { ...pick(p), choice: 'defer' });
+  expect(
+    store.decide(p.id, {
+      revision: deferred.revision,
+      decisionId: p.decisionId,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+});
+
+it('redirects a stale proposal to replanning without approving', () => {
+  const p = propose('resume_session', 'assist');
+  settings++;
+  const redirected = store.decide(p.id, {
+    ...pick(p),
+    choice: 'redirect',
+    sessionId: 's',
+  });
+  expect(redirected).toMatchObject({ state: 'pending', sessionId: 's' });
+  expect(redirected.decision).toBeUndefined();
+});
+
+it('rejects ingest for an invisible workspace without creating a row', () => {
+  visible = false;
+  expect(() => store.ingest(signal)).toThrow('403');
+  visible = true;
+  expect(store.list().items).toEqual([]);
+});
+it('holds ambiguous turns for a reserved create_session target', () => {
+  const p = propose('create_session', 'automatic');
+  const { key, fresh } = store.reserve(
+    p.id,
+    p.revision,
+    p.decisionId,
+    'new-session',
+  );
+  expect(fresh).toBe(true);
+  expect(() =>
+    store.ingest({
+      ...signal,
+      event: { id: 'turn', version: 'v' },
+      source: { sessionId: 'new-session', turnId: '1' },
+    }),
+  ).toThrow('409');
+  expect(store.list().items).toHaveLength(1);
+  store.acknowledge(p.id, key, { id: 'ack', sessionId: 'new-session' });
+});
+it('does not schedule cancelled cases that still have an unresolved intent', () => {
+  const p = dispatch();
+  store = open();
+  const uncertain = store.get(p.id).case;
+  const cancelled = store.decide(p.id, {
+    revision: uncertain.revision,
+    choice: 'cancel',
+  });
+  expect(cancelled.state).toBe('cancelled');
+  expect([...store.scheduling()]).toEqual([]);
+});
+it('holds ambiguous turns until the interrupted dispatch is reconciled', () => {
+  const p = dispatch();
+  const turn = {
+    ...signal,
+    event: { id: 'turn', version: 'v' },
+    source: { sessionId: 's', turnId: 't' },
+  };
+  expect(store.uncertain(p.id, p.key).state).toBe('awaiting_user');
+  store = open();
+  expect(() => store.ingest(turn)).toThrow('409');
+  expect(() =>
+    store.acknowledge(p.id, p.key, { id: 'ack', sessionId: 's' }),
+  ).toThrow('400');
+  store.acknowledge(p.id, p.key, receipt);
+  expect(store.ingest(turn).case.id).toBe(p.id);
+  expect(store.list().items).toHaveLength(1);
+});
+it('batches startup recovery for multiple interrupted cases into one write', () => {
+  const p1 = dispatch();
+  const c2 = store.ingest({
+    ...signal,
+    source: { ...signal.source, pr: 8 },
+    event: { id: 'ci-8', version: '1' },
+  }).case;
+  store.analyze(c2.id, c2.revision);
+  const c3 = store.ingest({
+    ...signal,
+    source: { ...signal.source, pr: 9 },
+    event: { id: 'ci-9', version: '1' },
+  }).case;
+  store.analyze(c3.id, c3.revision);
+
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+  try {
+    store = open();
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+  } finally {
+    stringifySpy.mockRestore();
+  }
+  expect(store.get(p1.id).case.state).toBe('awaiting_user');
+  expect(store.get(c2.id).case.state).toBe('pending');
+  expect(store.get(c3.id).case.state).toBe('pending');
+  const reopened = open();
+  expect(reopened.get(p1.id).case.state).toBe('awaiting_user');
+  expect(reopened.get(c2.id).case.state).toBe('pending');
+  expect(reopened.get(c3.id).case.state).toBe('pending');
+});
+it('names the blocked session and case on reserve -> cancel -> turn ingest and unblocks on notDelivered', () => {
+  const c = store.ingest(signal).case;
+  const a = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    a.revision,
+    {
+      action: 'resume_session',
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+      targetSessionId: 'sess-blocked-42',
+    },
+    ['p'],
+    'automatic',
+  );
+  const { key, fresh } = store.reserve(
+    c.id,
+    proposed.revision,
+    proposed.decision!.id,
+  );
+  expect(fresh).toBe(true);
+  const cancelled = store.decide(c.id, {
+    revision: store.get(c.id).case.revision,
+    choice: 'cancel',
+  });
+  expect(cancelled.state).toBe('cancelled');
+  store = open();
+  const turn = {
+    ...signal,
+    event: { id: 'turn', version: 'v' },
+    source: { sessionId: 'sess-blocked-42', turnId: 't' },
+  };
+  let err: unknown;
+  try {
+    store.ingest(turn);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(Error);
+  expect(String(err)).toContain('409');
+  expect(String(err)).toContain('sess-blocked-42');
+  expect(String(err)).toContain(c.id);
+  expect(store.notDelivered(c.id, key).state).toBe('cancelled');
+  expect(store.ingest(turn).accepted).toBe(true);
+});

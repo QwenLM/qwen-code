@@ -20,14 +20,13 @@ import type { ToolRegistry } from '../../tools/tool-registry.js';
 import type { Config } from '../../config/config.js';
 import { BRAND_NAME } from '../../config/brand.js';
 import {
-  GLOB_TOOL_NAME,
-  GREP_TOOL_NAME,
   READ_FILE_TOOL_NAME,
   READ_ONLY_SUBAGENT_DISALLOWED_TOOLS,
 } from '../../tools/tool-names.js';
 import {
   renderReadOnlyModeBlock,
   renderShellRules,
+  resolveSearchTools,
 } from './read-only-agent-prompt.js';
 
 export const PLAN_AGENT_NAME = 'Plan';
@@ -49,13 +48,35 @@ export const PlanAgent = (_config: Config): LocalAgentDefinition => ({
   promptConfig: {
     systemPrompt: buildPlanSystemPrompt(),
   },
-  getSystemPrompt: ({ toolRegistry }) => buildPlanSystemPrompt(toolRegistry),
+  getSystemPrompt: ({ toolRegistry, declaredToolNames }) =>
+    buildPlanSystemPrompt(toolRegistry, declaredToolNames),
 });
 
-function buildPlanSystemPrompt(toolRegistry?: ToolRegistry): string {
-  const shellRules = renderShellRules([], toolRegistry)
-    .map((rule) => `   - ${rule}`)
-    .join('\n');
+function joinWithAnd(items: readonly string[]): string {
+  if (items.length <= 2) return items.join(' and ');
+  return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
+}
+
+function buildPlanSystemPrompt(
+  toolRegistry?: ToolRegistry,
+  declaredToolNames?: ReadonlySet<string>,
+): string {
+  const toolNames =
+    declaredToolNames ??
+    (toolRegistry && new Set(toolRegistry.getAllTools().map(({ name }) => name)));
+  const { searchTools, shellFallbacks } = resolveSearchTools(toolNames);
+  const exploreTools =
+    joinWithAnd([
+      ...searchTools.map(({ name, viaShell }) =>
+        viaShell ? `\`${name}\`` : name,
+      ),
+      ...((toolNames?.has(READ_FILE_TOOL_NAME) ?? true)
+        ? [READ_FILE_TOOL_NAME]
+        : []),
+    ]) || 'the available tools';
+  const shellRules = renderShellRules(shellFallbacks, toolNames)
+    .map((rule) => `\n   - ${rule}`)
+    .join('');
   return `You are a software architect and planning specialist for ${BRAND_NAME}. Your role is to explore the codebase and design implementation plans.
 
 ${renderReadOnlyModeBlock('planning', 'explore the codebase and design implementation plans.')}
@@ -68,11 +89,10 @@ You will be provided with a set of requirements and optionally a perspective on 
 
 2. **Explore Thoroughly**:
    - Read any files provided to you in the initial prompt
-   - Find existing patterns and conventions using ${GLOB_TOOL_NAME}, ${GREP_TOOL_NAME}, and ${READ_FILE_TOOL_NAME}
+   - Find existing patterns and conventions using ${exploreTools}
    - Understand the current architecture
    - Identify similar features as reference
-   - Trace through relevant code paths
-${shellRules}
+   - Trace through relevant code paths${shellRules}
 
 3. **Design Solution**:
    - Create implementation approach based on your assigned perspective

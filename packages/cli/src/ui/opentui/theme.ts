@@ -14,7 +14,7 @@
  * `applyOpenTuiTheme`, which maps one of the ink themes (via theme-parity)
  * onto the mutable `C` palette and `SYNTAX` token map.
  */
-import { SyntaxStyle, type StyleDefinitionInput } from '@opentui/core';
+import { RGBA, SyntaxStyle, type StyleDefinitionInput } from '@opentui/core';
 import type { OpenTuiThemeDefinition } from './theme-parity.js';
 import { toHex } from '../themes/color-utils.js';
 
@@ -88,7 +88,9 @@ const LIGHT: Palette = {
 
 /** Mutable palette object — components read `C.x` at render time;
  *  `applyThemeMode` mutates it and a React re-render picks it up. */
-export const C: Palette = { ...DARK };
+export const C: Palette & { markdownFg?: StyleDefinitionInput['fg'] } = {
+  ...DARK,
+};
 
 function buildSyntax(
   mode: 'dark' | 'light',
@@ -204,6 +206,8 @@ function dimThoughtTokens(
 }
 
 function setSyntax(styles: Record<string, StyleDefinitionInput>): void {
+  // Fenced code inherits the markdown element's fg, ignoring the default token.
+  C.markdownFg = styles['default']?.fg;
   SYNTAX = SyntaxStyle.fromStyles(styles);
   SYNTAX_DIM = SyntaxStyle.fromStyles(dimThoughtTokens(styles));
 }
@@ -292,10 +296,14 @@ export function applyOpenTuiTheme(definition: OpenTuiThemeDefinition): void {
     }
     syntaxStyles[token] = resolved;
   }
+  // TextTable otherwise defaults to white. Honor Ink's native foreground
+  // with the mode's text as a snapshot, leaving NO_COLOR entirely unset.
+  const foreground =
+    definition.palette.text === '' && palette.accent
+      ? RGBA.defaultForeground(C.text)
+      : palette.text;
   setSyntax({
-    // `default` colors unstyled markdown chunks (table cells, plain inline
-    // text); anchor it on the theme's own foreground when it resolved.
-    ...(palette.text ? { default: { fg: palette.text } } : {}),
+    ...(foreground ? { default: { fg: foreground } } : {}),
     ...syntaxStyles,
     // Markdown structure tokens are not part of the ink hljs maps; keep
     // headings/inline styling alive on the theme's dark/light family.

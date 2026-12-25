@@ -33,6 +33,8 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   USER_CANCEL_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -66,6 +68,7 @@ import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   resolvePermissionOutcome,
   toPermissionOptions,
   type PermissionPersistencePolicy,
@@ -140,15 +143,6 @@ export interface AcpToolBatchHost {
   /** The plan an `exit_plan_mode` approval would carry now. */
   todoPlanApproval(): TodoPlanApproval | undefined;
   isTodoPlanApprovalStale(approval: TodoPlanApproval): boolean;
-  /** A `todo_write` call settled. */
-  onTodoWriteSettled(
-    status: 'success' | 'error' | 'cancelled',
-    resultDisplay: unknown,
-  ): void;
-  /** A `send_message` call to an agent started; returns its settle. */
-  continueRelatedAgent(
-    args: Record<string, unknown>,
-  ): ((succeeded: boolean) => void) | undefined;
   /** The session's own refusal of a call, e.g. a Goal tool it cannot own. */
   refuseToolCall(request: ToolCallRequestInfo): string | undefined;
 }
@@ -170,7 +164,6 @@ interface CallState {
   execution?: { status: ToolExecutionStatus; durationMs: number };
   runtimeSettled?: boolean;
   approvalModeAtStart?: ApprovalMode;
-  settleRelatedAgent?: (succeeded: boolean) => void;
   invocation?: unknown;
   cleanupTracker?: () => void;
   readySent?: boolean;
@@ -465,7 +458,7 @@ export async function runAcpToolBatch(
           ? 'The host could not present plan-exit approval. Plan mode remains active; use the host mode selector or /plan exit to leave plan mode.'
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
-            }`,
+            }${permissionFailureHint(error)}`,
         'error',
       );
       return;
@@ -509,6 +502,9 @@ export async function runAcpToolBatch(
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
       answers: resolvedAnswers,
+      ...(request.name === CREATE_PROJECT_TOOL_NAME
+        ? { hostResult: responseMeta?.[DESKTOP_PROJECT_RESULT_META_KEY] }
+        : {}),
       ...(expectedPlanExecutionMode !== undefined
         ? { expectedPlanExecutionMode }
         : {}),
@@ -531,9 +527,6 @@ export async function runAcpToolBatch(
     if (managed) runningRuntimeCalls.add(callId);
     const state = stateOf(call.request);
     state.approvalModeAtStart = config.getApprovalMode();
-    if (canonicalToolName(call.request.name) === ToolNames.SEND_MESSAGE) {
-      state.settleRelatedAgent = host.continueRelatedAgent(call.request.args);
-    }
     if (state.modeUpdateBeforeStart) {
       state.modeUpdateBeforeStart = false;
       emit(() => host.sendModeUpdate(), 'mode update');
@@ -590,13 +583,9 @@ export async function runAcpToolBatch(
     if (batchCallIds.has(request.callId)) {
       options.onCallSettled?.(request.callId, status);
     }
-    state.settleRelatedAgent?.(status === 'success');
     state.cleanupTracker?.();
     const isTodoWrite =
       canonicalToolName(request.name) === ToolNames.TODO_WRITE;
-    if (isTodoWrite) {
-      host.onTodoWriteSettled(status, response.resultDisplay);
-    }
     const planModeChanged =
       status === 'success' &&
       (request.name === ToolNames.ENTER_PLAN_MODE ||
@@ -950,7 +939,6 @@ export async function runAcpToolBatch(
     resolveRuntimeSettlement?.();
     signal.removeEventListener('abort', abortTools);
     for (const state of states.values()) {
-      if (!state.settled) state.settleRelatedAgent?.(false);
       state.cleanupTracker?.();
     }
   }

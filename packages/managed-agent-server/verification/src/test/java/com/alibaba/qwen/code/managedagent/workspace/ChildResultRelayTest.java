@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
+import com.alibaba.qwen.code.managedagent.CallerThreadPool;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -14,18 +15,22 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.Relay
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.TurnLine;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,9 +38,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -55,6 +65,7 @@ class ChildResultRelayTest {
     private JdbcChildResultRelayStore store;
     private ManagedAgentService sessions;
     private RuntimeBrokerService broker;
+    private ObjectProvider<RuntimeBrokerOperations> provider;
     private RecordingHarness harness;
     private ChildResultRelay relay;
     private ChildLifecycleAdmissions childCloses;
@@ -62,6 +73,7 @@ class ChildResultRelayTest {
     private PendingChild pending;
     private AtomicReference<RelayRow> row;
     private final AtomicReference<TurnLine> bootstrapTurn = new AtomicReference<>();
+    private final AtomicReference<Long> clock = new AtomicReference<>();
     private long now;
 
     private static final class RecordingHarness implements HarnessConnector {
@@ -90,13 +102,9 @@ class ChildResultRelayTest {
         @Override
         public HarnessConnector.Admission submit(String tenantId,
                 String sessionId, String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -180,6 +188,23 @@ class ChildResultRelayTest {
         return binding;
     }
 
+    private void relayOn(ThreadPoolExecutor pool) {
+        relayOn(pool, 10_000);
+    }
+
+    private void relayOn(ThreadPoolExecutor pool, long renewMillis) {
+        stopRenewals();
+        relay = new ChildResultRelay(store, sessions, provider, harness,
+                new ObjectMapper(), childCloses, childWorkspaces, pool, clock::get, renewMillis);
+    }
+
+    @AfterEach
+    void stopRenewals() {
+        if (relay != null) {
+            relay.stopRenewals();
+        }
+    }
+
     @BeforeEach
     void setUp() throws Exception {
         store = mock(JdbcChildResultRelayStore.class);
@@ -189,14 +214,13 @@ class ChildResultRelayTest {
         });
         sessions = mock(ManagedAgentService.class);
         broker = mock(RuntimeBrokerService.class);
-        ObjectProvider<com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations> provider =
-                Mockito.mock(ObjectProvider.class);
+        provider = Mockito.mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenAnswer(ignored -> broker);
         harness = new RecordingHarness();
         childCloses = mock(ChildLifecycleAdmissions.class);
         when(childCloses.closeSupported()).thenReturn(true);
         now = 1_000_000L;
-        AtomicReference<Long> clock = new AtomicReference<>(now);
+        clock.set(now);
         childWorkspaces = mock(ChildWorkspaceService.class);
         when(childWorkspaces.capable()).thenReturn(true);
         // As the store does: a recorded finish request answers its row;
@@ -222,8 +246,7 @@ class ChildResultRelayTest {
                     }
                     return withFinish(before, finish);
                 });
-        relay = new ChildResultRelay(store, sessions, provider, harness,
-                new ObjectMapper(), childCloses, childWorkspaces, clock::get);
+        relayOn(new CallerThreadPool());
         pending = new PendingChild(TENANT, PARENT, RUN, 1, "planned",
                 "resource-body");
         row = new AtomicReference<>(new RelayRow(TENANT, PARENT, RUN,
@@ -792,7 +815,7 @@ class ChildResultRelayTest {
                 "close_debt", "owner", now + 30_000, 0, 0, null, now, now));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         verify(childCloses, never()).admitChildClose(anyString(), anyString(),
                 anyString(), anyString());
     }
@@ -1861,7 +1884,8 @@ class ChildResultRelayTest {
         return new JdbcChildWorkspaceStore.Row(TENANT, PARENT, RUN, WORKSPACE_ID,
                 "workspace", 1, "storage", ".", ".", ".", "b".repeat(40),
                 result, null, null, state, finish, outcome, conflicts, null,
-                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.WORKTREE);
+                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.WORKTREE,
+                true);
     }
 
     // ---- #13753 I3: snapshot runs ----
@@ -1878,7 +1902,8 @@ class ChildResultRelayTest {
         return new JdbcChildWorkspaceStore.Row(TENANT, PARENT, RUN, WORKSPACE_ID,
                 "workspace", 1, "storage", ".", ".", ".", "b".repeat(40),
                 null, null, null, state, finish, outcome, List.of(), null,
-                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.SNAPSHOT);
+                null, null, 1, 0, 0, 0, 0, JdbcChildWorkspaceStore.SNAPSHOT,
+                true);
     }
 
     private static JdbcChildWorkspaceStore.Row withFinish(
@@ -1893,7 +1918,7 @@ class ChildResultRelayTest {
                 row.outcomeCode(), row.conflictPaths(), row.lastError(),
                 row.claimedBy(), row.claimedUntil(), row.claimGeneration(),
                 row.attempts(), row.nextRetryAt(), row.createdAt(),
-                row.updatedAt(), row.workspaceMode());
+                row.updatedAt(), row.workspaceMode(), row.due());
     }
 
     private static ManagedAgentException refusal(String code) {
@@ -1912,7 +1937,7 @@ class ChildResultRelayTest {
         // Preparing: looked at again on the heartbeat, at no cost, with
         // the Git left to the child Workspace scan.
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(RelayRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
         verify(sessions, never()).createChildSession(anyString(), anyString(),
@@ -1941,7 +1966,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.PREPARING, null, null));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(sessions, never()).createChildSession(anyString(), anyString(),
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
 
@@ -2301,7 +2326,7 @@ class ChildResultRelayTest {
         verify(childWorkspaces, Mockito.times(1)).requestFinish(TENANT,
                 PARENT, RUN, JdbcChildWorkspaceStore.MERGE);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2319,7 +2344,7 @@ class ChildResultRelayTest {
         assertThat(row.get().state()).isEqualTo("watching");
         assertThat(harness.operations).isEmpty();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
 
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
@@ -2389,7 +2414,7 @@ class ChildResultRelayTest {
                 JdbcChildWorkspaceStore.MERGE);
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
 
@@ -2512,7 +2537,7 @@ class ChildResultRelayTest {
                         null));
         relay.scan();
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         // The merge is asked all the same, so a parent's close meanwhile
         // pins the work; the close it needs waits for a host that can.
         verify(childWorkspaces, atLeastOnce()).requestFinish(TENANT, PARENT, RUN,
@@ -2644,7 +2669,7 @@ class ChildResultRelayTest {
         verify(childWorkspaces).requestFinish(TENANT, PARENT, RUN,
                 JdbcChildWorkspaceStore.MERGE);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2777,7 +2802,7 @@ class ChildResultRelayTest {
                 JdbcChildWorkspaceStore.MERGE);
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                Mockito.eq(300_000L), anyLong(), anyLong());
         verify(store, never()).defer(any(RelayRow.class), anyString(),
                 anyLong(), any(), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
@@ -2790,7 +2815,7 @@ class ChildResultRelayTest {
                         JdbcChildWorkspaceStore.MERGE, null, List.of(), null));
         relay.scan();
         verify(store, Mockito.times(2)).scheduleRetry(any(RelayRow.class),
-                anyString(), Mockito.eq(now + 300_000L), anyLong(), anyLong());
+                anyString(), Mockito.eq(300_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
     }
 
@@ -2845,7 +2870,7 @@ class ChildResultRelayTest {
                 anyString(), anyString());
         verify(childCloses).admitChildClose(TENANT, PARENT, CHILD, RUN);
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
 
@@ -2913,7 +2938,7 @@ class ChildResultRelayTest {
         assertThat(harness.operations).isEmpty();
         assertThat(row.get().state()).isEqualTo("watching");
         verify(store).scheduleRetry(any(RelayRow.class), anyString(),
-                Mockito.eq(now + 5_000L), anyLong(), anyLong());
+                Mockito.eq(5_000L), anyLong(), anyLong());
         when(childWorkspaces.find(TENANT, PARENT, RUN)).thenReturn(
                 workspaceRow(JdbcChildWorkspaceStore.CONFLICTED,
                         JdbcChildWorkspaceStore.MERGE, "conflicted",
@@ -3544,6 +3569,126 @@ class ChildResultRelayTest {
         verify(sessions, never()).cancelChildTurn(anyString(), anyString(),
                 anyString(), anyString(), anyString());
         assertThat(harness.operations).isEmpty();
+    }
+
+    // One parent whose step hangs must not hold the others: they keep moving
+    // on every later scan, and its own rows wait their turn.
+    @Test
+    @Timeout(30)
+    void aBlockedParentDoesNotStopTheOthers() throws Exception {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(2);
+        var release = new CountDownLatch(1);
+        var steps = new CopyOnWriteArrayList<String>();
+        relayOn(pool);
+        when(store.findPendingChildren(anyString(), Mockito.anyInt())).thenReturn(List.of(
+                child("slow", "run-1"), child("slow", "run-2"), child("other", "run-3")));
+        when(store.sessionStatus(TENANT, "slow")).thenAnswer(ignored -> {
+            release.await();
+            return "ACTIVE";
+        });
+        when(store.claim(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong())).thenAnswer(args -> {
+                    steps.add(args.getArgument(1) + "/" + args.getArgument(2));
+                    return null;
+                });
+        try {
+            await().until(() -> {
+                relay.scan();
+                return steps.size() >= 3;
+            });
+            assertThat(steps).containsOnly("other/run-3");
+            release.countDown();
+            await().until(() -> steps.contains("slow/run-2"));
+            assertThat(steps.stream().filter(step -> step.startsWith("slow")))
+                    .startsWith("slow/run-1", "slow/run-2");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // Parents still waiting for a thread mean the pool is full: another page
+    // would only pile up behind them.
+    @Test
+    @Timeout(30)
+    void aFullPoolTakesNoNewPage() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        relayOn(pool);
+        when(store.findPendingChildren(anyString(), Mockito.anyInt())).thenReturn(List.of(
+                child("first", "run-1"), child("second", "run-2")));
+        when(store.sessionStatus(TENANT, "first")).thenAnswer(ignored -> {
+            release.await();
+            return "ACTIVE";
+        });
+        when(store.claim(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong())).thenReturn(null);
+        try {
+            relay.scan();
+            assertThat(pool.getQueue()).hasSize(1);
+            relay.scan();
+            verify(store).findPendingChildren(anyString(), Mockito.anyInt());
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 2);
+            relay.scan();
+            verify(store, Mockito.times(2)).findPendingChildren(anyString(), Mockito.anyInt());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // A step longer than the claim must not let another instance start it
+    // again: the claim is renewed while the step runs, and no longer.
+    @Test
+    @Timeout(30)
+    void aRunningStepRenewsItsClaim() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        var renewals = new AtomicInteger();
+        relayOn(pool, 10);
+        RelayRow claimed = row.get();
+        when(store.renew(Mockito.same(claimed), anyString(), Mockito.eq(30_000L))).thenAnswer(ignored -> {
+            // A failed renewal is retried on the next tick.
+            if (renewals.incrementAndGet() == 1) {
+                throw new IllegalStateException("database unavailable");
+            }
+            return true;
+        });
+        when(store.deliveryState(TENANT, PARENT, RUN)).thenAnswer(ignored -> {
+            release.await();
+            return "cancelled";
+        });
+        try {
+            relay.scan();
+            await().until(() -> renewals.get() >= 3);
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 1);
+            var last = new AtomicInteger(-1);
+            await().during(Duration.ofMillis(200)).until(
+                    () -> last.getAndSet(renewals.get()) == renewals.get());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // More loads run at once now, so a Harness runs out of cold-open slots
+    // more easily: that is a wait, as it is for the message relay.
+    @Test
+    void aHarnessOutOfOpenSlotsSpendsNoAttempt() {
+        row.set(new RelayRow(TENANT, PARENT, RUN, "creation-key", CHILD,
+                "delivering", "owner", now + 30_000, 0, 0, null, now, now));
+        harness.refuseCodeKind = "mark_accepted";
+        harness.refuseCode = "hosted_session_open_busy";
+        relay.scan();
+        assertThat(row.get().attempts()).isZero();
+        verify(store).scheduleRetry(any(RelayRow.class), anyString(),
+                anyLong(), anyLong(), anyLong());
+    }
+
+    private static PendingChild child(String parent, String run) {
+        return new PendingChild(TENANT, parent, run, 1, "planned", "resource-body");
     }
 
     // R1-66: the relay's page of sequential harness calls must not ride

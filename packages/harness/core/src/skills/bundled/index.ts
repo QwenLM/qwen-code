@@ -66,7 +66,7 @@ export function initBundledSkills(
     registerRememberSkill(registrar, config);
     registerMemoryTypesSkill(registrar, config);
   }
-  registerLoopSkill(registrar);
+  registerLoopSkill(registrar, config?.singleShotPrint);
   registerRunSkill(registrar, config?.getDefaultShellToolName());
   registerVerifySkill(registrar, config?.getDefaultShellToolName());
   registerRunSkillGeneratorSkill(registrar, config?.getDefaultShellToolName());
