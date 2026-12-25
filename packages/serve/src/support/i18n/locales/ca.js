@@ -2397,6 +2397,8 @@ export default {
     'No es poden marcar com a preferits els MCP servers proporcionats per una extensió.',
   'User level': "Nivell d'usuari",
   'Project level': 'Nivell de projecte',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'El text del porta-retalls supera el límit de {{limit}} MiB. Proveu d’enganxar menys text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     "L'enganxament d'imatges del porta-retalls no està disponible perquè no s'ha pogut carregar el mòdul natiu del porta-retalls. Reinstal·leu Qwen Code o useu el mètode d'instal·lació per npm.",
   ' · {{marketplace}} (Tab to clear)': ' · {{marketplace}} (Tab per netejar)',
