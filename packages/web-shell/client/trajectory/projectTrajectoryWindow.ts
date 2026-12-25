@@ -86,6 +86,7 @@ export function projectTrajectoryWindow(
   // event: it copies the block list on every call, and a window is thousands
   // of events but only a handful of frames.
   let pending: DaemonUiEvent[] = [];
+  const starts = new Set<string>();
   const ambiguousCalls = new Set<string>();
   const meters: Array<{
     entry: Extract<
@@ -106,23 +107,20 @@ export function projectTrajectoryWindow(
       event.type === 'session_update' && isRecord(event.data)
         ? getSessionUpdatePayload(event.data)
         : undefined;
-    // The reducer sees only display IDs. Keep collision evidence even when
-    // a later tool result updates the block without the start frame's metadata.
-    if (
-      update?.['sessionUpdate'] === 'tool_call' &&
-      isRecord(update['_meta'])
-    ) {
-      const transcript = update['_meta']['qwenTranscript'];
-      const raw = isRecord(transcript) ? transcript['rawCallId'] : undefined;
+    // Backward pages can replay independently. Count starts before the
+    // reducer coalesces identical IDs, never counting result updates.
+    if (update?.['sessionUpdate'] === 'tool_call') {
       const display = update['toolCallId'];
-      if (
-        typeof raw === 'string' &&
-        raw &&
-        typeof display === 'string' &&
-        raw !== display
-      ) {
-        ambiguousCalls.add(raw);
-        ambiguousCalls.add(display);
+      if (typeof display === 'string') {
+        if (starts.has(display)) ambiguousCalls.add(display);
+        starts.add(display);
+        const meta = update['_meta'];
+        const transcript = isRecord(meta) ? meta['qwenTranscript'] : undefined;
+        const raw = isRecord(transcript) ? transcript['rawCallId'] : undefined;
+        if (typeof raw === 'string' && raw && raw !== display) {
+          ambiguousCalls.add(raw);
+          ambiguousCalls.add(display);
+        }
       }
     }
     const timing = update ? extractTranscriptTiming(update) : undefined;
@@ -231,7 +229,9 @@ export function projectTrajectoryWindow(
     entries.push({
       kind: 'block',
       block,
-      ...(block.kind === 'tool' && ambiguousCalls.has(block.toolCallId)
+      // A result alone cannot prove which turn launched the tool.
+      ...(block.kind === 'tool' &&
+      (!starts.has(block.toolCallId) || ambiguousCalls.has(block.toolCallId))
         ? { ambiguousCallId: true as const }
         : {}),
     });

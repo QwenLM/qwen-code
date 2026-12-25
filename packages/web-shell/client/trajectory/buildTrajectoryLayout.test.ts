@@ -346,6 +346,12 @@ describe('trajectory layout', () => {
         subagentId: 'workflow-agent-0123456789abcdef',
       },
       { ...child, key: 'other', subagentId: 'other-agent-batch-east' },
+      { ...child, key: 'short', subagentId: 'workflow-agent-0123-batch-east' },
+      {
+        ...child,
+        key: 'upper',
+        subagentId: 'workflow-agent-0123456789ABCDEF-batch-east',
+      },
       read,
       root,
     ];

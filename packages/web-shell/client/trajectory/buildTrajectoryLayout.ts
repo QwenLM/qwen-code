@@ -65,7 +65,30 @@ function earlierWorkflow(
 ): TrajectoryToolRow | undefined {
   if (row.depth !== 1 || (row.kind !== 'request' && row.kind !== 'tool'))
     return undefined;
-  const [callId, blockId] = parentReferences(row);
+  const [parentId, blockId] = parentReferences(row);
+  // Accounting can abstain when two suffixes match. Only the full encoded
+  // ID can supply a missing request parent, never override a conflicting one.
+  let callId = parentId;
+  if (row.kind === 'request') {
+    // Keep the full call ID in step with core/src/agents/runtime/workflow-orchestrator.ts
+    // (producer) and core/src/agents/agent-transcript.ts (reader).
+    const encoded = /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(
+      row.subagentId ?? '',
+    )?.[1];
+    const promptAgent = subagentIdFromPromptId(row.promptId);
+    if (
+      !encoded ||
+      (parentId !== undefined && encoded !== parentId) ||
+      (promptAgent !== undefined && promptAgent !== row.subagentId)
+    )
+      return undefined;
+    callId = encoded;
+  } else if (
+    row.block.agent &&
+    (row.block.agent.kind !== 'subagent' || row.block.agent.depth !== 1)
+  ) {
+    return undefined;
+  }
   if (!callId?.trim()) return undefined;
   const parent = uniqueCalls.get(callId);
   if (
@@ -85,24 +108,6 @@ function earlierWorkflow(
     parent.block.rawInput,
   );
   if (!toolName || !isWorkflowToolName(toolName)) return undefined;
-  if (row.kind === 'request') {
-    // Keep the full call ID in step with core/src/agents/runtime/workflow-orchestrator.ts
-    // (producer) and core/src/agents/agent-transcript.ts (reader).
-    const encoded = /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(
-      row.subagentId ?? '',
-    )?.[1];
-    const promptAgent = subagentIdFromPromptId(row.promptId);
-    if (
-      encoded !== callId ||
-      (promptAgent !== undefined && promptAgent !== row.subagentId)
-    )
-      return undefined;
-  } else if (
-    row.block.agent &&
-    (row.block.agent.kind !== 'subagent' || row.block.agent.depth !== 1)
-  ) {
-    return undefined;
-  }
   return parent;
 }
 

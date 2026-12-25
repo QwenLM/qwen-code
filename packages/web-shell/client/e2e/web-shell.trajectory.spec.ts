@@ -89,6 +89,9 @@ test.describe('trajectory panel', () => {
         await expect(origin).toBeInViewport({ ratio: 1 });
         expect(size.label).toBe(width < 480 ? 'Turn 1' : 'Workflow · Turn 1');
         expect(size.required).toBeLessThanOrEqual(size.rendered);
+        await expect(row).toHaveAccessibleName(
+          /Workflow · Turn 1 — Parent call ID: batch-east/,
+        );
         await expect(origin).toHaveAttribute(
           'title',
           /Workflow · Turn 1.*batch-east/,

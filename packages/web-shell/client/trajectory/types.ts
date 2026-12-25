@@ -162,7 +162,7 @@ export interface TrajectoryMessageRow extends TrajectoryRowBase {
 export interface TrajectoryToolRow extends TrajectoryRowBase {
   kind: 'tool';
   block: DaemonToolTranscriptBlock;
-  /** Replay observed a collision between recorded and display IDs. */
+  /** The visible starts cannot establish a unique cross-turn origin. */
   ambiguousCallId?: true;
   /** Absent for an in-flight call, or a window with no timing frames. */
   timing?: TrajectoryTiming;

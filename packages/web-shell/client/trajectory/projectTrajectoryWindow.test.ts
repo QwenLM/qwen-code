@@ -203,6 +203,18 @@ describe('Workflow origins', () => {
             _meta: { ...update._meta, 'qwen.session.recordId': sourceRecordId },
           }),
         );
+      const complete = (turn: string, id: string) =>
+        project({
+          ...base,
+          uuid: turn + '-result',
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: [
+              { functionResponse: { id, name: 'workflow', response: {} } },
+            ],
+          },
+        });
       const firstPage = launch('one', 'call_0').flatMap(project);
       machine = createTranscriptReplayMachine({
         includeTiming: true,
@@ -219,23 +231,9 @@ describe('Workflow origins', () => {
           _meta: { qwenTranscript: { rawCallId: secondId } },
         });
       }
-      const result = project({
-        ...base,
-        uuid: 'two-result',
-        type: 'tool_result',
-        message: {
-          role: 'user',
-          parts: [
-            {
-              functionResponse: {
-                id: displayId,
-                name: 'workflow',
-                response: { output: 'done' },
-              },
-            },
-          ],
-        },
-      });
+      // Persisted results address the recorded ID, not the replay display ID.
+      const firstResult = complete('one', 'call_0');
+      const result = complete('two', secondId);
       expect(result[0]?.data).toMatchObject({
         sessionUpdate: 'tool_call_update',
         toolCallId: displayId,
@@ -247,6 +245,7 @@ describe('Workflow origins', () => {
       const events = [
         ...firstPage,
         ...secondPage,
+        ...firstResult,
         ...result,
         ...project(round('worker', 's#' + agentId + secondId + '#1')),
         text('user_message_chunk', 'next', 'three'),
@@ -411,6 +410,73 @@ describe('Workflow origins', () => {
     expect(layout.workflowOrigins.size).toBe(0);
     expect(layout.unresolvedParents.has('req:child')).toBe(true);
     expect(layout.unresolvedParents.has('tool:read')).toBe(true);
+  });
+
+  it('rejects starts reusing one ID across independently replayed pages', () => {
+    const start = (uuid: string) =>
+      Array.from(
+        createTranscriptReplayMachine().project({
+          uuid,
+          type: 'assistant',
+          sessionId: 's',
+          parentUuid: null,
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: { name: 'workflow', id: 'batch-east', args: {} },
+              },
+            ],
+          },
+        }),
+        ({ update }) => sessionUpdate({ ...update }),
+      );
+    const trajectory = replay([
+      ...first.slice(0, 2),
+      ...start('launch-a'),
+      ...second.slice(0, 2),
+      ...start('launch-b'),
+      text('user_message_chunk', 'third', 'three'),
+      child,
+      read,
+    ]);
+    const layout = buildTrajectoryLayout(trajectory);
+    expect([...layout.unresolvedParents]).toEqual(['req:child', 'tool:read']);
+    expect(layout.workflowOrigins.size).toBe(0);
+  });
+
+  it('does not infer an origin from a result whose start left the window', () => {
+    const result = workflow('batch-east', {
+      sessionUpdate: 'tool_call_update',
+    });
+    const layout = buildTrajectoryLayout(replay([result, ...second]));
+    expect(layout.workflowOrigins.size).toBe(0);
+    expect([...layout.unresolvedParents]).toEqual(['req:child', 'tool:read']);
+  });
+
+  it('accepts an explicit child tool parent without agent metadata', () => {
+    const legacy = toolCall('tool_call', 'legacy', 'legacy-start', {
+      toolName: 'read_file',
+      title: 'Read',
+      status: 'completed',
+      _meta: { parentToolCallId: 'batch-east' },
+    });
+    const layout = buildTrajectoryLayout(
+      replay([...first, ...second.slice(0, 2), legacy]),
+    );
+    expect(layout.workflowOrigins.get('tool:legacy')?.turnIndex).toBe(1);
+  });
+
+  it('uses a unique full ID when the rollup also sees a shorter suffix', () => {
+    const trajectory = replay([...first, workflow('east'), ...second]);
+    const request = trajectory.rows.find((row) => row.key === 'req:child');
+    expect(request).toMatchObject({ kind: 'request', subagentId: agent });
+    expect(request).not.toHaveProperty('parentToolCallId');
+    const layout = buildTrajectoryLayout(trajectory);
+    expect(layout.workflowOrigins.get('req:child')?.block.toolCallId).toBe(
+      'batch-east',
+    );
+    expect(layout.unresolvedParents.has('req:child')).toBe(false);
   });
 
   it('does not promote a shorter suffix or backfill a later call', () => {

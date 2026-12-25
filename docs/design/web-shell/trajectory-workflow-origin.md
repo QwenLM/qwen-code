@@ -8,11 +8,11 @@ A later turn can contain work counted by an earlier Workflow. The lack of a loca
 
 ## Boundaries
 
-Require one tool row with that call ID in the loaded window, identified as a top-level `workflow` in a strictly earlier turn. Resolve the tool name as the message view does, including `Workflow` and a `tool_call` wrapper naming `workflow`. A request's `parentToolCallId` must match the full suffix of `workflow-agent-<16 lowercase hex>-<call ID>` and any parsed prompt identity must agree. A tool must name the parent call explicitly and any `parentBlockId` must match. Reject contradictory agent metadata. Recompute on each layout; do not fetch history, change accounting or retry late frames.
+Require one tool row with that call ID in the loaded window, identified as a top-level `workflow` in a strictly earlier turn. Resolve the tool name as the message view does, including `Workflow` and a `tool_call` wrapper naming `workflow`. A request uses the full suffix of `workflow-agent-<16 lowercase hex>-<call ID>` and any parsed prompt identity must agree. An explicit `parentToolCallId` must agree too. If accounting abstains because a shorter suffix also matches, the full ID can still establish a display origin. A tool must name the parent call explicitly and any `parentBlockId` must match. Reject contradictory agent metadata. Recompute on each layout; do not fetch history, change accounting or retry late frames.
 
 The existing rollup can match a shorter suffix when the actual call has left the window. For example, it may count a request for `batch-east` against `east`. That match alone cannot establish a display origin.
 
-When replay rewrites a duplicate tool ID, it preserves the recorded ID in optional `qwenTranscript.rawCallId` metadata. Neither side of that collision can identify a cross-turn origin. A literal suffix such as `:2` is valid on its own. At list widths below 480 px, the badge shows just the turn. Its tooltip retains the Workflow label, turn and call ID.
+When replay rewrites a duplicate tool ID, it preserves the recorded ID in optional `qwenTranscript.rawCallId` metadata. Neither side of that collision can identify a cross-turn origin. Count starts before reduction across independently replayed pages. A repeated start or a result without a visible start cannot establish an origin. Persisted results name the recorded ID. After the original allocation closes, reuse a rewritten call only when it is the sole pending match. A literal suffix such as `:2` is valid on its own. At list widths below 480 px, the badge shows just the turn. Its accessible name and tooltip retain the Workflow label, turn and call ID.
 
 ## Acceptance
 

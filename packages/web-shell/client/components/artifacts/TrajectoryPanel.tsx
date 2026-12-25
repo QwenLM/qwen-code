@@ -2335,6 +2335,9 @@ function RecordRow({
   const originTurn = workflowOrigin
     ? t('trajectory.turn', { index: workflowOrigin.turnIndex })
     : undefined;
+  const originLabel = workflowOrigin
+    ? `${t('workflow.title')} · ${originTurn} — ${t('trajectory.inspector.parentCall')}: ${workflowOrigin.block.toolCallId}`
+    : undefined;
   const repeatsTool =
     row.kind === 'tool' &&
     !!row.block.toolName &&
@@ -2388,7 +2391,9 @@ function RecordRow({
       {workflowOrigin && (
         <span
           className={`${styles.parentNotice} ${styles.workflowOrigin}`}
-          title={`${t('workflow.title')} · ${originTurn} — ${t('trajectory.inspector.parentCall')}: ${workflowOrigin.block.toolCallId}`}
+          role="note"
+          aria-label={originLabel}
+          title={originLabel}
         >
           <span className={styles.workflowPrefix}>
             {t('workflow.title')} ·{' '}

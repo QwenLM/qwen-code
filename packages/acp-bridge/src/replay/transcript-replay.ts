@@ -1856,7 +1856,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     }
     const explicitCallId = extractToolResultCallId(record, result);
     const callId = explicitCallId
-      ? this.allocateToolCallId(explicitCallId, true)
+      ? this.resolveResultCallId(explicitCallId, toolName)
       : this.correlateResultCallId(toolName, record.uuid);
     this.pendingToolCalls.delete(callId);
 
@@ -2233,11 +2233,26 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     return this.allocateToolCallId(`qwen-replay-tool:${recordId}:result`);
   }
 
-  private allocateToolCallId(candidate: string, reuse = false): string {
-    if (reuse && this.pendingToolCalls.has(candidate)) {
-      this.usedToolCallIds.add(candidate);
-      return candidate;
-    }
+  private resolveResultCallId(recordedId: string, toolName: string): string {
+    // A result names the recorded ID. Keep the original allocation first,
+    // then match a rewritten call only if there is a single pending owner.
+    const direct = this.pendingToolCalls.get(recordedId);
+    if (direct && direct.rawCallId === undefined) return direct.callId;
+    const matches = [...this.pendingToolCalls.values()].filter(
+      (pending) => pending.rawCallId === recordedId,
+    );
+    const match = matches.length === 1 ? matches[0] : undefined;
+    if (
+      match &&
+      (!toolName ||
+        match.toolName === toolName ||
+        match.resolvedToolName === toolName)
+    )
+      return match.callId;
+    return this.allocateToolCallId(recordedId);
+  }
+
+  private allocateToolCallId(candidate: string): string {
     if (!this.usedToolCallIds.has(candidate)) {
       this.usedToolCallIds.add(candidate);
       return candidate;
