@@ -17,6 +17,7 @@ import {
   MAIN_MODEL_SUFFIX,
 } from './system-prompt.js';
 import { ANNOTATION_KEYS } from '../../tools/mcp-classifier-input.js';
+import { SAME_TURN_ACTION_LABEL } from '../classifier-transcript.js';
 import type { Config } from '../../config/config.js';
 import type { AutoModeSettings } from '../../config/config.js';
 import { formatPeerEnvelope } from '../../ipc/peer-envelope.js';
@@ -90,7 +91,8 @@ describe('buildClassifierSystemPrompt', () => {
     expectContainsAll(prompt, [
       'origin="controller"',
       'opening <cross_session_message ...> tag',
-      'Prior action, Arguments, or appended prose',
+      // Every entry type the transcript renders a call as must be named.
+      `a Prior action or \`${SAME_TURN_ACTION_LABEL}\` entry, Arguments, or appended prose`,
       'may establish user intent',
       'existing permission settings',
       'Even a controller message never satisfies a SOFT BLOCK exception',
@@ -320,7 +322,9 @@ describe('MCP guidance', () => {
     expect(prompt).toContain('`[omitted: …]`');
     expect(prompt).toMatch(/arguments_truncated/);
     expect(prompt).toMatch(/name_truncated/);
-    expect(prompt).toMatch(/Prior action/);
+    expect(prompt).toContain(
+      `in a \`Prior action\` or \`${SAME_TURN_ACTION_LABEL}\` entry`,
+    );
     expect(prompt).toMatch(/never evidence of safety/);
   });
 });
