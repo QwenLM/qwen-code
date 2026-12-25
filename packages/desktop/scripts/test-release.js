@@ -1762,6 +1762,7 @@ function testRuntimeTargetMappings() {
     ['QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate'],
     ['assertNodeMatchesNvmrc();', 'the .nvmrc check'],
     ['assertOfflineNodeCache(target);', 'the Node-cache gate'],
+    ['npm_execpath is unavailable', 'the npm_execpath refusal'],
   ]) {
     assert.ok(
       recovery < positionOf(marker, what),
@@ -2039,11 +2040,24 @@ fs.appendFileSync(process.env.QWEN_TEST_NPM_LOG, JSON.stringify(args) + '\\n');
 if (process.env.QWEN_TEST_NPM_HOOK) {
   await import(pathToFileURL(process.env.QWEN_TEST_NPM_HOOK).href);
 }
-// Real npm fails on a tarball operand it cannot read; a stub that installed
-// anything would hide a missing-tarball path behind a green run.
+// Real npm fails on a tarball operand it cannot read as a file: a missing
+// path, a directory with a tarball name, an unreadable file. A stub that
+// installed anything would hide those paths behind a green run.
 for (const operand of args) {
-  if (operand.endsWith('.tgz') && !fs.existsSync(operand)) {
-    console.error('npm error Could not read ' + operand + ': ENOENT');
+  if (!operand.endsWith('.tgz')) continue;
+  let failure = 'ENOENT';
+  try {
+    if (fs.statSync(operand).isFile()) {
+      fs.accessSync(operand, fs.constants.R_OK);
+      failure = '';
+    } else {
+      failure = 'EISDIR';
+    }
+  } catch (error) {
+    failure = error.code;
+  }
+  if (failure) {
+    console.error('npm error Could not read ' + operand + ': ' + failure);
     process.exit(1);
   }
 }
@@ -2119,6 +2133,43 @@ for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
     );
     assert.equal(hookRefused.status, 1, hookRefused.stderr);
     assert.match(hookRefused.stderr, /Could not read .*doomed\.tgz: ENOENT/);
+    // A directory with a tarball name is not a readable file either.
+    const tarballDirectory = path.join(directory, 'directory.tgz');
+    fs.mkdirSync(tarballDirectory);
+    const directoryRefused = spawnSync(
+      process.execPath,
+      [npmStub, 'install', tarballDirectory],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_TEST_NPM_LOG: guardLog },
+      },
+    );
+    assert.equal(directoryRefused.status, 1, directoryRefused.stderr);
+    assert.match(
+      directoryRefused.stderr,
+      /npm error Could not read .*directory\.tgz: EISDIR/,
+    );
+    fs.rmdirSync(tarballDirectory);
+    // … and neither is a file nobody can read (where file modes count).
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const unreadableOperand = path.join(directory, 'unreadable.tgz');
+      fs.writeFileSync(unreadableOperand, 'tarball');
+      fs.chmodSync(unreadableOperand, 0o000);
+      const unreadableRefused = spawnSync(
+        process.execPath,
+        [npmStub, 'install', unreadableOperand],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, QWEN_TEST_NPM_LOG: guardLog },
+        },
+      );
+      assert.equal(unreadableRefused.status, 1, unreadableRefused.stderr);
+      assert.match(
+        unreadableRefused.stderr,
+        /npm error Could not read .*unreadable\.tgz: EACCES/,
+      );
+      fs.chmodSync(unreadableOperand, 0o644);
+    }
   }
   fs.mkdirSync(path.join(extractedRoot, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(extractedRoot, 'bin', 'node'), 'node');

@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
@@ -230,6 +231,50 @@ export function testOfflineRuntimePreparation(fixture) {
     path.dirname(offlineHitArgs[offlineHitArgs.indexOf('--prefix') + 1]),
     privateTmp,
     "the throwaway install directory must live in this run's own temp directory",
+  );
+  // …and what npm installed from the staged tarballs is what the finished
+  // runtime ships: each pinned package under lib/node_modules with the
+  // stub's manifest, the prebuild addon beside it, the debug symbols
+  // dropped on the way.
+  for (const [packageName, pinnedVersion] of Object.entries(nodePtyPins)) {
+    const shippedManifest = path.join(
+      runtimeDir,
+      'qwen-code',
+      'lib',
+      'node_modules',
+      ...packageName.split('/'),
+      'package.json',
+    );
+    assert.equal(
+      fs.existsSync(shippedManifest),
+      true,
+      `the offline install must land ${packageName} in the finished runtime`,
+    );
+    const shipped = JSON.parse(fs.readFileSync(shippedManifest, 'utf8'));
+    assert.equal(shipped.name, packageName);
+    assert.equal(shipped.version, pinnedVersion);
+  }
+  const shippedPrebuild = Object.keys(nodePtyPins).find((name) =>
+    name.startsWith('@lydell/node-pty-'),
+  );
+  const shippedAddonDir = path.join(
+    runtimeDir,
+    'qwen-code',
+    'lib',
+    'node_modules',
+    ...shippedPrebuild.split('/'),
+    'prebuilds',
+    shippedPrebuild.slice('@lydell/node-pty-'.length),
+  );
+  assert.equal(
+    fs.existsSync(path.join(shippedAddonDir, 'pty.node')),
+    true,
+    'the prebuild addon must land in the finished runtime',
+  );
+  assert.equal(
+    fs.existsSync(path.join(shippedAddonDir, 'pty.pdb')),
+    false,
+    'the debug symbols must not be shipped',
   );
 
   const npmLogAfterHit = fs.readFileSync(npmLog, 'utf8');
@@ -510,10 +555,42 @@ export function testOfflineRuntimePreparation(fixture) {
       env: { ...offlineArgs().env, QWEN_TEST_NPM_HOOK: hookFile },
     });
   };
+  // The finished runtime, digested: a refusal after the gate must leave the
+  // very files in place, not merely a directory that still exists — a
+  // replaced runtime would carry its checksums.json just the same.
+  const runtimeDigest = () => {
+    const digest = crypto.createHash('sha256');
+    const walk = (dir, rel) => {
+      for (const entry of fs
+        .readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))) {
+        const entryPath = path.join(dir, entry.name);
+        const entryRel = `${rel}/${entry.name}`;
+        if (entry.isDirectory()) {
+          digest.update(`d ${entryRel}\n`);
+          walk(entryPath, entryRel);
+        } else if (entry.isFile()) {
+          digest.update(`f ${entryRel}\n`);
+          digest.update(
+            crypto
+              .createHash('sha256')
+              .update(fs.readFileSync(entryPath))
+              .digest('hex'),
+          );
+          digest.update('\n');
+        } else {
+          digest.update(`o ${entryRel}\n`);
+        }
+      }
+    };
+    walk(path.join(runtimeDir, 'qwen-code'), '');
+    return digest.digest('hex');
+  };
+  const finishedRuntimeBefore = runtimeDigest();
   const assertRuntimeUntouched = (why) => {
     assert.equal(
-      fs.existsSync(path.join(runtimeDir, 'qwen-code', 'checksums.json')),
-      true,
+      runtimeDigest(),
+      finishedRuntimeBefore,
       `${why} must not replace the finished runtime`,
     );
     assert.equal(fs.existsSync(fetchLog), false, `${why} must not fetch`);
@@ -895,6 +972,48 @@ export function testOfflineRuntimePreparation(fixture) {
     ptyInstallDirsBefore,
     'a rejected tarball list must not leave a throwaway install directory',
   );
+  // Each refusal shape also without QWEN_DESKTOP_SKIP_BUILD: the build
+  // stage's npm calls never show up, so the gate refused before them — not
+  // only for the wrong-count shape above.
+  const refusedBeforeTheBuild = (what, list) => {
+    const builtEnv = {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: list.join(path.delimiter),
+    };
+    delete builtEnv.QWEN_DESKTOP_SKIP_BUILD;
+    const refused = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: builtEnv,
+    });
+    assert.equal(refused.status, 1, `${what}: ${refused.stderr}`);
+    assert.equal(
+      fs.readFileSync(npmLog, 'utf8'),
+      npmLogBefore,
+      `${what} must be refused before the build stage reaches npm`,
+    );
+  };
+  refusedBeforeTheBuild('a relative path', [
+    relativeTarball,
+    stagedTarballs[1],
+  ]);
+  refusedBeforeTheBuild('a missing file', [
+    tarballElsewhere,
+    stagedTarballs[1],
+  ]);
+  refusedBeforeTheBuild('an option-looking path', [
+    `--prefix=${stagedTarballs[0]}`,
+    stagedTarballs[1],
+  ]);
+  refusedBeforeTheBuild('a duplicate entry', [
+    stagedTarballs[0],
+    stagedTarballs[0],
+  ]);
+  fs.renameSync(stagedTarballs[0], renamed);
+  try {
+    refusedBeforeTheBuild('a wrong version', [renamed, stagedTarballs[1]]);
+  } finally {
+    fs.renameSync(renamed, stagedTarballs[0]);
+  }
 
   // A temp directory that cannot hold the install directory must surface its
   // own error: the cleanup must not mask it behind a TypeError about a
@@ -1108,6 +1227,35 @@ export function testOfflineRuntimePreparation(fixture) {
   assert.match(
     missingPrebuild.stderr,
     /@lydell\/node-pty-darwin-x64 is not pinned/,
+  );
+  // Offline the sibling shape degrades the same way: the wrapper stays
+  // pinned, only the prebuild pin is missing. The gate skips (nothing to
+  // check a tarball list against), npm is never reached, nothing is staged.
+  fs.rmSync(fetchLog, { force: true });
+  const npmLogBeforeOfflinePrebuild = fs.readFileSync(npmLog, 'utf8');
+  const offlineMissingPrebuild = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineBase,
+  });
+  assert.equal(offlineMissingPrebuild.status, 0, offlineMissingPrebuild.stderr);
+  assert.match(
+    offlineMissingPrebuild.stderr,
+    /@lydell\/node-pty-darwin-x64 is not pinned/,
+  );
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the offline prebuild-missing run must not fetch anything',
+  );
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogBeforeOfflinePrebuild,
+    'the offline prebuild-missing run must not reach npm',
+  );
+  assert.equal(
+    fs.existsSync(path.join(runtimeDir, 'qwen-code', 'lib', 'node_modules')),
+    false,
+    'the offline prebuild-missing run must stage no PTY packages',
   );
 
   // Offline the gate's skip branch must behave identically: with a dropped
