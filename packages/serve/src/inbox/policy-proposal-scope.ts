@@ -186,6 +186,83 @@ export function policyScopeCovers(
   );
 }
 
+const ACTIONABLE_SIGNALS = new Set([
+  'conflict',
+  'failingCi',
+  'changesRequested',
+  'unresolvedThreads',
+]);
+function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
+  if (scope.eventKind !== 'pr_attention') return false;
+  switch (playbook) {
+    case 'investigate_pr_ci':
+      return scope.signals.includes('failingCi');
+    case 'address_pr_review':
+      return (
+        scope.signals.includes('changesRequested') ||
+        scope.signals.includes('unresolvedThreads')
+      );
+    case 'resolve_pr_conflict':
+      return scope.signals.includes('conflict');
+    case 'maintain_pr':
+      return scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal));
+    default:
+      return false;
+  }
+}
+function accessHasUsableAction(
+  access: EffectiveAccess,
+  scope: PolicyScope,
+  settings: InboxAgentSettings,
+): boolean {
+  const session = settings.session;
+  for (const action of access.actions) {
+    switch (action) {
+      case 'defer':
+      case 'escalate_human':
+        return true;
+      case 'dismiss_event':
+        if (
+          scope.eventKind === 'turn_completed' ||
+          scope.eventKind === 'sub_session_completed'
+        )
+          return true;
+        break;
+      case 'archive_session':
+        if (
+          session?.archive === 'on_completion' &&
+          (scope.eventKind === 'pr_merged_cleanup' ||
+            scope.eventKind === 'turn_completed' ||
+            scope.eventKind === 'sub_session_completed')
+        )
+          return true;
+        break;
+      case 'create_session':
+        if (
+          scope.eventKind === 'pr_attention' &&
+          session?.allowCreate === true &&
+          session.useWorktree === false &&
+          (session.strategy ?? 'prefer_existing') !== 'existing_only' &&
+          scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal))
+        )
+          return true;
+        break;
+      case 'dispatch_playbook':
+        if (
+          scope.eventKind === 'pr_attention' &&
+          [...access.playbooks].some((playbook) =>
+            playbookAppliesToScope(playbook, scope),
+          )
+        )
+          return true;
+        break;
+      default:
+        return true;
+    }
+  }
+  return false;
+}
+
 export function candidatePolicyActionsAreEffective(
   kind: 'create_policy' | 'update_policy' | 'tighten_policy',
   settings: InboxAgentSettings,
@@ -243,10 +320,7 @@ export function candidatePolicyActionsAreEffective(
         scope,
       );
       const usable = (item: EffectiveAccess) =>
-        item.actions.size > 0 &&
-        [...item.actions].some(
-          (action) => action !== 'dispatch_playbook' || item.playbooks.size > 0,
-        );
+        accessHasUsableAction(item, scope, settings);
       return !usable(before) || usable(access);
     }
     const requiredModeRank = access.uncovered

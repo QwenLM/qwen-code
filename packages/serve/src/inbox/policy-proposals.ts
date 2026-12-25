@@ -46,7 +46,6 @@ import {
   policyScopeCovers,
 } from './policy-proposal-scope.js';
 import {
-  ALLOWED_PLAYBOOKS,
   DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS,
   InboxProposalError,
   MAX_INBOX_PROPOSAL_SNOOZE_DAYS,
@@ -56,15 +55,18 @@ import {
   assertDraftPolicyNoEscalation,
   buildExperienceCandidate,
   cmp,
+  correctionRelevantToPolicy,
+  effectiveDismissedFingerprints,
+  experienceCandidateSupersedesProposal,
   experienceContentMatches,
   experienceEvidenceIds,
   extractPositiveAction,
+  findUpdatablePolicies,
   groupEpisodes,
   hasAutoGrant,
   inboxAgentPolicySchema,
   inboxExperienceDraftSchema,
   inboxProposalKindSchema,
-  isActionSupported,
   isSingleWs,
   minMode,
   modeRank,
@@ -72,7 +74,9 @@ import {
   policyId,
   policyNarrowed,
   positiveCutoffForChoice,
+  preserveLiveExperienceEvidence,
   proposalFingerprint,
+  replayForCandidate,
   round4,
   sameSet,
   sanitizeProposalText,
@@ -567,45 +571,6 @@ function buildTightenCandidate(
   );
 }
 
-function findUpdatablePolicies(
-  settings: InboxAgentSettings,
-  g: EpisodeGroup,
-  mode: InboxAgentMode,
-  actions: readonly InboxAgentAction[],
-  playbooks: readonly InboxAgentPlaybook[],
-): InboxAgentPolicy[] {
-  return settings.policies
-    .filter((p) => {
-      if (
-        !p.enabled ||
-        !isSingleWs(p, g.workspaceId) ||
-        p.eventKinds.length !== 1 ||
-        p.eventKinds[0] !== g.eventKind ||
-        p.allowedActions.some(
-          (a) => !isActionSupported(a, settings, p.allowedPlaybooks),
-        ) ||
-        p.allowedPlaybooks.some((pb) => !ALLOWED_PLAYBOOKS.has(pb))
-      ) {
-        return false;
-      }
-      if (g.eventKind !== 'pr_attention') return true;
-      const sameSignals =
-        g.prSignals.length > 0
-          ? p.prSignals !== undefined && sameSet(p.prSignals, g.prSignals)
-          : p.prSignals === undefined;
-      if (sameSignals) return true;
-      // Only extend prSignals when mode/actions/playbooks already match to avoid cross-signal bleed.
-      return (
-        g.prSignals.length > 0 &&
-        p.prSignals !== undefined &&
-        p.mode === mode &&
-        sameSet(p.allowedActions, actions) &&
-        sameSet(p.allowedPlaybooks, playbooks)
-      );
-    })
-    .sort((a, b) => cmp(a.id, b.id));
-}
-
 function buildPositiveCandidate(
   g: EpisodeGroup,
   settings: InboxAgentSettings,
@@ -642,11 +607,6 @@ function buildPositiveCandidate(
     if (!dom) return undefined;
     const supportCount = dom.episodes.length;
     const total = episodes.length;
-    if (
-      supportCount < learning.minPatternSupport ||
-      supportCount / total < learning.minAgreementRate
-    )
-      return undefined;
     const actions: InboxAgentAction[] = [dom.action];
     const playbooks: InboxAgentPlaybook[] =
       dom.action === 'dispatch_playbook' && dom.playbook ? [dom.playbook] : [];
@@ -695,6 +655,11 @@ function buildPositiveCandidate(
     if (!next) return undefined;
     choice = next;
   }
+  if (
+    choice.supportCount < learning.minPatternSupport ||
+    choice.supportCount / choice.total < learning.minAgreementRate
+  )
+    return undefined;
   const {
     dom,
     actions,
@@ -833,51 +798,6 @@ function buildPositiveCandidate(
   };
 }
 
-function replayForCandidate(
-  settings: InboxAgentSettings,
-  c: Pick<
-    CandidateDraft,
-    'kind' | 'workspaceId' | 'targetPolicyId' | 'draftPolicy'
-  >,
-  episodes: readonly InboxEpisode[],
-  nowMs: number,
-): InboxReplayReport {
-  const candidateSettings =
-    c.kind === 'experience_candidate' || !c.draftPolicy
-      ? settings
-      : c.kind === 'create_policy'
-        ? { ...settings, policies: [...settings.policies, c.draftPolicy] }
-        : {
-            ...settings,
-            policies: settings.policies.map((p) =>
-              p.id === c.targetPolicyId ? c.draftPolicy! : p,
-            ),
-          };
-  return replayInboxPolicies({
-    baselineSettings: settings,
-    candidateSettings,
-    episodes,
-    authorizedWorkspaceIds: [c.workspaceId],
-    workspaceIds: [c.workspaceId],
-    now: nowMs,
-  });
-}
-
-function correctionRelevantToPolicy(
-  ep: InboxEpisode,
-  policy: InboxAgentPolicy,
-): boolean {
-  const action = ep.proposedAction;
-  if (!action) return true;
-  if (!policy.allowedActions.includes(action)) return false;
-  if (
-    action === 'dispatch_playbook' &&
-    ep.proposedPlaybook &&
-    !policy.allowedPlaybooks.includes(ep.proposedPlaybook)
-  )
-    return false;
-  return true;
-}
 function collectWorkspaceCandidates(
   ws: string,
   settings: InboxAgentSettings,
@@ -1011,7 +931,27 @@ function collectWorkspaceCandidates(
       }
     }
   }
-  return out;
+  return out.filter(({ draft }) => {
+    if (
+      !draft.draftPolicy ||
+      dismissedFps.has(proposalFingerprint(draft)) ||
+      (draft.kind !== 'create_policy' && draft.kind !== 'update_policy')
+    )
+      return true;
+    const target =
+      draft.kind === 'update_policy'
+        ? plannedSettings.policies.find(
+            (policy) => policy.id === draft.targetPolicyId,
+          )
+        : undefined;
+    return candidatePolicyActionsAreEffective(
+      draft.kind,
+      plannedSettings,
+      draft.workspaceId,
+      draft.draftPolicy,
+      target,
+    );
+  });
 }
 
 const compareProposals = (a: InboxPolicyProposal, b: InboxPolicyProposal) =>
@@ -1388,26 +1328,11 @@ export function createInboxPolicyProposalService(
           }
         }
       }
-      const dismissedFps = new Set<string>();
-      for (const proposal of rows.values()) {
-        if (proposal.status !== 'dismissed') continue;
-        if (
-          proposal.kind === 'experience_candidate' &&
-          scopedWorkspaces.includes(proposal.workspaceId)
-        ) {
-          const ids = proposal.draftExperience
-            ? experienceEvidenceIds(
-                proposal.draftExperience,
-                proposal.evidenceEpisodeIds,
-              )
-            : proposal.evidenceEpisodeIds;
-          const live = new Set(
-            episodesFor(proposal.workspaceId).map((episode) => episode.id),
-          );
-          if (ids.length === 0 || ids.some((id) => !live.has(id))) continue;
-        }
-        dismissedFps.add(proposalFingerprint(proposal));
-      }
+      const dismissedFps = effectiveDismissedFingerprints(
+        rows.values(),
+        scopedWorkspaces,
+        episodesFor,
+      );
       const existingIds = new Set(view.settings.policies.map((p) => p.id));
       const plannedPolicies = structuredClone(view.settings.policies);
       for (const proposal of [...rows.values()].sort((a, b) =>
@@ -1463,6 +1388,23 @@ export function createInboxPolicyProposalService(
       if (!isDeepStrictEqual(learning, liveLearning))
         return { created: [], skippedExisting: 0 };
       reconcileWithView(commitView);
+      const commitEpisodesByWorkspace = new Map<
+        string,
+        readonly InboxEpisode[]
+      >();
+      const commitEpisodesFor = (ws: string): readonly InboxEpisode[] => {
+        let list = commitEpisodesByWorkspace.get(ws);
+        if (!list) {
+          list = loadEpisodes(ws);
+          commitEpisodesByWorkspace.set(ws, list);
+        }
+        return list;
+      };
+      const liveDismissedFps = effectiveDismissedFingerprints(
+        rows.values(),
+        scopedWorkspaces,
+        commitEpisodesFor,
+      );
       const existingActiveFps = new Set(
         [...rows.values()]
           .filter(
@@ -1470,7 +1412,7 @@ export function createInboxPolicyProposalService(
               p.status === 'pending' ||
               p.status === 'snoozed' ||
               (p.status === 'dismissed' &&
-                dismissedFps.has(proposalFingerprint(p))),
+                liveDismissedFps.has(proposalFingerprint(p))),
           )
           .map(proposalFingerprint),
       );
@@ -1480,18 +1422,12 @@ export function createInboxPolicyProposalService(
       const next = new Map(rows);
       const created: InboxPolicyProposal[] = [];
       let skippedExisting = 0;
-      const liveEpisodesByWorkspace = new Map<
-        string,
-        readonly InboxEpisode[]
-      >();
       for (const [i, candidate] of candidates.entries()) {
         const { draft, workspaceEpisodes } = candidate;
         let { replayReport } = candidate;
         let targetSnapshot: InboxAgentPolicy | undefined;
-        const liveEpisodes =
-          liveEpisodesByWorkspace.get(draft.workspaceId) ??
-          loadEpisodes(draft.workspaceId);
-        liveEpisodesByWorkspace.set(draft.workspaceId, liveEpisodes);
+        let liveExperienceEntries: readonly InboxExperienceEntry[] | undefined;
+        const liveEpisodes = commitEpisodesFor(draft.workspaceId);
         const liveIds = new Set(liveEpisodes.map((episode) => episode.id));
         const requiredEvidence =
           draft.kind === 'experience_candidate'
@@ -1555,14 +1491,26 @@ export function createInboxPolicyProposalService(
           ) {
             continue;
           }
-          const evidence = experienceEvidenceIds(de, draft.evidenceEpisodeIds);
-          const duplicate = deps.experienceStore
-            .listForWorkspace(draft.workspaceId)
-            .some(
-              (entry) =>
-                experienceContentMatches(entry, de, draft.workspaceId) &&
-                sameSet(entry.evidenceEpisodeIds, evidence),
-            );
+          liveExperienceEntries = deps.experienceStore.listForWorkspace(
+            draft.workspaceId,
+          );
+          const contentEntry = liveExperienceEntries.find((entry) =>
+            experienceContentMatches(entry, de, draft.workspaceId),
+          );
+          const evidence = preserveLiveExperienceEvidence(
+            de,
+            draft.evidenceEpisodeIds,
+            contentEntry,
+            liveIds,
+          );
+          draft.draftExperience = { ...de, evidenceEpisodeIds: evidence };
+          draft.evidenceEpisodeIds = evidence;
+          const adjusted = draft.draftExperience!;
+          const duplicate = liveExperienceEntries.some(
+            (entry) =>
+              experienceContentMatches(entry, adjusted, draft.workspaceId) &&
+              sameSet(entry.evidenceEpisodeIds, evidence),
+          );
           if (duplicate) {
             skippedExisting++;
             continue;
@@ -1574,8 +1522,51 @@ export function createInboxPolicyProposalService(
         }
         batchFps.add(fp);
         if (existingActiveFps.has(fp)) {
-          skippedExisting++;
-          continue;
+          if (draft.kind === 'experience_candidate') {
+            const experienceDraft = draft.draftExperience!;
+            const evidence = experienceEvidenceIds(
+              experienceDraft,
+              draft.evidenceEpisodeIds,
+            );
+            const active = [...rows.values()].filter(
+              (p) =>
+                (p.status === 'pending' || p.status === 'snoozed') &&
+                proposalFingerprint(p) === fp,
+            );
+            const entries =
+              liveExperienceEntries ??
+              deps.experienceStore.listForWorkspace(draft.workspaceId);
+            const canSupersede =
+              !liveDismissedFps.has(fp) &&
+              active.length > 0 &&
+              active.every(
+                (old) =>
+                  old.kind === 'experience_candidate' &&
+                  experienceCandidateSupersedesProposal(
+                    experienceDraft,
+                    evidence,
+                    entries,
+                    draft.workspaceId,
+                    old,
+                  ),
+              );
+            if (canSupersede) {
+              for (const old of active) {
+                const { snoozeUntil: _s, ...rest } = old;
+                next.set(old.id, {
+                  ...rest,
+                  status: 'superseded',
+                  updatedAt: Math.max(old.updatedAt, commitNow),
+                });
+              }
+            } else {
+              skippedExisting++;
+              continue;
+            }
+          } else {
+            skippedExisting++;
+            continue;
+          }
         }
         if (changed) {
           replayReport = replayForCandidate(
