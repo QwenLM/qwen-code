@@ -1321,16 +1321,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean activateForWake(String tenant, String session) {
-        return call(tenant, session, leaf -> leaf.activateForWake(tenant, session));
-    }
-
-    @Override
-    public Map<String, Object> runContextCompression(String tenant, String session, Map<String, Object> body) {
-        return call(tenant, session, leaf -> leaf.runContextCompression(tenant, session, body));
-    }
-
-    @Override
     public Map<String, Object> readContextCompression(String tenant, String session, String operation) {
         return call(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
     }
