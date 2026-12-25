@@ -310,6 +310,8 @@ export function createJavaManagedAgentProvider(
         client.queryWorkspaceFiles(request, command.signal),
       read: (request, command) =>
         client.readWorkspaceFile(request, command.signal),
+      save: (request, command) =>
+        client.saveWorkspaceFile(request, command.signal),
       upload: (request, data, command) =>
         client.uploadWorkspaceFile(request, data, command.signal),
       queryUpload: (uploadId, command) =>

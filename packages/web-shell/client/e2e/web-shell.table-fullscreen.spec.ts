@@ -401,10 +401,39 @@ test.describe('enhanced table fullscreen', () => {
     await page
       .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
       .click();
+    await page
+      .getByRole('button', { name: 'Filter Category', exact: true })
+      .click();
+    const filter = page.getByRole('dialog', { name: 'Category', exact: true });
+    await filter.getByRole('checkbox', { name: /Beta/ }).uncheck();
+    await filter.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page
+      .getByRole('button', { name: 'Custom columns', exact: true })
+      .click();
+    await page
+      .getByRole('checkbox', { name: 'Reference', exact: true })
+      .first()
+      .uncheck();
+    await page.keyboard.press('Escape');
+    const resize = page.getByRole('separator', {
+      name: 'Resize Name',
+      exact: true,
+    });
+    await resize.focus();
+    await page.keyboard.press('ArrowRight');
+    const columnWidth = await resize.getAttribute('aria-valuenow');
     const firstCell = table.locator(
       'td[data-row-index="0"][data-column-index="0"]',
     );
-    await expect(firstCell).toHaveText('Item 80');
+    const assertLayout = async () => {
+      await expect(firstCell).toHaveText('Item 79');
+      await expect(page.locator('td[data-column-index="0"]')).toHaveCount(40);
+      await expect(
+        page.getByRole('columnheader', { name: /^Reference/ }),
+      ).toHaveCount(0);
+      await expect(resize).toHaveAttribute('aria-valuenow', columnWidth!);
+    };
+    await assertLayout();
 
     const menus = [
       ['Table density', '[data-density-menu]'],
@@ -419,7 +448,7 @@ test.describe('enhanced table fullscreen', () => {
       await expect(page.locator(menu)).toHaveCount(0);
       await page.goBack();
       await expect(table).toBeVisible();
-      await expect(firstCell).toHaveText('Item 80');
+      await assertLayout();
     }
 
     await table
@@ -431,7 +460,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(page.getByRole('tooltip')).toHaveCount(0);
     await page.goBack();
     await expect(table).toBeVisible();
-    await expect(firstCell).toHaveText('Item 80');
+    await assertLayout();
 
     await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
     await expect(
@@ -465,7 +494,7 @@ test.describe('enhanced table fullscreen', () => {
 
     await page.goBack();
     await expect(table).toBeVisible();
-    await expect(firstCell).toHaveText('Item 80');
+    await assertLayout();
   });
 
   test('preserves sorting, filters, column settings, density, details and selection', async ({

@@ -133,6 +133,7 @@ import {
   defaultManagedRightPanelLabelKey,
   hasAnyManagedRightPanelSurface,
   isManagedRightPanelAvailable,
+  managedPanelFiles,
   markManagedPanelClosed,
   readPersistedManagedPanelSession,
   useManagedRightPanelLayout,
@@ -1072,9 +1073,40 @@ function ManagedSessionsContent({
     knownCapabilities.sessionId === sessionId
       ? knownCapabilities.capabilities
       : undefined);
+  const lastFilesSummaryRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    summary: ManagedAgentSessionSummary;
+  } | null>(null);
+  const filesTerminated =
+    sessionEnded ||
+    detail.signals?.session?.final ||
+    detail.signals?.session?.authFailure;
+  useEffect(() => {
+    if (filesTerminated) {
+      lastFilesSummaryRef.current = null;
+      return;
+    }
+    if (summary && summary.sessionId === sessionId)
+      lastFilesSummaryRef.current = { provider, sessionId, summary };
+  }, [filesTerminated, summary, sessionId, provider]);
+  const knownFiles = lastFilesSummaryRef.current;
+  const filesSummary = filesTerminated
+    ? undefined
+    : (summary ??
+      (knownFiles &&
+      knownFiles.provider === provider &&
+      knownFiles.sessionId === sessionId
+        ? knownFiles.summary
+        : undefined));
+  const panelFiles = useMemo(
+    () => managedPanelFiles(provider, sessionId, filesSummary),
+    [provider, sessionId, filesSummary],
+  );
   const rightPanelAvailable = isManagedRightPanelAvailable(
     provider,
     panelCapabilities,
+    panelFiles,
   );
   useEffect(() => {
     if (detail.summary && !rightPanelAvailable) setOutputTarget(undefined);
@@ -3538,6 +3570,15 @@ function ManagedSessionsContent({
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
                 workspaceName={summary.workspace?.workspaceId}
+                onOpenFiles={
+                  panelFiles
+                    ? () =>
+                        openRightPanel({
+                          sessionId: summary.sessionId,
+                          kind: 'files',
+                        })
+                    : undefined
+                }
                 location={
                   showManagedSessionHeader
                     ? (() => {
@@ -3660,6 +3701,7 @@ function ManagedSessionsContent({
                           kind: defaultManagedRightPanelKind(
                             provider,
                             summary.capabilities,
+                            panelFiles,
                           ),
                         })
                       }
@@ -3668,6 +3710,7 @@ function ManagedSessionsContent({
                         defaultManagedRightPanelLabelKey(
                           provider,
                           summary.capabilities,
+                          panelFiles,
                         ),
                       )}
                     </Button>
@@ -4778,6 +4821,7 @@ function ManagedSessionsContent({
                   : provider.toolResults
               }
               provider={provider}
+              files={panelFiles}
               capabilities={panelCapabilities}
               running={Boolean(active)}
               sessionId={sessionId}

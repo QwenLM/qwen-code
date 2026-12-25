@@ -728,9 +728,7 @@ test('@smoke handles empty folders, directory errors, truncation, refresh, and n
     String(testInfo.project.use.baseURL),
   );
   const tree = browser.getByTestId('workspace-file-sidebar');
-  await expect(
-    tree.getByText('Only the first 2,000 entries are shown'),
-  ).toBeVisible();
+  await expect(tree.getByText('Folder listing is incomplete')).toBeVisible();
   await tree.getByRole('treeitem', { name: 'empty', exact: true }).click();
   await expect(tree.getByText('Empty folder', { exact: true })).toBeVisible();
   await tree.getByRole('treeitem', { name: 'broken', exact: true }).click();
