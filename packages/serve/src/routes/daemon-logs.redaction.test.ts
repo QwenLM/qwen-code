@@ -736,6 +736,68 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`[{"headers":"Cookie: [REDACTED]"},{"host":"a.example"}]`,
     );
     expect(jsonStructuralBoundaryFixture).not.toContain('"tail":777');
+    const jsonKeyAuthorizationFixtures = redactDaemonLogText(
+      [
+        String.raw`error="{\"authorization\":\"OAuth o\"} Bearer \"Zq9JsonKeyBearerSecret\""`,
+        String.raw`error="{\"authorization\":\"OAuth o\"}" Basic \"Zq9JsonKeyBasicSecret\" status=401`,
+        String.raw`error="{\"authorization\":\"OAuth o\",\"note\":\"keepme\"}" Token \"Zq9JsonKeyTokenSecret\" tail=1`,
+        String.raw`error="{\"authorization\":\"OAuth o\"} Digest \\\"Zq9JsonKeyDigestSecret\\\" tail=1`,
+        String.raw`{"authorization":"OAuth o","status":502,"note":"keepme"} Bearer "Zq9PlainKeyBearerSecret" tail=1`,
+        String.raw`{"authorization":"OAuth o"} Basic "Zq9PlainKeyBasicSecret" status=502`,
+        String.raw`error="\u0022authorization\u0022:\u0022OAuth o\u0022,\u0022note\u0022:\u0022keepme\u0022} Bearer \u0022Zq9UniKeySecret\u0022"`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'Zq9JsonKeyBearerSecret',
+      'Zq9JsonKeyBasicSecret',
+      'Zq9JsonKeyTokenSecret',
+      'Zq9JsonKeyDigestSecret',
+      'Zq9PlainKeyBearerSecret',
+      'Zq9PlainKeyBasicSecret',
+      'Zq9UniKeySecret',
+    ]) {
+      expect(jsonKeyAuthorizationFixtures).not.toContain(secret);
+    }
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      String.raw`error="{\"authorization\":\"[REDACTED]\"} Bearer \"[REDACTED]\""`,
+    );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      String.raw`\"note\":\"keepme\"}" Token \"[REDACTED]\" tail=1`,
+    );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      String.raw`error="{\"authorization\":\"[REDACTED]\"} Digest \\\"[REDACTED]\\\" tail=1`,
+    );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      String.raw`{"authorization":"[REDACTED]","status":502,"note":"keepme"} Bearer "[REDACTED]" tail=1`,
+    );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      'Basic "[REDACTED]" status=502',
+    );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      String.raw`\u0022note\u0022:\u0022keepme\u0022} Bearer \u0022[REDACTED]\u0022"`,
+    );
+    const escapedWhitespaceSpaceFixtures = redactDaemonLogText(
+      [
+        String.raw`error="{\"msg\":\"authorization: OAuth o\"}" Bearer\t \t\"Zq9SpaceBetweenBearerSecret\" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\"}" Basic\t \t\"Zq9SpaceBetweenBasicSecret\" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\"}" Token\\t \\t\\\"Zq9SpaceBetweenTokenSecret\\\" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\"}" Digest\\\t \\\t\\\"Zq9SpaceBetweenDigestSecret\\\" tail`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'Zq9SpaceBetweenBearerSecret',
+      'Zq9SpaceBetweenBasicSecret',
+      'Zq9SpaceBetweenTokenSecret',
+      'Zq9SpaceBetweenDigestSecret',
+    ]) {
+      expect(escapedWhitespaceSpaceFixtures).not.toContain(secret);
+    }
+    expect(escapedWhitespaceSpaceFixtures).toContain(
+      String.raw`Bearer\t \t\"[REDACTED]\" tail`,
+    );
+    expect(escapedWhitespaceSpaceFixtures).toContain(
+      String.raw`Digest\\\t \\\t\\\"[REDACTED]\\\" tail`,
+    );
     const cookieWhitespaceSemiOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'x=1; y=2',
       32768,

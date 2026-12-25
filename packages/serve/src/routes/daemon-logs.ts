@@ -868,12 +868,70 @@ function gluedChunkEnd(line: string, start: number): number {
 }
 
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
-  /\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
+  /(?:\b|(?<=u002[27]))(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
 
 // Diagnostic fields stay readable on a log line that also carries an
 // authorization header; only credential-looking quoted values redact.
 const PRESERVED_QUOTED_FIELD_KEY_RE =
   /^(?:message|msg|note|error|errorMessage|error_message|reason|detail|details|status|statusCode|code|host|path|method|url|stack|user|username|userName|userId|user_id|sessionId|requestId|route|operation|component|action|result|level|event|tag|kind|name|file|line|duration|durationMs|count)$/i;
+
+// A JSON diagnostic field key (`"note":`, `\"note\":`) is structural text, not
+// a credential; keep the key (and, for plain JSON objects, its preserved
+// plain-quoted sibling value) readable after an authorization mention.
+function jsonFieldKeyEnd(
+  line: string,
+  index: number,
+  scanStart: number,
+): number {
+  if (index < scanStart) return -1;
+  let k = index - 1;
+  while (k >= 0 && (line[k] === ' ' || line[k] === '\t')) k -= 1;
+  if (k < 0 || !'{[,'.includes(line[k]!)) return -1;
+  const ch = line[index]!;
+  let j = index + 1;
+  while (j < line.length && /[A-Za-z0-9_.-]/.test(line[j]!)) j += 1;
+  if (j === index + 1 || line[j] !== ch) return -1;
+  let c = j + 1;
+  while (c < line.length && (line[c] === ' ' || line[c] === '\t')) c += 1;
+  if (line[c] !== ':') return -1;
+  return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(index + 1, j))
+    ? j + 1
+    : -1;
+}
+
+function jsonPreservedValueEnd(
+  line: string,
+  index: number,
+  scanStart: number,
+): number {
+  if (index < scanStart) return -1;
+  let c = index - 1;
+  while (c >= 0 && (line[c] === ' ' || line[c] === '\t')) c -= 1;
+  if (c < 0 || line[c] !== ':') return -1;
+  let q = c - 1;
+  while (q >= 0 && (line[q] === ' ' || line[q] === '\t')) q -= 1;
+  if (q < scanStart) return -1;
+  const kq = line[q]!;
+  if (kq !== '"' && kq !== "'") return -1;
+  let open = q - 1;
+  while (open >= scanStart && line[open] !== kq) open -= 1;
+  if (open < scanStart || open + 1 >= q) return -1;
+  let k = open - 1;
+  while (k >= 0 && (line[k] === ' ' || line[k] === '\t')) k -= 1;
+  if (k < 0 || line[k] !== ',') return -1;
+  if (!PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(open + 1, q))) return -1;
+  const ch = line[index]!;
+  let j = index + 1;
+  while (j < line.length) {
+    if (line[j] === '\\') {
+      j += 2;
+      continue;
+    }
+    if (line[j] === ch) return j + 1;
+    j += 1;
+  }
+  return -1;
+}
 
 function isPreservedDiagnosticField(
   line: string,
@@ -992,14 +1050,21 @@ function redactAuthorizationQuotedValues(line: string): string {
   const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
   if (!prefix || prefix.index === undefined) return line;
   const scanStart = prefix.index + prefix[0].length;
+  // A quoted JSON key (`"authorization":`, `\"authorization\":`) ends at the
+  // matched quote; the enclosing plain field (if any) is recomputed from the
+  // value start, and an escaped key has already closed its key string, so
+  // sibling pairing starts on the key's escaped-quoted value.
+  const quotedKey = prefix[1] ?? '';
   let i = scanStart;
   // When the prefix sits inside a quoted log field, the next unescaped quote
   // of that kind closes the field rather than opening a credential; copy it
   // (and any literal inner quotes) verbatim, then resume normal redaction so
   // a real header later on the same line is still processed.
-  let pendingClose = enclosingPlainQuote(line, prefix.index);
-  let pendingCloseEscaped = enclosingEscapedQuote(line, prefix.index);
-  let escapedFieldClosed = false;
+  let pendingClose = enclosingPlainQuote(line, scanStart);
+  let pendingCloseEscaped = quotedKey
+    ? null
+    : enclosingEscapedQuote(line, prefix.index);
+  let escapedFieldClosed = quotedKey.includes('\\');
   let siblingString: {
     run: number;
     unicode: boolean;
@@ -1152,6 +1217,18 @@ function redactAuthorizationQuotedValues(line: string): string {
           i = gluedEnd;
           changed = true;
         }
+        continue;
+      }
+      const jsonKeyEnd = jsonFieldKeyEnd(line, i, scanStart);
+      if (jsonKeyEnd >= 0) {
+        chunks.push(line.slice(i, jsonKeyEnd));
+        i = jsonKeyEnd;
+        continue;
+      }
+      const jsonValueEnd = jsonPreservedValueEnd(line, i, scanStart);
+      if (jsonValueEnd >= 0) {
+        chunks.push(line.slice(i, jsonValueEnd));
+        i = jsonValueEnd;
         continue;
       }
       if (isPreservedDiagnosticField(line, i, scanStart)) {
