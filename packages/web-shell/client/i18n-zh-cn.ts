@@ -4911,6 +4911,7 @@ export const ZH: Messages = {
   'tasks.failed': '失败',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暂停',
+  'tasks.starting': '启动中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
   'tasks.kind.mcpEvents': 'MCP 事件',
