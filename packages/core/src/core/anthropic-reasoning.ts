@@ -75,6 +75,17 @@ export function parseClaudeModelVersion(
   };
 }
 
+export function supportsThinkingBlockBinding(model: string): boolean {
+  const version = parseClaudeModelVersion(model);
+  if (version?.major !== 5) return false;
+  const { family, minor } = version;
+  return (
+    ((family === 'opus' || family === 'sonnet' || family === 'haiku') &&
+      minor >= 5) ||
+    (family === 'fable' && minor >= 1)
+  );
+}
+
 /**
  * The reasoning-effort tiers a real Anthropic model accepts on
  * `output_config.effort`. Every effort-capable model takes low/medium/high; the
