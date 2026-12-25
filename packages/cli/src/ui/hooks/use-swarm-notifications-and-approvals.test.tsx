@@ -94,6 +94,10 @@ describe('Swarm Coordinator wake notifications & approvals', () => {
       null,
       expect.any(Function),
     );
+
+    // Partial Config test doubles without Swarm methods must not throw on mount/unmount.
+    const noopUnsub = subscribeSwarmCoordinatorWakes({} as Config, () => {});
+    expect(() => noopUnsub()).not.toThrow();
   });
 
   it('queues badged worker approvals directly (unaffected by unregisterLeader) and resolves respond', async () => {

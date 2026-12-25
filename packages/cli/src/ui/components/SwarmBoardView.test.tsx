@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { render } from 'ink-testing-library';
+import stringWidth from 'string-width';
 
 vi.mock('@qwen-code/qwen-code-core/agents/swarm/swarm-store.js', () => ({
   readSwarmSnapshot: vi.fn(async () => ({
@@ -197,6 +198,40 @@ describe('SwarmBoardView helpers and rendering', () => {
       'Public board post',
     ]) {
       expect(frame).toContain(text);
+    }
+
+    // Verify 80/100/120 column widths never overflow and keep a gap before the state token.
+    const longName = 'member-name-24-chars-xyz';
+    for (const cols of [80, 100, 120]) {
+      const f =
+        render(
+          <SwarmBoardView
+            config={fakeConfig}
+            width={cols}
+            height={24}
+            onClose={vi.fn()}
+            initialData={{
+              swarmId: 'sw-1',
+              title: 'Auth Fix',
+              head: 2,
+              members: [
+                mkMember('coordinator', { role: 'coordinator' }),
+                mkMember(longName, { state: 'working', postsCount: 2 }),
+              ],
+              posts: samplePosts,
+            }}
+          />,
+        ).lastFrame() ?? '';
+      for (const line of f.split('\n')) {
+        expect(
+          stringWidth(line),
+          `cols=${cols} line=${JSON.stringify(line)}`,
+        ).toBeLessThanOrEqual(cols);
+      }
+      expect(f).toMatch(/\sworking \(2\)/);
+      if (cols === 120) {
+        expect(f).toContain(longName);
+      }
     }
   });
 });

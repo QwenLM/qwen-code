@@ -134,11 +134,24 @@ export function subscribeSwarmCoordinatorWakes(
     });
   };
 
-  config.onSwarmManagerChange(handleSwarmManagerChange);
-  handleSwarmManagerChange(config.getSwarmManager());
+  const swarmConfig = config as {
+    onSwarmManagerChange?: (
+      cb: ((manager: SwarmManager | null) => void) | null,
+      previous?: (manager: SwarmManager | null) => void,
+    ) => void;
+    getSwarmManager?: () => SwarmManager | null;
+  };
+  if (typeof swarmConfig.onSwarmManagerChange === 'function') {
+    swarmConfig.onSwarmManagerChange(handleSwarmManagerChange);
+  }
+  if (typeof swarmConfig.getSwarmManager === 'function') {
+    handleSwarmManagerChange(swarmConfig.getSwarmManager() ?? null);
+  }
 
   return () => {
-    config.onSwarmManagerChange(null, handleSwarmManagerChange);
+    if (typeof swarmConfig.onSwarmManagerChange === 'function') {
+      swarmConfig.onSwarmManagerChange(null, handleSwarmManagerChange);
+    }
     detachWake?.();
     detachWake = null;
   };
