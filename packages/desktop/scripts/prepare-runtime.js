@@ -685,7 +685,9 @@ function persistIntoCache(cacheDir, source, destination) {
 // checksum list may be the faulty side and the archive could not be
 // replaced. A copy failure (full disk, I/O error) leaves the cached archive
 // alone and surfaces its own cause; a read-only cache keeps the bad file and
-// says so instead of masking the real problem behind a raw EPERM.
+// says so instead of masking the real problem behind a raw EPERM. A read
+// error while validating the staged copy is treated the same way: it is no
+// verdict on the archive, so only a real mismatch reaches the removal path.
 function copyValidCachedArchive(
   cachedArchivePath,
   archivePath,
@@ -705,8 +707,15 @@ function copyValidCachedArchive(
   try {
     verifyChecksum(archivePath, archiveName, checksums);
     return 'ok';
-  } catch {
+  } catch (error) {
     fs.rmSync(archivePath, { force: true });
+    if (!error.checksumMismatch) {
+      throw new Error(
+        `Could not read the staged copy of the cached ${archiveName} for ` +
+          `checksum validation: ${error.code ?? error.message}; the ` +
+          'cached archive was kept.',
+      );
+    }
     if (keepOnMismatch) return 'invalid-kept';
     try {
       fs.rmSync(cachedArchivePath, { force: true });
@@ -912,17 +921,26 @@ async function download(url, destination) {
   await pipeline(response.body, fs.createWriteStream(destination));
 }
 
+// Only the two verdicts against the archive carry the mark: an error thrown
+// on the way to them (a read error on the archive) does not, so no catch
+// mistakes it for a mismatch.
+function checksumMismatchError(message) {
+  return Object.assign(new Error(message), { checksumMismatch: true });
+}
+
 function verifyChecksum(archivePath, archiveName, checksums) {
   const expected = listedChecksum(checksums, archiveName);
   if (!expected) {
-    throw new Error(`Node checksums do not list ${archiveName}`);
+    throw checksumMismatchError(`Node checksums do not list ${archiveName}`);
   }
   const actual = crypto
     .createHash('sha256')
     .update(fs.readFileSync(archivePath))
     .digest('hex');
   if (actual !== expected) {
-    throw new Error(`Node runtime checksum mismatch for ${archiveName}`);
+    throw checksumMismatchError(
+      `Node runtime checksum mismatch for ${archiveName}`,
+    );
   }
 }
 

@@ -1477,6 +1477,84 @@ export function testOfflineRuntimePreparation(fixture) {
     }
   }
 
+  // A read error while validating the staged copy is no verdict on the
+  // archive. The catch around the validation used to take it for a mismatch:
+  // networked, it deleted a valid cached archive and fell back to a
+  // download; offline, it reported a failed checksum validation that never
+  // ran. Now the run names the read error and the cached archive stays as it
+  // was, in both modes. (The fetch mock fails that one read; no chmod is
+  // involved, so the arm runs on every platform.)
+  {
+    restoreCache();
+    const hashBefore = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(cachedArchivePath))
+      .digest('hex');
+    fs.rmSync(fetchLog, { force: true });
+    const networkedReadError = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: { ...env, QWEN_TEST_NODE_STAGED_READ_ERROR: 'EIO' },
+    });
+    assert.equal(networkedReadError.status, 1, networkedReadError.stderr);
+    assert.match(
+      networkedReadError.stderr,
+      /Could not read the staged copy of the cached .* for checksum validation: EIO; the cached archive was kept/,
+    );
+    assert.doesNotMatch(
+      networkedReadError.stdout,
+      /Using cached Node\.js runtime/,
+    );
+    assert.equal(
+      fs.existsSync(fetchLog) &&
+        fs.readFileSync(fetchLog, 'utf8').includes(archiveName),
+      false,
+      'a read error must not be answered with a download',
+    );
+    assert.equal(
+      crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(cachedArchivePath))
+        .digest('hex'),
+      hashBefore,
+      'a read error must leave the cached archive as it was',
+    );
+    // Offline the same read error is fatal as well, under its own name.
+    fs.rmSync(fetchLog, { force: true });
+    const offlineReadArgs = offlineArgs();
+    offlineReadArgs.env.QWEN_TEST_NODE_STAGED_READ_ERROR = 'EIO';
+    const offlineReadError = spawnSync(
+      process.execPath,
+      [testScript],
+      offlineReadArgs,
+    );
+    assert.equal(offlineReadError.status, 1, offlineReadError.stderr);
+    assert.match(
+      offlineReadError.stderr,
+      /Could not read the staged copy of the cached .* for checksum validation: EIO; the cached archive was kept/,
+    );
+    assert.doesNotMatch(
+      offlineReadError.stderr,
+      /failed checksum validation/,
+      'a read error is not a checksum verdict',
+    );
+    assert.equal(
+      fs.existsSync(fetchLog),
+      false,
+      'an offline read error must not fetch anything',
+    );
+    assert.equal(
+      crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(cachedArchivePath))
+        .digest('hex'),
+      hashBefore,
+      'an offline read error must leave the cached archive as it was',
+    );
+    assertNoStagingLeft(
+      'a run refused by a read error must not leave a staging directory behind',
+    );
+  }
+
   // A target the repo pins nothing for must still produce a runtime: the
   // degrade arm fires on a dropped pin, not on an unknown target, and failing
   // there would trade a missing Web Terminal for no app at all (#11872).

@@ -2234,6 +2234,7 @@ for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
   fs.writeFileSync(
     fetchMock,
     `import fs from 'node:fs';
+import path from 'node:path';
 globalThis.fetch = async (url) => {
   const value = String(url);
   const source = value.endsWith('/SHASUMS256.txt')
@@ -2245,6 +2246,29 @@ globalThis.fetch = async (url) => {
     : 200;
   return new Response(fs.readFileSync(source), { status });
 };
+// QWEN_TEST_NODE_STAGED_READ_ERROR names an error code: the first read of
+// the Node stage's staged copy — the copy it makes into its throwaway
+// qwen-desktop-node-* directory — fails with it, once. The cached archive
+// itself stays readable, and so does the copy (only the read fails).
+const stagedReadError = process.env.QWEN_TEST_NODE_STAGED_READ_ERROR;
+if (stagedReadError) {
+  const readFileSync = fs.readFileSync;
+  const archiveName = path.basename(process.env.QWEN_TEST_NODE_ARCHIVE);
+  let injected = false;
+  fs.readFileSync = (target, ...rest) => {
+    const staged =
+      !injected &&
+      typeof target === 'string' &&
+      target.endsWith(archiveName) &&
+      target.includes('qwen-desktop-node-');
+    if (!staged) return readFileSync(target, ...rest);
+    injected = true;
+    throw Object.assign(
+      new Error(stagedReadError + ": i/o error, read '" + target + "'"),
+      { code: stagedReadError },
+    );
+  };
+}
 `,
   );
 
