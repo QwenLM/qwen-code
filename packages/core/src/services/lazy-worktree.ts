@@ -390,6 +390,7 @@ export async function initializeLazyCheckout(
       `${base} init ${identity}${huskyRoot ? ' husky' : ''}`,
       { mode: 0o600, noFollow: true },
     );
+    lock.assertHealthy();
     await runGit(cwd, ['read-tree', base]);
     lock.assertHealthy();
     await gitPaths(cwd, ['update-index', '--skip-worktree'], deferred);
@@ -645,6 +646,7 @@ async function recoverLazyInitialization(
     64 * 1024 * 1024,
   );
   if (!listing) {
+    assertHealthy();
     await runGit(root, ['read-tree', base]);
     listing = await runGit(
       root,
@@ -694,11 +696,22 @@ export async function hasDeferredLazyPath(
   targetPath: string,
 ): Promise<boolean> {
   const relative = path.relative(root, path.resolve(targetPath));
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative))
+  if (
+    !relative ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
     return false;
   const listing = await runGit(
     root,
-    ['ls-files', '-v', '-z', '--', relative],
+    [
+      'ls-files',
+      '-v',
+      '-z',
+      '--',
+      `:(literal)${relative.split(path.sep).join('/')}`,
+    ],
     undefined,
     16 * 1024 * 1024,
   );

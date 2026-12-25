@@ -168,6 +168,39 @@ describe.runIf(process.platform === 'linux')(
       },
     );
 
+    it('materializes before resolving a path with internal .. segments', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(
+        await fs.resolve(`${h.worktreeRel}/src/../README.md`, 'read'),
+      ).toBe(path.join(h.worktree, 'README.md'));
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('readme');
+    });
+
+    it('materializes when glob runs from a scoped lazy worktree root', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const scoped = h.factory.forFileScope?.(h.worktree);
+      expect(scoped).toBeDefined();
+      const fs = scoped!.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.glob('src/**/*.ts')).toContain(
+        path.join(h.worktree, 'src/thing.ts'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+    });
+
     it('rejects an invalid path without materializing', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;

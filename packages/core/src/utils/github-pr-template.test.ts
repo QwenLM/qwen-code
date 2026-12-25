@@ -333,26 +333,42 @@ describe('readGitHubPullRequestTemplate', () => {
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
 
-  it('falls back to the committed template when the working tree file is absent', async () => {
-    const dir = mkTmp();
-    childProcess.execFileSync('git', ['init', '-q'], { cwd: dir });
+  it('falls back to HEAD for a deferred template in a lazy worktree', async () => {
+    const repo = mkTmp();
+    childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
     childProcess.execFileSync(
       'git',
       ['config', 'user.email', 'test@example.invalid'],
-      { cwd: dir },
+      { cwd: repo },
     );
     childProcess.execFileSync('git', ['config', 'user.name', 'Test'], {
-      cwd: dir,
+      cwd: repo,
     });
     childProcess.execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
-      cwd: dir,
+      cwd: repo,
     });
-    fs.mkdirSync(path.join(dir, '.github'));
-    const template = path.join(dir, '.github', 'pull_request_template.md');
-    fs.writeFileSync(template, '## Committed\n');
-    childProcess.execFileSync('git', ['add', '.'], { cwd: dir });
-    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: dir });
-    fs.rmSync(template);
-    expect(await readGitHubPullRequestTemplate(dir)).toBe('## Committed');
+    fs.mkdirSync(path.join(repo, '.github'));
+    fs.writeFileSync(
+      path.join(repo, '.github', 'pull_request_template.md'),
+      '## Committed\n',
+    );
+    childProcess.execFileSync('git', ['add', '.'], { cwd: repo });
+    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'lazy');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    childProcess.execFileSync(
+      'git',
+      ['worktree', 'add', '-q', '--detach', worktree, 'HEAD'],
+      { cwd: repo },
+    );
+    fs.mkdirSync(path.join(repo, '.git', 'worktrees', 'lazy'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
+      'pending',
+    );
+    fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
+    expect(await readGitHubPullRequestTemplate(worktree)).toBe('## Committed');
   });
 });

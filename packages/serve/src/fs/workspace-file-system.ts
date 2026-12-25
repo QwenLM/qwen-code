@@ -100,7 +100,6 @@ async function materializeLazyWorktreeInput(
     typeof input !== 'string' ||
     input.length === 0 ||
     input.includes('\0') ||
-    input.split(/[\\/]/).includes('..') ||
     hasSuspiciousPathPattern(input)
   )
     return;
@@ -1291,6 +1290,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         .filter((part) => part !== '' && part !== '.');
       if (opts.cwd === undefined) {
         for (const workspace of this.deps.workspaces) {
+          await this.materializeLazyInput(workspace.path);
           searchRoots.push({ cwd: workspace.path, workspace });
         }
       } else {
