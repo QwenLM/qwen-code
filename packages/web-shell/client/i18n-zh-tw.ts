@@ -1254,6 +1254,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.option.rejectOnce': '拒絕',
   'approval.option.allowAllEdits': '允許所有編輯',
   'approval.option.allowAlwaysProject': '專案內始終允許',
+  'approval.option.sessionWorkspace': '本次工作階段一律允許存取此工作區',
+  'approval.option.sessionDirectory': '本次工作階段一律允許存取此目錄',
   'approval.option.allowAlwaysUser': '對此使用者始終允許',
   'approval.option.allowAlwaysServer': '對此服務始終允許',
   'approval.option.allowAlwaysTool': '對此工具始終允許',

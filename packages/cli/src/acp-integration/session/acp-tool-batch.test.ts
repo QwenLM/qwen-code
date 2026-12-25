@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,6 +46,10 @@ const machineTitleEmitter = new ToolCallEmitter({
 });
 
 type SchedulerOptions = {
+  hasSessionAccess: (
+    request: ToolCallRequestInfo,
+    target: string,
+  ) => Promise<boolean>;
   onToolCallsUpdate: (calls: unknown[]) => void;
   outputUpdateHandler: (callId: string, chunk: unknown) => void;
   onToolExecutionStarted: (callId: string, startedAt: number) => void;
@@ -685,6 +689,60 @@ describe('runAcpToolBatch', () => {
       duplicates: { handled: new Map(), responded: new Set() },
     });
   }
+
+  it('keeps a selected workspace grant across batches until /clear', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    const root = realpathSync(tmpdir());
+    const run = () =>
+      runAcpToolBatch(host, {
+        requests: [write],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+    try {
+      Object.assign(host.ctx.config, { isTrustedFolder: () => true });
+      host.client.extMethod = vi
+        .fn()
+        .mockResolvedValue({ root, generation: 'v1' });
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'allow_session_workspace' },
+      });
+      const target = join(root, 'a.txt');
+      const allowed = () => batch.options.hasSessionAccess(write, target);
+      const confirmed = deferred<void>();
+      batch.run = async () => {
+        expect(await allowed()).toBe(false);
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request: write,
+            tool: { kind: 'edit' },
+            invocation,
+            confirmationDetails: {
+              ...editDetails(),
+              autoModeFallback: {
+                reason: 'external_write',
+                message: 'External write',
+              },
+              onConfirm: () => confirmed.resolve(),
+            },
+          },
+        ]);
+        await confirmed.promise;
+        return { parts: [] };
+      };
+      await run();
+      batch.run = async () => ({ parts: [] });
+      await run();
+      expect(await allowed()).toBe(true);
+      host.ctx.config.getSessionId = () => 'after-clear';
+      await run();
+      expect(await allowed()).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('sends a vision bridge notice as one discrete message', async () => {
     const result = executed(read);

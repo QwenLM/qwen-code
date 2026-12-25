@@ -1308,6 +1308,8 @@ const EN: Messages = {
   'approval.option.rejectOnce': 'Reject',
   'approval.option.allowAllEdits': 'Allow All Edits',
   'approval.option.allowAlwaysProject': 'Always allow in this project',
+  'approval.option.sessionWorkspace': 'Allow this workspace for this session',
+  'approval.option.sessionDirectory': 'Allow this directory for this session',
   'approval.option.allowAlwaysUser': 'Always allow for this user',
   'approval.option.allowAlwaysServer': 'Always allow for this server',
   'approval.option.allowAlwaysTool': 'Always allow for this tool',

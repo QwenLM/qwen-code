@@ -1330,6 +1330,8 @@ export const ZH: Messages = {
   'approval.option.rejectOnce': '拒绝',
   'approval.option.allowAllEdits': '允许所有编辑',
   'approval.option.allowAlwaysProject': '项目内始终允许',
+  'approval.option.sessionWorkspace': '本次会话始终允许访问此工作区',
+  'approval.option.sessionDirectory': '本次会话始终允许访问此目录',
   'approval.option.allowAlwaysUser': '对此用户始终允许',
   'approval.option.allowAlwaysServer': '对此服务始终允许',
   'approval.option.allowAlwaysTool': '对此工具始终允许',

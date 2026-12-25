@@ -5275,6 +5275,7 @@ export function createSessionControlPlane(
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
       opts.previewDesktopProject,
+      opts.resolveSessionAccess,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler

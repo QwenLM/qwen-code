@@ -1542,6 +1542,10 @@ function withPostToolBatchStop(
 }
 
 interface CoreToolSchedulerOptions {
+  hasSessionAccess?: (
+    request: ToolCallRequestInfo,
+    target: string,
+  ) => Promise<boolean>;
   /**
    * Awaited after a batch's calls settle and before their hook context is
    * taken, so a turn cancelled while the host reports the results drops it.
@@ -4494,6 +4498,11 @@ export class CoreToolScheduler {
                 this.turnTiming.wrapAutoReview(reqInfo.callId, () =>
                   evaluateAutoMode({
                     ctx: pmCtx,
+                    hasSessionAccess:
+                      this.schedulerOptions.hasSessionAccess?.bind(
+                        undefined,
+                        reqInfo,
+                      ),
                     pmForcedAsk,
                     forceReview:
                       invocation.requiresAutoReviewOnAllow?.() === true,
@@ -9469,6 +9478,11 @@ export class CoreToolScheduler {
                 this.turnTiming.wrapAutoReview(pendingTool.request.callId, () =>
                   evaluateAutoMode({
                     ctx: pmCtx,
+                    hasSessionAccess:
+                      this.schedulerOptions.hasSessionAccess?.bind(
+                        undefined,
+                        pendingTool.request,
+                      ),
                     pmForcedAsk,
                     forceReview:
                       pendingTool.invocation.requiresAutoReviewOnAllow?.() ===

@@ -2149,6 +2149,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     DISABLED_LOAD_ADMISSION_SNAPSHOT:
       loadAdmissionModule.DISABLED_LOAD_ADMISSION_SNAPSHOT,
     createWorkspaceRegistry: workspaceRegistryModule.createWorkspaceRegistry,
+    resolveSessionAccess: workspaceRegistryModule.resolveSessionAccess,
     createWorkspaceSessionOwnerIndex:
       workspaceRegistryModule.createWorkspaceSessionOwnerIndex,
     createWorkspaceGenerationGuard:
@@ -6402,6 +6403,12 @@ async function runQwenServeImpl(
       import('./autofix-watch-wiring.js'),
       import('./server/session-restore.js'),
     ]);
+    const resolveSessionAccess = (source: string, directory: string) =>
+      runtime.resolveSessionAccess(
+        workspaceRegistryForPersistence.current,
+        source,
+        directory,
+      );
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
       () => workspaceRegistryForPersistence.current,
@@ -6581,6 +6588,7 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        resolveSessionAccess,
         onSessionReference: bindSessionReference(primaryRef),
         ...desktopProjectOptions(boundWorkspace, primaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
@@ -7246,6 +7254,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        resolveSessionAccess,
         onSessionReference: bindSessionReference(secondaryRef),
         ...desktopProjectOptions(workspaceInput.cwd, secondaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
@@ -8043,6 +8052,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          resolveSessionAccess,
           onSessionReference: bindSessionReference(wsRef),
           ...desktopProjectOptions(cwd, generationGuard),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),

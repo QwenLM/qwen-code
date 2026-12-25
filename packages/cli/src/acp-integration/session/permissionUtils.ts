@@ -298,7 +298,11 @@ export function resolvePermissionOutcome(
   response: RequestPermissionResponse & { answers?: Record<string, string> },
   offeredOptions: readonly PermissionOption[],
   confirmation: ToolCallConfirmationDetails,
-): { outcome: ToolConfirmationOutcome; answers?: Record<string, string> } {
+): {
+  outcome: ToolConfirmationOutcome;
+  answers?: Record<string, string>;
+  grantSessionAccess?: boolean;
+} {
   if (response.outcome.outcome === 'cancelled') {
     return { outcome: ToolConfirmationOutcome.Cancel };
   }
@@ -311,6 +315,15 @@ export function resolvePermissionOutcome(
     throw new Error(
       `Permission response selected unoffered option: ${optionId}`,
     );
+  }
+  if (
+    optionId === 'allow_session_workspace' ||
+    optionId === 'allow_session_directory'
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      grantSessionAccess: true,
+    };
   }
   if (
     confirmation.type === 'ask_user_question' &&

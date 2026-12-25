@@ -81,6 +81,12 @@ import {
   tryAskUserQuestionViaElicitation,
 } from './ask-user-elicitation.js';
 import { SubAgentTracker } from './SubAgentTracker.js';
+import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
+import {
+  type AccessScope,
+  hasSessionAccess,
+  resolveAccessScope,
+} from './session-access.js';
 import type { SessionContext } from './types.js';
 
 const debugLogger = createDebugLogger('ACP_TOOL_BATCH');
@@ -160,6 +166,7 @@ export interface AcpToolBatchResult {
 
 interface CallState {
   name: string;
+  accessScope?: AccessScope;
   lifecycle?: ReturnType<typeof createToolLifecycle>;
   execution?: { status: ToolExecutionStatus; durationMs: number };
   runtimeSettled?: boolean;
@@ -175,26 +182,33 @@ interface CallState {
   cancelMessage?: string;
 }
 
-const retryCountsBySession = new WeakMap<
-  SessionContext,
-  { sessionId: string; counts: Map<string, number> }
->();
-
-/** ACP keeps the same context object when /clear starts a new conversation. */
-function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
-  const sessionId = ctx.config.getSessionId();
-  const current = retryCountsBySession.get(ctx);
-  if (current?.sessionId === sessionId) {
-    return current.counts;
-  }
-  const counts = new Map<string, number>();
-  retryCountsBySession.set(ctx, { sessionId, counts });
-  return counts;
+interface BatchSessionState {
+  sessionId: string;
+  counts: Map<string, number>;
+  grants: Map<string, string | undefined>;
 }
 
-/** A rewind keeps the session id but discards the timeline the counts saw. */
+const batchSessions = new WeakMap<SessionContext, BatchSessionState>();
+
+/** ACP keeps the same context object when /clear starts a new conversation. */
+function batchSessionState(ctx: SessionContext): BatchSessionState {
+  const sessionId = ctx.config.getSessionId();
+  const current = batchSessions.get(ctx);
+  if (current?.sessionId === sessionId) {
+    return current;
+  }
+  const state: BatchSessionState = {
+    sessionId,
+    counts: new Map(),
+    grants: new Map(),
+  };
+  batchSessions.set(ctx, state);
+  return state;
+}
+
+/** A rewind can discard both the failed calls and the user's approvals. */
 export function resetAcpToolRetryCounts(ctx: SessionContext): void {
-  retryCountsBySession.delete(ctx);
+  batchSessions.delete(ctx);
 }
 
 /**
@@ -242,6 +256,22 @@ export async function runAcpToolBatch(
         })
       : undefined;
   const managed = config.getSessionExecutionEngine?.() === 'managed';
+  const session = batchSessionState(host.ctx);
+  const resolveAccess = (request: ToolCallRequestInfo, target: string) =>
+    process.env[QWEN_CODE_SERVE_ENV] === '1' &&
+    !managed &&
+    !host.permissionPersistencePolicy &&
+    !config.getShellExecutionSandbox?.() &&
+    config.isTrustedFolder() &&
+    session.sessionId === config.getSessionId()
+      ? resolveAccessScope(
+          host.client,
+          host.ctx.sessionId,
+          target,
+          canonicalToolName(request.name) === ToolNames.WRITE_FILE ||
+            canonicalToolName(request.name) === ToolNames.EDIT,
+        )
+      : undefined;
   // Tools run under their own signal, so a cancelled permission request can
   // stop the rest of the batch without cancelling the turn.
   const tools = new AbortController();
@@ -373,6 +403,32 @@ export async function runAcpToolBatch(
       host.permissionPersistencePolicy,
       structuredQuestions,
     );
+    const content = buildPermissionRequestContent(details, structuredQuestions);
+    const reason = details.autoModeFallback?.reason;
+    const scope =
+      reason === 'external_read' ||
+      reason === 'external_write' ||
+      reason === 'external_directory'
+        ? state.accessScope
+        : undefined;
+    if (scope) {
+      permissionOptions.push({
+        optionId: scope.generation
+          ? 'allow_session_workspace'
+          : 'allow_session_directory',
+        kind: 'allow_always',
+        name: scope.generation
+          ? `Allow access to this workspace for this session\n${scope.root}`
+          : `Allow access to this directory for this session\n${scope.root}`,
+      });
+      content.push({
+        type: 'content',
+        content: {
+          type: 'text',
+          text: `Session access (read, write, command working directory): ${scope.root}`,
+        },
+      });
+    }
     const offeredOptions = permissionOptions.map((option) => ({ ...option }));
     const params: RequestPermissionRequest = {
       sessionId: host.ctx.sessionId,
@@ -381,7 +437,7 @@ export async function runAcpToolBatch(
         toolCallId: request.callId,
         status: 'pending',
         title: invocation.getDescription(),
-        content: buildPermissionRequestContent(details, structuredQuestions),
+        content,
         locations: invocation.toolLocations(),
         kind: host.toolCallEmitter.mapToolKind(tool.kind, request.name),
         rawInput: request.args,
@@ -402,6 +458,7 @@ export async function runAcpToolBatch(
     };
 
     let outcome: ToolConfirmationOutcome;
+    let grantSessionAccess = false;
     let resolvedAnswers: Record<string, string> | undefined;
     let expectedPlanExecutionMode: string | undefined;
     let responseMeta: Record<string, unknown> | null | undefined;
@@ -434,11 +491,24 @@ export async function runAcpToolBatch(
           answers?: Record<string, string>;
           expectedPlanExecutionMode?: string;
         };
-        ({ outcome, answers: resolvedAnswers } = resolvePermissionOutcome(
-          output,
-          offeredOptions,
-          details,
-        ));
+        ({
+          outcome,
+          answers: resolvedAnswers,
+          grantSessionAccess = false,
+        } = resolvePermissionOutcome(output, offeredOptions, details));
+        if (grantSessionAccess) {
+          const fresh = scope && (await resolveAccess(request, scope.target));
+          if (
+            !scope ||
+            !fresh ||
+            fresh.root !== scope.root ||
+            fresh.generation !== scope.generation
+          ) {
+            throw new Error(
+              'Session access scope changed while awaiting approval.',
+            );
+          }
+        }
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
         responseMeta = output._meta;
       }
@@ -519,6 +589,9 @@ export async function runAcpToolBatch(
       details.type === 'edit' &&
       outcome === ToolConfirmationOutcome.ProceedAlways;
     await details.onConfirm(outcome, payload);
+    if (grantSessionAccess && scope && !tools.signal.aborted) {
+      session.grants.set(scope.root, scope.generation);
+    }
   };
 
   const started = (callId: string, startedAt: number) => {
@@ -752,7 +825,12 @@ export async function runAcpToolBatch(
       toolSignal: tools.signal,
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
-        validationRetryCounts: sessionRetryCounts(host.ctx),
+        validationRetryCounts: session.counts,
+        hasSessionAccess: async (request, target) => {
+          const scope = await resolveAccess(request, target);
+          stateOf(request).accessScope = scope;
+          return !!scope && hasSessionAccess(session.grants, scope);
+        },
         // Hook context is taken only after the results are sent to the
         // client, so a turn cancelled meanwhile keeps them without it.
         // Managed cancellation stops waiting for the batch at a deadline, so

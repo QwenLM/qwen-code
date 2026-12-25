@@ -757,6 +757,7 @@ export function formatClassifierBlockMessage(
 
 export interface EvaluateAutoModeInput {
   ctx: PermissionCheckContext;
+  hasSessionAccess?: (target: string) => Promise<boolean>;
   /** True when a user-provided `permissions.ask` rule matched this call. */
   pmForcedAsk: boolean;
   /** True when the tool invocation explicitly requires AUTO classifier review. */
@@ -847,7 +848,8 @@ export async function evaluateAutoMode(
       : undefined;
     if (
       filePath &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath)
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath) &&
+      !(await input.hasSessionAccess?.(filePath))
     ) {
       return { via: 'fallback', reason: 'external_write' };
     }
@@ -856,7 +858,8 @@ export async function evaluateAutoMode(
       : undefined;
     if (
       readFilePath &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath)
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath) &&
+      !(await input.hasSessionAccess?.(readFilePath))
     ) {
       return { via: 'fallback', reason: 'external_read' };
     }
@@ -898,7 +901,10 @@ export async function evaluateAutoMode(
     }
     if (
       input.ctx.cwd &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
+      !input.config
+        .getWorkspaceContext()
+        .isPathWithinWorkspace(input.ctx.cwd) &&
+      !(await input.hasSessionAccess?.(input.ctx.cwd))
     ) {
       return { via: 'fallback', reason: 'external_directory' };
     }
@@ -906,7 +912,8 @@ export async function evaluateAutoMode(
     return { via: 'fallback', reason: 'ask_rule' };
   } else if (
     input.ctx.cwd &&
-    !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
+    !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd) &&
+    !(await input.hasSessionAccess?.(input.ctx.cwd))
   ) {
     return { via: 'fallback', reason: 'external_directory' };
   }

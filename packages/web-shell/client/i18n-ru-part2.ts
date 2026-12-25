@@ -210,6 +210,10 @@ export const RU_PART2: Record<
   'approval.option.rejectOnce': 'Отклонить',
   'approval.option.allowAllEdits': 'Разрешить все правки',
   'approval.option.allowAlwaysProject': 'Всегда разрешать в этом проекте',
+  'approval.option.sessionWorkspace':
+    'Разрешить доступ к рабочей области на время сеанса',
+  'approval.option.sessionDirectory':
+    'Разрешить доступ к каталогу на время сеанса',
   'approval.option.allowAlwaysUser': 'Всегда разрешать для этого пользователя',
   'approval.option.allowAlwaysServer': 'Всегда разрешать для этого сервера',
   'approval.option.allowAlwaysTool': 'Всегда разрешать для этого инструмента',
