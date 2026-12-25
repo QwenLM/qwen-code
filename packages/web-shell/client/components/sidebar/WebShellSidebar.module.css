@@ -4124,7 +4124,7 @@ button.livePendingSession:hover {
   display: flex;
   z-index: 50;
 }
-.sidebar[data-compact] .brandName {
+.sidebar[data-compact] .brandName[data-hide-on-mobile] {
   position: absolute;
   width: 1px;
   height: 1px;
