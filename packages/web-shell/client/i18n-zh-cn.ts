@@ -68,6 +68,7 @@ import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH } from './components/workflow/goal-stages-messages.js';
 import { TEAM_PANEL_MESSAGES_ZH } from './components/team/team-messages.js';
+import { SWARM_PANEL_MESSAGES_ZH } from './components/swarm/swarm-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
@@ -5977,6 +5978,7 @@ export const ZH: Messages = {
   ...PORTABLE_SESSION_MESSAGES_ZH,
   ...GOAL_STAGES_MESSAGES_ZH,
   ...TEAM_PANEL_MESSAGES_ZH,
+  ...SWARM_PANEL_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,
