@@ -749,6 +749,42 @@ describe('write-back of model.preferences', () => {
     });
   });
 
+  it('keeps providers apart that differ only in their credentials', () => {
+    const entry = { id: 'qwen-max', baseUrl: URL_A };
+    const session = open({
+      user: {
+        modelProviders: {
+          openai: [
+            { ...entry, envKey: 'KEY_A' },
+            { ...entry, envKey: 'KEY_B' },
+          ],
+        },
+      },
+    });
+    save(session.service, 'openai/qwen-max', { contextWindow: 1 });
+    save(session.service, 'openai-2/qwen-max', { contextWindow: 2 });
+    // 0.28 has one key for both, which goes to the first.
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [legacyKey]: { contextWindow: 1 },
+      'openai-2/qwen-max': { contextWindow: 2 },
+    });
+    expect(loaded(session.service)).toEqual({
+      'openai/qwen-max': { contextWindow: 1 },
+      'openai-2/qwen-max': { contextWindow: 2 },
+    });
+
+    session.settings.setValue('user', 'model.name', 'openai-2/qwen-max');
+    expect(at(session.disk(), 'model.name')).toBe('openai-2/qwen-max');
+    session.settings.setValue(
+      'user',
+      ['model', 'preferences', 'openai-2/qwen-max'],
+      undefined,
+    );
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [legacyKey]: { contextWindow: 1 },
+    });
+  });
+
   it('deletes the 0.28 entry with the kernel one', () => {
     const session = open({
       user: withPreferences({ [legacyKey]: { contextWindow: 5 } }),

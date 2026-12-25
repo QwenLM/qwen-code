@@ -434,6 +434,7 @@ export class QwenSettingsService extends SettingsService {
     const internals = settings as unknown as SettingsInternals;
     const { host } = internals;
     // After a write the kernel refreshes its values from the raw file.
+    // It does not tell project and local files apart; both migrate alike.
     const runtimeValues = host.runtimeValues.bind(host);
     host.runtimeValues = (original, isProject) =>
       runtimeValues(
