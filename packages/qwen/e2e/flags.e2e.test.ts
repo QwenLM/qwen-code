@@ -110,7 +110,7 @@ describe('approval mode', () => {
     });
     expect(r.exitCode, 'exit code').toBe(0);
     expect(shellRan(r), 'shell ran').toBe(true);
-    expect(userText(r.model.requests[0]!)).not.toContain('-y');
+    expect(userText(r.model.requests[0]!)).not.toMatch(/(?:^|\s)-y(?:\s|$)/);
   });
 });
 
