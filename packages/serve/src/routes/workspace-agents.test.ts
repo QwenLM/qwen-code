@@ -32,6 +32,7 @@ const liveRuns = vi.hoisted(() => ({
   value: undefined as SessionAgentLiveRunSummary[] | undefined,
   ready: vi.fn(async () => {}),
   endRunsForRemovedHost: vi.fn(async () => 0),
+  hasPendingCollaborationRecovery: vi.fn(() => false),
 }));
 
 vi.mock('../session-agents/orchestrator.js', () => ({
@@ -42,6 +43,8 @@ vi.mock('../session-agents/orchestrator.js', () => ({
           liveRuns: async () => liveRuns.value,
           ready: liveRuns.ready,
           endRunsForRemovedHost: liveRuns.endRunsForRemovedHost,
+          hasPendingCollaborationRecovery:
+            liveRuns.hasPendingCollaborationRecovery,
         },
 }));
 
@@ -103,6 +106,7 @@ beforeEach(async () => {
   runtimeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-route-'));
   Storage.setRuntimeBaseDir(runtimeDir);
   liveRuns.value = undefined;
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
   ensuring.orchestrator = undefined;
 });
 
@@ -405,6 +409,32 @@ it('waits for orchestrator recovery before removing a Host', async () => {
     .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
     .expect(200, { agentsMadeLocal: ['ag_alice'] });
   expect(order).toEqual(['ready', 'end']);
+});
+
+it('refuses to remove a Host while collaboration recovery is incomplete', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-recovering');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'recovering',
+    workspaceCwd: '/remote/recovering',
+    providers: ['Qwen Code ACP'],
+  });
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.endRunsForRemovedHost.mockClear();
+  const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
+    `/workspaces/workspace/agent/hosts/${host.id}`,
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(liveRuns.endRunsForRemovedHost).not.toHaveBeenCalled();
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(true);
 });
 
 it('ends the runs a removed Host leaves stranded', async () => {

@@ -344,6 +344,7 @@ export function registerSessionAgentRoutes(
 
   const fail = (res: Response, error: unknown) => {
     if (error instanceof SessionAgentError) {
+      if (error.status === 503) res.set('Retry-After', '11');
       res.status(error.status).json({
         error: error.code,
         message: error.message,

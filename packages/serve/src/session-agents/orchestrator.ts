@@ -805,6 +805,7 @@ export class SessionAgentOrchestrator {
   private readonly collaborationEnabled: () => boolean;
   private collaborationRecovered = false;
   private collaborationRecovery: Promise<void> | undefined;
+  private readonly unrecoveredSessions = new Set<string>();
   /** Squad names by id, as last read (frames carry them). */
   private readonly squadNames = new Map<string, string>();
   private readonly loadRecords: (
@@ -922,6 +923,7 @@ export class SessionAgentOrchestrator {
         'Invalid session id.',
       );
     }
+    this.assertSessionRecovered(sessionId);
     const { text, clientMessageId } = input;
     if (
       typeof text !== 'string' ||
@@ -1109,6 +1111,7 @@ export class SessionAgentOrchestrator {
    */
   async cancel(sessionId: string, runId: string): Promise<boolean> {
     await this.ready();
+    this.assertSessionRecovered(sessionId);
     const live = this.live.get(runId);
     if (!live || live.sessionId !== sessionId) {
       const settled = this.settled.get(runId);
@@ -1160,6 +1163,7 @@ export class SessionAgentOrchestrator {
       );
     }
     await this.ready();
+    this.assertSessionRecovered(sessionId);
     const state = await this.session(sessionId);
     const run = state.file.runs.find((candidate) => candidate.id === runId);
     if (!run) {
@@ -1283,6 +1287,7 @@ export class SessionAgentOrchestrator {
     scope: 'all' | 'codex' | 'roster' = 'all',
   ): Promise<string[]> {
     await this.ready();
+    this.assertSessionRecovered(sessionId);
     // A member reply still being recorded no longer wakes its leader.
     let droppedWakes = false;
     for (const settled of this.settled.values()) {
@@ -1331,6 +1336,7 @@ export class SessionAgentOrchestrator {
     optionId: unknown,
     voter?: BridgeClientRequestContext,
   ): void {
+    this.assertSessionRecovered(sessionId);
     const live = this.live.get(runId);
     if (!live || live.sessionId !== sessionId) {
       throw new SessionAgentError(404, 'run_not_found', 'No such live run.');
@@ -1446,6 +1452,7 @@ export class SessionAgentOrchestrator {
       );
     }
     await this.ready();
+    this.assertSessionRecovered(sessionId);
     const frames = [...this.live.values()]
       .filter((live) => live.sessionId === sessionId)
       .map((live) => this.buildFrame(live));
@@ -1490,7 +1497,23 @@ export class SessionAgentOrchestrator {
    * gone from an empty live map should fail retryably.
    */
   hasPendingCollaborationRecovery(): boolean {
-    return this.collaborationEnabled() && !this.collaborationRecovered;
+    return (
+      this.unrecoveredSessions.size > 0 ||
+      (this.collaborationEnabled() && !this.collaborationRecovered)
+    );
+  }
+
+  hasUnrecoveredSession(sessionId: string): boolean {
+    return this.unrecoveredSessions.has(sessionId);
+  }
+
+  private assertSessionRecovered(sessionId: string): void {
+    if (!this.unrecoveredSessions.has(sessionId)) return;
+    throw new SessionAgentError(
+      503,
+      'session_agents_recovering',
+      'Session agent state is still recovering; retry shortly.',
+    );
   }
 
   /**
@@ -1955,6 +1978,7 @@ export class SessionAgentOrchestrator {
       file,
       writeChain: Promise.resolve(),
     };
+    this.unrecoveredSessions.delete(file.sessionId);
     this.states.set(file.sessionId, state);
     let changed = this.adoptRuns(state, roster, scope);
     if (scope !== 'builtin') {
@@ -2090,9 +2114,11 @@ export class SessionAgentOrchestrator {
             writeStderrLine(
               `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
             );
+            this.unrecoveredSessions.add(sessionId);
             recoveredAll = false;
             continue;
           }
+          this.unrecoveredSessions.delete(sessionId);
           if (!this.hasRunsToAdopt(file)) continue;
           if (!this.collaborationEnabled()) {
             recoveredAll = false;
@@ -2235,9 +2261,11 @@ export class SessionAgentOrchestrator {
         writeStderrLine(
           `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
         );
+        this.unrecoveredSessions.add(sessionId);
         if (collaboration) collaboration = false;
         continue;
       }
+      this.unrecoveredSessions.delete(sessionId);
       // Nothing to adopt: no live run, no remote run cancelled while its
       // Host ran it (whose Host must still be told), and no finished run
       // whose record is pending (offered for retry).

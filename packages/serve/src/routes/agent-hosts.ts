@@ -830,7 +830,9 @@ export function registerAgentHostTransportRoutes(
         // Startup recovery re-adopts leased runs; renewing before it ends
         // would answer `unknown_run` and make the Host drop a live turn.
         await orchestrator?.ready();
-        const leases = runs.map((run): HostLeaseStatus => {
+        const pendingRecovery =
+          orchestrator?.hasPendingCollaborationRecovery?.() === true;
+        const leases = runs.flatMap((run): HostLeaseStatus[] => {
           const ack = readHostAck(
             orchestrator?.renewLease(
               hostId,
@@ -839,12 +841,20 @@ export function registerAgentHostTransportRoutes(
               run.leaseId,
             ),
           );
-          return {
-            runId: run.runId,
-            ok: ack.ok,
-            // The person stopped it: the Host aborts the turn, no result.
-            ...(ack.cancelled ? { cancelled: true } : {}),
-          };
+          if (!ack.ok && ack.reason === 'unknown_run' && pendingRecovery) {
+            // Recovery cannot tell yet whether this run still exists: leave
+            // the lease out of this heartbeat so the Host keeps the turn and
+            // its original lease window while results retry.
+            return [];
+          }
+          return [
+            {
+              runId: run.runId,
+              ok: ack.ok,
+              // The person stopped it: the Host aborts the turn, no result.
+              ...(ack.cancelled ? { cancelled: true } : {}),
+            },
+          ];
         });
         if (host.protocol === HOST_PROTOCOL_VERSION) {
           try {
@@ -1132,7 +1142,7 @@ export function registerAgentHostTransportRoutes(
       if (!ack.ok) {
         if (
           ack.reason === 'unknown_run' &&
-          orchestrator.hasPendingCollaborationRecovery?.()
+          orchestrator.hasUnrecoveredSession?.(batch.sessionId)
         ) {
           res.status(503).json({ error: 'Agent Host events not applied.' });
           return;
@@ -1182,7 +1192,7 @@ export function registerAgentHostTransportRoutes(
         if (!ack.ok) {
           if (
             ack.reason === 'unknown_run' &&
-            orchestrator.hasPendingCollaborationRecovery?.()
+            orchestrator.hasUnrecoveredSession?.(input.sessionId)
           ) {
             res.status(503).json({ error: 'Agent Host result not applied.' });
             return;

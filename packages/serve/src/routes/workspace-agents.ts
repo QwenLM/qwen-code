@@ -125,7 +125,11 @@ async function liveRunsForRosterChange(
   const orchestrator =
     getSessionAgentOrchestrator(runtime.workspaceCwd) ??
     ensureSessionAgentOrchestratorForRuntime(runtime);
-  return orchestrator ? orchestrator.liveRuns() : [];
+  if (!orchestrator) return [];
+  if (orchestrator.hasPendingCollaborationRecovery?.()) {
+    throw new Error('Session agents are still recovering.');
+  }
+  return orchestrator.liveRuns();
 }
 
 async function hasLiveRuns(
@@ -305,6 +309,13 @@ export function registerWorkspaceAgentRoutes(
         .set('Retry-After', '11')
         .status(503)
         .json({ error: 'workspace_busy' });
+      return;
+    }
+    if (/session agents are still recovering/i.test(message)) {
+      res
+        .set('Retry-After', '11')
+        .status(503)
+        .json({ error: 'session_agents_recovering' });
       return;
     }
     res.status(500).json({ error: message });
@@ -533,6 +544,13 @@ export function registerWorkspaceAgentRoutes(
         // Host's runs are live and end below instead of being re-adopted
         // against the post-removal roster.
         await orchestrator?.ready();
+        if (orchestrator?.hasPendingCollaborationRecovery?.()) {
+          res
+            .set('Retry-After', '11')
+            .status(503)
+            .json({ error: 'session_agents_recovering' });
+          return;
+        }
         const result = await removeAgentHost(
           runtime.workspaceCwd,
           String(req.params['hostId']),

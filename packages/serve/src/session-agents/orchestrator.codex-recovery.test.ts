@@ -33,6 +33,7 @@ type RecordRequest = Parameters<
   SessionAgentRecordWriter['appendExternalRecord']
 >[1];
 const SESSION = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const OTHER_SESSION = '1f8fad5b-d9cb-469f-a165-70867728950e';
 const remote: WorkspaceAgent = {
   id: 'ag_remote',
   name: 'remote',
@@ -807,15 +808,52 @@ it('keeps recovery pending while a session file is unreadable, then adopts and a
       },
     });
   });
+  await updateSessionAgents(projectRoot, OTHER_SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_other_readable',
+      agentId: remote.id,
+      status: 'queued',
+      triggerRecordIds: ['rec-other'],
+      chainDepth: 0,
+      createdAt: 1,
+      attempts: 0,
+    });
+  });
   const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
   await fs.chmod(sessionFile, 0o000);
   const { orchestrator, bridge } = harness({
+    codexCwd: () => projectRoot,
     readAgents: async () => [remote],
     collaborationEnabled: () => true,
   });
   try {
     await orchestrator.ready();
     expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+    expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(true);
+    expect(orchestrator.hasUnrecoveredSession(OTHER_SESSION)).toBe(false);
+    const recovering = {
+      status: 503,
+      code: 'session_agents_recovering',
+    };
+    await expect(orchestrator.snapshot(SESSION)).rejects.toMatchObject(
+      recovering,
+    );
+    await expect(orchestrator.stopAll(SESSION, 'all')).rejects.toMatchObject(
+      recovering,
+    );
+    await expect(
+      orchestrator.cancel(SESSION, 'sr_unreadable'),
+    ).rejects.toMatchObject(recovering);
+    await expect(
+      orchestrator.retry(SESSION, 'sr_unreadable'),
+    ).rejects.toMatchObject(recovering);
+    await expect(
+      orchestrator.mention(SESSION, {
+        text: '@codex still loading',
+        clientMessageId: 'loading',
+        builtinCodex: true,
+      }),
+    ).rejects.toMatchObject(recovering);
     expect(
       await orchestrator.completeHostTurn('h1', {
         sessionId: SESSION,
@@ -826,10 +864,20 @@ it('keeps recovery pending while a session file is unreadable, then adopts and a
       }),
     ).toEqual({ ok: false, reason: 'unknown_run' });
     expect(bridge.records).toHaveLength(0);
+    expect(
+      (await orchestrator.snapshot(OTHER_SESSION)).map((frame) => frame.runId),
+    ).toEqual(['sr_other_readable']);
+    expect(await orchestrator.stopAll(OTHER_SESSION, 'all')).toEqual([
+      'sr_other_readable',
+    ]);
 
     await fs.chmod(sessionFile, 0o644);
     await orchestrator.ready();
     expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+    expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(false);
+    expect(
+      (await orchestrator.snapshot(SESSION)).map((frame) => frame.runId),
+    ).toEqual(['sr_unreadable']);
     expect(
       await orchestrator.completeHostTurn('h1', {
         sessionId: SESSION,

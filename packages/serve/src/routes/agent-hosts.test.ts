@@ -38,7 +38,6 @@ const {
     decisionsForHost: vi.fn<(...args: unknown[]) => unknown[]>(),
     releaseHostAssignment: vi.fn<(...args: unknown[]) => boolean>(),
     ready: vi.fn(async () => {}),
-    hasPendingCollaborationRecovery: vi.fn(() => false),
   };
   return {
     heartbeat: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -584,51 +583,6 @@ it('answers a stale result with 409 and a failing one with 503', async () => {
   const failed = await result(input);
   expect(failed.status).toBe(503);
   expect(JSON.stringify(failed.body)).not.toContain('/private');
-});
-
-it('keeps Host results and events retryable while recovery is pending', async () => {
-  const { result, events } = setup();
-  orchestrator.hasPendingCollaborationRecovery.mockReturnValue(true);
-  orchestrator.completeHostTurn.mockResolvedValueOnce({
-    ok: false,
-    reason: 'unknown_run',
-  });
-  expect(
-    (
-      await result({
-        ...LEASE,
-        result: { status: 'completed', outputText: 'answer' },
-      })
-    ).status,
-  ).toBe(503);
-
-  orchestrator.acceptHostEvents.mockReturnValueOnce({
-    ok: false,
-    reason: 'unknown_run',
-  });
-  expect(
-    (
-      await events({
-        ...LEASE,
-        sequence: 1,
-        events: [],
-      })
-    ).status,
-  ).toBe(503);
-
-  orchestrator.hasPendingCollaborationRecovery.mockReturnValue(false);
-  orchestrator.completeHostTurn.mockResolvedValueOnce({
-    ok: false,
-    reason: 'unknown_run',
-  });
-  expect(
-    (
-      await result({
-        ...LEASE,
-        result: { status: 'completed', outputText: 'answer' },
-      })
-    ).status,
-  ).toBe(409);
 });
 
 it('refuses untrusted workspaces on every transport route', async () => {
