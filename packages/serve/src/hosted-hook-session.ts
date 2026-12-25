@@ -66,6 +66,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
+  isBrokerOutage,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -259,7 +260,8 @@ const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
  * How long a Turn repeats a Hook control that the Broker refuses over a held
  * claim. A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s,
  * the next recovery may take four times as long, and the last attempt needs its
- * own 30 s. The dispatch grant below outlives all of it.
+ * own 30 s. The dispatch grant below outlives all of it. A Turn also waits this
+ * long, counted from the last answer, for a Hook that nobody answers for.
  */
 const HOOK_CLAIM_WAIT_MS = 180_000;
 
@@ -499,8 +501,14 @@ function cancelledResult(): ManagedHookResult {
   };
 }
 
-/** `refused` marks an unknown outcome whose control never reached the Worker. */
-type HookLookup = ManagedHookOperationView & { readonly refused?: boolean };
+/**
+ * Marks an unknown outcome that the Worker did not report. A `refused` control
+ * never reached it, and one that went `unanswered` may have.
+ */
+type HookLookup = ManagedHookOperationView & {
+  readonly refused?: boolean;
+  readonly unanswered?: boolean;
+};
 
 function executionUnavailable(response: ManagedHookOperationView): boolean {
   return (
@@ -2032,13 +2040,19 @@ export class HostedHookSession {
           }
         }
       } else response = await observe();
-      if (response.state === 'running') admit!();
       const deadline = Date.now() + 660_000;
+      let answeredAt = Date.now();
       while (
         (response.state === 'running' ||
+          (response.unanswered &&
+            Date.now() - answeredAt < HOOK_CLAIM_WAIT_MS) ||
           (response.refused && executionSignal.aborted && !cancelled)) &&
         Date.now() < deadline
       ) {
+        if (response.state === 'running') {
+          admit!();
+          answeredAt = Date.now();
+        }
         if (executionSignal.aborted && !cancelled) {
           response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
           if (response.state === 'settled' || response.refused) break;
@@ -2254,6 +2268,7 @@ export class HostedHookSession {
         operationId: record.hookExecutionId,
         state: 'outcome_unknown',
         refused: isBrokerContention(cause),
+        unanswered: isBrokerOutage(cause),
       };
     }
   }

@@ -154,6 +154,22 @@ function isBrokerTransportFailure(
   );
 }
 
+/**
+ * Whether a request ended without an answer about the Worker: the connection
+ * broke, no reply came in time, a proxy replied instead of the Broker, or the
+ * Broker or its call to the Worker failed. The request may still have reached
+ * the Worker, so only one that is safe to repeat may be sent again.
+ */
+export function isBrokerOutage(cause: unknown): boolean {
+  return (
+    isBrokerTransportFailure(cause) ||
+    cause instanceof SyntaxError ||
+    (cause instanceof HostedWorkspaceBrokerRejection &&
+      cause.status >= 500 &&
+      !isBrokerContention(cause))
+  );
+}
+
 export function isHostedFileHistoryRefusal(
   cause: unknown,
 ): cause is HostedWorkspaceBrokerRejection {
