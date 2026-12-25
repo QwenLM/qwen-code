@@ -18,25 +18,28 @@ function expectLinearRedaction(
 ): string {
   const small = makeLine(smallRepeat);
   const large = makeLine(largeRepeat);
-  const smallTimes: number[] = [];
-  const largeTimes: number[] = [];
   let largeOutput = '';
-  for (let round = 0; round < 3; round += 1) {
-    const smallStart = performance.now();
-    redactDaemonLogText(small);
-    smallTimes.push(performance.now() - smallStart);
-    const largeStart = performance.now();
-    largeOutput = redactDaemonLogText(large);
-    largeTimes.push(performance.now() - largeStart);
-  }
-  const median = (times: number[]) =>
-    times.slice().sort((left, right) => left - right)[1]!;
-  const smallMs = Math.max(median(smallTimes), 0.05);
-  const largeMs = median(largeTimes);
+  let smallMs = 0;
+  let largeMs = 0;
   // Linear growth over a 4x input is ~4x time; quadratic blowups are ~16x.
-  // Medians of paired rounds plus a 250 ms floor absorb scheduler spikes that
-  // would otherwise trip an absolute millisecond ceiling.
-  expect(largeMs).toBeLessThan(Math.max(smallMs * 10, 250));
+  // Retry a failed attempt so a transient scheduler spike does not flake the
+  // suite, while a real quadratic keeps failing every attempt.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const smallTimes: number[] = [];
+    const largeTimes: number[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      const smallStart = performance.now();
+      redactDaemonLogText(small);
+      smallTimes.push(performance.now() - smallStart);
+      const largeStart = performance.now();
+      largeOutput = redactDaemonLogText(large);
+      largeTimes.push(performance.now() - largeStart);
+    }
+    smallMs = Math.max(Math.min(...smallTimes), 0.05);
+    largeMs = Math.min(...largeTimes);
+    if (largeMs < Math.max(smallMs * 8, 50)) return largeOutput;
+  }
+  expect(largeMs).toBeLessThan(Math.max(smallMs * 8, 50));
   return largeOutput;
 }
 
