@@ -123,14 +123,55 @@ function testRootAliasShadowState(
   return state;
 }
 
+function startsRegexAfterToken(token: string): boolean {
+  if (!token) return true;
+  if (/^[A-Za-z_$][\w$]*$/.test(token)) {
+    return /^(?:return|throw|case|delete|void|typeof|instanceof|in|of|new|yield|await|else|do|export|default)$/.test(
+      token,
+    );
+  }
+  if (token === '++' || token === '--') return false;
+  return /^(?:=>|[([{:;,=!&|?+\-*%~^<>])$/.test(token);
+}
+
 function maskForBraceScan(source: string): string {
   let out = '';
-  let mode: 'code' | 'line' | 'block' | 'single' | 'double' | 'template' =
-    'code';
+  let mode:
+    | 'code'
+    | 'line'
+    | 'block'
+    | 'single'
+    | 'double'
+    | 'template'
+    | 'regex' = 'code';
+  let lastToken = '';
+  let regexClass = false;
   for (let i = 0; i < source.length; i++) {
     const ch = source[i]!;
     const next = source[i + 1];
-    if (mode === 'code') {
+    if (mode === 'regex') {
+      if (ch === '\\') {
+        out += next === '\n' ? ' \n' : '  ';
+        i++;
+      } else if (ch === '\n') {
+        out += '\n';
+        mode = 'code';
+        regexClass = false;
+        lastToken = '/';
+      } else if (ch === '[') {
+        out += ' ';
+        regexClass = true;
+      } else if (ch === ']') {
+        out += ' ';
+        regexClass = false;
+      } else if (ch === '/' && !regexClass) {
+        out += ' ';
+        mode = 'code';
+        lastToken = 'value';
+      } else {
+        out += ' ';
+      }
+    } else if (mode === 'code') {
       if (ch === '/' && next === '/') {
         out += '  ';
         i++;
@@ -139,6 +180,10 @@ function maskForBraceScan(source: string): string {
         out += '  ';
         i++;
         mode = 'block';
+      } else if (ch === '/' && startsRegexAfterToken(lastToken)) {
+        out += ' ';
+        mode = 'regex';
+        regexClass = false;
       } else if (ch === "'") {
         out += ' ';
         mode = 'single';
@@ -148,8 +193,18 @@ function maskForBraceScan(source: string): string {
       } else if (ch === '`') {
         out += ' ';
         mode = 'template';
+      } else if (/[A-Za-z_$0-9]/.test(ch)) {
+        const match = /^[A-Za-z_$0-9]+/.exec(source.slice(i))!;
+        out += match[0];
+        lastToken = match[0];
+        i += match[0].length - 1;
+      } else if ((ch === '+' || ch === '-') && next === ch) {
+        out += '  ';
+        i++;
+        lastToken = ch + ch;
       } else {
         out += ch;
+        if (!/\s/.test(ch)) lastToken = ch;
       }
     } else if (mode === 'line') {
       if (ch === '\n') {
@@ -174,6 +229,7 @@ function maskForBraceScan(source: string): string {
       } else if (ch === quote) {
         out += ' ';
         mode = 'code';
+        lastToken = 'value';
       } else {
         out += ch === '\n' ? '\n' : ' ';
       }
