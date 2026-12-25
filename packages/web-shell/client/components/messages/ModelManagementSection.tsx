@@ -844,12 +844,13 @@ export function ModelManagementSection({
 
   const activeDialogEntry = (() => {
     if (!openDialogTarget) return undefined;
-    const directMatch = entries.find(
-      (entry) =>
-        (openDialogTarget.configKey !== undefined &&
-          entry.configuration?.key === openDialogTarget.configKey) ||
-        entry.rowKey === openDialogTarget.rowKey,
-    );
+    const directMatch =
+      (openDialogTarget.configKey !== undefined
+        ? entries.find(
+            (entry) => entry.configuration?.key === openDialogTarget.configKey,
+          )
+        : undefined) ??
+      entries.find((entry) => entry.rowKey === openDialogTarget.rowKey);
     if (directMatch) return directMatch;
     if (
       openDialogTarget.configKey !== undefined &&
@@ -1169,9 +1170,15 @@ export function ModelManagementSection({
             actionsButtonRefs.current.get(targetRowKey)?.focus();
           }
         }}
-        onSavedKey={(nextKey) => {
+        onSavedKey={(nextKey, nextModelId) => {
           setOpenDialogTarget((prev) =>
-            prev ? { ...prev, configKey: nextKey } : prev,
+            prev
+              ? {
+                  ...prev,
+                  configKey: nextKey,
+                  ...(nextModelId ? { modelId: nextModelId } : {}),
+                }
+              : prev,
           );
         }}
         entry={resolvedDialogEntry}

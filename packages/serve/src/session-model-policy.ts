@@ -24,6 +24,7 @@ import {
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import {
@@ -295,7 +296,7 @@ function currentAuthType(
 }
 
 function effectiveChannelBaseUrl(
-  model: AvailableModel,
+  model: Pick<AvailableModel, 'authType' | 'baseUrl' | 'registryBaseUrl'>,
   loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv>,
 ): string | undefined {
@@ -325,6 +326,34 @@ function effectiveChannelBaseUrl(
     return channelEndpointDigest(auth.baseUrl);
   }
   return channelEndpointDigest(model.baseUrl);
+}
+
+export function computeSessionModelPolicyChannel(
+  entry: {
+    authType: AuthType;
+    id: string;
+    baseUrl?: string;
+    envKey?: string;
+  },
+  loaded: Pick<Snapshot, 'merged'>,
+  environment: Readonly<NodeJS.ProcessEnv> = {},
+): string {
+  const defaultBaseUrl =
+    entry.authType === AuthType.USE_OPENAI ? DEFAULT_OPENAI_BASE_URL : '';
+  return channel(
+    entry.authType,
+    entry.id,
+    effectiveChannelBaseUrl(
+      {
+        authType: entry.authType,
+        baseUrl: entry.baseUrl || defaultBaseUrl,
+        ...(entry.baseUrl ? { registryBaseUrl: entry.baseUrl } : {}),
+      },
+      loaded,
+      environment,
+    ),
+    entry.envKey,
+  );
 }
 
 const currentModels = z.object({

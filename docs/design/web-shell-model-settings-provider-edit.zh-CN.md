@@ -14,27 +14,29 @@
 
 ### 1. 供应商模型配置就地编辑（`PATCH /workspace/models` 与 `PATCH /workspaces/:workspace/models`）
 
-编辑校验与变更规划抽离至 `packages/cli/src/serve/model-configuration-edit.ts`，接入 `packages/cli/src/serve/routes/workspace-models.ts` 的主工作区与多工作区 PATCH 路由，并对既有 `{ key, contextWindowSize }` 调用保持 100% 向后兼容：
+编辑校验与变更规划抽离至 `packages/serve/src/model-configuration-edit.ts`，接入 `packages/serve/src/routes/workspace-models.ts` 的主工作区与多工作区 PATCH 路由，并对既有 `{ key, contextWindowSize }` 调用保持 100% 向后兼容：
 
 - **可编辑字段**（至少提交一项）：
+  - `modelId?: string`：去首尾空白的非空上游模型标识（`1..256` 字符，拒绝 ASCII 控制字符）；不可清空为 `''`/`null`，对 `qwen-subscription` 服务端目录条目拒绝修改（HTTP `400` `invalid_model_id`）。
   - `name?: string | null`：去首尾空白的显示名称（`<= 256` 字符，拒绝 ASCII 控制字符）；`null` 或 `''` 清空自定义名称。
   - `baseUrl?: string | null`：复用 `workspace-auth.ts` 的 `http(s)` 与 `allowPrivateAuthBaseUrl` 策略，并严格拒绝 userinfo、query 与 fragment；统一剥离末尾斜杠；`null` 或 `''` 清空自定义端点。
   - `envKey?: string | null`：按 `/^[A-Za-z_][A-Za-z0-9_]*$/`（`<= 128` 字符）校验合法环境变量名；`null` 或 `''` 清空。
   - `wireApi?: 'chat-completions' | 'responses' | null`：仅允许 OpenAI 兼容协议条目（`openai` / `openai-responses`），其余协议返回 HTTP `400`（`invalid_wire_api`）。将 `purpose: 'voice'` 与 `wireApi: 'responses'` 组合时返回 HTTP `400`（`invalid_voice_model`）。
-  - `purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice'`：精确映射至 `ProviderModelConfig` 的互斥标记（`fastOnly`、`visionOnly`、`imageOnly` + `supportsImageGeneration`、`voiceOnly`，或 `'chat'` 清除全部专属标记）。从 `imageOnly` 切走时同步清除 `supportsImageGeneration`。未传 `purpose` 时保留既有 `realtimeOnly` 标记。
+  - `purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'video' | 'voice'`：精确映射至 `ProviderModelConfig` 的互斥标记（`fastOnly`、`visionOnly`、`imageOnly` + `supportsImageGeneration`、`videoOnly` + `videoProtocol`、`voiceOnly`，或 `'chat'` 清除全部专属标记）。从 `imageOnly` 切走时同步清除 `supportsImageGeneration`。未传 `purpose` 时保留既有 `realtimeOnly` 标记。
   - `contextWindowSize?: number | null`：保持既有 `[1, 10_000_000]` 整数范围校验。
 - **路由冲突与并发安全**：
   - 陈旧或存在歧义的 `key` 返回 HTTP `409`（`stale_or_ambiguous`）且不落盘。
-  - 修改 `baseUrl` 或 `wireApi` 后若与其它条目的 `(authType, modelId, baseUrl)` 路由冲突，返回 HTTP `409`（`duplicate_model_route`）。
-  - 写入前在 `persistSettings` 锁内对目标作用域的 `originalSettings` 执行乐观并发快照比对。
-- **同作用域原子迁移与非破坏性约束**：
+  - 修改 `modelId`、`baseUrl` 或 `wireApi` 后若与其它条目的 `(authType, modelId, baseUrl)` 路由冲突，返回 HTTP `409`（`duplicate_model_route`）。
+  - 写入前在 `persistSettings` 锁内对所有受影响作用域的 `originalSettings` 执行乐观并发快照比对。
+- **原子迁移与非破坏性约束**：
   - 未修改字段完整保留原始 `${VAR}` 占位符及其它属性（`apiKey`、`customHeaders`、`samplingParams` 等）。
-  - 当 `baseUrl` 或 `authType` 变化时，将同作用域下匹配的 `model.preferences` 键（由 `getModelPreferenceKey` 计算）迁移至新键（若目标键已存在则不覆盖）。
-  - 当 `baseUrl` 变化且同作用域的 `model.name` + `model.baseUrl`（同协议族）指向旧条目时，在同一次 `setValues` 批写中原子更新 `model.baseUrl`，避免当前选中模型孤立。
-  - 就地编辑**绝不**清空 `modelFallbacks` 或任何辅助模型配置（`fastModel`、`visionModel`、`advisorModel`、`imageModel`、`voiceModel`、`compactionModel`）。
+  - 当 `modelId`、`baseUrl` 或 `authType` 变化时，将匹配的 `model.preferences` 键（由 `getModelPreferenceKey` 计算）迁移至新键（若目标键已存在或该作用域仍有同路由存活条目则不覆盖）。
+  - 当 `modelId` 或 `baseUrl` 变化且符合条件的作用域当前选中模型（`model.name` / `model.baseUrl`，含同协议族及未显式固定 `model.baseUrl` 且无同 ID 兄弟条目的场景）指向旧条目时，在同一次 `setValues` 批写中原子更新 `model.name` 与/或 `model.baseUrl`，避免当前选中模型孤立。编辑工作区所属模型绝不修改用户作用域的选中模型、辅助模型、回退列表或会话策略；若工作区继承了指向旧条目的未改动用户选中项，则在工作区本地固定更新后的选中项。
+  - 辅助模型配置（`fastModel`、`compactionModel`、`visionModel`、`advisorModel`、`imageModel`、`videoModel`、`voiceModel`）在路由变化时迁移精确固定端点选择器（`authType:modelId\0baseUrl`），在 `modelId`/`authType` 变化且该作用域无其它存活条目满足旧选择器时迁移带协议（`authType:modelId`）或裸 ID（`modelId`）选择器；`modelFallbacks` 在 `modelId` 变化且无兄弟条目保留旧 ID 时原位改名并去重；`serve.newSessionModel` 与 `serve.subSessionModel` 在可选会话模型的 `modelId`、`baseUrl`、`authType` 或 `envKey` 变化时同步迁移通道哈希（`computeSessionModelPolicyChannel`）。
+  - 就地编辑**绝不**清空 `modelFallbacks` 或任何辅助模型配置。
 - **返回体与列表元数据**：
-  - PATCH 返回 `{ updated: true, key: nextKey, requiresRestart: true, runtimeSync? }`，便于前端在 `baseUrl` 或 `wireApi` 变更后追踪刷新后的路由 `key`。
-  - `listModelConfigurations` 同步补充 `wireApi`（仅 OpenAI 兼容条目）、`scope`（`'user' | 'workspace'`）及完整 `purpose`（`'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime'`）。
+  - PATCH 返回 `{ updated: true, key: nextKey, requiresRestart: true, runtimeSync? }`，便于前端在 `modelId`、`baseUrl` 或 `wireApi` 变更后追踪刷新后的路由 `key`。
+  - `listModelConfigurations` 同步补充 `wireApi`（仅 OpenAI 兼容条目）、`scope`（`'user' | 'workspace'`）及完整 `purpose`（`'chat' | 'fast' | 'vision' | 'image' | 'video' | 'voice' | 'realtime'`）。
 
 ### 2. 按需连接测试（`POST /workspace/models/test` 与 `POST /workspaces/:workspace/models/test`）
 
@@ -60,9 +62,9 @@
 ### 3. 供应商配置告警与 Web Shell UI 集成
 
 - **SDK（`@qwen-code/sdk/daemon`）**：新增类型位于 `model-configuration-types.ts`，请求构造位于 `model-configuration-requests.ts`，在 `DaemonClient` 与 `WorkspaceDaemonClient` 上暴露 `updateModelConfiguration(key, patch, opts?)` 和 `testModelConnection(key, opts?)`，同时保留 `updateModelContextWindow` 兼容封装。
-- **抽离 `ModelProviderEditDialog.tsx`**：保持 `ModelManagementSection.tsx` 精简，并将弹窗状态提升至列表层之上，使修改 `baseUrl` 或 `wireApi` 导致 `rowKey` 变化时弹窗仍平滑锚定在刷新后的 `result.key` 上不意外关闭。支持内联校验、最小差异 PATCH（保护未编辑的 `${VAR}` 占位符）、重开草稿保留及按需「测试连接」（连接字段存在未保存改动时禁用并提示先保存）。
+- **抽离 `ModelProviderEditDialog.tsx`**：保持 `ModelManagementSection.tsx` 精简，并将弹窗状态提升至列表层之上，使修改 `modelId`、`baseUrl` 或 `wireApi` 导致 `rowKey` 变化时弹窗仍平滑锚定在刷新后的 `result.key`（及更新后的 `modelId`）上不意外关闭。支持内联校验（对 `qwen-subscription` 禁用 `modelId` 编辑）、最小差异 PATCH（保护未编辑的 `${VAR}` 占位符）、重开草稿保留及按需「测试连接」（连接字段含 `modelId` 存在未保存改动时禁用并提示先保存）。
 - **供应商告警横幅**：`buildSettingsModelManagementProps` 透传 `providersState.data?.errors` 为 `providerWarnings`，`ModelManagementSection` 在存在告警或错误时以可访问的去重 `Alert` 横幅（`role="alert"`）展示。
-- **多语言覆盖**：所有新增界面文案已补齐全部 5 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
+- **多语言覆盖**：所有新增界面文案已补齐全部 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
 
 ## 约束与非目标
 
@@ -73,7 +75,7 @@
 
 ## 验收标准
 
-- 用户可在主工作区及受信任次工作区中就地编辑 `name`、`baseUrl`、`envKey`、`wireApi`（仅 OpenAI 兼容）、`purpose` 与 `contextWindowSize`，不清空 `modelFallbacks` 或辅助模型，并在端点变更时原子迁移 `model.preferences` 与同作用域 `model.baseUrl`。
+- 用户可在主工作区及受信任次工作区中就地编辑 `modelId`、`name`、`baseUrl`、`envKey`、`wireApi`（仅 OpenAI 兼容）、`purpose` 与 `contextWindowSize`，不清空 `modelFallbacks` 或辅助模型，并在模型 ID、端点、协议或凭证变更时原子迁移 `model.preferences`、当前选中 `model.name`/`model.baseUrl`、辅助模型指针、`modelFallbacks` 与 `serve.newSessionModel`/`serve.subSessionModel`。
 - 点击「测试连接」严格按需触发 `POST /workspace/models/test`（次工作区走 `/workspaces/:workspace/models/test`），缺凭证零网络短路，遵守 SSRF/私网策略，不泄露密钥，并展示延迟或明确错误信息。
 - `providers.errors` 非空时在 `ModelManagementSection` 顶部展示可访问告警横幅。
 - 多工作区隔离对未知、不受信任或已关闭运行时严格 fail-closed，绝不回退至主运行时。

@@ -29,9 +29,28 @@ import { Input } from '../ui/input';
 import { VideoEndpointHint } from './VideoEndpointHint';
 import styles from './ModelProviderEditDialog.module.css';
 
+const MAX_MODEL_ID_LENGTH = 256;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_ENV_KEY_LENGTH = 128;
 const MAX_CONTEXT_WINDOW = 10_000_000;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function getModelIdErrorKey(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return 'settings.models.modelIdRequired';
+  if (trimmed.length > MAX_MODEL_ID_LENGTH) {
+    return 'settings.models.modelIdTooLong';
+  }
+  if (hasControlChar(trimmed)) return 'settings.models.invalidModelId';
+  return undefined;
+}
 
 const EDITABLE_PURPOSES: readonly DaemonModelEditablePurpose[] = [
   'chat',
@@ -58,7 +77,7 @@ export interface ModelProviderEditDialogProps {
   editImmediately?: boolean;
   onOpenChange: (open: boolean) => void;
   onRestoreFocus?: () => void;
-  onSavedKey?: (nextKey: string) => void;
+  onSavedKey?: (nextKey: string, nextModelId?: string) => void;
   entry: ModelProviderEditDialogEntry | undefined;
   busy: boolean;
   onUpdateConfiguration?: (
@@ -73,6 +92,7 @@ export interface ModelProviderEditDialogProps {
 }
 
 interface ProviderEditDraft {
+  modelId: string;
   name: string;
   baseUrl: string;
   envKey: string;
@@ -117,6 +137,7 @@ function createInitialDraft(
   config: DaemonModelConfiguration,
 ): ProviderEditDraft {
   return {
+    modelId: config.modelId,
     name: config.name ?? '',
     baseUrl: config.baseUrl ?? '',
     envKey: config.envKey ?? '',
@@ -192,6 +213,10 @@ function rebaseDraftForExternalUpdate(
   return {
     baseline: nextConfig,
     draft: {
+      modelId:
+        state.draft.modelId === prevInitial.modelId
+          ? nextInitial.modelId
+          : state.draft.modelId,
       name:
         state.draft.name === prevInitial.name
           ? nextInitial.name
@@ -230,6 +255,14 @@ function buildConfigurationPatch(
   liveConfig: DaemonModelConfiguration = baseline,
 ): DaemonModelConfigurationPatch {
   const patch: DaemonModelConfigurationPatch = {};
+  if (liveConfig.authType !== 'qwen-subscription') {
+    const trimmedModelId = draft.modelId.trim();
+    const initialModelId = baseline.modelId.trim();
+    if (trimmedModelId !== initialModelId) {
+      patch.modelId = trimmedModelId;
+    }
+  }
+
   const trimmedName = draft.name.trim();
   const initialName = (baseline.name ?? '').trim();
   if (trimmedName !== initialName) {
@@ -429,6 +462,9 @@ export function ModelProviderEditDialog({
     configuration && configuration.canEditContextWindow !== false,
   );
   const canEditFull = Boolean(canEdit && onUpdateConfiguration);
+  const canEditModelId = Boolean(
+    canEditFull && configuration?.authType !== 'qwen-subscription',
+  );
   const canEditWindowOnly = Boolean(
     canEdit && !onUpdateConfiguration && onUpdateContextWindow,
   );
@@ -456,12 +492,17 @@ export function ModelProviderEditDialog({
     configuration &&
       draft &&
       canEditFull &&
-      (draft.baseUrl.trim().replace(/\/$/, '') !==
-        (configuration.baseUrl ?? '').trim().replace(/\/$/, '') ||
+      ((canEditModelId &&
+        draft.modelId.trim() !== configuration.modelId.trim()) ||
+        draft.baseUrl.trim().replace(/\/$/, '') !==
+          (configuration.baseUrl ?? '').trim().replace(/\/$/, '') ||
         draft.envKey.trim() !== (configuration.envKey ?? '').trim() ||
         (openAi && draft.wireApi !== resolveInitialWireApi(configuration))),
   );
 
+  const modelIdError =
+    draft && canEditModelId ? getModelIdErrorKey(draft.modelId) : undefined;
+  const modelIdValid = !modelIdError;
   const baseUrlValid =
     !draft || !canEditFull || isValidBaseUrlInput(draft.baseUrl);
   const envKeyValid =
@@ -489,6 +530,7 @@ export function ModelProviderEditDialog({
         )
       : undefined;
   const formValid =
+    modelIdValid &&
     baseUrlValid &&
     envKeyValid &&
     windowValid &&
@@ -571,11 +613,12 @@ export function ModelProviderEditDialog({
           return;
         }
         const nextKey = result.key ?? activeKey;
+        const savedModelId = patch?.modelId;
         if (result.key && result.key !== submittedKey) {
           setSavedKeyOverride({ forKey: submittedKey, nextKey: result.key });
         }
         if (nextKey) {
-          onSavedKey?.(nextKey);
+          onSavedKey?.(nextKey, savedModelId);
         }
         setDraftsByKey((prev) => {
           const copy = { ...prev };
@@ -876,6 +919,39 @@ export function ModelProviderEditDialog({
             <form className={styles.form} onSubmit={handleSubmit}>
               {canEditFull && (
                 <>
+                  <Field>
+                    <FieldLabel htmlFor={`${baseId}-model-id`}>
+                      {t('settings.models.modelId')}
+                    </FieldLabel>
+                    <Input
+                      id={`${baseId}-model-id`}
+                      dir="ltr"
+                      className={styles.modelId}
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      value={draft.modelId}
+                      disabled={!canEditModelId || saving || busy}
+                      aria-invalid={!modelIdValid}
+                      aria-describedby={
+                        modelIdValid ? undefined : `${baseId}-model-id-error`
+                      }
+                      onChange={(event) => {
+                        invalidateProbe();
+                        setCurrentDraft((prev) =>
+                          prev
+                            ? { ...prev, modelId: event.target.value }
+                            : prev,
+                        );
+                      }}
+                    />
+                    {modelIdError && (
+                      <FieldDescription id={`${baseId}-model-id-error`}>
+                        {t(modelIdError)}
+                      </FieldDescription>
+                    )}
+                  </Field>
+
                   <Field>
                     <FieldLabel htmlFor={`${baseId}-name`}>
                       {t('settings.models.displayName')}

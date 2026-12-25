@@ -13,6 +13,7 @@ import { isVideoModelConfiguration } from '@qwen-code/qwen-code-core/models/vide
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import type { ModelWireApi } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   SettingScope,
   type LoadedSettings,
@@ -25,6 +26,7 @@ import {
 } from './model-configuration.js';
 import { resolveDefaultBaseUrl } from './model-connection-probe.js';
 import { isBlockedAuthProviderHost } from './server/auth-provider-helpers.js';
+import { computeSessionModelPolicyChannel } from './session-model-policy.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 
 export type EditableModelPurpose =
@@ -36,6 +38,7 @@ export type EditableModelPurpose =
   | 'voice';
 
 export interface ModelConfigurationPatch {
+  modelId?: string;
   name?: string | null;
   baseUrl?: string | null;
   envKey?: string | null;
@@ -64,6 +67,7 @@ export type PlanModelConfigurationPatchResult =
       error: string;
     };
 
+const MAX_MODEL_ID_LENGTH = 256;
 const MAX_MODEL_NAME_LENGTH = 256;
 const MAX_BASE_URL_LENGTH = 1024;
 const MAX_ENV_KEY_LENGTH = 128;
@@ -129,6 +133,31 @@ export function parseModelConfigurationPatch(
 
   const patch: ModelConfigurationPatch = {};
   let fieldCount = 0;
+
+  if (body['modelId'] !== undefined) {
+    fieldCount += 1;
+    const value = body['modelId'];
+    if (typeof value !== 'string') {
+      return {
+        ok: false,
+        code: 'invalid_model_id',
+        error: 'Invalid model ID',
+      };
+    }
+    const trimmed = value.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_MODEL_ID_LENGTH ||
+      hasControlChar(trimmed)
+    ) {
+      return {
+        ok: false,
+        code: 'invalid_model_id',
+        error: 'Invalid model ID',
+      };
+    }
+    patch.modelId = trimmed;
+  }
 
   if (body['name'] !== undefined) {
     fieldCount += 1;
@@ -310,6 +339,10 @@ function applyPatchToModel(
 ): ProviderModelConfig {
   const updated: ProviderModelConfig = { ...source };
 
+  if (patch.modelId !== undefined) {
+    updated.id = patch.modelId;
+  }
+
   if (patch.name !== undefined) {
     if (patch.name === null) delete updated.name;
     else updated.name = patch.name;
@@ -424,6 +457,18 @@ export function planModelConfigurationPatch(
     };
   }
 
+  if (
+    patch.modelId !== undefined &&
+    match.authType === AuthType.QWEN_SUBSCRIPTION
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_model_id',
+      error: '`modelId` cannot be changed for Qwen subscription models',
+    };
+  }
+
   const providerProtocol = resolveProviderProtocol(
     match.provider,
     loaded.merged.providerProtocol,
@@ -500,18 +545,26 @@ export function planModelConfigurationPatch(
   }
 
   const oldAuthType = match.authType;
+  const oldModelId = match.model.id;
+  const newModelId = updatedResolved.id;
   const oldBaseUrl = match.model.baseUrl;
   const newBaseUrl = updatedResolved.baseUrl;
+  const oldEnvKey = match.model.envKey;
+  const newEnvKey = updatedResolved.envKey;
 
-  const hasDuplicate = modelEntries(loaded).some(
+  const remainingEntries = modelEntries(loaded).filter(
     (entry) =>
       !(
         entry.scope === scope &&
         entry.provider === provider &&
         entry.index === index
-      ) &&
+      ),
+  );
+
+  const hasDuplicate = remainingEntries.some(
+    (entry) =>
       entry.authType === nextAuthType &&
-      entry.model.id === match.model.id &&
+      entry.model.id === newModelId &&
       (entry.model.baseUrl ?? '') === (newBaseUrl ?? ''),
   );
   if (hasDuplicate) {
@@ -539,37 +592,81 @@ export function planModelConfigurationPatch(
   ];
 
   const env = options?.env ?? {};
-  const routeChanged =
-    (oldBaseUrl ?? '') !== (newBaseUrl ?? '') || oldAuthType !== nextAuthType;
+  const modelIdChanged = oldModelId !== newModelId;
+  const baseUrlChanged = (oldBaseUrl ?? '') !== (newBaseUrl ?? '');
+  const authTypeChanged = oldAuthType !== nextAuthType;
+  const envKeyChanged = (oldEnvKey ?? '') !== (newEnvKey ?? '');
+  const routeChanged = modelIdChanged || baseUrlChanged || authTypeChanged;
+  const channelChanged = routeChanged || envKeyChanged;
+  const workspaceProviders = loaded.isTrusted
+    ? loaded.workspace.settings.modelProviders
+    : undefined;
+  const remainingForScope = (targetScope: SettingScope) =>
+    remainingEntries.filter((entry) => {
+      if (targetScope === SettingScope.User) {
+        return entry.scope === SettingScope.User;
+      }
+      if (
+        workspaceProviders &&
+        Object.prototype.hasOwnProperty.call(workspaceProviders, entry.provider)
+      ) {
+        return entry.scope === SettingScope.Workspace;
+      }
+      return entry.scope === SettingScope.User;
+    });
+  const isSelectableSessionModel =
+    !updatedResolved.imageOnly &&
+    !updatedResolved.videoOnly &&
+    !updatedResolved.voiceOnly &&
+    !updatedResolved.visionOnly &&
+    !updatedResolved.realtimeOnly;
 
-  if (routeChanged) {
+  if (channelChanged) {
     const oldResolvedKey = getModelPreferenceKey(
       oldAuthType,
-      match.model.id,
+      oldModelId,
       resolvePreferenceEndpoint(oldAuthType, oldBaseUrl, loaded, env),
     );
     const oldExplicitKey = getModelPreferenceKey(
       oldAuthType,
-      match.model.id,
+      oldModelId,
       oldBaseUrl || undefined,
     );
     const newResolvedKey = getModelPreferenceKey(
       nextAuthType,
-      match.model.id,
+      newModelId,
       resolvePreferenceEndpoint(nextAuthType, newBaseUrl, loaded, env),
     );
+    const oldPinnedSelector = `${oldAuthType}:${oldModelId}\0${oldBaseUrl ?? ''}`;
+    const newPinnedSelector = `${nextAuthType}:${newModelId}\0${newBaseUrl ?? ''}`;
+    const oldQualifiedSelector = `${oldAuthType}:${oldModelId}`;
+    const newQualifiedSelector = `${nextAuthType}:${newModelId}`;
     const scopes = [SettingScope.User, SettingScope.Workspace];
     for (const prefScope of scopes) {
       const prefFile = loaded.forScope(prefScope);
       if (prefScope === SettingScope.Workspace && !loaded.isTrusted) continue;
+      const canMutateScopeReferences = !(
+        scope === SettingScope.Workspace && prefScope === SettingScope.User
+      );
+      const scopeRemaining = remainingForScope(prefScope);
       if (
-        !(
-          scope === SettingScope.Workspace && prefScope === SettingScope.User
-        ) &&
+        routeChanged &&
+        canMutateScopeReferences &&
         patch.purpose === undefined
       ) {
-        const oldSelector = `${oldAuthType}:${match.model.id}\0${oldBaseUrl ?? ''}`;
-        for (const key of [
+        const hasOtherOldRoute = scopeRemaining.some(
+          (e) =>
+            e.authType === oldAuthType &&
+            e.model.id === oldModelId &&
+            (e.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
+        );
+        const hasOtherOldAuthAndId = scopeRemaining.some(
+          (e) => e.authType === oldAuthType && e.model.id === oldModelId,
+        );
+        const hasOtherOldId = scopeRemaining.some(
+          (e) => e.model.id === oldModelId,
+        );
+        for (const auxKey of [
           'videoModel',
           'imageModel',
           'voiceModel',
@@ -578,15 +675,159 @@ export function planModelConfigurationPatch(
           'fastModel',
           'compactionModel',
         ] as const) {
-          if (prefFile.originalSettings[key] === oldSelector) {
+          const rawAux = prefFile.originalSettings[auxKey];
+          if (typeof rawAux !== 'string') continue;
+          if (rawAux === oldPinnedSelector) {
+            if (!hasOtherOldRoute) {
+              writes.push({
+                scope: prefScope,
+                key: auxKey,
+                value: newPinnedSelector,
+              });
+            }
+            continue;
+          }
+          if (rawAux.includes('\0')) continue;
+          const trimmedAux = rawAux.trim();
+          if (
+            (modelIdChanged || authTypeChanged) &&
+            trimmedAux === oldQualifiedSelector
+          ) {
+            if (!hasOtherOldAuthAndId) {
+              writes.push({
+                scope: prefScope,
+                key: auxKey,
+                value: newQualifiedSelector,
+              });
+            }
+            continue;
+          }
+          if (modelIdChanged && trimmedAux === oldModelId && !hasOtherOldId) {
+            let parsed: ReturnType<typeof resolveModelId>;
+            try {
+              parsed = resolveModelId(trimmedAux);
+            } catch {
+              parsed = undefined;
+            }
+            if (
+              parsed &&
+              parsed.authType === undefined &&
+              parsed.modelId === oldModelId
+            ) {
+              writes.push({
+                scope: prefScope,
+                key: auxKey,
+                value: newModelId,
+              });
+            }
+          }
+        }
+      }
+      if (
+        modelIdChanged &&
+        canMutateScopeReferences &&
+        isSelectableSessionModel
+      ) {
+        const rawFallbacks = (
+          prefFile.originalSettings as Record<string, unknown>
+        )['modelFallbacks'];
+        if (
+          typeof rawFallbacks === 'string' &&
+          rawFallbacks.trim().length > 0 &&
+          !scopeRemaining.some((e) => e.model.id === oldModelId)
+        ) {
+          const items = rawFallbacks
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean);
+          let changed = false;
+          const seen = new Set<string>();
+          const nextItems: string[] = [];
+          for (const item of items) {
+            const mapped = item === oldModelId ? newModelId : item;
+            if (mapped !== item) changed = true;
+            if (!seen.has(mapped)) {
+              seen.add(mapped);
+              nextItems.push(mapped);
+            }
+          }
+          if (changed) {
             writes.push({
               scope: prefScope,
-              key,
-              value: `${nextAuthType}:${match.model.id}\0${newBaseUrl ?? ''}`,
+              key: 'modelFallbacks',
+              value: nextItems.join(', '),
             });
           }
         }
       }
+      if (canMutateScopeReferences && isSelectableSessionModel) {
+        const rawServe = prefFile.originalSettings.serve;
+        if (
+          rawServe &&
+          (rawServe.newSessionModel || rawServe.subSessionModel)
+        ) {
+          const scopeSnapshot = {
+            merged:
+              prefScope === SettingScope.User
+                ? loaded.user.settings
+                : loaded.merged,
+          };
+          const oldChannel = computeSessionModelPolicyChannel(
+            {
+              authType: oldAuthType,
+              id: oldModelId,
+              baseUrl: oldBaseUrl,
+              envKey: oldEnvKey,
+            },
+            scopeSnapshot,
+            env,
+          );
+          const newChannel = computeSessionModelPolicyChannel(
+            {
+              authType: nextAuthType,
+              id: newModelId,
+              baseUrl: newBaseUrl,
+              envKey: newEnvKey,
+            },
+            scopeSnapshot,
+            env,
+          );
+          if (
+            oldChannel !== newChannel &&
+            !scopeRemaining.some(
+              (e) =>
+                computeSessionModelPolicyChannel(
+                  {
+                    authType: e.authType,
+                    id: e.model.id,
+                    baseUrl: e.model.baseUrl,
+                    envKey: e.model.envKey,
+                  },
+                  scopeSnapshot,
+                  env,
+                ) === oldChannel,
+            )
+          ) {
+            for (const field of [
+              'newSessionModel',
+              'subSessionModel',
+            ] as const) {
+              const rawPolicy = rawServe[field];
+              if (
+                typeof rawPolicy === 'string' &&
+                rawPolicy.trim() === oldChannel
+              ) {
+                writes.push({
+                  scope: prefScope,
+                  key: `serve.${field}`,
+                  value: newChannel,
+                });
+              }
+            }
+          }
+        }
+      }
+      if (!routeChanged) continue;
       const rawPrefs = prefFile.originalSettings.model?.preferences;
       if (!rawPrefs || typeof rawPrefs !== 'object') continue;
       const sourceKey = Object.hasOwn(rawPrefs, oldResolvedKey)
@@ -600,16 +841,11 @@ export function planModelConfigurationPatch(
         sourceKey !== newResolvedKey &&
         !Object.hasOwn(rawPrefs, newResolvedKey)
       ) {
-        const stillHasOldRoute = modelEntries(loaded).some(
+        const stillHasOldRoute = remainingEntries.some(
           (entry) =>
             entry.scope === prefScope &&
-            !(
-              entry.scope === scope &&
-              entry.provider === provider &&
-              entry.index === index
-            ) &&
             entry.authType === oldAuthType &&
-            entry.model.id === match.model.id &&
+            entry.model.id === oldModelId &&
             (entry.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
         );
         if (stillHasOldRoute) continue;
@@ -625,17 +861,28 @@ export function planModelConfigurationPatch(
     }
   }
 
-  if ((oldBaseUrl ?? '') !== (newBaseUrl ?? '')) {
+  if (modelIdChanged || baseUrlChanged) {
     for (const selectionScope of [SettingScope.User, SettingScope.Workspace]) {
       if (selectionScope === SettingScope.Workspace && !loaded.isTrusted) {
+        continue;
+      }
+      if (
+        scope === SettingScope.Workspace &&
+        selectionScope === SettingScope.User
+      ) {
         continue;
       }
       const selectionFile = loaded.forScope(selectionScope);
       const scopeOriginalModel = selectionFile.originalSettings.model;
       const scopeResolvedModel = selectionFile.settings.model;
+      const userResolvedModel = loaded.forScope(SettingScope.User).settings
+        .model;
       const selectedAuth =
-        selectionFile.settings.security?.auth?.selectedType ??
-        loaded.merged.security?.auth?.selectedType;
+        selectionScope === SettingScope.Workspace
+          ? (selectionFile.settings.security?.auth?.selectedType ??
+            loaded.forScope(SettingScope.User).settings.security?.auth
+              ?.selectedType)
+          : selectionFile.settings.security?.auth?.selectedType;
       const authMatches =
         selectedAuth === undefined ||
         selectedAuth === oldAuthType ||
@@ -643,17 +890,62 @@ export function planModelConfigurationPatch(
       // A scope may pin only the endpoint and inherit the model name from the
       // user scope. That pin still wins the merge, so leaving it behind would
       // point the scope at an endpoint the edited route no longer serves.
-      const inheritedName =
-        scopeResolvedModel?.name ??
-        loaded.forScope(SettingScope.User).settings.model?.name;
-      const declaresSelection =
-        scopeOriginalModel?.name !== undefined ||
-        scopeOriginalModel?.baseUrl !== undefined;
+      const effectiveName =
+        selectionScope === SettingScope.Workspace
+          ? (scopeResolvedModel?.name ?? userResolvedModel?.name)
+          : scopeResolvedModel?.name;
+      const effectiveBaseUrl =
+        selectionScope === SettingScope.Workspace
+          ? (scopeResolvedModel?.baseUrl ?? userResolvedModel?.baseUrl)
+          : scopeResolvedModel?.baseUrl;
+      const declaresName = scopeOriginalModel?.name !== undefined;
+      const declaresBaseUrl = scopeOriginalModel?.baseUrl !== undefined;
+      const declaresSelection = declaresName || declaresBaseUrl;
+      const workspaceInheritedFromUnchangedUser =
+        scope === SettingScope.Workspace &&
+        selectionScope === SettingScope.Workspace &&
+        !declaresName &&
+        Boolean(effectiveName);
+      if (!authMatches || effectiveName !== oldModelId) continue;
+
+      const scopeRemaining = remainingForScope(selectionScope);
+      const exactUrlMatch = (effectiveBaseUrl ?? '') === (oldBaseUrl ?? '');
+      const unpinnedIdMatch =
+        !effectiveBaseUrl &&
+        Boolean(oldBaseUrl) &&
+        !scopeRemaining.some(
+          (entry) =>
+            entry.model.id === oldModelId &&
+            (entry.authType === oldAuthType ||
+              (isOpenAiFamily(entry.authType) && isOpenAiFamily(oldAuthType))),
+        );
+      if (!exactUrlMatch && !unpinnedIdMatch) continue;
       if (
-        authMatches &&
-        declaresSelection &&
-        inheritedName === match.model.id &&
-        (scopeResolvedModel?.baseUrl ?? '') === (oldBaseUrl ?? '')
+        exactUrlMatch &&
+        scopeRemaining.some(
+          (entry) =>
+            entry.authType === oldAuthType &&
+            entry.model.id === oldModelId &&
+            (entry.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
+        )
+      ) {
+        continue;
+      }
+
+      if (
+        modelIdChanged &&
+        (declaresName || workspaceInheritedFromUnchangedUser)
+      ) {
+        writes.push({
+          scope: selectionScope,
+          key: 'model.name',
+          value: newModelId,
+        });
+      }
+      if (
+        baseUrlChanged &&
+        exactUrlMatch &&
+        (declaresSelection || workspaceInheritedFromUnchangedUser)
       ) {
         writes.push({
           scope: selectionScope,
