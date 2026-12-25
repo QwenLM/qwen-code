@@ -1066,13 +1066,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       livePrKeys?: ReadonlySet<string>,
     ) {
       if (resolved.size === 0) return [] as InboxCase[];
-      const next = new Map(rows);
+      let next: Map<string, Entry> | undefined;
       const settled: InboxCase[] = [];
       for (const original of rows.values()) {
         const c = original.case;
         if (
           livePrKeys?.has(c.correlationKey) ||
-          !deps.visible(c.workspaceId) ||
           ![
             'pending',
             'analyzing',
@@ -1086,7 +1085,8 @@ export function createInboxCaseStore(deps: Dependencies) {
           continue;
         if (
           c.eventRefs.length === 0 ||
-          !c.eventRefs.every((ref) => resolved.has(ref.id))
+          !c.eventRefs.every((ref) => resolved.has(ref.id)) ||
+          !deps.visible(c.workspaceId)
         )
           continue;
         const validated = transition(
@@ -1095,10 +1095,10 @@ export function createInboxCaseStore(deps: Dependencies) {
           reason,
           c.decision?.id,
         );
-        next.set(validated.case.id, validated);
+        (next ??= new Map(rows)).set(validated.case.id, validated);
         settled.push(structuredClone(validated.case));
       }
-      if (settled.length === 0) return settled;
+      if (!next) return settled;
       writeRows(next);
       for (const [id, row] of next) rows.set(id, row);
       return settled;

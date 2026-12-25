@@ -864,10 +864,6 @@ export function EventInboxPanel({
       : !notReadyCwds.includes(selectedCard.workspaceCwd))
       ? sessionsByIdentity.get(getSessionIdentity(selectedCard))
       : undefined;
-  const prProps = {
-    prOwner,
-    onPrChange: sessionCatalogController.refreshWorkspace,
-  };
 
   const navigation = useMemo(
     () => resolveInboxNavigation(visibleItems, selectedEventId),
@@ -971,6 +967,12 @@ export function EventInboxPanel({
     },
     [mark, registeredWorkspaces, workspace.client],
   );
+
+  const prProps = {
+    prOwner,
+    onPrChange: sessionCatalogController.refreshWorkspace,
+    onPrHandled: handlePrActionHandled,
+  };
 
   const handleAckSingle = useCallback(
     (item: EventInboxItem) => {
@@ -2112,7 +2114,6 @@ export function EventInboxPanel({
                 onSelectEventId={selectEventById}
                 onDoneAndNext={handleDoneAndNext}
                 onAck={handleAckSingle}
-                onPrHandled={handlePrActionHandled}
                 onSessionMutation={(target, mutation) => {
                   void handleSessionMutation(target, mutation);
                 }}

@@ -730,6 +730,30 @@ it('snapshots the proposal dispatch context into the reserved intent', () => {
   });
 });
 
+it('checks visibility only for cases eligible for resolution', () => {
+  const first = store.ingest(signal).case;
+  store.decide(first.id, { revision: first.revision, choice: 'cancel' });
+  const waiting = store.ingest(changed).case;
+  const checkVisible = vi.fn(() => false);
+  const reopened = createInboxCaseStore({
+    file,
+    visible: checkVisible,
+    settingsRevision: () => settings,
+    canRedirect: () => true,
+  });
+  const reason = 'pr_attention_resolved';
+  reopened.resolveByEventRefs(new Map([['other', '1']]), reason);
+  expect(checkVisible).not.toHaveBeenCalled();
+
+  const resolved = new Map([[changed.event.id, changed.event.version]]);
+  expect(reopened.resolveByEventRefs(resolved, reason)).toEqual([]);
+  expect(checkVisible).toHaveBeenCalledExactlyOnceWith('w');
+  checkVisible.mockReturnValue(true);
+  expect(reopened.resolveByEventRefs(resolved, reason)).toMatchObject([
+    { id: waiting.id, state: 'completed' },
+  ]);
+});
+
 it('resolves waiting cases matching latest eventRef while preserving running, unresolved, newer, and hidden cases', () => {
   const waiting = store.ingest(signal).case;
   const analyzed = store.analyze(waiting.id, waiting.revision);

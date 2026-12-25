@@ -440,8 +440,7 @@ export function useStatusTail(options: Options) {
       : undefined;
 
   const quick = usePrSuggestions(
-    visible &&
-      connection.sessionId &&
+    connection.sessionId &&
       options.workspaceCwd &&
       summary?.sessionId === connection.sessionId &&
       summary.workspaceCwd === options.workspaceCwd
@@ -449,6 +448,7 @@ export function useStatusTail(options: Options) {
       : undefined,
     options.language,
     prOptionsWithBindings,
+    Boolean(visible),
     (button) => setTrigger(button),
     prFillTracker,
   );

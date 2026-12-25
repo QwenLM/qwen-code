@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -402,10 +403,44 @@ function prForHead(headSha: string, number = 7): PrInfo {
   };
 }
 
-async function setupHeadGuardedClient() {
+async function setupHeadGuardedClient(historySize = 0) {
   dir = mkdtempSync(join(tmpdir(), 'cases-head-guard-'));
+  const file = join(dir, 'state');
+  if (historySize) {
+    // Seed once to avoid flushing the growing journal twice per historical case.
+    const history = Array.from({ length: historySize }, (_, i) => {
+      const eventRefs = [{ id: `hist-${i}`, version: 'v1' }];
+      return {
+        case: {
+          id: randomUUID(),
+          workspaceId: 'w',
+          correlationKey: JSON.stringify([
+            'w',
+            'pr',
+            'github.com/o/r',
+            1000 + i,
+          ]),
+          eventRefs,
+          policyIds: [],
+          state: 'cancelled',
+          title: 'old PR',
+          summary: 'old PR',
+          revision: 2,
+          attempts: 0,
+          createdAt: i,
+          updatedAt: i,
+        } satisfies InboxCase,
+        seen: eventRefs,
+        history: [],
+        feedback: [],
+        intents: [],
+        review: false,
+      };
+    });
+    writeFileSync(file, JSON.stringify(history), { mode: 0o600 });
+  }
   const store = createInboxCaseStore({
-    file: join(dir, 'state'),
+    file,
     visible: () => true,
     settingsRevision: () => 1,
     canRedirect: () => false,
@@ -581,19 +616,9 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
 });
 
 it('correlationKey list filter isolates a target PR from 1,000+ historical cases and pages by cursor', async () => {
-  const { client, ingestPr, store } = await setupHeadGuardedClient();
+  const { client, ingestPr, store } = await setupHeadGuardedClient(1001);
   try {
-    // Fill > 1,000 historical terminal cases on other PRs before the target case.
-    for (let i = 0; i < 1001; i++) {
-      const c = store.ingest({
-        workspaceId: 'w',
-        event: { id: `hist-${i}`, version: 'v1' },
-        source: { repository: 'github.com/o/r', pr: 1000 + i },
-        title: 'old PR',
-        summary: 'old PR',
-      }).case;
-      store.decide(c.id, { revision: c.revision, choice: 'cancel' });
-    }
+    expect(store.list({ limit: 1000 }).nextCursor).toBeDefined();
     // Several historical terminal versions for the target PR too, to test cursor paging.
     const targetPrNum = 99999;
     let target: InboxCase | undefined;

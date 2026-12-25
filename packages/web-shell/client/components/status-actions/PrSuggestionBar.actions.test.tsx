@@ -134,6 +134,7 @@ async function selectDropdownItem(item: HTMLElement): Promise<void> {
 
 function TailHarness({
   pr,
+  idle = true,
   portalRoot,
   editorRef = { current: { getText: () => '', insertText: vi.fn() } },
   prFillTracker,
@@ -144,6 +145,7 @@ function TailHarness({
   fillRecord,
 }: {
   pr: DaemonSessionPrInfo;
+  idle?: boolean;
   portalRoot: HTMLElement;
   editorRef?: Parameters<typeof useStatusTail>[0]['editorRef'];
   prFillTracker?: PrSuggestionFillTracker;
@@ -165,9 +167,9 @@ function TailHarness({
     language: 'en',
     workspaceCwd: '/repo',
     connection: { sessionId: 's1', workspaceCwd: '/repo' },
-    summary: makeSummary(pr),
+    summary: { ...makeSummary(pr), hasActivePrompt: !idle },
     primary: true,
-    idle: true,
+    idle,
     showTasks: false,
     workspaceSettingsState: { status: { settings } },
     leading: null,
@@ -816,87 +818,129 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
     }
   });
 
-  it('does not acknowledge a newer CI/conflict event when an old Fix CI draft is submitted', async () => {
-    const ciPrA = makePr(
-      { number: 123, url: 'https://github.com/owner/repo/pull/123' },
-      {
-        headSha: HEAD_SHA,
-        mergeable: 'mergeable',
-        mergeStateStatus: 'clean',
-        checks: 'failing',
-        failingChecksTotal: 2,
-      },
-    );
-    const headB = 'b'.repeat(40);
-    const prB = makePr(
-      { number: 123, url: 'https://github.com/owner/repo/pull/123' },
-      {
-        headSha: headB,
-        checks: 'passing',
-        failingChecksTotal: 0,
-        mergeable: 'conflicting',
-        mergeStateStatus: 'dirty',
-      },
-    );
-    const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
-    const tracker = createPrSuggestionFillTracker();
-    const editor = {
-      getText: () => '',
-      insertText: vi.fn(),
-      isShellMode: () => false,
-      focus: vi.fn(),
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
-    let draft: Parameters<PrSuggestionFillTracker['fill']>[1] | undefined;
-    const stage = mountStage();
-    try {
-      stage.render(
-        <TailHarness
-          pr={ciPrA}
-          portalRoot={stage.portalRoot}
-          prFillTracker={tracker}
-          editorRef={{ current: editor }}
-          fillRecord={(record) => {
-            draft = record;
-            return tracker.fill(editor, record);
-          }}
-        />,
+  it.each(['unchanged', 'new head', 'new conflict', 'stale draft'] as const)(
+    'checks the current event when a Fix CI draft is admitted (%s)',
+    async (change) => {
+      const ciPrA = makePr(
+        { number: 123, url: 'https://github.com/owner/repo/pull/123' },
+        {
+          headSha: HEAD_SHA,
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          checks: 'failing',
+          failingChecksTotal: 2,
+        },
       );
-      act(() => {
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="ci"]',
-          )!
-          .click();
-      });
-      expect(draft?.kind).toBe('ci');
-      expect(draft?.prompt).toBeTruthy();
-
-      // Session refreshes to head B with passing CI and a merge conflict.
-      stage.render(
-        <TailHarness
-          pr={prB}
-          portalRoot={stage.portalRoot}
-          prFillTracker={tracker}
-          editorRef={{ current: editor }}
-          fillRecord={(record) => {
-            draft = record;
-            return tracker.fill(editor, record);
-          }}
-        />,
+      const conflict = makePr(
+        { number: 123, url: 'https://github.com/owner/repo/pull/123' },
+        {
+          headSha: change === 'stale draft' ? 'b'.repeat(40) : HEAD_SHA,
+          checks: 'passing',
+          failingChecksTotal: 0,
+          mergeable: 'conflicting',
+          mergeStateStatus: 'dirty',
+        },
       );
-      expect(stage.host.textContent).toMatch(/conflict/i);
-
-      // Submit the old Fix CI draft saved before the refresh.
-      act(() => {
-        tracker.prepareSubmit(draft!.prompt, {
+      const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
+      const tracker = createPrSuggestionFillTracker();
+      const editor = {
+        getText: () => '',
+        insertText: vi.fn(),
+        isShellMode: () => false,
+        focus: vi.fn(),
+      } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+      const pending = {
+        id: 'case-123',
+        workspaceId: 'ws-1',
+        correlationKey: JSON.stringify([
+          'ws-1',
+          'pr',
+          'github.com/owner/repo',
+          123,
+        ]),
+        revision: 1,
+        state: 'pending',
+      };
+      const decideInboxCase = vi
+        .fn()
+        .mockResolvedValue({ ...pending, state: 'cancelled' });
+      const prHost: StatusTailPrHost = {
+        workspaces: TRUSTED_WS,
+        client: {
+          workspaceByCwd: vi.fn(),
+          listInboxCases: vi.fn().mockResolvedValue({ items: [pending] }),
+          decideInboxCase,
+        },
+        refreshWorkspace: vi.fn(),
+      };
+      const stage = mountStage();
+      const renderTail = (pr: DaemonSessionPrInfo, idle: boolean) =>
+        stage.render(
+          <TailHarness
+            pr={pr}
+            idle={idle}
+            prHost={prHost}
+            portalRoot={stage.portalRoot}
+            prFillTracker={tracker}
+            editorRef={{ current: editor }}
+            fillRecord={(record) => tracker.fill(editor, record)}
+          />,
+        );
+      try {
+        renderTail(ciPrA, true);
+        act(() => {
+          stage.host
+            .querySelector<HTMLButtonElement>(
+              '[data-web-shell-pr-suggestion-action="ci"]',
+            )!
+            .click();
+        });
+        const draft = tracker.getLastFill()!;
+        expect(draft.kind).toBe('ci');
+        const current =
+          change === 'new head'
+            ? {
+                ...ciPrA,
+                activity: { ...ciPrA.activity!, headSha: 'b'.repeat(40) },
+              }
+            : change === 'unchanged'
+              ? ciPrA
+              : conflict;
+        if (change === 'stale draft') {
+          renderTail(current, true);
+          expect(stage.host.textContent).toMatch(/conflict/i);
+        }
+        const commit = tracker.prepareSubmit(draft.prompt, {
           workspaceCwd: '/repo',
           sessionId: 's1',
-        })?.();
-      });
-      expect(readInboxAckMap()[inboxId]).toBeUndefined();
-      expect(Object.keys(readInboxAckMap())).toHaveLength(0);
-    } finally {
-      stage.cleanup();
-    }
-  });
+        });
+        expect(commit).toBeDefined();
+        if (change !== 'stale draft') {
+          renderTail(current, false);
+          expect(stage.host.textContent).toBe('');
+        }
+        expect(readInboxAckMap()[inboxId]).toBeUndefined();
+        await act(async () => commit!());
+        if (change === 'unchanged') {
+          expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(
+            `pr:github.com/owner/repo#123:failingCi:2:${HEAD_SHA}`,
+          );
+          expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith(pending.id, {
+            choice: 'cancel',
+            revision: 1,
+            expectedHead: HEAD_SHA,
+          });
+        } else {
+          expect(readInboxAckMap()).toEqual({});
+          expect(decideInboxCase).not.toHaveBeenCalled();
+          renderTail(current, true);
+          expect(stage.host.textContent).toMatch(
+            change === 'new head' ? /CI/i : /conflict/i,
+          );
+        }
+      } finally {
+        stage.cleanup();
+      }
+    },
+  );
 });
