@@ -4,19 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   isDestructiveCommand,
   userMentionsDiscard,
   extractLastUserPrompt,
-  registerSessionCommit,
-  clearSessionCommits,
+  amendNeedsApproval,
 } from './destructive-commands.js';
 import { modelText, userText } from '../test-utils/model-fixtures.js';
-
-beforeEach(() => {
-  clearSessionCommits();
-});
 
 /** Asserts a block, and that the reason names `reasonPart` when given. */
 function expectBlocked(cmd: string, prompt: string, reasonPart?: string) {
@@ -83,6 +78,16 @@ describe('extractLastUserPrompt', () => {
       userText('second message'),
     ];
     expect(extractLastUserPrompt(messages)).toBe('second message');
+  });
+
+  it('does not infer permission from an asynchronous option or an older prompt', () => {
+    const prompt = extractLastUserPrompt([
+      userText('Discard changes'),
+      userText(
+        '\n[User message received during tool execution]: <ask_user_reply>{"toolUseId":"q1","answers":[{"questionIndex":0,"answer":"Discard changes"}]}</ask_user_reply>',
+      ),
+    ]);
+    expectBlocked('git reset --hard', prompt ?? '');
   });
 
   it('skips model and function messages', () => {
@@ -182,26 +187,64 @@ describe('isDestructiveCommand — IaC patterns', () => {
 });
 
 describe('isDestructiveCommand — git commit --amend', () => {
-  it('blocks git commit --amend when no session commits registered', () => {
-    expectBlocked('git commit --amend --no-edit', 'amend the commit', 'amend');
+  it('no longer hard-blocks an amend; it routes to approval', () => {
+    // #13570: the block had no escape hatch and fired ahead of the user's own
+    // ask rule. The mention now asks instead.
+    expectAllowed(['git commit --amend --no-edit'], 'amend the commit');
+    expect(amendNeedsApproval('git commit --amend --no-edit')).toBe(true);
   });
 
   it('allows git commit (without --amend)', () => {
     expectAllowed(['git commit -m "fix"'], 'commit changes');
-  });
-});
-
-describe('session commit tracking', () => {
-  it('registerSessionCommit and clearSessionCommits work', () => {
-    registerSessionCommit('abc123');
-    // isAmendOfSessionCommit needs a real git repo; this only checks that
-    // clearSessionCommits doesn't throw.
-    clearSessionCommits();
+    expect(amendNeedsApproval('git commit -m "fix"')).toBe(false);
   });
 
-  it('isAmendOfSessionCommit returns false with no session commits', () => {
-    // isAmendOfSessionCommit is not exported; tested via isDestructiveCommand.
-    expectBlocked('git commit --amend', 'amend commit');
+  it.each([
+    'git commit --amend',
+    'git commit --amend --no-edit',
+    "bash -c 'git commit --amend'",
+    '/usr/bin/git commit --amend',
+    'git.exe commit --amend',
+    'git checkout HEAD~1 && git commit --amend',
+    // git accepts any unambiguous prefix of `--amend` from `--am` on.
+    'git commit --am',
+    'git commit --amen',
+    'GIT COMMIT --AMEND',
+    // Quote-split spellings: the raw text never contains `commit`, so only the
+    // quote-removed reading sees these. bash runs every one as an amend.
+    "git com''mit --amend",
+    'git "commit" --amend',
+    'git com""mit --amend',
+    "git commit --$'amend'",
+  ])('asks for %s', (command) => {
+    expect(amendNeedsApproval(command)).toBe(true);
+  });
+
+  it.each([
+    // The issue's own reproductions: text that only mentions the phrase must
+    // not hard-block. It still asks; inertness is #16604.
+    "grep -rn 'git commit --amend' docs/",
+    "echo 'the guard blocks git commit --amend'",
+    'node -e "console.log(\'git commit --amend\')"',
+    "cat <<'EOF'\ngit commit --amend\nEOF",
+    'git commit -m "docs: explain git commit --amend"',
+  ])('asks rather than blocks for inert text: %s', (command) => {
+    expectAllowed([command], 'look into the amend guard');
+    expect(amendNeedsApproval(command)).toBe(true);
+  });
+
+  it.each([
+    'git status',
+    'git log --oneline',
+    'git commit -m "fix"',
+    'git push origin main',
+    'npm run build',
+    "awk '{print $1}' data.csv",
+    'git push origin $BRANCH',
+    'echo $HOME; git commit -m x',
+    'git commit -am "feat: x"',
+  ])('does not ask for %s', (command) => {
+    expect(amendNeedsApproval(command)).toBe(false);
   });
 });
 

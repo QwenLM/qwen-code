@@ -11,6 +11,15 @@ import {
 } from '@qwen-code/channel-base';
 import { Gitlab, type TodoSchema } from '@gitbeaker/rest';
 import { z } from 'zod';
+import {
+  GITLAB_DEFAULT_BASE_URL,
+  extractGitlabNoteIdFromUrl,
+  normalizeGitlabBaseUrl,
+  normalizeGitlabProjectPath,
+  parseGitlabThreadId,
+  renderGitlabTodoMetadata,
+  resolveGitlabTodoTemplate,
+} from './gitlab-protocol.js';
 import { testBotMention, stripBotMention } from './mention.js';
 
 interface GitlabConfig extends ChannelConfig {
@@ -36,7 +45,7 @@ const cursorSchema = z.object({
 
 export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
   private api!: InstanceType<typeof Gitlab>;
-  private apiHost = 'https://gitlab.com';
+  private apiHost = GITLAB_DEFAULT_BASE_URL;
   private botUsername = '';
   private descriptionCache = new Map<string, string>();
   private readonly reactions = new Map<
@@ -66,9 +75,20 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
     return result.success ? result.data : null;
   }
 
+  /**
+   * GitLab routing is case-insensitive, but the API reports the canonical
+   * `path_with_namespace` spelling, which preserves case (for example
+   * `CalcProgrammer1/OpenRGB`). Match configured groups case-insensitively so
+   * an allowlist typed in any case still admits the project — and still applies
+   * that project's sender policy — mirroring GitHub.
+   */
+  protected override normalizeGroupId(groupId: string): string {
+    return normalizeGitlabProjectPath(groupId);
+  }
+
   async connect(): Promise<void> {
     const cfg = this.config as GitlabConfig;
-    this.apiHost = (cfg.baseUrl || 'https://gitlab.com').replace(/\/+$/, '');
+    this.apiHost = normalizeGitlabBaseUrl(cfg.baseUrl);
 
     if (
       !cfg.action_prompt_template ||
@@ -131,17 +151,16 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
         `[Channel:${this.name}] sendThreadMessage requires a threadId (e.g. "issue:42" or "mr:7")`,
       );
     }
-    const match = threadId.match(/^(?:issue|mr):(\d+)$/);
-    if (!match) {
+    const parsed = parseGitlabThreadId(threadId);
+    if (!parsed) {
       throw new Error(
         `[Channel:${this.name}] invalid threadId format: ${threadId}`,
       );
     }
-    const targetType = threadId.startsWith('mr:') ? 'mr' : 'issue';
     await this.createNote(
       chatId,
-      targetType,
-      Number(match[1]),
+      parsed.targetType,
+      parsed.iid,
       this.formatMarkdownAttributedText(text, sourceLabel),
     );
   }
@@ -294,9 +313,7 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
     templates: Record<string, string>,
     actionName: string,
   ): string | undefined {
-    if (templates[actionName]) return templates[actionName];
-    if (actionName === 'directly_addressed') return templates['mentioned'];
-    return undefined;
+    return resolveGitlabTodoTemplate(templates, actionName);
   }
 
   private async processTodo(
@@ -309,8 +326,8 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
 
     const targetType = target.isMr ? 'mr' : 'issue';
     const threadId = `${targetType}:${target.iid}`;
-    const noteMatch = todo.target_url.match(/#note_(\d+)$/);
-    const isNoteMention = noteMatch !== null;
+    const noteId = extractGitlabNoteIdFromUrl(todo.target_url);
+    const isNoteMention = noteId !== null;
     const messageId = String(todo.id);
     const needsDescription =
       !isNoteMention || template.includes('%description%');
@@ -361,10 +378,10 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       true,
     );
 
-    if (isNoteMention) {
+    if (noteId !== null) {
       this.reactions.set(messageId, {
         target,
-        noteId: Number(noteMatch![1]),
+        noteId,
       });
     }
     try {
@@ -457,10 +474,7 @@ export class GitlabChannel extends PollingChannelBase<GitlabCursor> {
       description,
       todo_id: commentId,
     };
-    return template.replace(/%%|%(\w+)%/g, (match, key: string) => {
-      if (match === '%%') return '%';
-      return vars[key] ?? match;
-    });
+    return renderGitlabTodoMetadata(template, vars);
   }
 
   private async createNote(

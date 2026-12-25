@@ -1,0 +1,23 @@
+# Plan 下的 Shell 授权策略
+
+[English](2026-12-03-plan-shell-approval-policy.md) | [简体中文](2026-12-03-plan-shell-approval-policy.zh-CN.md)
+
+## 问题与范围
+
+Issue #19035：规划阶段无法分类的 Shell 命令总是要求单次授权，忽略用户选择的 YOLO 或 Auto 策略。CLI 调度器与 ACP Session 都有此行为。
+
+本设计更新[原 Plan Shell 设计](2026-07-17-plan-mode-shell-routing.md)中的未知命令路由；精确单次授权仍用于人工批准路径。
+
+## 决策
+
+保持 Plan，对已判定修改状态的 Shell 命令继续拒绝。Shell 和 Monitor 的权限决策从 `planExecutionMode` 读取执行策略，缺省时使用 `prePlanMode`。YOLO 沿用正常自动批准；Auto 使用现有分类器、拒绝计数和人工回退。Default 与 Auto Edit 对未知命令保留 Plan 的单次确认。其他工具，包括计划审批和提问，保持现有 Plan 处理。
+
+显式拒绝、用户交互要求、Hooks、信任、沙箱和宿主检查仍优先。不通过修改会话模式运行命令。人工批准保留精确调用及模式版本校验；Auto 分类等待期间若捕获的 Plan 上下文改变，自动决策也必须拒绝。
+
+快照记录所选执行策略。在 Plan 内改变策略会增加审批版本并重置 Auto 拒绝计数；重新选择相同的有效策略（包括隐式使用进入 Plan 前的策略）会保留版本和计数，且不发送模式变更通知。Auto 分类结果写入拒绝计数或触发 PermissionDenied Hook 前须验证捕获的 Plan 上下文，等待 Hook 后继续处理前再次验证。Auto 的危险允许规则剥离跟随有效策略，覆盖进入 Plan、冷初始化、策略变更和退出。派生配置复制所选 Plan 策略，在离开有效 Auto 或清理前保留共享权限管理器租约；父配置处于 Plan＋Auto 时继续持有自己的规则剥离状态。
+
+## 验证
+
+Agent、worktree、子代理、外部执行器和 Workflow schema 包装层向审批状态所有者读取所选策略，覆盖退出和重新进入 Plan；普通派生配置仍保留自有属性隔离。共享权限管理器分别记录主会话及子会话的 Auto 持有者，仅在最后一个持有者释放后恢复危险规则，模式变更提示也说明该生命周期。Plan 要求的确认优先于 Auto-Edit 对 edit 形态的自动批准；PermissionRequest Hook 提供该批准时，CLI 与 ACP 都须应用其允许的权限更新。CLI 与 ACP 的工具 Hook 均继续报告会话模式 `plan`，包括执行成功和失败的事件。
+
+使用受控模型，经公开 ACP 接口复现先选 YOLO／Auto 再进入 Plan。覆盖 CLI 调度器和 ACP：YOLO 直接运行未知探索命令；Auto 到达分类器并遵循允许、拒绝和回退结果；Default 仍要求确认。修改状态的命令及显式拒绝仍阻止执行。问题和最终计划审批继续等待。验证分类期间切换模式及 Plan 内改变执行策略。执行受影响单测、构建、bundle、类型、lint 和格式检查。受控模型证据不代表真实模型或 Desktop 验收。

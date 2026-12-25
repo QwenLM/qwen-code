@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
@@ -108,7 +109,16 @@ class LoopWakeupInvocation extends BaseToolInvocation<
         reason ? ` — ${reason}` : ''
       }`;
 
-      return { llmContent, returnDisplay };
+      return {
+        ...codeModeFields(() => ({
+          id,
+          scheduled_for: scheduledFor,
+          delay_seconds: clampedDelaySeconds,
+          ...(replacedId ? { replaced_id: replacedId } : {}),
+        })),
+        llmContent,
+        returnDisplay,
+      };
     } catch (error) {
       const message = getErrorMessage(error);
       return {
@@ -124,6 +134,8 @@ export class LoopWakeupTool extends BaseDeclarativeTool<
   LoopWakeupParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'id?: string; scheduled_for?: string; delay_seconds?: number; replaced_id?: string; truncated?: boolean';
   static readonly Name = ToolNames.LOOP_WAKEUP;
 
   constructor(private readonly config: Config) {

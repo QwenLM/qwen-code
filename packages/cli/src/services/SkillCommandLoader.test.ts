@@ -14,15 +14,11 @@ import { existsSync, mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
-import {
-  buildSkillLlmContent,
-  type Config,
-  type SkillConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
   recordAutoSkillUsage: recordAutoSkillUsageMock,
 }));
 
@@ -70,7 +66,7 @@ describe('SkillCommandLoader', () => {
       getPermissionManager: vi
         .fn()
         .mockReturnValue({ addSessionAllowRule: mockAddSessionAllowRule }),
-      isTrustedFolder: vi.fn().mockReturnValue(true),
+      isExplicitlyTrustedFolder: vi.fn().mockReturnValue(true),
       // SkillCommandLoader filters via this. Default to empty so existing
       // assertions about "all skills surface" stay true; per-test cases
       // override to verify the filter behavior.
@@ -253,6 +249,7 @@ describe('SkillCommandLoader', () => {
     expect(commands[0].source).toBe('skill-dir-command');
     expect(commands[0].modelInvocable).toBe(true);
     expect(commands[0].skillDetail?.filePath).toBe(skill.filePath);
+    expect(commands[0].skillDetail).not.toHaveProperty('body');
 
     await recordAutoSkillCommandUsage(mockConfig, commands[0]);
     expect(recordAutoSkillUsageMock).toHaveBeenCalledWith('/test/project', {
@@ -346,13 +343,13 @@ describe('SkillCommandLoader', () => {
     }
 
     it('grants no session allow rules in an untrusted folder', async () => {
-      vi.mocked(mockConfig.isTrustedFolder).mockReturnValue(false);
+      vi.mocked(mockConfig.isExplicitlyTrustedFolder).mockReturnValue(false);
       await runProjectSkill();
       expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
     });
 
     it('grants them in a trusted folder — marked trust-gated for the live revocation check', async () => {
-      vi.mocked(mockConfig.isTrustedFolder).mockReturnValue(true);
+      vi.mocked(mockConfig.isExplicitlyTrustedFolder).mockReturnValue(true);
       await runProjectSkill();
       expect(mockAddSessionAllowRule).toHaveBeenCalledTimes(2);
       // Exactly `{ trustGated: true }`: suspension keys solely off the
@@ -387,6 +384,34 @@ describe('SkillCommandLoader', () => {
       type: 'submit_prompt',
       content: [{ text: makeSkillPrompt('Skill body content.') }],
     });
+  });
+
+  it('carries the MCP dependency warning on the user-invoked path (#17323 F3)', async () => {
+    // The slash path must warn exactly like the Skill tool: a dependency
+    // the canonical classifier names is unusable, and the user is told the
+    // actionable fix rather than left to hit an opaque tool-not-found.
+    const skill = makeSkill({ mcpServers: ['jira'] });
+    mockSkillManager.listSkills.mockImplementation(
+      ({ level }: { level: string }) =>
+        Promise.resolve(level === 'user' ? [skill] : []),
+    );
+    (
+      mockConfig as unknown as {
+        getMcpServerUnavailableReason: ReturnType<typeof vi.fn>;
+      }
+    ).getMcpServerUnavailableReason = vi.fn().mockReturnValue('not_allowed');
+
+    const loader = new SkillCommandLoader(mockConfig);
+    const commands = await loader.loadCommands(signal);
+    const result = await commands[0].action!(
+      { invocation: { raw: '/my-skill', args: '' } } as never,
+      '',
+    );
+
+    const text =
+      (result as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(text).toContain('configured but currently unusable');
+    expect(text).toContain('add them to mcp.allowed');
   });
 
   it('should append raw invocation when args are provided', async () => {
@@ -709,9 +734,7 @@ describe('SkillCommandLoader', () => {
     });
 
     it('registers no hooks for a project skill in an untrusted folder', async () => {
-      (mockConfig.isTrustedFolder as ReturnType<typeof vi.fn>).mockReturnValue(
-        false,
-      );
+      vi.mocked(mockConfig.isExplicitlyTrustedFolder).mockReturnValue(false);
 
       await runSkillCommand(
         makeSkill({
@@ -826,6 +849,48 @@ describe('SkillCommandLoader', () => {
       disabled = new Set<string>();
       const third = await loader.loadCommands(signal);
       expect(third.map((c) => c.name)).toEqual(['foo']);
+    });
+
+    it('reports a skill whose body cannot be read before applying side effects', async () => {
+      const skill = makeSkill({
+        level: 'user',
+        allowedTools: ['Edit'],
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Shell',
+              hooks: [{ type: 'command', command: './gate.sh' }],
+            },
+          ],
+        } as unknown as SkillConfig['hooks'],
+      });
+      Object.defineProperty(skill, 'body', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error('damaged skill body');
+        },
+      });
+      mockSkillManager.listSkills.mockImplementation(
+        ({ level }: { level: string }) =>
+          level === 'user' ? Promise.resolve([skill]) : Promise.resolve([]),
+      );
+
+      const loader = new SkillCommandLoader(mockConfig);
+      const commands = await loader.loadCommands(signal);
+      const result = await commands[0].action?.({} as CommandContext, '');
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          type: 'message',
+          messageType: 'error',
+          content: expect.stringContaining(
+            'Skill "my-skill" could not be loaded:',
+          ),
+        }),
+      );
+      expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+      expect(mockAddSessionHook).not.toHaveBeenCalled();
     });
   });
 });

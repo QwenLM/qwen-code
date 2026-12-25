@@ -10,6 +10,7 @@ import path from 'node:path';
 export default defineConfig({
   resolve: {
     alias: {
+      '@qwen-code/acp-protocol': path.resolve(__dirname, '../acp-protocol/src'),
       '@qwen-code/qwen-code-core/noFollowOpen': path.resolve(
         __dirname,
         '../core/src/utils/no-follow-open.ts',
@@ -34,6 +35,11 @@ export default defineConfig({
         __dirname,
         '../core/src/hooks/user-prompt-submit-context.ts',
       ),
+      '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js':
+        path.resolve(
+          __dirname,
+          '../core/src/utils/toolResultDisplayCompaction.ts',
+        ),
     },
   },
   test: {
@@ -45,7 +51,10 @@ export default defineConfig({
     hookTimeout: process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')
       ? 60_000
       : undefined,
-    reporters: ['default'],
+    reporters: ['default', 'junit'],
+    outputFile: {
+      junit: 'junit.xml',
+    },
     silent: true,
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',

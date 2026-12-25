@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Pass-through {@link RuntimeBindingRepository} base for test doubles, so a
@@ -31,6 +33,12 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenant, String storage,
+            String cursor, int limit) {
+        return delegate.findActiveByStorage(tenant, storage, cursor, limit);
+    }
+
+    @Override
     public void requestHarnessDrain(String tenantId, String harnessSessionId) {
         delegate.requestHarnessDrain(tenantId, harnessSessionId);
     }
@@ -38,6 +46,22 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     @Override
     public boolean isHarnessDraining(String tenantId, String harnessSessionId) {
         return delegate.isHarnessDraining(tenantId, harnessSessionId);
+    }
+
+    // The legacy-Hook fence is JDBC's: during a Harness drain with no lifecycle
+    // claim it still admits the original Hook control, where the interface
+    // default would refuse every draining admission. Delegate it so a double
+    // over a JDBC repository keeps that distinction.
+    @Override
+    public void requireHookAdmission(RuntimeScope scope, String harnessSessionId,
+            RuntimeLifecycleAuthority authority) {
+        delegate.requireHookAdmission(scope, harnessSessionId, authority);
+    }
+
+    @Override
+    public void requireHookAdmission(RuntimeProvisionRequest bindingRequest, RuntimeScope scope,
+            String harnessSessionId, RuntimeLifecycleAuthority authority) {
+        delegate.requireHookAdmission(bindingRequest, scope, harnessSessionId, authority);
     }
 
     @Override
@@ -109,6 +133,11 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
+        return delegate.findLatestForRequest(request);
+    }
+
+    @Override
     public List<RuntimeBindingRecord> findActiveByIsolationKey(RuntimeScope scope,
             String isolationKey) {
         return delegate.findActiveByIsolationKey(scope, isolationKey);
@@ -120,9 +149,20 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public Map<String, String> findActiveProvisionRequests(Collection<String> bindingIds) {
+        return delegate.findActiveProvisionRequests(bindingIds);
+    }
+
+    @Override
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
         return delegate.compareAndSet(expected, replacement);
+    }
+
+    @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready) {
+        return delegate.completeFirstLeaseRetry(expected, ready);
     }
 
     @Override

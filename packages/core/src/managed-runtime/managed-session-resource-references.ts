@@ -38,7 +38,11 @@ import {
 // tool arguments/results, replyContext and message Parts are never traversed.
 const RESOURCE_REF_PATHS: Readonly<Record<string, readonly string[]>> = {
   'managed-tool_stage': ['inputRef', 'permissionRef', 'resultRef'],
-  'managed-history_maintenance': ['requestRef', 'candidateRef'],
+  'managed-history_maintenance': [
+    'requestRef',
+    'candidateRef',
+    'modelStatsRef',
+  ],
   'managed-mcp_configuration': ['catalogRef'],
   'managed-mcp_operation': ['argsRef', 'resultRef'],
   'managed-hook_registration': ['catalogRef'],
@@ -78,6 +82,7 @@ const RESOURCE_REF_PATHS: Readonly<Record<string, readonly string[]>> = {
     'publicChildExtensionAgent.effectiveConfigRef',
     'publicChildExtensionAgent.extensionAgent.bundleRef',
     'publicChildExtensionAgent.extensionAgent.contributionsRef',
+    'publicChildExtensionAgent.extensionAgent.mcpGrants.*.catalogRef',
   ],
   'managed-action-options': [
     'definitionRef',
@@ -88,8 +93,9 @@ const RESOURCE_REF_PATHS: Readonly<Record<string, readonly string[]>> = {
     'calls.*.inputRef',
     'calls.*.definitionRef',
   ],
-  'managed-hook-plan': ['messagesRef'],
+  'managed-hook-plan': ['messagesRef', 'inputRef'],
   'managed-hook-message-chunks': ['parts.*'],
+  'managed-hook-input-chunks': ['parts.*'],
   'managed-tool-outcome-chunks': ['parts.*'],
   'managed-tool-outcome': ['manifestRef', 'envelope.capture.manifest'],
   'managed-config_install': [
@@ -187,6 +193,7 @@ export function managedSessionNestedResourceRefs(
           'publicLaunch.skillsRef',
           'publicLaunch.extensionAgent.bundleRef',
           'publicLaunch.extensionAgent.contributionsRef',
+          'publicLaunch.extensionAgent.mcpGrants.*.catalogRef',
         ]);
       } catch {
         // Remaining input schemas contain text/inline data or opaque args.
@@ -222,7 +229,11 @@ export function managedSessionNestedResourceRefs(
     ...(domain ? ['previousRecordRef'] : []),
     ...(ref.kind === 'managed-file_history' &&
     (record as Record<string, unknown>)['schemaVersion'] === 2 &&
-    (record as Record<string, unknown>)['profile'] === 'csi-files-retirement/1'
+    [
+      'csi-files-retirement/1',
+      'csi-files-retirement/2',
+      'csi-files-retirement/3',
+    ].includes(String((record as Record<string, unknown>)['profile']))
       ? [
           'preparation.intentRef',
           'preparation.invocations.*.inputRef',

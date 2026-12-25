@@ -11,7 +11,9 @@ import type {
   Message,
   PermissionRequest,
   TodoItem,
+  ToolGroupMessage,
 } from '../adapters/types';
+import type { DaemonContextMemoryDetail } from '@qwen-code/web-shell/daemon-react-sdk';
 import { CompactModeContext } from '../WebShellContexts';
 import type {
   WebShellAssistantFeedbackRating,
@@ -29,17 +31,20 @@ import {
   isCompletedAskUserQuestion,
 } from './messages/toolFormatting';
 import {
-  AssistantMessage,
   ThinkingMessage,
   type SessionContentGenerator,
 } from './messages/AssistantMessage';
+import { AssistantMessageRow } from './messages/AssistantMessageRow';
 import { SystemMessage } from './messages/SystemMessage';
 import { ToolGroup } from './messages/ToolGroup';
 import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
 import { isSummaryRunId } from './summaryRunId';
 import { PlanMessage } from './messages/PlanMessage';
 import { BtwMessage } from './messages/BtwMessage';
-import { UserShellMessage } from './messages/UserShellMessage';
+import {
+  UserShellMessage,
+  type UserShellMessageActions,
+} from './messages/UserShellMessage';
 import { InsightProgress } from './InsightProgress';
 import { InsightReady } from './InsightReady';
 import type {
@@ -47,12 +52,24 @@ import type {
   DaemonAssistantMessage,
 } from '../adapters/messageTypes';
 import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
+import { useMessageBookmarkAction } from './MessageBookmarkButton';
+import { HookStatistics } from './messages/HookStatistics';
+import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 
 interface MessageItemProps {
+  hookTurn?: HookStatisticsTurn;
   message: Message;
+  overflowKey?: object;
+  /** Owning transcript key that qualifies read-aloud playback identity. */
+  sessionKey?: string;
   pendingApproval?: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
   onShowContextDetail?: () => void;
+  /** Open a context instruction file in a read-only preview. */
+  onOpenMemoryFile?: (
+    file: DaemonContextMemoryDetail,
+    workspaceCwd: string,
+  ) => void;
   onLocateBackgroundSource?: (messageId: string, callId?: string) => boolean;
   /** Click an uploaded image in a user message to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
@@ -60,10 +77,12 @@ interface MessageItemProps {
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
   onToolResultOpen?: (itemId: string) => void;
   onInsightReportOpen?: (path: string) => void;
+  userShellActions?: UserShellMessageActions;
   workspaceCwd?: string;
   showRetryHint?: boolean;
   onRetryClick?: () => void;
   sendFailed?: boolean;
+  sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
   /**
    * Open the in-place editor for this user message. Return `true` when a host
@@ -95,6 +114,7 @@ interface MessageItemProps {
     rating: WebShellAssistantFeedbackRating | null,
   ) => void;
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   assistantTurnFooterInfo?: WebShellAssistantTurnFooterRenderInfo;
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
@@ -103,18 +123,23 @@ interface MessageItemProps {
 
 export const MessageItem = memo(function MessageItem({
   message,
+  overflowKey,
+  sessionKey,
   pendingApproval,
   onShowContextDetail,
+  onOpenMemoryFile,
   onLocateBackgroundSource,
   onImagePreview,
   onAttachmentPreview,
   onTurnOutputOpen,
   onToolResultOpen,
   onInsightReportOpen,
+  userShellActions,
   workspaceCwd,
   showRetryHint = false,
   onRetryClick,
   sendFailed = false,
+  sendFailedStatus,
   onRetrySend,
   onEditUserMessage,
   onDeleteMessage,
@@ -123,6 +148,7 @@ export const MessageItem = memo(function MessageItem({
   onBranchSession,
   branchRecordId,
   showAssistantActions = false,
+  hookTurn,
   assistantFooterAlwaysVisible = false,
   showAssistantBranch = false,
   assistantFeedbackTurnId,
@@ -130,6 +156,7 @@ export const MessageItem = memo(function MessageItem({
   assistantFeedbackRating,
   onAssistantFeedbackRate,
   isLocateFlashing = false,
+  expandOnSearch,
   assistantTurnFooterInfo,
   turnSources,
   onSourceOpen,
@@ -196,23 +223,35 @@ export const MessageItem = memo(function MessageItem({
   const questionAnswer = questionTool
     ? getQuestionAnswerResult(questionTool)
     : null;
+  const answerTimestamp = questionAnswer
+    ? (questionTool?.answerTimestamp ?? questionTool?.endTime)
+    : undefined;
   const isUserStyled =
     !!questionAnswer ||
     message.role === 'user' ||
     (message.role === 'system' &&
       message.source === 'mid_turn_message_injected');
   const openTurnCalls = useOpenTurnCalls();
+  const bookmarkAction = useMessageBookmarkAction(
+    message,
+    !sendFailed && !editingUserMessage,
+  );
   const body = ((): ReactElement | null => {
     switch (message.role) {
       case 'user':
         return (
           <UserMessage
             content={message.content}
+            overflowKey={overflowKey ?? message}
+            measureBeforePaint={!!overflowKey}
+            source={message.source}
             images={message.images}
             files={message.files}
             inputAnnotations={message.inputAnnotations}
             isLocateFlashing={isLocateFlashing}
+            expandOnSearch={expandOnSearch}
             sendFailed={sendFailed}
+            sendFailedStatus={sendFailedStatus}
             onRetrySend={onRetrySend}
             editing={editingUserMessage}
             submittingEdit={submittingUserMessageEdit}
@@ -221,11 +260,18 @@ export const MessageItem = memo(function MessageItem({
             onImagePreview={onImagePreview}
             onAttachmentPreview={onAttachmentPreview}
             author={message.author}
+            sentFrom={message.sentFrom}
+            sentTo={message.agentMessage?.sentTo}
           />
         );
       case 'assistant':
         return (
-          <AssistantMessage
+          <AssistantMessageRow
+            messageId={message.id}
+            sessionKey={sessionKey}
+            sourceRecordIds={message.sourceRecordIds}
+            segmentId={message.segmentId}
+            hookTurn={hookTurn}
             content={message.content}
             author={message.author}
             agentMessage={message.agentMessage}
@@ -250,6 +296,7 @@ export const MessageItem = memo(function MessageItem({
             content={message.content}
             author={message.author}
             isStreaming={message.isStreaming}
+            fromSubagent={message.parentToolCallId !== undefined}
             timestamp={message.timestamp}
             isLocateFlashing={isLocateFlashing}
             generateContent={generateContent}
@@ -277,6 +324,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <ToolGroup
             tools={message.tools}
+            sourceRecordIds={message.sourceRecordIds}
             onTurnOutputOpen={onTurnOutputOpen}
             onToolResultOpen={onToolResultOpen}
             thoughts={message.thoughts}
@@ -305,6 +353,7 @@ export const MessageItem = memo(function MessageItem({
             images={message.images}
             files={message.files}
             onShowContextDetail={onShowContextDetail}
+            onOpenMemoryFile={onOpenMemoryFile}
             onLocateBackgroundSource={onLocateBackgroundSource}
             onImagePreview={onImagePreview}
             onAttachmentPreview={onAttachmentPreview}
@@ -314,7 +363,22 @@ export const MessageItem = memo(function MessageItem({
         );
       case 'user_shell':
         return (
-          <UserShellMessage command={message.command} output={message.output} />
+          <UserShellMessage
+            command={message.command}
+            output={message.output}
+            status={message.status}
+            exitCode={message.exitCode}
+            signal={message.signal}
+            aborted={message.aborted}
+            timedOut={message.timedOut}
+            truncated={message.truncated}
+            durationMs={message.durationMs}
+            cwd={message.cwd}
+            originatorClientId={message.originatorClientId}
+            executionId={message.executionId}
+            error={message.error}
+            actions={userShellActions}
+          />
         );
       case 'btw':
         return (
@@ -386,6 +450,11 @@ export const MessageItem = memo(function MessageItem({
   const selectableSafeBody = (
     <div data-user-selectable="true" style={{ display: 'contents' }}>
       {safeBody}
+      {hookTurn && message.role !== 'assistant' && (
+        <div className="flex items-center pb-6 empty:hidden">
+          <HookStatistics turn={hookTurn} />
+        </div>
+      )}
     </div>
   );
 
@@ -417,7 +486,7 @@ export const MessageItem = memo(function MessageItem({
       : undefined;
   return (
     <MessageTimestamp
-      timestamp={message.timestamp}
+      timestamp={answerTimestamp ?? message.timestamp}
       hideTimestamp={
         message.role === 'system' &&
         (message.source === 'background_task_completed' ||
@@ -444,6 +513,7 @@ export const MessageItem = memo(function MessageItem({
           : undefined
       }
       turnCallsTitle={t('turnCalls.open')}
+      trailingAction={bookmarkAction}
     >
       {selectableSafeBody}
     </MessageTimestamp>
@@ -481,18 +551,22 @@ function areMessageItemPropsEqual(
   prev: MessageItemProps,
   next: MessageItemProps,
 ): boolean {
+  if (prev.overflowKey !== next.overflowKey) return false;
   if (prev.pendingApproval?.id !== next.pendingApproval?.id) return false;
   if (prev.onShowContextDetail !== next.onShowContextDetail) return false;
+  if (prev.onOpenMemoryFile !== next.onOpenMemoryFile) return false;
   if (prev.onLocateBackgroundSource !== next.onLocateBackgroundSource)
     return false;
   if (prev.onImagePreview !== next.onImagePreview) return false;
   if (prev.onAttachmentPreview !== next.onAttachmentPreview) return false;
   if (prev.onTurnOutputOpen !== next.onTurnOutputOpen) return false;
   if (prev.onToolResultOpen !== next.onToolResultOpen) return false;
+  if (prev.userShellActions !== next.userShellActions) return false;
   if (prev.workspaceCwd !== next.workspaceCwd) return false;
   if (prev.showRetryHint !== next.showRetryHint) return false;
   if (prev.onRetryClick !== next.onRetryClick) return false;
   if (prev.sendFailed !== next.sendFailed) return false;
+  if (prev.sendFailedStatus !== next.sendFailedStatus) return false;
   if (prev.onRetrySend !== next.onRetrySend) return false;
   if (prev.onEditUserMessage !== next.onEditUserMessage) return false;
   if (prev.onDeleteMessage !== next.onDeleteMessage) return false;
@@ -503,6 +577,12 @@ function areMessageItemPropsEqual(
   if (prev.onBranchSession !== next.onBranchSession) return false;
   if (prev.branchRecordId !== next.branchRecordId) return false;
   if (prev.showAssistantActions !== next.showAssistantActions) return false;
+  if (
+    prev.hookTurn?.sessionId !== next.hookTurn?.sessionId ||
+    prev.hookTurn?.promptId !== next.hookTurn?.promptId ||
+    prev.hookTurn?.recordId !== next.hookTurn?.recordId
+  )
+    return false;
   if (prev.assistantFooterAlwaysVisible !== next.assistantFooterAlwaysVisible)
     return false;
   if (prev.showAssistantBranch !== next.showAssistantBranch) return false;
@@ -515,6 +595,7 @@ function areMessageItemPropsEqual(
   if (prev.onAssistantFeedbackRate !== next.onAssistantFeedbackRate)
     return false;
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
+  if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
   if (
     prev.turnSources !== next.turnSources ||
@@ -570,6 +651,25 @@ function agentMessagesEqual(
   );
 }
 
+function stableFilesEqual(
+  prev: Extract<Message, { role: 'user' }>['files'] | undefined,
+  next: Extract<Message, { role: 'user' }>['files'] | undefined,
+): boolean {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  return prev.every((file, index) => {
+    const other = next[index];
+    return (
+      other !== undefined &&
+      file.name === other.name &&
+      file.mimeType === other.mimeType &&
+      file.text === other.text &&
+      file.attachmentId === other.attachmentId &&
+      file.data === other.data
+    );
+  });
+}
+
 function areMessagesEqual(prev: Message, next: Message): boolean {
   if (prev === next) return true;
   if (prev.id !== next.id || prev.role !== next.role) return false;
@@ -585,11 +685,13 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         next.role === 'user' &&
         prev.content === next.content &&
         prev.source === next.source &&
-        stableImagesEqual(prev.images, next.images)
+        stableImagesEqual(prev.images, next.images) &&
+        stableFilesEqual(prev.files, next.files)
       );
     case 'assistant':
       return (
         next.role === 'assistant' &&
+        stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)
@@ -598,7 +700,8 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
       return (
         next.role === 'thinking' &&
         prev.content === next.content &&
-        prev.isStreaming === next.isStreaming
+        prev.isStreaming === next.isStreaming &&
+        prev.parentToolCallId === next.parentToolCallId
       );
     case 'system':
       return (
@@ -615,7 +718,17 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         next.role === 'user_shell' &&
         prev.command === next.command &&
         prev.output === next.output &&
-        prev.cwd === next.cwd
+        prev.cwd === next.cwd &&
+        prev.status === next.status &&
+        prev.exitCode === next.exitCode &&
+        prev.signal === next.signal &&
+        prev.aborted === next.aborted &&
+        prev.timedOut === next.timedOut &&
+        prev.truncated === next.truncated &&
+        prev.durationMs === next.durationMs &&
+        prev.originatorClientId === next.originatorClientId &&
+        prev.executionId === next.executionId &&
+        prev.error === next.error
       );
     case 'btw':
       return (
@@ -681,6 +794,7 @@ function areToolCallsEqual(
     prev.kind === next.kind &&
     prev.startTime === next.startTime &&
     prev.endTime === next.endTime &&
+    prev.answerTimestamp === next.answerTimestamp &&
     prev.subContent === next.subContent &&
     stableJson(prev.args) === stableJson(next.args) &&
     stableJson(prev.rawOutput) === stableJson(next.rawOutput) &&
@@ -693,28 +807,18 @@ function areToolCallsEqual(
 }
 
 function areToolGroupThoughtsEqual(
-  prev:
-    | Array<{
-        content: string;
-        isStreaming?: boolean;
-        beforeToolCallId?: string;
-      }>
-    | undefined,
-  next:
-    | Array<{
-        content: string;
-        isStreaming?: boolean;
-        beforeToolCallId?: string;
-      }>
-    | undefined,
+  prev: ToolGroupMessage['thoughts'],
+  next: ToolGroupMessage['thoughts'],
 ): boolean {
   if (prev === next) return true;
   if (!prev || !next || prev.length !== next.length) return false;
   return prev.every(
     (thought, index) =>
+      thought.id === next[index]?.id &&
       thought.content === next[index]?.content &&
       thought.isStreaming === next[index]?.isStreaming &&
-      thought.beforeToolCallId === next[index]?.beforeToolCallId,
+      thought.beforeToolCallId === next[index]?.beforeToolCallId &&
+      thought.parentToolCallId === next[index]?.parentToolCallId,
   );
 }
 
@@ -730,13 +834,28 @@ function areToolListsEqual(
 const jsonCache = new WeakMap<object, string>();
 
 function stableImagesEqual(
-  a: Array<{ data: string; mimeType: string }> | undefined,
-  b: Array<{ data: string; mimeType: string }> | undefined,
+  a:
+    | Array<{
+        data: string;
+        mimeType: string;
+        attachmentId?: string;
+      }>
+    | undefined,
+  b:
+    | Array<{
+        data: string;
+        mimeType: string;
+        attachmentId?: string;
+      }>
+    | undefined,
 ): boolean {
   if (a === b) return true;
   if (!a || !b || a.length !== b.length) return false;
   return a.every(
-    (img, i) => img.data === b[i].data && img.mimeType === b[i].mimeType,
+    (img, i) =>
+      img.data === b[i].data &&
+      img.mimeType === b[i].mimeType &&
+      img.attachmentId === b[i].attachmentId,
   );
 }
 

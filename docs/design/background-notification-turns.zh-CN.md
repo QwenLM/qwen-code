@@ -2,13 +2,21 @@
 
 [English](background-notification-turns.md) | [简体中文](background-notification-turns.zh-CN.md)
 
+## 实时回放合并 — 已合入
+
+**已合入：** [PR #17862](https://github.com/QwenLM/qwen-code/pull/17862)，squash 提交为 [`48ff083de4e5c328598293d4d86c13014dd73357`](https://github.com/QwenLM/qwen-code/commit/48ff083de4e5c328598293d4d86c13014dd73357)。来自同一后台执行的兼容消息与思考 chunk 现在会在 live journal 中合并。合并边界是完整规范化后的 background-turn 描述符：不同描述符、非法描述符和未知扩展字段都保持离散，避免后一个 chunk 的 metadata 替换较早的可选归属信息。
+
+[真实 HTTP 与完整 CI 补充报告](https://github.com/QwenLM/qwen-code/pull/17862#issuecomment-7028422487)报告 150 条脚本断言，覆盖独立编译的 base/head 回放对照、五个被杀死的生产守卫变异，以及真实 daemon 的 full/summary `/load` 检查；完整描述符一直保留到终态 compaction 后。同目录的 `compactionEngine.test.ts` 单测文件通过 152/152。[引擎与身份变异账本](https://github.com/QwenLM/qwen-code/pull/17862#issuecomment-7027993738)另报告 186 条脚本断言通过。二者范围重叠且夹具不同，不能相加当成互不重复的覆盖量。journal 上限和自适应预算策略没有移除，默认上限对照仍会报告截断。
+
+**延期事项（已关闭）：** base 已有的终态 slot 路径曾跨不同 background-turn 身份合并并丢失较早的 metadata，该行为未包含在本改动中。[issue #17914](https://github.com/QwenLM/qwen-code/issues/17914)、[原始非阻塞评审线程](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4637214828)和[关联该 issue 的线程回复](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4639238655)共同跟踪了这项独立工作。此后 [PR #21848](https://github.com/QwenLM/qwen-code/pull/21848) 让终态路径按与实时路径相同的身份拆分，把无法建模的描述符保留为原始事件，并在原始块或回合切换处关闭子代理已打开的槽位，两条回放路径由此保持一致。
+
 ## 问题
 
 后台结果会进入 Session 队列，但处理结果的自动执行没有进入 bridge 的 prompt 生命周期。通知可能在前一个 RPC 的终态事件发布前继承其 prompt ID，后续输出又丢失外层 prompt ID，live-state 则在实际执行期间报告空闲。因此，用户插入的消息可能被提升为中断当前执行的新 prompt。原有用户输入和停止路径还会丢弃排队中的结果。
 
 ## 行为
 
-后台子智能体保留发起它的执行 ID 和工具调用 ID。如果结果属于当前正在执行的 turn，就在模型的安全边界从同一个通知队列中消费，此后不会再触发重复的自动 turn。其他执行活跃时，来自更早 turn 的结果继续等待。任务完成的展示独立于结果消费。空闲时，每条结果启动一次使用共享会话历史的独立自动执行。
+后台任务保留用于归属结果的标识。任何来源 turn 与当前正在执行的 turn 相同的结果，都会在模型的安全边界从同一个通知队列中消费，此后不会再触发重复的自动 turn。其他执行活跃时，来自更早 turn 的结果继续等待。任务完成的展示独立于结果消费。空闲时，每条结果启动一次使用共享会话历史的独立自动执行。
 
 自动执行期间发送的用户输入使用现有 mid-turn 队列。在执行结束边界到达的输入，会在最终边界前消费，或通过现有用户 prompt 路径提升为后续执行。显式停止取消当前执行，并暂停通知消费，直到新的用户 prompt 开始执行；待处理结果会保留。
 
@@ -34,7 +42,7 @@ Session 负责通知消费，bridge 负责传输层执行状态的可见性。�
 
 ## 决策
 
-用户消息与模型执行 ID 是不同概念：mid-turn 指导是当前执行中的真实用户消息。后台任务活动与主模型执行也是独立状态；仅有排队或仍在运行的任务不会使 hasActivePrompt 变为 true。Shell、monitor 和 workflow 通知共用自动执行生命周期；同执行注入仅适用于带来源元数据的子智能体。旧数据缺少来源元数据时，回退到排队自动投递，不猜测其是否属于当前 turn。bridge 重启后若子进程仍存活，可靠恢复必须使用现有 load/运行时快照路径，不能仅凭历史启动记录推断正在运行。
+用户消息与模型执行 ID 是不同概念：mid-turn 指导是当前执行中的真实用户消息。后台任务活动与主模型执行也是独立状态；仅有排队或仍在运行的任务不会使 hasActivePrompt 变为 true。Shell、monitor 和 workflow 通知共用自动执行生命周期；同执行注入适用于来源 turn 等于当前 turn 的所有通知（agent、shell、monitor、workflow），缺少来源元数据时仍回退到排队自动投递，不猜测其是否属于当前 turn。bridge 重启后若子进程仍存活，可靠恢复必须使用现有 load/运行时快照路径，不能仅凭历史启动记录推断正在运行。
 
 ## 对话展示
 
@@ -68,7 +76,7 @@ Review 修复确保折叠时保留仅被被动任务完成标记分隔的所有�
 
 同 turn 消费在保留结果之前加入待发送的队列溢出摘要，并进行记录；取消时保留组合后的输入。展示失败不会丢弃模型输入。Web Shell 只对带任务 ID 的通知去重，因此独立的队列丢弃诊断仍然可见。后台准入在等待前序终态之前和之后都检查 worktree 重置屏障；所有权转移后，存活的旧 session 不能启动自动执行。
 
-在 RPC 与后台执行交接期间，取消及共享的插入消息队列归属于活跃 RPC。只有后台执行时，它仍可使用已准入的执行 ID 消费插入消息并申请 Todo Stop Guard 续跑。非 daemon ACP host 对不支持的准入方法返回 JSON-RPC method-not-found，保留现有兼容降级。前台回复收集器排除后台状态文案及所有带后台执行标记的文本块；自动执行的终态不会结束其他消费端的主 prompt。Web Shell 暂存提前到达的终态，待 prompt 准入响应确认归属后再结算；旧终态只跳过执行收尾，仍保留其转录错误。
+在 RPC 与后台执行交接期间，取消及共享的插入消息队列归属于活跃 RPC。只有后台执行时，它仍可使用已准入的执行 ID 消费插入消息。非 daemon ACP host 对不支持的准入方法返回 JSON-RPC method-not-found，保留现有兼容降级。前台回复收集器排除后台状态文案及所有带后台执行标记的文本块；自动执行的终态不会结束其他消费端的主 prompt。Web Shell 暂存提前到达的终态，待 prompt 准入响应确认归属后再结算；旧终态只跳过执行收尾，仍保留其转录错误。
 
 Qwen Live 在只有自动执行活跃时，将转交任务排为前台 prompt，因为其任务回执需要对应的前台终态。它同时从 create/attach 快照和实时事件初始化这一区分。Web Shell 仍允许在自动执行期间插入消息。
 

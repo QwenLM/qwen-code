@@ -14,7 +14,7 @@ import {
 export interface OpenTuiRestoredDraft {
   readonly modelText: string;
   readonly displayText: string;
-  readonly submittedPrompt: string;
+  readonly submittedPrompt?: string;
   readonly humanInput?: HumanPromptInput;
   readonly hasUnknownInput: boolean;
   readonly pasteExpansions?: ReadonlyMap<string, string>;
@@ -46,7 +46,7 @@ export function restoreInputSubmissions(
       : {
           modelText: entry.text,
           displayText: entry.displayText ?? entry.text,
-          submittedPrompt: entry.submittedPrompt ?? entry.text,
+          submittedPrompt: entry.submittedPrompt,
           humanInput: entry.humanInput,
           hasUnknownInput: entry.hasUnknownInput ?? !entry.humanInput,
           pasteExpansions: entry.pasteExpansions,
@@ -66,9 +66,11 @@ export function restoreInputSubmissions(
   const humanTexts = drafts.flatMap((draft) =>
     draft.humanInput ? [draft.humanInput.text] : [],
   );
-  const submittedPrompt = drafts
-    .map((draft) => draft.submittedPrompt)
-    .join(separator);
+  const submittedPrompt = drafts.every(
+    (draft) => draft.submittedPrompt !== undefined,
+  )
+    ? drafts.map((draft) => draft.submittedPrompt!).join(separator)
+    : undefined;
   let hasFramedPaste = false;
   const framingSuffix = `\n${CLIPBOARD_PASTE_FRAMING}`;
   const modelText = drafts
@@ -88,12 +90,12 @@ export function restoreInputSubmissions(
   return {
     text: displayText,
     imagePaths: entries.flatMap((entry) => entry.imagePaths ?? []),
-    submittedPrompt,
+    ...(submittedPrompt !== undefined ? { submittedPrompt } : {}),
     deferUntilIdle: entries.every((entry) => entry.deferUntilIdle),
     restoredDraft: {
       displayText,
       modelText: hasFramedPaste ? modelText + framingSuffix : modelText,
-      submittedPrompt,
+      ...(submittedPrompt !== undefined ? { submittedPrompt } : {}),
       hasUnknownInput: drafts.some((draft) => draft.hasUnknownInput),
       ...(humanTexts.length
         ? { humanInput: { text: humanTexts.join(separator) } }
@@ -118,5 +120,38 @@ export interface OpenTuiComposerHandle {
   setText(text: string): void;
   cancelTurn?(): void;
   submitDraft?(text: string): Promise<void>;
+  /** Puts a prompt back ahead of whatever the composer holds. */
+  restoreSubmission?(submission: OpenTuiInputSubmission): void;
   invalidateImportedInput?(): void;
+}
+
+/**
+ * The entry's hold on the composer. When a dialog replaces the composer, a
+ * returned prompt waits here until the next mount. Live previews keep it mounted.
+ */
+export interface OpenTuiComposerSlot {
+  current: OpenTuiComposerHandle | null;
+  returned?: OpenTuiInputSubmission;
+}
+
+/** Puts a prompt back in the composer, or keeps it until one mounts. */
+export function returnToComposer(
+  slot: OpenTuiComposerSlot,
+  submission: OpenTuiInputSubmission,
+  options?: { unmounting?: boolean },
+): void {
+  // A composer about to unmount would lose what it was handed, so the text
+  // waits for the next mount instead.
+  const restore = options?.unmounting
+    ? undefined
+    : slot.current?.restoreSubmission;
+  if (restore) {
+    restore(submission);
+    return;
+  }
+  // Each prompt goes back ahead of what came back before it, as it does in a
+  // mounted composer.
+  slot.returned = slot.returned
+    ? restoreInputSubmissions([submission, slot.returned], '\n')
+    : submission;
 }

@@ -4,8 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
-import { parse, stringify } from './yaml-parser.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse, sanitizeValue, stringify } from './yaml-parser.js';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('./debugLogger.js', () => ({
+  createDebugLogger: () => ({ warn }),
+}));
+vi.mock('yaml', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('yaml')>();
+  return { ...actual, parseDocument: vi.fn(actual.parseDocument) };
+});
 
 describe('yaml-parser', () => {
   describe('parse', () => {
@@ -120,6 +129,114 @@ describe('yaml-parser', () => {
       expect(Object.getPrototypeOf(result)).toBeNull();
     });
 
+    it('should read a quoted scalar or a comment in the fallback as the full parse does', () => {
+      // Unclosed flow forces the fallback. Its values are split off a line
+      // as text, so a single-quoted value used to keep its quotes and a
+      // comment stayed in the value.
+      const input = [
+        "single: 'jira, confluence'",
+        'double: "jira" # note',
+        'comment: jira # note',
+        'typed: true # note',
+        'none: # note',
+        'list:',
+        "  - 'jira'",
+        '  - "confluence" # note',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['single']).toBe('jira, confluence');
+      expect(result['double']).toBe('jira');
+      expect(result['comment']).toBe('jira');
+      expect(result['typed']).toBe(true);
+      expect(result['none']).toBe('');
+      expect(result['list']).toEqual(['jira', 'confluence']);
+    });
+
+    it('should hand a flow collection over as written in the fallback', () => {
+      // The callers that accept one decode it themselves, and their parser
+      // reads a comment after it for what it is — whatever stands before
+      // the collection, and whatever a quoted item holds (#17323 R18-1).
+      const input = [
+        'servers: ["jira #1", confluence] # note',
+        "mapping: {a: 'x # y'} # note",
+        'escaped: ["a \\" # b", c] # note',
+        'anchored item: [&a "jira #1", confluence] # note',
+        'tagged: !!seq [jira] # note',
+        'quoted: "a \\" # b" # note',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['servers']).toBe('["jira #1", confluence] # note');
+      expect(result['mapping']).toBe("{a: 'x # y'} # note");
+      expect(result['escaped']).toBe('["a \\" # b", c] # note');
+      expect(result['anchored item']).toBe('[&a "jira #1", confluence] # note');
+      expect(result['tagged']).toBe('!!seq [jira] # note');
+      expect(result['quoted']).toBe('a " # b');
+    });
+
+    it('should not stall on a run of anchor characters in the fallback', () => {
+      // #17323 R21-1: the guard that keeps an anchored flow collection as
+      // text must not let the engine partition a run of `&` in every way
+      // once no bracket follows — the old shape needed seconds for
+      // thirty of them.
+      const run = '&'.repeat(30);
+      const started = performance.now();
+      const result = parse(`broken: [unclosed\nnote: ${run}\n`);
+      expect(result['broken']).toBe('[unclosed');
+      expect(performance.now() - started).toBeLessThan(2000);
+    });
+
+    it('should cut a comment after a plain value that holds a quote', () => {
+      // #17323 R18-1: a plain value is read by the YAML parser, so an
+      // apostrophe in it is a character of the value wherever it stands.
+      // A flow collection is handed over as written, comment included.
+      const input = [
+        "plain: Don't use this # it's broken",
+        `feet: 5'11" # note`,
+        "team: [jira, o'brien] # note",
+        "quoted item: [jira, 'o''brien #1'] # note",
+        "after a comma: lists a, 'b and c # note",
+        "after a colon: it's: 'late # note",
+        'anchored: &a [x, y] # note',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['plain']).toBe("Don't use this");
+      expect(result['feet']).toBe(`5'11"`);
+      expect(result['team']).toBe("[jira, o'brien] # note");
+      expect(result['quoted item']).toBe("[jira, 'o''brien #1'] # note");
+      expect(result['after a comma']).toBe("lists a, 'b and c");
+      expect(result['after a colon']).toBe("it's: 'late");
+      expect(result['anchored']).toBe('&a [x, y] # note');
+    });
+
+    it('should keep a value the fallback cannot decode as written', () => {
+      const input = [
+        "unclosed: 'jira",
+        "unclosed comment: 'jira # note",
+        "inner: it's",
+        'hash: a#b',
+        'regex: "^\\d+$"',
+        // #17323 R21-10: a `#` inside the closed scalar is data; only one
+        // after it would be a comment.
+        'regex comment: "matches \\d # tokens"',
+        // A block scalar's content is on the lines after its header.
+        'block: |',
+        'folded: >- # note',
+        'broken: [unclosed',
+      ].join('\n');
+      const result = parse(input);
+      expect(result['unclosed']).toBe("'jira");
+      expect(result['unclosed comment']).toBe("'jira");
+      expect(result['inner']).toBe("it's");
+      expect(result['hash']).toBe('a#b');
+      expect(result['regex']).toBe('^\\d+$');
+      expect(result['regex comment']).toBe('matches \\d # tokens');
+      expect(result['block']).toBe('|');
+      expect(result['folded']).toBe('>-');
+    });
+
     it('should handle empty input gracefully', () => {
       const result = parse('');
       expect(result).toEqual({});
@@ -154,6 +271,245 @@ describe('yaml-parser', () => {
       expect(metadata['note']).toBe('hello');
       expect(Object.getPrototypeOf(metadata)).toBeNull();
     });
+  });
+
+  describe('positive raw cache', () => {
+    let parseCached: typeof parse;
+    let documentCalls: () => number;
+    let conversionCalls: () => number;
+
+    beforeEach(async () => {
+      vi.resetModules();
+      vi.clearAllMocks();
+      vi.stubEnv('LOG_TOKENS', '');
+      vi.stubEnv('LOG_STREAM', '');
+      const yaml = await import('yaml');
+      const documents = vi.spyOn(yaml, 'parseDocument');
+      const conversions = vi.spyOn(yaml.Document.prototype, 'toJS');
+      documentCalls = () => documents.mock.calls.length;
+      conversionCalls = () => conversions.mock.calls.length;
+      ({ parse: parseCached } = await import('./yaml-parser.js'));
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+
+    it('reuses parsing while returning independent sanitized records and arrays', () => {
+      const input =
+        'source: &source {items: [one, null, two]}\ncopy: *source\n' +
+        'hooks: {pre: [{command: original}]}\n__proto__: {marker: safe}';
+      const first = parseCached(input);
+      const source = first['source'] as Record<string, unknown>;
+      (source['items'] as string[]).push('changed');
+      const hooks = first['hooks'] as Record<string, unknown>;
+      (hooks['pre'] as Array<Record<string, unknown>>)[0]!['command'] =
+        'changed';
+      (first['__proto__'] as Record<string, unknown>)['marker'] = 'changed';
+
+      const second = parseCached(input);
+      expect(second).toEqual({
+        source: { items: ['one', 'two'] },
+        copy: { items: ['one', 'two'] },
+        hooks: { pre: [{ command: 'original' }] },
+        ['__proto__']: { marker: 'safe' },
+      });
+      expect(first).not.toBe(second);
+      for (const key of ['source', 'copy', 'hooks', '__proto__']) {
+        expect(first[key]).not.toBe(second[key]);
+        expect(Object.getPrototypeOf(second[key])).toBeNull();
+      }
+      expect(Object.getPrototypeOf(second)).toBeNull();
+      expect((first['copy'] as Record<string, unknown>)['items']).toEqual([
+        'one',
+        'two',
+      ]);
+      expect(documentCalls()).toBe(1);
+      expect(conversionCalls()).toBe(1);
+    });
+
+    it('keeps typed value coercion on cache hits', () => {
+      const input =
+        'date: !!timestamp 2024-01-01\nbytes: !!binary aGVsbG8=\n' +
+        'set: !!set {one: null, two: null}\n' +
+        'pairs: !!omap [{one: 1}, {two: 2}]';
+      const first = parseCached(input);
+      const second = parseCached(input);
+      expect(second).toEqual({
+        date: '2024-01-01T00:00:00.000Z',
+        bytes: 'hello',
+        set: {},
+        pairs: {},
+      });
+      expect(second['set']).not.toBe(first['set']);
+      expect(Object.getPrototypeOf(second['set'])).toBeNull();
+      expect(documentCalls()).toBe(1);
+      expect(conversionCalls()).toBe(1);
+    });
+
+    it('keys entries by the complete input text', () => {
+      const inputs = [
+        'name: exact\n',
+        'name: exact\r\n',
+        '# comment\nname: exact\n',
+        'name: "exact"\n',
+        '\uFEFFname: exact\n',
+      ];
+      for (const input of inputs) {
+        expect(parseCached(input)).toEqual({ name: 'exact' });
+        expect(parseCached(input)).toEqual({ name: 'exact' });
+      }
+      expect(documentCalls()).toBe(inputs.length);
+      expect(conversionCalls()).toBe(inputs.length);
+    });
+
+    it('bounds input length in UTF-16 code units and bypasses oversized input', () => {
+      const prefix = 'name: ';
+      const input = prefix + '😀'.repeat((16_384 - prefix.length) / 2);
+      expect(input.length).toBe(16_384);
+      expect(parseCached(input)).toEqual(parseCached(input));
+      expect(documentCalls()).toBe(1);
+      expect(conversionCalls()).toBe(1);
+      const oversized = input + 'x';
+      expect(parseCached(oversized)).toEqual(parseCached(oversized));
+      expect(documentCalls()).toBe(1);
+      expect(conversionCalls()).toBe(3);
+    });
+
+    it('evicts the oldest of 256 entries without refreshing hits', () => {
+      const inputs = Array.from({ length: 256 }, (_, i) => `name: fifo-${i}`);
+      for (const input of inputs) parseCached(input);
+      parseCached(inputs[0]!);
+      parseCached('name: fifo-256');
+      expect(documentCalls()).toBe(257);
+      parseCached(inputs[0]!);
+      expect(documentCalls()).toBe(258);
+      parseCached(inputs[255]!);
+      expect(documentCalls()).toBe(258);
+    });
+
+    it.each([
+      ['collection', '? [one, two]\n: value'],
+      ['alias', 'source: &key [one, two]\n? *key\n: value'],
+      ['timestamp', '? !!timestamp 2024-01-01\n: value'],
+      ['binary', '? !!binary aGVsbG8=\n: value'],
+    ])(
+      'preserves the conversion warning for %s keys on every call',
+      (_, input) => {
+        const warnings = vi
+          .spyOn(process, 'emitWarning')
+          .mockImplementation(() => {});
+        expect(parseCached(input)).toEqual(parseCached(input));
+        expect(warnings).toHaveBeenCalledTimes(2);
+        for (const [warning] of warnings.mock.calls) {
+          expect(String(warning)).toContain('Keys with collection values');
+        }
+        expect(warn).not.toHaveBeenCalled();
+        expect(documentCalls()).toBe(2);
+        expect(conversionCalls()).toBe(2);
+      },
+    );
+
+    it('preserves document warnings on every call', () => {
+      const warnings = vi
+        .spyOn(process, 'emitWarning')
+        .mockImplementation(() => {});
+      const input = 'name: !unknown value';
+      expect(parseCached(input)).toEqual(parseCached(input));
+      expect(warnings).toHaveBeenCalledTimes(2);
+      for (const [warning] of warnings.mock.calls) {
+        expect(warning).toMatchObject({ code: 'TAG_RESOLVE_FAILED' });
+      }
+      expect(warn).not.toHaveBeenCalled();
+      expect(documentCalls()).toBe(2);
+    });
+
+    it.each([
+      ['syntax', 'name: fallback\nbroken: [unclosed'],
+      ['duplicate key', 'name: first\nname: second'],
+      ['multiple documents', 'name: first\n---\nname: second'],
+      ['cycle', 'name: cycle\nloop: &loop {self: *loop}'],
+      [
+        'excessive aliases',
+        'a: &a [x,x,x,x,x,x,x,x,x,x]\n' +
+          'b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\n' +
+          'c: [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]',
+      ],
+      ['scalar', 'plain'],
+      ['array', '[one, two]'],
+      ['null', 'null'],
+      ['empty', ''],
+    ])('does not cache %s fallback results', (_, input) => {
+      const first = parseCached(input);
+      const second = parseCached(input);
+      expect(second).toEqual(first);
+      expect(second).not.toBe(first);
+      expect(Object.getPrototypeOf(second)).toBeNull();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(documentCalls()).toBe(2);
+    });
+
+    it.each([
+      ['LOG_TOKENS', '1', 'log'],
+      ['LOG_TOKENS', '0', 'log'],
+      ['LOG_STREAM', '1', 'dir'],
+      ['LOG_STREAM', '0', 'dir'],
+    ] as const)(
+      'preserves one original parse for %s=%s',
+      async (flag, value, method) => {
+        const yaml = await import('yaml');
+        const output = vi.spyOn(console, method).mockImplementation(() => {});
+        const warnings = vi
+          .spyOn(process, 'emitWarning')
+          .mockImplementation(() => {});
+        const input = 'name: debug\nmetadata: {items: [one, null]}';
+        const expected = parseCached(input);
+        parseCached(input);
+        expect(documentCalls()).toBe(1);
+        expect(conversionCalls()).toBe(1);
+        vi.stubEnv(flag, value);
+        for (const text of [input, '? [one, two]\n: value']) {
+          output.mockClear();
+          warnings.mockClear();
+          const original = sanitizeValue(
+            yaml.parse(text, {
+              schema: 'core',
+              customTags: (tags) =>
+                tags.filter((tag) => {
+                  const uri = typeof tag === 'string' ? tag : tag.tag;
+                  return ![
+                    'tag:yaml.org,2002:timestamp',
+                    'tag:yaml.org,2002:binary',
+                    'timestamp',
+                    'binary',
+                  ].includes(uri);
+                }),
+            }),
+          );
+          const originalOutput = output.mock.calls.slice();
+          const originalWarnings = warnings.mock.calls.slice();
+          expect(originalOutput.length).toBeGreaterThan(0);
+          const convertedBefore = conversionCalls();
+          for (let i = 0; i < 2; i++) {
+            output.mockClear();
+            warnings.mockClear();
+            expect(parseCached(text)).toEqual(original);
+            expect(output.mock.calls).toEqual(originalOutput);
+            expect(warnings.mock.calls).toEqual(originalWarnings);
+          }
+          expect(documentCalls()).toBe(1);
+          expect(conversionCalls()).toBe(convertedBefore + 2);
+        }
+        vi.stubEnv(flag, '');
+        output.mockClear();
+        const convertedBefore = conversionCalls();
+        expect(parseCached(input)).toEqual(expected);
+        expect(output).not.toHaveBeenCalled();
+        expect(documentCalls()).toBe(1);
+        expect(conversionCalls()).toBe(convertedBefore);
+      },
+    );
   });
 
   describe('stringify', () => {

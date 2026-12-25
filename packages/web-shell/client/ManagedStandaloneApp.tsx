@@ -1,18 +1,221 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
+import { CircleAlertIcon, XIcon } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   ManagedAgentProvider,
   ManagedModelPreset,
 } from './components/managed/managed-agent-provider';
-import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
+import {
+  createJavaManagedAgentProvider,
+  type JavaManagedAgentProviderOptions,
+} from './components/managed/java-managed-agent-provider';
+import { ManagedAgentWebShell } from './components/LazyPages';
+import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
+import {
+  ManagedGatewayContext,
+  ManagedLocalOpsContext,
+  ManagedLocalUpdateContext,
+} from './components/managed/ManagedStandaloneSidebar';
+import { DaemonUpdateStatusRow } from './components/dialogs/DaemonUpdateStatusRow';
+import {
+  MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
+  UpdateControl,
+} from './components/sidebar/UpdateControl';
+import { Button } from './components/ui/button';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from './components/ui/popover';
+import {
+  ImageProxyContext,
+  type ImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { RootErrorFallback } from './components/RootErrorFallback';
-import type { WebShellLanguage } from './i18n';
+import { StandaloneContext } from './config/standalone';
+import { FontScaleProvider } from './typography/font-scale-context';
+import { useI18n, type WebShellLanguage } from './i18n';
+import { isDesktopShell } from './utils/externalOpen';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
+import { hasManagedAppMarker } from './utils/managed-app-marker';
 
-export function hasManagedAppMarker(): boolean {
+export { hasManagedAppMarker };
+
+interface ManagedLocalUpdateClient {
+  daemonUpdateStatus: (refresh?: boolean) => Promise<DaemonUpdateStatus>;
+  prepareDaemonUpdate: () => Promise<DaemonUpdateStatus>;
+  restartDaemonForUpdate: () => Promise<DaemonUpdateStatus>;
+}
+
+function createManagedLocalUpdateClient(
+  request: (requestPath: string, init?: RequestInit) => Promise<Response>,
+): ManagedLocalUpdateClient {
+  const json = async (
+    requestPath: string,
+    init?: RequestInit,
+  ): Promise<DaemonUpdateStatus> => {
+    const response = await request(requestPath, init);
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      try {
+        const body = (await response.json()) as {
+          error?: unknown;
+          message?: unknown;
+        };
+        if (typeof body.error === 'string' && body.error.trim()) {
+          message = body.error.trim();
+        } else if (typeof body.message === 'string' && body.message.trim()) {
+          message = body.message.trim();
+        }
+      } catch {
+        // Keep the HTTP status message when the error body is not JSON.
+      }
+      throw new Error(message);
+    }
+    return (await response.json()) as DaemonUpdateStatus;
+  };
+  return {
+    daemonUpdateStatus: (refresh = false) =>
+      json(`/daemon/update${refresh ? '?refresh=true' : ''}`),
+    prepareDaemonUpdate: () =>
+      json('/daemon/update/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+    restartDaemonForUpdate: () =>
+      json('/daemon/update/restart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+  };
+}
+
+function ManagedLocalUpdateSlot({
+  client,
+  collapsed,
+  refreshTrigger,
+}: {
+  client: ManagedLocalUpdateClient;
+  collapsed: boolean;
+  refreshTrigger: number;
+}) {
+  const { t } = useI18n();
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setErrorMessage(null);
+  }, [client]);
+  const dismissError = useCallback(() => {
+    const anchor =
+      slotRef.current?.querySelector<HTMLElement>('[data-web-shell-update]') ??
+      document.querySelector<HTMLElement>('[data-web-shell-sidebar-collapse]');
+    anchor?.focus();
+    setErrorMessage(null);
+  }, []);
+  const slotClient = useMemo<ManagedLocalUpdateClient>(
+    () => ({
+      daemonUpdateStatus: (refresh) => client.daemonUpdateStatus(refresh),
+      prepareDaemonUpdate: () => client.prepareDaemonUpdate(),
+      restartDaemonForUpdate: () => {
+        setErrorMessage(null);
+        return client.restartDaemonForUpdate();
+      },
+    }),
+    [client],
+  );
+  const handleError = useCallback((error: unknown, fallback: string) => {
+    const message =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : fallback;
+    setErrorMessage(message);
+  }, []);
   return (
-    document
-      .querySelector('meta[name="qwen-managed-app"]')
-      ?.getAttribute('content') === 'true'
+    <div
+      ref={slotRef}
+      className={
+        collapsed
+          ? 'flex flex-col items-center gap-1 pt-1 empty:hidden'
+          : 'flex flex-col items-start gap-1 pt-2 empty:hidden'
+      }
+      data-managed-local-update-slot="true"
+    >
+      <UpdateControl
+        client={slotClient}
+        collapsed={collapsed}
+        currentVersion=""
+        onError={handleError}
+        restartUnreachableCapMs={MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS}
+        refreshTrigger={refreshTrigger}
+      />
+      {errorMessage &&
+        (collapsed ? (
+          <>
+            <span role="alert" className="sr-only">
+              {errorMessage}
+            </span>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="size-8 p-0 text-destructive"
+                  title={errorMessage}
+                  aria-label={errorMessage}
+                  data-managed-local-update-error="true"
+                >
+                  <CircleAlertIcon size={14} aria-hidden="true" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent side="right" align="end" className="w-72">
+                <div className="flex items-start justify-between gap-2 text-xs text-destructive">
+                  <span className="min-w-0 break-words">{errorMessage}</span>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-5 shrink-0 p-0"
+                    aria-label={t('common.close')}
+                    title={t('common.close')}
+                    onClick={dismissError}
+                  >
+                    <XIcon size={12} aria-hidden="true" />
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          </>
+        ) : (
+          <div
+            role="alert"
+            className="flex w-full items-start justify-between gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive"
+            data-managed-local-update-error="true"
+          >
+            <span className="min-w-0 break-words">{errorMessage}</span>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-4 shrink-0 p-0 text-destructive"
+              aria-label={t('common.close')}
+              title={t('common.close')}
+              onClick={dismissError}
+            >
+              <XIcon size={12} aria-hidden="true" />
+            </Button>
+          </div>
+        ))}
+    </div>
   );
 }
 
@@ -23,13 +226,90 @@ export function ManagedStandaloneApp({
 }: {
   daemonToken?: string;
   language?: WebShellLanguage;
-  children: (provider: ManagedAgentProvider) => ReactNode;
+  children: (
+    provider: ManagedAgentProvider,
+    enableDeploymentUpgrade: boolean,
+  ) => ReactNode;
 }) {
   const [attempt, setAttempt] = useState(0);
+  const [updateRefreshTrigger, setUpdateRefreshTrigger] = useState(0);
   const [state, setState] = useState<{
     provider?: ManagedAgentProvider;
+    gatewayOptions?: JavaManagedAgentProviderOptions;
+    localOpsAvailable?: boolean;
+    localUpdateAvailable?: boolean;
+    enableDeploymentUpgrade?: boolean;
     error?: Error;
   }>({});
+  const localOpsRequest = useCallback(
+    (requestPath: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (daemonToken && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${daemonToken}`);
+      }
+      return fetch(`${window.location.origin}${requestPath}`, {
+        ...init,
+        headers,
+        cache: 'no-store',
+        redirect: 'error',
+      });
+    },
+    [daemonToken],
+  );
+  const localUpdateClient = useMemo(
+    () => createManagedLocalUpdateClient(localOpsRequest),
+    [localOpsRequest],
+  );
+  const localOpsUpdateClient = useMemo(
+    () => ({
+      daemonUpdateStatus: async (refresh?: boolean) => {
+        const result = await localUpdateClient.daemonUpdateStatus(refresh);
+        if (refresh) {
+          setUpdateRefreshTrigger((value) => value + 1);
+        }
+        return result;
+      },
+      prepareDaemonUpdate: async () => {
+        const result = await localUpdateClient.prepareDaemonUpdate();
+        setUpdateRefreshTrigger((value) => value + 1);
+        return result;
+      },
+    }),
+    [localUpdateClient],
+  );
+  const localUpdateEnabled =
+    state.localUpdateAvailable === true && !isDesktopShell();
+  const renderLocalOps = useCallback(
+    () => (
+      <ManagedLocalOpsCard
+        request={localOpsRequest}
+        standalone
+        updateSlot={
+          localUpdateEnabled ? (
+            <DaemonUpdateStatusRow client={localOpsUpdateClient} />
+          ) : undefined
+        }
+      />
+    ),
+    [localOpsRequest, localOpsUpdateClient, localUpdateEnabled],
+  );
+  const renderLocalUpdate = useCallback(
+    ({ collapsed }: { collapsed: boolean }) => (
+      <ManagedLocalUpdateSlot
+        client={localUpdateClient}
+        collapsed={collapsed}
+        refreshTrigger={updateRefreshTrigger}
+      />
+    ),
+    [localUpdateClient, updateRefreshTrigger],
+  );
+  const gatewayImageProxyConfig = useMemo<ImageProxyConfig>(
+    () => ({
+      baseUrl: window.location.origin,
+      token: daemonToken,
+    }),
+    [daemonToken],
+  );
   useEffect(() => {
     const controller = new AbortController();
     setState({});
@@ -55,7 +335,12 @@ export function ManagedStandaloneApp({
           typeof boot.agentId !== 'string' ||
           !boot.agentId.trim() ||
           !('enableWorkspaceBinding' in boot) ||
-          boot.enableWorkspaceBinding !== true
+          boot.enableWorkspaceBinding !== true ||
+          ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean') ||
+          ('localOpsAvailable' in boot &&
+            typeof boot.localOpsAvailable !== 'boolean') ||
+          ('localUpdateAvailable' in boot &&
+            typeof boot.localUpdateAvailable !== 'boolean')
         ) {
           throw new Error('Managed application returned invalid boot options.');
         }
@@ -87,7 +372,7 @@ export function ManagedStandaloneApp({
         }
         const modelPresets = rawPresets as ManagedModelPreset[];
         if (!controller.signal.aborted) {
-          const provider = createJavaManagedAgentProvider({
+          const options: JavaManagedAgentProviderOptions = {
             baseUrl: window.location.origin,
             productScope: boot.productScope,
             agentId: boot.agentId,
@@ -95,7 +380,7 @@ export function ManagedStandaloneApp({
             modelPresets,
             getHeaders: (): HeadersInit =>
               daemonToken ? { Authorization: `Bearer ${daemonToken}` } : {},
-          });
+          };
           const url = new URL(window.location.href);
           if (url.searchParams.get('managed') === '1') {
             // Managed restoration must not restore a stale Local route or history target.
@@ -106,7 +391,19 @@ export function ManagedStandaloneApp({
             url.searchParams.delete('context');
             window.history.replaceState(null, '', url);
           }
-          setState({ provider });
+          setState({
+            enableDeploymentUpgrade:
+              'enableDeploymentUpgrade' in boot &&
+              boot.enableDeploymentUpgrade === true,
+            localOpsAvailable:
+              'localOpsAvailable' in boot && boot.localOpsAvailable === true,
+            localUpdateAvailable:
+              'localUpdateAvailable' in boot &&
+              boot.localUpdateAvailable === true,
+            ...('managedOnly' in boot && boot.managedOnly
+              ? { gatewayOptions: options }
+              : { provider: createJavaManagedAgentProvider(options) }),
+          });
         }
       })
       .catch((error: unknown) => {
@@ -128,12 +425,102 @@ export function ManagedStandaloneApp({
       />
     );
   }
+  if (state.gatewayOptions) {
+    return (
+      <FontScaleProvider standalone>
+        {/* ManagedAgentWebShell mounts its own provider; without this marker
+            standalone resolves false and a stored `system` preference would
+            silently stay at 100%. */}
+        <StandaloneContext.Provider value>
+          <ManagedGatewayContext.Provider value>
+            <ManagedLocalOpsContext.Provider
+              value={state.localOpsAvailable ? renderLocalOps : undefined}
+            >
+              <ManagedLocalUpdateContext.Provider
+                value={localUpdateEnabled ? renderLocalUpdate : undefined}
+              >
+                <ImageProxyContext.Provider value={gatewayImageProxyConfig}>
+                  <ManagedGatewaySurface
+                    options={state.gatewayOptions}
+                    enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+                    language={language}
+                  />
+                </ImageProxyContext.Provider>
+              </ManagedLocalUpdateContext.Provider>
+            </ManagedLocalOpsContext.Provider>
+          </ManagedGatewayContext.Provider>
+        </StandaloneContext.Provider>
+      </FontScaleProvider>
+    );
+  }
   if (!state.provider) {
     return (
-      <div role="status" style={{ padding: '2rem' }}>
-        {language === 'zh-CN' ? '正在连接…' : 'Connecting…'}
+      <div
+        role="status"
+        style={{ padding: '2rem' }}
+        lang={language}
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
+      >
+        {language === 'zh-TW'
+          ? '正在連線…'
+          : language === 'zh-CN'
+            ? '正在连接…'
+            : language === 'ru'
+              ? 'Подключение…'
+              : language === 'ar'
+                ? 'جارٍ الاتصال…'
+                : language === 'ja'
+                  ? '接続中…'
+                  : 'Connecting…'}
       </div>
     );
   }
-  return children(state.provider);
+  return (
+    <FontScaleProvider standalone>
+      {children(state.provider, state.enableDeploymentUpgrade === true)}
+    </FontScaleProvider>
+  );
+}
+
+function selectedGatewaySession(): string | undefined {
+  return (
+    new URL(window.location.href).searchParams.get('managedSession') ??
+    undefined
+  );
+}
+
+function ManagedGatewaySurface({
+  options,
+  enableDeploymentUpgrade,
+  language,
+}: {
+  options: JavaManagedAgentProviderOptions;
+  enableDeploymentUpgrade?: boolean;
+  language: WebShellLanguage;
+}) {
+  const [sessionId, setSessionId] = useState(selectedGatewaySession);
+  useEffect(() => {
+    const restore = () => setSessionId(selectedGatewaySession());
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+  return (
+    <ManagedAgentWebShell
+      {...options}
+      enableDeploymentUpgrade={enableDeploymentUpgrade}
+      language={language}
+      sessionId={sessionId}
+      onSessionChange={(next) => {
+        setSessionId(next);
+        const url = new URL(window.location.href);
+        url.searchParams.set('managed', '1');
+        if (next) url.searchParams.set('managedSession', next);
+        else url.searchParams.delete('managedSession');
+        if (url.href !== window.location.href) {
+          window.history.pushState(null, '', url);
+        }
+      }}
+      style={{ height: '100dvh' }}
+    />
+  );
 }

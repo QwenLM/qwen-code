@@ -22,7 +22,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -38,8 +37,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
 
 // FG11c slice 2 (issue #14446): the Spring-side crash gates for the
@@ -52,8 +51,6 @@ class HostedAutomationSpringCrashIT {
     private static final String MODEL = "fg11c2-model";
     private static final String TOKEN = "fg11-harness-token";
     private static final String DIGEST = "sha256:" + "a".repeat(64);
-    private static final Pattern LISTENING = Pattern.compile(
-            "listening on http://127\\.0\\.0\\.1:(\\d+)");
     private final ObjectMapper json = new ObjectMapper();
     private final StringBuilder harnessLog = new StringBuilder();
     private final List<String> modelPrompts =
@@ -65,7 +62,6 @@ class HostedAutomationSpringCrashIT {
     private HttpServer model;
     private int modelPort;
     private Process harness;
-    private int harnessPort = -1;
     private int brokerPort = -1;
     private Process fixture;
     private JdbcTemplate jdbc;
@@ -104,7 +100,7 @@ class HostedAutomationSpringCrashIT {
 
     @Test
     @Timeout(600)
-    void fg11c2SpringFixtureBootsAndScansOnMySql() throws Exception {
+    void fg11c2ScannerFiresOneOccurrenceOnMySql() throws Exception {
         assertThat(System.getProperty("os.name"))
                 .as("FG11c slice 2 sends POSIX signals")
                 .doesNotContainIgnoringCase("windows");
@@ -119,13 +115,10 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenant = "hosted-automation-spring-" + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = freePort();
-        brokerPort = freePort();
-        Path root = Files.createDirectories(
-                temporary.resolve("fixture"));
-        startFixture(root, tenant);
+        Path root = Files.createDirectories(temporary.resolve("fire"));
+        startFixture(root, tenantName);
         startHarness();
         // The control plane drives one scanner tick: with no definition
         // armed the tick must succeed and leave the ledger empty, which is
@@ -135,6 +128,21 @@ class HostedAutomationSpringCrashIT {
                 .isZero();
         assertThat(fixture.isAlive()).as("fixture survived the tick").isTrue();
         assertThat(internalUrl).startsWith("http://127.0.0.1:");
+
+        String session = createSession("fire");
+        String definition = apiRequest("POST", "/v1/agent-automations",
+                definition(session, "FG11C2_FIRE"), "fg11c2-def", 202)
+                .path("id").asText();
+        assertThat(definition).startsWith("asch_");
+        // One scanner tick must open a slot for the every-minute definition.
+        control("scan", "");
+        await("occurrence for the definition", 120, () -> {
+            Integer count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_schedule_occurrence"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    Integer.class, tenant, definition);
+            return count != null && count > 0 ? true : null;
+        });
     }
 
     private int occurrences(String tenant) {
@@ -185,8 +193,6 @@ class HostedAutomationSpringCrashIT {
         builder.environment().put("FG11C_MYSQL_USER", required("mysql.user"));
         builder.environment().put("FG11C_MYSQL_PASSWORD",
                 System.getProperty("mysql.password", ""));
-        builder.environment().put("FG11C_HARNESS_URL",
-                "http://127.0.0.1:" + harnessPort);
         Process process = builder.redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
         await("fixture ready", 90, () -> {
@@ -198,15 +204,21 @@ class HostedAutomationSpringCrashIT {
         });
         JsonNode ready = json.readTree(
                 Files.readString(root.resolve("ready.json")));
-        return new Child(process, ready.path("controlUrl").asText(),
+        String childControlUrl = ready.path("controlUrl").asText();
+        if (internalPort != 0 && harness != null && harness.isAlive()) {
+            await("harness contract ready", 30,
+                    () -> harnessContractReady(childControlUrl) ? true : null);
+        }
+        return new Child(process, childControlUrl,
                 ready.path("publicUrl").asText());
     }
 
     private void startFixture(Path root, String tenant) throws Exception {
         if (fixtureInternalPort == 0) {
-            fixtureInternalPort = freePort();
-            fixturePublicPort = freePort();
+            fixtureInternalPort = reservePort();
+            fixturePublicPort = reservePort();
         }
+        brokerPort = fixtureInternalPort;
         Child child = startChild(root, tenant, fixtureInternalPort,
                 fixturePublicPort, brokerPort, fixtureInternalPort);
         fixture = child.process();
@@ -216,13 +228,6 @@ class HostedAutomationSpringCrashIT {
                 Files.readString(root.resolve("ready.json")))
                 .path("internalUrl").asText();
         this.tenant = tenant;
-    }
-
-    private int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 0,
-                java.net.InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 
     private void startModel() throws IOException {
@@ -275,10 +280,12 @@ class HostedAutomationSpringCrashIT {
                         Map.of("openai", List.of(Map.of("id", MODEL,
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = temporary.resolve("harness-runtime")
+                .resolve("hosted-harness-health.json");
+        Files.deleteIfExists(healthFile);
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--port", String.valueOf(harnessPort), "--hostname",
-                "127.0.0.1", "--require-auth", "--no-web", "--workspace",
+                "--require-auth", "--no-web", "--workspace",
                 workspace.toString(), "--managed-runtime-broker-url",
                 "http://127.0.0.1:" + brokerPort,
                 "--managed-runtime-broker-token", "fg11-broker-token")
@@ -298,6 +305,10 @@ class HostedAutomationSpringCrashIT {
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString());
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + brokerPort);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -325,36 +336,29 @@ class HostedAutomationSpringCrashIT {
                 }
             }
         });
-        await("harness listening", 90, () -> {
+        await("harness ready", 90, () -> {
             if (!harness.isAlive()) {
                 return new IllegalStateException("harness exited:\n"
                         + harnessLogSnapshot());
             }
-            synchronized (harnessLog) {
-                var match = LISTENING.matcher(harnessLog);
-                if (!match.find()) {
-                    return null;
-                }
-                if (Integer.parseInt(match.group(1)) != harnessPort) {
-                    return new IllegalStateException("harness bound port "
-                            + match.group(1) + " instead of the reserved "
-                            + harnessPort + ":\n" + harnessLogSnapshot());
-                }
-                return true;
-            }
+            JsonNode health = HostedGateTestSupport.readHarnessHealth(healthFile);
+            return health != null
+                    && health.path("pid").asLong(-1L) == harness.pid()
+                    && !health.path("bootId").asText("").isBlank()
+                    ? true : null;
         });
-        await("harness ready", 30, () -> harnessReady() ? true : null);
+        await("harness contract ready", 30,
+                () -> harnessContractReady(controlUrl) ? true : null);
     }
 
-    private boolean harnessReady() {
+    private boolean harnessContractReady(String base) {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) URI.create("http://127.0.0.1:"
-                    + harnessPort + "/capabilities").toURL().openConnection();
-            connection.setRequestProperty("Authorization", "Bearer " + TOKEN);
+            connection = (HttpURLConnection) URI.create(base + "/control/harness-ready")
+                    .toURL().openConnection();
             connection.setConnectTimeout(1000);
             connection.setReadTimeout(1000);
-            return connection.getResponseCode() == 200;
+            return connection.getResponseCode() == 204;
         } catch (IOException unavailable) {
             return false;
         } finally {
@@ -407,41 +411,6 @@ class HostedAutomationSpringCrashIT {
                 + harnessLogSnapshot() + suffix, lastFailure);
     }
 
-    @Test
-    @Timeout(600)
-    void fg11c2ScannerFiresOneOccurrenceOnMySql() throws Exception {
-        assertThat(System.getProperty("mysql.url"))
-                .as("FG11c slice 2 requires -Dmysql.url")
-                .startsWith("jdbc:mysql:");
-        jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(
-                new DriverManagerDataSource(required("mysql.url"),
-                        required("mysql.user"),
-                        System.getProperty("mysql.password", "")));
-        jdbc.setQueryTimeout(10);
-        temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-fire-" + UUID.randomUUID();
-        startModel();
-        harnessPort = freePort();
-        brokerPort = freePort();
-        Path root = Files.createDirectories(temporary.resolve("fire"));
-        startFixture(root, tenantName);
-        startHarness();
-        String session = createSession("fire");
-        String definition = apiRequest("POST", "/v1/agent-automations",
-                definition(session, "FG11C2_FIRE"), "fg11c2-def", 202)
-                .path("id").asText();
-        assertThat(definition).startsWith("asch_");
-        // One scanner tick must open a slot for the every-minute definition.
-        control("scan", "");
-        await("occurrence for the definition", 120, () -> {
-            Integer count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ma_schedule_occurrence"
-                            + " WHERE tenant_id = ? AND schedule_id = ?",
-                    Integer.class, tenant, definition);
-            return count != null && count > 0 ? true : null;
-        });
-    }
-
     private boolean watermarkReached() {
         try {
             HttpRequest request = HttpRequest.newBuilder(
@@ -491,11 +460,8 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-kill-watermark-"
-                + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = freePort();
-        brokerPort = freePort();
         Path root = Files.createDirectories(
                 temporary.resolve("kill-watermark"));
         startFixture(root, tenantName);
@@ -567,10 +533,8 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-kill-answer-" + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = freePort();
-        brokerPort = freePort();
         Path root = Files.createDirectories(temporary.resolve("kill-answer"));
         startFixture(root, tenantName);
         startHarness();
@@ -693,10 +657,8 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenantName = "hosted-automation-race-" + UUID.randomUUID();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
-        harnessPort = freePort();
-        brokerPort = freePort();
         Path rootA = Files.createDirectories(temporary.resolve("race-a"));
         Path rootB = Files.createDirectories(temporary.resolve("race-b"));
         startFixture(rootA, tenantName);
@@ -704,8 +666,8 @@ class HostedAutomationSpringCrashIT {
         // The store is the primary child's. The second child binds no
         // internal listener (port 0) and points its store base URL at the
         // primary, or the Harness rejects every load with a store mismatch.
-        Child second = startChild(rootB, tenantName, 0, freePort(),
-                freePort(), fixtureInternalPort);
+        Child second = startChild(rootB, tenantName, 0, reservePort(),
+                reservePort(), fixtureInternalPort);
         try {
             String session = createSession("race");
             String definition = apiRequest("POST", "/v1/agent-automations",

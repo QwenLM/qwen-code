@@ -7,6 +7,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
+import { InputFormat } from '../output/types.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import type {
@@ -20,6 +21,7 @@ import {
   type ShellCommandSafety,
 } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
+import { getToolApprovalMode } from './permissionFlow.js';
 
 const UNKNOWN_WARNING =
   'Plan mode could not determine whether this shell command is read-only. Approval applies only to this exact invocation once; it may modify system state, and Plan mode will remain active.';
@@ -34,6 +36,7 @@ interface PlanModeShellContextSnapshot {
   requestArgs: Record<string, unknown>;
   invocationParams: Record<string, unknown>;
   approvalModeRevision: number;
+  executionMode: ApprovalMode;
   permissionContext: PermissionCheckContext;
   ambientWorkingDirectory?: string;
 }
@@ -115,6 +118,19 @@ function effectiveWorkingDirectory(
 }
 
 /** @internal */
+export function usesPlanShellPolicy(config: Config): boolean {
+  const mode = config.getApprovalMode();
+  return (
+    mode === ApprovalMode.PLAN ||
+    ((mode === ApprovalMode.DEFAULT || mode === ApprovalMode.AUTO_EDIT) &&
+      config.getSessionApprovalMode?.() === ApprovalMode.PLAN &&
+      !config.isInteractive() &&
+      !config.getExperimentalZedIntegration() &&
+      config.getInputFormat() !== InputFormat.STREAM_JSON)
+  );
+}
+
+/** @internal */
 export async function evaluatePlanModeShellPolicy(input: {
   config: Config;
   toolName: string;
@@ -130,7 +146,7 @@ export async function evaluatePlanModeShellPolicy(input: {
   ) {
     return { classification: 'not-applicable' };
   }
-  if (input.config.getApprovalMode() !== ApprovalMode.PLAN) {
+  if (!usesPlanShellPolicy(input.config)) {
     return { classification: 'not-applicable' };
   }
 
@@ -158,6 +174,7 @@ export async function evaluatePlanModeShellPolicy(input: {
     requestArgs: clone(input.requestArgs),
     invocationParams: clone(input.invocationParams),
     approvalModeRevision: input.config.getApprovalModeRevision(),
+    executionMode: getToolApprovalMode(input.config, input.toolName),
     permissionContext,
     ambientWorkingDirectory,
   };
@@ -203,9 +220,13 @@ export async function validatePlanModeShellContext(input: {
 
   const matchesSnapshot = () =>
     !input.signal.aborted &&
-    input.config.getApprovalMode() === ApprovalMode.PLAN &&
+    usesPlanShellPolicy(input.config) &&
     input.config.getApprovalModeRevision() ===
       decision.snapshot.approvalModeRevision &&
+    getToolApprovalMode(
+      input.config,
+      decision.snapshot.permissionContext.toolName,
+    ) === decision.snapshot.executionMode &&
     (decision.snapshot.ambientWorkingDirectory === undefined ||
       input.config.getTargetDir() ===
         decision.snapshot.ambientWorkingDirectory) &&

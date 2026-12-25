@@ -10,6 +10,10 @@ import path from 'node:path';
 import { MessageType } from '../types.js';
 import { formatDuration } from '../utils/formatters.js';
 import {
+  computeGenerationRates,
+  formatContextStats,
+} from '../utils/computeStats.js';
+import {
   type CommandContext,
   type SlashCommand,
   type MessageActionReturn,
@@ -21,18 +25,20 @@ import {
   billableOutputTokens,
   calculateCost,
 } from '../../utils/costCalculator.js';
+import type {
+  SkillMetrics,
+  GenerationMetrics,
+  TokenUsageExportFormat,
+  TokenUsageGroupSummary,
+  TokenUsagePeriod,
+  TokenUsageSummary,
+} from '@qwen-code/qwen-code-core';
 import {
   formatTokenUsageSummaryAsCsv,
   formatTokenUsageSummaryAsJson,
-  isSubpath,
   queryTokenUsage,
-  type SkillMetrics,
-  type GenerationMetrics,
-  type TokenUsageExportFormat,
-  type TokenUsageGroupSummary,
-  type TokenUsagePeriod,
-  type TokenUsageSummary,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 const VALID_EXPORT_FORMATS = new Set<TokenUsageExportFormat>(['csv', 'json']);
 
@@ -49,19 +55,7 @@ function formatGenerationMetrics(metrics: GenerationMetrics | undefined) {
     return [];
   }
 
-  const lastTps =
-    last.generationDurationMs > 0
-      ? last.outputTokens / (last.generationDurationMs / 1000)
-      : undefined;
-  const averageTtft =
-    metrics.timedRequests > 0
-      ? metrics.totalTtftMs / metrics.timedRequests
-      : undefined;
-  const sessionTps =
-    metrics.totalGenerationDurationMs > 0
-      ? metrics.totalThroughputOutputTokens /
-        (metrics.totalGenerationDurationMs / 1000)
-      : undefined;
+  const { lastTps, averageTtft, sessionTps } = computeGenerationRates(metrics);
 
   return [
     '',
@@ -69,7 +63,7 @@ function formatGenerationMetrics(metrics: GenerationMetrics | undefined) {
     `${t('Model')}: ${last.model}`,
     `TTFT: ${formatDuration(last.ttftMs)}`,
     `${t('Generation Time')}: ${formatDuration(last.generationDurationMs)}`,
-    `${t('Output Tokens')}: ${formatInteger(last.outputTokens)}`,
+    `${t('Output (incl. Reasoning)')}: ${formatInteger(last.outputTokens)}`,
     `TPS: ${lastTps === undefined ? '—' : `${lastTps.toFixed(1)} tok/s`}`,
     `${t('Requests')}: ${formatInteger(metrics.timedRequests)}`,
     `${t('Average TTFT')}: ${
@@ -722,10 +716,12 @@ export const statsCommand: SlashCommand = {
   ): OpenDialogActionReturn | MessageActionReturn | void => {
     if (context.executionMode !== 'interactive') {
       const now = new Date();
-      const { sessionStartTime, promptCount, metrics } = context.session.stats;
+      const { sessionStartTime, userPromptCount, metrics } =
+        context.session.stats;
       const wallDuration = sessionStartTime
         ? now.getTime() - sessionStartTime.getTime()
         : 0;
+      const contextStats = formatContextStats(context.services.config);
       let totalPromptTokens = 0;
       let totalCandidateTokens = 0;
       let totalRequests = 0;
@@ -741,12 +737,13 @@ export const statsCommand: SlashCommand = {
           t('Session duration: {{duration}}', {
             duration: formatDuration(wallDuration),
           }),
-          t('Prompts: {{count}}', { count: String(promptCount) }),
+          t('Prompts: {{count}}', { count: String(userPromptCount) }),
           t('API requests: {{count}}', { count: String(totalRequests) }),
           t('Tokens — prompt: {{prompt}}, output: {{output}}', {
             prompt: String(totalPromptTokens),
             output: String(totalCandidateTokens),
           }),
+          ...(contextStats ? [contextStats] : []),
           ...formatGenerationMetrics(metrics.generation),
           t('Tool calls: {{total}} ({{success}} ok, {{fail}} fail)', {
             total: String(metrics.tools.totalCalls),

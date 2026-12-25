@@ -2,13 +2,21 @@
 
 [English](background-notification-turns.md) | [简体中文](background-notification-turns.zh-CN.md)
 
+## Live-replay coalescing — merged
+
+**Merged:** [PR #17862](https://github.com/QwenLM/qwen-code/pull/17862), squash commit [`48ff083de4e5c328598293d4d86c13014dd73357`](https://github.com/QwenLM/qwen-code/commit/48ff083de4e5c328598293d4d86c13014dd73357). Compatible message and thought chunks from the same background execution now coalesce in the live journal. The boundary is the complete normalized background-turn descriptor: different descriptors, invalid descriptors, and unknown extension fields stay separate. This prevents earlier optional attribution from being replaced by a later chunk's metadata.
+
+The [real-HTTP and completed-CI supplement](https://github.com/QwenLM/qwen-code/pull/17862#issuecomment-7028422487) reports 150 script assertions across independently compiled base/head replay comparisons, five killed production-guard mutations, and real daemon full/summary `/load` checks with complete descriptor preservation through terminal compaction. The collocated `compactionEngine.test.ts` suite passes 152/152. A different [engine and identity-mutation ledger](https://github.com/QwenLM/qwen-code/pull/17862#issuecomment-7027993738) separately reports 186 script assertions. They overlap in scope and use different fixtures, so these totals must not be added as if they were distinct coverage. Journal bounds and adaptive budget policy were not removed, and the default-cap control still reports truncation.
+
+**Deferred, then closed:** the completed-turn slot path used to coalesce across different background-turn identities and lose earlier metadata. That behavior was left out of this change and tracked in [Issue #17914](https://github.com/QwenLM/qwen-code/issues/17914), [its original non-blocking review thread](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4637214828), and [the thread's follow-up comment linking the issue](https://github.com/QwenLM/qwen-code/pull/17862#discussion_r4639238655). [PR #21848](https://github.com/QwenLM/qwen-code/pull/21848) then made the completed-turn path split on the same identity as the live path, keep a descriptor it cannot model as a raw event, and close a subagent's open slots at a raw chunk or a change of turn, so the two replay surfaces agree.
+
 ## Problem
 
 Background results enter a Session queue, but their automatic execution never enters the bridge prompt lifecycle. Notifications can inherit a previous RPC prompt ID before its terminal event, later output loses its outer prompt ID, and live-state reports idle during real work. User steering can therefore be promoted into an interrupting prompt. The current user-input and stop paths also discard queued results.
 
 ## Behavior
 
-A background subagent retains its originating execution ID and tool call ID. Its result for the currently executing turn is consumed at a safe model boundary from the same notification queue; it cannot subsequently launch a duplicate automatic turn. Results from earlier turns wait while another execution is active. Completion is visible independently from result consumption. When idle, each result starts a separate automatic execution using the shared session history.
+A background task retains the identifiers needed to attribute its result. Any result whose origin turn equals the currently executing turn is consumed at a safe model boundary from the same notification queue; it cannot subsequently launch a duplicate automatic turn. Results from earlier turns wait while another execution is active. Completion is visible independently from result consumption. When idle, each result starts a separate automatic execution using the shared session history.
 
 Sending user input during an automatic execution uses the existing mid-turn queue. Input arriving at completion is consumed before the final boundary or promoted through the existing user-prompt path. Explicit stop cancels the current execution and suspends notification draining until a new user prompt; it retains pending results.
 
@@ -34,7 +42,7 @@ Focused tests cover start/terminal ordering, stale end events, same-turn result 
 
 ## Decisions
 
-User messages and model execution IDs are distinct: mid-turn guidance is a real user message in the current execution. Background task activity is distinct from parent model execution; queued or still-running tasks do not alone set hasActivePrompt. Shell, monitor, and workflow notifications share the automatic lifecycle; same-execution injection is limited to subagents with origin metadata. Missing legacy origin metadata falls back to queued automatic delivery, not guessed same-turn injection. Reliable bridge restart recovery of a surviving child must use the existing load/runtime snapshot path; never infer running state solely from historical start rows.
+User messages and model execution IDs are distinct: mid-turn guidance is a real user message in the current execution. Background task activity is distinct from parent model execution; queued or still-running tasks do not alone set hasActivePrompt. Shell, monitor, and workflow notifications share the automatic lifecycle; same-execution injection applies to any notification whose origin turn equals the live turn (agent, shell, monitor and workflow alike), and a result without that origin metadata still falls back to queued automatic delivery, not guessed same-turn injection. Reliable bridge restart recovery of a surviving child must use the existing load/runtime snapshot path; never infer running state solely from historical start rows.
 
 ## Conversation presentation
 
@@ -68,7 +76,7 @@ Review fixes preserve all main-answer segments separated only by passive task-co
 
 Same-turn consumption includes any pending queue-overflow summary before the retained results, records it, and preserves the combined input on cancellation. A display failure does not discard the model input. Web Shell only deduplicates notifications with a task ID, so independent queue-loss diagnostics remain visible. Background admission checks the worktree-reset barrier before and after waiting for the preceding terminal; a surviving old session cannot start automatic work after ownership transfer.
 
-During an RPC/background handoff, cancellation and the shared steering queue belong to the active RPC. A background-only execution can still drain steering and claim Todo Stop Guard continuation under its admitted ID. Non-daemon ACP hosts report unsupported admission methods with JSON-RPC method-not-found, preserving the existing legacy fallback. Background status prose and all background-stamped chunks are excluded from foreground answer collectors; automatic terminal events do not finish another consumer's main prompt. Web Shell buffers early terminals until prompt acceptance identifies their owner, and ignores stale terminals only for execution settlement, retaining their transcript errors.
+During an RPC/background handoff, cancellation and the shared steering queue belong to the active RPC. A background-only execution can still drain steering under its admitted ID. Non-daemon ACP hosts report unsupported admission methods with JSON-RPC method-not-found, preserving the existing legacy fallback. Background status prose and all background-stamped chunks are excluded from foreground answer collectors; automatic terminal events do not finish another consumer's main prompt. Web Shell buffers early terminals until prompt acceptance identifies their owner, and ignores stale terminals only for execution settlement, retaining their transcript errors.
 
 Qwen Live queues a handoff as a foreground prompt when only an automatic execution is active, because its job receipts require a foreground terminal. It seeds this distinction from the create/attach snapshot as well as live events. Web Shell continues to accept mid-turn input during automatic execution.
 

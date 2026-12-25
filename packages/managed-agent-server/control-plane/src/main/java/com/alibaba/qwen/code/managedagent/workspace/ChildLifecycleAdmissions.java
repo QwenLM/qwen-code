@@ -1,9 +1,10 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
-import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ChildActorId;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -19,11 +20,11 @@ import java.util.Map;
  */
 @Component
 public class ChildLifecycleAdmissions {
-    private final AgentStateStore store;
+    private final SessionLifecycleStore store;
     private final RequestDigests digests;
     private final RuntimeWarmer runtimeWarmer;
 
-    public ChildLifecycleAdmissions(AgentStateStore store,
+    public ChildLifecycleAdmissions(SessionLifecycleStore store,
             RequestDigests digests, RuntimeWarmer runtimeWarmer) {
         this.store = store;
         this.digests = digests;
@@ -46,7 +47,7 @@ public class ChildLifecycleAdmissions {
     public OperationAdmission admitChildClose(String tenantId,
             String parentSessionId, String childSessionId,
             String childRunId) {
-        String actor = "child:" + parentSessionId;
+        String actor = ChildActorId.of(parentSessionId);
         return store.beginChildClose(tenantId, parentSessionId, childSessionId, childRunId,
                 digests.digest(Map.of("actorId", actor)),
                 "child-close-" + childRunId,

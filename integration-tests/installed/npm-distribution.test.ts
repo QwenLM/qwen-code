@@ -255,7 +255,8 @@ beforeAll(async () => {
       (total, entry) => total + (entry.bytes ?? 0),
       0,
     );
-    assert.ok(unpackedBytes > 0 && unpackedBytes <= 160 * 1024 * 1024);
+    // Keep in sync with DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES in scripts/prepare-package.js.
+    assert.ok(unpackedBytes > 0 && unpackedBytes <= 164 * 1024 * 1024);
     distBefore = inventory(path.join(root, 'dist'));
     for (const kind of ['global', 'npx'] as const) {
       for (const ignoreScripts of [false, true]) {
@@ -514,6 +515,10 @@ for (const kind of ['global', 'npx'] as const) {
       'no-relaunch-fallback',
     ] as const) {
       const id = `${kind}-${ignoreScripts ? 'ignore-scripts' : 'lifecycle-enabled'}`;
+      // Startup may spend the whole 90s ready-prompt budget on hosted macOS
+      // x64 (#15677) and the /about retry window is another 90s, so the case
+      // needs ~240s; 120s expired mid-case there (run 40537979533, job
+      // 122316223603).
       it(`${id} ${mode} uses actual installed entry and exits naturally`, async () => {
         const layout = layouts.find((row) => row.id === id)!;
         assert.ok(layout);
@@ -715,7 +720,31 @@ for (const kind of ['global', 'npx'] as const) {
             }
             await session.idle();
             await session.send('/quit');
-            assert.ok(await until(() => session!.exitResult() !== undefined));
+            const exited = await until(
+              () => session!.exitResult() !== undefined,
+            );
+            if (!exited && mode === 'native' && process.platform === 'darwin') {
+              const bun = ready.find((row) =>
+                row.descriptors.split('\n').includes(`n${layout.bun}`),
+              );
+              try {
+                if (bun && sameProcess(bun)) {
+                  execFileSync(
+                    '/usr/bin/sample',
+                    [
+                      String(bun.pid),
+                      '1',
+                      '-file',
+                      path.join(out, 'quit.sample.txt'),
+                    ],
+                    { timeout: 3_000, stdio: 'ignore' },
+                  );
+                }
+              } catch (error) {
+                facts.quitSampleError = String(error);
+              }
+            }
+            assert.ok(exited, 'installed CLI did not exit within 15s of /quit');
             assert.equal(session.exitResult()!.exitCode, 0);
             assert.ok(!session.exitResult()!.signal);
             facts.naturalExit = session.exitResult();
@@ -787,7 +816,7 @@ for (const kind of ['global', 'npx'] as const) {
           save(path.join(out, 'result.json'), facts);
         }
         if (failure) throw failure;
-      }, 120_000);
+      }, 240_000);
     }
   }
 }

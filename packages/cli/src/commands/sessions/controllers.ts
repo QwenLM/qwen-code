@@ -16,15 +16,15 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import type { PeerControllerRecord } from '@qwen-code/qwen-code-core';
 import {
   addPeerController,
   getPeerControllerRegistryPath,
   listPeerControllers,
   MAX_CONTROLLER_LABEL_CHARS,
   PeerControllerError,
-  type PeerControllerRecord,
   removePeerController,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
 import stringWidth from 'string-width';
 import {
   sanitizeTerminalText,
@@ -75,9 +75,10 @@ async function handleAdd(argv: AddArgs): Promise<void> {
   try {
     added = await addPeerController(argv.label ?? '');
   } catch (error) {
-    // A PeerControllerError is a decision this command made about the
-    // user's input, so it is reported as it stands; anything else is an
-    // I/O failure worth naming the file for.
+    // A PeerControllerError explains itself (a refused request, an
+    // unusable registry, or one that kept changing under the write), so it
+    // is reported as it stands. Anything else, such as an I/O error or a
+    // lock wait that ran out, is reported with the registry's path.
     writeStderrLine(
       error instanceof PeerControllerError
         ? `Error: ${error.message}`

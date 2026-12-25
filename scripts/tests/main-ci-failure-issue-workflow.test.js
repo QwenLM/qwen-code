@@ -23,6 +23,35 @@ import {
   testKey,
 } from '../../.github/scripts/ci/main-failure-signature.mjs';
 
+// Placeholder values for the shell variables inside an emitted annotation. Only
+// the message text decides the signature match, so these just have to be
+// plausible.
+const ANNOTATION_SAMPLES = { value: '0', RPC_RETRY: 'false' };
+
+/**
+ * Every `::error::` annotation a shell script can emit, with its `${...}`
+ * placeholders filled in.
+ *
+ * The gate's own suite runs `check-host-load.sh` and matches what it prints, so
+ * that file needs no help here. The unit-lane script is not executable from
+ * this suite — it needs the workspace tree, a pnpm install and Linux — so its
+ * configuration error is read from the script instead of copied into this file:
+ * a copy keeps matching its own signature after the message is reworded, which
+ * leaves both workflows claiming a string no run can emit, and the repository
+ * variable typo these entries exist for is classified as a code failure again.
+ */
+function emittedErrorAnnotations(script) {
+  const fill = (template) =>
+    template.replace(
+      /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g,
+      (_, variable, fallback) =>
+        ANNOTATION_SAMPLES[variable] ?? fallback ?? 'x',
+    );
+  return [...script.matchAll(/::error::([^"\n]*)/g)].map((match) =>
+    fill(match[1]),
+  );
+}
+
 describe('main CI failure issue workflow', () => {
   const workflow = readFileSync(
     '.github/workflows/main-ci-failure-issue.yml',
@@ -34,6 +63,31 @@ describe('main CI failure issue workflow', () => {
   // rather than like this file's indentation.
   const oneLine = (script) =>
     script.replace(/\\\n/g, '\n').replace(/\s+/g, ' ');
+  // The infra exclusion names steps by their `name:` in ci.yml, and nothing
+  // else joins the two files: renaming the gate step there leaves the jq
+  // filter matching nothing, so an infrastructure failure counts as a real one
+  // and files a main-CI issue. Derive the name from the workflow rather than
+  // re-typing it here and in the fixture.
+  const ciYml = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  const linuxAggregateStep = ciYml.jobs.test_ubuntu.steps.find((step) =>
+    String(step.run ?? '').includes('BUILD_RESULT'),
+  )?.name;
+  // The same join for the built-tree handoff: the signature admits those steps
+  // by NAME, so a rename in ci.yml leaves it matching no annotation while a
+  // hand-typed copy here keeps passing. Every job that fetches the tree uses
+  // the same two step names, so the dedupe is what turns six steps into two.
+  const handoffSteps = [
+    ...new Set(
+      Object.values(ciYml.jobs)
+        .flatMap((job) => job.steps ?? [])
+        .filter(
+          (step) =>
+            String(step.uses ?? '').startsWith('actions/download-artifact') &&
+            /built tree/i.test(String(step.name ?? '')),
+        )
+        .map((step) => step.name),
+    ),
+  ];
 
   it('watches main failures and Managed Agent PR failures', () => {
     expect(workflow).toContain('workflow_run:');
@@ -43,10 +97,13 @@ describe('main CI failure issue workflow', () => {
     const watchedFiles = {
       'E2E Tests': 'e2e',
       'Managed Agent gate': 'managed-agent-gate',
+      'Managed Agent loop verification': 'managed-agent-loop',
       'SDK Java': 'sdk-java',
       'SDK Python': 'sdk-python',
       'Qwen Code CI': 'ci',
       'Desktop Checks': 'desktop-packaging-check',
+      'Qwen Live Host CI': 'live-host',
+      'pnpm Worktree Smoke': 'pnpm-worktree-smoke',
       'tui-parity': 'tui-parity',
     };
     // workflow_run matches the list as a set, so its order is not pinned.
@@ -71,7 +128,7 @@ describe('main CI failure issue workflow', () => {
     ]);
     expect(workflow).toContain("github.repository == 'QwenLM/qwen-code'");
     expect(workflow).toContain(
-      "github.event.workflow_run.conclusion == 'failure'",
+      'contains(fromJSON(\'["failure","cancelled"]\'), github.event.workflow_run.conclusion)',
     );
     expect(workflow).toContain(
       "github.event.workflow_run.head_branch == 'main'",
@@ -80,26 +137,56 @@ describe('main CI failure issue workflow', () => {
     // that would admit unrelated contributor-triggered runs.
     expect(jobs.analyze.if).toBe(
       "${{ github.repository == 'QwenLM/qwen-code' && " +
-        "github.event.workflow_run.conclusion == 'failure' && " +
+        'contains(fromJSON(\'["failure","cancelled"]\'), github.event.workflow_run.conclusion) && ' +
         "((github.event.workflow_run.head_branch == 'main' && " +
         "(github.event.workflow_run.event == 'push' || " +
         "(github.event.workflow_run.event == 'schedule' && " +
-        'contains(fromJSON(\'["Qwen Code CI","SDK Java","Desktop Checks","tui-parity"]\'), github.event.workflow.name)))) || ' +
+        'contains(fromJSON(\'["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification","Qwen Live Host CI","pnpm Worktree Smoke"]\'), github.event.workflow.name)))) || ' +
         "(github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow.name == 'SDK Java') || " +
         "(github.event.workflow.name == 'Managed Agent gate' && " +
+        "github.event.workflow_run.conclusion == 'failure' && " +
         'contains(fromJSON(\'["pull_request","pull_request_review"]\'), github.event.workflow_run.event))) }}',
     );
     // Only a watched workflow ever raises the event, so a schedule-arm name
     // missing from the watch list is dead — and the pin above, updated in
-    // the same edit, would not notice.
+    // the same edit, would not notice. Target the schedule arm's fromJSON
+    // (the one keyed on workflow.name); the conclusion gate now also uses
+    // fromJSON, so the first match is no longer the schedule list.
     const scheduledNames = JSON.parse(
-      /fromJSON\('(\[[^']*\])'\)/.exec(jobs.analyze.if)[1],
+      /fromJSON\('(\[[^']*\])'\), github\.event\.workflow\.name/.exec(
+        jobs.analyze.if,
+      )[1],
     );
     for (const name of scheduledNames) {
       expect(Object.keys(watchedFiles), name).toContain(name);
+      expect(
+        parse(
+          readFileSync(`.github/workflows/${watchedFiles[name]}.yml`, 'utf8'),
+        ).on?.schedule ?? [],
+        name,
+      ).not.toHaveLength(0);
     }
+    // Nothing above reads the other direction: a watched workflow with a cron
+    // must be in that arm, or its nightly red is filtered out here while this
+    // suite stays green (how `E2E Tests` went unlisted since #5859). YAML 1.2
+    // keeps `on` a key; a 1.1 parser reads `on` as `true` and empties this.
+    const cronWatched = Object.entries(watchedFiles)
+      .filter(
+        ([, f]) =>
+          parse(readFileSync(`.github/workflows/${f}.yml`, 'utf8')).on
+            ?.schedule,
+      )
+      .map(([name]) => name);
+    expect(cronWatched.length, 'watched with a cron').toBeGreaterThan(0);
+    expect(
+      cronWatched.filter((name) => !scheduledNames.includes(name)),
+      `watched-with-cron: ${cronWatched.join(', ')}`,
+    ).toEqual([]);
   });
 
+  // This matrix pins the TRIGGER gate only. A cancelled run now passes the
+  // gate (a job timeout concludes cancelled, #16272); whether it is actually
+  // reported is decided by the live-step timeout classifier, tested below.
   it.each([
     ['SDK Java', 'workflow_dispatch', 'main', 'failure', true],
     ['SDK Java', 'workflow_dispatch', 'feature', 'failure', true],
@@ -107,8 +194,20 @@ describe('main CI failure issue workflow', () => {
     ['SDK Java', 'schedule', 'main', 'failure', true],
     ['tui-parity', 'schedule', 'main', 'failure', true],
     ['tui-parity', 'schedule', 'main', 'success', false],
-    ['tui-parity', 'schedule', 'main', 'cancelled', false],
+    ['tui-parity', 'schedule', 'main', 'cancelled', true],
+    ['E2E Tests', 'push', 'main', 'cancelled', true],
+    // A nightly red arrives as a `schedule` event, which the push arm cannot
+    // carry by definition — not because the push arm stopped watching this
+    // lane: `e2e.yml` still declares `push: main`, and the row above is that
+    // path. Both arms matter here; neither row may be dropped for the other.
+    ['E2E Tests', 'schedule', 'main', 'failure', true],
+    ['Qwen Live Host CI', 'schedule', 'main', 'failure', true],
+    ['Qwen Live Host CI', 'workflow_dispatch', 'feature', 'failure', false],
+    ['pnpm Worktree Smoke', 'schedule', 'main', 'failure', true],
+    ['pnpm Worktree Smoke', 'push', 'main', 'failure', true],
+    ['pnpm Worktree Smoke', 'pull_request', 'feature', 'failure', false],
     ['tui-parity', 'schedule', 'main', 'skipped', false],
+    ['tui-parity', 'schedule', 'main', 'timed_out', false],
     ['tui-parity', 'schedule', 'feature', 'failure', false],
     ['tui-parity', 'pull_request', 'feature', 'failure', false],
     ['tui-parity', 'workflow_dispatch', 'feature', 'failure', false],
@@ -116,10 +215,18 @@ describe('main CI failure issue workflow', () => {
     ['Managed Agent gate', 'push', 'main', 'failure', true],
     ['Managed Agent gate', 'pull_request_review', 'feature', 'failure', true],
     ['Managed Agent gate', 'pull_request', 'feature', 'failure', true],
+    ['Managed Agent gate', 'pull_request', 'feature', 'cancelled', false],
+    [
+      'Managed Agent gate',
+      'pull_request_review',
+      'feature',
+      'cancelled',
+      false,
+    ],
     ['Qwen Code CI', 'pull_request', 'feature', 'failure', false],
     ['Managed Agent gate', 'pull_request_review', 'feature', 'success', false],
   ])(
-    'routes %s / %s / %s / %s to reporting: %s',
+    'admits %s / %s / %s / %s at the trigger gate: %s',
     (name, event, branch, conclusion, expected) => {
       const evaluate = new Function(
         'github',
@@ -143,259 +250,8 @@ describe('main CI failure issue workflow', () => {
     },
   );
 
-  describe('failure destination', () => {
-    const destination = jobs.analyze.steps.find(
-      (step) => step.id === 'destination',
-    );
-    const resolve = (prs, overrides = {}, ghScript) => {
-      const tmp = mkdtempSync(join(tmpdir(), 'java-ci-destination-'));
-      try {
-        writeFileSync(join(tmp, 'pulls.json'), JSON.stringify(prs));
-        writeFileSync(
-          join(tmp, 'gh'),
-          ghScript ??
-            `#!/usr/bin/env bash
-printf '%s\\n' "$@" > "\${RUNNER_TEMP}/lookup-args"
-cat "\${RUNNER_TEMP}/pulls.json"
-`,
-        );
-        chmodSync(join(tmp, 'gh'), 0o755);
-        const output = join(tmp, 'output');
-        const result = spawnSync(
-          'bash',
-          ['-eo', 'pipefail', '-c', destination.run],
-          {
-            encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${tmp}:${process.env.PATH}`,
-              RUNNER_TEMP: tmp,
-              GITHUB_OUTPUT: output,
-              REPO: 'QwenLM/qwen-code',
-              EVENT_NAME: 'pull_request_review',
-              HEAD_BRANCH: 'ci/java',
-              // An approval run records the BASE repository here even when
-              // the PR head lives in a fork; the step no longer consults it,
-              // and the fork cases below keep passing it to document that.
-              HEAD_REPO: 'QwenLM/qwen-code',
-              HEAD_SHA: 'tested-head',
-              // A fresh approval run, which is what the guard keeps filing.
-              RUN_ATTEMPT: '1',
-              ...overrides,
-            },
-          },
-        );
-        expect(result.status, result.stderr).toBe(0);
-        return {
-          output: existsSync(output) ? readFileSync(output, 'utf8') : '',
-          stdout: result.stdout,
-          args: existsSync(join(tmp, 'lookup-args'))
-            ? readFileSync(join(tmp, 'lookup-args'), 'utf8')
-            : '',
-        };
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
-    };
-    const pr = (extra = {}) => ({
-      number: 14472,
-      head: { sha: 'tested-head', repo: { full_name: 'QwenLM/qwen-code' } },
-      base: { ref: 'main', repo: { full_name: 'QwenLM/qwen-code' } },
-      merged_at: null,
-      ...extra,
-    });
-
-    it('reports an approval failure with no workflow_run pull_requests association', () => {
-      const resolved = resolve([pr()]);
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-      expect(resolved.stdout).not.toContain('::warning::');
-      expect(resolved.args).toContain('state=all');
-      expect(resolved.args).toContain('--paginate');
-    });
-    it('resolves a fork approval run, which records the base repository as its head repository', () => {
-      // On a pull_request_review run head_repository is the BASE repository
-      // even when the PR head lives in a fork, so a listing filter derived
-      // from it finds nothing; the exact head SHA qualifies the PR instead.
-      // Measured against the live API on 2026-10-17: 21 of the 60 most
-      // recent Managed Agent gate approval runs are fork PRs.
-      const resolved = resolve([
-        pr({
-          head: {
-            sha: 'tested-head',
-            repo: { full_name: 'CanReader/qwen-code' },
-          },
-        }),
-      ]);
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-    });
-    it('passes the attempt to the destination guard', () => {
-      // Without this wiring the guard reads an empty attempt and every
-      // rerun files exactly as before.
-      expect(destination.env.RUN_ATTEMPT).toBe(
-        '${{ github.event.workflow_run.run_attempt }}',
-      );
-    });
-    it('wires the filed issue URL into the PR commenter', () => {
-      // A renamed output renders ISSUE_URL empty, which now selects the
-      // recovery branch instead of linking a first comment to its issue.
-      expect(jobs.report_pr.steps[0].env.ISSUE_URL).toBe(
-        '${{ needs.file_issue.outputs.issue_url }}',
-      );
-      expect(jobs.file_issue.outputs.issue_url).toBe(
-        '${{ steps.issue.outputs.issue_url }}',
-      );
-    });
-    it('also files an issue when the failed PR already merged', () => {
-      expect(resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })]).output).toBe(
-        'pr_number=14472\nfile_issue=true\n',
-      );
-    });
-    it.each(['pull_request', 'pull_request_review'])(
-      'does not file for a %s rerun of a merged PR workflow',
-      (eventName) => {
-        // Run 39768204855's attempt 2 re-ran the PR's pre-merge workflow; the
-        // lock timeout it hit could not describe main, and filing it created
-        // #15239. Main's own push and nightly runs carry that signal. That
-        // rerun carried `pull_request`; a rerun of an approval run carries
-        // the harness's default. Both are the PR's pre-merge workflow.
-        const resolved = resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-          EVENT_NAME: eventName,
-          RUN_ATTEMPT: '2',
-        });
-        expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-        expect(resolved.stdout).toContain(
-          "Attempt 2 of the PR's pre-merge workflow",
-        );
-      },
-    );
-    it('files a fresh dispatch on a merged PR branch', () => {
-      // A maintainer's manual run is attempt 1 even when it starts long
-      // after the merge; only reruns are stale.
-      expect(
-        resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-          EVENT_NAME: 'workflow_dispatch',
-          HEAD_BRANCH: 'ci/java',
-        }).output,
-      ).toBe('pr_number=14472\nfile_issue=true\n');
-    });
-
-    it('files a rerun of a fresh dispatch on a merged PR branch', () => {
-      // A dispatch's attempt counts its own manual runs, not a rerun of the
-      // PR's pre-merge workflow; suppressing it would drop a real failure of
-      // the tree the merged branch now carries.
-      expect(
-        resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-          EVENT_NAME: 'workflow_dispatch',
-          HEAD_BRANCH: 'ci/java',
-          RUN_ATTEMPT: '2',
-        }).output,
-      ).toBe('pr_number=14472\nfile_issue=true\n');
-    });
-    it('falls back to filing when the attempt is unreadable', () => {
-      // The guard must not turn a missing payload field into silence: before
-      // this change every merged-PR failure filed, and an unreadable attempt
-      // keeps that direction — and says so.
-      const resolved = resolve([pr({ merged_at: '2026-10-17T16:15:57Z' })], {
-        RUN_ATTEMPT: '',
-      });
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=true\n');
-      expect(resolved.stdout).toContain(
-        'No run_attempt in the workflow_run payload',
-      );
-    });
-    it('does not report a superseded head, wherever the same-named branch lives', () => {
-      // The exact head SHA qualifies the PR: a branch whose head is another
-      // commit must not attract the comment meant for this run's commit —
-      // including a same-named branch on an unrelated fork.
-      for (const repo of ['QwenLM/qwen-code', 'someone/qwen-code']) {
-        const resolved = resolve([
-          pr({ head: { sha: 'new-head', repo: { full_name: repo } } }),
-        ]);
-        expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-        expect(resolved.stdout).toContain('::warning::');
-      }
-    });
-    it('does not report a PR closed without merging', () => {
-      // The listing widened to state=all so a merged PR resolves; a
-      // closed-unmerged PR satisfies every other term but must not be handed
-      // a permanent bot comment.
-      const closed = resolve([pr({ state: 'closed' })]);
-      expect(closed.output).toBe('pr_number=\nfile_issue=false\n');
-      expect(closed.stdout).toContain('::warning::');
-      expect(
-        resolve([pr({ state: 'closed', merged_at: '2026-10-17T16:15:57Z' })])
-          .output,
-      ).toBe('pr_number=14472\nfile_issue=true\n');
-    });
-    it('never files an issue for a contributor-triggered run, even on a main-named branch', () => {
-      // A fork PR can be opened from the contributor's own main branch
-      // (managed-agent-gate.yml accepts it); the event allow-list in the
-      // first arm is the only thing routing such a run to the PR instead of
-      // to a main-regression issue for unmerged code.
-      const resolved = resolve(
-        [
-          pr({
-            head: {
-              sha: 'tested-head',
-              repo: { full_name: 'someone/qwen-code' },
-            },
-          }),
-        ],
-        {
-          EVENT_NAME: 'pull_request',
-          HEAD_BRANCH: 'main',
-          HEAD_REPO: 'someone/qwen-code',
-        },
-      );
-      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
-    });
-    it.each(['workflow_dispatch', 'schedule'])(
-      'files a main %s failure without a PR',
-      (event) => {
-        const resolved = resolve([], {
-          EVENT_NAME: event,
-          HEAD_BRANCH: 'main',
-        });
-        expect(resolved.output).toBe('pr_number=\nfile_issue=true\n');
-        expect(resolved.args).toBe('');
-        expect(resolved.stdout).not.toContain('::warning::');
-      },
-    );
-    it('still files for a later attempt of a main run', () => {
-      // The attempt guard lives in the PR-lookup else branch, so a main run
-      // files at every attempt; hoisting it below the `fi` would silently
-      // delete main's attempt-2 recovery path.
-      expect(
-        resolve([], {
-          EVENT_NAME: 'push',
-          HEAD_BRANCH: 'main',
-          RUN_ATTEMPT: '2',
-        }).output,
-      ).toBe('pr_number=\nfile_issue=true\n');
-    });
-    it('warns and reports nothing when the run resolves to no destination', () => {
-      // A manual dispatch on a branch with no open PR is admitted and then
-      // dropped; the warning keeps the miss distinguishable from "correctly
-      // nothing to report".
-      const resolved = resolve([], {
-        EVENT_NAME: 'workflow_dispatch',
-        HEAD_BRANCH: 'ci/java-experiment',
-      });
-      expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-      expect(resolved.stdout).toContain('::warning::');
-    });
-    it('degrades to no destination when the PR listing fails', () => {
-      // The lookup must fail soft like its neighbouring reads: a transient
-      // API error aborting this step would fail the analyze job and lose
-      // BOTH the PR comment and the issue for a real failure.
-      for (const body of ['{"message": "Bad credentials"}', '']) {
-        const gh = `#!/usr/bin/env bash\nprintf '%s' '${body}'\nexit 1\n`;
-        const resolved = resolve([], {}, gh);
-        expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
-        expect(resolved.stdout).toContain('::warning::');
-      }
-    });
-  });
+  // Failure-destination lookup suites live in the sibling file
+  // `main-ci-failure-issue-workflow.destination.test.js`.
 
   describe('superseded attempts', () => {
     const live = jobs.analyze.steps.find((step) => step.id === 'live');
@@ -458,11 +314,14 @@ fi
             EVENT_NAME: '',
             HEAD_BRANCH: '',
             HEAD_SHA: '',
+            RUN_CONCLUSION: 'failure',
             ...overrides,
           },
         });
         expect(result.status, result.stderr).toBe(0);
+        const timeouts = join(tmp, 'timeout-jobs-39237270547-1');
         return {
+          timeouts: existsSync(timeouts) ? readFileSync(timeouts, 'utf8') : '',
           output: existsSync(output) ? readFileSync(output, 'utf8') : '',
           stdout: result.stdout,
           args: existsSync(join(tmp, 'lookup-args'))
@@ -477,6 +336,224 @@ fi
         rmSync(tmp, { recursive: true, force: true });
       }
     };
+
+    // #16272 / review on #16280: a cancelled run reaches the live step (the
+    // trigger admits cancelled) and is classified by positive annotation
+    // evidence: a timeout reports (even with a coexisting shutdown annotation),
+    // a concurrency supersede (shutdown / higher-priority / operation-canceled,
+    // no timeout) is skipped, and neither / unreadable fails open to reporting.
+    // The stub resolves the requested check-run id (job id 91234 != check-run
+    // id 9001, so a URL built from the wrong variable 404s) and applies the
+    // caller's --jq with real jq, so both the id extraction and the message
+    // projection are exercised (review R1-7).
+    const classifyCancel = (messages, { unreadable = false } = {}) => {
+      const fixture = JSON.stringify(
+        (messages ?? []).map((m) => ({ message: m })),
+      );
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == */check-runs/*/annotations* ]]; then
+  ${unreadable ? 'exit 1' : ''}
+  id="$(printf '%s' "$*" | grep -oE 'check-runs/[0-9]+' | head -1 | cut -d/ -f2)"
+  [[ "$id" == 9001 ]] || exit 1
+  filter=''
+  args=("$@")
+  for ((i=0;i<\${#args[@]};i++)); do
+    if [[ "\${args[i]}" == --jq ]]; then filter="\${args[i+1]}"; fi
+  done
+  printf '%s' '${fixture}' | jq -r "$filter"
+  exit 0
+fi
+if [[ "$*" == */attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      return detect('1', { RUN_CONCLUSION: 'cancelled' }, { ghScript });
+    };
+
+    it('pins the RUN_CONCLUSION env input of the live step', () => {
+      expect(live.env.RUN_CONCLUSION).toBe(
+        '${{ github.event.workflow_run.conclusion }}',
+      );
+    });
+
+    it('reports a cancelled run backed by a job execution-time timeout', () => {
+      const resolved = classifyCancel([
+        'The job has exceeded the maximum execution time of 1h0m0s',
+      ]);
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('execution-time timeout');
+      expect(resolved.timeouts).toBe('91234\n');
+    });
+
+    it('reports a timeout even when a shutdown annotation coexists on the job', () => {
+      const resolved = classifyCancel([
+        'The job has exceeded the maximum execution time of 1h0m0s',
+        'The runner has received a shutdown signal.',
+      ]);
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('execution-time timeout');
+    });
+
+    it('skips a concurrency cancellation carrying the operation-canceled annotation', () => {
+      const resolved = classifyCancel(['The operation was canceled.']);
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('concurrency supersede');
+    });
+
+    it('skips a concurrency cancellation carrying the runner shutdown annotation', () => {
+      const resolved = classifyCancel([
+        'The runner has received a shutdown signal.',
+      ]);
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('concurrency supersede');
+    });
+
+    it('skips a concurrency cancellation carrying the higher-priority annotation', () => {
+      const resolved = classifyCancel([
+        'Canceling since a higher priority waiting request is queued.',
+      ]);
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('concurrency supersede');
+    });
+
+    it('skips a PR-triggered cancellation without trusting contributor annotations', () => {
+      const resolved = detect(
+        '1',
+        {
+          RUN_CONCLUSION: 'cancelled',
+          EVENT_NAME: 'pull_request',
+          HEAD_BRANCH: 'feature',
+        },
+        { ghScript: '#!/usr/bin/env bash\nexit 1' },
+      );
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('PR-triggered cancellation');
+    });
+
+    it('fails open and reports when the annotations cannot be read', () => {
+      // Two cancelled jobs, because with a single one the fall-through prints
+      // the same `unknown` as the guard: only a second, readable job can see
+      // the guard removed (it would then classify concurrency and skip a real
+      // timeout, review R3-4).
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == */check-runs/*/annotations* ]]; then
+  id="$(printf '%s' "$*" | grep -oE 'check-runs/[0-9]+' | head -1 | cut -d/ -f2)"
+  [[ "$id" == 9001 ]] || { printf '%s\\n' 'The runner has received a shutdown signal.'; exit 0; }
+  exit 1
+fi
+if [[ "$*" == */attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"},{"id":91235,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9002"}],"total_count":2}'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { RUN_CONCLUSION: 'cancelled' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('failing open');
+    });
+
+    it('fails open and reports an unclassifiable cancellation annotation', () => {
+      const resolved = classifyCancel(['Some unrelated annotation.']);
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('failing open');
+    });
+
+    it('skips a cancelled run that ran no job (displaced while queued)', () => {
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == */attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[],"total_count":0}'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { RUN_CONCLUSION: 'cancelled' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      // Nothing ran, so the notice must not name an annotation this path never
+      // fetched (review R3-2).
+      expect(resolved.stdout).toContain('cancelled before any job ran a step');
+      expect(resolved.stdout).not.toContain('concurrency supersede');
+    });
+
+    it('skips a cancelled job that stopped before its first step', () => {
+      // A maintainer cancelling a queued run, or a schedule displaced before
+      // any step starts, leaves conclusion `cancelled` with `steps: []` and an
+      // annotation neither pattern matches. Reporting it would file a
+      // "Main CI failed" issue for a run in which nothing ran (review R1-2).
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == */check-runs/*/annotations* ]]; then
+  printf '%s\\n' 'The run was canceled by @someone.'
+  exit 0
+fi
+if [[ "$*" == */attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","steps":[],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { RUN_CONCLUSION: 'cancelled' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('cancelled before any job ran a step');
+    });
+
+    it('reports a cancelled run that also carries a failed job', () => {
+      // A job fails, then the next push entering the concurrency group cancels
+      // the rest of the run: the run concludes `cancelled` while that job still
+      // concludes `failure`. Reading only cancelled jobs would call this a
+      // supersede and drop the regression (review R3-1).
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == */check-runs/*/annotations* ]]; then
+  printf '%s\\n' 'The operation was canceled.'
+  exit 0
+fi
+if [[ "$*" == */attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"failure","steps":[{"name":"Build"}],"check_run_url":""},{"id":91235,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":2}'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { RUN_CONCLUSION: 'cancelled' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('failing open');
+    });
+
+    it('fails open when the jobs pages cannot be certified complete', () => {
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == */check-runs/*/annotations* ]]; then
+  printf '%s\\n' 'The operation was canceled.'
+  exit 0
+fi
+if [[ "$*" == */attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":2}'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { RUN_CONCLUSION: 'cancelled' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('failing open');
+    });
 
     it('skips reporting when the run has moved on to a later attempt', () => {
       // Measured on run 39237270547: attempt 1 failed on the host lock,
@@ -590,9 +667,9 @@ fi
       );
     });
     it('reports a push run whose successor cannot report its result', () => {
-      // The job gate admits only failures, so a successor that ended
-      // cancelled/timed_out/skipped never re-enters this workflow. Crediting
-      // its mere existence would drop the only report of a real regression.
+      // The gate admits failure and cancelled runs, but a successor that ended
+      // skipped never re-enters this workflow. Crediting its mere existence
+      // would drop the only report of a real regression.
       const resolved = detect(
         '1',
         {
@@ -600,12 +677,149 @@ fi
           HEAD_BRANCH: 'main',
           HEAD_SHA: 'old-head',
         },
-        { mainTip: 'new-head', successor: 'completed cancelled' },
+        { mainTip: 'new-head', successor: 'completed skipped' },
       );
       expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
-      expect(resolved.stdout).toContain('completed cancelled');
-      expect(resolved.stdout).toContain('does not report');
+      expect(resolved.stdout).toContain('completed skipped');
+      expect(resolved.stdout).toContain('does not own this result');
       expect(resolved.summary).toBe('');
+    });
+
+    it('lets a timeout-backed cancelled successor own the result (no duplicate)', () => {
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == *commits/main* ]]; then printf '%s\\n' 'new-head'; exit 0; fi
+if [[ "$*" == *actions/workflows/*/runs* ]]; then printf '%s\\n' 'completed cancelled 555 1'; exit 0; fi
+if [[ "$*" == *actions/runs/555/attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+if [[ "$*" == */check-runs/9001/annotations* ]]; then
+  printf '%s\\n' 'The job has exceeded the maximum execution time of 1h0m0s'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { EVENT_NAME: 'push', HEAD_BRANCH: 'main', HEAD_SHA: 'old-head' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('the newer push run owns its result');
+    });
+    it('lets a fail-open cancelled successor own the result (no duplicate)', () => {
+      // The successor's own gate reports a `timeout` and also fails open on an
+      // unclassifiable `unknown`. Crediting only `timeout` filed one incident
+      // twice: the successor reported the tip and this run reported its head.
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == *commits/main* ]]; then printf '%s\\n' 'new-head'; exit 0; fi
+if [[ "$*" == *actions/workflows/*/runs* ]]; then printf '%s\\n' 'completed cancelled 555 1'; exit 0; fi
+if [[ "$*" == *actions/runs/555/attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+if [[ "$*" == */check-runs/9001/annotations* ]]; then
+  printf '%s\\n' 'Some unrelated annotation.'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { EVENT_NAME: 'push', HEAD_BRANCH: 'main', HEAD_SHA: 'old-head' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('the newer push run owns its result');
+    });
+    it('evaluates the successor jq projection end to end, including the id and attempt fields', () => {
+      // The deferral reads successor_id/successor_attempt out of this line's
+      // --jq projection, so the stub must hand back raw JSON and let real jq
+      // apply the caller's filter — a pre-formatted 'completed cancelled 555 1'
+      // would stay green even if `\(.id // "")` were dropped, while production
+      // would then bind the attempt number as the id and classify run 1
+      // (#16280 R5-5).
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == *commits/main* ]]; then printf '%s\\n' 'new-head'; exit 0; fi
+if [[ "$*" == *actions/workflows/*/runs* ]]; then
+  filter=''
+  args=("$@")
+  for ((i=0;i<\${#args[@]};i++)); do
+    if [[ "\${args[i]}" == --jq ]]; then filter="\${args[i+1]}"; fi
+  done
+  printf '%s\\n' '{"workflow_runs":[{"status":"completed","conclusion":"cancelled","id":555,"run_attempt":1}]}' | jq -r "$filter"
+  exit 0
+fi
+if [[ "$*" == *actions/runs/555/attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+if [[ "$*" == */check-runs/9001/annotations* ]]; then
+  printf '%s\\n' 'The job has exceeded the maximum execution time of 1h0m0s'
+  exit 0
+fi
+exit 1
+`;
+      const resolved = detect(
+        '1',
+        { EVENT_NAME: 'push', HEAD_BRANCH: 'main', HEAD_SHA: 'old-head' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=true\nprovisional=false\n');
+      expect(resolved.stdout).toContain('the newer push run owns its result');
+      // Shape pin on the projection itself: both fields the deferral binds
+      // must survive any edit to the jq expression.
+      expect(live.run).toContain('\\(.id // "")');
+      expect(live.run).toContain('\\(.run_attempt // "")');
+    });
+    it('reports this run when the cancelled successor cannot be read', () => {
+      // `unreadable` is a failed read of the successor, not its verdict: the
+      // successor's own gate may have read the same run as concurrency and
+      // skipped, so deferring here would drop the only report of the regression.
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == *commits/main* ]]; then printf '%s\\n' 'new-head'; exit 0; fi
+if [[ "$*" == *actions/workflows/*/runs* ]]; then printf '%s\\n' 'completed cancelled 555 1'; exit 0; fi
+if [[ "$*" == *actions/runs/555/attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","steps":[{"name":"Set up job"}],"check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+if [[ "$*" == */check-runs/9001/annotations* ]]; then
+  exit 1
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { EVENT_NAME: 'push', HEAD_BRANCH: 'main', HEAD_SHA: 'old-head' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('does not own this result');
+    });
+    it('does not let a concurrency-cancelled successor swallow the report', () => {
+      // Same shape as the timeout case but the successor's cancelled job carries
+      // a supersede annotation, so the classifier says concurrency and the
+      // == 'timeout' comparison must be false: the older run still reports.
+      const ghScript = `#!/usr/bin/env bash
+if [[ "$*" == *commits/main* ]]; then printf '%s\\n' 'new-head'; exit 0; fi
+if [[ "$*" == *actions/workflows/*/runs* ]]; then printf '%s\\n' 'completed cancelled 555 1'; exit 0; fi
+if [[ "$*" == *actions/runs/555/attempts/*/jobs* ]]; then
+  printf '%s\\n' '{"jobs":[{"id":91234,"conclusion":"cancelled","check_run_url":"https://api.github.com/repos/QwenLM/qwen-code/check-runs/9001"}],"total_count":1}'
+  exit 0
+fi
+if [[ "$*" == */check-runs/9001/annotations* ]]; then
+  printf '%s\\n' 'The operation was canceled.'
+  exit 0
+fi
+printf '%s\\n' '1'
+`;
+      const resolved = detect(
+        '1',
+        { EVENT_NAME: 'push', HEAD_BRANCH: 'main', HEAD_SHA: 'old-head' },
+        { ghScript },
+      );
+      expect(resolved.output).toBe('superseded=false\nprovisional=false\n');
+      expect(resolved.stdout).toContain('does not own this result');
     });
     it('reports a push run whose successor has not settled, flagged provisional', () => {
       // A running successor proves nothing yet, and this job cannot wait for
@@ -865,7 +1079,10 @@ fi
         runAt = '2026-10-24T01:02:03Z',
         markerIssues = [],
         closedIssues = [],
+        workflowName = 'SDK Java',
+        successorJob = 'success',
         provisional = false,
+        botPat = 'ghp_stub',
       } = opts;
       const tmp = mkdtempSync(join(tmpdir(), 'ci-issue-reuse-'));
       try {
@@ -891,6 +1108,7 @@ fi
           `#!/usr/bin/env bash
 set -eu
 printf '%s\\n' "$*" >> "${tmp}/calls"
+printf '%s\\n' "\${GH_TOKEN:-}" >> "${tmp}/tokens"
 if [[ "$1 $2" == 'issue list' ]]; then
   [[ "$*" == *'--json number,title,author'* && "$*" != *'--search'* ]] || exit 2
   if [[ "$*" == *'--state open'* ]]; then
@@ -907,6 +1125,14 @@ if [[ "$1 $2" == 'issue list' ]]; then
   else
     exit 2
   fi
+elif [[ "$1" == api && "$2" == */actions/* ]]; then
+  [[ "$GH_TOKEN" == ghs_workflow_stub ]] || exit 2
+  case "$2" in
+    */workflows/1234/runs*status=success*) echo '{"workflow_runs":[{"id":456,"created_at":"2026-10-24T02:00:00Z","conclusion":"success"}]}' ;;
+    */runs/123/attempts/2/jobs*) echo '{"total_count":1,"jobs":[{"name":"Linux shard","conclusion":"failure"}]}' ;;
+    */runs/456/jobs*) echo '{"total_count":1,"jobs":[{"name":"Linux shard","conclusion":"${successorJob}"}]}' ;;
+    *) exit 2 ;;
+  esac
 elif [[ "$1" == api ]]; then
   [[ "$*" == *'state=open&per_page=100'* && "$*" == *'--paginate'* ]] || exit 2
   ${failMarkerLookup ? 'exit 1' : `cat '${tmp}/marker-issues.json'`}
@@ -956,9 +1182,12 @@ fi
               RUNNER_TEMP: tmp,
               GITHUB_OUTPUT: join(tmp, 'output'),
               REPO: 'QwenLM/qwen-code',
-              WORKFLOW_NAME: 'SDK Java',
+              WORKFLOW_NAME: workflowName,
+              RUN_ID: '123',
               WORKFLOW_ID: '1234',
-              BOT_LOGIN: 'qwen-code-dev-bot',
+              BOT_PAT: botPat,
+              WORKFLOW_TOKEN: 'ghs_workflow_stub',
+              CONFIGURED_BOT_LOGIN: 'qwen-code-dev-bot',
               ISSUE_BODY: 'Run 123 failed at commit abcdef123456',
               RUN_ATTEMPT: '2',
               SIGNATURE_TITLE: signatureTitle,
@@ -981,6 +1210,9 @@ fi
             : null,
           calls: existsSync(join(tmp, 'calls'))
             ? readFileSync(join(tmp, 'calls'), 'utf8')
+            : '',
+          tokens: existsSync(join(tmp, 'tokens'))
+            ? readFileSync(join(tmp, 'tokens'), 'utf8')
             : '',
           output: existsSync(join(tmp, 'output'))
             ? readFileSync(join(tmp, 'output'), 'utf8')
@@ -1458,6 +1690,29 @@ fi
       },
     );
 
+    it.each(['success', 'skipped'])(
+      'checks later coverage before reopening a delayed aggregate (%s)',
+      (successorJob) => {
+        const result = run([], {
+          workflowName: 'Qwen Code CI',
+          provisional: true,
+          successorJob,
+          closedIssues: [
+            {
+              ...botIssue(42),
+              title: 'Main CI failed: Qwen Code CI',
+              closedAt: '2026-10-24T03:00:00Z',
+            },
+          ],
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.calls).toContain('issue comment 42');
+        expect(result.calls.includes('issue reopen 42')).toBe(
+          successorJob !== 'success',
+        );
+      },
+    );
+
     it('creates a fresh aggregate when the bounded closed lookup fails', () => {
       const result = run([], { failClosedLookup: true });
       expect(result.status, result.stderr).toBe(0);
@@ -1468,7 +1723,8 @@ fi
 
     it('serializes lookup and write per workflow and reuses the failure renderer', () => {
       expect(jobs.file_issue.concurrency).toEqual({
-        group: 'main-ci-failure-issue-${{ github.event.workflow.id }}',
+        group:
+          'main-ci-failure-issue-${{ contains(fromJSON(\'["SDK Java","Managed Agent gate"]\'), github.event.workflow.name) && \'managed-java\' || github.event.workflow.id }}',
         'cancel-in-progress': false,
         queue: 'max',
       });
@@ -1476,13 +1732,58 @@ fi
         '${{ needs.analyze.outputs.comment_body }}',
       );
       expect(writer.env.WORKFLOW_ID).toBe('${{ github.event.workflow.id }}');
-      expect(writer.env.BOT_LOGIN).toBe(
+      expect(writer.env.BOT_PAT).toBe('${{ secrets.CI_DEV_BOT_PAT }}');
+      expect(writer.env.WORKFLOW_TOKEN).toBe('${{ github.token }}');
+      expect(writer.env.CONFIGURED_BOT_LOGIN).toBe(
         "${{ vars.AUTOFIX_BOT_LOGIN || 'qwen-code-dev-bot' }}",
       );
       expect(jobs.analyze.outputs.comment_body).toBe(
         '${{ steps.summary.outputs.body }}',
       );
       expect(workflow).not.toContain('apply_autofix_route');
+    });
+
+    it('records the failure with the workflow token when the bot PAT is absent', () => {
+      // A deleted or renamed CI_DEV_BOT_PAT used to leave GH_TOKEN empty, so
+      // gh refused every call and the reporter itself went red — main's
+      // failure went unrecorded, which is the silence this workflow exists
+      // to prevent. The fallback must also switch the lookup identity: the
+      // filings are authored by github-actions[bot] then, and searching for
+      // them under the bot's login would file a duplicate every run.
+      const result = run([], { botPat: '' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toContain('issue create');
+      expect(result.stdout).toContain('CI_DEV_BOT_PAT is not configured');
+      expect(result.tokens.trim().split('\n')).toEqual(
+        expect.arrayContaining(['ghs_workflow_stub']),
+      );
+      expect(result.tokens).not.toContain('ghp_stub');
+    });
+
+    it('reuses its own workflow-token aggregate instead of filing a duplicate', () => {
+      const result = run(
+        [
+          {
+            ...botIssue(42),
+            author: { is_bot: true, login: 'app/github-actions' },
+          },
+        ],
+        { botPat: '' },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toContain('issue comment 42');
+      expect(result.calls).not.toContain('issue create');
+    });
+
+    it('still writes as the reporting bot while the PAT is configured', () => {
+      const result = run([botIssue(42)]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.calls).toContain('issue comment 42');
+      expect(result.tokens.trim().split('\n')).toEqual(
+        expect.arrayContaining(['ghp_stub']),
+      );
+      expect(result.tokens).not.toContain('ghs_workflow_stub');
+      expect(result.stdout).not.toContain('CI_DEV_BOT_PAT is not configured');
     });
 
     it('wires the signature route from the analysis through to the writer', () => {
@@ -1937,7 +2238,7 @@ fi
     // all cannot certify itself either, so `$total != null` is part of the
     // pass condition rather than a skip.
     expect(download).toContain(
-      'gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate | jq -s \'{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \\($doc.jobs | length) of \\($total)") end\' > "${jobs_tmp}"; then mv "${jobs_tmp}" "${jobs_json}"',
+      'gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate | jq -s \'{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and all(.[]; (.jobs | type) == "array") and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \\($doc.jobs | length) of \\($total)") end\' > "${jobs_tmp}"; then mv "${jobs_tmp}" "${jobs_json}"',
     );
     // A run whose pages cannot be read at all degrades the way a missing log
     // does: no stale staging file, an empty list, and a warning.
@@ -1955,8 +2256,10 @@ fi
     expect(downloadStep.env.RUN_ATTEMPT).toBe(
       '${{ github.event.workflow_run.run_attempt }}',
     );
-    // Counted over the whole workflow: both projections read the file this one
-    // fetch wrote, so the payload must be fetched exactly once.
+    // The download step's two projections share this one fetch of the event's
+    // jobs. The cancellation classifier fetches jobs too, but through the shared
+    // classify-cancelled-run.sh with parameterized run/attempt (#16272), so it
+    // does not use this literal; that script's fetch is pinned below instead.
     expect(
       (
         workflow.match(
@@ -1964,13 +2267,23 @@ fi
         ) ?? []
       ).length,
     ).toBe(1);
+    // Pin the full fetch (query + --paginate), not a URL fragment: a substring
+    // pin would survive dropping ?per_page=100 or --paginate (#16280 R2-4).
+    const classifierScript = readFileSync(
+      '.github/scripts/ci/classify-cancelled-run.sh',
+      'utf8',
+    );
+    expect(classifierScript).toContain(
+      'actions/runs/${run_id}/attempts/${attempt}/jobs?per_page=100"',
+    );
+    expect(classifierScript).toContain('--paginate > "${pages}"');
     // The ids projection is bound to the array the download loop iterates and to
     // the payload the fetch wrote. Swapping it with the TSV projection below
     // hands the reader whole TSV lines so every log download 404s. Renaming
     // the array on one side loses failing-test details while the job/step
     // summary still renders.
     expect(download).toContain(
-      'job_ids=() while IFS= read -r job_id; do job_ids+=("${job_id}") done < <( jq -r \'.jobs[] | select(.conclusion == "failure") | .id\' "${jobs_json}" 2>/dev/null )',
+      'job_ids=() while IFS= read -r job_id; do job_ids+=("${job_id}") done < <( jq -r \'.jobs[].id\' "${jobs_json}" 2>/dev/null )',
     );
     expect(download).toContain(
       'for job_id in ${job_ids[@]+"${job_ids[@]}"}; do',
@@ -1980,8 +2293,9 @@ fi
     // before a failure summary is rendered, and the `2>/dev/null` that keeps the
     // resulting jq parse error out of the log.
     expect(download).toContain(
-      'jq -r \'.jobs[] | select(.conclusion == "failure") | [.name] + [.steps[] | select(.conclusion == "failure") | .name] | @tsv\' "${jobs_json}" 2>/dev/null > "${RUNNER_TEMP}/failed-jobs.tsv" || true',
+      'jq -r \'.jobs[] | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv\' "${jobs_json}" 2>/dev/null > "${RUNNER_TEMP}/failed-jobs.tsv" || true',
     );
+    expect(summary).toContain('--jobs-json "${RUNNER_TEMP}/report-jobs.json"');
     // Keep the TSV job details in the analysis payload. The span ends at the
     // first analysis redirect, so the later comment invocation cannot satisfy it.
     const analyzeInvocation = summary.match(
@@ -2049,9 +2363,10 @@ printf '%s\\n' '{"jobs":[]}'
         steps: [],
       })),
     });
-    const runPages = (pages) => {
+    const runPages = (pages, timeouts = '') => {
       const tmp = mkdtempSync(join(tmpdir(), 'java-ci-pages-'));
       try {
+        writeFileSync(join(tmp, 'timeout-jobs-39045740099-1'), timeouts);
         writeFileSync(
           join(tmp, 'gh'),
           `${[
@@ -2086,7 +2401,11 @@ printf '%s\\n' '{"jobs":[]}'
           stdout: result.stdout,
           jobs: JSON.parse(readFileSync(join(tmp, 'run-jobs.json'), 'utf8'))
             .jobs,
+          report: readFileSync(join(tmp, 'failed-jobs.tsv'), 'utf8'),
           staged: existsSync(join(tmp, 'run-jobs.json.tmp')),
+          zeroJobs: readFileSync(join(tmp, 'output'), 'utf8').includes(
+            'zero_jobs=true',
+          ),
           complete: /jobs_complete=(\w+)/.exec(
             readFileSync(join(tmp, 'output'), 'utf8'),
           )?.[1],
@@ -2096,6 +2415,12 @@ printf '%s\\n' '{"jobs":[]}'
       }
     };
 
+    const mixed = page([9001, 9002]);
+    mixed.jobs[1].conclusion = 'cancelled';
+    expect(runPages([{ body: mixed }]).report).toBe('java-9001\n');
+    mixed.jobs[0].conclusion = 'cancelled';
+    expect(runPages([{ body: mixed }], '9002\n').report).toBe('java-9002\n');
+
     const truncated = runPages([
       { body: page([9001]) },
       { body: page([]), fail: true },
@@ -2103,6 +2428,11 @@ printf '%s\\n' '{"jobs":[]}'
     expect(truncated.jobs).toEqual([]);
     expect(truncated.staged).toBe(false);
     expect(truncated.complete).toBe('false');
+    expect(truncated.zeroJobs).toBe(false);
+    expect(runPages([{ body: { total_count: 0 } }]).zeroJobs).toBe(false);
+    expect(runPages([{ body: { total_count: 0, jobs: [] } }]).zeroJobs).toBe(
+      true,
+    );
     expect(truncated.stdout).toContain(
       '::warning::Could not read the whole job list of run',
     );
@@ -2228,12 +2558,213 @@ printf '%s\\n' '{"jobs":[]}'
       );
     });
 
+    it('reruns on a host load refusal but files on a deterministic configuration error', () => {
+      // A refusal is the one failure whose whole purpose is "re-run me": a
+      // re-run can land the job on another host, so both classifiers must see
+      // it as infrastructure. A mistyped threshold is the opposite — the
+      // repository variable cannot change between attempts, so a re-run fails
+      // identically and this workflow must file the record instead. These are
+      // the strings the gate actually emits; its own suite pins the breach
+      // against both lists.
+      const breach =
+        '::error::Host load gate breached on ecs-qwen-hk1-4: five-minute load 145.00 on 64 CPUs';
+      expect(
+        new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(breach),
+        breach,
+      ).toBe(true);
+      for (const annotation of [
+        "::error::HOST_LOAD_MAX_RATIO must be a positive number or 'off', got '0'",
+        "::error::HOST_LOAD_MAX_WAIT_TRIES must be a positive integer, got '0'",
+        "::error::HOST_LOAD_WAIT_SECONDS must be a positive integer, got 'many'",
+      ]) {
+        expect(
+          new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(
+            annotation,
+          ),
+          annotation,
+        ).toBe(false);
+      }
+      // The equality pin above still holds: qwen-autofix keeps the same rerun
+      // class and routes these three through its own CONFIG_FAILURE_SIGNATURES
+      // (no rerun, no agent round, PR skipped for a human).
+      const autofix = parse(
+        readFileSync('.github/workflows/qwen-autofix.yml', 'utf8'),
+      );
+      expect(autofix.env.CONFIG_FAILURE_SIGNATURES).toContain(
+        'HOST_LOAD_MAX_RATIO must be a positive number',
+      );
+      expect(autofix.env.INFRA_FAILURE_SIGNATURES).not.toContain(
+        'HOST_LOAD_MAX_RATIO must be a positive number',
+      );
+    });
+
+    it('reruns on a disk floor refusal but files on its own malformed floor', () => {
+      // The disk floor gate is the same "re-run me" class as the host load
+      // gate, and it was missing from both lists while its sibling was
+      // present. Measured 2026-11-12: /tmp on the host behind
+      // ecs-qwen-hz3-10/hz3-12 held 10,3xx free inodes against a 100,000
+      // floor, so `web-shell E2E Smoke (shard 1/2)` failed at the gate on
+      // two PRs (#17022, #17011) before installing anything — every step
+      // after it skipped. A re-run lands on a host with headroom; an agent
+      // round cannot fix another machine's inode count.
+      //
+      // The inode arm is the one that reads as a code failure: the volume
+      // still reports 105 GiB free at 15% used, so neither `ENOSPC` nor
+      // `No space left on device` appears anywhere in the annotation.
+      for (const breach of [
+        '::error::Disk floor breached on ecs-qwen-hz3-12: /tmp has 10300 free inodes, below the 100000 floor. Failing before the heavy step instead of dying on ENOSPC mid-run — re-run the job to land on a host with headroom.',
+        '::error::Disk floor breached on ecs-qwen-hz3-10: /tmp has 1048576 KiB free, below the 2097152 KiB floor. Failing before the heavy step instead of dying on ENOSPC mid-run — re-run the job to land on a host with headroom.',
+        '::error::Disk floor breached on ecs-qwen-hk1-4: /data is 95% used, at or above the 94% ceiling.',
+      ]) {
+        expect(
+          new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(breach),
+          breach,
+        ).toBe(true);
+      }
+      // A malformed floor is the opposite: the repository variable cannot
+      // change between attempts, so a re-run fails identically and the
+      // record belongs in an issue. These are check-disk-floor.sh's own
+      // messages, and none may contain the breach phrase.
+      const autofix = parse(
+        readFileSync('.github/workflows/qwen-autofix.yml', 'utf8'),
+      );
+      for (const annotation of [
+        '::error::DISK_FLOOR_MIN_FREE_KB must be a non-negative integer of at most 18 digits',
+        '::error::DISK_FLOOR_MIN_FREE_INODES must be a non-negative integer of at most 18 digits',
+        '::error::DISK_FLOOR_MAX_USED_PCT must be a percentage between 1 and 100',
+      ]) {
+        expect(
+          new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(
+            annotation,
+          ),
+          annotation,
+        ).toBe(false);
+        expect(
+          new RegExp(autofix.env.CONFIG_FAILURE_SIGNATURES, 'i').test(
+            annotation,
+          ),
+          annotation,
+        ).toBe(true);
+      }
+    });
+
+    it('recognises the CI configuration errors as infrastructure', () => {
+      // A mistyped repository variable fails before any suite runs. Both
+      // classifiers must see it as infrastructure, or a variable typo files a
+      // code-failure issue and sends autofix after the wrong thing. The lanes
+      // script also reports ordinary runtime failures, so this checks the
+      // configuration-error shape — an all-caps variable name followed by
+      // "must be" — and reads the wording from the script, so a reworded
+      // message reddens here instead of silently leaving both workflows with a
+      // signature no run can emit.
+      const annotations = emittedErrorAnnotations(
+        readFileSync('.github/scripts/ci/run-unit-test-lanes.sh', 'utf8'),
+      ).filter((annotation) => /^[A-Z][A-Z0-9_]+ must be\b/.test(annotation));
+      expect(annotations.length).toBeGreaterThanOrEqual(1);
+      for (const annotation of annotations) {
+        expect(
+          new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(
+            annotation,
+          ),
+          annotation,
+        ).toBe(true);
+      }
+    });
+
+    it('recognises the built-tree handoff expiring as infrastructure', () => {
+      // #16927: the artifact fetch can expire at its 15-minute cap, so the job
+      // reddens the required check having executed no test at all, and on main
+      // the unclassified annotation files a code-failure issue for a commit
+      // that never ran. That is infrastructure by the same rule as a lost
+      // runner — it clears when the re-run lands elsewhere. What makes the
+      // transfer stall is OPEN: #16927's 09:26:51Z measurements retract the
+      // earlier proxy theory (the download redirects to
+      // `productionresultssa<N>.blob.core.windows.net`; direct and proxied
+      // transfers both swung between ~2.3 MB/s and near-stall; `hk5`, which has
+      // no proxy at all, also fell to 451 KB/s), so this classifies the failure
+      // without diagnosing it, and a fix belongs to its own change.
+      //
+      // The wording of the annotation was captured from job 131012882515; the
+      // step names come from ci.yml, so a rename there reddens here instead of
+      // leaving the signature anchored to a name no run reports. The length pin
+      // is the fail-closed half: an empty derivation would make the loop below
+      // assert nothing at all.
+      expect(handoffSteps, 'built-tree handoff steps missing').toHaveLength(2);
+      const retryStep = handoffSteps.find((step) => /^Retry\b/i.test(step));
+      expect(retryStep, 'no retry step among the handoff steps').toBeTruthy();
+      // Only the retry is admitted. The first download runs with
+      // `continue-on-error: true`, so its timeout cannot end the job and its
+      // annotation survives on the check run even when the retry recovers.
+      expect(
+        new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(
+          `The action '${retryStep}' has timed out after 15 minutes.`,
+        ),
+        retryStep,
+      ).toBe(true);
+    });
+
+    it('files a recovered first download instead of calling the run infrastructure', () => {
+      // The retry-only narrowing, as a blob: check run 131031419699 reports
+      // both handoff steps `success`, and its nine annotations are six
+      // AssertionErrors, one `Process completed with exit code 1.`, one warning
+      // about a 502 while creating the deflake issue, and one stale `Download
+      // the built tree` timeout from the attempt the retry recovered. The base
+      // list carried no handoff branch at all, so that blob matched none of its
+      // signatures and was never infrastructure there — and on that event this
+      // workflow did not run: the run is a pull request, which its `analyze`
+      // gate excludes, so nothing was filed or suppressed. Two annotation lines
+      // stand in for the blob; the run must stay a code failure, which here is
+      // "does not match" — this workflow files instead of rerunning.
+      // Derived, not typed: renaming the first download's step in ci.yml has
+      // to move this blob with it, or the case would keep asserting a name no
+      // run reports.
+      const firstDownloadStep = handoffSteps.find(
+        (step) => !/^Retry\b/i.test(step),
+      );
+      expect(
+        firstDownloadStep,
+        'no first-download step in ci.yml',
+      ).toBeTruthy();
+      const blob = [
+        `The action '${firstDownloadStep}' has timed out after 15 minutes.`,
+        "The action 'Run tests and generate reports' has timed out after 15 minutes.",
+      ].join('\n');
+      expect(
+        new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(blob),
+      ).toBe(false);
+    });
+
+    it('does not let the handoff signature swallow a hung test or install step', () => {
+      // The signature is anchored to the retry's step name, not to
+      // 'has timed out after'. Widening it to the bare phrase would reclassify
+      // every step timeout as infrastructure: a test that genuinely hangs
+      // would be re-run instead of reported, and on a PR autofix would chase a
+      // rerun that can never go green. These must stay code failures.
+      for (const annotation of [
+        "The action 'Run tests and generate reports' has timed out after 45 minutes.",
+        "The action 'Run required no-AK integration gate' has timed out after 20 minutes.",
+        "The action 'Run web-shell browser smoke' has timed out after 30 minutes.",
+        "The action 'Install Dependencies' has timed out after 30 minutes.",
+        'Error: The operation was canceled.',
+      ]) {
+        expect(
+          new RegExp(infraStep.env.INFRA_FAILURE_SIGNATURES, 'i').test(
+            annotation,
+          ),
+          annotation,
+        ).toBe(false);
+      }
+    });
+
     it('classifies per failed job and only when EVERY one is infrastructure', () => {
       // The annotation read is per check-run id taken from the jobs payload's
       // own check_run_url, and the match is the same grep the PR scan uses.
       expect(infraScript).toContain(
-        'jq -r \'.jobs[] | select(.conclusion == "failure") | select(([(.steps // [])[] | select(.conclusion == "failure") | .name] | map(select(. == "Report the tier result" or . == "Require every macOS test group to pass")) | length) == 0) | [(.id | tostring), ((.check_run_url // "") | split("/")[-1])] | @tsv\'',
+        'jq -r \'.jobs[] | select(.conclusion == "failure") | select(([(.steps // [])[] | select(.conclusion == "failure") | .name] | map(select(. == "Report the tier result" or . == "Require every macOS test group to pass" or . == "Require the build and every Linux test shard to pass")) | length) == 0) | [(.id | tostring), ((.check_run_url // "") | split("/")[-1])] | @tsv\'',
       );
+      // The literal above is only correct while it matches ci.yml's step name.
+      expect(linuxAggregateStep, 'test_ubuntu gate step missing').toBeTruthy();
+      expect(infraScript).toContain(linuxAggregateStep);
       expect(infraScript).toContain(
         'gh api --paginate "repos/${REPO}/check-runs/${check_run_id}/annotations"',
       );
@@ -2361,12 +2892,17 @@ printf '%s\\n' '{"jobs":[]}'
       expect(out).toContain('infra_only=true');
     });
 
-    it.each([
-      ['No space left on device', 'true'],
-      ['AssertionError: expected the daemon to answer', 'false'],
-    ])(
-      'classifies the shard behind a failed macOS aggregate: %s',
-      (message, expected) => {
+    it.each(
+      [
+        ['macOS', 'Require every macOS test group to pass'],
+        ['Linux', linuxAggregateStep],
+      ].flatMap(([lane, gate]) => [
+        [lane, gate, 'No space left on device', 'true'],
+        [lane, gate, 'AssertionError: expected the daemon to answer', 'false'],
+      ]),
+    )(
+      'classifies the shard behind a failed %s aggregate (%s): %s',
+      (_lane, gate, message, expected) => {
         const out = classify(
           [
             failedJob(1001, 9001, [
@@ -2374,7 +2910,7 @@ printf '%s\\n' '{"jobs":[]}'
             ]),
             failedJob(1002, 9002, [
               {
-                name: 'Require every macOS test group to pass',
+                name: gate,
                 conclusion: 'failure',
               },
             ]),
@@ -2403,6 +2939,25 @@ printf '%s\\n' '{"jobs":[]}'
         {
           9001: 'AssertionError: expected the daemon to answer',
           9002: 'Process completed with exit code 1.',
+        },
+      );
+      expect(out).toContain('infra_only=false');
+    });
+
+    it('files when a demoted lock wait sits beside a suite failure', () => {
+      // The demoted sdk-java wait emits its own warning without the pinned
+      // `lock not acquired within` signature, so a code failure on a
+      // contended host must file an issue rather than rerun as infra.
+      const out = classify(
+        [
+          failedJob(1001, 9001, [
+            { name: 'Run Java SDK tests (self-hosted)', conclusion: 'failure' },
+          ]),
+        ],
+        {
+          9001:
+            '::warning::sdk-java host lock wait exhausted after 30 minutes; Maven cache write-back skipped; the suite result above is unaffected\n' +
+            'AssertionError: expected the suite to pass',
         },
       );
       expect(out).toContain('infra_only=false');
@@ -2520,85 +3075,6 @@ printf '%s\\n' '{"jobs":[]}'
     );
   });
 
-  it('prepares the failure summary without looking up an issue', () => {
-    const summary = jobs.analyze.steps.find((step) => step.id === 'summary');
-    expect(jobs.analyze.outputs.comment_body).toBe(
-      '${{ steps.summary.outputs.body }}',
-    );
-    expect(jobs.report_pr.steps[0].env.COMMENT_BODY).toBe(
-      '${{ needs.analyze.outputs.comment_body }}',
-    );
-    const tmp = mkdtempSync(join(tmpdir(), 'java-ci-summary-'));
-    try {
-      writeFileSync(join(tmp, 'gh'), '#!/bin/sh\nexit 1\n');
-      chmodSync(join(tmp, 'gh'), 0o755);
-      writeFileSync(
-        join(tmp, 'failed-jobs.tsv'),
-        'Hosted processes\tRun tests\n',
-      );
-      writeFileSync(join(tmp, 'run-jobs.json'), JSON.stringify({ jobs: [] }));
-      const output = join(tmp, 'output');
-      const env = {
-        ...process.env,
-        PATH: `${tmp}:${process.env.PATH}`,
-        RUNNER_TEMP: tmp,
-        GITHUB_OUTPUT: output,
-        REPO: 'QwenLM/qwen-code',
-        INFRA_ONLY: 'true',
-        JOBS_COMPLETE: 'true',
-        WORKFLOW_NAME: 'Managed Agent gate',
-        WORKFLOW_RUN_ID: '39045740099',
-        WORKFLOW_RUN_URL:
-          'https://github.com/QwenLM/qwen-code/actions/runs/39045740099',
-        WORKFLOW_RUN_AT: '2026-10-18T00:00:00Z',
-        HEAD_SHA: 'abc123456789',
-      };
-      const prepared = spawnSync(
-        'bash',
-        ['-eo', 'pipefail', '-c', summary.run],
-        { env, encoding: 'utf8' },
-      );
-      expect(prepared.status, prepared.stderr).toBe(0);
-      const body = readFileSync(output, 'utf8');
-      const delimiter = body.split('\n')[0].slice('body<<'.length);
-      // The body heredoc is followed by the signature-routing outputs; its
-      // closing delimiter must still land on its own line, and a run with no
-      // identified test emits an empty title and an empty marker list.
-      expect(body).toContain(`\n${delimiter}\n`);
-      expect(body).toContain('\nsignature_title=\n');
-      expect(body).toMatch(
-        /test_markers<<QWEN_TEST_MARKERS_[0-9a-f]+\nQWEN_TEST_MARKERS_[0-9a-f]+\n$/,
-      );
-      expect(body).toContain('### `Managed Agent gate` failed');
-      expect(body).toContain('GitHub runner infrastructure failed');
-      // A certified job list must not carry the degradation sentence.
-      expect(body).not.toContain('could not be read in full');
-
-      // An unread list leaves the same body looking like a run with no
-      // identifiable failure, so the reader has to be told. This body is also
-      // what the issue record publishes, so one flag covers both surfaces.
-      const degradedOut = join(tmp, 'output-degraded');
-      const degraded = spawnSync(
-        'bash',
-        ['-eo', 'pipefail', '-c', summary.run],
-        {
-          env: {
-            ...env,
-            GITHUB_OUTPUT: degradedOut,
-            JOBS_COMPLETE: 'false',
-          },
-          encoding: 'utf8',
-        },
-      );
-      expect(degraded.status, degraded.stderr).toBe(0);
-      expect(readFileSync(degradedOut, 'utf8')).toContain(
-        'The job list could not be read in full',
-      );
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
   it('emits the signature title and markers from the analysis', () => {
     // The writer routes on these two outputs, so pin them against a log that
     // actually names a failing test: the title is the helper's issue title,
@@ -2707,7 +3183,7 @@ printf '%s\\n' '{"jobs":[]}'
       try {
         const step = jobs.report_pr.steps[0];
         const comment = renderFailureComment({
-          analysis: { workflow: 'Managed Agent gate', tests: [] },
+          analysis: { workflow: 'Managed Agent gate', logCount: 0, tests: [] },
           occurrence: {
             sha: 'abc123456789',
             runId: '39045740099',
@@ -2835,7 +3311,10 @@ fi
       const rendered = JSON.stringify(job);
       expect(rendered, name).not.toContain('actions/checkout');
       expect(rendered, name).not.toContain('main-failure-signature.mjs');
-      expect(job.permissions, name).toEqual({ issues: 'write' });
+      expect(job.permissions, name).toEqual({
+        issues: 'write',
+        actions: 'read',
+      });
     }
   });
 
@@ -2864,5 +3343,122 @@ fi
       'pull-requests': 'read',
     });
     expect(privilegedJobs[0][1].needs).toEqual(['analyze', 'rerun_infra']);
+  });
+});
+
+describe('cancelled-run classifier (real script)', () => {
+  // Runs .github/scripts/ci/classify-cancelled-run.sh itself against a stubbed
+  // gh, so the verdict precedence is measured in the shipped script rather
+  // than re-implemented here (#16280 R5-1).
+  const script = readFileSync(
+    '.github/scripts/ci/classify-cancelled-run.sh',
+    'utf8',
+  );
+  const cancelledJob = (id, checkId) => ({
+    id,
+    conclusion: 'cancelled',
+    check_run_url: `https://api.github.com/repos/QwenLM/qwen-code/check-runs/${checkId}`,
+    steps: [{ name: 'Run tests', conclusion: 'cancelled' }],
+  });
+  const classify = (jobs, annotations, unreadableIds = []) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'cancel-classify-'));
+    try {
+      const bin = join(tmp, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'args="$*"',
+          'if [[ "${args}" == *"/jobs?per_page=100"* ]]; then',
+          '  cat "${JOBS_JSON}"',
+          '  exit 0',
+          'fi',
+          'id="$(printf \'%s \' "$@" | grep -oE \'check-runs/[0-9]+\' | cut -d/ -f2)"',
+          'if [[ -f "${ANN_DIR}/${id}.fail" ]]; then exit 1; fi',
+          'jq -r \'.[].message\' "${ANN_DIR}/${id}.json" 2>/dev/null || true',
+        ].join('\n'),
+      );
+      chmodSync(join(bin, 'gh'), 0o755);
+      const annDir = join(tmp, 'annotations');
+      mkdirSync(annDir);
+      for (const [id, message] of Object.entries(annotations)) {
+        writeFileSync(
+          join(annDir, `${id}.json`),
+          JSON.stringify([{ message }]),
+        );
+      }
+      for (const id of unreadableIds) {
+        writeFileSync(join(annDir, `${id}.fail`), '');
+      }
+      const jobsJson = join(tmp, 'jobs.json');
+      writeFileSync(
+        jobsJson,
+        JSON.stringify({ total_count: jobs.length, jobs }),
+      );
+      const result = spawnSync(
+        'bash',
+        ['-c', script, 'classify-cancelled-run.sh', '123', '1'],
+        {
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            RUNNER_TEMP: tmp,
+            REPO: 'QwenLM/qwen-code',
+            JOBS_JSON: jobsJson,
+            ANN_DIR: annDir,
+          },
+          encoding: 'utf8',
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  it('keeps a confirmed timeout when a sibling annotation read fails', () => {
+    // R5-1: the old early-exit downgraded this run to unreadable and buried
+    // the timeout evidence this PR exists to surface.
+    expect(
+      classify(
+        [cancelledJob(1001, 9001), cancelledJob(1002, 9002)],
+        { 9001: 'The job exceeded the maximum execution time of 360 minutes' },
+        [9002],
+      ),
+    ).toBe('timeout');
+  });
+
+  it('still reports unreadable when no timeout was confirmed', () => {
+    expect(classify([cancelledJob(1001, 9001)], {}, [9001])).toBe('unreadable');
+  });
+
+  it('does not certify a supersede over an unread sibling', () => {
+    // The unread job could have carried the timeout annotation, so a
+    // concurrency verdict from the readable job is not certifiable.
+    expect(
+      classify(
+        [cancelledJob(1001, 9001), cancelledJob(1002, 9002)],
+        { 9001: 'The runner has received a shutdown signal' },
+        [9002],
+      ),
+    ).toBe('unreadable');
+  });
+
+  it('keeps the readable verdicts unchanged', () => {
+    expect(
+      classify([cancelledJob(1001, 9001), cancelledJob(1002, 9002)], {
+        9001: 'The job exceeded the maximum execution time of 360 minutes',
+        9002: 'The runner has received a shutdown signal',
+      }),
+    ).toBe('timeout');
+    expect(
+      classify([cancelledJob(1001, 9001)], {
+        9001: 'Canceling since a higher priority run is waiting',
+      }),
+    ).toBe('concurrency');
+    expect(
+      classify([cancelledJob(1001, 9001)], { 9001: 'Some unrelated note' }),
+    ).toBe('unknown');
   });
 });

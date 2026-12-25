@@ -1,6 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker;
 
-import com.alibaba.qwen.code.runtimebroker.provisioning.LocalProcessRuntimeProvisionerTest;
+import com.alibaba.qwen.code.runtimebroker.provisioning.local.LocalProcessRuntimeProvisionerTest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -254,8 +254,8 @@ class FakeAttestationWorkerTest {
         Path current = Path.of(System.getProperty("user.dir"))
                 .toAbsolutePath();
         for (int depth = 0; depth < 6 && current != null; depth++) {
-            Path candidate = current.resolve(Path.of("packages", "cli", "src",
-                    "serve", "contracts", "managed-context-v1.fixtures.json"));
+            Path candidate = current.resolve(Path.of("packages", "serve", "src",
+                    "contracts", "managed-context-v1.fixtures.json"));
             if (Files.isRegularFile(candidate)) {
                 return JSON.readTree(candidate.toFile());
             }

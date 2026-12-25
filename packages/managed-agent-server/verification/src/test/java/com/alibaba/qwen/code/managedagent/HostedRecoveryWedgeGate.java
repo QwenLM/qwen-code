@@ -1,7 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
@@ -115,7 +115,7 @@ public class HostedRecoveryWedgeGate {
         temporary = temporary.toRealPath();
         Files.createDirectory(temporary.resolve("runtime"));
 
-        String tenant = "wedge-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         List<Path> workspaces = new ArrayList<>();
         List<String> workspaceIds = List.of("workspace-a", "workspace-b", "workspace-c");
         for (String name : List.of("alpha", "beta", "gamma")) {
@@ -150,7 +150,6 @@ public class HostedRecoveryWedgeGate {
                 "--qwen.managed-agent.harness.enabled=false",
                 "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -191,9 +190,14 @@ public class HostedRecoveryWedgeGate {
                 jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id,"
                         + " role) VALUES (?, ?, ?, 'OPERATOR')",
                         tenant, workspaceId, "actor".getBytes(StandardCharsets.UTF_8));
-                var created = store.insertWorkspaceSessionCommand(tenant, "actor", "create-" + index,
-                        "sha256:" + "a".repeat(64), "qwen-code", null, null, List.of(), null,
-                        new WorkspaceSelection(workspaceId, "child"));
+                var created = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                        .tenantId(tenant)
+                        .actorId("actor")
+                        .idempotencyKey("create-" + index)
+                        .requestDigest("sha256:" + "a".repeat(64))
+                        .agentId("qwen-code")
+                        .selection(new WorkspaceSelection(workspaceId, "child"))
+                        .build());
                 sessions.add(Map.of(
                         "sessionId", created.sessionId(),
                         "workspaceId", workspaceId,
@@ -216,14 +220,13 @@ public class HostedRecoveryWedgeGate {
             for (int index = 0; index < workspaces.size(); index++) {
                 guard.register(tenant, "storage-" + index, UUID.randomUUID().toString());
             }
-            EmbeddedRuntimeBroker broker = spring.getBean(EmbeddedRuntimeBroker.class);
             Path phaseFile = temporary.resolve("phase");
             Path clearedFile = temporary.resolve("cleared");
             Path config = temporary.resolve("driver.json");
             var driverConfig = new java.util.LinkedHashMap<String, Object>();
             driverConfig.put("tenantId", tenant);
             driverConfig.put("storeUrl", "http://127.0.0.1:" + spring.getWebServer().getPort());
-            driverConfig.put("brokerUrl", broker.getBaseUri().toString());
+            driverConfig.put("brokerUrl", "http://127.0.0.1:" + spring.getWebServer().getPort());
             driverConfig.put("cliEntry", cli.toString());
             driverConfig.put("driveFault", !control);
             driverConfig.put("control", control);

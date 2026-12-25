@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import path from 'node:path';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
@@ -134,6 +135,14 @@ class ZoomImageInvocation extends BaseToolInvocation<
 
     return {
       llmContent,
+      ...codeModeFields(() => ({
+        sourceWidth: view.sourceWidth,
+        sourceHeight: view.sourceHeight,
+        selectedWidth: view.selectedWidth,
+        selectedHeight: view.selectedHeight,
+        outputWidth: view.outputWidth,
+        outputHeight: view.outputHeight,
+      })),
       returnDisplay: `Zoomed image: ${shortenPath(
         makeRelative(this.params.file_path, this.config.getTargetDir()),
       )}`,
@@ -146,6 +155,8 @@ export class ZoomImageTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.ZOOM_IMAGE;
+  override readonly codeModeResultSignature =
+    'sourceWidth?: number; sourceHeight?: number; selectedWidth?: number; selectedHeight?: number; outputWidth?: number; outputHeight?: number';
 
   constructor(private readonly config: Config) {
     super(

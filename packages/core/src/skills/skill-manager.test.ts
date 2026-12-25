@@ -175,6 +175,7 @@ describe('SkillManager', () => {
     // Route each fixture's YAML to a result by its content.
     mockParseYaml.mockImplementation((yamlString: string) => {
       if (yamlString.includes('hooks:')) return yaml.parse(yamlString);
+      if (/^mcp:/m.test(yamlString)) return yaml.parse(yamlString);
       const testSkill = { name: 'test-skill', description: 'A test skill' };
       if (yamlString.includes('allowedTools:')) {
         return { ...testSkill, allowedTools: ['read_file', 'write_file'] };
@@ -257,6 +258,29 @@ describe('SkillManager', () => {
     parse(fm(`${TEST_FM}\n${extra}`, body));
 
   describe('parseSkillContent', () => {
+    it('parses the mcp frontmatter field: string, list, shorthand, malformed (#17317)', () => {
+      // One pin per accepted shape so a parser regression that silently
+      // drops the field (M01) cannot survive the suite.
+      expect(parseWith('mcp: github').mcpServers).toEqual(['github']);
+      expect(parseWith('mcp:\n  - github\n  - notion').mcpServers).toEqual([
+        'github',
+        'notion',
+      ]);
+      // Comma shorthand and padding normalize instead of inventing a
+      // server name no configuration can match (#17323 F4).
+      expect(parseWith('mcp: " github, notion "').mcpServers).toEqual([
+        'github',
+        'notion',
+      ]);
+      // A malformed value never breaks loading.
+      expect(parseWith('mcp:\n  size: 42').mcpServers).toBeUndefined();
+      expect(parse(validMarkdown).mcpServers).toBeUndefined();
+      // Trailing/empty segments drop rather than inventing a name
+      // (round-8 deferral oracle).
+      expect(parseWith('mcp: "jira, "').mcpServers).toEqual(['jira']);
+      expect(parseWith('mcp: " ,, "').mcpServers).toBeUndefined();
+    });
+
     it('should parse valid markdown content', () => {
       const config = parse(validMarkdown);
 
@@ -1204,6 +1228,37 @@ describe('SkillManager', () => {
   });
 
   describe('discovery completeness', () => {
+    it('distinguishes invalid manifests from unreadable sources without weakening completeness', async () => {
+      mockReaddir(bareDirent('broken'));
+      vi.mocked(fs.access).mockResolvedValue(undefined);
+      vi.mocked(fs.readFile).mockResolvedValue('---\nname: broken\n---\n');
+      await manager.refreshCache();
+      expect(manager.hasDiscoveryErrors()).toBe(true);
+      expect(manager.hasDiscoveryReadErrors()).toBe(false);
+
+      vi.mocked(fs.readFile).mockRejectedValue(fsError('unreadable', 'EACCES'));
+      await manager.refreshCache();
+      expect(manager.hasDiscoveryReadErrors()).toBe(true);
+
+      vi.mocked(fs.readFile).mockResolvedValue(validMarkdown);
+      await manager.refreshCache();
+      expect(manager.hasDiscoveryErrors()).toBe(false);
+      expect(manager.hasDiscoveryReadErrors()).toBe(false);
+    });
+
+    it('keeps a source failure visible alongside a malformed manifest', async () => {
+      mockReaddir(bareDirent('broken'), bareDirent('unreadable'));
+      vi.mocked(fs.access).mockImplementation(async (file) => {
+        if (path.basename(path.dirname(String(file))) === 'unreadable')
+          throw fsError('unreadable', 'EACCES');
+      });
+      vi.mocked(fs.readFile).mockResolvedValue('---\nname: broken\n---\n');
+      await manager.refreshCache();
+      expect(manager.getParseErrors().size).toBeGreaterThan(0);
+      expect(manager.hasDiscoveryErrors()).toBe(true);
+      expect(manager.hasDiscoveryReadErrors()).toBe(true);
+    });
+
     function createReadGate() {
       let resolve!: (value: []) => void;
       const promise = new Promise<[]>((release) => {
@@ -1770,6 +1825,124 @@ describe('SkillManager', () => {
       expect(config.hooks?.PreToolUse).toHaveLength(2);
       expect(config.hooks?.PreToolUse?.[0]?.hooks).toHaveLength(2);
       expect(config.hooks?.PreToolUse?.[1]?.matcher).toBe('Write');
+    });
+
+    it('keeps exec-form args and skips malformed exec hooks', () => {
+      const config = parseHooks(
+        'name: exec-hook-skill\ndescription: Skill with exec-form hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js', '--strict']
+        - type: command
+          command: node
+          args: check.js
+        - type: command
+          command: [node]
+          args: ['check.js']`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({
+          command: 'node',
+          args: ['check.js', '--strict'],
+        }),
+      ]);
+    });
+
+    it('keeps onFailure on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with blocking hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js']
+          onFailure: block
+        - type: http
+          url: 'https://example.com/hook'
+          onFailure: block`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({ command: 'node', onFailure: 'block' }),
+        expect.objectContaining({
+          url: 'https://example.com/hook',
+          onFailure: 'block',
+        }),
+      ]);
+    });
+
+    it('keeps if on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with conditional hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: check-rm.sh
+          if: 'Bash(rm *)'
+        - type: http
+          url: 'https://example.com/hook'
+          if: 'Bash(git *)'`,
+      );
+
+      expect(config.hooks?.PreToolUse?.[0]?.hooks).toEqual([
+        expect.objectContaining({ command: 'check-rm.sh', if: 'Bash(rm *)' }),
+        expect.objectContaining({
+          url: 'https://example.com/hook',
+          if: 'Bash(git *)',
+        }),
+      ]);
+    });
+
+    it('keeps once: true on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: setup-skill\ndescription: Skill with one-shot hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: setup.sh
+          once: true
+        - type: http
+          url: 'https://example.com/hook'
+          once: true
+        - type: command
+          command: check.sh
+          once: "yes"`,
+      );
+
+      const hooks = config.hooks?.PreToolUse?.[0]?.hooks;
+      expect(hooks?.[0]).toMatchObject({ command: 'setup.sh', once: true });
+      expect(hooks?.[1]).toMatchObject({ once: true });
+      expect(hooks?.[2]).not.toHaveProperty('once');
+    });
+
+    it('does not enable blocking for a skill hook declared async', () => {
+      const config = parseHooks(
+        'name: guard-skill\ndescription: Skill with an async hook',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: node
+          args: ['check.js']
+          async: true
+          onFailure: block`,
+      );
+
+      const hook = config.hooks?.PreToolUse?.[0]?.hooks[0];
+      expect(hook).toMatchObject({
+        type: 'command',
+        command: 'node',
+        args: ['check.js'],
+      });
+      expect(hook).not.toHaveProperty('async', true);
+      expect(hook).not.toHaveProperty('onFailure', 'block');
     });
 
     it('should parse HTTP hooks with headers', () => {

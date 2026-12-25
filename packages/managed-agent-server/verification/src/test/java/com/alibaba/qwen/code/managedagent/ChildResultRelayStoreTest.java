@@ -1,19 +1,25 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
-import com.alibaba.qwen.code.managedagent.persistence.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.DispatchRuntime;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.PendingChild;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -33,7 +39,7 @@ class ChildResultRelayStoreTest {
     private static final String TENANT = "tenant-relay";
 
     @Autowired
-    private ChildResultRelayStore relayStore;
+    private JdbcChildResultRelayStore relayStore;
 
     @Autowired
     private AgentStateStore state;
@@ -49,6 +55,19 @@ class ChildResultRelayStoreTest {
         jdbc.update("DELETE FROM ma_delivery WHERE tenant_id = ?", TENANT);
     }
 
+    private long databaseNow() {
+        return jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW,
+                Long.class);
+    }
+
+    /** Ages the ledger's deadlines as if that much database time had passed. */
+    private void elapse(long millis) {
+        jdbc.update("UPDATE ma_operation SET claim_until = claim_until - ?,"
+                        + " available_at = GREATEST(available_at, ?) - ?"
+                        + " WHERE tenant_id = ?", millis, millis, millis,
+                TENANT);
+    }
+
     private String boundParent() {
         jdbc.update("INSERT IGNORE INTO ma_workspace (tenant_id,"
                         + " workspace_id, workspace_generation, storage_id,"
@@ -62,10 +81,14 @@ class ChildResultRelayStoreTest {
                         + " VALUES ('" + TENANT + "', 'workspace', ?,"
                         + " 'OPERATOR')",
                 "owner".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return state.insertWorkspaceSessionCommand(TENANT, "owner",
-                UUID.randomUUID().toString(), "digest", "qwen-code", null,
-                null, List.of(), null,
-                new WorkspaceSelection("workspace", ".")).sessionId();
+        return state.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(TENANT)
+                .actorId("owner")
+                .idempotencyKey(UUID.randomUUID().toString())
+                .requestDigest("digest")
+                .agentId("qwen-code")
+                .selection(new WorkspaceSelection("workspace", "."))
+                .build()).sessionId();
     }
 
     @Test
@@ -139,6 +162,103 @@ class ChildResultRelayStoreTest {
         }
     }
 
+    private String dispatchChild(String parent, String prompt, boolean submitted) {
+        String child = state.insertChildSessionCommand(TENANT, parent, key(parent, "expert"), "digest", "expert", List.of(), null,
+                new StoreModels.SessionLineage(parent, parent, "expert", 1)).sessionId();
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,"
+                        + "is_submission_attempted,gmt_create,gmt_modified) VALUES (?,?, 'task',?, '[]','d','RUNNING',?,1,2)",
+                TENANT, child, prompt, submitted);
+        return child;
+    }
+
+    @Test
+    void dispatchReceiptRequiresAnOutstandingSubmissionInTheSelectedWorkspace() {
+        String parent = boundParent();
+        String prompt = UUID.randomUUID().toString();
+        String child = dispatchChild(parent, prompt, false);
+        var runtime = new DispatchRuntime("shared", 7);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        jdbc.update("UPDATE ma_turn SET is_submission_attempted=TRUE WHERE tenant_id=? AND session_id=?", TENANT, child);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 2, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, "missing", "workspace", 1, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        for (var invalid : List.of(new DispatchRuntime(" ", 7), new DispatchRuntime("shared", 0))) {
+            assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, invalid))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        jdbc.update("UPDATE ma_turn SET completed_at=5, status='COMPLETED' WHERE tenant_id=? AND session_id=?", TENANT, child);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(relayStore.dispatchRuntime(TENANT, child, prompt)).isNull();
+    }
+
+    @Test
+    void dispatchRejectsCorruptedReceipts() {
+        String parent = boundParent();
+        String prompt = UUID.randomUUID().toString();
+        String child = dispatchChild(parent, prompt, true);
+        var runtime = new DispatchRuntime("shared", 7);
+        relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, runtime);
+        assertThat(relayStore.dispatchRuntime(TENANT, child, prompt)).isEqualTo(runtime);
+        String receipt = " WHERE tenant_id=? AND session_id=? AND operation='CHILD_TURN_RUNTIME'";
+        for (String invalid : List.of("{", "null", "{\"bindingId\":\"shared\",\"generation\":7,\"extra\":0}",
+                "{\"bindingId\":1,\"generation\":7}", "{\"bindingId\":\" \",\"generation\":7}",
+                "{\"bindingId\":\"shared\",\"generation\":1.5}", "{\"bindingId\":\"shared\",\"generation\":0}",
+                "{\"bindingId\":\"shared\",\"generation\":18446744073709551617}")) {
+            assertThat(jdbc.update("UPDATE ma_request_receipt SET result_json=?" + receipt, invalid, TENANT, child)).isOne();
+            assertThatThrownBy(() -> relayStore.dispatchRuntime(TENANT, child, prompt)).as(invalid)
+                    .isInstanceOf(IllegalStateException.class).hasMessage("Invalid child dispatch Runtime");
+        }
+        jdbc.update("UPDATE ma_request_receipt SET result_json=?, state='PENDING'" + receipt,
+                "{\"bindingId\":\"shared\",\"generation\":7}", TENANT, child);
+        assertThatThrownBy(() -> relayStore.dispatchRuntime(TENANT, child, prompt))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Invalid child dispatch receipt");
+        assertThat(jdbc.update("UPDATE ma_request_receipt SET state='COMPLETED', session_id=?" + receipt, parent, TENANT, child)).isOne();
+        assertThatThrownBy(() -> relayStore.dispatchRuntime(TENANT, child, prompt))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Invalid child dispatch receipt");
+    }
+
+    @Test
+    void bootstrapFollowsTheCreationReceiptAcrossLaterChildTurns() {
+        String parent = boundParent();
+        String key = key(parent, "expert");
+        String child = state.insertChildSessionCommand(TENANT, parent, key, "digest", "expert", List.of(), null,
+                new StoreModels.SessionLineage(parent, parent, "expert", 1)).sessionId();
+        String prompt = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,"
+                        + "is_submission_attempted,harness_event_epoch,gmt_create,gmt_modified)"
+                        + " VALUES (?,?, 'task',?, '[]','d','RUNNING',TRUE,'epoch',1,2),"
+                        + " (?,?, 'later',?, '[]','d','RUNNING',TRUE,'epoch',3,4)",
+                TENANT, child, prompt, TENANT, child, UUID.randomUUID().toString());
+        assertThat(relayStore.bootstrapAdmission(TENANT, parent, "expert", key, child)).isNull();
+        assertThatThrownBy(() -> relayStore.bootstrapAdmission(TENANT, parent, "expert", "missing-key", child))
+                .isInstanceOf(IllegalStateException.class);
+        jdbc.update("UPDATE ma_request_receipt SET turn_id='task' WHERE tenant_id=? AND session_id=?"
+                + " AND namespace='SESSION_CREATE_ACTOR'", TENANT, child);
+        var admission = relayStore.bootstrapAdmission(TENANT, parent, "expert", key, child);
+        assertThat(admission.promptId()).isEqualTo(prompt);
+        assertThat(admission.soleTurn()).isFalse();
+        var runtime = new DispatchRuntime("shared", 7);
+        relayStore.recordDispatchRuntime(TENANT, child, prompt, admission.workspaceId(), admission.workspaceGeneration(), runtime);
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED', completed_at=5 WHERE tenant_id=? AND session_id=? AND turn_id='task'",
+                TENANT, child);
+        relayStore.recordDispatchRuntime(TENANT, child, prompt, admission.workspaceId(), admission.workspaceGeneration(), runtime);
+        assertThat(relayStore.dispatchRuntime(TENANT, child, prompt)).isEqualTo(runtime);
+        assertThat(relayStore.dispatchRuntime(TENANT, parent, prompt)).isNull();
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt,
+                admission.workspaceId(), admission.workspaceGeneration(), new DispatchRuntime("shared", 8)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(admission.turn().turnId()).isEqualTo("task");
+        assertThat(admission.turn().dispatched()).isTrue();
+        assertThat(relayStore.latestTurn(TENANT, child).turnId()).isEqualTo("later");
+        assertThatThrownBy(() -> relayStore.bootstrapAdmission(TENANT, parent, "unrelated-run", key, child))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> relayStore.bootstrapAdmission(TENANT, parent, "expert", key, parent))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     @Test
     void refusesCreationOnAClosedParent() {
         String parent = boundParent();
@@ -187,14 +307,14 @@ class ChildResultRelayStoreTest {
             assertThat(row.recordResourceId()).isEqualTo("resource-run-live");
         });
         assertThat(relayStore.findLiveScopes(TENANT, session))
-                .extracting(ChildResultRelayStore.LiveScope::childRunId)
+                .extracting(JdbcChildResultRelayStore.LiveScope::childRunId)
                 .containsExactly("run-live", "workflow-live");
-        // A live ledger claim leaves its own run discoverable beside the
+        // A lapsed ledger claim leaves its own run discoverable beside the
         // still-unclaimed workflow row; a terminal classification retires
         // the claimed run even though its extension record still sits
         // delivery-pending.
         RelayRow claimed = relayStore.claim(TENANT, session, "run-live",
-                "key-live", "owner", 30_000, 100);
+                "key-live", "owner", 0, 100);
         assertThat(claimed).isNotNull();
         assertThat(relayStore.findPendingChildren("probe", 10))
                 .extracting(PendingChild::childRunId)
@@ -207,13 +327,13 @@ class ChildResultRelayStoreTest {
         // ledger its owed step: it surfaces, until classify retires it.
         jdbc.update("UPDATE ma_session_record SET"
                         + " delivery_state = 'consumed'"
-                        + " WHERE tenant_id = ? AND record_id = X'72756e2d736574746c6564'",
+                        + " WHERE tenant_id = ? AND record_id = 'run-settled'",
                 TENANT);
         RelayRow delivering = relayStore.claim(TENANT, session, "run-settled",
-                "key-settled", "owner", 30_000, 400);
+                "key-settled", "owner", 0, 400);
         assertThat(delivering).isNotNull();
         relayStore.advance(delivering, "owner", "delivering", null, 0, null,
-                30_000, 400);
+                0, 400);
         assertThat(relayStore.findPendingChildren("probe", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-settled", "workflow-live");
@@ -225,17 +345,15 @@ class ChildResultRelayStoreTest {
         // A parked backoff row and a lease-ahead row stay out of the
         // bounded window; each resurfaces exactly when owed.
         RelayRow parked = relayStore.claim(TENANT, session, "run-parked",
-                "key-parked", "owner", 30_000, 100);
+                "key-parked", "owner", 0, 100);
         insertRecordRow("scope-x", session, "run-parked", "child_agent",
                 "planned", "pending");
-        relayStore.defer(parked, "owner",
-                System.currentTimeMillis() + 60_000, "flap", 30_000, 100);
+        relayStore.defer(parked, "owner", 60_000, "flap", 0, 100);
         assertThat(relayStore.findPendingChildren("probe", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("workflow-live");
         RelayRow leased = relayStore.claim(TENANT, session, "run-leased",
-                "key-leased", "owner",
-                System.currentTimeMillis() + 60_000, 100);
+                "key-leased", "owner", 60_000, 100);
         insertRecordRow("scope-x", session, "run-leased", "child_agent",
                 "planned", "pending");
         assertThat(relayStore.findPendingChildren("probe", 10))
@@ -262,48 +380,98 @@ class ChildResultRelayStoreTest {
                 .claimedBy()).isEqualTo("owner-a");
     }
 
+    // FG10b: classification may commit between the acceptance and the
+    // parent's consuming revision, writing the mirror `pending`; the
+    // consumption commit then corrects that row rather than leaving it
+    // claiming the result was never consumed.
+    @Test
+    void correctsAClassifiedMirrorOnConsumption() {
+        long now = 600_000L;
+        String session = UUID.randomUUID().toString();
+        insertRecordRow("scope-m", session, "run-m", "child_agent",
+                "accepted", "pending");
+        insertRecordRow("scope-m", session, "run-keep", "child_agent",
+                "accepted", "pending");
+        for (String run : List.of("run-m", "run-keep")) {
+            relayStore.classify(relayStore.claim(TENANT, session, run,
+                    "key-" + run, "owner", 30_000, now), "owner",
+                    "done", null, now);
+        }
+        assertThat(deliveryRow(session, "run-m"))
+                .isEqualTo("delivered/accepted/pending");
+        relayStore.markConsumed(TENANT, session, "run-m", now + 1_000);
+        assertThat(deliveryRow(session, "run-m"))
+                .isEqualTo("delivered/accepted/consumed");
+        assertThat(deliveryRow(session, "run-keep"))
+                .as("another run's mirror is untouched")
+                .isEqualTo("delivered/accepted/pending");
+        // A consumption that commits before classification writes no row:
+        // the later classification reads the record and mirrors it.
+        relayStore.markConsumed(TENANT, session, "run-absent", now + 1_000);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_delivery"
+                        + " WHERE tenant_id = ? AND delivery_kind ="
+                        + " 'CHILD_RESULT' AND delivery_id = ?", Integer.class,
+                TENANT, "run-absent")).isZero();
+    }
+
+    private String deliveryRow(String session, String run) {
+        return jdbc.queryForObject("SELECT CONCAT(transport_state, '/',"
+                        + " reception_state, '/', consumption_state) FROM"
+                        + " ma_delivery WHERE tenant_id = ? AND delivery_kind ="
+                        + " 'CHILD_RESULT' AND source_scope_id = ? AND"
+                        + " delivery_id = ?", String.class, TENANT,
+                session, run);
+    }
+
     private void insertRecordRow(String scopeKey, String sessionId,
             String recordId, String kind, String deliveryState,
             String taskState) {
+        insertRecordRow(scopeKey, sessionId, recordId, kind, deliveryState,
+                taskState, 1);
+    }
+
+    private void insertRecordRow(String scopeKey, String sessionId,
+            String recordId, String kind, String deliveryState,
+            String taskState, long createdAt) {
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (session_scope_key, record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " task_kind, task_state, delivery_target,"
                         + " delivery_state, gmt_create)"
-                        + " VALUES (?, ?, ?, 'workspace', ?, 'child_run', ?,"
-                        + " 'h', 1, ?, ?, ?, ?, ?, 1)",
-                com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(TENANT, sessionId),
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.recordKey(sessionId, "child_run", recordId),
+                        + " VALUES (?, 'workspace', ?, 'child_run', ?,"
+                        + " 'h', 1, ?, ?, ?, ?, ?, ?)",
                 TENANT, sessionId, recordId,
                 "resource-" + recordId,
                 "shell".equals(kind) ? "background_shell" : kind, taskState,
                 deliveryState == null ? null : "session",
-                deliveryState);
+                deliveryState, createdAt);
     }
 
     @Test
     void claimsAdvancesDefersAndClassifiesLedgerRows() {
         long now = 1_000L;
+        long before = databaseNow();
         RelayRow claimed = relayStore.claim(TENANT, "parent-x", "run-x",
-                "key-x", "owner-a", now + 30_000, now);
+                "key-x", "owner-a", 30_000, now);
         assertThat(claimed).isNotNull();
         assertThat(claimed.state()).isEqualTo("creating");
         // A second claimant under a live lease waits.
         assertThat(relayStore.claim(TENANT, "parent-x", "run-x", "key-x",
-                "owner-b", now + 30_000, now)).isNull();
+                "owner-b", 30_000, now)).isNull();
         claimed = relayStore.claim(TENANT, "parent-x", "run-x", "key-x",
-                "owner-a", now + 30_000, now);
+                "owner-a", 30_000, now);
         relayStore.advance(claimed, "owner-a", "watching", "child-1", 0, null,
-                now + 30_000, now);
+                30_000, now);
         claimed = relayStore.find(TENANT, "parent-x", "run-x");
         assertThat(claimed.state()).isEqualTo("watching");
         assertThat(claimed.childSessionId()).isEqualTo("child-1");
-        relayStore.defer(claimed, "owner-a", now + 5_000, "flap",
-                now + 30_000, now);
+        relayStore.defer(claimed, "owner-a", 5_000, "flap",
+                30_000, now);
         claimed = relayStore.find(TENANT, "parent-x", "run-x");
         assertThat(claimed.attempts()).isEqualTo(1);
-        assertThat(claimed.nextRetryAt()).isEqualTo(now + 5_000);
+        assertThat(claimed.nextRetryAt()).isBetween(before + 5_000,
+                databaseNow() + 5_000);
         relayStore.classify(claimed, "owner-a", "orphaned",
                 "parent session is CLOSING", now);
         RelayRow orphaned = relayStore.find(TENANT, "parent-x", "run-x");
@@ -311,12 +479,15 @@ class ChildResultRelayStoreTest {
         assertThat(orphaned.claimedBy()).isNull();
         // An expired lease yields to another worker.
         RelayRow expired = relayStore.claim(TENANT, "parent-x", "run-y",
-                "key-y", "owner-a", now + 1_000, now);
+                "key-y", "owner-a", 30_000, now);
         assertThat(expired).isNotNull();
+        elapse(31_000);
         RelayRow taken = relayStore.claim(TENANT, "parent-x", "run-y",
-                "key-y", "owner-b", now + 30_000, now + 2_000);
+                "key-y", "owner-b", 30_000, now);
         assertThat(taken).isNotNull();
         assertThat(taken.claimedBy()).isEqualTo("owner-b");
+        assertThat(relayStore.renew(expired, "owner-a", 30_000)).isFalse();
+        assertThat(relayStore.renew(taken, "owner-b", 30_000)).isTrue();
     }
 
     // R4-2: the accepted/consumed arm obeys the same due/lease
@@ -333,19 +504,19 @@ class ChildResultRelayStoreTest {
         insertRecordRow("scope-z", session, "run-due", "child_agent",
                 "planned", "pending");
         RelayRow backedOff = relayStore.claim(TENANT, session,
-                "run-accepted-backed-off", "key-b", "owner", now + 30_000,
+                "run-accepted-backed-off", "key-b", "owner", 30_000,
                 now);
         relayStore.advance(backedOff, "owner", "watching", "child-b", 0,
-                null, now + 30_000, now);
+                null, 30_000, now);
         relayStore.defer(relayStore.find(TENANT, session,
-                "run-accepted-backed-off"), "owner", now + 300_000, "flap",
-                now + 30_000, now);
+                "run-accepted-backed-off"), "owner", 300_000, "flap",
+                30_000, now);
         RelayRow foreign = relayStore.claim(TENANT, session,
                 "run-accepted-leased", "key-l", "foreign-owner",
-                now + 60_000, now);
+                60_000, now);
         relayStore.advance(foreign, "foreign-owner", "watching", "child-l",
-                0, null, now + 60_000, now);
-        assertThat(relayStore.findPendingChildren("owner", now + 1_000, 10))
+                0, null, 60_000, now);
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-due");
         // Retire the fixture rows: the discovery page is fleet-wide, so a
@@ -357,7 +528,7 @@ class ChildResultRelayStoreTest {
                 "run-accepted-leased"), "foreign-owner", "done", null,
                 now + 2_000);
         relayStore.classify(relayStore.claim(TENANT, session, "run-due",
-                "key-due", "owner", now + 30_000, now + 1_000), "owner",
+                "key-due", "owner", 30_000, now + 1_000), "owner",
                 "done", null, now + 2_000);
     }
 
@@ -371,17 +542,19 @@ class ChildResultRelayStoreTest {
         insertRecordRow("scope-y", session, "run-owned", "child_agent",
                 "planned", "pending");
         RelayRow row = relayStore.claim(TENANT, session, "run-owned",
-                "key-owned", "owner", now + 30_000, now);
+                "key-owned", "owner", 30_000, now);
         relayStore.advance(row, "owner", "watching", "child-1",
-                now + 5_000, null, now + 30_000, now);
+                5_000, null, 30_000, now);
         // Due at +5s: visible to the claimant, hidden from everyone else.
-        assertThat(relayStore.findPendingChildren("owner", now + 5_000, 10))
+        elapse(5_000);
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-owned");
-        assertThat(relayStore.findPendingChildren("stranger", now + 5_000,
+        assertThat(relayStore.findPendingChildren("stranger",
                 10)).isEmpty();
         // Lease expiry admits the rest of the fleet.
-        assertThat(relayStore.findPendingChildren("stranger", now + 30_000,
+        elapse(25_000);
+        assertThat(relayStore.findPendingChildren("stranger",
                 10)).extracting(PendingChild::childRunId)
                 .containsExactly("run-owned");
         relayStore.classify(relayStore.find(TENANT, session, "run-owned"),
@@ -398,18 +571,18 @@ class ChildResultRelayStoreTest {
         insertRecordRow("scope-c", session, "run-cancelled", "child_agent",
                 "cancelled", "failed");
         RelayRow row = relayStore.claim(TENANT, session, "run-cancelled",
-                "key-cancelled", "owner", now + 30_000, now);
+                "key-cancelled", "owner", 30_000, now);
         relayStore.advance(row, "owner", "watching", "child-c", 0, null,
-                now + 30_000, now);
-        assertThat(relayStore.findPendingChildren("owner", now + 1_000, 10))
+                30_000, now);
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-cancelled");
         // A live lease still hides it from the rest of the fleet.
-        assertThat(relayStore.findPendingChildren("stranger", now + 1_000,
+        assertThat(relayStore.findPendingChildren("stranger",
                 10)).isEmpty();
         relayStore.classify(relayStore.find(TENANT, session, "run-cancelled"),
                 "owner", "done", null, now + 2_000);
-        assertThat(relayStore.findPendingChildren("owner", now + 3_000, 10))
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .isEmpty();
     }
 
@@ -424,16 +597,17 @@ class ChildResultRelayStoreTest {
         insertRecordRow("scope-d", session, "run-debt", "child_agent",
                 "cancelled", "failed");
         RelayRow row = relayStore.claim(TENANT, session, "run-debt",
-                "key-debt", "owner", now + 30_000, now);
+                "key-debt", "owner", 30_000, now);
         relayStore.advance(row, "owner", "close_debt", "child-d",
-                now + 1_000, "close debt retained", now + 30_000, now);
-        assertThat(relayStore.findPendingChildren("owner", now + 1_000, 10))
+                1_000, "close debt retained", 30_000, now);
+        elapse(1_000);
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-debt");
         // Terminal classifications drop it; the parked debt never is one.
         relayStore.classify(relayStore.find(TENANT, session, "run-debt"),
                 "owner", "done", null, now + 2_000);
-        assertThat(relayStore.findPendingChildren("owner", now + 3_000, 10))
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .isEmpty();
     }
 
@@ -452,10 +626,10 @@ class ChildResultRelayStoreTest {
             insertRecordRow("scope-g", session, run, "workflow", "planned",
                     "running");
             RelayRow row = relayStore.claim(TENANT, session, run,
-                    "key-" + classification, "owner", now + 30_000, now);
+                    "key-" + classification, "owner", 30_000, now);
             relayStore.retainCloseDebt(row, "owner", classification,
-                    "child-g", now + 1_000, "close debt retained",
-                    now + 30_000, now);
+                    "child-g", 1_000, "close debt retained",
+                    30_000, now);
             assertThat(jdbc.queryForObject("SELECT state FROM ma_operation"
                     + " WHERE tenant_id = ? AND operation_id = ? AND"
                     + " operation_kind = 'CHILD_SESSION_START'", String.class,
@@ -472,17 +646,18 @@ class ChildResultRelayStoreTest {
             assertThat(debt.state()).isEqualTo("close_debt");
             assertThat(debt.childSessionId()).isEqualTo("child-g");
         }
-        assertThat(relayStore.findPendingChildren("owner", now + 1_000, 10))
+        elapse(1_000);
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactlyInAnyOrder("run-debt-unknown", "run-debt-done");
         RelayRow other = relayStore.claim(TENANT, session, "run-debt-orphan",
-                "key-orphan", "owner", now + 30_000, now);
+                "key-orphan", "owner", 30_000, now);
         assertThatThrownBy(() -> relayStore.retainCloseDebt(other, "owner",
-                "orphaned", "child-g", now + 1_000, null, now + 30_000, now))
+                "orphaned", "child-g", 1_000, null, 30_000, now))
                 .isInstanceOf(IllegalArgumentException.class);
         RelayRow owed = relayStore.find(TENANT, session, "run-debt-done");
         assertThatThrownBy(() -> relayStore.retainCloseDebt(owed, "owner",
-                "done", "child-g", now + 1_000, null, now + 30_000, now))
+                "done", "child-g", 1_000, null, 30_000, now))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -498,15 +673,15 @@ class ChildResultRelayStoreTest {
         insertRecordRow("scope-b", session, "run-binding", "child_agent",
                 "cancelled", "failed");
         RelayRow row = relayStore.claim(TENANT, session, "run-binding",
-                "key-binding", "owner", now + 30_000, now);
+                "key-binding", "owner", 30_000, now);
         relayStore.advance(row, "owner", "binding", "child-b", 0, null,
-                now + 30_000, now);
-        assertThat(relayStore.findPendingChildren("owner", now + 1_000, 10))
+                30_000, now);
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-binding");
         relayStore.classify(relayStore.find(TENANT, session, "run-binding"),
                 "owner", "done", null, now + 2_000);
-        assertThat(relayStore.findPendingChildren("owner", now + 3_000, 10))
+        assertThat(relayStore.findPendingChildren("owner", 10))
                 .isEmpty();
     }
 
@@ -520,20 +695,174 @@ class ChildResultRelayStoreTest {
         insertRecordRow("scope-f", session, "run-a-old-debt", "child_agent",
                 "consumed", "completed");
         RelayRow row = relayStore.claim(TENANT, session, "run-a-old-debt",
-                "key-a-old-debt", "owner", now + 30_000, now);
+                "key-a-old-debt", "owner", 30_000, now);
         relayStore.advance(row, "owner", "close_debt", "child-f",
-                now + 1_000, "close debt retained", now + 30_000, now);
+                1_000, "close debt retained", 30_000, now);
+        elapse(1_000);
         insertRecordRow("scope-f", session, "run-z-new", "child_agent",
                 "planned", "pending");
-        assertThat(relayStore.findPendingChildren("owner", now + 1_000, 1))
+        assertThat(relayStore.findPendingChildren("owner", 1))
                 .extracting(PendingChild::childRunId)
                 .containsExactly("run-z-new");
         // Retire the fixture rows: the discovery page is fleet-wide.
         relayStore.classify(relayStore.find(TENANT, session,
                 "run-a-old-debt"), "owner", "done", null, now + 2_000);
         relayStore.classify(relayStore.claim(TENANT, session, "run-z-new",
-                "key-z-new", "owner", now + 30_000, now + 1_000), "owner",
+                "key-z-new", "owner", 30_000, now + 1_000), "owner",
                 "done", null, now + 2_000);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"7,7", "1,7", "7,1", "0,7", "7,0"})
+    void takesTheGlobalTopNFromUnevenBranches(int starts, int debts) {
+        String session = UUID.randomUUID().toString();
+        List<PendingChild> expected = new ArrayList<>();
+        for (int index = 0; index < starts; index++) {
+            String run = "start-" + index;
+            insertRecordRow("scope-top", session, run, "child_agent",
+                    "planned", "pending", 10_000 + index);
+            expected.add(new PendingChild(TENANT, session, run, 1,
+                    "planned", "resource-" + run));
+        }
+        for (int index = 0; index < debts; index++) {
+            String run = "debt-" + index;
+            retainDiscoveryCloseDebt(session, run, "owner", 100 + index, 0);
+            expected.add(new PendingChild(TENANT, session, run, 0,
+                    "accepted", null));
+        }
+        assertThat(relayStore.findPendingChildren("owner", 4))
+                .containsExactlyElementsOf(expected.subList(0, 4));
+        assertThat(relayStore.findPendingChildren("owner", 0))
+                .isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ordersEachBranchByCreationSessionAndRunAtTheLimit(boolean debt) {
+        List<String> sessions = List.of("parent-b", "parent-a", "parent-a", "parent-a", "parent-z");
+        List<String> runs = List.of("run-a", "run-c", "run-b", "run-a", "run-old");
+        List<PendingChild> inserted = new ArrayList<>();
+        for (int index = 0; index < runs.size(); index++) {
+            String session = sessions.get(index);
+            String run = runs.get(index);
+            long createdAt = index == 4 ? 9 : 10;
+            // Debt ordering belongs to the operation, not its optional record.
+            insertRecordRow("scope-tie", session, run, "workflow",
+                    "planned", "pending", debt ? 100 - index : createdAt);
+            if (debt) {
+                retainDiscoveryCloseDebt(session, run, "owner", createdAt, 0);
+            }
+            inserted.add(new PendingChild(TENANT, session, run, 1,
+                    "planned", "resource-" + run));
+        }
+        assertThat(relayStore.findPendingChildren("owner", 3))
+                .containsExactly(inserted.get(4), inserted.get(3), inserted.get(2));
+        assertThat(relayStore.findPendingChildren("owner", 5))
+                .containsExactly(inserted.get(4), inserted.get(3), inserted.get(2),
+                        inserted.get(1), inserted.get(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"planned", "accepting", "unknown", "accepted", "consumed", "cancelled"})
+    void filtersStartCandidatesBeforeTheirBranchLimit(String delivery) {
+        long now = 1_000_000L;
+        String session = UUID.randomUUID().toString();
+        for (String terminal : List.of("done", "orphaned", "unknown")) {
+            String run = "terminal-" + terminal;
+            insertRecordRow("scope-filter", session, run, "child_agent",
+                    delivery, "pending", now - 100);
+            RelayRow row = relayStore.claim(TENANT, session, run, "key-" + run,
+                    "owner", 30_000, now - 100);
+            relayStore.classify(row, "owner", terminal, null, now - 90);
+        }
+        for (String run : List.of("backed-off", "foreign-lease")) {
+            insertRecordRow("scope-filter", session, run, "child_agent",
+                    delivery, "pending", now - 100);
+            String owner = "backed-off".equals(run) ? "owner" : "other";
+            RelayRow row = relayStore.claim(TENANT, session, run, "key-" + run,
+                    owner, 30_000, now - 100);
+            relayStore.advance(row, owner, "binding", "child-" + run,
+                    "backed-off".equals(run) ? 60_000 : 0, null,
+                    30_000, now - 100);
+        }
+        for (String closeState : List.of("close_debt", "done", "orphaned", "unknown")) {
+            String run = "closed-" + closeState;
+            insertRecordRow("scope-filter", session, run, "child_agent",
+                    delivery, "pending", now - 100);
+            RelayRow close = retainDiscoveryCloseDebt(session, run, "owner",
+                    now - 100, 60_000);
+            if (!"close_debt".equals(closeState)) {
+                relayStore.classify(close, "owner", closeState, null, now - 90);
+            }
+            // Keep START eligible so only NOT EXISTS can exclude this record.
+            jdbc.update("UPDATE ma_operation SET state = 'binding'"
+                            + " WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_id = ?"
+                            + " AND operation_kind = 'CHILD_SESSION_START'",
+                    session, run);
+        }
+        insertRecordRow("scope-filter", session, "shell", "shell",
+                delivery, "pending", now - 100);
+        insertRecordRow("scope-filter", session, "missing-start", "child_agent",
+                delivery, "pending", now - 20);
+        insertRecordRow("scope-filter", session, "binding", "child_agent",
+                delivery, "pending", now - 10);
+        RelayRow binding = relayStore.claim(TENANT, session, "binding", "key-binding",
+                "owner", 30_000, now - 10);
+        relayStore.advance(binding, "owner", "binding", "child-binding", 0,
+                null, 30_000, now - 10);
+        List<String> expected = new ArrayList<>();
+        if (List.of("planned", "accepting", "unknown").contains(delivery)) {
+            expected.add("missing-start");
+        }
+        expected.add("binding");
+        assertThat(relayStore.findPendingChildren("owner", 1))
+                .extracting(PendingChild::childRunId).containsExactly(expected.getFirst());
+        assertThat(relayStore.findPendingChildren("owner", 2))
+                .extracting(PendingChild::childRunId).containsExactlyElementsOf(expected);
+    }
+
+    @Test
+    void filtersCloseDebtsBeforeTheirBranchLimit() {
+        long now = 1_000_000L;
+        String session = UUID.randomUUID().toString();
+        for (String terminal : List.of("done", "orphaned", "unknown")) {
+            RelayRow close = retainDiscoveryCloseDebt(session, "terminal-" + terminal,
+                    "owner", now - 300, 0);
+            relayStore.classify(close, "owner", terminal, null, now - 299);
+        }
+        retainDiscoveryCloseDebt(session, "backed-off", "owner", now - 200, 25_000);
+        retainDiscoveryCloseDebt(session, "foreign-lease", "other", now - 190, 0);
+        for (int index = 3; index >= 0; index--) {
+            String run = "debt-" + index;
+            if (index == 1 || index == 2) {
+                insertRecordRow("scope-debt", session, run, "child_agent",
+                        index == 1 ? "consumed" : null, "completed", 1);
+            }
+            retainDiscoveryCloseDebt(session, run, "owner", now - 100 + index, 0);
+        }
+        insertRecordRow("scope-debt", session, "launch", "child_agent",
+                "planned", "pending", now - 1);
+        assertThat(relayStore.findPendingChildren("owner", 4))
+                .containsExactly(
+                        new PendingChild(TENANT, session, "launch", 1, "planned", "resource-launch"),
+                        new PendingChild(TENANT, session, "debt-0", 0, "accepted", null),
+                        new PendingChild(TENANT, session, "debt-1", 1, "consumed", "resource-debt-1"),
+                        new PendingChild(TENANT, session, "debt-2", 1, "accepted", "resource-debt-2"));
+        assertThat(relayStore.findPendingChildren("stranger", 4))
+                .extracting(PendingChild::childRunId).containsExactly("launch");
+        elapse(30_000);
+        assertThat(relayStore.findPendingChildren("stranger", 3))
+                .extracting(PendingChild::childRunId)
+                .containsExactly("launch", "backed-off", "foreign-lease");
+    }
+
+    private RelayRow retainDiscoveryCloseDebt(String session, String run, String owner,
+            long createdAt, long retryDelayMillis) {
+        RelayRow row = relayStore.claim(TENANT, session, run, "key-" + run,
+                owner, 30_000, createdAt);
+        relayStore.retainCloseDebt(row, owner, "done", "child-" + run,
+                retryDelayMillis, null, 30_000, createdAt);
+        return relayStore.find(TENANT, session, run);
     }
 
     // The execution proof is the record's own body: the runtime_state
@@ -551,7 +880,7 @@ class ChildResultRelayStoreTest {
         jdbc.update("UPDATE ma_session_record SET"
                         + " runtime_state = 'unbound'"
                         + " WHERE tenant_id = ?"
-                        + " AND record_id = X'72756e2d657865632d696e74656e74'",
+                        + " AND record_id = 'run-exec-intent'",
                 TENANT);
         insertRecordBody("resource-run-exec-intent", session, "intent");
         assertThat(relayStore.executionState(TENANT, session,
@@ -561,7 +890,7 @@ class ChildResultRelayStoreTest {
         jdbc.update("UPDATE ma_session_record SET"
                         + " runtime_state = 'provisioning'"
                         + " WHERE tenant_id = ?"
-                        + " AND record_id = X'72756e2d657865632d6469737061746368'",
+                        + " AND record_id = 'run-exec-dispatch'",
                 TENANT);
         insertRecordBody("resource-run-exec-dispatch", session,
                 "dispatch_started");
@@ -591,10 +920,9 @@ class ChildResultRelayStoreTest {
     }
 
     private void resource(String sessionId, String resourceId, String kind, String body) {
-        String scope = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(TENANT, sessionId);
         byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        jdbc.update("INSERT INTO ma_resource (resource_key, session_scope_key, tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create) VALUES (?, ?, ?, 'workspace', ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'command', 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ")",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, resourceId), scope, TENANT, sessionId,
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create) VALUES (?, 'workspace', ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'command', 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ")",
+                TENANT, sessionId,
                 resourceId, kind, bytes.length, "a".repeat(64), bytes);
     }
 
@@ -612,11 +940,12 @@ class ChildResultRelayStoreTest {
     void anExpiredLeaseIsWonByOneOfTwoWorkersThatReadIt() {
         String session = UUID.randomUUID().toString();
         relayStore.claim(TENANT, session, "run-race", "key-race", "owner-a",
-                31_000, 1_000);
+                30_000, 1_000);
+        elapse(31_000);
         RelayRow stale = relayStore.find(TENANT, session, "run-race");
         assertThat(relayStore.claim(TENANT, session, "run-race", "key-race",
-                "owner-a", 70_000, 40_000)).isNotNull();
-        ChildResultRelayStore staleReader = new ChildResultRelayStore(jdbc) {
+                "owner-a", 30_000, 40_000)).isNotNull();
+        JdbcChildResultRelayStore staleReader = new JdbcChildResultRelayStore(jdbc) {
             @Override
             public RelayRow find(String tenantId, String parentSessionId,
                     String childRunId) {
@@ -624,7 +953,7 @@ class ChildResultRelayStoreTest {
             }
         };
         assertThat(staleReader.claim(TENANT, session, "run-race", "key-race",
-                "owner-b", 70_000, 40_000)).isNull();
+                "owner-b", 30_000, 40_000)).isNull();
         assertThat(relayStore.find(TENANT, session, "run-race").claimedBy())
                 .isEqualTo("owner-a");
     }
@@ -639,11 +968,11 @@ class ChildResultRelayStoreTest {
                 TENANT, session);
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id,"
                         + " turn_id, prompt_id, input_json, payload_digest,"
-                        + " status, submission_attempted, gmt_create,"
+                        + " status, is_submission_attempted, gmt_create,"
                         + " gmt_modified, completed_at, version)"
                         + " VALUES (?, ?, 'turn-1', 'prompt-1', '[]', 'd',"
                         + " 'COMPLETED', TRUE, 1, 2, 2, 1)", TENANT, session);
-        ChildResultRelayStore.TurnLine turn = relayStore.latestTurn(TENANT,
+        JdbcChildResultRelayStore.TurnLine turn = relayStore.latestTurn(TENANT,
                 session);
         assertThat(turn.status()).isEqualTo("COMPLETED");
         assertThat(turn.submissionAttempted()).isTrue();
@@ -653,7 +982,7 @@ class ChildResultRelayStoreTest {
         // never dispatch proof (R23's cascade producer).
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id,"
                         + " turn_id, prompt_id, input_json, payload_digest,"
-                        + " status, submission_attempted, gmt_create,"
+                        + " status, is_submission_attempted, gmt_create,"
                         + " gmt_modified, completed_at, version)"
                         + " VALUES (?, ?, 'turn-pre', 'prompt-2', '[]', 'd',"
                         + " 'FAILED', FALSE, 3, 4, 4, 1)",

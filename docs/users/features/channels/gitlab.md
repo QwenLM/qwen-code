@@ -65,7 +65,7 @@ For self-hosted instances, set `baseUrl`:
 | Option                   | Default                   | Description                                                                                       |
 | ------------------------ | ------------------------- | ------------------------------------------------------------------------------------------------- |
 | `token`                  | (required)                | PAT with `read_api` + `api` scopes                                                                |
-| `pollInterval`           | `60000`                   | Poll interval in ms                                                                               |
+| `pollInterval`           | `60000`                   | Poll interval in ms, clamped to a maximum of `86400000` (one day)                                 |
 | `baseUrl`                | `https://gitlab.com`      | GitLab instance URL                                                                               |
 | `action_prompt_template` | (required for processing) | Maps GitLab action names to metadata templates                                                    |
 | `groupPolicy`            | `"disabled"`              | Must be `"open"`, `"allowlist"` with the project listed, or `"pairing"` with the project approved |
@@ -102,17 +102,17 @@ Only keys present in `action_prompt_template` are processed. Unconfigured action
 
 ### Template Variables
 
-| Variable        | Value                             |
-| --------------- | --------------------------------- |
-| `%project%`     | Project path (e.g., `owner/repo`) |
-| `%project_url%` | Full project URL                  |
-| `%author%`      | Todo author username              |
-| `%target_type%` | `Issue` or `MergeRequest`         |
-| `%iid%`         | Issue/MR internal ID              |
-| `%title%`       | Issue/MR title                    |
-| `%description%` | Issue/MR description body         |
-| `%todo_id%`     | GitLab todo ID                    |
-| `%%`            | Literal `%` (escape)              |
+| Variable        | Value                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------- |
+| `%project%`     | Project path (e.g., `group/project`, or `group/subgroup/project` for a project in a subgroup) |
+| `%project_url%` | Full project URL                                                                              |
+| `%author%`      | Todo author username                                                                          |
+| `%target_type%` | `Issue` or `MergeRequest`                                                                     |
+| `%iid%`         | Issue/MR internal ID                                                                          |
+| `%title%`       | Issue/MR title                                                                                |
+| `%description%` | Issue/MR description body                                                                     |
+| `%todo_id%`     | GitLab todo ID                                                                                |
+| `%%`            | Literal `%` (escape)                                                                          |
 
 Unknown variables are preserved as-is in the output.
 
@@ -123,7 +123,7 @@ The template renders into `envelope.metadata` (structured context). The triggeri
 ```
 [alice] please fix this bug
 
-Project: owner/repo | URL: https://gitlab.com/owner/repo | Author: alice | Type: Issue | IID: 42 | Title: Test Issue | Description: ... | TodoID: 100
+Project: group/project | URL: https://gitlab.com/group/project | Author: alice | Type: Issue | IID: 42 | Title: Test Issue | Description: ... | TodoID: 100
 ```
 
 - Line 1: `[sender]` prefix + `envelope.text` (with `@bot` stripped)
@@ -139,7 +139,7 @@ Always use `groups["*"].senders: "allowlist"` with explicit group `allowedUsers`
 
 All GitLab traffic is group traffic. Group members default to `open`; set `groups["*"].senders` to `allowlist` and populate its `allowedUsers` to restrict authors. Private policy and user pairing never restrict repository members. Set `operators` explicitly for shared-session management.
 
-Note that under `groupPolicy: "pairing"`, access is granted per project: once a project is approved, **any GitLab user** can by default drive the bot through that project's issues and merge requests. All GitLab traffic is group traffic, so `privatePolicy` and the top-level `allowedUsers` do not gate members of an approved project; set `senders: "allowlist"` with `allowedUsers` on that project's `groups` entry to narrow it. Approvals are keyed by the project path (`owner/repo`), which changes on rename or transfer — revoke stale group approvals after any project rename, transfer, or deletion.
+Note that under `groupPolicy: "pairing"`, access is granted per project: once a project is approved, **any GitLab user** can by default drive the bot through that project's issues and merge requests. All GitLab traffic is group traffic, so `privatePolicy` and the top-level `allowedUsers` do not gate members of an approved project; set `senders: "allowlist"` with `allowedUsers` on that project's `groups` entry to narrow it. Approvals are keyed by the project path (`group/project`), which changes on rename or transfer — revoke stale group approvals after any project rename, transfer, or deletion. Group keys are matched case-insensitively (GitLab routing is case-insensitive), so a configured `group/project` also matches the canonical `Group/Project` spelling reported by the API.
 
 ## Mention Detection
 
@@ -178,6 +178,13 @@ Description mentions (no `#note_` anchor) do not receive an award emoji because 
 - **Confidential (internal) notes:** If someone @mentions the bot in a confidential note, the todo body contains that internal text and the agent will process it. The bot's reply is always posted as a **public** note, potentially exposing internal discussion. GitLab's todo API does not expose note visibility, so the adapter cannot filter this. Avoid @mentioning the bot in confidential notes.
 - Requires `read_api` + `api` PAT scopes. Group-level or project-level tokens work if they have these scopes.
 - Todos for Epics, Designs, and Alerts are skipped (only Issues and MRs are processed).
+
+### Managed Adapter: Large Pending Backlogs (>10,000 Todos) and Skipped Todos
+
+When running GitLab on the managed channel path (`qwen channel managed <name>`):
+
+- **Bounded skipped-todo ledger (`skippedTodos`).** Policy-skipped todos (disallowed project/sender, unconfigured action, or unsupported target type) are intentionally left pending on GitLab so user-visible unread state is preserved. The durable cursor retains at most `2,000` newest pending skipped todo IDs and prunes IDs that no longer appear in the pending listing. If more than `2,000` policy-skipped todos remain pending at the same time, the oldest overflow entries beyond the cap are deterministically re-classified and re-skipped on subsequent polls without affecting dispatched todos. Clear stale pending todos in GitLab or use a dedicated bot account to keep the backlog small.
+- **>10,000 pending todos (`X-Total` absent) scan budget and churn starvation.** GitLab omits the `X-Total` response header when an account has more than 10,000 pending todos. On multi-page polls without `X-Total`, the adapter verifies every page boundary (~`2N` GET requests for `N` pages) and persists a digest (`lastScanSignature`) of the last committed pending set. In steady state — when the first scan matches `lastScanSignature` with clean boundary rechecks — the confirmation scan is skipped (~`2N` GETs per poll). Whenever the pending list changes (new todos, external completions, or the first uncounted scan), the adapter runs a second confirmation scan (~`4N` GETs total) and requires identical results before committing so shifted or truncated pages are never admitted. Under sustained concurrent churn across multi-page polls without `X-Total`, confirmation scans abort fail-safe without advancing the cursor, which can starve admission while spending the full ~`4N` request budget against the PAT rate limit. To avoid this mode, use a dedicated bot account, keep pending todos under 10,000 so GitLab emits `X-Total`, and size `pollInterval` to fit your PAT rate limit.
 
 ## Starting the Channel
 

@@ -11,15 +11,10 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 
 const tryGenerateSessionTitleMock = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    (await importOriginal()) as typeof import('@qwen-code/qwen-code-core');
-  return {
-    ...original,
-    tryGenerateSessionTitle: (...args: unknown[]) =>
-      tryGenerateSessionTitleMock(...args),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/services/sessionTitle.js', () => ({
+  tryGenerateSessionTitle: (...args: unknown[]) =>
+    tryGenerateSessionTitleMock(...args),
+}));
 
 describe('renameCommand', () => {
   let mockContext: CommandContext;
@@ -127,9 +122,11 @@ describe('renameCommand', () => {
       reason: 'empty_history',
     });
     const displayTexts = ['你好', '/rename   --auto'];
+    const modPromptKeys = new Set(['framed']);
     const mockConfig = {
       getChatRecordingService: vi.fn().mockReturnValue({
         getUserDisplayTextsForTitle: vi.fn().mockReturnValue(displayTexts),
+        getModPromptKeysForTitle: vi.fn().mockReturnValue(modPromptKeys),
       }),
     };
     mockContext = createMockCommandContext({
@@ -142,6 +139,7 @@ describe('renameCommand', () => {
       mockConfig,
       expect.any(AbortSignal),
       ['你好'],
+      modPromptKeys,
     );
   });
 
@@ -398,6 +396,32 @@ describe('renameCommand', () => {
       expect((result as { content: string }).content).toMatch(
         /requires a fast model/,
       );
+    });
+
+    it.each([
+      ['rate_limited', /rate limited/i],
+      ['auth_error', /authentication/i],
+      ['network_error', /reach the fast model/i],
+      ['timeout', /timed out/i],
+      ['invalid_response', /unusable response/i],
+    ])('maps %s to an actionable --auto error', async (reason, pattern) => {
+      tryGenerateSessionTitleMock.mockResolvedValue({
+        ok: false,
+        reason,
+      });
+      const mockConfig = {
+        getChatRecordingService: vi.fn().mockReturnValue({
+          recordCustomTitle: vi.fn(),
+        }),
+      };
+      mockContext = createMockCommandContext({
+        services: { config: mockConfig as never },
+      });
+
+      const result = await renameCommand.action!(mockContext, '--auto');
+
+      expect(result).toMatchObject({ messageType: 'error' });
+      expect((result as { content: string }).content).toMatch(pattern);
     });
 
     it('refuses --auto combined with a positional name', async () => {

@@ -224,8 +224,10 @@ budget baseline，还要恢复最新已提交 usage/model-metrics ledger，避�
 
 恢复沿用已经提交的绝对 `input.accepted.deadline`，准备替代请求不能开启新的
 `deadlineMs` 时段。如果 admission 已提交但 prepared-request 快照尚未提交，
-首个模型切片保持拒绝。覆盖这一更早窗口需要另一个持久初始 Turn preparation
-plan，请求快照本身不提供该能力。
+本步骤保持拒绝，因为请求快照不覆盖这一更早窗口。后续的
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.zh-CN.md)
+补上了它，且不需要另一个持久的 preparation plan：只要 journal 能证明除输入之外没有
+任何内容生效，就重新启动该 Turn。
 
 ### 5.2 只重发保存的未完成请求
 
@@ -414,9 +416,9 @@ Allow 保留原 Action、prepare key、request digest 和 Runtime binding，产�
 
 集成回归证明：模型请求准备失败时，普通 prompt 路由和 wake driver 均保留已准入、未结算的输入；渠道中断结算仅在终态与 file-history 退役之后确认原清理 owner。首次释放失败时保留清理 fence，随后 passive resident attachment 释放相同 binding/generation，只新增一次确认，不重复终态。独立 Spring/H2 probe 通过有界撤回与 replay floor 的组合：snapshot 重建期间 reader 保持可用，覆盖范围追平后旧 cursor 再次过期。这项 probe 不属于 MySQL 或进程接管验收。
 
-机器可读报告、manifest 和保留的失败诊断位于 `.qwen/investigations/g3-step3-implementation/`，当前汇总报告为 `packaged-verification.md`。这五种打包门禁不证明上述整个矩阵。自[可替换 Harness 设计 D11](2026-10-02-hosted-replaceable-harness.zh-CN.md#d11--残留门禁step-3-进-ci模型轮支路q2-的-binding-半边) 起，它们是 `hosted-failover-e2e` 任务的 CI 步骤，该任务独立于 Hosted MySQL 的 verify 运行（见 D11）；同一任务里还有一条模型轮支路，把无工具 Session 的 B1 与 B2 的主要观察项做成打包门禁，但不覆盖它们的 attempt 与 stream 身份、实时 SSE 视图以及准入次数。
+机器可读报告、manifest 和保留的失败诊断位于 `.qwen/investigations/g3-step3-implementation/`，当前汇总报告为 `packaged-verification.md`。这五种打包门禁不证明上述整个矩阵。自[可替换 Harness 设计 D11](2026-10-02-hosted-replaceable-harness.zh-CN.md#d11--残留门禁step-3-进-ci模型轮支路q2-的-binding-半边) 起，它们是 `hosted-failover-e2e` 任务的 CI 步骤，该任务独立于 Hosted MySQL 的 verify 运行（见 D11）；同一任务里还有一条模型轮支路，把无工具 Session 的 B1 与 B2 的主要观察项做成打包门禁——自 [B2 流身份](2026-10-31-hosted-b2-stream-identities.zh-CN.md) 起也包括 attempt 与 stream 身份及实时 SSE 视图；同一审计还钉住准入次数。
 
-#14481 的打包门禁在同一任务里新增十一条故障支路，其中七条随第 2 步落地。五条在 Allow 路径上叠加一层故障：三条在持久 A5 屏障之后崩溃替代 Harness——一条在 Allow 决策落库后（A5 的决策行），一条在批准执行到达 `PREPARED`、Runtime Broker 的 `:start` 被扣住时（A5a 的部分 prepare），还有一条在批准结果已提交、post-tool 模型轮被扣住时（A5 的 result commit 屏障）——另两条在提交后丢弃控制面的回复：决策回复丢失后，同一 `Idempotency-Key` 重试必须落到同一条记录，只产生一个 `ACTION_RESPONSE` operation（A4 的决策半边）；Turn 准入回复丢失后，重试只产生一行 Turn（C4）。五条都保留原 Action、prepare key、digest 与 Runtime 身份，启动第三代 Harness，并要求一次已结算执行、一次文件效果和一个终态；result-commit 支路还要求重发复用同一个已保存请求，并撤回已发布的片段。另外四条覆盖接下来的屏障：`turn.settled` 已提交但回复丢失时，替换后必须投影一次终态（不要求第二次 store 提交），且不产生推理或工具调用，公开文本仍必须是恢复出的答案（C1）；终态写入被拒时，可付 checkpoint 必须由替换方恰好补偿一次，且恢复出的答案仍可见（C2）。清理释放被拒、随后再次崩溃（C3）也已打包：Turn 进入终态且其 Harness 代际已死之后，控制面通过 cleanup-only load 重试欠付清理，直到替换方确认（[清理欠债重试](2026-10-28-hosted-cleanup-debt-retry.zh-CN.md)）。接管 load 回复丢失（A4 的 load 半边）也已打包：替换方第一次 drive load 的回复被丢失一次（测试门控钩子），控制面把同一 load 重发进已启动的 active driver，原 Turn 仍须恰好投影一个终态并保留恢复出的答案——重发原样重述 active attachment，而不是把 Turn 卡死。早先观察到的卡 RUNNING 变体在当前代码树上复现不出，因此该臂作为回归门禁守住这条交接，而非标记一个未决缺口。损坏/外部 ref、快照超限、替换后的混合调用与重写输入（A3）、Hook/MCP/child 不确定性（A6）、attempt 与 stream 身份及实时 SSE 视图（B2）、轮次与成本预算（B3）、stream Finished 与 assistant 提交之间的崩溃（B3a），以及混版本 reader/bundle 闭包（R2）仍由定向或集成证据覆盖。两侧 owner 重启、真实 provider 和真实混版本集群仍独立处理。Q2 的 binding 半边有 D11 的冻结控制面支路覆盖醒来的旧 Spring 的过期 claim，并有 store 测试钉住 bind 守卫；两个存活控制面仍属后续阶段。
+#14481 的打包门禁在同一任务里新增十四条故障支路，其中七条随第 2 步落地。五条在 Allow 路径上叠加一层故障：三条在持久 A5 屏障之后崩溃替代 Harness——一条在 Allow 决策落库后（A5 的决策行），一条在批准执行到达 `PREPARED`、Runtime Broker 的 `:start` 被扣住时（A5a 的部分 prepare），还有一条在批准结果已提交、post-tool 模型轮被扣住时（A5 的 result commit 屏障）——另两条在提交后丢弃控制面的回复：决策回复丢失后，同一 `Idempotency-Key` 重试必须落到同一条记录，只产生一个 `ACTION_RESPONSE` operation（A4 的决策半边）；Turn 准入回复丢失后，重试只产生一行 Turn（C4）。五条都保留原 Action、prepare key、digest 与 Runtime 身份，启动第三代 Harness，并要求一次已结算执行、一次文件效果和一个终态；result-commit 支路还要求重发复用同一个已保存请求，并撤回已发布的片段。另外五条覆盖接下来的屏障：`turn.settled` 已提交但回复丢失时，替换后必须投影一次终态（不要求第二次 store 提交），且不产生推理或工具调用，公开文本仍必须是恢复出的答案（C1）；终态写入被拒时，可付 checkpoint 必须由替换方恰好补偿一次，且恢复出的答案仍可见（C2）。清理释放被拒、随后再次崩溃（C3）也已打包：Turn 进入终态且其 Harness 代际已死之后，控制面通过 cleanup-only load 重试欠付清理，直到替换方确认（[清理欠债重试](2026-10-28-hosted-cleanup-debt-retry.zh-CN.md)）。接管 load 回复丢失（A4 的 load 半边）也已打包：替换方第一次 drive load 的回复被丢失一次（测试门控钩子），控制面把同一 load 重发进已启动的 active driver，原 Turn 仍须恰好投影一个终态并保留恢复出的答案——重发原样重述 active attachment，而不是把 Turn 卡死。早先观察到的卡 RUNNING 变体在当前代码树上复现不出，因此该臂作为回归门禁守住这条交接，而非标记一个未决缺口。主流 Finished 持久标记与 assistant 提交之间的崩溃（B3a）也已打包：测试门控钩子在替换方的 post-tool 轮记录 Finished 之后、assistant 提交之前把它扣在该窗口内，runner 在那里崩溃它，下一代必须 deep-equal 重发已保存请求并投影一个终态、保留恢复出的答案，而不是补偿一个已提交的输出。混合兄弟审批裂缝中的崩溃（A3 的 native 半边）也已打包：一个两调用批次按兄弟逐个审批，测试门控钩子在较早兄弟已决之后、替换方第一次询问审批时把它扣住，runner 在那里崩溃它，下一代必须用原 deadline 重挂原 pending Action、要求该兄弟自己的 Allow 而非继承较早的 Allow、不重问已决兄弟，并按原顺序各结算两个调用一次（[A3 混合兄弟审批](2026-10-31-hosted-a3-mixed-sibling-approval.zh-CN.md)）。若干先前工具轮之后的崩溃（B3）也已打包：一个多轮夹具跑两个先前工具，替换方在较后的 post-tool 请求被扣住时崩溃，下一代必须续跑已保存的逻辑轮次、恢复回合成本快照与每模型 token 账本而非重启它们，每个先前执行恰好一次、较后请求 deep-equal 重发（[B3 轮次与成本预算](2026-10-31-hosted-b3-round-cost-budget.zh-CN.md)）。此处「成本预算」指 TurnBudget 快照加 token 账本，而非累计花费闸门。流式前缀身份与实时 SSE 视图（B2）也已打包：同一条模型轮支路审计三个互异 attemptId、唯一共享 assistant item 下逐代互异的 content Part、reload 与 replay 中被清空的撤回前缀，以及收敛文本、答案身份与单终态都等于 reload/replay 的 live SSE 捕获（[B2 流身份](2026-10-31-hosted-b2-stream-identities.zh-CN.md)）。损坏/外部 ref、快照超限、A3 的改写输入与 Hook 不重跑半边（commandStep 后续，因为 native continuation 拒绝 Hook/MCP 会话）、Hook/MCP/child 不确定性（A6），以及混版本 reader/bundle 闭包（R2）仍由定向或集成证据覆盖。A6 的定向证据已落地：Hook/MCP 保存批次所有权拒绝与无账本 agent 缺口填充阻塞已由行为化测试钉住（[A6 不确定性证据](2026-10-31-hosted-a6-uncertainty-evidence.zh-CN.md)）；该行仍属定向而非打包门禁。两侧 owner 重启、真实 provider 和真实混版本集群仍独立处理。Q2 的 binding 半边有 D11 的冻结控制面支路覆盖醒来的旧 Spring 的过期 claim，并有 store 测试钉住 bind 守卫；两个存活控制面仍属后续阶段。
 
 ## 10. 实现范围
 
@@ -463,11 +465,17 @@ pruning 都另行处理。
 
 本机取消立即触发 abort。若持久化追加失败，接口返回 503：当前进程停止，但取消尚未持久化，需要重试后才能依赖替代进程恢复。清理按请求的 Turn 区分其它 Turn 的债务，只有确认原 owner 释放后才清除持有租约标记。wake 输入 ID 使用与普通 acquire 相同的路径安全 Runtime 映射。暂时清理故障继续阻止新工作，直到 attachment 重试成功后解除清理阻塞。
 
-准备请求时，防御性克隆限定为 64 KiB；超限的借用视图由 Hosted publisher 同步序列化并拒绝保存，不予保留。恢复的 generation 配置只在其请求期间生效，历史恢复执行常规 registry 对账。Hosted 引用闭包校验在每个事务中共享一次引用 memo 与已验证资源缓存；引用元数据冲突检查和完整事务 census 仍保持生效。
+准备请求时，交给 Hosted publisher 的是当前会话的借用视图。publisher 在请求发出前同步将其序列化，拒绝保存超限的结果，并且从不保留该视图。恢复的 generation 配置只在其请求期间生效，历史恢复执行常规 registry 对账。Hosted 引用闭包校验在每个事务中共享一次引用 memo 与已验证资源缓存；引用元数据冲突检查和完整事务 census 仍保持生效。
 
 ## 复审修正：请求意图与清理可用性（2026-10-12）
 
 prepared request 新增可选 boolean `allowPersistentRetry`，记录主模型或 fallback 的重试资格。重发还需当前 unattended-retry 显式开启；不持久化凭据，也不为 fallback 开启无限重试。TS 和 Java reader 接受旧六字段 prepared 及新七字段形状，校验 boolean 类型并拒绝未知字段。旧快照没有主模型资格证据，继续使用有限重试。这修改的是尚未合入的 G3 嵌套 codec，不证明与本 PR 早期修订兼容，也不放宽已发布 G2 的 reader-floor 门禁。
+
+一份 prepared request 中有两份对话：`history` 用于恢复会话状态，`request.contents` 是模型实际收到的内容。后者由前者加工而来，几乎总是重复前者的条目，因此在保存格式中，`contents` 里与 `history` 某一条相等的条目会换成该条目的序号。查找只向前进行，最多看到上一次匹配之后的 8 条 history，以限制开销。不同的条目仍完整保存。
+
+而 `history` 又重复了 Session 已提交的消息，因此在保存格式中，由完整的已提交消息组成的 history 条目会换成这些消息的 ID 列表。会话把多条消息合并成一个条目时，列表中有多个 ID，例如并行工具结果，以及 Turn 进行中用户发来的消息。与已提交消息不同的条目仍完整保存，例如已清除的工具结果、压缩摘要，以及附加了提醒的 prompt。已提交的消息与 Session 保留同样长的时间，因此这些 ID 一直有效。Turn 在自己已经读取或写入的消息中查找 ID，因此保存请求不需要额外读取 Store。只有恢复未完成的模型轮次时才会读回这些消息，使用的是加载 Session 的同一个投影。
+
+request digest 覆盖保存后的格式，reader 校验 digest 之后先还原完整的 history，再还原完整的 contents。如果缺少某条消息，恢复会失败，而不会得到缩短的 history。reader 也接受不含 ID 或不含序号的已存请求。Java Store 只检查 `history` 和 `contents` 是数组。早于其中任一改动的 Harness 会把较新的格式当作无效内容拒绝，因此在滚动更新期间，它无法恢复由新版 Harness 保存请求的 Turn。
 
 包含外部化图片引用的 history 依赖内存 payload 表，该表不在持久快照中。普通在线请求保留原有图片重新附加行为，但 capture callback 将该快照标记为不支持。冷 reader 和直接 prepared 重发也会在推理前拒绝旧的不安全图片引用快照。主模型已完成且最终回答已提交时仍可只补终态；这不代表恢复图片历史。
 

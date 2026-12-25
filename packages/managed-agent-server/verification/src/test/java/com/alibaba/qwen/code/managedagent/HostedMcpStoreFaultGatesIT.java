@@ -1,12 +1,13 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.persistence.FaultingExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionRecordStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.StoreFaultGate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -29,9 +30,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -54,6 +53,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -73,7 +73,7 @@ class HostedMcpStoreFaultGatesIT {
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();
-    private final String tenant = "mcp-restart-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final List<ProxyCall> proxyCalls = new CopyOnWriteArrayList<>();
     private final java.util.concurrent.atomic.AtomicInteger proxySequence =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -154,16 +154,9 @@ class HostedMcpStoreFaultGatesIT {
                 + json.writeValueAsString(cli.toString())
                 + "; await import("
                 + json.writeValueAsString(cli.toUri().toString()) + ");\n");
-        try (var control = new ServerSocket(0, 1,
-                InetAddress.getByName("127.0.0.1"));
-                var hosted = new ServerSocket(0, 1,
-                        InetAddress.getByName("127.0.0.1"));
-                var runtime = new ServerSocket(0, 1,
-                        InetAddress.getByName("127.0.0.1"))) {
-            port = control.getLocalPort();
-            harnessPort = hosted.getLocalPort();
-            brokerPort = runtime.getLocalPort();
-        }
+        port = reservePort();
+        harnessPort = reservePort();
+        brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
         model.setExecutor(modelExecutor);
@@ -582,7 +575,7 @@ class HostedMcpStoreFaultGatesIT {
                 Integer.class, tenant, session.id(), configuration);
         assertThat(rows).as("one logical chain per id").isEqualTo(1);
         Integer keys = jdbc.queryForObject("SELECT COUNT(DISTINCT"
-                + " record_key) FROM ma_session_record WHERE record_kind ="
+                + " record_id) FROM ma_session_record WHERE record_kind ="
                 + " 'DOMAIN' AND tenant_id = ? AND session_id = ? AND"
                 + " domain = 'mcp_configuration'", Integer.class, tenant,
                 session.id());
@@ -636,14 +629,14 @@ class HostedMcpStoreFaultGatesIT {
     private String holderIdentity() {
         List<String> rows = jdbc.queryForList("SELECT CONCAT(CONVERT(binding_id USING utf8mb4),"
                 + " ':', runtime_generation, ':', CONVERT(runtime_session_id USING utf8mb4),"
-                + " ':', execution_storage_key) FROM ma_runtime_session"
-                + " WHERE tenant_id = ? AND execution_storage_key IS NOT NULL", String.class, tenant);
+                + " ':', CONVERT(execution_storage_id USING utf8mb4)) FROM ma_runtime_session"
+                + " WHERE tenant_id = ? AND execution_storage_id IS NOT NULL", String.class, tenant);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
     private int storageHolds() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session"
-                + " WHERE tenant_id = ? AND execution_storage_key IS NOT NULL", Integer.class, tenant);
+                + " WHERE tenant_id = ? AND execution_storage_id IS NOT NULL", Integer.class, tenant);
     }
 
     private int drainReceipts(SessionRef session) {
@@ -791,12 +784,11 @@ class HostedMcpStoreFaultGatesIT {
     }
 
     private JsonNode published(String session, JsonNode ref) {
-        String scope = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant, session);
         String body = jdbc.queryForObject(
                 "SELECT CONVERT(inline_bytes USING utf8mb4) FROM ma_resource"
-                        + " WHERE session_scope_key = ? AND resource_id = ?"
+                        + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
                         + " AND tenant_id = ? AND session_id = ?",
-                String.class, scope, ref.path("resourceId").asText(), tenant,
+                String.class, tenant, session, ref.path("resourceId").asText(), tenant,
                 session);
         assertThat(body).as("published response body").isNotBlank();
         try {
@@ -907,10 +899,14 @@ class HostedMcpStoreFaultGatesIT {
 
     private SessionRef createSession() throws Exception {
         String key = uuid();
-        String session = store.insertWorkspaceSessionCommand(tenant, "actor",
-                "create-" + key, "sha256:" + "a".repeat(64), "qwen-code",
-                null, null, List.of(), null,
-                new WorkspaceSelection("workspace", "child")).sessionId();
+        String session = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant)
+                .actorId("actor")
+                .idempotencyKey("create-" + key)
+                .requestDigest("sha256:" + "a".repeat(64))
+                .agentId("qwen-code")
+                .selection(new WorkspaceSelection("workspace", "child"))
+                .build()).sessionId();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sessionId", session);
         body.put("sessionScope", "thread");
@@ -1079,8 +1075,6 @@ class HostedMcpStoreFaultGatesIT {
                         "--qwen.managed-agent.harness.capability-digest="
                                 + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
-                        "--qwen.managed-agent.runtime-broker.port="
-                                + brokerPort,
                         "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                         "--qwen.managed-agent.runtime-broker.durable-local-process=true",
                         "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -1411,9 +1405,9 @@ class HostedMcpStoreFaultGatesIT {
     static class StoreFaultConfiguration {
         @Bean
         @Primary
-        ManagedExtensionRecordStore faultingExtensionRecordStore(
+        JdbcManagedExtensionRecordStore faultingExtensionRecordStore(
                 JdbcTemplate jdbc, AgentStateStore sessions,
-                ManagedTaskEventStore taskEvents) {
+                JdbcManagedTaskEventStore taskEvents) {
             return new FaultingExtensionRecordStore(jdbc, sessions, taskEvents,
                     StoreFaultGate.INSTANCE);
         }

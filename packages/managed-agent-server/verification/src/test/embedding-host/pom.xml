@@ -9,12 +9,15 @@
     <groupId>example</groupId>
     <artifactId>embedding-host</artifactId>
     <version>1.0-SNAPSHOT</version>
-    <properties><java.version>21</java.version></properties>
+    <properties>
+        <java.version>21</java.version>
+        <managed-agent.version>0.1.0-alpha</managed-agent.version>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>com.alibaba</groupId>
-            <artifactId>qwen-managed-agent-server</artifactId>
-            <version>0.1.0-alpha</version>
+            <artifactId>qwen-managed-agent-spring-boot-starter</artifactId>
+            <version>${managed-agent.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -36,7 +39,7 @@
             <build><plugins><plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <configuration><includes><include>**/EnabledHostTest.java</include></includes></configuration>
+                <configuration><includes><include>**/EnabledHostTest.java</include><include>**/StarterHostTest.java</include></includes></configuration>
             </plugin></plugins></build>
         </profile>
     </profiles>

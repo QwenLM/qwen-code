@@ -17,7 +17,16 @@ import * as tar from 'tar';
 import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  hasStandaloneArchiveLayout,
+  standaloneRuntimePaths,
+} from '../utils/installationInfo.js';
+import {
+  AOT_PREVIEW_TARGETS,
+  formatAotPreviewTag,
+  parseAotPreviewTag,
+} from '@qwen-code/serve/support/utils/aot-preview-release.js';
 import { loadUndici } from '../utils/load-undici.js';
 import { verifySignature } from '../utils/standalone-update-verify.js';
 import { updateEventEmitter } from '../utils/updateEventEmitter.js';
@@ -39,15 +48,56 @@ const VALID_TARGETS = new Set([
   'win-x64',
 ]);
 
-const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.]+)?$/;
+const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.-]+)?$/;
+
+// True for a concrete version this updater can route: no dist-tags, no build
+// metadata, no leading zeros. normalizeVersion throws on anything else, so
+// every comparison against an untrusted version must gate on this first.
+function isConcreteVersion(version: string): boolean {
+  return SEMVER_RE.test(version) && semver.valid(version) !== null;
+}
 
 type TarFilterEntry = Stats | ReadEntry | { type?: string; linkpath?: unknown };
 
-function normalizeVersion(version: string): string {
-  if (!SEMVER_RE.test(version)) {
+export interface StandaloneUpdateOptions {
+  releaseTag?: string;
+}
+
+export function normalizeVersion(version: string): string {
+  if (!isConcreteVersion(version)) {
     throw new Error(`Invalid version format: ${version}`);
   }
   return version.startsWith('v') ? version : `v${version}`;
+}
+
+function resolveStandaloneReleaseTag(
+  newVersion: string,
+  aot: boolean,
+  releaseTag?: string,
+): string {
+  const normalized = normalizeVersion(newVersion);
+  const bareVersion = normalized.slice(1);
+  if (!aot) {
+    if (releaseTag !== undefined) {
+      throw new Error(
+        'Release tag override is only supported for Bun AOT preview updates',
+      );
+    }
+    return normalized;
+  }
+  if (releaseTag !== undefined) {
+    const parsed = parseAotPreviewTag(releaseTag);
+    if (!parsed) {
+      throw new Error(`Invalid Bun AOT preview release tag: ${releaseTag}`);
+    }
+    if (!semver.eq(parsed.version, bareVersion)) {
+      throw new Error(
+        `Release tag ${releaseTag} does not match target version ${bareVersion}`,
+      );
+    }
+    return parsed.tag;
+  }
+  return formatAotPreviewTag(bareVersion);
 }
 
 function validateTarget(target: string): void {
@@ -56,9 +106,33 @@ function validateTarget(target: string): void {
   }
 }
 
-function archiveFilename(target: string, runtime: JsRuntime): string {
+function isAotArchive(
+  flavor: unknown,
+  runtime: JsRuntime,
+  target: string,
+): boolean {
+  if (flavor === undefined) return false;
+  if (
+    flavor !== 'bun-aot-preview' ||
+    runtime !== 'bun' ||
+    !AOT_PREVIEW_TARGETS.has(target)
+  ) {
+    throw new Error('Unsupported standalone archive flavor');
+  }
+  return true;
+}
+
+function archiveFilename(
+  target: string,
+  runtime: JsRuntime,
+  aot: boolean,
+): string {
   const ext = target.startsWith('win') ? 'zip' : 'tar.gz';
-  const suffix = runtime === 'bun' ? '-opentui-preview' : '';
+  const suffix = aot
+    ? '-bun-aot-preview'
+    : runtime === 'bun'
+      ? '-opentui-preview'
+      : '';
   return `qwen-code-${target}${suffix}.${ext}`;
 }
 
@@ -66,9 +140,9 @@ function escapePS(s: string): string {
   return s.replace(/'/g, "''");
 }
 
-function resolveUpdateBaseUrl(): string | undefined {
+function resolveUpdateBaseUrl(aot: boolean): string | undefined {
   const value = process.env['QWEN_UPDATE_BASE_URL']?.trim();
-  if (!value) return undefined;
+  if (!value) return aot ? GITHUB_BASE : undefined;
 
   const invalidUrl = () =>
     new Error(
@@ -120,6 +194,7 @@ async function downloadWithFallback(
   filename: string,
   timeoutMs = FETCH_TIMEOUT_MS,
   baseUrl?: string,
+  options?: { skipOss?: boolean },
 ): Promise<UndiciResponse> {
   if (baseUrl) {
     const result = await tryFetch(
@@ -128,7 +203,16 @@ async function downloadWithFallback(
     );
     if (result.response) return result.response;
     throw new Error(
-      `Failed to download ${filename} from QWEN_UPDATE_BASE_URL: ${result.error.message}`,
+      `Failed to download ${filename} from ${baseUrl === GITHUB_BASE ? 'GitHub' : 'QWEN_UPDATE_BASE_URL'}: ${result.error.message}`,
+    );
+  }
+
+  if (options?.skipOss) {
+    const ghUrl = `${GITHUB_BASE}/${versionPath}/${filename}`;
+    const ghResult = await tryFetch(ghUrl, timeoutMs);
+    if (ghResult.response) return ghResult.response;
+    throw new Error(
+      `Failed to download ${filename}: GitHub (${ghResult.error?.message ?? 'unknown'})`,
     );
   }
 
@@ -150,12 +234,14 @@ async function verifyChecksum(
   filename: string,
   versionPath: string,
   baseUrl?: string,
+  options?: { skipOss?: boolean },
 ): Promise<void> {
   const response = await downloadWithFallback(
     versionPath,
     'SHA256SUMS',
     FETCH_TIMEOUT_MS,
     baseUrl,
+    options,
   );
   const text = await response.text();
 
@@ -171,6 +257,7 @@ async function verifyChecksum(
       'SHA256SUMS.sig',
       FETCH_TIMEOUT_MS,
       baseUrl,
+      options,
     );
   } catch (err) {
     debugLogger.debug('SHA256SUMS.sig not available:', err);
@@ -216,12 +303,14 @@ async function downloadToFile(
   filename: string,
   destPath: string,
   baseUrl?: string,
+  options?: { skipOss?: boolean },
 ): Promise<string> {
   const response = await downloadWithFallback(
     versionPath,
     filename,
     ARCHIVE_TIMEOUT_MS,
     baseUrl,
+    options,
   );
   const body = response.body;
   if (!body) throw new Error('Empty response body');
@@ -493,6 +582,7 @@ async function smokeTest(
   target: string,
   runtime: JsRuntime,
   expectedVersion: string,
+  aot: boolean,
 ): Promise<void> {
   const resolvedInstallDir = path.resolve(newInstallDir);
   const interpreter = target.startsWith('win')
@@ -545,8 +635,8 @@ async function smokeTest(
     }
 
     const { exitCode, stdout } = await spawnAndCapture(
-      interpreter,
-      [cliBin, '--version'],
+      aot ? path.join(resolvedInstallDir, 'lib', 'qwen-aot') : interpreter,
+      aot ? ['--version'] : [cliBin, '--version'],
       10_000,
       cwd,
     );
@@ -572,8 +662,10 @@ async function smokeTest(
     }
     // The launcher's --version fast path only reads package metadata.
     const launcher = await spawnAndCapture(
-      interpreter,
-      [path.join(resolvedInstallDir, 'lib', 'cli-entry.js'), '--help'],
+      aot ? path.join(resolvedInstallDir, 'bin', 'qwen') : interpreter,
+      aot
+        ? ['--help']
+        : [path.join(resolvedInstallDir, 'lib', 'cli-entry.js'), '--help'],
       10_000,
       cwd,
     );
@@ -746,7 +838,9 @@ export function acquireLock(lockPath: string, standaloneDir?: string): boolean {
 
     const pid = parseInt(pidStr, 10);
     if (!Number.isNaN(pid) && isProcessAlive(pid)) {
-      return false;
+      throw Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      });
     }
 
     if (standaloneDir) {
@@ -978,9 +1072,16 @@ function atomicReplace(
 export function ensureBinWrapper(
   standaloneDir: string,
   target: string,
+  runtime: JsRuntime = 'node',
 ): BinWrapperArtifacts {
   const binDir = path.join(path.dirname(standaloneDir), '..', 'bin');
   const artifacts: BinWrapperArtifacts = { wrapperCreated: false };
+  const { launcher, interpreter, entryPoint } = standaloneRuntimePaths(
+    standaloneDir,
+    target,
+    runtime,
+  );
+  const hasLauncher = fs.existsSync(launcher);
 
   try {
     fs.mkdirSync(binDir, { recursive: true });
@@ -992,7 +1093,12 @@ export function ensureBinWrapper(
       }
       const wrapperPath = path.join(binDir, 'qwen.cmd');
       artifacts.wrapperPath = wrapperPath;
-      const content = `@echo off\r\ncall "${standaloneDir}\\bin\\qwen.cmd" %*\r\n`;
+      const content = hasLauncher
+        ? `@echo off\r\ncall "${launcher}" %*\r\n`
+        : `@echo off\r\nsetlocal\r\n` +
+          `set "QWEN_CODE_LAUNCHER_PATH=${wrapperPath}"\r\n` +
+          `${runtime === 'bun' ? 'if not defined QWEN_TUI_RENDERER set "QWEN_TUI_RENDERER=opentui"\r\n' : ''}` +
+          `"${interpreter}" "${entryPoint}" %*\r\nexit /b %ERRORLEVEL%\r\n`;
       try {
         fs.writeFileSync(wrapperPath, content, { flag: 'wx' });
         artifacts.wrapperCreated = true;
@@ -1004,17 +1110,28 @@ export function ensureBinWrapper(
           wrapperPath,
           standaloneDir,
         );
+        if (!artifacts.wrapperNeedsAttention && !hasLauncher) {
+          artifacts.wrapperNeedsAttention = !refreshLauncherlessWrapper(
+            wrapperPath,
+            content,
+          );
+        }
       }
     } else {
       assertSafeForSingleQuotedShellPath(standaloneDir, 'standaloneDir');
       const wrapperPath = path.join(binDir, 'qwen');
       artifacts.wrapperPath = wrapperPath;
-      // Match install-qwen-standalone.sh's write_unix_wrapper:
-      // uses /usr/bin/env sh for portability, and single-quoted paths.
-      const quotedQwenBin = shellQuoteForSh(
-        path.join(standaloneDir, 'bin', 'qwen'),
-      );
-      const content = `#!/usr/bin/env sh\nexec ${quotedQwenBin} "$@"\n`;
+      // Match install-qwen-standalone.sh's write_unix_wrapper and the
+      // archive's writeShims: /usr/bin/env sh, single-quoted paths.
+      const rendererDefault =
+        runtime === 'bun'
+          ? 'export QWEN_TUI_RENDERER="${QWEN_TUI_RENDERER:-opentui}"\n'
+          : '';
+      const content = hasLauncher
+        ? `#!/usr/bin/env sh\nexec ${shellQuoteForSh(launcher)} "$@"\n`
+        : `#!/usr/bin/env sh\n${rendererDefault}` +
+          `QWEN_CODE_LAUNCHER_PATH=${shellQuoteForSh(wrapperPath)} ` +
+          `exec ${shellQuoteForSh(interpreter)} ${shellQuoteForSh(entryPoint)} "$@"\n`;
       try {
         fs.writeFileSync(wrapperPath, content, { mode: 0o755, flag: 'wx' });
         artifacts.wrapperCreated = true;
@@ -1026,6 +1143,12 @@ export function ensureBinWrapper(
           wrapperPath,
           standaloneDir,
         );
+        if (!artifacts.wrapperNeedsAttention && !hasLauncher) {
+          artifacts.wrapperNeedsAttention = !refreshLauncherlessWrapper(
+            wrapperPath,
+            content,
+          );
+        }
       }
       artifacts.shellPathUpdate = ensurePathInShellRc(binDir);
     }
@@ -1033,6 +1156,26 @@ export function ensureBinWrapper(
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`Failed to create bin wrapper: ${detail}`);
+  }
+}
+
+/**
+ * Rewrites an existing wrapper that targets the launcher an activated archive
+ * no longer ships, so the install stays launchable. Symlinks are left alone.
+ */
+function refreshLauncherlessWrapper(
+  wrapperPath: string,
+  content: string,
+): boolean {
+  try {
+    if (fs.lstatSync(wrapperPath).isSymbolicLink()) {
+      return false;
+    }
+    fs.writeFileSync(wrapperPath, content, { mode: 0o755 });
+    return true;
+  } catch (err) {
+    debugLogger.warn('Failed to refresh bin wrapper:', err);
+    return false;
   }
 }
 
@@ -1186,12 +1329,14 @@ function standaloneUpdateTarget(standaloneDir: string): {
   target: string;
   runtime: JsRuntime;
   version?: string;
+  aot: boolean;
   isFirstTimeMigration: boolean;
 } {
   let target: string;
   let runtime: JsRuntime = 'node';
   let version: string | undefined;
   let isFirstTimeMigration = false;
+  let aot = false;
   const manifestPath = path.join(standaloneDir, 'manifest.json');
   if (fs.existsSync(manifestPath)) {
     const invalidManifestMessage =
@@ -1211,6 +1356,7 @@ function standaloneUpdateTarget(standaloneDir: string): {
     const manifest = parsed as {
       target?: string;
       runtime?: unknown;
+      flavor?: unknown;
       version?: string;
     };
     if (
@@ -1222,6 +1368,7 @@ function standaloneUpdateTarget(standaloneDir: string): {
     }
     runtime = manifest.runtime ?? 'node';
     target = manifest.target ?? detectTarget();
+    aot = isAotArchive(manifest.flavor, runtime, target);
     version = manifest.version;
   } else if (fs.existsSync(standaloneDir)) {
     // Directory exists but has no manifest — not a managed Qwen install.
@@ -1235,7 +1382,7 @@ function standaloneUpdateTarget(standaloneDir: string): {
     isFirstTimeMigration = true;
   }
   validateTarget(target);
-  return { target, runtime, version, isFirstTimeMigration };
+  return { target, runtime, version, aot, isFirstTimeMigration };
 }
 
 function standaloneDirectoryIdentity(standaloneDir: string) {
@@ -1251,14 +1398,14 @@ function downloadedStandaloneManifest(standaloneDir: string) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('Invalid downloaded standalone manifest');
   }
-  const { name, version, target, runtime } = manifest as Record<
+  const { name, version, target, runtime, flavor } = manifest as Record<
     string,
     unknown
   >;
   if (
     name !== '@qwen-code/qwen-code' ||
     typeof version !== 'string' ||
-    !semver.valid(version)
+    !isConcreteVersion(version)
   ) {
     throw new Error('Invalid downloaded standalone name or version');
   }
@@ -1268,24 +1415,42 @@ function downloadedStandaloneManifest(standaloneDir: string) {
     );
   }
   validateTarget(target);
-  if (runtime !== 'node' && runtime !== 'bun') {
+  // Archives published before v0.23.0 predate the runtime field; the
+  // installed-manifest reader already defaults them to the node flavor.
+  const resolvedRuntime = runtime === undefined ? 'node' : runtime;
+  if (resolvedRuntime !== 'node' && resolvedRuntime !== 'bun') {
     throw new Error('Downloaded standalone manifest requires a valid runtime');
   }
-  return { target, runtime, version };
+  const aot = isAotArchive(flavor, resolvedRuntime, target);
+  if (aot && 'interpreter' in manifest) {
+    throw new Error(
+      'AOT archives must use the bundled bun/bin/bun interpreter',
+    );
+  }
+  return {
+    target,
+    runtime: resolvedRuntime,
+    version,
+    aot,
+  };
 }
 
 export async function prepareStandaloneUpdate(
   standaloneDir: string,
   newVersion: string,
+  options?: StandaloneUpdateOptions,
 ): Promise<{
   activate(): Promise<'done' | 'deferred'>;
   cleanup(): void;
 }> {
-  const versionPath = normalizeVersion(newVersion);
-  const baseUrl = resolveUpdateBaseUrl();
-  const { target, runtime, version } = standaloneUpdateTarget(standaloneDir);
+  normalizeVersion(newVersion);
+  const { target, runtime, version, aot } =
+    standaloneUpdateTarget(standaloneDir);
+  const baseUrl = resolveUpdateBaseUrl(aot);
   const identity = standaloneDirectoryIdentity(standaloneDir);
-  const filename = archiveFilename(target, runtime);
+  const filename = archiveFilename(target, runtime, aot);
+  const tag = resolveStandaloneReleaseTag(newVersion, aot, options?.releaseTag);
+  const downloadOptions = aot ? { skipOss: true } : undefined;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
     process.off('exit', cleanup);
@@ -1298,12 +1463,13 @@ export async function prepareStandaloneUpdate(
   process.on('exit', cleanup);
   try {
     const archiveHash = await downloadToFile(
-      versionPath,
+      tag,
       filename,
       path.join(directory, filename),
       baseUrl,
+      downloadOptions,
     );
-    await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+    await verifyChecksum(archiveHash, filename, tag, baseUrl, downloadOptions);
     return {
       async activate() {
         try {
@@ -1311,8 +1477,10 @@ export async function prepareStandaloneUpdate(
             directory,
             target,
             runtime,
+            aot,
             version,
             identity,
+            releaseTag: options?.releaseTag,
           });
         } finally {
           cleanup();
@@ -1329,8 +1497,9 @@ export async function prepareStandaloneUpdate(
 export async function performStandaloneUpdate(
   standaloneDir: string,
   newVersion: string,
+  options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
-  return applyStandaloneUpdate(standaloneDir, newVersion);
+  return applyStandaloneUpdate(standaloneDir, newVersion, undefined, options);
 }
 
 async function applyStandaloneUpdate(
@@ -1340,15 +1509,28 @@ async function applyStandaloneUpdate(
     directory: string;
     target: string;
     runtime: JsRuntime;
+    aot: boolean;
     version?: string;
     identity: ReturnType<typeof standaloneDirectoryIdentity>;
+    releaseTag?: string;
   },
+  options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
-  const versionPath = normalizeVersion(newVersion);
-  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
-  const { target, runtime, isFirstTimeMigration } =
+  normalizeVersion(newVersion);
+  const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
-  const filename = archiveFilename(target, runtime);
+  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl(aot);
+  const filename = archiveFilename(target, runtime, aot);
+  const tag = resolveStandaloneReleaseTag(
+    newVersion,
+    aot,
+    preparedArchive?.releaseTag ?? options?.releaseTag,
+  );
+  const downloadOptions = aot ? { skipOss: true } : undefined;
+  // AOT revisions identify release tags, not the manifest or binary version.
+  const packageVersion = aot
+    ? newVersion.replace(/-r[1-9]\d*$/, '')
+    : newVersion;
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1387,6 +1569,7 @@ async function applyStandaloneUpdate(
       const installed = standaloneUpdateTarget(standaloneDir);
       if (
         installed.target !== preparedArchive.target ||
+        installed.aot !== preparedArchive.aot ||
         installed.runtime !== preparedArchive.runtime
       ) {
         throw new Error('The standalone installation changed during download');
@@ -1394,7 +1577,9 @@ async function applyStandaloneUpdate(
       if (
         installed.version &&
         semver.valid(installed.version) &&
-        semver.gte(installed.version, newVersion)
+        (packageVersion === newVersion
+          ? semver.gte(installed.version, packageVersion)
+          : semver.gt(installed.version, packageVersion))
       ) {
         return 'done';
       }
@@ -1413,19 +1598,26 @@ async function applyStandaloneUpdate(
     }
     const archivePath = path.join(tempDir, filename);
     if (!preparedArchive) {
-      debugLogger.info(`Downloading ${filename} (${versionPath})...`);
+      debugLogger.info(`Downloading ${filename} (${tag})...`);
       updateEventEmitter.emit('update-info', {
         message: t('Downloading update...'),
       });
       const archiveHash = await downloadToFile(
-        versionPath,
+        tag,
         filename,
         archivePath,
         baseUrl,
+        downloadOptions,
       );
 
       debugLogger.info('Verifying checksum...');
-      await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+      await verifyChecksum(
+        archiveHash,
+        filename,
+        tag,
+        baseUrl,
+        downloadOptions,
+      );
     }
 
     debugLogger.info('Extracting archive...');
@@ -1442,14 +1634,20 @@ async function applyStandaloneUpdate(
     if (
       extracted.target !== target ||
       extracted.runtime !== runtime ||
-      !semver.eq(extracted.version, newVersion)
+      extracted.aot !== aot ||
+      !semver.eq(extracted.version, packageVersion)
     ) {
       throw new Error(
         'Downloaded archive does not match the expected target, runtime and version',
       );
     }
+    if (!hasStandaloneArchiveLayout(newInstallDir, target, runtime, aot)) {
+      throw new Error(
+        'Downloaded archive is missing the standalone executable layout (bundled runtime and lib/cli-entry.js)',
+      );
+    }
     debugLogger.info('Running smoke test...');
-    await smokeTest(newInstallDir, target, runtime, newVersion);
+    await smokeTest(newInstallDir, target, runtime, packageVersion, aot);
 
     debugLogger.info('Replacing installation...');
     updateResult = atomicReplace(standaloneDir, newInstallDir, lockPath);
@@ -1473,7 +1671,7 @@ async function applyStandaloneUpdate(
           }
           const rollbackInfo = {
             preservedVersion: oldVersion,
-            updatedTo: versionPath,
+            updatedTo: normalizeVersion(packageVersion),
             timestamp: new Date().toISOString(),
             reason: 'auto-update',
           };
@@ -1487,8 +1685,10 @@ async function applyStandaloneUpdate(
       }
     }
 
+    // The preview owns only its private bin/qwen. Never repoint the user's stable command.
+    if (aot) return updateResult;
     try {
-      migrationArtifacts = ensureBinWrapper(standaloneDir, target);
+      migrationArtifacts = ensureBinWrapper(standaloneDir, target, runtime);
       surfaceBinWrapperWarnings(migrationArtifacts);
     } catch (wrapperErr) {
       debugLogger.warn('Failed to refresh bin wrapper:', wrapperErr);

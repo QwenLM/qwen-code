@@ -2,7 +2,7 @@ package com.alibaba.qwen.code.runtimebroker;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.qwen.code.runtimebroker.persistence.FaultGateRig;
-import com.alibaba.qwen.code.runtimebroker.provisioning.FaultGateBroker;
+import com.alibaba.qwen.code.runtimebroker.provisioning.local.FaultGateBroker;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -75,6 +75,9 @@ public final class BrokerProcess implements AutoCloseable {
         ProcessBuilder builder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java")
                         .toString(),
+                // One refused socket per repository call; H2 would retry the
+                // connect itself and inflate the relay's refused count.
+                "-Dh2.socketConnectRetry=0",
                 "-cp", System.getProperty("java.class.path"),
                 FaultGateBroker.class.getName(), config.toString())
                 .redirectError(log.toFile());

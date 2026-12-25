@@ -1,7 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.WorkspaceCsiRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -42,23 +42,24 @@ class WorkspaceCreationStoreTest {
     protected DataSource source;
     protected ManagedAgentProperties properties;
     protected WorkspaceStorageGuard guard;
-    protected ManagedWorkspaceRegistry registry;
+    protected JdbcManagedWorkspaceRegistry registry;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
         properties.getRuntimeBroker().setStateDirectory(Files.createDirectory(temp.resolve("runtime")).toRealPath().toString());
         properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
-        registry = new ManagedWorkspaceRegistry(jdbc);
+        registry = new JdbcManagedWorkspaceRegistry(jdbc);
         guard = new WorkspaceStorageGuard(jdbc, new DataSourceTransactionManager(source), properties,
                 path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "device",
                         Files.readAttributes(path, BasicFileAttributes.class).fileKey().toString(),
@@ -120,7 +121,7 @@ class WorkspaceCreationStoreTest {
     @Test
     void replayDoesNotRestoreRevokedAccessOrReRegisterHeldStorage() {
         var created = store(guard).create("tenant", "actor", "Held", "held");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'already-held'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'already-held'");
         assertThat(store(guard).create("tenant", "actor", "Held", "held")).isEqualTo(created);
         assertThatThrownBy(() -> store(guard).create("tenant", "actor", "Different", "held"))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("idempotency_conflict"));
@@ -183,12 +184,19 @@ class WorkspaceCreationStoreTest {
     void initialToolTurnAdmitsCompletedDynamicStorage() {
         var created = store(guard).create("tenant", "actor", "Tools", "tools");
         properties.getHarness().setWorkspaceFilesEnabled(true);
-        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
-                ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()));
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(),
+                ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         var admitted = new TransactionTemplate(new DataSourceTransactionManager(source)).execute(status ->
-                sessions.insertWorkspaceSessionCommand("tenant", "actor", "session-key", "digest",
-                        "qwen-code", null, null, List.of(java.util.Map.of("type", "input_text", "text", "Read a file")),
-                        "payload-digest", new WorkspaceSelection(created.workspaceId(), ".")));
+                sessions.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                        .tenantId("tenant")
+                        .actorId("actor")
+                        .idempotencyKey("session-key")
+                        .requestDigest("digest")
+                        .agentId("qwen-code")
+                        .input(List.of(java.util.Map.of("type", "input_text", "text", "Read a file")))
+                        .payloadDigest("payload-digest")
+                        .selection(new WorkspaceSelection(created.workspaceId(), "."))
+                        .build()));
         assertThat(admitted.sessionId()).isNotBlank();
     }
 
@@ -219,16 +227,16 @@ class WorkspaceCreationStoreTest {
         Path project = Files.createDirectory(root.resolve("existing-project"));
         Files.writeString(project.resolve("README.md"), "existing project");
         var before = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'existing-runtime'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'existing-runtime'");
         var created = store(guard).create("tenant", "actor", "Project", "selected",
                 parent.workspaceId(), "./existing-project/");
         assertThat(created.defaultCwdRelative()).isEqualTo("existing-project");
         assertThat(storage(created.workspaceId())).isEqualTo(storage(parent.workspaceId()));
         assertThat(Files.readString(project.resolve("README.md"))).isEqualTo("existing project");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_key", "existing-runtime")
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_id", "existing-runtime")
                 .containsEntry("mount_registration_id", before.get("mount_registration_id"));
-        assertThat(new ManagedWorkspaceRegistry(jdbc).findReadable("tenant", "actor", created.workspaceId())
+        assertThat(new JdbcManagedWorkspaceRegistry(jdbc).findReadable("tenant", "actor", created.workspaceId())
                 .defaultCwdRelative()).isEqualTo("existing-project");
         assertThat(store(guard).create("tenant", "actor", "Project", "selected", parent.workspaceId(),
                 "existing-project")).isEqualTo(created);
@@ -310,8 +318,8 @@ class WorkspaceCreationStoreTest {
     void localDirectorySelectionRefusesRemoteStorageEvenIfGeneralVerificationSucceeds() {
         var parent = store(guard).create("tenant", "actor", "Projects", "remote-parent");
         assertThat(parent.canSelectDirectory()).isTrue();
-        jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL' WHERE alias_key = ?",
-                WorkspaceCsiRegistration.aliasKey("tenant", storage(parent.workspaceId())));
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL' WHERE tenant_id = ? AND storage_id = ?",
+                "tenant", storage(parent.workspaceId()));
         assertThat(registry.findReadable("tenant", "actor", parent.workspaceId()).canSelectDirectory()).isFalse();
         assertThat(registry.listReadable("tenant", "actor", null, 10))
                 .allSatisfy(item -> assertThat(item.canSelectDirectory()).isFalse());
@@ -357,7 +365,7 @@ class WorkspaceCreationStoreTest {
         Files.createDirectory(root.resolve("project"));
         var barrier = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            java.util.concurrent.Callable<ManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
+            java.util.concurrent.Callable<JdbcManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
                 barrier.await();
                 return store(guard).create("tenant", "actor", "Project", "concurrent-project",
                         parent.workspaceId(), "project");
@@ -380,7 +388,7 @@ class WorkspaceCreationStoreTest {
         return project.toRealPath();
     }
 
-    private ManagedWorkspaceRegistry.WorkspaceSummary importProject(Path project, String key) {
+    private JdbcManagedWorkspaceRegistry.WorkspaceSummary importProject(Path project, String key) {
         return store(guard).create("tenant", "actor", project.getFileName().toString(), key, null, null, project.toString());
     }
 
@@ -404,11 +412,18 @@ class WorkspaceCreationStoreTest {
                 .isEqualTo(project.getParent());
         guard.verify(new ContextBinding("tenant", created.workspaceId(), 1, storage(created.workspaceId()), "first", "config", 1));
         properties.getHarness().setWorkspaceFilesEnabled(true);
-        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()));
+        var sessions = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         var admitted = new TransactionTemplate(new DataSourceTransactionManager(source)).execute(status ->
-                sessions.insertWorkspaceSessionCommand("tenant", "actor", "local-session", "digest", "qwen-code", null, null,
-                        List.of(java.util.Map.of("type", "input_text", "text", "Read README.md")), "payload-digest",
-                        new WorkspaceSelection(created.workspaceId(), created.defaultCwdRelative())));
+                sessions.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                        .tenantId("tenant")
+                        .actorId("actor")
+                        .idempotencyKey("local-session")
+                        .requestDigest("digest")
+                        .agentId("qwen-code")
+                        .input(List.of(java.util.Map.of("type", "input_text", "text", "Read README.md")))
+                        .payloadDigest("payload-digest")
+                        .selection(new WorkspaceSelection(created.workspaceId(), created.defaultCwdRelative()))
+                        .build()));
         assertThat(admitted.sessionId()).isNotBlank();
     }
 
@@ -432,12 +447,12 @@ class WorkspaceCreationStoreTest {
         Path second = localProject("second");
         var original = importProject(first, "first");
         var before = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'running-runtime'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'running-runtime'");
         var next = importProject(second, "second");
         assertThat(next.defaultCwdRelative()).isEqualTo("second");
         assertThat(storage(next.workspaceId())).isEqualTo(storage(original.workspaceId()));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_key", "running-runtime")
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).containsEntry("holder_id", "running-runtime")
                 .containsEntry("mount_registration_id", before.get("mount_registration_id"));
     }
 
@@ -511,7 +526,7 @@ class WorkspaceCreationStoreTest {
         assertThatThrownBy(() -> store(interrupted).create("tenant", "actor", "first", "pending", null, null, first.toString()))
                 .isInstanceOf(IllegalStateException.class);
         var completed = importProject(second, "completed");
-        jdbc.update("UPDATE ma_storage_owner SET holder_key = 'running-runtime'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'running-runtime'");
         var retried = importProject(first, "pending");
         assertThat(storage(retried.workspaceId())).isEqualTo(storage(completed.workspaceId()));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner", Integer.class)).isEqualTo(1);
@@ -523,7 +538,7 @@ class WorkspaceCreationStoreTest {
         Path project = localProject("project");
         var barrier = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            java.util.concurrent.Callable<ManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
+            java.util.concurrent.Callable<JdbcManagedWorkspaceRegistry.WorkspaceSummary> action = () -> {
                 barrier.await();
                 return importProject(project, "concurrent-import");
             };

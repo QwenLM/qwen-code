@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -73,16 +75,10 @@ public final class ApiModels {
             Boolean stream,
             JsonNode workspace,
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
-            @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree) {
-        public CreateSessionRequest(String agentId, String agentRevision, List<InputBlock> input,
-                Map<String, Object> metadata, Boolean stream, JsonNode workspace, List<Map<String, Object>> skills,
-                List<Pin> extensionPins) {
-            this(agentId, agentRevision, input, metadata, stream, workspace, skills, extensionPins, null);
-        }
-        public CreateSessionRequest(String agentId, String agentRevision, List<InputBlock> input,
-                Map<String, Object> metadata, Boolean stream, JsonNode workspace, List<Map<String, Object>> skills) {
-            this(agentId, agentRevision, input, metadata, stream, workspace, skills, null);
-        }
+            @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree,
+            @JsonProperty("model_config") JsonNode modelConfig,
+            @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
+            @JsonProperty("tool_profile") @Size(max = 128) String toolProfile) {
     }
 
     public record SessionEventRequest(@NotBlank String type,
@@ -157,21 +153,8 @@ public final class ApiModels {
             @JsonProperty("session_delete") boolean sessionDelete,
             @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("foreground_shell") Boolean foregroundShell,
             @JsonProperty("context_compression") boolean contextCompression,
-            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("child_agents") Boolean childAgents) {
-        public SessionCapabilities(boolean items, boolean snapshots, boolean artifacts, boolean resync,
-                boolean sessionLifecycle, boolean tasks, boolean actions, boolean sessionClose,
-                boolean sessionArchive, boolean sessionUnarchive, boolean sessionDelete,
-                Boolean foregroundShell, boolean contextCompression) {
-            this(items, snapshots, artifacts, resync, sessionLifecycle, tasks, actions, sessionClose,
-                    sessionArchive, sessionUnarchive, sessionDelete, foregroundShell, contextCompression, null);
-        }
-        public SessionCapabilities(boolean items, boolean snapshots, boolean artifacts, boolean resync,
-                boolean sessionLifecycle, boolean tasks, boolean actions, boolean sessionClose,
-                boolean sessionArchive, boolean sessionUnarchive, boolean sessionDelete,
-                Boolean foregroundShell) {
-            this(items, snapshots, artifacts, resync, sessionLifecycle, tasks, actions, sessionClose,
-                    sessionArchive, sessionUnarchive, sessionDelete, foregroundShell, false);
-        }
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("child_agents") Boolean childAgents,
+            boolean btw, boolean recap) {
     }
 
     public record WebShellSessionCapabilities(boolean tasks, boolean artifacts, boolean actions,
@@ -182,24 +165,27 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean approvalModeChange,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean inputAttachments,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean rename, boolean contextCompression,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents, boolean btw, boolean recap,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("userShell") Boolean userShell,
+            boolean clientFiles,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean componentTimings) {
         public WebShellSessionCapabilities(boolean tasks, boolean artifacts, boolean actions,
                 boolean workspaceTurns, boolean sessionClose, boolean sessionArchive,
-                boolean sessionUnarchive, boolean sessionDelete, boolean cwdChange, Boolean foregroundShell,
-                Boolean modelChange, Boolean approvalModeChange,
-                Boolean inputAttachments, Boolean rename, boolean contextCompression) {
-            this(tasks, artifacts, actions, workspaceTurns, sessionClose, sessionArchive, sessionUnarchive,
-                    sessionDelete, cwdChange, foregroundShell, modelChange, approvalModeChange,
-                    inputAttachments, rename, contextCompression, null);
+                boolean sessionUnarchive, boolean sessionDelete, boolean cwdChange,
+                Boolean foregroundShell, Boolean modelChange, Boolean approvalModeChange,
+                Boolean inputAttachments, Boolean rename, boolean contextCompression,
+                Boolean childAgents, boolean btw, boolean recap, Boolean terminal,
+                Boolean userShell, boolean clientFiles) {
+            this(tasks, artifacts, actions, workspaceTurns, sessionClose, sessionArchive,
+                    sessionUnarchive, sessionDelete, cwdChange, foregroundShell, modelChange,
+                    approvalModeChange, inputAttachments, rename, contextCompression,
+                    childAgents, btw, recap, terminal, userShell, clientFiles, null);
         }
-        public WebShellSessionCapabilities(boolean tasks, boolean artifacts, boolean actions,
-                boolean workspaceTurns, boolean sessionClose, boolean sessionArchive,
-                boolean sessionUnarchive, boolean sessionDelete, boolean cwdChange, Boolean foregroundShell,
-                Boolean modelChange, Boolean approvalModeChange,
-                Boolean inputAttachments, Boolean rename) {
-            this(tasks, artifacts, actions, workspaceTurns, sessionClose, sessionArchive, sessionUnarchive,
-                    sessionDelete, cwdChange, foregroundShell, modelChange, approvalModeChange,
-                    inputAttachments, rename, false);
+
+        @JsonProperty("diagnostics")
+        public boolean diagnostics() {
+            return tasks;
         }
     }
 
@@ -222,51 +208,18 @@ public final class ApiModels {
             @JsonProperty("compaction_revision") Long compactionRevision,
             @JsonProperty("context_compression_operation_id") String contextCompressionOperationId,
             SessionRecovery recovery,
-            PublicSessionWorktree worktree) {
-        public PublicSession(String id, String object, String agentId, String agentRevision,
-                String agentDefinitionDigest, String status, long createdAt, long updatedAt,
-                Map<String, Object> metadata, PublicTurn activeTurn, long lastEventId,
-                long replayFloorSequence, long snapshotThroughSequence, SessionCapabilities capabilities,
-                PublicWorkspace workspace, Long compactionRevision, String contextCompressionOperationId,
-                SessionRecovery recovery) {
-            this(id, object, agentId, agentRevision, agentDefinitionDigest, status, createdAt, updatedAt,
-                    metadata, activeTurn, lastEventId, replayFloorSequence, snapshotThroughSequence,
-                    capabilities, workspace, compactionRevision, contextCompressionOperationId, recovery, null);
-        }
-        public PublicSession(String id, String object, String agentId, String agentRevision,
-                String agentDefinitionDigest, String status, long createdAt, long updatedAt,
-                Map<String, Object> metadata, PublicTurn activeTurn, long lastEventId,
-                long replayFloorSequence, long snapshotThroughSequence, SessionCapabilities capabilities,
-                PublicWorkspace workspace) {
-            this(id, object, agentId, agentRevision, agentDefinitionDigest, status, createdAt, updatedAt,
-                    metadata, activeTurn, lastEventId, replayFloorSequence, snapshotThroughSequence,
-                    capabilities, workspace, 0L, null, null);
-        }
-
-        public PublicSession(String id, String object, String agentId,
-                String agentRevision, String agentDefinitionDigest,
-                String status, long createdAt, long updatedAt,
-                Map<String, Object> metadata, PublicTurn activeTurn,
-                long lastEventId, long replayFloorSequence,
-                long snapshotThroughSequence, SessionCapabilities capabilities,
-                PublicWorkspace workspace, Long compactionRevision,
-                String contextCompressionOperationId) {
-            this(id, object, agentId, agentRevision, agentDefinitionDigest,
-                    status, createdAt, updatedAt, metadata, activeTurn,
-                    lastEventId, replayFloorSequence, snapshotThroughSequence,
-                    capabilities, workspace, compactionRevision,
-                    contextCompressionOperationId, null);
-        }
-
+            PublicSessionWorktree worktree,
+            @JsonProperty("memory_store_id") String memoryStoreId,
+            @JsonProperty("owner_only") Boolean ownerOnly) {
         public PublicSession withRecovery(SessionRecovery value) {
             return new PublicSession(id, object, agentId, agentRevision,
                     agentDefinitionDigest, status, createdAt, updatedAt,
                     metadata, activeTurn, lastEventId, replayFloorSequence,
                     snapshotThroughSequence, capabilities, workspace,
-                    compactionRevision, contextCompressionOperationId, value, worktree);
+                    compactionRevision, contextCompressionOperationId, value, worktree, memoryStoreId, ownerOnly);
         }
 
-        public PublicSession withWorktree(com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor value) {
+        public PublicSession withWorktree(SessionWorktreeStore.Descriptor value) {
             return new PublicSession(id, object, agentId, agentRevision,
                     agentDefinitionDigest, status, createdAt, updatedAt,
                     metadata, activeTurn, lastEventId, replayFloorSequence,
@@ -274,12 +227,38 @@ public final class ApiModels {
                     compactionRevision, contextCompressionOperationId, recovery,
                     value == null ? null : new PublicSessionWorktree(value.id(), value.sessionId(), value.workspaceId(),
                             value.state(), value.branch(), value.baseCommit(), value.cwdRelative(), value.operationId(),
-                            value.revision(), value.errorCode()));
+                            value.revision(), value.errorCode()), memoryStoreId, ownerOnly);
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SessionRecoveryActions(boolean recheck, boolean cancel,
-            boolean continueInNewSession) {
+            boolean continueInNewSession, Boolean confirmReattach) {
+        public SessionRecoveryActions(boolean recheck, boolean cancel,
+                boolean continueInNewSession) {
+            this(recheck, cancel, continueInNewSession, null);
+        }
+    }
+
+    public record ConfirmExternalReattachRequest(
+            @Size(max = 256) String reason) {
+    }
+
+    public record WebShellConfirmExternalReattachRequest(
+            @NotBlank @Size(max = 64) String sessionId,
+            @NotBlank @Size(max = 128) String idempotencyKey,
+            @Size(max = 256) String reason,
+            @Size(max = 128) String requestId) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ExternalReattachResult(
+            String operationId,
+            String sessionId,
+            String workspaceId,
+            List<String> clearedBindingIds,
+            String state,
+            boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -317,28 +296,11 @@ public final class ApiModels {
             this(id, sessionId, type, status, admissionStage, deliveryState,
                     receiptId, replayed, actionResolution, failureCode, null);
         }
+    }
 
-        public PublicCommandOperation(
-                String id,
-                String sessionId,
-                String type,
-                String status,
-                String admissionStage,
-                String deliveryState,
-                String receiptId,
-                boolean replayed) {
-            this(
-                    id,
-                    sessionId,
-                    type,
-                    status,
-                    admissionStage,
-                    deliveryState,
-                    receiptId,
-                    replayed,
-                    null,
-                    null);
-        }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PublicSessionCloseProof(PublicCommandOperation operation,
+            @JsonProperty("drain_receipts") List<RuntimeDrainReceipt> drainReceipts) {
     }
 
     public record PublicList<T>(String object, List<T> data,
@@ -402,8 +364,58 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellSessionRequest(@NotBlank String sessionId) {
+    public record WebShellSessionSearchRequest(String query, String archiveState,
+            String workspaceId, Boolean unassignedOnly, Integer limit) {
     }
+
+    public record WebShellSessionSearchMatch(String field, String snippet,
+            Integer matchStart, Integer matchEnd, String role) {
+    }
+
+    public record WebShellSessionSearchHit(WebShellSession session,
+            WebShellSessionSearchMatch match) {
+    }
+
+    public record WebShellSessionSearchResponse(List<WebShellSessionSearchHit> data,
+            boolean truncated) {
+    }
+
+    public record WebShellSessionRequest(@NotBlank String sessionId) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown session request field: " + name);
+        }
+    }
+
+    public record WebShellTerminalTicketRequest(
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,256}") String sessionId,
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,256}") String terminalId) {
+    }
+
+    public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
+    }
+
+    public record WebShellAcpTicket(String ticket, long expiresInSeconds) {
+    }
+
+    public record WebShellUserShellRequest(
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String sessionId,
+            @NotBlank @Size(max = 8192) String command) {
+    }
+
+    public record UserShellCommandResult(
+            String sessionId,
+            String executionId,
+            String command,
+            String output,
+            int exitCode,
+            boolean truncated,
+            boolean timedOut,
+            boolean aborted) {
+    }
+
+    public record WebShellActivityQueryRequest(@NotBlank String sessionId, @NotBlank String kind,
+            String cursor, Integer limit) { }
 
     public record ManagedMcpServerPin(@NotBlank @Pattern(regexp = "[A-Za-z0-9._:-]{1,128}") String serverId,
             @Min(1) @Max(9_007_199_254_740_991L) long serverRevision,
@@ -454,7 +466,30 @@ public final class ApiModels {
             Map<String, Object> metadata,
             JsonNode workspace, String approvalMode, Boolean planMode, String modelId,
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
-            @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree) {
+            @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree, JsonNode modelConfig,
+            @Size(min = 1, max = 128) String memoryStoreId,
+            @Size(max = 128) String toolProfile,
+            String reasoningEffort) {
+        public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
+                List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
+                Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
+                JsonNode worktree, JsonNode modelConfig, String memoryStoreId, String toolProfile) {
+            this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, memoryStoreId, toolProfile, null);
+        }
+        public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
+                List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
+                Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
+                JsonNode worktree, JsonNode modelConfig) {
+            this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null, null);
+        }
+        public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
+                List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
+                Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins, JsonNode worktree) {
+            this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
+                    planMode, modelId, skills, extensionPins, worktree, null);
+        }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
                 Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins) {
@@ -473,7 +508,13 @@ public final class ApiModels {
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
             boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
-            boolean modelSelectionSupported) {
+            boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, false);
+        }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported) {
             this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported, false);
@@ -522,21 +563,44 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellModelOption(String modelId, String label) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WebShellModelOption(String modelId, String label,
+            List<String> reasoningEfforts) {
+        public WebShellModelOption(String modelId, String label) {
+            this(modelId, label, null);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record WebShellModelSelection(String modelId, long revision) {}
+    public record WebShellModelSelection(String modelId, long revision,
+            String reasoningEffort) {
+        public WebShellModelSelection(String modelId, long revision) {
+            this(modelId, revision, null);
+        }
+    }
 
     public record WebShellSessionModelsRequest(@NotBlank @Size(max = 128) String sessionId) {}
 
     public record WebShellSessionModels(List<WebShellModelOption> models,
-            WebShellModelSelection modelSelection, boolean supported) {}
+            WebShellModelSelection modelSelection, boolean supported,
+            boolean reasoningEffortSupported) {
+        public WebShellSessionModels(List<WebShellModelOption> models,
+                WebShellModelSelection modelSelection, boolean supported) {
+            this(models, modelSelection, supported, false);
+        }
+    }
 
     public record WebShellChangeModelRequest(@Size(max = 128) String requestId,
             @NotBlank @Size(max = 128) String sessionId,
             @NotBlank @Size(max = 128) String idempotencyKey,
-            @NotBlank @Size(max = 512) String modelId,
-            @NotNull @Min(0) @Max(9_007_199_254_740_991L) Long expectedRevision) {}
+            @NotBlank @Size(max = 128) String modelId,
+            @NotNull @Min(0) @Max(9_007_199_254_740_991L) Long expectedRevision,
+            String reasoningEffort) {
+        public WebShellChangeModelRequest(String requestId, String sessionId,
+                String idempotencyKey, String modelId, Long expectedRevision) {
+            this(requestId, sessionId, idempotencyKey, modelId, expectedRevision, null);
+        }
+    }
 
     public record WebShellModelChangeResult(String sessionId,
             WebShellModelSelection modelSelection, boolean replayed) {}
@@ -578,13 +642,21 @@ public final class ApiModels {
             @JsonProperty("session_id") String sessionId, String type, String status,
             @JsonProperty("expected_compaction_revision") long expectedCompactionRevision,
             @JsonProperty("compaction_revision") Long compactionRevision,
-            String outcome, @JsonProperty("failure_code") String failureCode, boolean replayed) {
+            String outcome, @JsonProperty("failure_code") String failureCode,
+            @JsonProperty("api_error_detail") String apiErrorDetail, boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellContextCompressionOperation(String operationId,
             String sessionId, String type, String status, long expectedCompactionRevision,
-            Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            Long compactionRevision, String outcome, String failureCode,
+            String apiErrorDetail, boolean replayed) {
+        public WebShellContextCompressionOperation(String operationId,
+                String sessionId, String type, String status, long expectedCompactionRevision,
+                Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            this(operationId, sessionId, type, status, expectedCompactionRevision,
+                    compactionRevision, outcome, failureCode, null, replayed);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -685,7 +757,7 @@ public final class ApiModels {
             Long approvalRevision, String initialApprovalMode, boolean planMode, boolean planModeSupported,
             Long compactionRevision, String contextCompressionOperationId,
             WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
-            com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor worktree) {
+            SessionWorktreeStore.Descriptor worktree) {
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
                 long lastSequence, WebShellWorkspace workspace, WebShellSessionCapabilities capabilities,
@@ -748,7 +820,7 @@ public final class ApiModels {
                     lifecycleOperation, value, worktree);
         }
 
-        public WebShellSession withWorktree(com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor value) {
+        public WebShellSession withWorktree(SessionWorktreeStore.Descriptor value) {
             return new WebShellSession(sessionId, title, agentId, status,
                     createdAt, updatedAt, activeTurn, environment, lastSequence,
                     workspace, capabilities, approvalMode, modelContext,
@@ -837,8 +909,17 @@ public final class ApiModels {
             @JsonProperty("segment_id") String segmentId,
             int ordinal, String state,
             @JsonProperty("provider_receipt") String providerReceipt,
+            List<PublicChannelDeliverySegment> segments,
             @JsonProperty("created_at") long createdAt,
             @JsonProperty("updated_at") long updatedAt) {
+    }
+
+    /** H5: one segment of a channel delivery with its write-once receipt. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PublicChannelDeliverySegment(
+            @JsonProperty("segment_id") String segmentId,
+            int ordinal,
+            @JsonProperty("provider_receipt") String providerReceipt) {
     }
 
     /** H6b: one occurrence decision of an automation, with its run's state. */
@@ -920,26 +1001,75 @@ public final class ApiModels {
             Integer limit) {
     }
 
+    @JsonDeserialize(using = PermissionResponseDeserializer.class)
     public record PermissionResponse(
             @NotBlank String kind,
             @JsonProperty("input_revision") JsonNode inputRevision,
             @JsonProperty("policy_revision") @NotBlank @Size(max = 128) String policyRevision,
-            @JsonProperty("option_id") @NotBlank @Size(max = 128) String optionId) {
+            @JsonProperty("option_id") @Size(max = 128) String optionId,
+            JsonNode answers) {
+        public PermissionResponse(String kind, JsonNode inputRevision, String policyRevision, String optionId) {
+            this(kind, inputRevision, policyRevision, optionId, null);
+        }
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown Action request field: " + name);
         }
     }
 
+    @JsonDeserialize(using = WebShellPermissionResponseDeserializer.class)
     public record WebShellPermissionResponse(
             @NotBlank String kind,
             JsonNode inputRevision,
             @NotBlank @Size(max = 128) String policyRevision,
-            @NotBlank @Size(max = 128) String optionId) {
+            @Size(max = 128) String optionId,
+            JsonNode answers) {
+        public WebShellPermissionResponse(String kind, JsonNode inputRevision, String policyRevision, String optionId) {
+            this(kind, inputRevision, policyRevision, optionId, null);
+        }
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown Action request field: " + name);
         }
+    }
+
+    public static final class PermissionResponseDeserializer extends StdDeserializer<PermissionResponse> {
+        public PermissionResponseDeserializer() { super(PermissionResponse.class); }
+
+        @Override
+        public PermissionResponse deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            JsonNode node = actionResponse(parser, context, false);
+            return new PermissionResponse(node.get("kind").textValue(), node.get("input_revision"),
+                    node.get("policy_revision").textValue(), node.path("option_id").textValue(), node.get("answers"));
+        }
+    }
+
+    public static final class WebShellPermissionResponseDeserializer extends StdDeserializer<WebShellPermissionResponse> {
+        public WebShellPermissionResponseDeserializer() { super(WebShellPermissionResponse.class); }
+
+        @Override
+        public WebShellPermissionResponse deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            JsonNode node = actionResponse(parser, context, true);
+            return new WebShellPermissionResponse(node.get("kind").textValue(), node.get("inputRevision"),
+                    node.get("policyRevision").textValue(), node.path("optionId").textValue(), node.get("answers"));
+        }
+    }
+
+    private static JsonNode actionResponse(JsonParser parser, DeserializationContext context, boolean web) throws IOException {
+        JsonNode node = parser.getCodec().readTree(parser);
+        String revision = web ? "inputRevision" : "input_revision";
+        String policy = web ? "policyRevision" : "policy_revision";
+        String option = web ? "optionId" : "option_id";
+        String kind = node.path("kind").textValue();
+        String value = "question".equals(kind) ? "answers" : option;
+        Set<String> fields = Set.of("kind", revision, policy, value);
+        if (!node.isObject() || node.size() != fields.size() || !fields.stream().allMatch(node::has)
+                || !("permission".equals(kind) || "question".equals(kind))
+                || !node.path(policy).isTextual()
+                || ("permission".equals(kind) ? !node.path(option).isTextual() : !node.path("answers").isArray())) {
+            throw context.weirdStringException(kind, PermissionResponse.class, "Invalid Action response fields");
+        }
+        return node;
     }
 
     public record WebShellActionQueryRequest(
@@ -982,7 +1112,8 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
-    public record WebShellToolDetails(JsonNode input, String output, boolean truncated,
+    public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
+            boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
@@ -1000,8 +1131,45 @@ public final class ApiModels {
     public record WebShellArtifactQueryRequest(@NotBlank String sessionId,
             String cursor, Integer limit) { }
 
+    public record WebShellWorkspaceArtifactQueryRequest(@NotBlank String workspaceId,
+            String cursor, Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown workspace artifact query request field: " + name);
+        }
+    }
+
     public record WebShellTaskQueryRequest(@NotBlank String sessionId,
             String cursor, Integer limit) {
+    }
+
+    public record WebShellDiagnosticTraceRequest(@NotBlank String sessionId,
+            @Size(max = 256) String cursor, @Min(1) @Max(100) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown diagnostic trace request field: " + name);
+        }
+    }
+
+    public record WebShellDiagnosticStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown diagnostic statistics request field: " + name);
+        }
+    }
+
+    public record WebShellTurnTimingsQueryRequest(@NotBlank String sessionId,
+            @Size(max = 100) List<@NotBlank @Size(max = 128) String> turnIds,
+            @Size(max = 1024) String cursor,
+            @Min(1) @Max(100) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown turn timings request field: " + name);
+        }
     }
 
     public record WebShellTaskGetRequest(@NotBlank String sessionId,
@@ -1092,6 +1260,56 @@ public final class ApiModels {
             @JsonProperty("environment_template_id") @Size(max = 128)
                     String environmentTemplateId,
             Map<String, Object> metadata) {
+    }
+
+    public record WebShellComponentTimingPhase(
+            String key,
+            long count,
+            long totalMs,
+            long maxMs) {
+    }
+
+    public record WebShellComponentTimingGroup(
+            String id,
+            long count,
+            long errorCount,
+            long totalMs,
+            long maxMs,
+            List<WebShellComponentTimingPhase> phases) {
+    }
+
+    public record WebShellComponentTimingSlowCall(
+            String spanName,
+            String groupId,
+            String route,
+            long startedAt,
+            long durationMs,
+            String outcome,
+            String traceId,
+            String turnId,
+            Map<String, Long> phasesMs) {
+    }
+
+    public record WebShellComponentTimingTurn(
+            String turnId,
+            String status,
+            long createdAt,
+            Long completedAt,
+            String traceId,
+            String traceUrl) {
+    }
+
+    public record WebShellSessionComponentTimings(
+            int schemaVersion,
+            String sessionId,
+            String availability,
+            String scope,
+            Long capturedSince,
+            Long updatedAt,
+            boolean truncated,
+            List<WebShellComponentTimingGroup> groups,
+            List<WebShellComponentTimingSlowCall> slowCalls,
+            List<WebShellComponentTimingTurn> recentTurns) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

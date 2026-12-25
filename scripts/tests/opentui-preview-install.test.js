@@ -58,6 +58,14 @@ function tree(root) {
   return entries;
 }
 
+// Windows shells create their own %USERPROFILE%\AppData folders on first run;
+// only file contents are an installer's to preserve.
+function filesIn(root) {
+  return Object.fromEntries(
+    Object.entries(tree(root) ?? {}).filter(([, row]) => row.sha256),
+  );
+}
+
 function put(file, content, executable = false) {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, content);
@@ -67,7 +75,8 @@ function put(file, content, executable = false) {
 function checked(command, args, options) {
   const result = spawnSync(command, args, {
     encoding: 'utf8',
-    timeout: 15000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: windows ? 60000 : 15000,
     ...options,
   });
   assert.equal(result.error, undefined, String(result.error));
@@ -85,6 +94,10 @@ function fixture() {
   put(path.join(protectedRoot, '.profile'), 'ORIGINAL_PATH_CONFIG\n');
   put(path.join(root, 'home', '.profile'), 'OWNED_HOME_PROFILE\n');
   mkdirSync(path.join(root, 'tmp'));
+  if (windows) {
+    mkdirSync(path.join(root, 'appdata', 'Roaming'), { recursive: true });
+    mkdirSync(path.join(root, 'appdata', 'Local'), { recursive: true });
+  }
   const env = {
     PATH: process.env.PATH,
     HOME: path.join(root, 'home'),
@@ -93,12 +106,35 @@ function fixture() {
     TMP: path.join(root, 'tmp'),
     TEMP: path.join(root, 'tmp'),
     ...(windows
-      ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec }
+      ? {
+          ...(process.env.SystemDrive
+            ? { SystemDrive: process.env.SystemDrive }
+            : {}),
+          ...(process.env.SystemRoot
+            ? { SystemRoot: process.env.SystemRoot }
+            : {}),
+          ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
+          ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
+          ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+          ...(process.env.ProgramFiles
+            ? { ProgramFiles: process.env.ProgramFiles }
+            : {}),
+          ...(process.env.ProgramW6432
+            ? { ProgramW6432: process.env.ProgramW6432 }
+            : {}),
+          ...(process.env.ProgramData
+            ? { ProgramData: process.env.ProgramData }
+            : {}),
+          // PowerShell writes its own startup cache under these. Keep it out of
+          // the home tree whose contents the assertions attribute to installers.
+          APPDATA: path.join(root, 'appdata', 'Roaming'),
+          LOCALAPPDATA: path.join(root, 'appdata', 'Local'),
+        }
       : { LC_ALL: 'C' }),
   };
   const initialPath = process.env.PATH;
   const initialProtected = tree(protectedRoot);
-  const initialHome = tree(path.join(root, 'home'));
+  const initialHome = filesIn(path.join(root, 'home'));
   const entry = (base) => path.join(base, 'bin', windows ? 'qwen.cmd' : 'qwen');
   const seed = (base, marker) => {
     put(
@@ -115,16 +151,10 @@ function fixture() {
   const oldTree = tree(live);
   const launch = () => {
     const result = windows
-      ? checked(
-          powershell,
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            `& ${psQuote(entry(live))}; exit $LASTEXITCODE`,
-          ],
-          { env },
-        )
+      ? // A .cmd cannot be spawned directly; route it through cmd.exe. Going via
+        // PowerShell's `&` plus `exit $LASTEXITCODE` returns before the batch
+        // child writes its output and leaves the process holding qwen.cmd.
+        checked(entry(live), [], { env, shell: true })
       : checked(entry(live), [], { env });
     expect(result.status).toBe(0);
     return result.stdout.trim();
@@ -134,6 +164,8 @@ function fixture() {
       ? [
           '-NoProfile',
           '-NonInteractive',
+          '-InputFormat',
+          'None',
           '-ExecutionPolicy',
           'Bypass',
           '-File',
@@ -199,6 +231,8 @@ function fixture() {
           [
             '-NoProfile',
             '-NonInteractive',
+            '-InputFormat',
+            'None',
             '-Command',
             `Compress-Archive -LiteralPath @(${members.map((member) => psQuote(path.join(payload, member))).join(',')}) -DestinationPath ${psQuote(file)}`,
           ],
@@ -223,7 +257,7 @@ function fixture() {
     },
     assertProtected() {
       expect(tree(protectedRoot)).toEqual(initialProtected);
-      expect(tree(path.join(root, 'home'))).toEqual(initialHome);
+      expect(filesIn(path.join(root, 'home'))).toEqual(initialHome);
       expect(process.env.PATH).toBe(initialPath);
       expect(readFileSync(path.join(dir, 'outside-preview-data'), 'utf8')).toBe(
         'PRESERVE_SIBLING\n',

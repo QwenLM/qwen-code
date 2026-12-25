@@ -6,28 +6,30 @@ Qwen Code is an open-source AI coding assistant tool maintained by the Qwen Code
 
 Qwen Code supports four authentication methods to access AI models. Your authentication method determines which terms of service and privacy policies apply to your usage:
 
-1. **Qwen OAuth** — Log in with your qwen.ai account (free tier discontinued 2026-04-15)
+1. [**Qwen Account with Subscription**](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli) **(Qwen OAuth)** — Log in with your Qwen account and an active **Plus or Pro subscription** from [**chat.qwen.ai**](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli)
 2. **Alibaba Cloud Coding Plan** — Use an API key from Alibaba Cloud
 3. **API Key** — Bring your own API key
 4. **Vertex AI** — Use Google Cloud Vertex AI
 
 For each authentication method, different Terms of Service and Privacy Notices may apply depending on the underlying service provider.
 
-| Authentication Method     | Provider          | Terms of Service                                                   | Privacy Notice                                                     |
-| :------------------------ | :---------------- | :----------------------------------------------------------------- | :----------------------------------------------------------------- |
-| Qwen OAuth                | Qwen AI           | [Qwen Terms of Service](https://qwen.ai/termsservice)              | [Qwen Privacy Policy](https://qwen.ai/privacypolicy)               |
-| Alibaba Cloud Coding Plan | Alibaba Cloud     | See [details below](#2-if-you-are-using-alibaba-cloud-coding-plan) | See [details below](#2-if-you-are-using-alibaba-cloud-coding-plan) |
-| API Key                   | Various Providers | Depends on your chosen API provider (OpenAI, Anthropic, etc.)      | Depends on your chosen API provider                                |
-| Vertex AI                 | Google Cloud      | [Google Cloud Terms](https://cloud.google.com/terms)               | [Google Cloud Privacy](https://cloud.google.com/privacy)           |
+[Qwen Account with Subscription](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli) is separate from the legacy free Qwen OAuth allowance, which was discontinued on 2026-04-15.
 
-## 1. If you are using Qwen OAuth Authentication
+| Authentication Method                                                                                         | Provider          | Terms of Service                                                   | Privacy Notice                                                     |
+| :------------------------------------------------------------------------------------------------------------ | :---------------- | :----------------------------------------------------------------- | :----------------------------------------------------------------- |
+| [Qwen Account with Subscription](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli) | Qwen AI           | [Qwen Terms of Service](https://qwen.ai/termsservice)              | [Qwen Privacy Policy](https://qwen.ai/privacypolicy)               |
+| Alibaba Cloud Coding Plan                                                                                     | Alibaba Cloud     | See [details below](#2-if-you-are-using-alibaba-cloud-coding-plan) | See [details below](#2-if-you-are-using-alibaba-cloud-coding-plan) |
+| API Key                                                                                                       | Various Providers | Depends on your chosen API provider (OpenAI, Anthropic, etc.)      | Depends on your chosen API provider                                |
+| Vertex AI                                                                                                     | Google Cloud      | [Google Cloud Terms](https://cloud.google.com/terms)               | [Google Cloud Privacy](https://cloud.google.com/privacy)           |
 
-When you authenticate using your qwen.ai account, these Terms of Service and Privacy Notice documents apply:
+## 1. If you are using [Qwen Account with Subscription](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli)
+
+When you authenticate using your Qwen account through [**Qwen Account with Subscription**](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli), these Terms of Service and Privacy Notice documents apply:
 
 - **Terms of Service:** Your use is governed by the [Qwen Terms of Service](https://qwen.ai/termsservice).
 - **Privacy Notice:** The collection and use of your data is described in the [Qwen Privacy Policy](https://qwen.ai/privacypolicy).
 
-For details about authentication setup, quotas, and supported features, see [Authentication Setup](../configuration/settings).
+For details about authentication setup, quotas, and supported features, see [Authentication Setup](../configuration/auth.md).
 
 ## 2. If you are using Alibaba Cloud Coding Plan
 
@@ -102,7 +104,7 @@ When enabled, Qwen Code may collect:
 
 ### Data Collection by Authentication Method
 
-Qwen Code's usage statistics setting applies to all authentication methods: Qwen OAuth, Alibaba Cloud Coding Plan, your own API key, and Vertex AI. When enabled, these events are sent to an Alibaba Cloud RUM collection endpoint, independently of the data your chosen AI provider collects under its own privacy policy.
+Qwen Code's usage statistics setting applies to all authentication methods: [Qwen Account with Subscription](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli), Alibaba Cloud Coding Plan, your own API key, and Vertex AI. When enabled, these events are sent to an Alibaba Cloud RUM collection endpoint, independently of the data your chosen AI provider collects under its own privacy policy.
 
 To opt out, set the following in your Qwen Code settings:
 
@@ -116,13 +118,31 @@ To opt out, set the following in your Qwen Code settings:
 
 You can also set the `QWEN_USAGE_STATISTICS_ENABLED` environment variable to `false`. The environment variable takes precedence over the setting. See [Usage Statistics](../configuration/settings.md#usage-statistics) for the collected fields and configuration details.
 
+## Model Catalog Downloads (models.dev)
+
+Separately from usage statistics, Qwen Code may download the public model catalog from the third-party service [models.dev](https://models.dev) (`https://models.dev/api.json`). The catalog supplies model metadata such as context window sizes, output token limits, and supported input types.
+
+- **What is sent:** an unauthenticated download request for the public catalog file. When a previously downloaded copy exists, the request includes that copy's `ETag` so the server can reply that nothing has changed. No prompts, code, file contents, credentials, or usage statistics are included. As with any web request, models.dev receives your IP address and standard request metadata, governed by that service's own policies.
+- **How often:** in the background when Qwen Code starts. After a successful download the result is cached locally in `~/.qwen/model-registry.json`, and no new download is attempted for 24 hours. If a download fails (for example, because models.dev is blocked or you are offline), nothing is cached and the next start tries again.
+- **If it is blocked or disabled:** a catalog snapshot ships with each release, so Qwen Code works normally without contacting models.dev.
+
+The download is on by default. Any of the following stops it:
+
+- Opting out of usage statistics (see above) also stops the catalog download.
+- Set `model.catalogRefresh` to `false` in your user, system, or system defaults settings. Values in a project's workspace settings are ignored in both directions, so a repository cannot turn the download back on, and setting it there does not turn it off.
+- Set the `QWEN_CODE_MODELS_DEV_REFRESH` environment variable to `off`, or set `QWEN_CODE_MODELS_DEV` to `off` to stop using the catalog entirely. Set these in your shell environment: values in a project's `.env` file or in `settings.json` `env` are silently ignored.
+
+To keep the download but avoid contacting models.dev, set `QWEN_CODE_MODELS_DEV_URL` to a mirror of the catalog that you control. This changes where the catalog is downloaded from; it does not stop the download.
+
+See [Environment Variables](../configuration/settings.md#environment-variables-table) and the `model.catalogRefresh` entry in [Settings](../configuration/settings.md) for details on each option.
+
 ## Frequently Asked Questions (FAQ)
 
 ### 1. Is my code, including prompts and answers, used to train AI models?
 
 Whether your code, including prompts and answers, is used to train AI models depends on your authentication method and the specific AI service provider you use:
 
-- **Qwen OAuth**: Data usage is governed by [Qwen's Privacy Policy](https://qwen.ai/privacypolicy). Please refer to their policy for specific details about data collection and model training practices.
+- [**Qwen Account with Subscription**](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli): Data usage is governed by [Qwen's Privacy Policy](https://qwen.ai/privacypolicy). Please refer to their policy for specific details about data collection and model training practices.
 
 - **Alibaba Cloud Coding Plan**: Data usage is governed by Alibaba Cloud's privacy policy. Please refer to their policy for specific details about data collection and model training practices.
 
@@ -153,7 +173,7 @@ The Usage Statistics setting only controls data collection by Qwen Code itself. 
 
 ### 3. How do I switch between authentication methods?
 
-You can switch between Qwen OAuth, Alibaba Cloud Coding Plan, your own API key, and Vertex AI at any time:
+You can switch between [Qwen Account with Subscription](https://chat.qwen.ai/?memberPlan=qwen_code&entry=qwen_code&paywallScene=cli), Alibaba Cloud Coding Plan, your own API key, and Vertex AI at any time:
 
 1. **During startup**: Choose your preferred authentication method when prompted
 2. **Within the CLI**: Use the `/auth` command to reconfigure your authentication method

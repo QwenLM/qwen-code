@@ -1,28 +1,19 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SshRuntimeSettings;
-import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.provisioning.WorkspaceFileProcess;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-
-import javax.sql.DataSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -32,64 +23,31 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-class WorkspaceFileStoreTest {
-    @TempDir
-    Path temp;
-    JdbcTemplate jdbc;
-    WorkspaceFileStore files;
-    WorkspaceStorageGuard guard;
-    ManagedWorkspaceRegistry registry;
-    SshWorkspaceService ssh;
-    ManagedAgentProperties properties;
-    String workspace;
-
-    protected DataSource source() {
-        return new DriverManagerDataSource("jdbc:h2:mem:files-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
-    }
-
-    @BeforeEach
-    void setUp() throws Exception {
-        var source = source();
-        ManagedSchema.initialize(source);
-        jdbc = new ManagedSchemaJdbcTemplate(source);
-        properties = new ManagedAgentProperties();
-        properties.getHarness().setWorkspaceFilesEnabled(true);
-        properties.getRuntimeBroker().setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
-        properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
-        var manager = new DataSourceTransactionManager(source);
-        registry = new ManagedWorkspaceRegistry(jdbc);
-        guard = new WorkspaceStorageGuard(jdbc, manager, properties,
-                path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "1", "2", "2026-10-15T00:00:00.123456789Z"));
-        var mapper = new ObjectMapper();
-        workspace = new WorkspaceCreationStore(jdbc, manager, guard, registry, properties, mapper, Clock.systemUTC())
-                .create("tenant", "actor", "Files", "create").workspaceId();
-        ssh = mock(SshWorkspaceService.class);
-        files = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new WorkspaceFileStore(registry, guard, ssh, properties, jdbc, manager, mapper));
-        Files.createDirectory(Path.of(guard.fileRoot(files.scope("tenant", "actor", workspace, ".").binding()).get("root")).resolve("src"));
-    }
-
-    Map<String, Object> result() {
-        return Map.of("files", Map.of("protocolVersion", 1, "entries", java.util.List.of(
-                Map.of("path", "a.txt", "name", "a.txt", "kind", "file")), "truncated", false));
-    }
-
-    WorkspaceFileStore.QueryResult query() {
-        return files.query("tenant", "actor", workspace, ".", ".", "", null);
-    }
-
+class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     private WorkspaceFileStore.Locator session(String id) {
         var binding = files.scope("tenant", "actor", workspace, ".").binding();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
                 + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, owner_actor_key)"
                 + " SELECT tenant_id, ?, ?, 0, 0, workspace_id, workspace_generation, storage_id, 'src', ?, 7, config_ref, policy_ref, ?"
                 + " FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?", id, "agent", binding.getContextConfigRef(),
-                com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "actor"), "tenant", workspace);
+                ManagedWorkspaceRegistry.actorKey("tenant", "actor"), "tenant", workspace);
         return new WorkspaceFileStore.Locator(id, null, null);
+    }
+
+    @Test
+    void personalSessionLocatorDoesNotChangeSharedWorkspaceFileAccess() {
+        var locator = session("personal");
+        jdbc.update("UPDATE ma_session SET owner_only=1 WHERE tenant_id=? AND session_id=?", "tenant", "personal");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id,workspace_id,actor_id,role) VALUES (?,?,?,'OPERATOR')",
+                "tenant", workspace, ManagedWorkspaceRegistry.actorKey("tenant", "other"));
+        assertThat(files.scope("tenant", "actor", locator).binding().getCwdRelative()).isEqualTo("src");
+        assertThat(files.scope("tenant", "other", workspace, ".").binding().getWorkspaceId()).isEqualTo(workspace);
+        assertThatThrownBy(() -> files.scope("tenant", "other", locator))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
     }
 
     @Test
@@ -102,7 +60,7 @@ class WorkspaceFileStoreTest {
         registry.configureSsh(properties);
         jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role) VALUES (?, ?, ?, 'OPERATOR')",
-                "tenant", workspace, com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "unlisted"));
+                "tenant", workspace, ManagedWorkspaceRegistry.actorKey("tenant", "unlisted"));
         var allowed = files.scope("tenant", "actor", locator);
         assertThat(allowed.binding().getCwdRelative()).isEqualTo("src");
         assertThat(allowed.binding().getContextRevision()).isEqualTo(7);
@@ -143,7 +101,7 @@ class WorkspaceFileStoreTest {
             assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", first.scopeRevision()))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
             jdbc.update("DELETE FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ? AND actor_id = ?",
-                    "tenant", workspace, com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "actor"));
+                    "tenant", workspace, ManagedWorkspaceRegistry.actorKey("tenant", "actor"));
             assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", null))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
         }
@@ -153,7 +111,7 @@ class WorkspaceFileStoreTest {
     void anotherWorkspaceOperatorCanReadSessionFilesUntilTheSessionIsDeleted() {
         var locator = session("session");
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role) VALUES (?, ?, ?, 'OPERATOR')",
-                "tenant", workspace, com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "operator"));
+                "tenant", workspace, ManagedWorkspaceRegistry.actorKey("tenant", "operator"));
         try (var process = mockStatic(WorkspaceFileProcess.class)) {
             process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(result());
             assertThat(files.query("tenant", "operator", locator, ".", "", null).entries()).isNotEmpty();
@@ -168,8 +126,11 @@ class WorkspaceFileStoreTest {
     @Test
     void unreadySessionCannotReachTheFileProcess() {
         var locator = session("session");
-        try (var worktrees = mockStatic(SessionWorktreeStore.class); var process = mockStatic(WorkspaceFileProcess.class)) {
-            worktrees.when(() -> SessionWorktreeStore.requireReady(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
+        try (var worktrees = mockStatic(JdbcSessionWorktreeStore.class); var process = mockStatic(WorkspaceFileProcess.class)) {
+            worktrees.when(() -> JdbcSessionWorktreeStore.descriptor(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
+                    .thenReturn(new com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor(
+                            "worktree-1", "session", "workspace", "blocked", "main", "base", "src", null, 1L, "worktree_not_ready"));
+            worktrees.when(() -> JdbcSessionWorktreeStore.requireReady(any(com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor.class)))
                     .thenThrow(new ManagedAgentException(409, "worktree_not_ready", "Not ready"));
             assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", null))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("worktree_not_ready"));
@@ -186,9 +147,9 @@ class WorkspaceFileStoreTest {
         Files.createDirectories(root.resolve(cwd));
         var identity = Files.readAttributes(root.resolve(".qwen-managed-worktrees/owned"), "unix:dev,ino");
         jdbc.update("UPDATE ma_session SET cwd_relative = ? WHERE session_id = ?", cwd, "session");
-        try (var worktrees = mockStatic(SessionWorktreeStore.class); var process = mockStatic(WorkspaceFileProcess.class)) {
-            worktrees.when(() -> SessionWorktreeStore.descriptor(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
-                    .thenReturn(new SessionWorktreeStore.Descriptor("owned", "session", workspace, "ready", "branch", "a".repeat(40), cwd, "op", 2, null));
+        try (var worktrees = mockStatic(JdbcSessionWorktreeStore.class); var process = mockStatic(WorkspaceFileProcess.class)) {
+            worktrees.when(() -> JdbcSessionWorktreeStore.descriptor(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
+                    .thenReturn(new JdbcSessionWorktreeStore.Descriptor("owned", "session", workspace, "ready", "branch", "a".repeat(40), cwd, "op", 2, null));
             process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
                 Map<String, Object> request = call.getArgument(2);
                 Map<?, ?> proof = (Map<?, ?>) request.get("sessionFileScope");
@@ -201,8 +162,8 @@ class WorkspaceFileStoreTest {
                 return result();
             });
             String revision = files.query("tenant", "actor", locator, ".", "", null).scopeRevision();
-            worktrees.when(() -> SessionWorktreeStore.descriptor(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
-                    .thenReturn(new SessionWorktreeStore.Descriptor("owned", "session", workspace, "ready", "branch", "a".repeat(40), cwd, "op", 3, null));
+            worktrees.when(() -> JdbcSessionWorktreeStore.descriptor(any(WorktreeFiles.class), eq(jdbc), eq("tenant"), eq("session")))
+                    .thenReturn(new JdbcSessionWorktreeStore.Descriptor("owned", "session", workspace, "ready", "branch", "a".repeat(40), cwd, "op", 3, null));
             assertThatThrownBy(() -> files.query("tenant", "actor", locator, ".", "", revision))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
         }
@@ -237,6 +198,87 @@ class WorkspaceFileStoreTest {
             var read = files.read("tenant", "actor", workspace, ".", "a.txt", page.scopeRevision());
             assertThat(read.text()).isEqualTo(text);
             assertThat(read.scopeRevision()).isEqualTo(page.scopeRevision());
+        }
+    }
+
+    @Test
+    void readsInstructionFilesRecursivelyWithPagingLegacyFallbackAndBounds() {
+        properties.getHarness().setWorkspaceFilesEnabled(false);
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            // Legacy worker ignores recursive and answers without next or truncated.
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                Map<?, ?> request = call.getArgument(2);
+                assertThat(request.get("cwdRelative")).isEqualTo(".");
+                assertThat(request.get("files")).isEqualTo(
+                        Map.of("protocolVersion", 1, "operation", "instructions", "recursive", true));
+                return Map.of("files", Map.of("protocolVersion", 1, "files",
+                        List.of(Map.of("name", "QWEN.md", "text", "q"))));
+            });
+            assertThat(files.instructionFiles("tenant", workspace))
+                    .isEqualTo(new InstructionTexts.InstructionSet(
+                            List.of(new InstructionTexts.InstructionFile("QWEN.md", "q")), false));
+
+            // Paged worker reply collects across pages until next is absent.
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                Map<?, ?> fileReq = (Map<?, ?>) ((Map<?, ?>) call.getArgument(2)).get("files");
+                if (!fileReq.containsKey("after")) {
+                    return Map.of("files", Map.of("protocolVersion", 1,
+                            "files", List.of(Map.of("name", "QWEN.md", "text", "root")),
+                            "next", "QWEN.md", "truncated", false));
+                }
+                assertThat(fileReq.get("after")).isEqualTo("QWEN.md");
+                return Map.of("files", Map.of("protocolVersion", 1,
+                        "files", List.of(Map.of("name", "packages/a/QWEN.md", "text", "sub")),
+                        "truncated", false));
+            });
+            assertThat(files.instructionFiles("tenant", workspace))
+                    .isEqualTo(new InstructionTexts.InstructionSet(List.of(
+                            new InstructionTexts.InstructionFile("QWEN.md", "root"),
+                            new InstructionTexts.InstructionFile("packages/a/QWEN.md", "sub")), false));
+
+            // Stops and marks truncated after 12 calls.
+            var callIndex = new java.util.concurrent.atomic.AtomicInteger();
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                int i = callIndex.incrementAndGet();
+                String name = String.format("d%02d/QWEN.md", i);
+                return Map.of("files", Map.of("protocolVersion", 1,
+                        "files", List.of(Map.of("name", name, "text", "r" + i)),
+                        "next", name, "truncated", false));
+            });
+            var cappedByCalls = files.instructionFiles("tenant", workspace);
+            assertThat(cappedByCalls.truncated()).isTrue();
+            assertThat(cappedByCalls.files()).hasSize(12);
+            assertThat(callIndex.get()).isEqualTo(12);
+
+            // Stops and marks truncated at the 30 s deadline.
+            var tick = new java.util.concurrent.atomic.AtomicLong(0L);
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(
+                    Map.of("files", Map.of("protocolVersion", 1,
+                            "files", List.of(Map.of("name", "a/QWEN.md", "text", "a")),
+                            "next", "a/QWEN.md", "truncated", false)));
+            var cappedByTime = files.instructionFiles("tenant", workspace, () -> tick.getAndAdd(31_000_000_000L));
+            assertThat(cappedByTime.truncated()).isTrue();
+            assertThat(cappedByTime.files()).hasSize(1);
+
+            // Stops and marks truncated at the 512 KiB total-byte bound.
+            var bytePage = new java.util.concurrent.atomic.AtomicInteger();
+            String bigChunk = "x".repeat(60 * 1024);
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                int i = bytePage.incrementAndGet();
+                String name = String.format("b%02d/QWEN.md", i);
+                return Map.of("files", Map.of("protocolVersion", 1,
+                        "files", List.of(Map.of("name", name, "text", bigChunk)),
+                        "next", name, "truncated", false));
+            });
+            var cappedByBytes = files.instructionFiles("tenant", workspace);
+            assertThat(cappedByBytes.truncated()).isTrue();
+            assertThat(cappedByBytes.files()).hasSize(8);
+
+            process.clearInvocations();
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
+            assertThat(files.instructionFiles("tenant", workspace)).isNull();
+            process.verifyNoInteractions();
         }
     }
 

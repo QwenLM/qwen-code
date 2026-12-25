@@ -41,6 +41,7 @@ import type {
   SlashCommandProcessorResult,
   HistoryItem,
   ConfirmationRequest,
+  ShellConfirmationRequest,
 } from '../types.js';
 import { MessageType } from '../types.js';
 import type { LoadedSettings } from '../../config/settings.js';
@@ -78,8 +79,9 @@ import {
   ExtensionRefreshState,
 } from '../../config/extension-refresh-state.js';
 import {
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
   isBtwCommand,
+  isPrivateBuiltinSlashCommand,
   SLASH_COMMANDS_SKIP_RECORDING,
 } from '../utils/commandUtils.js';
 import { clearScreen } from '../../utils/stdioHelpers.js';
@@ -87,9 +89,9 @@ import {
   sanitizeTerminalText,
   stripUnsafeCharacters,
 } from '../utils/textUtils.js';
-import { useKeypress } from './useKeypress.js';
 import { isPickerOnlyModelInvocation } from '../commands/modelCommand.js';
 import { quitCommand } from '../commands/quitCommand.js';
+import { usePresentedCommands } from './use-presented-commands.js';
 import {
   type ExtensionUpdateAction,
   type ExtensionUpdateStatus,
@@ -123,6 +125,7 @@ function serializeHistoryItemForRecording(
 
 const SLASH_COMMAND_ROOTS_HIDE_INVOCATION = new Set([
   'auth',
+  'artifacts',
   'diff',
   'editor',
   'help',
@@ -194,6 +197,7 @@ export interface SlashCommandProcessorActions {
     visionModelMode?: boolean;
     compactionModelMode?: boolean;
     imageModelMode?: boolean;
+    videoModelMode?: boolean;
     persistScope?: 'workspace' | 'user';
   }) => void;
   openTrustDialog: () => void;
@@ -217,6 +221,7 @@ export interface SlashCommandProcessorActions {
   openHooksDialog: () => void;
   openStatsDialog: () => void;
   openRewindSelector: (origin?: 'slash-command') => void;
+  openArtifactsDialog: () => void;
   openDiffDialog: () => void;
   openHelpDialog: () => void;
   clearPendingState: () => void;
@@ -234,7 +239,6 @@ export const useSlashCommandProcessor = (
   loadHistory: UseHistoryManagerReturn['loadHistory'],
   refreshStatic: () => void,
   toggleVimEnabled: () => Promise<boolean>,
-  isProcessing: boolean,
   setIsProcessing: (isProcessing: boolean) => void,
   isIdleRef: MutableRefObject<boolean>,
   setMemoryFileCount: (count: number) => void,
@@ -268,6 +272,7 @@ export const useSlashCommandProcessor = (
 
   const { stats: sessionStats, startNewSession } = useSessionStats();
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
+  const availableCommands = usePresentedCommands(commands, config);
   const [recentCommands, setRecentCommands] = useState<
     ReadonlyMap<string, RecentSlashCommand>
   >(new Map());
@@ -406,10 +411,8 @@ export const useSlashCommandProcessor = (
         approvedCommands?: string[],
       ) => void;
     }>(null);
-  const [confirmationRequest, setConfirmationRequest] = useState<null | {
-    prompt: React.ReactNode;
-    onConfirm: (confirmed: boolean) => void;
-  }>(null);
+  const [confirmationRequest, setConfirmationRequest] =
+    useState<ConfirmationRequest | null>(null);
 
   const [sessionShellAllowlist, setSessionShellAllowlist] = useState(
     new Set<string>(),
@@ -430,14 +433,26 @@ export const useSlashCommandProcessor = (
   const activeCommandRef = useRef<{
     controller: AbortController;
     canCancel: boolean;
+    committing: boolean;
   } | null>(null);
+  const [commandCancellationBlocked, setCommandCancellationBlocked] =
+    useState(false);
+
+  const isCommandCancellationBlocked = useCallback(
+    () => activeCommandRef.current?.canCancel === false,
+    [],
+  );
+  const isCommandCommitting = useCallback(
+    () => activeCommandRef.current?.committing === true,
+    [],
+  );
 
   const cancelSlashCommand = useCallback(() => {
-    cancelBtw();
-    if (!activeCommandRef.current?.canCancel) {
-      return;
+    const active = activeCommandRef.current;
+    if (!active?.canCancel || active.controller.signal.aborted) {
+      return false;
     }
-    activeCommandRef.current.controller.abort();
+    active.controller.abort();
     addItem(
       {
         type: MessageType.INFO,
@@ -445,18 +460,9 @@ export const useSlashCommandProcessor = (
       },
       Date.now(),
     );
-    setPendingItem(null);
     setIsProcessing(false);
-  }, [addItem, setIsProcessing, cancelBtw]);
-
-  useKeypress(
-    (key) => {
-      if (key.name === 'escape') {
-        cancelSlashCommand();
-      }
-    },
-    { isActive: isProcessing },
-  );
+    return true;
+  }, [addItem, setIsProcessing]);
 
   const pendingHistoryItems = useMemo(() => {
     const items: HistoryItemWithoutId[] = [];
@@ -541,16 +547,16 @@ export const useSlashCommandProcessor = (
           return historyRef.current;
         },
         addItem,
-        clear: () => {
+        clear: (sessionId) => {
           cancelBtw();
           actions.clearPendingState();
-          clearItems();
+          clearItems(sessionId);
           clearScreen();
           refreshStatic();
           setSessionName?.(null);
         },
         clearPendingState: actions.clearPendingState,
-        loadHistory,
+        loadHistory: (history) => loadHistory(history),
         refreshStatic,
         setDebugMessage: actions.setDebugMessage,
         pendingItem,
@@ -605,22 +611,23 @@ export const useSlashCommandProcessor = (
   );
 
   useEffect(() => {
-    if (!config || config.getShellExecutionSandbox?.()) {
+    if (!config) {
       return;
     }
 
+    const sandboxed = Boolean(config.getShellExecutionSandbox?.());
     const listener = () => {
       reloadCommands();
     };
 
     (async () => {
-      const ideClient = await IdeClient.getInstance();
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       ideClient.addStatusChangeListener(listener);
     })();
 
     return () => {
       (async () => {
-        const ideClient = await IdeClient.getInstance();
+        const ideClient = await IdeClient.getInstance({ sandboxed });
         ideClient.removeStatusChangeListener(listener);
       })();
     };
@@ -897,6 +904,7 @@ export const useSlashCommandProcessor = (
       // Identity shared by the invocation item and submitted prompt.
       invocationPromptId?: string,
       isCurrentSubmission?: () => boolean,
+      submissionSignal?: AbortSignal,
     ): Promise<SlashCommandProcessorResult | false> => {
       if (typeof rawQuery !== 'string') {
         return false;
@@ -906,15 +914,19 @@ export const useSlashCommandProcessor = (
       if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
-      if (trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed)) {
+      if (trimmed.startsWith('/') && isSlashLedPlainText(trimmed)) {
         return false;
+      }
+
+      if (isCommandCommitting() || submissionSignal?.aborted) {
+        return { type: 'handled' };
       }
 
       let {
         commandToExecute,
         args,
         canonicalPath: resolvedCommandPath,
-      } = parseSlashCommand(trimmed, commands);
+      } = parseSlashCommand(trimmed, availableCommands);
 
       if (!commandToExecute) {
         const fallback = parseSlashCommand(trimmed, [quitCommand]);
@@ -930,6 +942,17 @@ export const useSlashCommandProcessor = (
         }
       }
 
+      // A built-in quit can exit a non-cancellable action without taking
+      // ownership away from it while exit cleanup is in progress.
+      const cancellationBlocked = isCommandCancellationBlocked();
+      if (
+        cancellationBlocked &&
+        (commandToExecute?.kind !== CommandKind.BUILT_IN ||
+          commandToExecute.name !== quitCommand.name)
+      ) {
+        return { type: 'handled' };
+      }
+
       const recordedItems: HistoryItemWithoutId[] = [];
       const recordItem = (item: HistoryItemWithoutId) => {
         recordedItems.push(item);
@@ -942,12 +965,33 @@ export const useSlashCommandProcessor = (
         return addItem(item, timestamp);
       };
 
-      setIsProcessing(true);
-
       // Create a new AbortController for this command execution
       const abortController = new AbortController();
-      const activeCommand = { controller: abortController, canCancel: true };
-      activeCommandRef.current = activeCommand;
+      const activeCommand = {
+        controller: abortController,
+        canCancel: true,
+        committing: false,
+      };
+      if (!cancellationBlocked) {
+        activeCommandRef.current = activeCommand;
+        setIsProcessing(true);
+      }
+      const blockCancellation = () => {
+        activeCommand.canCancel = false;
+        if (activeCommandRef.current === activeCommand) {
+          setCommandCancellationBlocked(true);
+        }
+      };
+      // A shortcut can replace the active command while a typed command is
+      // running. Its submission still needs to abort the original action.
+      const cancelFromSubmission = () => {
+        if (!activeCommand.canCancel) return;
+        abortController.abort(submissionSignal?.reason);
+        if (activeCommandRef.current === activeCommand) {
+          setIsProcessing(false);
+        }
+      };
+      let commandPendingItem: HistoryItemWithoutId | null = null;
 
       const userMessageTimestamp = Date.now();
       let invocationItemId = existingInvocationItemId;
@@ -1007,13 +1051,20 @@ export const useSlashCommandProcessor = (
       };
 
       try {
+        submissionSignal?.addEventListener('abort', cancelFromSubmission, {
+          once: true,
+        });
         // Some built-ins invoke models directly, before normal prompt dispatch.
         const mods = getInteractiveModSession(config);
         if (mods && !isModRecoveryCommand(commandToExecute)) {
           await mods.ready;
         }
+        if (abortController.signal.aborted) return { type: 'handled' };
         // Handle stacked skill invocations (e.g. /feat-dev /e2e-testing implement X)
-        const stackedResult = parseStackedSlashCommands(trimmed, commands);
+        const stackedResult = parseStackedSlashCommands(
+          trimmed,
+          availableCommands,
+        );
         if (stackedResult.skills.length >= 2) {
           const combinedContent: PartListUnion[] = [];
           let firstModelOverride: string | undefined;
@@ -1121,6 +1172,31 @@ export const useSlashCommandProcessor = (
             });
           }
           if (commandToExecute.action) {
+            const requestConfirmation = (
+              prompt: React.ReactNode,
+              allowHistoryScroll = false,
+            ) =>
+              new Promise<boolean>((resolve) => {
+                const signal = abortController.signal;
+                if (signal.aborted) {
+                  resolve(false);
+                  return;
+                }
+                const onAbort = () => request.onConfirm(false);
+                const request: ConfirmationRequest = {
+                  prompt,
+                  allowHistoryScroll,
+                  onConfirm: (confirmed) => {
+                    signal.removeEventListener('abort', onAbort);
+                    setConfirmationRequest((current) =>
+                      current === request ? null : current,
+                    );
+                    resolve(confirmed);
+                  },
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+                setConfirmationRequest(request);
+              });
             const fullCommandContext: CommandContext = {
               ...commandContext,
               ui: {
@@ -1129,9 +1205,18 @@ export const useSlashCommandProcessor = (
                   return commandContext.ui.history;
                 },
                 addItem: addItemWithRecording,
+                setPendingItem(item) {
+                  if (abortController.signal.aborted) return;
+                  commandPendingItem = item;
+                  setPendingItem(item);
+                },
+                // A typed command's own submission marks the session busy
+                // before its action runs, so the app-wide ref would refuse
+                // idle-only commands (/branch, /cd, /fork, ...) every time.
+                // A built-in dispatched by a submission that started idle
+                // reads idle while that submission stays current.
                 isIdleRef:
                   commandToExecute.kind === CommandKind.BUILT_IN &&
-                  commandToExecute.name === 'restore' &&
                   isCurrentSubmission
                     ? {
                         get current() {
@@ -1151,6 +1236,19 @@ export const useSlashCommandProcessor = (
               },
               overwriteConfirmed,
               abortSignal: abortController.signal,
+              confirmAction: (title) => requestConfirmation(title, true),
+              beginCommit() {
+                if (
+                  activeCommandRef.current !== activeCommand ||
+                  abortController.signal.aborted ||
+                  !fullCommandContext.ui.isIdleRef.current
+                ) {
+                  return false;
+                }
+                activeCommand.committing = true;
+                blockCancellation();
+                return true;
+              },
             };
 
             // If a one-time list is provided for a "Proceed" action, temporarily
@@ -1176,7 +1274,7 @@ export const useSlashCommandProcessor = (
                 { once: true },
               );
             });
-            activeCommand.canCancel = commandToExecute.canCancel !== false;
+            if (commandToExecute.canCancel === false) blockCancellation();
             const result = abortController.signal.aborted
               ? undefined
               : await Promise.race([
@@ -1318,9 +1416,12 @@ export const useSlashCommandProcessor = (
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
+                    case 'video-model':
                     case 'image-model':
                       actions.openModelDialog({
-                        imageModelMode: true,
+                        ...(result.dialog === 'video-model'
+                          ? { videoModelMode: true }
+                          : { imageModelMode: true }),
                         persistScope: result.persistScope,
                       });
                       return { type: 'handled' };
@@ -1359,12 +1460,17 @@ export const useSlashCommandProcessor = (
                       return { type: 'handled' };
                     case 'resume':
                       if (result.sessionId) {
-                        await actions.handleResume(result.sessionId);
+                        if (fullCommandContext.beginCommit?.() !== false) {
+                          await actions.handleResume(result.sessionId);
+                        }
                       } else {
                         actions.openResumeDialog(result.matchedSessions);
                       }
                       return { type: 'handled' };
                     case 'branch':
+                      if (fullCommandContext.beginCommit?.() === false) {
+                        return { type: 'handled' };
+                      }
                       // Must be awaited: `/branch` swaps core + UI session
                       // state asynchronously, and a non-awaited call lets
                       // this dispatcher return `handled` while the swap is
@@ -1386,6 +1492,9 @@ export const useSlashCommandProcessor = (
                           ? 'slash-command'
                           : undefined,
                       );
+                      return { type: 'handled' };
+                    case 'artifacts':
+                      actions.openArtifactsDialog();
                       return { type: 'handled' };
                     case 'diff':
                       actions.openDiffDialog();
@@ -1482,22 +1591,29 @@ export const useSlashCommandProcessor = (
                     outcome: ToolConfirmationOutcome;
                     approvedCommands?: string[];
                   }>((resolve) => {
-                    setShellConfirmationRequest({
+                    const request: ShellConfirmationRequest = {
                       commands: result.commandsToConfirm,
                       onConfirm: (
                         resolvedOutcome,
                         resolvedApprovedCommands,
                       ) => {
-                        setShellConfirmationRequest(null); // Close the dialog
+                        setShellConfirmationRequest((current) =>
+                          current === request ? null : current,
+                        );
                         resolve({
                           outcome: resolvedOutcome,
                           approvedCommands: resolvedApprovedCommands,
                         });
                       },
-                    });
+                    };
+                    setShellConfirmationRequest(request);
+                    void abortPromise.then(() =>
+                      request.onConfirm(ToolConfirmationOutcome.Cancel),
+                    );
                   });
 
                   if (
+                    abortController.signal.aborted ||
                     outcome === ToolConfirmationOutcome.Cancel ||
                     !approvedCommands ||
                     approvedCommands.length === 0
@@ -1520,21 +1636,15 @@ export const useSlashCommandProcessor = (
                     invocationItemId,
                     invocationPromptId,
                     isCurrentSubmission,
+                    submissionSignal,
                   );
                 }
                 case 'confirm_action': {
-                  const { confirmed } = await new Promise<{
-                    confirmed: boolean;
-                  }>((resolve) => {
-                    setConfirmationRequest({
-                      prompt: result.prompt,
-                      onConfirm: (resolvedConfirmed) => {
-                        setConfirmationRequest(null);
-                        resolve({ confirmed: resolvedConfirmed });
-                      },
-                    });
-                  });
+                  const confirmed = await requestConfirmation(result.prompt);
 
+                  if (abortController.signal.aborted) {
+                    return { type: 'handled' };
+                  }
                   if (!confirmed) {
                     addItemWithRecording(
                       {
@@ -1554,6 +1664,7 @@ export const useSlashCommandProcessor = (
                     invocationItemId,
                     invocationPromptId,
                     isCurrentSubmission,
+                    submissionSignal,
                   );
                 }
                 case 'stream_messages': {
@@ -1594,7 +1705,6 @@ export const useSlashCommandProcessor = (
 
         return { type: 'handled' };
       } catch (e: unknown) {
-        // If cancelled via ESC, the cancelSlashCommand callback already handled cleanup
         if (abortController.signal.aborted) {
           return { type: 'handled' };
         }
@@ -1619,21 +1729,22 @@ export const useSlashCommandProcessor = (
         );
         return { type: 'handled' };
       } finally {
+        submissionSignal?.removeEventListener('abort', cancelFromSubmission);
+        if (abortController.signal.aborted && commandPendingItem) {
+          setPendingItem((item) => (item === commandPendingItem ? null : item));
+        }
         if (config?.getChatRecordingService) {
           const chatRecorder = config.getChatRecordingService();
           const primaryCommand =
             resolvedCommandPath[0] ||
             trimmed.replace(/^[/?]/, '').split(/\s+/u)[0] ||
             trimmed;
-          // The built-in /advisor is skipped by identity (kind + name) so a
-          // user-defined command shadowing the name is still recorded like
-          // any other custom command.
-          const isBuiltInAdvisor =
-            primaryCommand === 'advisor' &&
-            commandToExecute?.kind === CommandKind.BUILT_IN;
+          const privateBuiltin =
+            commandToExecute?.kind === CommandKind.BUILT_IN &&
+            isPrivateBuiltinSlashCommand(trimmed, primaryCommand);
           const shouldRecord =
             !delegatedToRecursiveInvocation &&
-            !isBuiltInAdvisor &&
+            !privateBuiltin &&
             !SLASH_COMMANDS_SKIP_RECORDING.has(primaryCommand);
           try {
             if (shouldRecord) {
@@ -1674,6 +1785,7 @@ export const useSlashCommandProcessor = (
         }
         if (activeCommandRef.current === activeCommand) {
           activeCommandRef.current = null;
+          setCommandCancellationBlocked(false);
           setIsProcessing(false);
         }
       }
@@ -1683,7 +1795,7 @@ export const useSlashCommandProcessor = (
       settings,
       addItem,
       actions,
-      commands,
+      availableCommands,
       commandContext,
       addMessage,
       setShellConfirmationRequest,
@@ -1691,18 +1803,23 @@ export const useSlashCommandProcessor = (
       setIsProcessing,
       setConfirmationRequest,
       updateItem,
+      isCommandCancellationBlocked,
+      isCommandCommitting,
     ],
   );
 
   return {
     handleSlashCommand,
-    slashCommands: commands,
+    slashCommands: availableCommands,
     recentSlashCommands: recentCommands,
     pendingHistoryItems,
     btwItem,
     setBtwItem,
     cancelBtw,
     cancelSlashCommand,
+    isCommandCancellationBlocked,
+    isCommandCommitting,
+    commandCancellationBlocked,
     commandContext,
     shellConfirmationRequest,
     confirmationRequest,
