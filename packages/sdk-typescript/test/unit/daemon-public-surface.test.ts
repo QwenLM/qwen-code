@@ -428,6 +428,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(swarmQuery.swarmId).toBe('sw-1');
     expect(swarmResp.state).toBe('not_found');
     expect(asKnownDaemonEvent(swarmEvt)).toBe(swarmEvt);
+    expectTypeOf<DaemonSessionSwarmSnapshotResponse>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmUnchangedResponse>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmNotFoundResponse>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmBoardMessage>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmMember>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmPlan>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmSummary>().not.toBeNever();
+    expectTypeOf<DaemonSwarmUpdatedData>().not.toBeNever();
+    expectTypeOf<DaemonUiSessionSwarmUpdatedEvent>().not.toBeNever();
     // F2 (#4175 commit 6 review fix — claude-opus-4-7 W121): pin
     // `isWorkspaceScopedBudgetEvent` to the SDK public surface. PR
     // description + event JSDoc tell consumers to use this helper to
