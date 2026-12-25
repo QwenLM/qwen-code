@@ -2881,6 +2881,8 @@ function DaemonStatusDialogInner({
               key={workspace.baseUrl}
               analysisHost={
                 analysisUsageWorkspace?.trusted &&
+                typeof analysisUsageWorkspace.id === 'string' &&
+                /^[a-zA-Z0-9_-]+$/.test(analysisUsageWorkspace.id) &&
                 analysisUsageWorkspace.workspaceGeneration &&
                 analysisUsageWorkspace.generatedUiAvailable !== false &&
                 !analysisUsageWorkspace.kind &&

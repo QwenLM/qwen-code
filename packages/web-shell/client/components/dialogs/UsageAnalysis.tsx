@@ -39,6 +39,7 @@ export function UsageAnalysis({
   const busy = attempt === 'running';
   const [editing, setEditing] = useState(false);
   const view = surface?.analysis.view;
+  const visible = Boolean(page || refreshing);
   const collapsed = Boolean(
     view && surface?.analysis.status === 'ready' && !editing && !busy,
   );
@@ -47,8 +48,8 @@ export function UsageAnalysis({
     if (view) setEditing(false);
   }, [view]);
   useEffect(() => {
-    if (editing) section.current?.querySelector('textarea')?.focus();
-  }, [editing]);
+    if (editing && visible) section.current?.querySelector('textarea')?.focus();
+  }, [editing, visible]);
 
   useLayoutEffect(() => {
     if (attempt === 'revoked') {

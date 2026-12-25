@@ -89,8 +89,17 @@ export const usageRequest = z.strictObject({
   }),
 });
 
+const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
+const UNRESOLVED_ENV_PLACEHOLDER_PATTERN = /\$(?:\w+|\{[^}]+\})/;
+
 function isAllowedEndpointUrl(raw: string): URL | undefined {
-  if (!raw || /[\p{Cc}\s]/u.test(raw) || !URL.canParse(raw)) return undefined;
+  if (
+    !raw ||
+    /[\p{Cc}\s]/u.test(raw) ||
+    UNRESOLVED_ENV_PLACEHOLDER_PATTERN.test(raw) ||
+    !URL.canParse(raw)
+  )
+    return undefined;
   const url = new URL(raw);
   if (url.username || url.password || url.search || url.hash) return undefined;
   if (
@@ -151,7 +160,14 @@ function toUsageRoute(
   const finalBaseUrl = pinnedBaseUrl || resolvedBaseUrl;
   if (!finalBaseUrl) return undefined;
   const url = isAllowedEndpointUrl(finalBaseUrl);
-  if (!url || !apiKey?.trim()) return undefined;
+  const key = apiKey?.trim();
+  if (
+    !url ||
+    !key ||
+    CONTROL_CHAR_PATTERN.test(key) ||
+    UNRESOLVED_ENV_PLACEHOLDER_PATTERN.test(key)
+  )
+    return undefined;
   return {
     id: `${id}(${model.authType})`,
     label: model.label,
@@ -163,7 +179,7 @@ function toUsageRoute(
       model.registryBaseUrl,
     ),
     endpoint: buildInboxEndpoint(url, protocol, id),
-    apiKey: apiKey.trim(),
+    apiKey: key,
   };
 }
 

@@ -447,6 +447,32 @@ it('honors security.auth.enforcedType when selecting the usage model', async () 
   ).toBeUndefined();
 });
 
+it('rejects unresolved placeholders and control characters in usage credentials and endpoints', async () => {
+  const resolveWith = async (auth: Record<string, unknown>) => {
+    await writeFile(
+      settings,
+      JSON.stringify({
+        modelProviders: { openai: [{ id: 'gpt-4o' }] },
+        model: { name: 'gpt-4o' },
+        security: { auth: { selectedType: 'openai', ...auth } },
+      }),
+    );
+    return usage.usageModel(join(root, 'secondary'), { QWEN_HOME: root });
+  };
+  expect(await resolveWith({ apiKey: '${MISSING}' })).toBeUndefined();
+  expect(await resolveWith({ apiKey: 'bad\nkey' })).toBeUndefined();
+  expect(
+    await resolveWith({ apiKey: 'sk-ok', baseUrl: 'https://${HOST}/v1' }),
+  ).toBeUndefined();
+  expect(
+    await resolveWith({ apiKey: 'sk-ok', baseUrl: 'https://api.example/v1' }),
+  ).toMatchObject({
+    protocol: 'openai',
+    apiKey: 'sk-ok',
+    endpoint: 'https://api.example/v1/chat/completions',
+  });
+});
+
 it('resolves default provider endpoints and default credential variables', async () => {
   const { app, path } = setup();
   await writeFile(
@@ -1409,6 +1435,35 @@ it('cancels an in-flight first analysis when settings are revoked outside daemon
   expect(generate.mock.calls[0][2].aborted).toBe(true);
 });
 
+it('reports a mid-flight generation closure as workspace_generation_changed', async () => {
+  const { app, path, guard } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      fastModel: 'openai:usage',
+    }),
+  );
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockImplementationOnce(async (_route, _input, signal) => {
+      guard.close();
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return { content: [] };
+    });
+  const response = await request(app)
+    .post(path.replace('/runtime?', '/usage?'))
+    .set('Host', '127.0.0.1:4170')
+    .set('Authorization', 'Bearer test-token')
+    .send(analysis)
+    .expect(409);
+  expect(response.body.code).toBe('workspace_generation_changed');
+  expect(generate.mock.calls[0][2].aborted).toBe(true);
+});
+
 it('rejects simultaneous analysis and drops the in-flight result if policy is revoked', async () => {
   const { app, path } = setup();
   await writeFile(
@@ -1524,12 +1579,15 @@ it('honors provider and tool settings and never reads a project App', async () =
 });
 
 it('refuses missing or oversized files and never serves bytes after generation closure', async () => {
-  const { guard, get } = setup();
+  const { guard, get, head } = setup();
   await get().expect(503);
+  await head().expect(503);
   await writeFile(appFile, Buffer.from([0xff]));
   await get().expect(503);
+  await head().expect(503);
   await writeFile(appFile, Buffer.alloc(1024 * 1024 + 1));
   await get().expect(503);
+  await head().expect(503);
   const marker = '<main>generation-closed-app-bytes</main>';
   await writeFile(appFile, marker);
   const read = files.readRangeAsync;
@@ -1538,7 +1596,8 @@ it('refuses missing or oversized files and never serves bytes after generation c
     guard.close();
     return bytes;
   });
-  const response = await get().expect(503);
+  const response = await get().expect(409);
+  expect(response.body.code).toBe('workspace_generation_changed');
   expect(response.body).not.toHaveProperty('appHtml');
   expect(response.text).not.toContain(marker);
 });
@@ -1548,6 +1607,8 @@ it.skipIf(process.platform === 'win32')(
   async () => {
     await writeFile(settings, '{}');
     await symlink(settings, appFile);
-    await setup().get().expect(503);
+    const { get, head } = setup();
+    await get().expect(503);
+    await head().expect(503);
   },
 );

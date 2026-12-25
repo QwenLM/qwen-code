@@ -303,10 +303,13 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
       !scopeId ||
       !snapshot ||
       !request ||
-      !workspace?.workspaceGeneration ||
-      Date.now() >= snapshot.expiresAt
+      !workspace?.workspaceGeneration
     )
       return;
+    if (Date.now() >= snapshot.expiresAt) {
+      teardown('expired');
+      return;
+    }
     const binding = active.current;
     if (
       binding?.owner !== owner ||
@@ -372,13 +375,15 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
           throw new Error('Invalid runtime');
         host = { scopeId, baseUrl: page.baseUrl, appHtml: runtime.appHtml };
       }
-      if (signal.aborted || Date.now() >= snapshot.expiresAt) return;
+      if (signal.aborted) return;
+      if (Date.now() >= snapshot.expiresAt) return teardown('expired');
       const result = await generate(analyze, snapshot.data, signal);
       if (signal.aborted) return;
       if (result === 'revoked') return teardown('revoked');
       if (!result) throw new Error('Invalid analysis');
       await access('HEAD');
-      if (signal.aborted || Date.now() >= snapshot.expiresAt) return;
+      if (signal.aborted) return;
+      if (Date.now() >= snapshot.expiresAt) return teardown('expired');
       const analysis: Surface['analysis'] =
         result === 'unavailable'
           ? { status: 'unavailable', view: surface?.analysis.view }

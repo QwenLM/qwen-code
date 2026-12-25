@@ -330,6 +330,37 @@ it('clears the active view and question draft when policy revocation arrives', a
   expect(screen.getByRole('alert').textContent).toContain('无法生成分析');
 });
 
+it('restores focus to the question editor after a failed refresh recovers', async () => {
+  const { page, view } = setup(new Date().toISOString(), {
+    usageStatus: 200,
+  });
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '保留问题' } });
+  fireEvent.click(screen.getByText('生成分析'));
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+  fireEvent.click(screen.getByText('编辑问题'));
+  const editing = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(editing);
+  act(() => {
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={null} />
+      </I18nProvider>,
+    );
+  });
+  expect(screen.queryByRole('textbox')).toBeNull();
+  act(() => {
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={page} />
+      </I18nProvider>,
+    );
+  });
+  const restored = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(restored.value).toBe('保留问题');
+  expect(document.activeElement).toBe(restored);
+});
+
 it('shows a specific clock-skew notice when timestamp is ahead without server calibration', () => {
   const { request } = setup(new Date(Date.now() + 10_000).toISOString());
   expect(screen.getByRole('status').textContent).toContain('时钟');

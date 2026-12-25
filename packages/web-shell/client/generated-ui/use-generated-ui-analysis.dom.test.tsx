@@ -697,3 +697,33 @@ it('clears the surface on changed selection, totals, generation, daemon or expir
   });
   expect(hook.result.current.surface).toBeUndefined();
 });
+
+it('moves to expired instead of leaving an expired run stuck as running', async () => {
+  vi.useFakeTimers();
+  const start = Date.parse('2026-12-25T00:00:00.000Z');
+  vi.setSystemTime(start);
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Response>();
+  let running!: Promise<void>;
+  act(() => {
+    running = hook.result.current.run(async () => {
+      started.resolve();
+      return pending.promise;
+    });
+  });
+  await started.promise;
+  expect(hook.result.current.attempt).toBe('running');
+  vi.setSystemTime(start + 300_001);
+  pending.resolve(Response.json(result));
+  await act(async () => {
+    await running;
+  });
+  expect(hook.result.current.ready).toBe(false);
+  expect(hook.result.current.snapshotIssue).toBe('expired');
+  expect(hook.result.current.attempt).not.toBe('running');
+  expect(hook.result.current.surface).toBeUndefined();
+  act(() => hook.result.current.cancel());
+  expect(hook.result.current.attempt).not.toBe('running');
+});

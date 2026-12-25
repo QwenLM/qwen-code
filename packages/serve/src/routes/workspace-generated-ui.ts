@@ -384,7 +384,7 @@ export function registerWorkspaceGeneratedUi(
     const authorized = async () => {
       if (res.destroyed || res.writableEnded) return false;
       if (!isRuntimeCurrent()) {
-        sendWorkspaceRuntimeUnavailable(res, entry);
+        res.status(409).json({ code: 'workspace_generation_changed' });
         return false;
       }
       if (revoked || !runtime.trusted || !(await allowed(runtime, daemonEnv))) {
@@ -393,7 +393,7 @@ export function registerWorkspaceGeneratedUi(
       }
       if (res.destroyed || res.writableEnded) return false;
       if (!isRuntimeCurrent()) {
-        sendWorkspaceRuntimeUnavailable(res, entry);
+        res.status(409).json({ code: 'workspace_generation_changed' });
         return false;
       }
       if (revoked || !runtime.trusted) {
@@ -557,12 +557,15 @@ export function registerWorkspaceGeneratedUi(
         return;
       }
       if (req.method !== 'POST') {
-        const appHtml = req.method === 'HEAD' ? undefined : await readAppHtml();
+        const appHtml = await readAppHtml();
         if (!(await authorized())) return;
+        if (!appHtml) {
+          res.status(503).json({ code: 'generated_ui_unavailable' });
+          return;
+        }
         if (req.method === 'HEAD') res.status(204).end();
-        else if (appHtml)
+        else
           res.json({ version: 1, workspaceId, workspaceGeneration, appHtml });
-        else res.status(503).json({ code: 'generated_ui_unavailable' });
         return;
       }
       if (!primary(req)) {
