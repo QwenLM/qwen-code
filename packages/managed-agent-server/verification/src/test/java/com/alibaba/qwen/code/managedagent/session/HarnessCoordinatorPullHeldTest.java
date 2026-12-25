@@ -13,7 +13,10 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -21,7 +24,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -95,6 +100,38 @@ class HarnessCoordinatorPullHeldTest {
     }
 
     @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void retriesARunningTurnWhoseHolderRefusesThePush(CapturedOutput output) {
+        admitted();
+        refusesThePush(true);
+
+        dispatch();
+
+        InOrder order = inOrder(store, harness);
+        order.verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"),
+                eq("epoch-1"), eq(4L), anyLong());
+        order.verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), eq("harness:boot-1"),
+                eq("epoch-1"), anyString(), eq(Duration.ofSeconds(60)));
+        order.verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(),
+                eq(false));
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString());
+        assertThat(output).contains("event push failed").contains("status=404 code=hosted_session_not_found");
+    }
+
+    @Test
+    void leavesARefusedTurnAloneWhenItsLeaseCannotBeTakenBack() {
+        admitted();
+        refusesThePush(false);
+
+        dispatch();
+
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(),
+                anyBoolean());
+        verify(store, never()).releaseTurnLease(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
     void neverPushesOrStreamsWhenTheHandOffLosesItsLease() {
         admitted();
 
@@ -107,12 +144,23 @@ class HarnessCoordinatorPullHeldTest {
     }
 
     @Test
+    void parksARecoveryBlockedTurnAgainWhenItsHolderRefusesThePush() {
+        blocked();
+        refusesThePush(true);
+
+        dispatch();
+
+        verify(store).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), anyString());
+        verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(),
+                anyBoolean());
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString());
+    }
+
+    @Test
     void lendsARecoveryBlockedTurnToItsHolderInsteadOfObservingAStream() {
-        TurnRecord blocked = new TurnRecord("tenant", "session", "turn", "prompt", INPUT, DIGEST, "RUNNING", true,
-                "epoch-1", 7L, "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
-                AgentStateStore.HARNESS_RECOVERY_BLOCKED, null, 1, 1, null, 1);
-        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
-                .thenReturn(Optional.of(blocked));
+        blocked();
         when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
 
@@ -190,6 +238,24 @@ class HarnessCoordinatorPullHeldTest {
     private void admitted() {
         when(store.findTurn("tenant", "session", "turn"))
                 .thenReturn(Optional.of(claimed), Optional.of(turn("RUNNING", "epoch-1", 4L, "previous-owner", null)));
+    }
+
+    private void blocked() {
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                .thenReturn(Optional.of(new TurnRecord("tenant", "session", "turn", "prompt", INPUT, DIGEST,
+                        "RUNNING", true, "epoch-1", 7L, "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
+                        AgentStateStore.HARNESS_RECOVERY_BLOCKED, null, 1, 1, null, 1)));
+    }
+
+    private void refusesThePush(boolean leaseReturns) {
+        when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
+                eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
+        when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), eq("harness:boot-1"),
+                eq("epoch-1"), anyString(), any(Duration.class))).thenReturn(leaseReturns);
+        String body = "{\"code\":\"hosted_session_not_found\"}";
+        doThrow(new HarnessHttpFailure("refused", null, 404, body, Map.of("code", "hosted_session_not_found")))
+                .when(harness).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                        anyString(), anyLong(), anyLong());
     }
 
     private void held() {
