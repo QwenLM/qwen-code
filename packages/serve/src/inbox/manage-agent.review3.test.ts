@@ -516,4 +516,95 @@ describe('createInboxManageAgent - third review regressions', () => {
     expect(rolled.proposal.status).toBe('rolled_back');
     expect(h2.state.settings.policies[0]?.allowedActions).toEqual([]);
   });
+
+  it('allows explicit disable with retained settings-dependent actions', async () => {
+    const h = createApplyHarness();
+    const archived = makePolicy({
+      id: 'p-archived',
+      workspaceIds: ['ws-a'],
+      eventKinds: ['turn_completed'],
+      instructions: '',
+      mode: 'assist',
+      allowedActions: ['archive_session', 'defer'],
+    });
+    h.state.settings.policies = [structuredClone(archived)];
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      archive: 'never',
+    };
+    h.state.revision++;
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'update_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: archived,
+        currentSettings: h.state.settings,
+        isWorkspaceVisible: (ws) => h.state.visible.has(ws),
+        targetPolicy: archived,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'update_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: { ...archived, enabled: false },
+        currentSettings: h.state.settings,
+        isWorkspaceVisible: (ws) => h.state.visible.has(ws),
+        targetPolicy: archived,
+      }),
+    ).not.toThrow();
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'upsert_policy',
+        summary: 'Disable archived policy',
+        payload: { policy: { ...archived, enabled: false } },
+      },
+      'ws-a',
+    );
+    expect(h.apply(preview).applied).toBe(true);
+    expect(h.state.settings.policies[0]?.enabled).toBe(false);
+    expect(h.state.settings.policies[0]?.allowedActions).toEqual([
+      'archive_session',
+      'defer',
+    ]);
+
+    const h2 = createApplyHarness();
+    const created = makePolicy({
+      id: 'p-created',
+      workspaceIds: ['ws-a'],
+      eventKinds: ['turn_completed'],
+      instructions: '',
+      mode: 'assist',
+      allowedActions: ['create_session', 'defer'],
+    });
+    h2.state.settings.policies = [structuredClone(created)];
+    h2.state.settings.session = {
+      ...h2.state.settings.session,
+      allowCreate: false,
+    };
+    h2.state.revision++;
+    await expect(
+      h2.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Retain unusable create_session',
+          payload: { policy: created },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const disabled = await h2.propose(
+      {
+        kind: 'proposal',
+        operation: 'upsert_policy',
+        summary: 'Disable created-session policy',
+        payload: { policy: { ...created, enabled: false } },
+      },
+      'ws-a',
+    );
+    expect(h2.apply(disabled).applied).toBe(true);
+    expect(h2.state.settings.policies[0]?.enabled).toBe(false);
+  });
 });

@@ -420,6 +420,7 @@ export function assertDraftPolicyNoEscalation(
       kind === 'create_policy' ? undefined : (retainedPolicy ?? t);
     const retainedActions = new Set(retained?.allowedActions ?? []);
     const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
+    const draftInactive = !d.enabled || d.mode === 'off';
     for (const a of d.allowedActions) {
       const settingsDependent =
         a === 'create_session' || a === 'archive_session';
@@ -429,7 +430,7 @@ export function assertDraftPolicyNoEscalation(
           : isActionSupported(a, cur, d.allowedPlaybooks);
       const retainedAllowed =
         retainedActions.has(a) &&
-        !(settingsDependent && !currentlySupported) &&
+        (draftInactive || !(settingsDependent && !currentlySupported)) &&
         (a !== 'dispatch_playbook' ||
           d.allowedPlaybooks.some(
             (pb) => ALLOWED_PLAYBOOKS.has(pb) || retainedPlaybooks.has(pb),

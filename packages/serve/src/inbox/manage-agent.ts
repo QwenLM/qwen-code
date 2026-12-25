@@ -449,9 +449,13 @@ function precheckPolicy(
         retained?.allowedActions.some((item) => item === a) ?? false;
       const settingsDependent =
         a === 'create_session' || a === 'archive_session';
+      const explicitlyDisabled =
+        raw['enabled'] === false || raw['mode'] === 'off';
       deny(
         currentlySupported ||
-          (retainedAction && !(settingsDependent && !currentlySupported)),
+          (retainedAction &&
+            (explicitlyDisabled ||
+              !(settingsDependent && !currentlySupported))),
         'Policy action is not permitted',
       );
     }
