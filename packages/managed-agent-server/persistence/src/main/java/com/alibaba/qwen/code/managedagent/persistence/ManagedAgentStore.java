@@ -718,6 +718,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
+    public void handOverTurn(String tenantId, String sessionId, String turnId, String owner,
+            String harnessBootId) {
+        turnExecution.handOverTurn(tenantId, sessionId, turnId, owner, harnessBootId);
+    }
+
+    @Override
+    @Transactional
     public void deferTurnRetry(String tenantId, String sessionId, String turnId, String owner, long retryDelayMillis) {
         turnExecution.deferTurnRetry(tenantId, sessionId, turnId, owner, retryDelayMillis);
     }

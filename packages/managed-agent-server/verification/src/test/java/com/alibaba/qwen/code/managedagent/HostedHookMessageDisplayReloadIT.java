@@ -174,6 +174,7 @@ class HostedHookMessageDisplayReloadIT {
                         "--qwen.managed-agent.dispatch.lease-duration=9s",
                         "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                         "--qwen.managed-agent.harness.enabled=true",
+                        "--qwen.managed-agent.wake-dispatch.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest="
@@ -270,6 +271,36 @@ class HostedHookMessageDisplayReloadIT {
         waitFor(() -> assertThat(turnStatus(session, second))
                 .isEqualTo("COMPLETED"));
         assertThat(events("hook.call")).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // Drain: a running Turn ends its current step on the old Harness and goes on
+    // in the next one.
+    @Test
+    @Timeout(300)
+    void sigtermHandsARunningTurnToTheNextHarnessAfterItsStepOnMySql()
+            throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "step");
+        String turn = submit(session, "FG13F_STEP");
+        waitFor(() -> assertThat(modelRequests).hasSize(1));
+
+        draining = harness;
+        startHarness("harness-2");
+        draining.destroy();
+        Path firstLog = temporary.resolve("harness-1.log");
+        waitFor(() -> assertThat(firstLog).content().contains("SIGTERM"));
+        holdReply.countDown();
+        assertThat(draining.waitFor(20, TimeUnit.SECONDS))
+                .as("the drained Harness exits before its drain limit")
+                .isTrue();
+        assertThat(firstLog).content().contains("handed over Turn");
+
+        waitFor(() -> assertThat(turnStatus(session, turn))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(workspace.resolve("step.txt")).hasContent("step");
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -379,17 +410,30 @@ class HostedHookMessageDisplayReloadIT {
                 assertThat(request.toString())
                         .as("reloaded history").doesNotContain(SECRET);
             }
+            boolean callsTool = "FG13F_STEP".equals(prompt)
+                    && !request.toString().contains("\"tool\"");
+            if (callsTool) {
+                holdReply.await();
+            }
             var chunk = json.createObjectNode().put("id", "hook-message")
                     .put("object", "chat.completion.chunk").put("created", 0)
                     .put("model", "hook-message-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
-            delta.put("content", "FG13F_TURN2".equals(prompt)
-                    ? "FG13F_DONE" : SECRET);
+            if (callsTool) {
+                delta.putArray("tool_calls").addObject().put("index", 0)
+                        .put("id", "step-call").put("type", "function")
+                        .putObject("function").put("name", "write_file")
+                        .put("arguments", "{\"file_path\":\"step.txt\","
+                                + "\"content\":\"step\"}");
+            } else {
+                delta.put("content", "FG13F_TURN2".equals(prompt)
+                        ? "FG13F_DONE" : SECRET);
+            }
             choice.putNull("finish_reason");
             String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
             choice.putObject("delta");
-            choice.put("finish_reason", "stop");
+            choice.put("finish_reason", callsTool ? "tool_calls" : "stop");
             byte[] response = (first + "data: "
                     + json.writeValueAsString(chunk)
                     + "\n\ndata: [DONE]\n\n").getBytes(

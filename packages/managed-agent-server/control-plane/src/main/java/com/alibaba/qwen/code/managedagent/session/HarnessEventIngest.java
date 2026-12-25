@@ -62,7 +62,8 @@ public class HarnessEventIngest {
         List<SourceEvent> events = decode(request);
         long committedSequence = sessionStore.authenticateEventIngest(tenantId, sessionId,
                 writerToken, request.workspaceId(), request.writerId(), request.writerGeneration(),
-                ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end()));
+                ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
+                        || ManagedSessionStoreModels.INGEST_END_HANDED_OVER.equals(request.end()));
         String owner = OWNER_PREFIX + request.writerId();
         TurnRecord turn = requireOwned(tenantId, sessionId, request, owner);
         // Adoption in requireOwned takes the push's afterSequence as the lost 202's watermark. That holds only
@@ -156,6 +157,12 @@ public class HarnessEventIngest {
             throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
                     "The end marker does not follow the committed journal.",
                     Map.of("reason", "journal_behind", "committedSequence", committedSequence));
+        }
+        if (ManagedSessionStoreModels.INGEST_END_HANDED_OVER.equals(request.end())) {
+            // The Turn goes on in another Harness: without a lease the next scan dispatches it.
+            store.handOverTurn(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
+                    request.writerId());
+            return;
         }
         boolean ended = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
                 ? store.parkTurnForAction(turn.tenantId(), turn.sessionId(), turn.turnId(), owner)

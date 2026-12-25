@@ -407,6 +407,22 @@ final class AgentTurnExecution {
         sessionCommands.settleTurnCommands(tenantId, sessionId, turnId, now);
     }
 
+    void handOverTurn(String tenantId, String sessionId, String turnId, String owner,
+            String harnessBootId) {
+        TurnRecord turn = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId, true).turn();
+        if (!storeRows.holdsTurnLease(turn, owner)) {
+            return;
+        }
+        // The key that retractContinuationOutput checks before it blanks this Harness's output.
+        String reconciliationKey = "reconcile:" + harnessBootId + ":"
+                + turn.harnessEventEpoch() + ":" + turnId;
+        if (!eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
+            eventJournal.appendEvent(tenantId, sessionId, turnId, "stream.reconciled",
+                    Map.of(), false, reconciliationKey, clock.millis());
+        }
+        releaseTurnLease(tenantId, sessionId, turnId, owner);
+    }
+
     void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId, String eventEpoch) {
         TurnRebuildPreparation.retractContinuationOutput(turnTx, jdbc, storeRows, eventJournal,

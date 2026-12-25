@@ -73,6 +73,14 @@ import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import type { HostedSessionTokenCountsAnchor } from '../hosted-turn-token-counts.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
+/** A Turn that waits between its saved tool results and its next model request. */
+export interface HostedStepBoundary {
+  readonly promptId: string;
+  readonly held: () => boolean;
+  /** True ends this Harness's part of the Turn for good. */
+  readonly freeze: () => boolean;
+}
+
 export interface HostedSession {
   placement?: HostedHarnessPlacement;
   poolAccepting?: () => boolean;
@@ -82,6 +90,8 @@ export interface HostedSession {
    * uncertain; this field is only the resident's handle to it.
    */
   suspension?: SessionSuspension;
+  /** Tries to give the Turn that waits at a step boundary to another Harness. */
+  handOverStep?: (step: HostedStepBoundary) => Promise<void>;
   ownershipRelease?: {
     operationId: string;
     proof?: HostedHarnessReleaseReceipt['commitProof'];
