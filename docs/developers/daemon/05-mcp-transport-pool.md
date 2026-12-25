@@ -148,7 +148,8 @@ Three rules keep a late or repeated acquire from changing what a session shows:
 
 - **A lease is independent.** Every `acquire` returns its own lease with its own view, also when the same session already holds one on that entry. Releasing a lease removes that lease only.
 - **Acquiring registers nothing.** A lease starts unprojected. `lease.project()` applies the entry's snapshot to the session and subscribes the view to later refreshes; calling it again re-applies. Releasing an unprojected lease touches no registry, releasing a projected one removes that server's registrations. The caller therefore decides, after the wait, whether the session still wants the connection (see `McpPoolBindings` below) before anything becomes visible.
-- **A wait can be given up.** Aborting `signal` (or `releaseSession`) rejects the acquire at once. When the last acquire waiting for a spawn leaves, the spawn is abandoned inside the abort itself: it leaves `spawnInFlight`, its slot is dropped, and the next acquire starts a fresh spawn instead of joining a dying one. A local process is stopped at once; a remote handshake runs to its end within its own timeout first, because only the client that completes the handshake can end the session the server opened for it.
+- **A wait can be given up.** Aborting `signal` (or `releaseSession`) rejects the acquire at once. When the last acquire waiting for a spawn leaves, the spawn is abandoned inside the abort itself: it leaves `spawnInFlight`, its slot is dropped, and the next acquire starts a fresh spawn instead of joining a dying one. A local process is stopped at once; a remote handshake runs to its end within its own timeout first, because only the client that completes the handshake can end the session the server opened for it. In both cases the client is closed again once the handshake has settled, and `McpClient.connect` does not start a transport that was created after the client was closed: creating a transport is asynchronous, so a close can arrive before there is anything to close.
+- **The pool writes the process-wide status of a server name.** An entry counts in it from the start of its spawn until its last lease is released or the pool gives it up (`speaksForName`); at either moment the status is written once, in the same step, from the entries of that name that still count. An entry in its grace period and a client the pool gave up write nothing later, so a late close cannot report "disconnected" for a name that another connection serves. `publishStatus(name)` lets a session that gives a name up leave the status to the connections still in use.
 
 ### `McpPoolBindings` (per session, `mcp-pool-bindings.ts`)
 
@@ -234,12 +235,16 @@ sequenceDiagram
 
     D->>P: drainAll({timeoutMs?})
     P->>P: draining = true (refuse new acquires)
+    P->>P: end every pending acquire
+    P->>P: wait for running attempts and closes (settling)
     par for each entry
         P->>E: trigger drain (close transport, clear timers)
         E-->>P: closed
     end
     P-->>D: done (or timeout reached, force close)
 ```
+
+`settling` holds every spawn, every per-session connection attempt and every close the pool started without waiting for it, also those of entries it has already evicted. `drainAll` waits for them within its timeout before it closes the entries that are left, so it does not return while a server process is still being started.
 
 ## State & Lifecycle
 

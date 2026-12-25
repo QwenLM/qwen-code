@@ -20,6 +20,7 @@ import {
   http,
   openTargets,
   remove,
+  sdk,
   settle,
   stdio,
   toolsOf,
@@ -194,6 +195,24 @@ describe('the slot of a client-hosted server', () => {
     expect(budget.getReservedSlots()).toEqual(['other']);
     expect(openTargets()).toEqual(['sdk']);
     expect(budget.getRefusedServerNames()).toEqual(['srv']);
+    await expect(a.manager.readResource('srv', 'x://y')).rejects.toBeInstanceOf(
+      McpBudgetWouldExceedError,
+    );
+    expect(openTargets()).toEqual(['sdk']);
+  });
+
+  it('counts every session that has the server, also one that inherited it', async () => {
+    const { budget, open } = world({ cap: 1 });
+    const [a, b] = [open('a'), open('b')];
+    await add(a, 'sdk');
+    b.config.addRuntimeMcpServer('srv', sdk());
+    await b.registry.discoverMcpTools();
+    expect(toolsOf(b)).toEqual(['sdk_v0']);
+
+    await remove(a);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+    await b.registry.disableMcpServer('srv');
+    expect(budget.getReservedSlots()).toEqual([]);
   });
 
   it('stays with a session whose server is down but can still reconnect', async () => {

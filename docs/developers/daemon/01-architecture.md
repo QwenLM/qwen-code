@@ -293,7 +293,7 @@ sequenceDiagram
     P-->>S: single result or {entries: RestartResult[]}
 ```
 
-`releaseSession(sessionId)` releases every lease the session holds and ends the acquires it is still waiting on. On daemon shutdown, `drainAll()` sets the `draining` flag (refusing new acquires) and waits for every entry to close under a configurable timeout.
+`releaseSession(sessionId)` releases every lease the session holds and ends the acquires it is still waiting on. On daemon shutdown, `drainAll()` sets the `draining` flag (refusing new acquires), ends the acquires that are still waiting, and waits for running connection attempts and for every entry to close under a configurable timeout.
 
 ## Workflow 5: Lifecycle — startup and graceful shutdown
 

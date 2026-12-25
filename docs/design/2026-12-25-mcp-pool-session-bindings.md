@@ -10,10 +10,11 @@ Sessions of `qwen serve` (and every other ACP host) reach their MCP servers thro
 
 - the tools of a server the session gave up appear and can be called;
 - the tools of the server that replaced it disappear, or its registration is undone by the failure of the older attempt (#22208);
-- the connection stays open after the session stopped, and nothing ever closes it;
+- the connection stays open after the session stopped, and nothing ever closes it; a local server's process keeps running;
 - the limit on MCP servers is exceeded, or a slot stays taken by nothing;
 - enabling a server that is already connected removes its tools (#22146);
-- a sub-agent that finishes closes its parent's connection.
+- a sub-agent that finishes closes its parent's connection;
+- the status all sessions share says "disconnected" for a server that works, and a failing tool call acts on it.
 
 ## Cause
 
@@ -33,24 +34,25 @@ Each earlier fix added a marker for one ordering (a stop flag, a restore switch,
 For a session S (one `McpClientManager`), a server name N and the workspace pool P. "Settled" means no connection attempt of S is in flight.
 
 - **I1 One owner of what a session shows.** The tools, prompts and resources registered in S under N are those of the connection S's binding for N holds, or none if it holds none. Nothing else adds or removes them.
-- **I2 The last request wins.** Every operation on N asks for a target (the name and the fingerprint of its transport configuration) or for nothing. When settled, S holds a connection for N exactly when the last operation asked for a target and its attempt succeeded, and the connection is to that target. An attempt that a later operation replaced has no effect on S, whenever it finishes.
+- **I2 The last request wins.** Every operation on N asks for a target (the name and the fingerprint of its transport configuration, as a discovery pass would connect it) or for nothing. When settled, S holds a connection for N exactly when the last operation asked for a target and its attempt succeeded, and the connection is to that target. An attempt that a later operation replaced has no effect on S, whenever it finishes.
 - **I3 A lease is held or released.** Every lease P handed to S is the one S's binding holds, or it is released. After `stop()` or `releaseSession(S)` S holds no lease, waits for none and gets none later.
 - **I4 Isolation.** Nothing S does changes what another session shows or holds. An entry another session still leases stays open.
 - **I5 No orphan.** A pool entry with no lease and nobody waiting for it is draining (timer armed) or closed.
-- **I6 The budget is its holders.** The slot of N is reserved exactly while something needs it: a pool entry of N that is not closed (a spawn in flight included) or a client a manager owns directly under N. In `enforce` mode the number of reserved slots never exceeds the limit.
-- **I7 Status is derived.** The status S reports for N is that of the client behind its binding, and disconnected when there is none.
-- **I8 A failure undoes only its own work.** A failed attempt removes what it set up, and only if no newer operation on N happened since.
+- **I6 The budget is its holders.** The slot of N is reserved exactly while something needs it: a pool entry of N that the pool has not given up (a spawn in flight included), or a client that a session has of its own for a server added at runtime under N. Such a client holds the slot from the moment the session creates it to the moment the session drops it, connected or not. In `enforce` mode the number of reserved slots never exceeds the limit.
+- **I7 Status is derived.** The status S reports for N is that of the client behind its binding, and disconnected when there is none. The status of N that all sessions share is written by the pool from the pool connections of N that a session holds or waits for: connected if one of them is, else connecting if one of them is, else disconnected. A connection the pool gave up, or one nobody holds, writes nothing.
+- **I8 A failure undoes only its own work.** A failed attempt removes what it set up, and only if no newer operation on N happened since. The session then wants what its configuration says for N again: a configured server that a failed runtime add had shadowed is connected again.
+- **I9 Nothing an attempt opens outlives it.** A transport, a local server process or a session on a remote server that an attempt opens is closed when the attempt is given up, also when it comes into being after that moment. Shutting the pool down returns when these are closed, or when its timeout has passed.
 
 ## Scope
 
 In scope: everything that reaches a server through the pool — shared stdio and WebSocket entries and the per-session HTTP and SSE entries — for discovery, restore, runtime add and remove, disconnect, disable, enable, stop and session close; the workspace budget.
 
-Clients a manager owns directly (SDK servers hosted by the ACP client, and every server when the pool is off) keep their own connect-and-register path, which the interactive CLI shares. They are hardened, not redesigned: a name is given up before the old client's close is awaited, a client that was disconnected while it discovered registers nothing, and a newer client under the same name is never overwritten by an older request. I2, I4, I6 and I8 are tested for them, including the handover of a name between a pooled and a directly owned server in both directions.
+Clients a manager owns directly (SDK servers hosted by the ACP client, and every server when the pool is off) keep their own connect-and-register path, which the interactive CLI shares. They are hardened, not redesigned: a name is given up before the old client's close is awaited, a client that was disconnected while it discovered registers nothing, a newer client under the same name is never overwritten by an older request, and the slot of a runtime-added server goes with the client. I2, I4, I6, I8 and I9 are tested for them, including the handover of a name between a pooled and a directly owned server in both directions.
 
 Out of scope, with reasons:
 
-- **Moving directly owned clients onto bindings.** It is the natural next step but changes the path the interactive CLI uses. Two gaps remain until then: a server added at runtime as an SDK server keeps its slot while it is disabled or disconnected, until it is removed or the session stops (the rule `main` has); and a resource read that lazily connects an SDK server can connect it twice when it races a runtime add of the same name.
-- **The process-wide status map** (one value per name for all sessions). It is a compatibility surface; the per-session status is the one made true here.
+- **Moving directly owned clients onto bindings.** It is the natural next step but changes the path the interactive CLI uses. One gap remains until then: a resource read that lazily connects an SDK server can connect it twice when it races a runtime add of the same name.
+- **One process-wide status per name for sessions that use the name differently.** The map holds one value per name. It is made true for the pool connections of a name (I7). When two sessions use one name and at least one of them has a client of its own for it (an SDK server), each such client still writes the value directly, so the value can describe the other session's server. The per-session status is true in every case.
 - **Automatic reconnect and repair of a lost pooled connection.** Both build on `bind` and come afterwards.
 - **One budget for both modes.** The per-session budget of a manager without a pool and the workspace budget stay two mechanisms.
 
@@ -60,7 +62,9 @@ Out of scope, with reasons:
 
 - `acquire` returns a **lease**. An entry tracks a set of leases, not session ids; releasing a lease removes that lease only. A sub-agent that shares its parent's session id therefore holds a lease of its own.
 - Acquiring registers nothing. `lease.project()` applies the entry's snapshot to the session and subscribes the lease's view to later refreshes; calling it again re-applies. Releasing an unprojected lease touches no registry.
-- `acquire` takes an abort signal. Aborting ends the wait at once. When the last acquire waiting for a spawn leaves, the spawn is abandoned inside the abort itself: it can no longer be joined and its slot is free before the caller's next statement runs. A local process is stopped at once; a remote handshake runs to its end within its own timeout and is then closed, because only the client that completes the handshake can end the session the server opened for it.
+- `acquire` takes an abort signal. Aborting ends the wait at once. When the last acquire waiting for a spawn leaves, the spawn is abandoned inside the abort itself: it can no longer be joined and its slot is free before the caller's next statement runs. A local process is stopped at once; a remote handshake runs to its end within its own timeout and is then closed, because only the client that completes the handshake can end the session the server opened for it. In both cases the client is closed again once the handshake has settled. Creating a transport is itself asynchronous, so a close can arrive before there is anything to close: the client does not start a transport that was created after it was closed, and closes it instead.
+- `drainAll` ends every wait, then waits, within its timeout, for the attempts and closes that are still running, those of connections the pool has already given up included, and only then closes the entries that are left.
+- The pool writes the process-wide status of a name. An entry counts in it from the start of its spawn until the last lease is released or the pool gives it up; at either moment the status is written once, in the same step. An entry that waits in its grace period, and a client the pool gave up, write nothing later.
 - `releaseSession(id)` releases the session's leases and ends its waits. The id is not marked dead: a session loaded again under the same id acquires as usual.
 - `WorkspaceMcpBudget` records **holders** per name (`hold(name, holder)`, `drop(name, holder)`); the slot is reserved while the set is non-empty. An entry is a holder from the start of its spawn until it closes; a manager is the holder for a client it owns directly. When a request would be refused, the pool first closes idle entries (draining, no lease) whose close frees a slot.
 
@@ -76,9 +80,11 @@ Out of scope, with reasons:
 The manager states what it wants and never applies an attempt's result itself:
 
 - A discovery pass reads the configuration and applies the whole wanted set synchronously, then waits for the outcomes. There is no mutex; overlapping passes cannot interleave their decisions and the later one sees the later configuration. A full pass, and a discovery of one named server, re-project the connections they keep, so enabling a connected server keeps its tools.
-- Runtime add writes the configuration and binds. On failure it rolls back only if the generation is still its own; a request that was replaced reports an error and undoes nothing. Two identical adds share one attempt.
+- Runtime add writes the configuration and binds the connection a discovery pass would ask for: a local server without a working directory runs in the session's, so the next pass finds the connection it wants. On failure it rolls back only if the generation is still its own, and then binds what the configuration now says for the name; a request that was replaced reports an error and undoes nothing. Two identical adds share one attempt.
 - Remove, disconnect and disable unbind, and clear everything kept by name, before their first `await`.
 - `stop()` closes the bindings. It is terminal and no longer waits for a discovery pass.
+- A client of the session's own is dropped in one place, which also drops the slot it held. A session that creates such a client for a runtime-added server (add, enable, discovery, a resource read) takes the slot first and creates nothing when the limit is full.
+- When a session gives a name up, it removes the process-wide status only if the pool has no connection in use for the name; otherwise the pool writes what those connections say.
 
 ## Decisions and alternatives
 
@@ -87,6 +93,7 @@ The manager states what it wants and never applies an attempt's result itself:
 - **Keeping the old connection until its replacement connects** is a behaviour change nobody asked for; replace stays "release, then connect".
 - **Queueing operations per name** is correct but makes a remove wait behind a hung connect.
 - **Leaving the budget as it is** makes I6 impossible: remove and a failed add free a slot an open connection still needs.
+- **A session's client that is down keeps its slot.** A client that failed to reconnect stays the session's and reconnects on the next read. Freeing its slot would let another server in, and the reconnect would then exceed the limit; a test shows that order on `main`.
 - **Terminal `stop()`.** On `main` a later discovery pass re-enabled a stopped manager. Every caller of `stop()` disposes the configuration or the per-agent registry afterwards, so no pool-mode path uses a manager after stopping it.
 
 ## Observable changes
@@ -101,14 +108,21 @@ The manager states what it wants and never applies an attempt's result itself:
 8. Disabling takes effect at once: a request that arrives while the old connection still closes sees the server as disabled.
 9. Reading a resource of a pooled server whose connection is down for a moment (during a restart) reports "pool entry disconnected; retry after discovery" and keeps the session's connection; on `main` the read dropped it. When the session has no connection to a configured pool server, the read connects through the pool; on `main` it opened a private connection that the pool and the limit did not know.
 10. After a refused server gets its slot, it is no longer listed as refused.
+11. A client-hosted server added at runtime holds its slot while the session has a client for it, and every session that has one counts, a session that inherited the server included. Disabling or disconnecting the server frees the slot; enabling it, or reading one of its resources, takes a slot again. When the limit is full by then, the enable connects nothing and the server is listed as refused for the budget, and the read fails with the budget error. A client that is down but still the session's keeps the slot. On `main` the slot of such a server was, depending on the order, given up while the server was in use, or left behind after the last session was gone.
+12. Shutting the pool down waits, within its timeout (10 s by default), for connection attempts and closes that are still running, and requests that wait for a connection fail with "MCP connection attempt for '<name>' was cancelled". On `main` it could return while a server process was still being started.
+13. A connect that is given up before its transport exists starts no server process and fails with "Connection closed".
+14. The discovery pass after a runtime add of a local server without a working directory keeps the connection. On `main`, and on this branch before, it reconnected the server once; a pass that ran during the add made the add fail although the server was connected.
+15. A failed runtime add over a configured server of the same name leaves the configured server connected: it is connected again in the background. On `main` it stayed away until the next discovery pass, or for good.
+16. The process-wide status of a name stays "connected" while a session uses a pool connection of that name: a connection that was replaced and closes or fails later, and another session that removes, disables or disconnects the server, no longer set it to "disconnected". A failing call of a working tool therefore reports the server's own error instead of "MCP tool execution may have completed before the connection failed". When the last session lets go of a pool connection, the status reads "disconnected" at once, not after the grace period.
 
 ## Validation
 
-- Scenario tests over the real pool, budget, managers and registries with a faked MCP client whose connects can be held and released in any order: 29 tests; 23 of them fail on `main`.
-- A seeded random test: sequences of 2–8 operations (add of three targets, remove, disconnect, disable, enable, incremental and full discovery, restore, resource read, restart, session close) over two sessions at a limit of 2, with connects that take 0–4 ticks and sometimes fail; after each sequence the invariants are checked, then again after one more discovery, then after every session ended. 300 seeds run in the suite. 6000 seeds: 0 sequences with a violation; on `main` 1970 sequences with 3516 violations.
+- Scenario tests over the real pool, budget, managers and registries with a faked MCP client whose connects can be held and released in any order, and whose transport creation can take time: 79 tests in two files; 71 of them fail on `main`.
+- Real child processes through the real client and transport: a remove, disable, stop or replace that arrives 0–12 microtasks, one turn of the event loop, or 5 and 60 ms after the add, and a shutdown during the start; 47 tests, 44 of them fail on `main`. They are skipped on Windows.
+- A seeded random test: sequences of 2–8 operations (add of three targets, remove, disconnect, disable, enable, incremental and full discovery, restore, resource read, restart, session close) over two sessions at a limit of 2. Requests follow each other after 0–3 turns of the event loop or 0–12 microtasks; creating a transport takes 0–3 turns; connects take 0–4 turns and sometimes fail. After each sequence the invariants are checked: what each session shows, that a session shows the server it last asked for unless a connect to it failed, connections and server processes against what is held, the shared status against the sessions that show tools, and the slots; then again after one more discovery, then after every session ended. 300 seeds run in the suite. 6000 seeds: 0 sequences with a violation; on `main` 2695 sequences.
 - Real `qwen --acp` processes against real stdio and HTTP servers: remove, replace and remove-then-add while connecting; concurrent adds of which the older fails; enable on a connected server; the limit with one and two sessions.
 
 ## Follow-ups
 
-- Move directly owned clients (SDK servers) onto bindings, which closes the two gaps named under Scope.
+- Move directly owned clients (SDK servers) onto bindings, which closes the gap named under Scope and lets the process-wide status follow them as well.
 - Build automatic reconnect and pooled repair on `bind`.
