@@ -42,6 +42,11 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
+import { ModelDefaultsDiscardDialog } from '../messages/settings/ModelDraftGuard';
+import {
+  ManagedSettingsDraftContext,
+  type ManagedSettingsDraft,
+} from './managed-settings-draft';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -139,6 +144,42 @@ export function ManagedStandaloneSidebar({
   const [localOpsOpen, setLocalOpsOpen] = useState(false);
   const settings = useContext(ManagedSettingsContext);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsDiscardOpen, setSettingsDiscardOpen] = useState(false);
+  const settingsDirtyRef = useRef(false);
+  const pendingSettingsAction = useRef<(() => void) | null>(null);
+  const setSettingsDraftDirty = useCallback((dirty: boolean) => {
+    settingsDirtyRef.current = dirty;
+    setSettingsDirty(dirty);
+  }, []);
+  const guardSettingsNavigation = useCallback((action: () => void) => {
+    if (!settingsDirtyRef.current) {
+      action();
+      return;
+    }
+    pendingSettingsAction.current = action;
+    setSettingsDiscardOpen(true);
+  }, []);
+  const cancelSettingsDiscard = useCallback(() => {
+    pendingSettingsAction.current = null;
+    setSettingsDiscardOpen(false);
+  }, []);
+  const confirmSettingsDiscard = useCallback(() => {
+    const action = pendingSettingsAction.current;
+    pendingSettingsAction.current = null;
+    setSettingsDiscardOpen(false);
+    settingsDirtyRef.current = false;
+    setSettingsDirty(false);
+    action?.();
+  }, []);
+  const settingsDraft = useMemo<ManagedSettingsDraft>(
+    () => ({
+      dirty: settingsDirty,
+      setDirty: setSettingsDraftDirty,
+      guardNavigation: guardSettingsNavigation,
+    }),
+    [settingsDirty, setSettingsDraftDirty, guardSettingsNavigation],
+  );
   const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
@@ -441,6 +482,7 @@ export function ManagedStandaloneSidebar({
               title={t('settings.title')}
               onClick={() => {
                 if (mobileOpen) onOpenChange(false);
+                setSettingsDraftDirty(false);
                 setSettingsOpen(true);
               }}
             >
@@ -452,30 +494,45 @@ export function ManagedStandaloneSidebar({
         </SidebarShell>
       </div>
       {settings && (
-        <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-          <DialogContent
-            aria-describedby={undefined}
-            className="flex h-[min(88dvh,44rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(62rem,calc(100%-2rem))]"
-            onEscapeKeyDown={(event) => {
-              // Radix handles Escape in capture, before the search box can clear itself.
-              if (
-                event.target instanceof HTMLInputElement &&
-                event.target.role === 'searchbox' &&
-                event.target.value
-              )
-                event.preventDefault();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              (trigger.current ?? settingsButton.current)?.focus();
+        <>
+          <Dialog
+            open={settingsOpen}
+            onOpenChange={(open) => {
+              if (open) setSettingsOpen(true);
+              else guardSettingsNavigation(() => setSettingsOpen(false));
             }}
           >
-            <DialogTitle tabIndex={-1} className="px-4 py-3">
-              {t('settings.title')}
-            </DialogTitle>
-            {settingsOpen && settings}
-          </DialogContent>
-        </Dialog>
+            <DialogContent
+              aria-describedby={undefined}
+              className="flex h-[min(88dvh,44rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(62rem,calc(100%-2rem))]"
+              onEscapeKeyDown={(event) => {
+                // Radix handles Escape in capture, before the search box can clear itself.
+                if (
+                  event.target instanceof HTMLInputElement &&
+                  event.target.role === 'searchbox' &&
+                  event.target.value
+                )
+                  event.preventDefault();
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                (trigger.current ?? settingsButton.current)?.focus();
+              }}
+            >
+              <DialogTitle tabIndex={-1} className="px-4 py-3">
+                {t('settings.title')}
+              </DialogTitle>
+              <ManagedSettingsDraftContext.Provider value={settingsDraft}>
+                {settingsOpen && settings}
+              </ManagedSettingsDraftContext.Provider>
+            </DialogContent>
+          </Dialog>
+          <ModelDefaultsDiscardDialog
+            open={settingsDiscardOpen}
+            onCancel={cancelSettingsDiscard}
+            onConfirm={confirmSettingsDiscard}
+          />
+        </>
       )}
       {renderLocalOps && (
         // The primitive caps width at sm:max-w-sm, so the wider dialog has to

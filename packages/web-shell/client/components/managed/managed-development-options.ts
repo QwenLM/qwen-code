@@ -40,7 +40,9 @@ export function managedDevelopmentOptions(
     );
   const modelPresets = raw as ManagedModelPreset[];
   if (new Set(modelPresets.map(managedModelKey)).size !== modelPresets.length)
-    throw new Error('Managed model preset agentId values must be unique');
+    throw new Error(
+      'Managed model preset (agentId, modelId) values must be unique',
+    );
   return {
     productScope: actorId ? JSON.stringify([tenantId, actorId]) : tenantId,
     getHeaders: () => ({

@@ -699,7 +699,7 @@ export function WorkspaceBindingCreator({
 
   useEffect(() => {
     const abort = new AbortController();
-    if (!supportsApprovalModeSelection) {
+    if (!supportsApprovalModeSelection && !provider.modelPreferences) {
       setSessionOptions(undefined);
       setOptionsError(undefined);
       setOptionsLoading(false);
@@ -717,10 +717,13 @@ export function WorkspaceBindingCreator({
         });
         if (abort.signal.aborted) return;
         if (
-          !isManagedInitialApprovalMode(options.approvalMode) ||
-          !Array.isArray(options.availableApprovalModes) ||
-          !options.availableApprovalModes.every(isManagedInitialApprovalMode) ||
-          !options.availableApprovalModes.includes(options.approvalMode)
+          supportsApprovalModeSelection &&
+          (!isManagedInitialApprovalMode(options.approvalMode) ||
+            !Array.isArray(options.availableApprovalModes) ||
+            !options.availableApprovalModes.every(
+              isManagedInitialApprovalMode,
+            ) ||
+            !options.availableApprovalModes.includes(options.approvalMode))
         ) {
           throw new Error(t('managed.approvalOptionsInvalid'));
         }
@@ -728,7 +731,9 @@ export function WorkspaceBindingCreator({
           ...options,
           agentId,
           approvalMode:
+            supportsApprovalModeSelection &&
             current?.agentId === agentId &&
+            Array.isArray(options.availableApprovalModes) &&
             options.availableApprovalModes.includes(current.approvalMode)
               ? current.approvalMode
               : options.approvalMode,
@@ -749,6 +754,7 @@ export function WorkspaceBindingCreator({
     clientId,
     agentId,
     supportsApprovalModeSelection,
+    provider.modelPreferences,
     optionsRevision,
     t,
   ]);
@@ -774,8 +780,8 @@ export function WorkspaceBindingCreator({
   const approvalReady =
     !modelLoading &&
     !modelPreferencesRetryRequired &&
-    (!supportsApprovalModeSelection ||
-      (!optionsLoading && Boolean(currentOptions))) &&
+    !optionsLoading &&
+    (!supportsApprovalModeSelection || Boolean(currentOptions)) &&
     (modelId === undefined || currentOptions?.modelSelectionSupported === true);
   const displayedApprovalMode = pending
     ? pending.approvalMode

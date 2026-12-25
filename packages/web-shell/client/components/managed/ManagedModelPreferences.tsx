@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Card, CardContent } from '../ui/card';
@@ -6,6 +6,7 @@ import { SettingSelect } from '../messages/settings/BrowserControls';
 import { SettingsRow } from '../messages/settings/SettingsRow';
 import { FieldGroup } from '../ui/field';
 import { getManagedClientId } from './managed-session-storage';
+import { ManagedSettingsDraftContext } from './managed-settings-draft';
 import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
@@ -22,6 +23,8 @@ export function matchesManagedDefaults(
     t('settings.models.sessionDefaults'),
     t('settings.label.serve.newSessionModel'),
     t('settings.label.serve.newSessionEffort'),
+    'serve.newSessionModel',
+    'serve.newSessionEffort',
   ].some((label) => label.toLowerCase().includes(query.trim().toLowerCase()));
 }
 
@@ -68,6 +71,12 @@ function Preferences({
   >('loading');
   const [draft, setDraft] = useState<ManagedModelDefault>();
   const supportedRef = useRef(false);
+  const draftController = useContext(ManagedSettingsDraftContext);
+  const setDraftDirty = draftController?.setDirty;
+  useEffect(() => {
+    setDraftDirty?.(Boolean(draft));
+  }, [draft, setDraftDirty]);
+  useEffect(() => () => setDraftDirty?.(false), [setDraftDirty]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;

@@ -56,7 +56,6 @@ import {
 import { useI18n } from '../../i18n';
 import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import {
-  ModelDefaultsDiscardDialog,
   ModelDefaultsEditor,
   useModelDefaults,
   useModelDraftLeaveGuard,
@@ -64,6 +63,7 @@ import {
   type ModelDefaults,
   type ModelDefaultsState,
 } from './ModelPreferencesSection';
+import { ModelDefaultsDiscardDialog } from './settings/ModelDraftGuard';
 import {
   ModelProviderEditDialog,
   type ModelProviderEditDialogEntry,

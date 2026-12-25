@@ -20,15 +20,31 @@ class ManagedModelPreferenceMySqlIT {
             writer.update("tenant", "actor", null, "a", "high");
             writer.update("tenant", "actor", "ws", "a", "low");
             writer.update("tenant", "actor", "ws", "b", null);
+            writer.update("tenant", "other", null, "c", null);
+            writer.update("tenant", "other", "ws", "d", null);
+            writer.update("other-tenant", "actor", "ws", "e", null);
             writer.update("tenant", "actor", "WS", "c", null);
             assertThat(reader.read("tenant", "actor", "ws"))
                     .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "high"))
                     .containsEntry("workspace", Map.of("modelId", "b"));
             assertThat(reader.read("tenant", "Actor", "ws")).isEmpty();
             assertThat(reader.read("Tenant", "actor", "ws")).isEmpty();
+            assertThat(reader.read("tenant", "other", "ws"))
+                    .containsEntry("user", Map.of("modelId", "c"))
+                    .containsEntry("workspace", Map.of("modelId", "d"));
+            assertThat(reader.read("other-tenant", "actor", "ws"))
+                    .containsEntry("workspace", Map.of("modelId", "e"));
+            writer.update("tenant", "actor", "ws", "a", "high");
+            assertThat(reader.read("tenant", "actor", "ws"))
+                    .containsEntry("workspace", Map.of("modelId", "a", "reasoningEffort", "high"));
             writer.update("tenant", "actor", null, null, null);
             writer.update("tenant", "actor", "ws", null, null);
             assertThat(reader.read("tenant", "actor", "ws")).isEmpty();
+            assertThat(reader.read("tenant", "other", "ws"))
+                    .containsEntry("user", Map.of("modelId", "c"))
+                    .containsEntry("workspace", Map.of("modelId", "d"));
+            assertThat(reader.read("other-tenant", "actor", "ws"))
+                    .containsEntry("workspace", Map.of("modelId", "e"));
             assertThat(reader.read("tenant", "actor", "WS")).containsEntry("workspace", Map.of("modelId", "c"));
         }
     }

@@ -12,7 +12,7 @@ import { CareModeQuickToggle } from '../../../care-mode';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { TabsList, TabsTrigger } from '../../ui/tabs';
-import { UnsavedIndicatorDot } from '../ModelPreferencesSection';
+import { UnsavedIndicatorDot } from './ModelDraftGuard';
 import type { Scope } from './settings-formatting';
 
 export interface SettingsFilterToolbarProps {

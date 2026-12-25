@@ -84,6 +84,13 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(
       container.querySelector('[aria-label="New session model"]'),
     ).not.toBeNull();
+    await act(async () => {
+      setSearchValue(container, 'serve.newSessionEffort');
+    });
+    expect(container.textContent).toContain('Managed Agents');
+    expect(
+      container.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
     expect(setValue).not.toHaveBeenCalled();
   });
 

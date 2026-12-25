@@ -739,4 +739,37 @@ describe('Managed creation defaults', () => {
       expect.objectContaining({ currentModel: 'a' }),
     );
   });
+
+  it('loads model preferences when approval-mode selection is unavailable', async () => {
+    const getSessionOptions = vi.fn().mockResolvedValue({
+      approvalMode: 'default',
+      availableApprovalModes: ['default'],
+      modelSelectionSupported: true,
+      reasoningEffortSupported: true,
+    });
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions,
+      },
+    };
+    query.mockResolvedValueOnce({ models, user, workspace });
+    await render('one', true, host);
+    await flush();
+    expect(getSessionOptions).toHaveBeenCalledWith(
+      'qwen-code',
+      expect.anything(),
+    );
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      ...workspace,
+      workspaceId: 'one',
+    });
+  });
 });

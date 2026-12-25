@@ -28,7 +28,11 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url.endsWith('/model-preferences/query'))
       return Response.json({
-        models: [{ modelId: 'managed-model', label: 'Managed Model' }],
+        models: [
+          { modelId: 'managed-model', label: 'Managed Model' },
+          { modelId: 'other-model', label: 'Other Model' },
+        ],
+        user: { modelId: 'managed-model' },
       });
     if (url.endsWith('/managed/boot'))
       return Response.json({ ...options, mode: 'managed', managedOnly: true });
@@ -209,6 +213,110 @@ it.each([1280, 390])(
     requests.mockRestore();
   },
 );
+
+it('guards unsaved Managed defaults when closing Settings', async () => {
+  await boot();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')!
+      .click(),
+  );
+  const openSettings = async () => {
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          'aside button[aria-label="Settings"]',
+        )!
+        .click();
+      await import('./ManagedStandaloneSettings');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  const modelCategory = (dialog: HTMLElement) =>
+    Array.from(dialog.querySelectorAll<HTMLButtonElement>('nav button')).find(
+      (button) => button.textContent?.includes('Model'),
+    )!;
+  await openSettings();
+  let dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => modelCategory(dialog).click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).toBeNull();
+  const modelSelect = dialog.querySelector<HTMLButtonElement>(
+    '[role="combobox"][aria-label="New session model"]',
+  )!;
+  await act(async () =>
+    modelSelect.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  const option = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ).find((element) => element.textContent === 'Other Model')!;
+  expect(option).toBeDefined();
+  await act(async () =>
+    option.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
+  const uiCategory = Array.from(
+    dialog.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((button) => button.textContent?.includes('UI'))!;
+  await act(async () => uiCategory.click());
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+    'Unsaved model default changes',
+  );
+  await act(async () =>
+    Array.from(document.querySelectorAll('[role="alertdialog"] button'))
+      .find((button) => button.textContent === 'Continue editing')!
+      .click(),
+  );
+  expect(
+    dialog.querySelector('[aria-label="New session model"]'),
+  ).not.toBeNull();
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  const alert = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(alert.textContent).toContain('Unsaved model default changes');
+  await act(async () =>
+    Array.from(alert.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Continue editing')!
+      .click(),
+  );
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(
+    dialog.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Other Model');
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  await act(async () =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[role="alertdialog"] button',
+      ),
+    )
+      .find((button) => button.textContent === 'Discard changes')!
+      .click(),
+  );
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await openSettings();
+  dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => modelCategory(dialog).click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(
+    dialog.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Managed Model');
+});
 
 it('groups gateway sessions, keeps the draft mounted and queries archives only on demand', async () => {
   await boot();

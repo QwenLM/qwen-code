@@ -507,6 +507,11 @@ class ManagedModelSelectionTest {
         assertCode(() -> controller.update(other, scoped), "workspace_not_found");
         grant("other", "OWNER");
         assertThat(controller.query(other, scope).getBody()).containsOnlyKeys("models");
+        controller.update(other, personal);
+        controller.update(other, scoped);
+        assertThat(controller.query(other, scope).getBody())
+                .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "low"))
+                .containsEntry("workspace", Map.of("modelId", "b"));
         var viewer = new TenantContext(tenant, "viewer");
         grant("viewer", "READER");
         assertCode(() -> controller.query(viewer, scope), "workspace_forbidden");
@@ -522,6 +527,11 @@ class ManagedModelSelectionTest {
         controller.update(owner, json.readTree("{\"selection\":{\"modelId\":\"b\"}}"));
         assertThat(controller.update(owner, scope).getBody()).containsEntry("user", Map.of("modelId", "b"))
                 .doesNotContainKey("workspace");
+        controller.update(owner, empty);
+        assertThat(controller.query(owner, scope).getBody()).containsOnlyKeys("models");
+        assertThat(controller.query(other, scope).getBody())
+                .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "low"))
+                .containsEntry("workspace", Map.of("modelId", "b"));
         when(harness.supportsModelSelection()).thenReturn(false);
         assertThat(controller.update(owner, empty).getBody()).isEqualTo(Map.of("models", List.of()));
     }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState, type ReactNode } from 'react';
 import { CareModeSettingsRow } from '../../care-mode';
 import { ChatNoiseModeSettingsRow } from '../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
@@ -19,6 +19,7 @@ import {
   ArrowKeyHistorySettingsRow,
   SettingSelect,
 } from '../messages/settings/BrowserControls';
+import { UnsavedIndicatorDot } from '../messages/settings/ModelDraftGuard';
 import {
   SettingsNavigation,
   SettingsSearch,
@@ -27,6 +28,7 @@ import { SettingsRow } from '../messages/settings/SettingsRow';
 import { Badge } from '../ui/badge';
 import { FieldGroup } from '../ui/field';
 import { ManagedModelPreferences } from './ManagedModelPreferences';
+import { ManagedSettingsDraftContext } from './managed-settings-draft';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 
 export default function ManagedStandaloneSettings({
@@ -38,6 +40,7 @@ export default function ManagedStandaloneSettings({
 }) {
   const { t, language } = useI18n();
   const { supported } = useReadAloud();
+  const draft = useContext(ManagedSettingsDraftContext);
   const [category, setCategory] = useState('UI');
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
@@ -46,9 +49,23 @@ export default function ManagedStandaloneSettings({
     const key = `settings.category.${id}`;
     return t(key) === key ? id : t(key);
   };
-  const categories = [{ id: 'UI', label: label('UI') }];
+  const categories: Array<{
+    id: string;
+    label: string;
+    indicator?: ReactNode;
+  }> = [{ id: 'UI', label: label('UI') }];
   if (provider.modelPreferences)
-    categories.push({ id: 'Model', label: label('Model') });
+    categories.push({
+      id: 'Model',
+      label: label('Model'),
+      ...(draft?.dirty
+        ? {
+            indicator: (
+              <UnsavedIndicatorDot indicator="managed-model-category" />
+            ),
+          }
+        : {}),
+    });
   const title =
     language === 'en' ? 'Language: UI' : t('settings.label.general.language');
   const languages = WEB_SHELL_LANGUAGES.map((value) => ({
@@ -69,8 +86,12 @@ export default function ManagedStandaloneSettings({
           categoryButtonRefs={refs}
           isFiltering={!!query}
           onSelectCategory={(next) => {
-            setSearch('');
-            setCategory(next);
+            const action = () => {
+              setSearch('');
+              setCategory(next);
+            };
+            if (next === 'Model' || !draft) action();
+            else draft.guardNavigation(action);
           }}
         />
         <div className="min-w-0 overflow-y-auto overscroll-contain">

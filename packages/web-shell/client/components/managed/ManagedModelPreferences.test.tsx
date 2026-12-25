@@ -55,6 +55,17 @@ async function choose(index: number, label: string) {
   });
 }
 
+it.each(['serve.newSessionModel', 'serve.newSessionEffort'])(
+  'matches the raw setting key %s in settings search',
+  async (query) => {
+    await mount(async () => Response.json({ models, user }), query);
+    expect(
+      container.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Alpha');
+  },
+);
+
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();
   await mount(async (url, init) => {

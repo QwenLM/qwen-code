@@ -6,7 +6,7 @@
 
 import type { MutableRefObject } from 'react';
 import { isSettingVisibleInScope } from '../settings-search';
-import { UnsavedIndicatorDot } from '../ModelPreferencesSection';
+import { UnsavedIndicatorDot } from './ModelDraftGuard';
 import { SettingsNavigation } from './SettingsNavigation';
 import type { Scope, SettingsPageCategory } from './settings-formatting';
 
