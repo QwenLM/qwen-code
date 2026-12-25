@@ -327,6 +327,7 @@ it('blocks disabling a ready guard that unlocks archive_review execution', () =>
     eventKinds: ['pr_ready_to_merge'],
     instructions: '',
     mode: 'automatic',
+    allowedActions: [],
     allowedPlaybooks: [],
     ...over,
   });
