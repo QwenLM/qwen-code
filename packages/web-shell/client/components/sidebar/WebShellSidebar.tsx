@@ -8153,6 +8153,7 @@ export function WebShellSidebar({
           rows: treeRows,
           baseRootLimit: projectSessionVisibleCount,
           activeSessionId: primaryActiveSessionId,
+          focusedSessionId: sessionTree.focusedChildSessionId,
           canLimit: true,
           isEditingSession: isEditingRow,
         });
@@ -8235,6 +8236,7 @@ export function WebShellSidebar({
           primaryGroupVisibleCounts.get(sectionId) ??
           SIDEBAR_SESSION_PREVIEW_LIMIT,
         activeSessionId: primaryActiveSessionId,
+        focusedSessionId: sessionTree.focusedChildSessionId,
         canLimit: true,
         isEditingSession: isEditingRow,
       });

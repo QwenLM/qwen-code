@@ -286,6 +286,9 @@ describe('buildSessionTree', () => {
     expect(resolveSessionTreeVisibleRootCount(rows, 5, 'r1')).toBe(5);
     expect(resolveSessionTreeVisibleRootCount(rows, 5, 'missing')).toBe(5);
     expect(resolveSessionTreeVisibleRootCount(rows, 5, undefined)).toBe(5);
+    expect(
+      resolveSessionTreeVisibleRootCount(rows, 5, undefined, 'c5-active'),
+    ).toBe(6);
 
     const preview = resolveSessionTreePreview({
       rows,
@@ -305,6 +308,18 @@ describe('buildSessionTree', () => {
       'r5:0',
       'c5-active:1',
     ]);
+
+    const focusedPreview = resolveSessionTreePreview({
+      rows,
+      baseRootLimit: 5,
+      activeSessionId: undefined,
+      focusedSessionId: 'c5-active',
+      canLimit: true,
+    });
+    expect(focusedPreview.visibleCount).toBe(6);
+    expect(ids(focusedPreview.displayedRows)).toEqual(
+      ids(preview.displayedRows),
+    );
   });
 });
 

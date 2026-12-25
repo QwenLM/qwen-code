@@ -33,6 +33,7 @@ function isFocusedElement(element: HTMLElement): boolean {
 }
 
 export interface SessionTreeControllers {
+  focusedChildSessionId: string | null;
   toggleAll: (parentId: string) => void;
   clearShowAll: (parentId: string) => void;
   /** Rows for one surface (a flat list or one group section). */
@@ -375,7 +376,13 @@ export function useSessionTree(
   );
 
   return useMemo(
-    () => ({ buildRows, renderOptions, toggleAll, clearShowAll }),
-    [buildRows, clearShowAll, renderOptions, toggleAll],
+    () => ({
+      focusedChildSessionId,
+      buildRows,
+      renderOptions,
+      toggleAll,
+      clearShowAll,
+    }),
+    [buildRows, clearShowAll, focusedChildSessionId, renderOptions, toggleAll],
   );
 }

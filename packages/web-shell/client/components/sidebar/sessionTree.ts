@@ -309,33 +309,40 @@ export function findSessionTreeRootIndex(
 }
 
 /**
- * Raises a preview root limit just enough to keep `activeSessionId` (and its
- * auto-expanded parent when it is a child) visible without changing the
- * caller's persisted visible count.
+ * Raises a preview root limit just enough to keep `activeSessionId` and a
+ * keyboard-focused child (with their expanded parents) visible without
+ * changing the caller's persisted visible count.
  */
 export function resolveSessionTreeVisibleRootCount(
   rows: readonly SessionTreeRow[],
   baseRootLimit: number,
   activeSessionId: string | undefined,
+  focusedSessionId?: string,
 ): number {
-  if (!activeSessionId) return baseRootLimit;
-  const activeRootIndex = findSessionTreeRootIndex(
-    rows,
-    (session) => session.sessionId === activeSessionId,
-  );
-  if (activeRootIndex < 0) return baseRootLimit;
-  return Math.max(baseRootLimit, activeRootIndex + 1);
+  let visibleCount = baseRootLimit;
+  for (const sessionId of [activeSessionId, focusedSessionId]) {
+    if (!sessionId) continue;
+    const rootIndex = findSessionTreeRootIndex(
+      rows,
+      (session) => session.sessionId === sessionId,
+    );
+    if (rootIndex >= 0) {
+      visibleCount = Math.max(visibleCount, rootIndex + 1);
+    }
+  }
+  return visibleCount;
 }
 
 /**
  * Computes root-space preview slicing for flat and grouped sidebar lists so
- * both an active session (or its auto-expanded parent) and an actively renamed
- * row beyond the preview bound stay visible.
+ * both an active session, a keyboard-focused child, their expanded parents,
+ * and an actively renamed row beyond the preview bound stay visible.
  */
 export function resolveSessionTreePreview(options: {
   rows: readonly SessionTreeRow[];
   baseRootLimit: number;
   activeSessionId: string | undefined;
+  focusedSessionId?: string | null;
   canLimit: boolean;
   isEditingSession?: (session: DaemonSessionSummary) => boolean;
 }): {
@@ -350,6 +357,7 @@ export function resolveSessionTreePreview(options: {
     options.rows,
     options.baseRootLimit,
     options.activeSessionId,
+    options.focusedSessionId ?? undefined,
   );
   const editingBeyondBound =
     options.isEditingSession !== undefined &&

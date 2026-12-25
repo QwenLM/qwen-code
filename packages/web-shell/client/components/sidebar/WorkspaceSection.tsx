@@ -1206,6 +1206,7 @@ export function WorkspaceSection({
     rows: directTreeRows,
     baseRootLimit: visibleSessionCount,
     activeSessionId,
+    focusedSessionId: sessionTree.focusedChildSessionId,
     canLimit: limitSessions && !searchActive,
     isEditingSession: isEditingSessionRow,
   });
@@ -1304,6 +1305,7 @@ export function WorkspaceSection({
       baseRootLimit:
         groupVisibleCounts.get(groupKey) ?? SIDEBAR_SESSION_PREVIEW_LIMIT,
       activeSessionId,
+      focusedSessionId: sessionTree.focusedChildSessionId,
       canLimit: limitSessions && !searchActive,
       isEditingSession: isEditingSessionRow,
     });
