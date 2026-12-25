@@ -188,6 +188,10 @@ describe('SwarmManager', () => {
       agentCollaborationEnabled: true,
     });
     expect(cfgDefault.isSwarmEnabled()).toBe(false);
+    cfgDefault.setSwarmEnabled(true);
+    expect(cfgDefault.isSwarmEnabled()).toBe(true);
+    cfgDefault.setSwarmEnabled(false);
+    expect(cfgDefault.isSwarmEnabled()).toBe(false);
     expect(
       new Config({
         ...base,

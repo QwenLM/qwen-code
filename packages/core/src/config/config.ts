@@ -3088,7 +3088,7 @@ export class Config {
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
   private readonly agentCollaborationEnabled: boolean = false;
-  private readonly swarmEnabled: boolean = false;
+  private swarmEnabled: boolean = false;
   private readonly artifactEnabled: boolean = true;
   private readonly artifactRecordingSupported: boolean = true;
   private artifactSnapshotsEnabled = false;
@@ -11203,6 +11203,10 @@ export class Config {
 
   isSwarmEnabled(): boolean {
     return process.env['QWEN_CODE_ENABLE_SWARM'] === '1' || this.swarmEnabled;
+  }
+
+  setSwarmEnabled(enabled: boolean): void {
+    this.swarmEnabled = enabled;
   }
 
   isArtifactEnabled(): boolean {
