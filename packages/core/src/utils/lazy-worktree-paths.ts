@@ -36,9 +36,13 @@ export function lazyWorktreePendingPath(cwd: string): string | undefined {
   );
 }
 
-export async function isLazyWorktree(cwd: string) {
+export function isLazyWorktreeSync(cwd: string): boolean {
   const pending = lazyWorktreePendingPath(cwd);
   return pending !== undefined && existsSync(pending);
+}
+
+export async function isLazyWorktree(cwd: string) {
+  return isLazyWorktreeSync(cwd);
 }
 
 export function isLazyWorktreeSupportedPlatform(
