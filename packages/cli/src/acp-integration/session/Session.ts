@@ -354,6 +354,7 @@ import {
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
+import { SwarmSessionController } from './swarm-session-bridge.js';
 import * as tt from './session-turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
@@ -1506,6 +1507,7 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;
   peer?: { sessionId: string; delivery: PeerQueuedDelivery };
+  swarmWake?: import('./swarm-session-bridge.js').SwarmWakeNotificationMeta;
 }
 
 /**
@@ -1520,7 +1522,7 @@ function toAdmissibleNotification(
     kind: item.kind,
     taskId: item.taskId,
     interim: item.kind === 'monitor' && item.status === 'running',
-    persisted: item.recordedBy !== undefined,
+    persisted: item.recordedBy !== undefined || item.swarmWake !== undefined,
   };
 }
 
@@ -2302,6 +2304,7 @@ export class Session implements SessionContext {
   #monitorStatusChangeCallback: (() => void) | undefined;
   readonly #noticeGate = new InterimNoticeGate();
   private readonly workflowApprovalAbortController = new AbortController();
+  private readonly swarmController: SwarmSessionController;
   private activeTodoPlanRevision?: {
     planId: string;
     sourceCallId: string;
@@ -2570,6 +2573,19 @@ export class Session implements SessionContext {
       .setApprovalRequestCallback((entry, approval, rawArgs, signal) =>
         this.#requestWorkflowApproval(entry, approval, rawArgs, signal),
       );
+    this.swarmController = new SwarmSessionController(this, {
+      client: this.client,
+      toolCallEmitter: this.toolCallEmitter,
+      isDisposed: () => this.disposed || this.closing,
+      getQueue: () => this.notificationQueue,
+      enqueueLocal: (item) => this.#enqueueBackgroundNotification(item),
+      kickDrain: () => {
+        this.#activeWorkChanged();
+        void this.#drainNotificationQueue();
+      },
+      requestPermission: (p, s, a) => this.#requestPermissionQueued(p, s, a),
+      finishApproval: (t, ok) => this.#finishWorkflowApprovalToolCall(t, ok),
+    });
   }
 
   #bindGoalRuntime(): void {
@@ -3349,6 +3365,10 @@ export class Session implements SessionContext {
       );
       await this.#finishWorkflowApprovalToolCall(params.toolCall, false);
     }
+  }
+
+  maybeReactivateSwarmOnResume(): Promise<boolean> {
+    return this.swarmController.maybeReactivateOnResume();
   }
 
   async #finishWorkflowApprovalToolCall(
@@ -4913,6 +4933,7 @@ export class Session implements SessionContext {
       .getWorkflowRunRegistry?.()
       .setApprovalRequestCallback(undefined);
     this.workflowApprovalAbortController.abort(SESSION_DISPOSE_ABORT_REASON);
+    this.swarmController.dispose();
   }
 
   /**
@@ -7030,6 +7051,7 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
+                    this.swarmController.syncFromConfig();
                   },
                   ...(!channelTurn && this.setCommandReasoningEffort
                     ? { setReasoningEffort: this.setCommandReasoningEffort }
@@ -7064,6 +7086,7 @@ export class Session implements SessionContext {
               }
               // `/clear` gave the Config a new session id.
               await this.mods?.syncSession();
+              await this.swarmController.afterSlashCommand(slashCommandName);
 
               if (
                 deferSlashRecording &&

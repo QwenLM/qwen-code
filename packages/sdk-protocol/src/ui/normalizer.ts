@@ -508,6 +508,34 @@ export function normalizeDaemonEvent(
         : [];
     }
 
+    case 'swarm_updated': {
+      const sessionId = getString(event.data, 'sessionId');
+      const swarmId = getString(event.data, 'swarmId');
+      const head = isRecord(event.data) ? event.data['head'] : undefined;
+      const revision = isRecord(event.data)
+        ? event.data['revision']
+        : undefined;
+      return sessionId &&
+        swarmId &&
+        typeof head === 'number' &&
+        Number.isSafeInteger(head) &&
+        head >= 0 &&
+        typeof revision === 'number' &&
+        Number.isSafeInteger(revision) &&
+        revision >= 0
+        ? [
+            {
+              ...base,
+              type: 'session.swarm.updated',
+              sessionId,
+              swarmId,
+              head,
+              revision,
+            },
+          ]
+        : [];
+    }
+
     case 'artifact_changed':
       return normalizeArtifactChanged(event, base);
 

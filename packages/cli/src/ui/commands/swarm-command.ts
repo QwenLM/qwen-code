@@ -155,7 +155,7 @@ export const swarmCommand: SlashCommand = {
   },
   argumentHint: '<goal> | status | board | stop',
   kind: CommandKind.BUILT_IN,
-  supportedModes: ['interactive', 'non_interactive'] as const,
+  supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   action: async (
     context: CommandContext,
     args: string,

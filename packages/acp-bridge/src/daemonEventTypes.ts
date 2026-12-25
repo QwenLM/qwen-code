@@ -54,3 +54,10 @@ export const PENDING_PROMPT_STARTED_EVENT = 'pending_prompt_started';
  * carries the actual error detail.
  */
 export const PENDING_PROMPT_COMPLETED_EVENT = 'pending_prompt_completed';
+
+/**
+ * Lightweight session-scoped Swarm invalidation signal published whenever a
+ * Swarm board post, member state/approval, plan, or title changes.
+ * `data: { sessionId, swarmId, head, revision }`.
+ */
+export const SWARM_UPDATED_EVENT = 'swarm_updated';

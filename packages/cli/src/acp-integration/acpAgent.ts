@@ -499,6 +499,7 @@ import {
   setManagedSkillEnabled,
 } from './skill-management.js';
 import { handleSessionTeamStatusExtMethod } from './session-team-status.js';
+import { handleSessionSwarmStatusExtMethod } from './session-swarm-status.js';
 import { buildSessionAgentsStatus } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -11356,6 +11357,11 @@ class QwenAgent implements Agent {
           (id) => this.activePromptCalls.has(id),
         )) as unknown as Record<string, unknown>;
       }
+      case SERVE_STATUS_EXT_METHODS.sessionSwarm: {
+        return (await handleSessionSwarmStatusExtMethod(params, (id) =>
+          this.sessionOrThrow(id),
+        )) as unknown as Record<string, unknown>;
+      }
       case SERVE_STATUS_EXT_METHODS.sessionAgentTrace: {
         const sessionId = params['sessionId'];
         const rootAgentId = params['rootAgentId'];
@@ -19064,6 +19070,9 @@ class QwenAgent implements Agent {
           await config.getLlmClient().refreshStartupContextReminder();
           session.installMods();
           config.finalizeSessionRestore?.();
+          if (sessionData) {
+            await session.maybeReactivateSwarmOnResume();
+          }
           startNonInteractiveOpenAILogHousekeeping(config, settings);
         },
         () => {
@@ -19214,6 +19223,9 @@ class QwenAgent implements Agent {
 
       if (options.deferWorkspaceActivation !== true) {
         config.finalizeSessionRestore?.();
+        if (sessionData) {
+          await session.maybeReactivateSwarmOnResume();
+        }
       }
 
       // After replay and resume-state restoration so a durable cron fire can't
