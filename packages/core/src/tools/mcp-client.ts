@@ -32,6 +32,7 @@ import {
 import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
+import { MCP_SERVER_COMMAND_NAME } from '../config/mcp-server-config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
@@ -511,6 +512,7 @@ export function createMcpClient(
   cfg: MCPServerConfig,
   listChanged?: ListChangedHandlers,
   events?: EventsClientExtension,
+  options?: { declareElicitation?: boolean },
 ): Client {
   return new Client(
     { name, version: '0.0.1' },
@@ -523,6 +525,12 @@ export function createMcpClient(
       // catalogs into a discovery failure that this module reports as empty.
       listMaxPages: 0,
       capabilities: {
+        // Opt-in per caller (#17316 / review R1-2): declaring the
+        // capability in the shared factory advertised it for every client
+        // this module builds, not just the one that answers
+        // elicitation/create. No caller opts in yet; see
+        // registerMcpClientHandlers.
+        ...(options?.declareElicitation ? { elicitation: {} } : {}),
         extensions: {
           [MCP_APPS_EXTENSION_ID]: {
             mimeTypes: [MCP_APP_RESOURCE_MIME_TYPE],
@@ -531,6 +539,35 @@ export function createMcpClient(
       },
     },
   );
+}
+
+/**
+ * Declines `elicitation/create` on an MCP client (#17316).
+ *
+ * Not wired into `McpClient`. A decline is the protocol's word for an answer
+ * the user gave, and a capability-gated server asks only a client that
+ * declared the capability, so until the interactive handling lands the
+ * shipped client neither declares it nor answers (#17316 R8-1): a tool that
+ * worked keeps working instead of ending in a refusal nobody gave. A caller
+ * that opts in must both declare the capability (`createMcpClient`) and
+ * register this handler.
+ */
+export function registerMcpClientHandlers(
+  client: Client,
+  serverName: string,
+): void {
+  client.setRequestHandler('elicitation/create', async (request) => {
+    // The message is server-controlled; JSON.stringify keeps it on one log
+    // line (a server cannot forge a record boundary with \n) and cannot
+    // plant terminal escape sequences (#17316 reviewer round).
+    debugLogger.debug(
+      `MCP ELICITATION (${serverName}): declining ` +
+        `${JSON.stringify(request.params.message)} — interactive ` +
+        `elicitation is not yet wired to the confirmation flow ` +
+        `(#17316 follow-up).`,
+    );
+    return { action: 'decline' };
+  });
 }
 
 export function getMcpAppResourceUri(tool: {
@@ -1915,7 +1952,7 @@ export function populateMcpServerCommand(
     }
     result = {
       ...result,
-      mcp: {
+      [MCP_SERVER_COMMAND_NAME]: {
         command: args[0],
         args: args.slice(1),
         cwd,
