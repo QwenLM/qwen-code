@@ -70,6 +70,14 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   await expect(
     page.getByRole('combobox', { name: 'CLI 明暗模式' }),
   ).toBeVisible();
+  await search.fill('品牌名称');
+  await expect(
+    area.getByRole('switch', { name: '移动端显示品牌名称' }),
+  ).toBeVisible();
+  await search.fill('移动端显示品牌名称');
+  await expect(
+    area.getByRole('switch', { name: '移动端显示品牌名称' }),
+  ).toBeVisible();
   await search.fill('');
   await area.getByRole('button', { name: '跟随系统' }).click();
   await theme.click();
