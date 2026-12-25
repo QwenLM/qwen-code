@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
@@ -173,6 +174,37 @@ class HarnessCoordinatorPullHeldTest {
     }
 
     @Test
+    void loadsARecoveryBlockedTurnWhenItsHarnessIsGone() {
+        blocked();
+        when(harness.pullHolderBoot("tenant", "session")).thenReturn(null);
+        when(harness.recoverManagedRuntime("tenant", "session", false)).thenThrow(new HarnessClaimWait(0));
+
+        dispatch();
+
+        verify(harness).recoverManagedRuntime("tenant", "session", false);
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(), eq(true));
+        verify(store, never()).failTurn(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString());
+    }
+
+    @Test
+    void loadsARecoveryBlockedTurnWhenAnotherHarnessHoldsTheSession() {
+        blocked();
+        when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-2");
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenThrow(new HarnessHttpFailure("refused", null, 409, "{}",
+                        Map.of("code", "hosted_turn_recovery_required")));
+
+        dispatch();
+
+        verify(harness).recoverManagedRuntime("tenant", "session", false);
+        verify(harness, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong());
+        // A refused load proves nothing about the Turn, so it spends no budget.
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(), eq(true));
+    }
+
+    @Test
     void deliversTheCancelOfAHeldTurnThroughItsHolderWithoutTakingTheTurn() {
         held();
         when(store.paceHeldCancel("tenant", "session", "turn", Duration.ofSeconds(5))).thenReturn(true);
@@ -245,6 +277,8 @@ class HarnessCoordinatorPullHeldTest {
                 .thenReturn(Optional.of(new TurnRecord("tenant", "session", "turn", "prompt", INPUT, DIGEST,
                         "RUNNING", true, "epoch-1", 7L, "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
                         AgentStateStore.HARNESS_RECOVERY_BLOCKED, null, 1, 1, null, 1)));
+        when(store.requireSession("tenant", "session")).thenReturn(new SessionRecord("tenant", "session",
+                "qwen-code", null, "ACTIVE", "boot-1", "epoch-1", 7, 0, 0, 0, null, 1));
     }
 
     private void refusesThePush(boolean leaseReturns) {
