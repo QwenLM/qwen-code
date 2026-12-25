@@ -195,11 +195,66 @@ async function withKeyedLock<T>(
   }
 }
 
+const FILE_LOCK_STALE_MS = 5_000;
+const FILE_LOCK_TIMEOUT_MS = 15_000;
+const FILE_LOCK_RETRY_MS = 10;
+let fileLockStaleSeq = 0;
+
+async function acquireFileLock(lockPath: string): Promise<() => Promise<void>> {
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  const deadline = Date.now() + FILE_LOCK_TIMEOUT_MS;
+  for (;;) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `Timed out waiting for scheduled task webhook store lock (${lockPath})`,
+      );
+    }
+    try {
+      await fs.writeFile(lockPath, String(process.pid), {
+        flag: 'wx',
+        mode: 0o600,
+      });
+      return async () => {
+        await fs.unlink(lockPath).catch(() => {});
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    try {
+      const stat = await fs.stat(lockPath);
+      if (Date.now() - stat.mtimeMs > FILE_LOCK_STALE_MS) {
+        const stalePath = `${lockPath}.stale.${process.pid}.${fileLockStaleSeq++}`;
+        try {
+          await fs.rename(lockPath, stalePath);
+        } catch {
+          continue;
+        }
+        const moved = await fs.stat(stalePath).catch(() => null);
+        if (moved && Date.now() - moved.mtimeMs <= FILE_LOCK_STALE_MS) {
+          await fs.link(stalePath, lockPath).catch(() => {});
+        }
+        await fs.unlink(stalePath).catch(() => {});
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, FILE_LOCK_RETRY_MS));
+  }
+}
+
 async function withFileLock<T>(
   filePath: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return withKeyedLock(fileWriteChains, filePath, fn);
+  return withKeyedLock(fileWriteChains, filePath, async () => {
+    const release = await acquireFileLock(`${filePath}.lock`);
+    try {
+      return await fn();
+    } finally {
+      await release();
+    }
+  });
 }
 
 async function readCronTasksIfPresent(
@@ -563,6 +618,47 @@ async function readWebhooksFile(
   return (await readWebhooksFileIfPresent(workspaceCwd)) ?? [];
 }
 
+async function restoreConfigRecords(
+  workspaceCwd: string,
+  previousRecords: StoredScheduledTaskWebhook[] | null,
+): Promise<void> {
+  const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
+  try {
+    if (previousRecords === null) {
+      await fs.unlink(filePath).catch(() => {});
+    } else {
+      await writePrivateJsonAtomic(filePath, {
+        version: 1,
+        webhooks: previousRecords,
+      } satisfies StoredWebhooksFile);
+    }
+  } catch (error) {
+    writeStderrLine(
+      `qwen serve: failed to restore scheduled task webhook config after rejected commit: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+async function commitConfigRecords(
+  workspaceCwd: string,
+  nextRecords: StoredScheduledTaskWebhook[],
+  previousRecords: StoredScheduledTaskWebhook[] | null,
+  options: { assertCanCommit?: () => void } = {},
+): Promise<void> {
+  const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
+  options.assertCanCommit?.();
+  await writePrivateJsonAtomic(filePath, {
+    version: 1,
+    webhooks: nextRecords,
+  } satisfies StoredWebhooksFile);
+  try {
+    options.assertCanCommit?.();
+  } catch (error) {
+    await restoreConfigRecords(workspaceCwd, previousRecords);
+    throw error;
+  }
+}
+
 async function readDeliveriesFile(
   workspaceCwd: string,
 ): Promise<Record<string, DaemonScheduledTaskWebhookDelivery[]>> {
@@ -627,7 +723,13 @@ export async function loadScheduledTaskLatestDeliveries(
   const byTask = await readDeliveriesFile(workspaceCwd);
   const latest = new Map<string, DaemonScheduledTaskWebhookDelivery>();
   for (const [key, entries] of Object.entries(byTask)) {
-    const newest = entries[0];
+    const newest = entries.reduce<
+      DaemonScheduledTaskWebhookDelivery | undefined
+    >(
+      (current, entry) =>
+        !current || entry.receivedAt > current.receivedAt ? entry : current,
+      undefined,
+    );
     if (newest) {
       latest.set(key, newest);
     }
@@ -665,10 +767,12 @@ export async function upsertScheduledTaskWebhookRecord(
     clearFilter?: boolean;
   },
   now = Date.now(),
+  options: { assertCanCommit?: () => void } = {},
 ): Promise<{ record: StoredScheduledTaskWebhook; secretGenerated: boolean }> {
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   return withFileLock(filePath, async () => {
-    const records = await readWebhooksFile(workspaceCwd);
+    const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
+    const records = previousRecords ?? [];
     const idx = records.findIndex(
       (entry) =>
         entry.taskId === input.taskId && entry.sessionId === input.sessionId,
@@ -703,10 +807,12 @@ export async function upsertScheduledTaskWebhookRecord(
       idx >= 0
         ? records.map((entry, i) => (i === idx ? record : entry))
         : [...records, record];
-    await writePrivateJsonAtomic(filePath, {
-      version: 1,
-      webhooks: nextRecords,
-    } satisfies StoredWebhooksFile);
+    await commitConfigRecords(
+      workspaceCwd,
+      nextRecords,
+      previousRecords,
+      options,
+    );
     return { record, secretGenerated };
   });
 }
@@ -716,10 +822,12 @@ export async function rotateScheduledTaskWebhookRecordSecret(
   taskId: string,
   sessionId: string | null,
   now = Date.now(),
+  options: { assertCanCommit?: () => void } = {},
 ): Promise<StoredScheduledTaskWebhook | undefined> {
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   return withFileLock(filePath, async () => {
-    const records = await readWebhooksFile(workspaceCwd);
+    const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
+    const records = previousRecords ?? [];
     const idx = records.findIndex(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
     );
@@ -736,10 +844,12 @@ export async function rotateScheduledTaskWebhookRecordSecret(
     const nextRecords = records.map((entry, i) =>
       i === idx ? updated : entry,
     );
-    await writePrivateJsonAtomic(filePath, {
-      version: 1,
-      webhooks: nextRecords,
-    } satisfies StoredWebhooksFile);
+    await commitConfigRecords(
+      workspaceCwd,
+      nextRecords,
+      previousRecords,
+      options,
+    );
     return updated;
   });
 }
@@ -748,17 +858,22 @@ export async function deleteScheduledTaskWebhookRecord(
   workspaceCwd: string,
   taskId: string,
   sessionId: string | null,
+  options: { assertCanCommit?: () => void } = {},
 ): Promise<boolean> {
   const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const deliveriesPath =
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
   return withFileLock(configPath, async () => {
-    const records = await readWebhooksFile(workspaceCwd);
+    const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
+    const records = previousRecords ?? [];
     const nextRecords = records.filter(
       (entry) => !(entry.taskId === taskId && entry.sessionId === sessionId),
     );
     const removed = nextRecords.length !== records.length;
     const byTask = await readDeliveriesFile(workspaceCwd);
+    const previousByTask = Object.fromEntries(
+      Object.entries(byTask).map(([key, entries]) => [key, [...entries]]),
+    ) as Record<string, DaemonScheduledTaskWebhookDelivery[]>;
     const ownerKey = webhookOwnerStorageKey(taskId, sessionId);
     const ownerPrefix = `${ownerKey}\0`;
     let deliveriesChanged = false;
@@ -768,19 +883,43 @@ export async function deleteScheduledTaskWebhookRecord(
         deliveriesChanged = true;
       }
     }
-    if (deliveriesChanged) {
-      await writePrivateJsonAtomic(deliveriesPath, {
-        version: 1,
-        byTask,
-      } satisfies StoredDeliveriesFile);
+    options.assertCanCommit?.();
+    let configWritten = false;
+    let deliveriesWritten = false;
+    try {
+      if (removed) {
+        await writePrivateJsonAtomic(configPath, {
+          version: 1,
+          webhooks: nextRecords,
+        } satisfies StoredWebhooksFile);
+        configWritten = true;
+      }
+      options.assertCanCommit?.();
+      if (deliveriesChanged) {
+        await writePrivateJsonAtomic(deliveriesPath, {
+          version: 1,
+          byTask,
+        } satisfies StoredDeliveriesFile);
+        deliveriesWritten = true;
+      }
+      options.assertCanCommit?.();
+      return removed;
+    } catch (error) {
+      if (deliveriesWritten) {
+        await writePrivateJsonAtomic(deliveriesPath, {
+          version: 1,
+          byTask: previousByTask,
+        } satisfies StoredDeliveriesFile).catch((restoreError) => {
+          writeStderrLine(
+            `qwen serve: failed to restore scheduled task webhook deliveries after rejected delete: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
+          );
+        });
+      }
+      if (configWritten) {
+        await restoreConfigRecords(workspaceCwd, previousRecords);
+      }
+      throw error;
     }
-    if (removed) {
-      await writePrivateJsonAtomic(configPath, {
-        version: 1,
-        webhooks: nextRecords,
-      } satisfies StoredWebhooksFile);
-    }
-    return removed;
   });
 }
 
@@ -810,6 +949,10 @@ export async function cascadeDeleteScheduledTaskWebhookRecord(
     const remainingForOwner = nextRecords.some(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
     );
+    await writePrivateJsonAtomic(configPath, {
+      version: 1,
+      webhooks: nextRecords,
+    } satisfies StoredWebhooksFile);
     try {
       const byTask = await readDeliveriesFile(workspaceCwd);
       const keys = new Set(
@@ -836,10 +979,6 @@ export async function cascadeDeleteScheduledTaskWebhookRecord(
         `qwen serve: scheduled task webhook delivery cleanup deferred for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    await writePrivateJsonAtomic(configPath, {
-      version: 1,
-      webhooks: nextRecords,
-    } satisfies StoredWebhooksFile);
     return true;
   });
 }
@@ -971,10 +1110,9 @@ export async function appendScheduledTaskWebhookDelivery(
     const byTask = await readDeliveriesFile(workspaceCwd);
     const key = webhookDeliveryStorageKey(current);
     const prev = Object.hasOwn(byTask, key) ? byTask[key]! : [];
-    byTask[key] = [delivery, ...prev].slice(
-      0,
-      SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
-    );
+    byTask[key] = [delivery, ...prev]
+      .sort((left, right) => right.receivedAt - left.receivedAt)
+      .slice(0, SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES);
     await writePrivateJsonAtomic(filePath, {
       version: 1,
       byTask,
@@ -1001,7 +1139,9 @@ export async function listScheduledTaskWebhookDeliveryRecords(
   }
   const byTask = await readDeliveriesFile(workspaceCwd);
   const key = webhookDeliveryStorageKey(current);
-  const all = Object.hasOwn(byTask, key) ? byTask[key]! : [];
+  const all = (Object.hasOwn(byTask, key) ? byTask[key]! : []).toSorted(
+    (left, right) => right.receivedAt - left.receivedAt,
+  );
   const boundedLimit = Math.max(
     1,
     Math.min(limit, SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES),

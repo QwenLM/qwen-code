@@ -17,6 +17,7 @@ import {
 import {
   appendScheduledTaskWebhookDelivery,
   createWebhookDeliveryRecord,
+  deleteScheduledTaskWebhookRecord,
   getScheduledTaskWebhookDeliveriesFilePath,
   getScheduledTaskWebhooksFilePath,
   loadScheduledTaskWebhooks,
@@ -30,6 +31,12 @@ const readHook = vi.hoisted(() => ({
     | ((filePath: string) => NodeJS.ErrnoException | null),
 }));
 
+const renameHook = vi.hoisted(() => ({
+  intercept: null as
+    | null
+    | ((sourcePath: string, destPath: string) => NodeJS.ErrnoException | null),
+}));
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -38,6 +45,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const injected = readHook.intercept?.(String(args[0]));
       if (injected) throw injected;
       return actual.readFile(...args);
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      const injected = renameHook.intercept?.(String(args[0]), String(args[1]));
+      if (injected) throw injected;
+      return actual.rename(...args);
     },
   };
 });
@@ -68,6 +80,7 @@ describe('scheduled task webhook cleanup races', () => {
 
   beforeEach(async () => {
     readHook.intercept = null;
+    renameHook.intercept = null;
     scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-webhook-race-'));
     workspace = path.join(scratch, 'workspace');
     await fsp.mkdir(workspace, { recursive: true });
@@ -78,6 +91,7 @@ describe('scheduled task webhook cleanup races', () => {
 
   afterEach(async () => {
     readHook.intercept = null;
+    renameHook.intercept = null;
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
   });
@@ -146,5 +160,28 @@ describe('scheduled task webhook cleanup races', () => {
       await fsp.readFile(deliveriesPath, 'utf8'),
     ) as { byTask: Record<string, unknown[]> };
     expect(Object.keys(deliveries.byTask)).toHaveLength(1);
+  });
+
+  it('preserves delivery history when the webhook config commit fails', async () => {
+    await updateCronTasks(workspace, () => [
+      task({ id: 'a', sessionId: 'sess-1' }),
+      task({ id: 'a', sessionId: 'sess-2' }),
+    ]);
+    await seedOwner('a', 'sess-1');
+    await seedOwner('a', 'sess-2');
+    const configBefore = await fsp.readFile(configPath, 'utf8');
+    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
+    renameHook.intercept = (_sourcePath, destPath) => {
+      if (destPath !== configPath) return null;
+      const error = new Error('EPERM injected') as NodeJS.ErrnoException;
+      error.code = 'EPERM';
+      return error;
+    };
+    await expect(
+      deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-1'),
+    ).rejects.toThrow('EPERM injected');
+    renameHook.intercept = null;
+    expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
+    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
   });
 });

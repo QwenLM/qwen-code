@@ -57,8 +57,10 @@ Every added route has an explicit ownership class and never falls back to the pr
 
 Webhook data is stored alongside the project's cron file (`path.dirname(getCronFilePath(workspaceCwd))`), executed inside `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)`:
 
-- `scheduled-task-webhooks.json` (`0o600`, atomic temp-file + rename, per-path write serialization)
-- `scheduled-task-webhook-deliveries.json` (`0o600`, atomic write, capped at 50 deliveries per `(taskId, sessionId, webhookId)` instance key)
+- `scheduled-task-webhooks.json` (`0o600`, atomic temp-file + rename, in-process queue plus cross-process `<file>.lock` covering each read-modify-write)
+- `scheduled-task-webhook-deliveries.json` (`0o600`, atomic write, capped at 50 deliveries per `(taskId, sessionId, webhookId)` instance key, ordered by `receivedAt` descending)
+
+Both store mutations and cleanup use the same cross-process lock path/order so concurrent daemons sharing a workspace never lose each other's records. Management mutations run the workspace generation guard before and after commit and restore the prior file state when the generation closes or a later commit fails (`503 workspace_runtime_unavailable`); delete commits the webhook config before pruning delivery history so a config-write failure preserves original history, while unreadable delivery storage still rejects the direct delete without touching config.
 
 Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools from ever reading webhook credentials. Delivery history and latest-delivery summaries are scoped to the webhook instance id, so a deleted-and-recreated webhook never inherits stale rows from a previous instance. Deleting a scheduled task via `DELETE .../scheduled-tasks/:id`, deleting a bound session, or consuming a one-shot task cascades deletion of its webhook config even when the delivery store is unreadable; stale delivery rows stay keyed by their original `(taskId, sessionId, webhookId)` and a reconciliation pass (driven by Serve list/management reads and the scheduled-task keepalive/watcher) cleans orphaned webhook configs and delivery rows after any durable task deletion, including `cron_delete`, without touching later instances or other tasks. Reconciliation and delivery pruning skip a missing task or webhook config file instead of treating it as an empty store, so a temporarily moved file keeps its recoverable data; a present empty task list still cleans orphans. `PUT .../webhook` and a `PATCH .../scheduled-tasks/:id` one-shot conversion share a per-workspace/task transition lock so concurrent requests cannot leave a one-shot task with a live webhook (`409 task_has_webhook` or `409 webhook_requires_recurring`). Direct `DELETE .../webhook` surfaces `webhook_store_unreadable`/`webhook_store_corrupt` (`500`) without removing config when delivery cleanup cannot read the deliveries store, so callers can retry after fixing the store.
 
@@ -81,8 +83,11 @@ Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools f
 
 ### 5.3 Execution Dispatch
 
+- **Latest-state revalidation**: triggers capture `receivedAt` at request receipt and re-read the latest persisted task under the task-file lock (after any queued PATCH) to re-check enabled state, recurring/running mode, legacy gates, and prompt, generating the dispatched prompt from that latest task. `persistent` triggers re-read the task again after awaiting `resumeSession` and before sending.
+- **Runtime generation recheck**: after awaiting fresh-session spawn or session resume, the workspace generation guard is checked before `sendPrompt`; a closed generation returns `503 workspace_runtime_unavailable`, tears down a newly spawned child session, and rolls back any pre-registered run entry.
 - **`per_run` tasks**: records a run entry (`kind: 'manual'`, keeping core's `cronTasksFile` schema intact), spawns a fresh thread child session via `dispatchTaskToFreshSession`, annotates the run with `childSessionId`, and records `status: 'triggered'` with `runSessionId`.
 - **`persistent` tasks**: checks the bound session summary (reviving dormant sessions via `bridge.resumeSession` when supported), verifies workspace match and absence of active turns or pending user interactions, sends the webhook prompt via `bridge.sendPrompt`, updates `lastFiredAt`/`runs`, and records `status: 'triggered'`.
+- **Monotonic timestamps**: `lastFiredAt` updates use `max(existing, now)` so delayed triggers never move recent timestamps backwards; delivery history is retained by `receivedAt` descending and latest-delivery summaries pick the maximum `receivedAt`.
 
 ## 6. Web Shell UX & Starter Templates
 
@@ -101,6 +106,7 @@ Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools f
 - Each task card exposes a compact `Webhook` icon button in the existing card action bar when `scheduled_task_webhooks` is advertised (no extra row added to cards).
 - `ScheduledTaskWebhookDialog` uses `DialogShell` (`useWebShellPortalRoot()`), shared shadcn primitives (`Button`, `Input`, `Badge`, `Switch`), and a `React.forwardRef` `WebhookCopyButton` for copy actions.
 - Two tabs: **Configuration** (enable switch, trigger URL copy, auth mode selector, one-time secret + cURL copy banner, confirmed secret rotation, event-type list + payload condition builder, confirmed removal) and **Deliveries** (refreshable list of up to 50 recent deliveries with status badges, collapsible redacted payload/header preview, and "Open session" shortcut).
+- Save, rotate, and remove share one in-flight submission lock (mutually exclusive, buttons disabled); rotation only updates secret metadata and save responses only backfill fields not edited while the request was pending, preserving unsaved draft edits. One-shot tasks show the recurring-only limitation and cannot save.
 - Localized via dedicated `scheduled-task-webhook-messages.ts` across all 5 Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with a `.transcript-stub.ts` entry in `vite.lib.config.ts`.
 
 ## 7. Acceptance Criteria

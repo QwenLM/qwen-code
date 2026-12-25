@@ -2432,11 +2432,13 @@ export function ScheduledTasksDialog({
                       onClick={() => setWebhookTask(task)}
                       disabled={busy}
                       title={
-                        task.webhook?.enabled
-                          ? t('scheduledTasks.webhook.badgeEnabled')
-                          : task.webhook
-                            ? t('scheduledTasks.webhook.badgePaused')
-                            : t('scheduledTasks.webhook.action')
+                        !task.recurring
+                          ? t('scheduledTasks.webhook.oneShotWarning')
+                          : task.webhook?.enabled
+                            ? t('scheduledTasks.webhook.badgeEnabled')
+                            : task.webhook
+                              ? t('scheduledTasks.webhook.badgePaused')
+                              : t('scheduledTasks.webhook.action')
                       }
                       aria-label={t('scheduledTasks.webhook.action')}
                     >

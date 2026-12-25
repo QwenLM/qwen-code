@@ -57,8 +57,10 @@
 
 Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`path.dirname(getCronFilePath(workspaceCwd))`），所有读写均在 `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)` 上下文内执行：
 
-- `scheduled-task-webhooks.json`（`0o600` 权限、随机临时文件原子 `rename`、按路径串行写锁）
-- `scheduled-task-webhook-deliveries.json`（`0o600` 权限、原子写，每个 `(taskId, sessionId, webhookId)` 实例键最多保留 50 条最新记录）
+- `scheduled-task-webhooks.json`（`0o600` 权限、随机临时文件原子 `rename`、进程内队列加跨进程 `<file>.lock` 锁覆盖整个读改写过程）
+- `scheduled-task-webhook-deliveries.json`（`0o600` 权限、原子写，每个 `(taskId, sessionId, webhookId)` 实例键最多保留 50 条最新记录，按 `receivedAt` 倒序排列）
+
+所有存储写入与清理复用同一跨进程锁路径与加锁顺序，多 daemon 指向同一工作区也不会互相覆盖记录。管理变更在提交前后都会检查工作区 generation 守卫，失效或后续提交失败时恢复先前文件状态并返回 `503 workspace_runtime_unavailable`；删除先提交 Webhook 配置再清理投递历史，配置写入失败不会丢失原历史，而投递存储不可读时直接删除仍按要求返回错误且保留配置。
 
 将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。`PUT .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享按工作区/任务粒度的状态转换互斥锁，并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
 
@@ -81,8 +83,11 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 
 ### 5.3 任务执行派发
 
+- **最新状态复核**：触发请求在接收时记录 `receivedAt`，并在任务文件锁内（排队 PATCH 之后）重读最新持久任务，重新判断启用状态、周期/运行模式、遗留门禁与 Prompt，并据此生成派发 Prompt；`persistent` 触发在等待 `resumeSession` 后、发送前会再次读取任务。
+- **运行时 generation 复查**：等待新子会话创建或会话恢复后，在调用 `sendPrompt` 前重新检查工作区 generation 守卫；失效时返回 `503 workspace_runtime_unavailable`，清理尚未接收 Prompt 的新建子会话并回滚预登记的运行记录。
 - **`per_run` 任务**：写入 `cron-tasks.json` 运行记录（沿用 `kind: 'manual'` 保持 core 校验零变动），调用 `dispatchTaskToFreshSession` 创建独立子会话执行并关联 `childSessionId`，投递日志记为 `triggered` 并附 `runSessionId`。
 - **`persistent` 任务**：检查绑定会话状态（若会话已休眠且 bridge 支持 `resumeSession` 则先唤醒），校验工作区一致且无活跃执行轮次或待确认交互后通过 `bridge.sendPrompt` 投递 Prompt，更新 `lastFiredAt`/`runs` 并记录 `triggered`。
+- **时间戳单调性**：更新 `lastFiredAt` 时取现有值与本次时间的较大值，较慢的触发不会让最近时间倒退；投递历史按 `receivedAt` 倒序保留，最近投递摘要取最大 `receivedAt`。
 
 ## 6. Web Shell 交互与开箱模板
 
@@ -101,6 +106,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 - 当 daemon 广告 `scheduled_task_webhooks` 时，任务卡片既有操作栏内增加紧凑 `Webhook` 图标按钮（不增加额外信息行）。
 - `ScheduledTaskWebhookDialog` 基于 `DialogShell`（内部使用 `useWebShellPortalRoot()`）与共享 shadcn primitives（`Button`、`Input`、`Badge`、`Switch`）构建，复制按钮 `WebhookCopyButton` 使用 `React.forwardRef` 透传引用。
 - 弹窗分为「触发配置」与「投递日志」双标签页：前者支持开关、触发地址复制、鉴权方式切换、一次性密钥与 cURL 示例复制条、带二次确认的轮换/移除及事件与载荷条件编辑；后者支持刷新查看最近 50 条投递状态、展开脱敏载荷/请求头预览与一键跳转关联会话。
+- 保存、轮换与移除共享同一在途提交锁（互斥且按钮禁用）；轮换只更新密钥元信息，保存响应仅回填提交后未被修改的字段，避免丢失未保存的草稿编辑；一次性任务会展示不支持限制且不可保存。
 - 所有文案集中维护在独立模块 `scheduled-task-webhook-messages.ts`（覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五语），并在 `vite.lib.config.ts` 中配置 `.transcript-stub.ts` 保证导出 HTML 体积零膨胀。
 
 ## 7. 验收标准

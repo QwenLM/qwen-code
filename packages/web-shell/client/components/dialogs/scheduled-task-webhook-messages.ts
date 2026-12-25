@@ -56,6 +56,8 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_EN: Record<string, MessageEntry> =
       'Accept authenticated external HTTP POST requests without exposing your daemon operator token.',
     'scheduledTasks.webhook.unboundWarning':
       'This task has no bound session yet. Save or bind a dedicated session before external triggers can dispatch runs.',
+    'scheduledTasks.webhook.oneShotWarning':
+      'One-shot tasks cannot use webhook triggers. Convert this task to recurring first.',
     'scheduledTasks.webhook.endpointLabel': 'Trigger URL',
     'scheduledTasks.webhook.copyUrl': 'Copy URL',
     'scheduledTasks.webhook.copied': 'Copied',
@@ -185,6 +187,8 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH: Record<string, MessageEntry> =
       '接收经过独立鉴权的外部 HTTP POST 事件，无需暴露守护进程全局令牌。',
     'scheduledTasks.webhook.unboundWarning':
       '该任务尚未绑定专属会话，需先绑定会话后外部事件才能实际派发执行。',
+    'scheduledTasks.webhook.oneShotWarning':
+      '一次性任务不支持 Webhook 触发，请先将任务改为周期任务。',
     'scheduledTasks.webhook.endpointLabel': '触发地址 (URL)',
     'scheduledTasks.webhook.copyUrl': '复制地址',
     'scheduledTasks.webhook.copied': '已复制',
@@ -310,6 +314,8 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW: Record<
     '接收已驗證的外部 HTTP POST 請求，無需暴露背景服務主權杖。',
   'scheduledTasks.webhook.unboundWarning':
     '此任務尚未綁定專屬工作階段，需先綁定後外部事件才能實際派發執行。',
+  'scheduledTasks.webhook.oneShotWarning':
+    '一次性任務不支援 Webhook 觸發，請先將任務改為週期任務。',
   'scheduledTasks.webhook.endpointLabel': '觸發網址 (URL)',
   'scheduledTasks.webhook.copyUrl': '複製網址',
   'scheduledTasks.webhook.copied': '已複製',
@@ -437,6 +443,8 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_RU: Record<string, MessageEntry> =
       'Принимает внешние HTTP POST с отдельной проверкой подлинности без раскрытия токена демона.',
     'scheduledTasks.webhook.unboundWarning':
       'У задачи пока нет привязанной сессии — привяжите её, чтобы внешние события могли запускать выполнение.',
+    'scheduledTasks.webhook.oneShotWarning':
+      'Однократные задачи не поддерживают веб-хуки. Сначала преобразуйте задачу в повторяющуюся.',
     'scheduledTasks.webhook.endpointLabel': 'URL триггера',
     'scheduledTasks.webhook.copyUrl': 'Копировать URL',
     'scheduledTasks.webhook.copied': 'Скопировано',
@@ -566,6 +574,8 @@ export const SCHEDULED_TASK_WEBHOOK_MESSAGES_AR: Record<string, MessageEntry> =
       'يستقبل طلبات HTTP POST خارجية مصادق عليها دون كشف رمز الخدمة الرئيسي.',
     'scheduledTasks.webhook.unboundWarning':
       'هذه المهمة غير مرتبطة بجلسة مخصصة بعد؛ اربطها أولًا ليتمكن المشغّل الخارجي من تنفيذها.',
+    'scheduledTasks.webhook.oneShotWarning':
+      'لا يمكن استخدام مشغلات webhook للمهام ذات التشغيل لمرة واحدة. حوّل المهمة إلى مهمة متكررة أولًا.',
     'scheduledTasks.webhook.endpointLabel': 'رابط التشغيل (URL)',
     'scheduledTasks.webhook.copyUrl': 'نسخ الرابط',
     'scheduledTasks.webhook.copied': 'تم النسخ',

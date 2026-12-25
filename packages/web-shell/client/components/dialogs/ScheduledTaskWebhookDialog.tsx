@@ -261,6 +261,22 @@ export function ScheduledTaskWebhookDialog({
   actionsRef.current = actions;
   const tRef = useRef(t);
   tRef.current = t;
+  const busyRef = useRef(false);
+  const busy = saving || rotating || removing;
+  const draftRef = useRef({
+    enabled,
+    authMode,
+    eventTypesText,
+    filterMode,
+    conditions,
+  });
+  draftRef.current = {
+    enabled,
+    authMode,
+    eventTypesText,
+    filterMode,
+    conditions,
+  };
   const expectedOwner = task.sessionId ?? null;
 
   const hydrateDraft = useCallback(
@@ -399,9 +415,11 @@ export function ScheduledTaskWebhookDialog({
 
   const handleSave = useCallback(async () => {
     if (
+      busyRef.current ||
       !actions.upsertScheduledTaskWebhook ||
       configLoadFailed ||
-      !task.sessionId
+      !task.sessionId ||
+      !task.recurring
     ) {
       return;
     }
@@ -446,6 +464,8 @@ export function ScheduledTaskWebhookDialog({
           }
         : null;
 
+    const submittedConditions = conditions.map((item) => ({ ...item }));
+    busyRef.current = true;
     setSaving(true);
     try {
       const saved = await actions.upsertScheduledTaskWebhook(
@@ -454,7 +474,22 @@ export function ScheduledTaskWebhookDialog({
         task.workspaceId,
         expectedOwner,
       );
-      hydrateDraft(saved);
+      const latest = draftRef.current;
+      setConfig(saved);
+      if (latest.enabled === enabled) setEnabled(saved.enabled);
+      if (latest.authMode === authMode) setAuthMode(saved.authMode);
+      if (latest.eventTypesText === eventTypesText) {
+        setEventTypesText((saved.filter?.eventTypes ?? []).join(', '));
+      }
+      if (latest.filterMode === filterMode) {
+        setFilterMode(saved.filter?.mode ?? 'all');
+      }
+      if (
+        JSON.stringify(latest.conditions) ===
+        JSON.stringify(submittedConditions)
+      ) {
+        setConditions(createDraftConditions(saved.filter));
+      }
       if (saved.secret) {
         setRevealedSecret(saved.secret);
       }
@@ -466,6 +501,7 @@ export function ScheduledTaskWebhookDialog({
           : t('scheduledTasks.webhook.error.saveFailed'),
       );
     } finally {
+      busyRef.current = false;
       setSaving(false);
     }
   }, [
@@ -477,16 +513,17 @@ export function ScheduledTaskWebhookDialog({
     eventTypesText,
     expectedOwner,
     filterMode,
-    hydrateDraft,
     onChanged,
     t,
     task.id,
+    task.recurring,
     task.sessionId,
     task.workspaceId,
   ]);
 
   const handleRotateSecret = useCallback(async () => {
-    if (!actions.rotateScheduledTaskWebhookSecret) return;
+    if (busyRef.current || !actions.rotateScheduledTaskWebhookSecret) return;
+    busyRef.current = true;
     setRotating(true);
     setError(null);
     try {
@@ -495,7 +532,7 @@ export function ScheduledTaskWebhookDialog({
         task.workspaceId,
         expectedOwner,
       );
-      hydrateDraft(rotated);
+      setConfig(rotated);
       setRevealedSecret(rotated.secret ?? null);
       setConfirmRotate(false);
       onChanged();
@@ -506,20 +543,14 @@ export function ScheduledTaskWebhookDialog({
           : t('scheduledTasks.webhook.error.rotateFailed'),
       );
     } finally {
+      busyRef.current = false;
       setRotating(false);
     }
-  }, [
-    actions,
-    expectedOwner,
-    hydrateDraft,
-    onChanged,
-    t,
-    task.id,
-    task.workspaceId,
-  ]);
+  }, [actions, expectedOwner, onChanged, t, task.id, task.workspaceId]);
 
   const handleRemove = useCallback(async () => {
-    if (!actions.deleteScheduledTaskWebhook) return;
+    if (busyRef.current || !actions.deleteScheduledTaskWebhook) return;
+    busyRef.current = true;
     setRemoving(true);
     setError(null);
     try {
@@ -539,6 +570,7 @@ export function ScheduledTaskWebhookDialog({
           : t('scheduledTasks.webhook.error.deleteFailed'),
       );
     } finally {
+      busyRef.current = false;
       setRemoving(false);
     }
   }, [
@@ -636,6 +668,11 @@ export function ScheduledTaskWebhookDialog({
                 {t('scheduledTasks.webhook.unboundWarning')}
               </div>
             )}
+            {!task.recurring && (
+              <div className="rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                {t('scheduledTasks.webhook.oneShotWarning')}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2.5">
               <div className="min-w-0">
@@ -710,6 +747,7 @@ export function ScheduledTaskWebhookDialog({
                     variant="outline"
                     size="sm"
                     onClick={() => setConfirmRotate(true)}
+                    disabled={busy}
                   >
                     <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t('scheduledTasks.webhook.rotateSecret')}</span>
@@ -763,7 +801,7 @@ export function ScheduledTaskWebhookDialog({
                       variant="ghost"
                       size="sm"
                       onClick={() => setConfirmRotate(false)}
-                      disabled={rotating}
+                      disabled={busy}
                     >
                       {t('scheduledTasks.cancel')}
                     </Button>
@@ -772,7 +810,7 @@ export function ScheduledTaskWebhookDialog({
                       variant="destructive"
                       size="sm"
                       onClick={() => void handleRotateSecret()}
-                      disabled={rotating}
+                      disabled={busy}
                     >
                       {rotating
                         ? t('scheduledTasks.webhook.rotating')
@@ -955,7 +993,7 @@ export function ScheduledTaskWebhookDialog({
                     variant="ghost"
                     size="sm"
                     onClick={() => setConfirmRemove(false)}
-                    disabled={removing}
+                    disabled={busy}
                   >
                     {t('scheduledTasks.cancel')}
                   </Button>
@@ -964,7 +1002,7 @@ export function ScheduledTaskWebhookDialog({
                     variant="destructive"
                     size="sm"
                     onClick={() => void handleRemove()}
-                    disabled={removing}
+                    disabled={busy}
                   >
                     {removing
                       ? t('scheduledTasks.webhook.removing')
@@ -983,6 +1021,7 @@ export function ScheduledTaskWebhookDialog({
                     size="sm"
                     className="text-destructive hover:text-destructive"
                     onClick={() => setConfirmRemove(true)}
+                    disabled={busy}
                   >
                     {t('scheduledTasks.webhook.remove')}
                   </Button>
@@ -994,7 +1033,7 @@ export function ScheduledTaskWebhookDialog({
                   variant="outline"
                   size="sm"
                   onClick={onClose}
-                  disabled={saving}
+                  disabled={busy}
                 >
                   {t('scheduledTasks.cancel')}
                 </Button>
@@ -1002,7 +1041,12 @@ export function ScheduledTaskWebhookDialog({
                   type="button"
                   size="sm"
                   onClick={() => void handleSave()}
-                  disabled={saving || configLoadFailed || !task.sessionId}
+                  disabled={
+                    busy ||
+                    configLoadFailed ||
+                    !task.sessionId ||
+                    !task.recurring
+                  }
                 >
                   {saving
                     ? t('scheduledTasks.webhook.saving')

@@ -450,6 +450,139 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
   });
 
+  it('blocks saving while webhook deletion is in flight', async () => {
+    const existingConfig: DaemonScheduledTaskWebhookConfig = {
+      taskId: 'task-1',
+      enabled: true,
+      authMode: 'bearer',
+      secretPreview: 'qwh_del…7777',
+      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+      secretUpdatedAt: 1_700_000_000_000,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+    };
+    getScheduledTaskWebhook.mockResolvedValue(existingConfig);
+    let resolveDelete!: () => void;
+    deleteScheduledTaskWebhook.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      }),
+    );
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText('qwh_del…7777');
+    fireEvent.click(screen.getByRole('button', { name: /remove webhook/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm remove/i }));
+    await waitFor(() => {
+      expect(deleteScheduledTaskWebhook).toHaveBeenCalledTimes(1);
+    });
+    const saveButton = screen.getByRole('button', {
+      name: /save webhook/i,
+    }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    fireEvent.click(saveButton);
+    expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
+    resolveDelete();
+    await waitFor(() => {
+      expect(screen.queryByText(/external webhook trigger/i)).toBeNull();
+    });
+  });
+
+  it('keeps unsaved filter edits across rotation and slow save responses', async () => {
+    const existingConfig: DaemonScheduledTaskWebhookConfig = {
+      taskId: 'task-1',
+      enabled: true,
+      authMode: 'bearer',
+      secretPreview: 'qwh_keep…1111',
+      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+      filter: { eventTypes: ['push'] },
+      secretUpdatedAt: 1_700_000_000_000,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+    };
+    getScheduledTaskWebhook.mockResolvedValue(existingConfig);
+    rotateScheduledTaskWebhookSecret.mockResolvedValue({
+      ...existingConfig,
+      secret: 'qwh_rotated_keep_secret',
+      secretPreview: 'qwh_rota…cret',
+    });
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText('qwh_keep…1111');
+    const eventsInput = screen.getByLabelText(
+      /allowed event types/i,
+    ) as HTMLInputElement;
+    expect(eventsInput.value).toBe('push');
+    fireEvent.change(eventsInput, { target: { value: 'release' } });
+    fireEvent.click(screen.getByRole('button', { name: /rotate secret/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm rotate/i }));
+    await screen.findByText('qwh_rotated_keep_secret');
+    expect(eventsInput.value).toBe('release');
+
+    let resolveSave!: (value: DaemonScheduledTaskWebhookConfig) => void;
+    upsertScheduledTaskWebhook.mockReturnValue(
+      new Promise<DaemonScheduledTaskWebhookConfig>((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /save webhook/i }));
+    await waitFor(() => {
+      expect(upsertScheduledTaskWebhook).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.change(eventsInput, { target: { value: 'draft-while-saving' } });
+    resolveSave({
+      ...existingConfig,
+      filter: { eventTypes: ['release'] },
+    });
+    await waitFor(() => {
+      expect(
+        (
+          screen.getByRole('button', {
+            name: /save webhook/i,
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    });
+    expect(eventsInput.value).toBe('draft-while-saving');
+  });
+
+  it('explains the recurring-only limit and disables saving for a one-shot task', async () => {
+    listScheduledTasks.mockResolvedValue([
+      { ...SAMPLE_TASK, recurring: false },
+    ]);
+    getScheduledTaskWebhook.mockResolvedValue(null);
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText(/one-shot tasks cannot use webhook triggers/i);
+    const saveButton = screen.getByRole('button', {
+      name: /save webhook/i,
+    }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    fireEvent.click(saveButton);
+    expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
+  });
+
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();
     renderWithProviders(

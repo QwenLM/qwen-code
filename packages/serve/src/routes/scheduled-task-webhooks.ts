@@ -35,6 +35,7 @@ import type {
 } from '../workspace-registry.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import {
+  isGenerationClosedError,
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendConversationRuntimeUnavailable,
@@ -148,6 +149,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
         );
         await handler(req, res, target);
       } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
         if (error instanceof ScheduledTaskWebhookStoreError) {
           res.status(500).json({ error: error.message, code: error.code });
           return;
@@ -298,16 +300,20 @@ export function registerScheduledTaskWebhookManagementRoutes(
           const { record, secretGenerated } = await runWithScheduledTaskTarget(
             target,
             () =>
-              upsertScheduledTaskWebhookRecord(target.workspaceCwd, {
-                taskId: task.id,
-                sessionId,
-                enabled: body['enabled'] as boolean,
-                authMode,
-                filter: parsedFilter,
-                clearFilter,
-              }),
+              upsertScheduledTaskWebhookRecord(
+                target.workspaceCwd,
+                {
+                  taskId: task.id,
+                  sessionId,
+                  enabled: body['enabled'] as boolean,
+                  authMode,
+                  filter: parsedFilter,
+                  clearFilter,
+                },
+                Date.now(),
+                { assertCanCommit: target.assertGenerationOpen },
+              ),
           );
-          if (!requireOpenGeneration(target, res)) return;
           const latestMap = await loadLatestDeliveriesSafely(target);
           const workspaceParam =
             typeof req.params['workspace'] === 'string'
@@ -343,6 +349,8 @@ export function registerScheduledTaskWebhookManagementRoutes(
           target.workspaceCwd,
           task.id,
           sessionId,
+          Date.now(),
+          { assertCanCommit: target.assertGenerationOpen },
         ),
       );
       if (!rotated) {
@@ -352,7 +360,6 @@ export function registerScheduledTaskWebhookManagementRoutes(
         });
         return;
       }
-      if (!requireOpenGeneration(target, res)) return;
       const latestMap = await loadLatestDeliveriesSafely(target);
       const workspaceParam =
         typeof req.params['workspace'] === 'string'
@@ -386,6 +393,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
           target.workspaceCwd,
           task.id,
           sessionId,
+          { assertCanCommit: target.assertGenerationOpen },
         ),
       );
       res.status(200).json({ deleted: true, id: task.id });
@@ -505,6 +513,7 @@ function registerScheduledTaskWebhookTriggerSurface(
       if (!target) return;
 
       const operation = async () => {
+        const receivedAt = Date.now();
         if (!requireOpenGeneration(target, res)) return;
         const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
         if (id.length === 0) {
@@ -580,6 +589,7 @@ function registerScheduledTaskWebhookTriggerSurface(
           runSessionId?: string;
         }) => {
           const delivery = createWebhookDeliveryRecord({
+            receivedAt,
             eventType,
             matched: input.matched,
             status: input.status,
@@ -659,7 +669,7 @@ function registerScheduledTaskWebhookTriggerSurface(
           provided: true,
           sessionId: ownerSessionId,
         });
-        const task =
+        let task =
           !taskMatch.ambiguous && taskMatch.index >= 0
             ? tasks[taskMatch.index]
             : undefined;
@@ -741,20 +751,22 @@ function registerScheduledTaskWebhookTriggerSurface(
         }
 
         try {
-          const now = Date.now();
+          const now = receivedAt;
           const runId = generateCronTaskId();
           const deliveryId = generateCronTaskId();
-          const promptText = buildScheduledTaskWebhookPrompt({
-            taskId: task.id,
-            name: task.name,
-            prompt: task.gate
-              ? buildGatedManualRunPrompt(task.gate, task.prompt)
-              : task.prompt,
-            deliveryId,
-            eventType,
-            payloadPreview,
-            triggeredAt: now,
-          });
+          const buildPromptForTask = (promptTask: DurableCronTask): string =>
+            buildScheduledTaskWebhookPrompt({
+              taskId: promptTask.id,
+              name: promptTask.name,
+              prompt: promptTask.gate
+                ? buildGatedManualRunPrompt(promptTask.gate, promptTask.prompt)
+                : promptTask.prompt,
+              deliveryId,
+              eventType,
+              payloadPreview,
+              triggeredAt: now,
+            });
+          let promptText = buildPromptForTask(task);
 
           const { bridge } = target;
           const sendPrompt = bridge?.sendPrompt?.bind(bridge);
@@ -774,8 +786,12 @@ function registerScheduledTaskWebhookTriggerSurface(
             return;
           }
 
-          if (task.sessionMode === 'per_run') {
+          const dispatchPerRun = async (): Promise<boolean> => {
             let updated: DurableCronTask | undefined;
+            let latestTask: DurableCronTask | undefined;
+            let blockedRecurring = false;
+            let blockedDisabled = false;
+            let rollbackBefore: DurableCronTask | undefined;
             await runWithScheduledTaskTarget(target, () =>
               updateCronTasks(
                 target.workspaceCwd,
@@ -786,15 +802,31 @@ function registerScheduledTaskWebhookTriggerSurface(
                   }).index;
                   if (idx < 0) return currentTasks;
                   const current = currentTasks[idx]!;
+                  latestTask = current;
+                  if (!current.recurring) {
+                    blockedRecurring = true;
+                    return currentTasks;
+                  }
+                  if (
+                    taskHasLegacyCondition(current) ||
+                    current.enabled === false
+                  ) {
+                    blockedDisabled = true;
+                    return currentTasks;
+                  }
+                  if (current.sessionMode !== 'per_run') {
+                    return currentTasks;
+                  }
                   const next: DurableCronTask = {
                     ...current,
-                    lastFiredAt: now,
+                    lastFiredAt: Math.max(current.lastFiredAt ?? 0, now),
                     runs: appendCronRun(current.runs, {
                       at: now,
                       runId,
                       kind: 'manual',
                     }),
                   };
+                  rollbackBefore = current;
                   updated = next;
                   return currentTasks.map((item, i) =>
                     i === idx ? next : item,
@@ -803,7 +835,38 @@ function registerScheduledTaskWebhookTriggerSurface(
                 { assertCanCommit: target.assertGenerationOpen },
               ),
             );
+            if (blockedRecurring) {
+              const delivery = await recordDelivery({
+                matched: false,
+                status: 'disabled',
+                reason: 'Webhook triggers require a recurring task',
+              });
+              res.status(409).json({
+                error: 'Webhook triggers require a recurring task',
+                code: 'webhook_requires_recurring',
+                deliveryId: delivery.id,
+              });
+              return true;
+            }
+            if (blockedDisabled) {
+              const delivery = await recordDelivery({
+                matched: false,
+                status: 'disabled',
+                reason: 'Scheduled task is disabled',
+              });
+              res.status(409).json({
+                error: 'Scheduled task is disabled',
+                code: 'task_disabled',
+                deliveryId: delivery.id,
+              });
+              return true;
+            }
             if (!updated) {
+              if (latestTask) {
+                task = latestTask;
+                promptText = buildPromptForTask(task);
+                return false;
+              }
               const delivery = await recordDelivery({
                 matched: true,
                 status: 'failed',
@@ -814,8 +877,42 @@ function registerScheduledTaskWebhookTriggerSurface(
                 code: 'task_not_found',
                 deliveryId: delivery.id,
               });
-              return;
+              return true;
             }
+            const rollbackTask = async () => {
+              const previous = rollbackBefore;
+              if (!previous) return;
+              await runWithScheduledTaskTarget(target, () =>
+                updateCronTasks(target.workspaceCwd, (currentTasks) =>
+                  currentTasks.map((candidate) => {
+                    if (
+                      candidate.id !== updated!.id ||
+                      (candidate.sessionId ?? null) !==
+                        (updated!.sessionId ?? null)
+                    ) {
+                      return candidate;
+                    }
+                    const runs = candidate.runs ?? [];
+                    if (!runs.some((run) => run.runId === runId)) {
+                      return candidate;
+                    }
+                    const restored: DurableCronTask = {
+                      ...candidate,
+                      runs: runs.filter((run) => run.runId !== runId),
+                    };
+                    if (candidate.lastFiredAt === updated!.lastFiredAt) {
+                      restored.lastFiredAt = previous.lastFiredAt ?? null;
+                    }
+                    return restored;
+                  }),
+                ),
+              ).catch((rollbackError) => {
+                writeStderrLine(
+                  `qwen serve: POST ${routePath} could not roll back the webhook run record: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+                );
+              });
+            };
+            promptText = buildPromptForTask(updated);
             const persistOutcome = async (outcome: CronRunSessionOutcome) => {
               await runWithScheduledTaskTarget(target, () =>
                 updateCronTasks(
@@ -842,6 +939,11 @@ function registerScheduledTaskWebhookTriggerSurface(
                 },
               );
             } catch (error) {
+              if (isGenerationClosedError(error)) {
+                await rollbackTask();
+                sendGenerationClosedError(res, error);
+                return true;
+              }
               await persistOutcome({ dispatchFailed: true }).catch(
                 (persistError) => {
                   writeStderrLine(
@@ -858,14 +960,14 @@ function registerScheduledTaskWebhookTriggerSurface(
               });
               if (error instanceof SystemOverloadedError) {
                 sendScheduledTaskOverload(res, error, `POST ${routePath}`);
-                return;
+                return true;
               }
               res.status(500).json({
                 error: 'Failed to dispatch webhook trigger to fresh session',
                 code: 'webhook_dispatch_failed',
                 deliveryId: delivery.id,
               });
-              return;
+              return true;
             }
             await persistOutcome({ sessionId: childSessionId }).catch(
               (persistError) => {
@@ -909,12 +1011,16 @@ function registerScheduledTaskWebhookTriggerSurface(
               deliveryId: delivery.id,
               runSessionId: childSessionId,
             });
-            return;
+            return true;
+          };
+
+          if (task.sessionMode === 'per_run') {
+            if (await dispatchPerRun()) return;
           }
 
           // Persistent bound-session mode: ensure session is alive and not
           // waiting on a pending user interaction before queueing a prompt.
-          const targetSessionId = task.sessionId;
+          let targetSessionId = task.sessionId;
           let summary: ReturnType<
             ScheduledTasksSessionBridge['getSessionSummary']
           >;
@@ -929,8 +1035,10 @@ function registerScheduledTaskWebhookTriggerSurface(
                     workspaceCwd: target.workspaceCwd,
                   }),
                 );
+                if (!requireOpenGeneration(target, res)) return;
                 summary = bridge.getSessionSummary(targetSessionId);
               } catch (resumeError) {
+                if (sendGenerationClosedError(res, resumeError)) return;
                 const delivery = await recordDelivery({
                   matched: true,
                   status: 'failed',
@@ -996,6 +1104,70 @@ function registerScheduledTaskWebhookTriggerSurface(
             return;
           }
 
+          const freshTasks = await runWithScheduledTaskTarget(target, () =>
+            readCronTasks(target.workspaceCwd),
+          );
+          if (!requireOpenGeneration(target, res)) return;
+          const freshMatch = findScheduledTaskIndex(freshTasks, id, {
+            provided: true,
+            sessionId: ownerSessionId,
+          });
+          const freshTask =
+            !freshMatch.ambiguous && freshMatch.index >= 0
+              ? freshTasks[freshMatch.index]
+              : undefined;
+          if (!freshTask) {
+            const delivery = await recordDelivery({
+              matched: false,
+              status: 'disabled',
+              reason: 'Scheduled task not found',
+            });
+            res.status(404).json({
+              error: 'Scheduled task not found',
+              code: 'task_not_found',
+              deliveryId: delivery.id,
+            });
+            return;
+          }
+          if (!freshTask.recurring) {
+            const delivery = await recordDelivery({
+              matched: false,
+              status: 'disabled',
+              reason: 'Webhook triggers require a recurring task',
+            });
+            res.status(409).json({
+              error: 'Webhook triggers require a recurring task',
+              code: 'webhook_requires_recurring',
+              deliveryId: delivery.id,
+            });
+            return;
+          }
+          if (
+            taskHasLegacyCondition(freshTask) ||
+            freshTask.enabled === false
+          ) {
+            const delivery = await recordDelivery({
+              matched: false,
+              status: 'disabled',
+              reason: 'Scheduled task is disabled',
+            });
+            res.status(409).json({
+              error: 'Scheduled task is disabled',
+              code: 'task_disabled',
+              deliveryId: delivery.id,
+            });
+            return;
+          }
+          if (freshTask.sessionMode === 'per_run') {
+            task = freshTask;
+            if (await dispatchPerRun()) return;
+          } else {
+            task = freshTask;
+            promptText = buildPromptForTask(task);
+          }
+          targetSessionId = task.sessionId!;
+          if (!requireOpenGeneration(target, res)) return;
+
           let markPromptAdmitted!: () => void;
           const promptAdmitted = new Promise<void>((resolve) => {
             markPromptAdmitted = resolve;
@@ -1055,7 +1227,7 @@ function registerScheduledTaskWebhookTriggerSurface(
                 const current = currentTasks[idx]!;
                 const next: DurableCronTask = {
                   ...current,
-                  lastFiredAt: now,
+                  lastFiredAt: Math.max(current.lastFiredAt ?? 0, now),
                   runs: appendCronRun(current.runs, {
                     at: now,
                     runId,

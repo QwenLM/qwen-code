@@ -696,6 +696,7 @@ export async function dispatchTaskToFreshSession(
     }),
   );
   try {
+    target.assertGenerationOpen?.();
     if (task.modelServiceId && child.modelApplied === false) {
       throw new Error(
         `Scheduled task model selection failed: ${task.modelServiceId}`,
@@ -712,6 +713,7 @@ export async function dispatchTaskToFreshSession(
     } catch {
       // The prompt can still run with the generated session id as its label.
     }
+    target.assertGenerationOpen?.();
     let markPromptAdmitted!: () => void;
     const promptAdmitted = new Promise<void>((resolve) => {
       markPromptAdmitted = resolve;
