@@ -2089,7 +2089,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.usage.loading': 'Loading usage…',
   'daemon.usage.failed': 'Failed to load usage',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': 'Today',
   'daemon.usage.rangeWordWeek': '7 days',
   'daemon.usage.rangeWordMonth': '30 days',
