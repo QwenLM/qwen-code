@@ -72,6 +72,35 @@ export interface SessionCatalogQuery {
   options: DaemonSessionListPageOptions;
 }
 
+export function isCompatibleWorkspaceOptions(
+  candidate: DaemonSessionListPageOptions,
+  options: DaemonSessionListPageOptions,
+): boolean {
+  if (candidate.cursor !== undefined) return false;
+  if (
+    (candidate.archiveState ?? 'active') !== (options.archiveState ?? 'active')
+  ) {
+    return false;
+  }
+  if ((candidate.group ?? null) !== (options.group ?? null)) return false;
+  if ((candidate.view ?? null) !== (options.view ?? null)) return false;
+  if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+  if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+    return false;
+  if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
+    return false;
+  }
+  if ((candidate.sourceId ?? null) !== (options.sourceId ?? null)) {
+    return false;
+  }
+  if ((candidate.parentSessionId ?? null) !== (options.parentSessionId ?? null))
+    return false;
+  if ((candidate.liveOnly ?? false) !== (options.liveOnly ?? false)) {
+    return false;
+  }
+  return (candidate.pageSize ?? 0) >= (options.pageSize ?? 0);
+}
+
 export interface SessionCatalogSnapshot {
   page?: DaemonSessionListPage;
   loading: boolean;
@@ -146,6 +175,8 @@ interface CatalogEntry {
   invalidated: boolean;
   liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
+  loadedRequest?: number;
+  stagedRequest?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -726,6 +757,59 @@ export class SessionCatalogStore {
     return sessions.filter(
       (session) => !this.isSessionDeleted(session.sessionId, workspaceCwd),
     );
+  }
+
+  getWorkspaceRequestSequence(): number {
+    return this.queueSequence;
+  }
+
+  // Unlike generic page notifications, only a new server snapshot can
+  // certify that absent sessions are no longer active.
+  subscribeQualifiedWorkspaceHead(
+    workspaceCwd: string,
+    listener: (
+      page: DaemonSessionListPage,
+      sequence: number,
+      options: DaemonSessionListPageOptions,
+    ) => void,
+  ): () => void {
+    const baseline = this.queueSequence;
+    const seenByKey = new Map<string, number>();
+    return this.subscribeWorkspacePages(workspaceCwd, () => {
+      const ready: Array<{
+        key: string;
+        page: DaemonSessionListPage;
+        options: DaemonSessionListPageOptions;
+        sequence: number;
+      }> = [];
+      for (const entry of this.entries.values()) {
+        const seen = seenByKey.get(entry.key) ?? baseline;
+        if (
+          entry.loadedRequest === undefined ||
+          entry.loadedRequest <= seen ||
+          entry.query.routeKind !== 'qualified' ||
+          entry.query.workspaceCwd !== workspaceCwd ||
+          entry.query.options.cursor !== undefined ||
+          entry.invalidated ||
+          entry.snapshot.stale ||
+          entry.snapshot.error ||
+          entry.acceptedRevision < entry.desiredRevision ||
+          !entry.snapshot.page
+        )
+          continue;
+        ready.push({
+          key: entry.key,
+          page: entry.snapshot.page,
+          options: entry.query.options,
+          sequence: entry.loadedRequest,
+        });
+      }
+      ready.sort((a, b) => a.sequence - b.sequence);
+      for (const item of ready) {
+        seenByKey.set(item.key, item.sequence);
+        listener(item.page, item.sequence, item.options);
+      }
+    });
   }
 
   subscribeWorkspacePages(
@@ -1942,6 +2026,7 @@ export class SessionCatalogStore {
       entry.invalidated = false;
       entry.retryAt = undefined;
       entry.lastCommittedSeq = ++this.commitSeq;
+      entry.loadedRequest = entry.stagedRequest;
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
@@ -2264,6 +2349,7 @@ export class SessionCatalogStore {
     this.activeRequests += 1;
     if (job.background) this.activeBackgroundRequests += 1;
 
+    const sequence = job.sequence + 1;
     const request = this.fetchPage(entry.query);
     let completion: Promise<void>;
     if (job.staged) {
@@ -2273,6 +2359,7 @@ export class SessionCatalogStore {
       completion = request
         .then(
           (page) => {
+            entry.stagedRequest = sequence;
             result = page;
           },
           (error: unknown) => {
@@ -2298,6 +2385,7 @@ export class SessionCatalogStore {
             if (entry.desiredRevision === revision) {
               if (stagedOwnsRevision()) return;
               entry.acceptedRevision = revision;
+              entry.loadedRequest = sequence;
               entry.invalidated = false;
               entry.retryAt = undefined;
               this.setSnapshot(
@@ -2639,35 +2727,10 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: DaemonSessionListPageOptions,
   ): boolean {
-    if (entry.query.workspaceCwd !== workspaceCwd) return false;
-    const candidate = entry.query.options;
-    if (candidate.cursor !== undefined) return false;
-    if (
-      (candidate.archiveState ?? 'active') !==
-      (options.archiveState ?? 'active')
-    ) {
-      return false;
-    }
-    if ((candidate.group ?? null) !== (options.group ?? null)) return false;
-    if ((candidate.view ?? null) !== (options.view ?? null)) return false;
-    if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
-    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
-      return false;
-    if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
-      return false;
-    }
-    if ((candidate.sourceId ?? null) !== (options.sourceId ?? null)) {
-      return false;
-    }
-    if (
-      (candidate.parentSessionId ?? null) !== (options.parentSessionId ?? null)
-    ) {
-      return false;
-    }
-    if ((candidate.liveOnly ?? false) !== (options.liveOnly ?? false)) {
-      return false;
-    }
-    return (candidate.pageSize ?? 0) >= (options.pageSize ?? 0);
+    return (
+      entry.query.workspaceCwd === workspaceCwd &&
+      isCompatibleWorkspaceOptions(entry.query.options, options)
+    );
   }
 
   /**
@@ -2679,11 +2742,13 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: DaemonSessionListPageOptions,
     maxAgeMs: number,
+    routeKind?: SessionCatalogRouteKind,
   ): DaemonSessionListPage | undefined {
     const now = Date.now();
     let bestPage: DaemonSessionListPage | undefined;
     let bestUpdatedAt = -1;
     for (const entry of this.entries.values()) {
+      if (routeKind && entry.query.routeKind !== routeKind) continue;
       if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
         continue;
       }
@@ -2726,11 +2791,18 @@ export class SessionCatalogStore {
     options: DaemonSessionListPageOptions,
     maxAgeMs: number,
     signal?: AbortSignal,
+    routeKind?: SessionCatalogRouteKind,
   ): Promise<DaemonSessionListPage | undefined> {
-    const fresh = this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+    const fresh = this.getFreshWorkspacePage(
+      workspaceCwd,
+      options,
+      maxAgeMs,
+      routeKind,
+    );
     if (fresh !== undefined) return fresh;
     let pending: Promise<void> | undefined;
     for (const entry of this.entries.values()) {
+      if (routeKind && entry.query.routeKind !== routeKind) continue;
       if (!this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options)) {
         continue;
       }
@@ -2753,7 +2825,12 @@ export class SessionCatalogStore {
       });
     });
     if (signal?.aborted) return undefined;
-    return this.getFreshWorkspacePage(workspaceCwd, options, maxAgeMs);
+    return this.getFreshWorkspacePage(
+      workspaceCwd,
+      options,
+      maxAgeMs,
+      routeKind,
+    );
   }
 
   private removeVisibilityListener(): void {

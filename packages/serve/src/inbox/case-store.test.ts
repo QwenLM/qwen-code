@@ -42,7 +42,10 @@ beforeEach(() => {
   visible = true;
   store = open();
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(dir, { recursive: true, force: true });
+});
 const signal = {
   workspaceId: 'w',
   source: { repository: 'GitHub.com/Org/Repo', pr: 7 },
@@ -85,6 +88,25 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+it('orders recent cases by latest update for bounded context scans', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_767_225_600_000);
+  const older = store.ingest({ ...signal, workspaceId: 'w2' }).case;
+  vi.setSystemTime(1_767_225_602_000);
+  const newest = store.ingest({ ...signal, workspaceId: 'w' }).case;
+  vi.setSystemTime(1_767_225_601_000);
+  const middle = store.ingest({
+    ...signal,
+    event: { id: 'ci-8', version: '1' },
+    source: { repository: 'github.com/org/repo', pr: 8 },
+  }).case;
+  const ids = (options = {}) =>
+    store.list({ order: 'recent', ...options }).items.map((c) => c.id);
+  expect(ids()).toEqual([newest.id, middle.id, older.id]);
+  expect(ids({ workspaceId: 'w' })).toEqual([newest.id, middle.id]);
+  const page = store.list({ order: 'recent', limit: 1 });
+  expect(ids({ cursor: page.nextCursor, limit: 1 })).toEqual([middle.id]);
+});
 it('rekeys open case refs and seen versions without bumping the case revision', () => {
   const c = store.ingest(signal).case;
   expect(c.eventRefs).toEqual([signal.event]);

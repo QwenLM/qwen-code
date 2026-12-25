@@ -13,6 +13,12 @@ import type {
   ManagedRuntimeSkillImport,
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
+import type {
+  DaemonGitHubPullRequestFiles,
+  DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
 import type {
   ManagedMcpManagementCommand,
@@ -207,6 +213,8 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
+export type ManagedExternalReattachResult =
+  components['schemas']['ExternalReattachResult'];
 export type ManagedTurnCancelOperation =
   components['schemas']['WebShellCommandOperation'];
 
@@ -300,6 +308,7 @@ export interface ManagedAgentSessionSummary {
   sessionId: string;
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
+  prs?: DaemonSessionPrInfo[];
   approvalMode?: ManagedApprovalMode;
   initialApprovalMode?: ManagedApprovalMode;
   approvalRevision?: number;
@@ -580,6 +589,13 @@ export interface ManagedAgentProvider {
       turnId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionRecovery>;
+    confirmReattach?(
+      sessionId: string,
+      options: ManagedAgentCommandOptions & {
+        reason?: string;
+        requestId?: string;
+      },
+    ): Promise<ManagedExternalReattachResult>;
   };
   queryCancelOperation(
     sessionId: string,
@@ -953,6 +969,63 @@ export interface ManagedAgentProvider {
       worktreeId: string,
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
+  };
+  readonly githubPrs?: {
+    bindSessionPr(
+      request: {
+        sessionId: string;
+        ref?: string;
+        number?: number;
+        url?: string;
+        state?: 'open' | 'merged' | 'closed';
+        role?: 'author' | 'review' | 'watch';
+      },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    unbindSessionPr(
+      request: { sessionId: string; number: number; url?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    refreshSessionPrs(
+      sessionId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    listWorkspacePrs(
+      workspaceId: string,
+      query?: DaemonGitHubPullRequestsQuery,
+      cwdRelative?: string,
+    ): Promise<DaemonGitHubPullRequestList>;
+    listWorkspacePrFiles(
+      workspaceId: string,
+      prNumber: number,
+      options?: ManagedAgentRequestOptions,
+      cwdRelative?: string,
+    ): Promise<DaemonGitHubPullRequestFiles>;
+    getCredentialStatus(
+      workspaceId: string,
+      options?: ManagedAgentRequestOptions,
+    ): Promise<{
+      workspaceId: string;
+      configured: boolean;
+      source: 'workspace' | 'channel' | 'local_gh' | 'none';
+      host?: string | null;
+      localGhFallbackEnabled: boolean;
+    }>;
+    setCredential(
+      request: {
+        workspaceId: string;
+        token?: string;
+        host?: string;
+        clear?: boolean;
+      },
+      options?: ManagedAgentRequestOptions,
+    ): Promise<{
+      workspaceId: string;
+      configured: boolean;
+      source: 'workspace' | 'channel' | 'local_gh' | 'none';
+      host?: string | null;
+      localGhFallbackEnabled: boolean;
+    }>;
   };
   readonly modelHealth?: {
     query(
