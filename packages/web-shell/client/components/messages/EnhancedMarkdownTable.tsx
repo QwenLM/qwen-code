@@ -2423,6 +2423,7 @@ export function EnhancedTable({
   const scope = useTableSelectionReset(() => {
     stopDragging();
     setSelection(null);
+    setResizingColumn(null);
     setOpenFilterMenu(null);
     setColumnContextMenu(null);
     cellDialogFocusReturnRef.current = null;
@@ -4035,6 +4036,7 @@ export function EnhancedTable({
             onToggleFreezeFirstColumn={toggleFreezeFirstColumnFromMenu}
           />
           <DropdownMenu
+            key={`density:${scope ?? ''}`}
             modal={false}
             onOpenChange={(open) => focusToolbarMenu(open, 'density')}
           >
@@ -4088,6 +4090,7 @@ export function EnhancedTable({
             </DropdownMenuContent>
           </DropdownMenu>
           <CustomColumnsPopover
+            key={`columns:${scope ?? ''}`}
             headers={table.headers}
             columnOrder={columnOrder}
             hiddenColumns={hiddenColumns}
@@ -4130,6 +4133,7 @@ export function EnhancedTable({
             </Button>
           )}
           <DropdownMenu
+            key={`copy:${scope ?? ''}`}
             modal={false}
             onOpenChange={(open) => focusToolbarMenu(open, 'copy')}
           >
@@ -4575,7 +4579,7 @@ export function EnhancedTable({
           isLandscapeRotated
         }
         suppressedPointerRef={fullscreenClickPointerRef}
-        resetKey={`${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
+        resetKey={`${scope ?? ''}:${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
       />
       {freezeFirstColumn && frozenColumnShadowLeft !== null && (
         <div

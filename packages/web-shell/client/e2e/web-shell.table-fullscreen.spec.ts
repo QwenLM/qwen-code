@@ -405,6 +405,22 @@ test.describe('enhanced table fullscreen', () => {
     );
     await expect(firstCell).toHaveText('Item 80');
 
+    const menus = [
+      ['Table density', '[data-density-menu]'],
+      ['Copy', '[data-copy-menu]'],
+      ['Custom columns', '[data-slot="popover-content"]'],
+    ] as const;
+    for (const [button, menu] of menus) {
+      await table.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.locator(menu)).toBeVisible();
+      await page.goForward();
+      await expect(page.getByTestId('goals-page')).toBeVisible();
+      await expect(page.locator(menu)).toHaveCount(0);
+      await page.goBack();
+      await expect(table).toBeVisible();
+      await expect(firstCell).toHaveText('Item 80');
+    }
+
     await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
     await expect(
       page.getByRole('dialog', { name: 'Fullscreen' }),
