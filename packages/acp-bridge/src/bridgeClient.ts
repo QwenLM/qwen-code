@@ -1279,10 +1279,9 @@ export class BridgeClient implements Client {
     }
     let options = Array.isArray(params.options) ? params.options : [];
     const requestId = randomUUID();
+    const subSessionOptionId = 'execute_in_sub_session';
     let plan: PlanSubSession | undefined;
-    if (
-      options.some((option) => option.optionId === 'execute_in_sub_session')
-    ) {
+    if (options.some((option) => option.optionId === subSessionOptionId)) {
       if (
         this.onCreateSubSession &&
         this.mediator.policy !== 'consensus' &&
@@ -1300,7 +1299,7 @@ export class BridgeClient implements Client {
       }
       if (!plan)
         options = options.filter(
-          (option) => option.optionId !== 'execute_in_sub_session',
+          (option) => option.optionId !== subSessionOptionId,
         );
     }
     const allowedOptionIds = new Set(
@@ -1377,7 +1376,7 @@ export class BridgeClient implements Client {
       );
       if (
         resolution.kind === 'option' &&
-        resolution.optionId === 'execute_in_sub_session'
+        resolution.optionId === subSessionOptionId
       ) {
         if (
           !plan ||
