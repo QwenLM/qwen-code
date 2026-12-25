@@ -1,0 +1,441 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_INBOX_AGENT_SETTINGS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import {
+  cleanupApplyHarnessDirs,
+  createApplyHarness,
+  makePolicy,
+} from './manage-agent.apply.test-helper.js';
+
+afterEach(cleanupApplyHarnessDirs);
+
+function appendEpisode(
+  h: ReturnType<typeof createApplyHarness>,
+  id: string,
+  overrides: Record<string, unknown>,
+) {
+  h.episodeStore.append({
+    id,
+    source: 'live',
+    workspaceId: 'ws-a',
+    correlationKey: `corr-${id}`,
+    eventKind: 'pr_attention',
+    prSignals: ['failingCi'],
+    sessionOwnership: 'developer',
+    hadActiveWatch: false,
+    proposedAction: 'defer',
+    humanAction: 'accept',
+    outcome: 'completed',
+    summary: id,
+    recordedAt: h.state.nowMs - 2_000,
+    ...overrides,
+  });
+}
+
+describe('createInboxManageAgent - eighth review regressions', () => {
+  it('does not let a retained playbook mask losing create on a new PR', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.instructions = '';
+    h.state.settings.session = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+      allowCreate: true,
+      useWorktree: false,
+      strategy: 'new_per_case',
+    };
+    const policy = makePolicy({
+      id: 'p-dispatch',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      instructions: '',
+      mode: 'assist',
+      allowedActions: ['create_session', 'dispatch_playbook'],
+      allowedPlaybooks: ['maintain_pr'],
+    });
+    h.state.settings.policies = [structuredClone(policy)];
+    h.state.revision++;
+    const dropCreate = {
+      ...policy,
+      allowedActions: ['dispatch_playbook'],
+    };
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Drop create keep dispatch',
+          payload: { policy: dropCreate },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    for (let i = 1; i <= 4; i++) {
+      appendEpisode(h, `create-${i}`, {
+        sessionOwnership: 'developer',
+        proposedAction: 'create_session',
+        humanAction: 'accept',
+      });
+    }
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Drop create keep dispatch with samples',
+          payload: { policy: dropCreate },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(h.state.settings.policies[0]?.allowedActions).toEqual([
+      'create_session',
+      'dispatch_playbook',
+    ]);
+  });
+
+  it('keeps preview and confirmation aligned for archive-only edits', async () => {
+    const setup = () => {
+      const h = createApplyHarness();
+      h.episodeStore.clear('ws-a');
+      h.state.settings.instructions = '';
+      h.state.settings.session = {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        allowCreate: true,
+        useWorktree: false,
+        strategy: 'new_per_case',
+        archive: 'on_completion',
+      };
+      h.state.settings.policies = [
+        makePolicy({
+          id: 'p-archive-edit',
+          eventKinds: ['pr_attention'],
+          prSignals: ['failingCi'],
+          instructions: '',
+          allowedActions: ['create_session', 'archive_session'],
+          allowedPlaybooks: [],
+        }),
+      ];
+      h.state.revision++;
+      for (let i = 1; i <= 4; i++) {
+        appendEpisode(h, `reject-${i}`, {
+          sessionOwnership: 'developer',
+          proposedAction: 'create_session',
+          humanAction: 'reject',
+          outcome: 'escalated',
+          policyIds: ['p-archive-edit'],
+        });
+      }
+      return h;
+    };
+    const h = setup();
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const proposal = mined.created.find(
+      (p) =>
+        p.kind === 'tighten_policy' && p.targetPolicyId === 'p-archive-edit',
+    );
+    expect(proposal?.draftPolicy?.mode).toBe('observe');
+    expect(proposal?.draftPolicy?.allowedActions).toEqual([
+      'archive_session',
+      'create_session',
+    ]);
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      strategy: 'prefer_existing',
+    };
+    h.state.revision++;
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Archive only edit',
+        payload: {
+          proposalId: proposal!.id,
+          editedPolicy: { allowedActions: ['archive_session'] },
+        },
+      },
+      'ws-a',
+    );
+    expect(h.apply(preview).applied).toBe(true);
+    expect(h.state.settings.policies[0]?.allowedActions).toEqual([
+      'archive_session',
+    ]);
+
+    const hUpsert = setup();
+    await hUpsert.proposalService.mine({ workspaceIds: ['ws-a'] });
+    hUpsert.state.settings.session = {
+      ...hUpsert.state.settings.session,
+      strategy: 'prefer_existing',
+    };
+    hUpsert.state.revision++;
+    const upsertPreview = await hUpsert.propose(
+      {
+        kind: 'proposal',
+        operation: 'upsert_policy',
+        summary: 'Same edit through upsert',
+        payload: {
+          policy: {
+            ...hUpsert.state.settings.policies[0]!,
+            mode: 'observe',
+            allowedActions: ['archive_session'],
+          },
+        },
+      },
+      'ws-a',
+    );
+    expect(hUpsert.apply(upsertPreview).applied).toBe(true);
+  });
+
+  it('uses default-runtime strategy for disable, edit-disable and rollback checks', async () => {
+    const setup = async (
+      strategy: 'prefer_existing' | 'existing_only' | 'new_per_case',
+      withAccepted = false,
+    ) => {
+      const h = createApplyHarness();
+      h.episodeStore.clear('ws-a');
+      h.state.settings.instructions = '';
+      h.state.settings.session = {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        allowCreate: true,
+        useWorktree: false,
+        strategy: 'new_per_case',
+      };
+      h.state.settings.policies = [];
+      h.state.revision++;
+      let proposalId: string | undefined;
+      if (withAccepted) {
+        for (let i = 1; i <= 4; i++) {
+          appendEpisode(h, `a-${i}`, {
+            sessionOwnership: 'developer',
+            proposedAction: 'defer',
+            humanAction: 'accept',
+          });
+        }
+        const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+        const proposal = mined.created.find((p) => p.kind === 'create_policy');
+        proposalId = proposal!.id;
+        h.proposalService.decide(proposal!.id, {
+          choice: 'accept',
+          settingsRevision: h.state.revision,
+          expectedReplayId: proposal!.replaySummary.id!,
+        });
+      } else {
+        h.state.settings.policies = [
+          makePolicy({
+            id: 'p-a',
+            eventKinds: ['pr_attention'],
+            prSignals: ['failingCi'],
+            instructions: '',
+            allowedActions: ['defer'],
+            allowedPlaybooks: [],
+          }),
+        ];
+        h.state.revision++;
+      }
+      h.state.settings.policies.push(
+        makePolicy({
+          id: 'p-b',
+          eventKinds: ['pr_attention'],
+          prSignals: ['failingCi'],
+          instructions: '',
+          allowedActions: ['defer', 'create_session'],
+          allowedPlaybooks: [],
+        }),
+      );
+      h.state.settings.session = {
+        ...h.state.settings.session,
+        strategy,
+      };
+      h.state.revision++;
+      return { h, proposalId };
+    };
+    for (const strategy of ['prefer_existing', 'existing_only'] as const) {
+      const { h } = await setup(strategy);
+      const disable = await h.propose(
+        {
+          kind: 'proposal',
+          operation: 'disable_policy',
+          summary: 'Disable A',
+          payload: { policyId: 'p-a' },
+        },
+        'ws-a',
+      );
+      expect(h.apply(disable).applied).toBe(true);
+    }
+    const { h: hEdit } = await setup('prefer_existing');
+    expect(
+      hEdit.apply(
+        await hEdit.propose(
+          {
+            kind: 'proposal',
+            operation: 'upsert_policy',
+            summary: 'Edit disable A',
+            payload: {
+              policy: {
+                ...hEdit.state.settings.policies[0]!,
+                enabled: false,
+              },
+            },
+          },
+          'ws-a',
+        ),
+      ).applied,
+    ).toBe(true);
+    const { h: hRollback, proposalId } = await setup('prefer_existing', true);
+    expect(
+      hRollback.apply(
+        await hRollback.propose(
+          {
+            kind: 'proposal',
+            operation: 'rollback_policy',
+            summary: 'Rollback A',
+            payload: { proposalId },
+          },
+          'ws-a',
+        ),
+      ).applied,
+    ).toBe(true);
+    const { h: hNew } = await setup('new_per_case');
+    await expect(
+      hNew.propose(
+        {
+          kind: 'proposal',
+          operation: 'disable_policy',
+          summary: 'Disable A under new_per_case',
+          payload: { policyId: 'p-a' },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('rejects direct rollback restoring create under existing_only', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.instructions = '';
+    h.state.settings.session = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+      allowCreate: true,
+      useWorktree: false,
+      strategy: 'new_per_case',
+    };
+    const policy = makePolicy({
+      id: 'p-create-rollback',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      instructions: '',
+      allowedActions: ['create_session'],
+      allowedPlaybooks: [],
+    });
+    h.state.settings.policies = [structuredClone(policy)];
+    h.state.revision++;
+    for (let i = 1; i <= 4; i++) {
+      appendEpisode(h, `defer-${i}`, {
+        proposedAction: 'defer',
+        humanAction: 'accept',
+      });
+    }
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const update = mined.created.find(
+      (p) =>
+        p.kind === 'update_policy' && p.targetPolicyId === 'p-create-rollback',
+    );
+    expect(update?.draftPolicy?.allowedActions).toEqual([
+      'create_session',
+      'defer',
+    ]);
+    const accepted = h.proposalService.decide(update!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+      expectedReplayId: update!.replaySummary.id!,
+    });
+    expect(accepted.proposal.status).toBe('accepted');
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      strategy: 'existing_only',
+    };
+    h.state.revision++;
+    expect(() =>
+      h.proposalService.rollback(update!.id, {
+        settingsRevision: h.state.revision,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(h.state.settings.policies[0]?.allowedActions).toEqual([
+      'create_session',
+      'defer',
+    ]);
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'rollback_policy',
+          summary: 'Manage rollback under existing_only',
+          payload: { proposalId: update!.id },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('rejects tightening into an event kind whose effective intersection is empty', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.instructions = '';
+    const a = makePolicy({
+      id: 'p-a-events',
+      eventKinds: ['turn_completed', 'sub_session_completed'],
+      prSignals: undefined,
+      instructions: '',
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const b = makePolicy({
+      id: 'p-b-events',
+      eventKinds: ['sub_session_completed', 'turn_errored'],
+      prSignals: undefined,
+      instructions: '',
+      allowedActions: ['escalate_human'],
+      allowedPlaybooks: [],
+    });
+    h.state.settings.policies = [structuredClone(a), structuredClone(b)];
+    h.state.revision++;
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Keep dead shared event',
+          payload: {
+            policy: { ...a, eventKinds: ['sub_session_completed'] },
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'New dead shared event rule',
+          payload: {
+            policy: {
+              ...a,
+              id: 'p-new-events',
+              eventKinds: ['sub_session_completed'],
+            },
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(h.state.settings.policies[0]?.eventKinds).toEqual([
+      'turn_completed',
+      'sub_session_completed',
+    ]);
+  });
+});

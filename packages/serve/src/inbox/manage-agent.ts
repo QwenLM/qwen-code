@@ -403,7 +403,8 @@ const isActionSupported = (action: string, cur: InboxAgentSettings) =>
   (action === 'create_session' &&
     cur.executionModelServiceId === undefined &&
     cur.session.allowCreate &&
-    !cur.session.useWorktree);
+    !cur.session.useWorktree &&
+    (cur.session.strategy ?? 'prefer_existing') !== 'existing_only');
 
 function assertEnableReady(
   view: SettingsView,
@@ -551,7 +552,7 @@ function assertDisableNoEscalation(
   cur: InboxAgentSettings,
   workspaceId: string,
 ): void {
-  if (hasDisableEscalation(cur, workspaceId, policy)) {
+  if (hasDisableEscalation(cur, workspaceId, policy, true)) {
     throw new InboxManageError(
       403,
       'Disabling policy would broaden effective access',
@@ -2093,6 +2094,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             const result = deps.proposalService.rollback(
               plan.targetProposalId,
               { settingsRevision },
+              { requireDefaultRuntime: true },
             );
             return applied(result.settingsView, result.proposal);
           }
@@ -2179,14 +2181,18 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               unavail(experienceReplayId);
               expectedReplayId = experienceReplayId;
             }
-            const result = deps.proposalService.decide(plan.targetProposalId, {
-              settingsRevision,
-              choice: 'accept',
-              expectedReplayId,
-              ...(plan.editedPolicy
-                ? { editedPolicy: structuredClone(plan.editedPolicy) }
-                : {}),
-            });
+            const result = deps.proposalService.decide(
+              plan.targetProposalId,
+              {
+                settingsRevision,
+                choice: 'accept',
+                expectedReplayId,
+                ...(plan.editedPolicy
+                  ? { editedPolicy: structuredClone(plan.editedPolicy) }
+                  : {}),
+              },
+              { requireDefaultRuntime: true },
+            );
             return applied(result.settingsView, result.proposal);
           }
           case 'dismiss_proposal': {

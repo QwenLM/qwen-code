@@ -590,10 +590,15 @@ export function assertDraftPolicyNoEscalation(
   const draftInactive = !d.enabled || d.mode === 'off';
   for (const a of d.allowedActions) {
     const settingsDependent = a === 'create_session' || a === 'archive_session';
+    const createStrategyAllowed =
+      a !== 'create_session' ||
+      (cur.session.strategy ?? 'prefer_existing') !== 'existing_only' ||
+      (episodes === undefined && requireEffectiveActions);
     const currentlySupported =
       a === 'archive_session'
         ? cur.session.archive === 'on_completion'
         : isActionSupported(a, cur, d.allowedPlaybooks) &&
+          createStrategyAllowed &&
           (!requireDefaultRuntime ||
             a !== 'create_session' ||
             (cur.session.strategy ?? 'prefer_existing') === 'new_per_case');
@@ -644,7 +649,7 @@ export function assertDraftPolicyNoEscalation(
   if (
     t &&
     (kind === 'tighten_policy' || kind === 'update_policy') &&
-    hasEffectiveAccessEscalation(kind, cur, ws, t, d)
+    hasEffectiveAccessEscalation(kind, cur, ws, t, d, requireDefaultRuntime)
   )
     throw new InboxProposalError(403, 'Draft policy cannot broaden access');
   const policies =
@@ -824,11 +829,22 @@ export function buildTightenCandidate(
         currentSettings: settings,
         isWorkspaceVisible,
         targetPolicy: policy,
+        episodes,
       });
+      const tightenSettings: InboxAgentSettings = {
+        ...plannedSettings,
+        policies: plannedSettings.policies.some(
+          (planned) => planned.id === policy.id,
+        )
+          ? plannedSettings.policies.map((planned) =>
+              planned.id === policy.id ? policy : planned,
+            )
+          : [...plannedSettings.policies, policy],
+      };
       if (
         !candidatePolicyActionsAreEffective(
           'tighten_policy',
-          plannedSettings,
+          tightenSettings,
           g.workspaceId,
           draftPolicy,
           policy,

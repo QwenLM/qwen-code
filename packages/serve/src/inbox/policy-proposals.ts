@@ -406,11 +406,12 @@ function collectWorkspaceCandidates(
     .sort((a, b) => cmp(a.id, b.id));
   const baseExistingIds = new Set(existingPolicyIds);
   const excludedFps = new Set<string>();
+  const knownTightenTargets = new Set(lockedTightenIds);
   // Final revalidation drops must not influence earlier tightening choices.
   for (let pass = 0; pass < 16; pass++) {
     const out: CandidateEntry[] = [];
     const passExistingIds = new Set(baseExistingIds);
-    const tightenLocked = new Set(lockedTightenIds);
+    const tightenLocked = new Set(knownTightenTargets);
     const plannedSettings: InboxAgentSettings = {
       ...settings,
       policies: structuredClone([...plannedPolicies]),
@@ -478,8 +479,10 @@ function collectWorkspaceCandidates(
             !dismissedFps.has(proposalFingerprint(tightenDraft))
           ) {
             planPolicyUpdate(tightenDraft.draftPolicy);
-            if (tightenDraft.targetPolicyId)
+            if (tightenDraft.targetPolicyId) {
               tightenLocked.add(tightenDraft.targetPolicyId);
+              knownTightenTargets.add(tightenDraft.targetPolicyId);
+            }
           }
           emitted = true;
         }
@@ -1474,7 +1477,11 @@ export function createInboxPolicyProposalService(
       }
       return { created: [], skippedExisting: 0 };
     },
-    decide(rawId: string, rawRequest: unknown): InboxProposalDecideResult {
+    decide(
+      rawId: string,
+      rawRequest: unknown,
+      options?: { requireDefaultRuntime?: boolean },
+    ): InboxProposalDecideResult {
       const req = parseOrThrow(
         inboxProposalDecideRequestSchema,
         rawRequest,
@@ -1664,6 +1671,7 @@ export function createInboxPolicyProposalService(
         isWorkspaceVisible: deps.isWorkspaceVisible,
         targetPolicy: previousPolicy ?? undefined,
         episodes: validationEpisodes,
+        requireDefaultRuntime: options?.requireDefaultRuntime === true,
       });
       const nextSettings: InboxAgentSettings = {
         ...cfg,
@@ -1735,7 +1743,11 @@ export function createInboxPolicyProposalService(
           }),
       );
     },
-    rollback(rawId: string, rawRequest: unknown): InboxProposalRollbackResult {
+    rollback(
+      rawId: string,
+      rawRequest: unknown,
+      options?: { requireDefaultRuntime?: boolean },
+    ): InboxProposalRollbackResult {
       const req = parseOrThrow(
         inboxProposalRollbackRequestSchema,
         rawRequest,
@@ -1779,7 +1791,14 @@ export function createInboxPolicyProposalService(
       }
       if (prev === null) {
         for (const ws of live.workspaceIds) {
-          if (hasDisableEscalation(cfg, ws, live)) {
+          if (
+            hasDisableEscalation(
+              cfg,
+              ws,
+              live,
+              options?.requireDefaultRuntime === true,
+            )
+          ) {
             throw new InboxProposalError(
               403,
               'Disabling policy would broaden effective access',
@@ -1797,6 +1816,7 @@ export function createInboxPolicyProposalService(
             targetPolicy: live,
             retainedPolicy: prev,
             requireEffectiveActions: false,
+            requireDefaultRuntime: options?.requireDefaultRuntime === true,
           });
         }
       }
