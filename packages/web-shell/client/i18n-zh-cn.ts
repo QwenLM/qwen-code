@@ -37,6 +37,7 @@ import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
@@ -2084,7 +2085,7 @@ export const ZH: Messages = {
   'daemon.usage.loading': '加载用量中…',
   'daemon.usage.failed': '加载用量失败',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 天',
   'daemon.usage.rangeWordMonth': '30 天',
@@ -5944,6 +5945,7 @@ export const ZH: Messages = {
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
+  ...WORKING_FOLD_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
