@@ -62,6 +62,7 @@ const debugLogger = createDebugLogger('HOSTED_SESSION_IMPORT');
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const DEFAULT_DETERMINISTIC_FALLBACK_TIMESTAMP_MS = Date.UTC(2026, 0, 1);
+const MAX_DATE_EPOCH_MS = 8_640_000_000_000_000;
 const MAX_IMPORT_SOURCE_BYTES = 1024 * 1024 * 1024;
 const MAX_IMPORT_HOT_TURNS_CAP = 2_000;
 const MAX_IMPORT_PUBLIC_BATCH_TURNS_CAP = 500;
@@ -530,6 +531,7 @@ function parseStartRequest(
   const createdAtMs = optionalNonNegativeInt(
     rawSessionConfig['createdAtMs'],
     'sessionConfig.createdAtMs',
+    MAX_DATE_EPOCH_MS,
   );
   let definition: Record<string, unknown> | undefined;
   if (rawSessionConfig['definition'] !== undefined) {
@@ -702,6 +704,17 @@ function safeFailureCode(
     : fallback;
 }
 
+function isRetryableHttpStatus(status: number): boolean {
+  return (
+    status < 400 ||
+    status === 408 ||
+    status === 409 ||
+    status === 425 ||
+    status === 429 ||
+    status >= 500
+  );
+}
+
 function classifyFailureCode(cause: unknown): {
   readonly failureCode: string;
   readonly retryable: boolean;
@@ -715,7 +728,7 @@ function classifyFailureCode(cause: unknown): {
         cause.remoteCode,
         'hosted_session_import_http_error',
       ),
-      retryable: true,
+      retryable: isRetryableHttpStatus(cause.status),
     };
   }
   if (cause instanceof ManagedSessionStoreHttpError) {
@@ -724,7 +737,7 @@ function classifyFailureCode(cause: unknown): {
         cause.remoteCode,
         'managed_session_store_error',
       ),
-      retryable: true,
+      retryable: isRetryableHttpStatus(cause.status),
     };
   }
   return { failureCode: 'hosted_session_import_failed', retryable: true };
@@ -813,6 +826,8 @@ export function registerHostedSessionImport(
   const heartbeatIntervalMs =
     options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const activeJobs = new Map<string, ActiveImportJob>();
+  const activeDistinctScopes = (): number =>
+    new Set([...activeJobs.values()].map((job) => job.scopeKey)).size;
   // Bounded FIFO tombstones prevent a post-completion redelivery of the same
   // (scope, claimGeneration) from reopening the sealed session.
   const completedGenerations = new Map<string, number>();
@@ -1322,12 +1337,9 @@ export function registerHostedSessionImport(
         res.status(409).json({ code: 'hosted_harness_quiescing' });
         return;
       }
-      const activeDistinctImports = new Set(
-        [...activeJobs.values()].map((job) => job.scopeKey),
-      ).size;
       if (
         sameImportJobs.length === 0 &&
-        activeDistinctImports >= maxConcurrentImports
+        activeDistinctScopes() >= maxConcurrentImports
       ) {
         res.status(503).json({ code: 'hosted_session_import_busy' });
         return;
@@ -1382,7 +1394,7 @@ export function registerHostedSessionImport(
   const freeSlots = (): number =>
     closed || !lifecycle.accepting()
       ? 0
-      : Math.max(0, maxConcurrentImports - activeJobs.size);
+      : Math.max(0, maxConcurrentImports - activeDistinctScopes());
 
   const close = async (): Promise<void> => {
     closed = true;

@@ -92,6 +92,16 @@ describe('Hosted Harness JSONL session import worker', () => {
       }),
     );
     expect(hugeLineLimit.status).toBe(400);
+    const invalidDateMs = await postStart(
+      app,
+      makeStartBody(data, {
+        sessionConfig: {
+          cwd: '/workspace',
+          createdAtMs: 9_000_000_000_000_000,
+        },
+      }),
+    );
+    expect(invalidDateMs.status).toBe(400);
 
     // Path traversal on internalSourcePath → 400.
     const escapingPath = await postStart(
@@ -183,13 +193,26 @@ describe('Hosted Harness JSONL session import worker', () => {
     expect(controller.freeSlots()).toBe(1);
     expect(activeOperations()).toBe(0);
 
-    // Post-completion redelivery of same (scope, importId, claimGeneration)
-    // deduplicates via tombstone without re-running or re-sealing.
+    // Post-completion tombstone three-way check: equal deduplicates (202),
+    // strictly newer re-runs and seals, and older is fenced with 409.
     const postCompleteDup = await postStart(app, makeStartBody(data));
     expect(postCompleteDup.status).toBe(202);
     expect(postCompleteDup.body.deduplicated).toBe(true);
     expect(backend.completions).toHaveLength(1);
     expect(backend.sealCount).toBe(1);
+
+    const postCompleteNewer = await postStart(
+      app,
+      makeStartBody(data, { claimGeneration: 2 }),
+    );
+    expect(postCompleteNewer.status).toBe(202);
+    expect(postCompleteNewer.body.deduplicated).toBeUndefined();
+    await vi.waitFor(() => expect(backend.completions).toHaveLength(2));
+    expect(backend.sealCount).toBe(2);
+
+    const postCompleteStale = await postStart(app, makeStartBody(data));
+    expect(postCompleteStale.status).toBe(409);
+    expect(postCompleteStale.body.code).toBe('import_claim_superseded');
 
     // insecureOrigin matching origin is admitted; mismatched HTTP store/source are 400.
     const originBackend = new FakeImportBackend(data);
@@ -670,6 +693,43 @@ describe('Hosted Harness JSONL session import worker', () => {
     await vi.waitFor(() => expect(samePodBackend.completions).toHaveLength(1));
     expect(samePodBackend.completions[0]!['claimGeneration']).toBe(2);
     expect(samePodBackend.failures).toHaveLength(0);
+
+    // During a supersede handoff at capacity=2, freeSlots() counts distinct scopes.
+    const slotBackend = new FakeImportBackend(data);
+    let slotGen1Hit!: () => void;
+    let releaseSlotGen1!: () => void;
+    const slotGen1Reached = new Promise<void>((resolve) => {
+      slotGen1Hit = resolve;
+    });
+    const slotGen1Gate = new Promise<void>((resolve) => {
+      releaseSlotGen1 = resolve;
+    });
+    slotBackend.commitTransactionHook = async () => {
+      slotGen1Hit();
+      await slotGen1Gate;
+      return undefined;
+    };
+    const slotHarness = createTestHarnessApp(slotBackend, controllers, {
+      maxConcurrentImports: 2,
+    });
+    expect((await postStart(slotHarness.app, makeStartBody(data))).status).toBe(
+      202,
+    );
+    await slotGen1Reached;
+    expect(
+      (
+        await postStart(
+          slotHarness.app,
+          makeStartBody(data, { claimGeneration: 2 }),
+        )
+      ).status,
+    ).toBe(202);
+    expect(slotHarness.controller.activeCount()).toBe(2);
+    expect(slotHarness.controller.freeSlots()).toBe(1);
+    slotBackend.commitTransactionHook = undefined;
+    releaseSlotGen1();
+    await vi.waitFor(() => expect(slotBackend.completions).toHaveLength(1));
+    expect(slotBackend.completions[0]!['claimGeneration']).toBe(2);
   });
 
   it('reports deterministic non-retryable ManagedSessionJsonlImportError failures', async () => {
@@ -728,6 +788,23 @@ describe('Hosted Harness JSONL session import worker', () => {
       retryable: true,
     });
     expect(transientBackend.completions).toHaveLength(0);
+
+    // Deterministic 4xx HTTP refusal reports retryable: false.
+    const clientErrBackend = new FakeImportBackend(data);
+    clientErrBackend.publicBatchHandler = () =>
+      jsonResponse({ code: 'invalid_projected_batch' }, 400);
+    const clientErrHarness = createTestHarnessApp(
+      clientErrBackend,
+      controllers,
+    );
+    expect(
+      (await postStart(clientErrHarness.app, makeStartBody(data))).status,
+    ).toBe(202);
+    await vi.waitFor(() => expect(clientErrBackend.failures).toHaveLength(1));
+    expect(clientErrBackend.failures[0]).toMatchObject({
+      failureCode: 'invalid_projected_batch',
+      retryable: false,
+    });
   });
 
   it('enforces byte-source integrity guards, transient retries, and presigned-host isolation', async () => {

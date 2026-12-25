@@ -224,12 +224,64 @@ function buildAuthHeaders(auth: {
   return headers;
 }
 
+function createTimeoutError(message: string): Error {
+  const error = new Error(message);
+  error.name = 'TimeoutError';
+  return error;
+}
+
 function combineSignals(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+  signal?: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  signal?.throwIfAborted();
+  return new Promise<ReadableStreamReadResult<Uint8Array>>(
+    (resolve, reject) => {
+      let settled = false;
+      const finish = (callback: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        callback();
+      };
+      const onAbort = (): void => {
+        finish(() => {
+          const reason = signal?.reason;
+          if (reason instanceof Error) {
+            reject(reason);
+            return;
+          }
+          const abortError = new Error('The operation was aborted.');
+          abortError.name = 'AbortError';
+          reject(abortError);
+        });
+      };
+      const timer = setTimeout(() => {
+        finish(() => {
+          reject(
+            createTimeoutError(
+              `Import source stream stalled for ${idleTimeoutMs}ms.`,
+            ),
+          );
+        });
+      }, idleTimeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      reader.read().then(
+        (result) => finish(() => resolve(result)),
+        (error) => finish(() => reject(error)),
+      );
+    },
+  );
 }
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -340,12 +392,30 @@ export function createHostedSessionImportByteSource(
     if (range !== undefined) {
       headers['range'] = `bytes=${range.start}-${range.end}`;
     }
-    const response = await fetchFn(url.toString(), {
-      method: 'GET',
-      headers,
-      redirect: 'error',
-      signal: combineSignals(options.signal, timeoutMs),
-    });
+    // Apply timeoutMs only while waiting for response headers so large active
+    // streaming bodies (e.g. 1 GiB Pass 1) are not torn down mid-transfer;
+    // mid-body stalls are bounded per chunk in openStream.
+    const headerTimeout = new AbortController();
+    const headerTimer = setTimeout(() => {
+      headerTimeout.abort(
+        createTimeoutError(
+          `${route} response headers timed out after ${timeoutMs}ms.`,
+        ),
+      );
+    }, timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchFn(url.toString(), {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: options.signal
+          ? AbortSignal.any([options.signal, headerTimeout.signal])
+          : headerTimeout.signal,
+      });
+    } finally {
+      clearTimeout(headerTimer);
+    }
     if (response.status === 206) {
       if (range === undefined) {
         await response.body?.cancel().catch(() => undefined);
@@ -360,6 +430,9 @@ export function createHostedSessionImportByteSource(
       const match = CONTENT_RANGE_PATTERN.exec(contentRange.trim());
       const rangeStart = match ? Number(match[1]) : Number.NaN;
       const rangeEnd = match ? Number(match[2]) : Number.NaN;
+      const declaredTotal =
+        match && match[3] !== '*' ? Number(match[3]) : undefined;
+      const expectedEnd = Math.min(range.end, options.byteLength - 1);
       if (
         !match ||
         rangeStart !== range.start ||
@@ -372,6 +445,18 @@ export function createHostedSessionImportByteSource(
           'invalid_content_range',
           route,
           `${route} returned an unexpected Content-Range header.`,
+        );
+      }
+      if (
+        (declaredTotal !== undefined && declaredTotal !== options.byteLength) ||
+        rangeEnd < expectedEnd
+      ) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new HostedSessionImportHttpError(
+          502,
+          'source_length_mismatch',
+          route,
+          `${route} returned a truncated Content-Range (${contentRange.trim()}) for declared size ${options.byteLength}.`,
         );
       }
       return {
@@ -393,7 +478,7 @@ export function createHostedSessionImportByteSource(
         response,
         expectedMaxBytes:
           range !== undefined
-            ? range.end - range.start + 1
+            ? Math.min(range.end, options.byteLength - 1) - range.start + 1
             : options.byteLength,
       };
     }
@@ -432,14 +517,30 @@ export function createHostedSessionImportByteSource(
     readonly end: number;
   }): AsyncGenerator<Uint8Array> {
     options.signal?.throwIfAborted();
-    if (range !== undefined && range.end < range.start) {
+    if (range !== undefined && (range.start < 0 || range.end < range.start)) {
       return;
     }
     if (range === undefined && options.byteLength === 0) {
       return;
     }
+    if (range !== undefined && range.start >= options.byteLength) {
+      throw new HostedSessionImportHttpError(
+        502,
+        'source_length_mismatch',
+        'GET session-import/source',
+        `Requested range start (${range.start}) exceeds declared byte length (${options.byteLength}).`,
+      );
+    }
     const { response, expectedMaxBytes } = await openWithFallback(range);
     if (!response.body) {
+      if (expectedMaxBytes > 0) {
+        throw new HostedSessionImportHttpError(
+          502,
+          'source_length_mismatch',
+          'GET session-import/source',
+          `Import source returned an empty body (expected ${expectedMaxBytes} bytes).`,
+        );
+      }
       return;
     }
     const reader = response.body.getReader();
@@ -447,7 +548,11 @@ export function createHostedSessionImportByteSource(
     try {
       for (;;) {
         options.signal?.throwIfAborted();
-        const { done, value } = await reader.read();
+        const { done, value } = await readChunkWithIdleTimeout(
+          reader,
+          timeoutMs,
+          options.signal,
+        );
         if (done) break;
         if (!value || value.byteLength === 0) continue;
         if (range !== undefined && response.status === 200) {
@@ -478,6 +583,14 @@ export function createHostedSessionImportByteSource(
         }
         yield value;
       }
+      if (yielded !== expectedMaxBytes) {
+        throw new HostedSessionImportHttpError(
+          502,
+          'source_length_mismatch',
+          'GET session-import/source',
+          `Import source ended early after ${yielded} bytes (expected ${expectedMaxBytes}).`,
+        );
+      }
     } finally {
       await reader.cancel().catch(() => undefined);
       reader.releaseLock();
@@ -487,7 +600,16 @@ export function createHostedSessionImportByteSource(
   async function readRange(start: number, length: number): Promise<Buffer> {
     options.signal?.throwIfAborted();
     if (length <= 0) return Buffer.alloc(0);
+    if (start < 0 || start >= options.byteLength) {
+      throw new HostedSessionImportHttpError(
+        502,
+        'source_length_mismatch',
+        'GET session-import/source',
+        `Requested range start (${start}) is outside declared byte length (${options.byteLength}).`,
+      );
+    }
     const range = { start, end: start + length - 1 };
+    const expectedBytes = Math.min(length, options.byteLength - start);
     return withTransientRetries(
       async () => {
         const chunks: Buffer[] = [];
@@ -497,6 +619,14 @@ export function createHostedSessionImportByteSource(
             Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength),
           );
           total += chunk.byteLength;
+        }
+        if (total !== expectedBytes) {
+          throw new HostedSessionImportHttpError(
+            502,
+            'source_length_mismatch',
+            'GET session-import/source',
+            `Import source range read returned ${total} bytes (expected ${expectedBytes}).`,
+          );
         }
         return concatChunks(chunks, total);
       },
