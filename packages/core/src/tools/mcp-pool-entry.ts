@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrorMessage } from '../utils/errors.js';
 import {
   addMCPStatusChangeListener,
   MCPServerStatus,
@@ -17,7 +18,10 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
-import { redactMcpServerError } from './mcp-status.js';
+import {
+  recordMCPServerLastError,
+  redactMcpServerError,
+} from './mcp-status.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -539,6 +543,9 @@ export class PoolEntry {
       handleStatusChange(status);
     };
     addMCPStatusChangeListener(this.statusChangeListener);
+    // While it connects, the pool writes the status of the name: the client
+    // does not know of another connection that works.
+    this.client.muteStatus?.(true);
     // An idle client still needs to notify the pool when its transport dies.
     this.unsubscribeTransportStatus = this.client.onTransportStatusChange?.(
       (status) => {
@@ -649,8 +656,19 @@ export class PoolEntry {
     this.resourcesSnapshot = initialResources;
     this.state = 'active';
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(false);
     this.updateGlobalStatus();
     this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
+  }
+
+  /** Keep why connecting failed, which the muted client does not record. */
+  recordError(error: unknown): void {
+    if (this.speaksForName) {
+      recordMCPServerLastError(
+        this.serverName,
+        getErrorMessage(this.client.getLastTransportError() ?? error),
+      );
+    }
   }
 
   /** A new listing after the server reported a change to its tools. */
@@ -701,7 +719,7 @@ export class PoolEntry {
     if (this.state === 'draining') this.state = 'active';
     if (this.idle) {
       this.idle = false;
-      this.client.muteStatus?.(false);
+      this.client.muteStatus?.(this.restarting);
       this.updateGlobalStatus();
     }
     return lease;
@@ -1062,6 +1080,10 @@ export class PoolEntry {
     }
     const oldGen = this._generation;
     this._generation += 1;
+    this.client.muteStatus?.(true);
+    this.localStatus = MCPServerStatus.CONNECTING;
+    this.suppressNextStatusEcho = this.speaksForName;
+    this.updateGlobalStatus();
     this.emit({
       kind: 'disconnected',
       serverName: this.serverName,
@@ -1131,6 +1153,7 @@ export class PoolEntry {
       // targets the NEW transport's pid (the OLD transport was
       // already disconnected pre-attempt). Best-effort; per-pid
       // failures tolerated by sigtermPids inside the helper.
+      this.recordError(err);
       await this.sweepAndDisconnect('restart_failed');
       this.state = 'failed';
       this.localStatus = MCPServerStatus.DISCONNECTED;
@@ -1259,6 +1282,7 @@ export class PoolEntry {
       }
     }
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(!this.speaksForName);
     this.suppressNextStatusEcho = true;
     this.updateGlobalStatus();
     this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
