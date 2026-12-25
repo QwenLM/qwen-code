@@ -483,7 +483,7 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
 
   it('keeps a request that was too short under the flat estimate as well', async () => {
     // 31 000 tokens of text beside the 4K image: 168 tokens of room under
-    // the flat estimate, −1 882 now. The request was too short before the
+    // the flat estimate, −2 282 now. The request was too short before the
     // charge grew, so the image is not what made it so and goes out with it.
     useImageModel();
 
@@ -535,6 +535,51 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
       false,
     ]);
     expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
+  });
+
+  it('replaces an image nested in a tool result the same way', async () => {
+    // Tool results carry their media on `functionResponse.parts` — a
+    // `read_file` screenshot, say. 28 568 tokens of text beside one 4K PNG
+    // there leave 134 tokens of room, 2 584 under the flat estimate.
+    useImageModel();
+    mockGenerateContent.mockResolvedValue(createMockTextResponse('ok'));
+
+    await client.generateText({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'x'.repeat(28_568 * 4) },
+            {
+              functionResponse: {
+                id: 'fr1',
+                name: 'read_file',
+                response: { output: '' },
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: 'image/png',
+                      data: fourK.toString('base64'),
+                    },
+                  },
+                ],
+              },
+            } as unknown as Part,
+          ],
+        },
+      ],
+      model: 'deepseek-r1',
+      abortSignal: abortController.signal,
+      promptId: 'p',
+    });
+
+    // ceil((28 568 × 4 + 18 + 64) / 4) = 28 589 tokens; the 64 is the
+    // wrapper's fixed cost.
+    expect(sentBudget()).toBe(32_768 - 28_589);
+    const nested = sentParts()[1]?.functionResponse as
+      | { parts?: Part[] }
+      | undefined;
+    expect(nested?.parts).toEqual([{ text: '[image: image/png]' }]);
   });
 
   it('does the same for a thinking request the image leaves no legal split', async () => {

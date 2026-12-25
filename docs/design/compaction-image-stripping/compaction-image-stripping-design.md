@@ -96,10 +96,13 @@ They are now measured by `estimateContentChars` /
   image attached to a tool result is therefore not billed by its base64
   length.
 
-Only the compaction side-query's transport guard
-(`baseLlmClient.ts`) passes `imageTokenFloor` so this estimate applies
-`max(resolution, floor)`; every other consumer (the gate, `/context`,
-the send-layer clamp) bills the pure resolution charge. There is no
+Only the side-query transport guard (`baseLlmClient.ts`) passes
+`imageTokenFloor`, so this estimate applies `max(resolution, floor)`
+there. That guard measures the side queries that set no output limit of
+their own, `/summary` among them; the compaction request carries its own
+budget and returns before the measurement. Every other consumer (the
+gate, `/context`, the send-layer clamp) bills the pure resolution
+charge. There is no
 split-point algorithm at this head — the original draft's
 `findCompressSplitPoint` / precomputed-`charCounts` accounting was not
 part of the shipped slice; consumers call these helpers directly.
@@ -109,7 +112,9 @@ answer — the measured room is below 256 tokens, or too small to share
 with a reasoning budget — and only when an image priced above the flat
 estimate is what made it so. A ceiling that still fits in the room is
 honoured first: the request then goes as it stands, with the ceiling
-stated on it. The base priced every image at that estimate; a request
+stated on it. A caller that asked for reasoning gets no such statement —
+half a ceiling that small is under the 1 024 a reasoning budget needs — and
+its request goes as it did before. The base priced every image at that estimate; a request
 that was too short under that pricing as well, and an image still priced
 at it, are not this change's to alter and go out as built. Otherwise each
 image priced above the estimate is replaced by its `[image: <mime>]`
@@ -187,9 +192,10 @@ at a flat minimum charge far more (Gemini: 258 for any image up to
 bound in tiles cannot express this — one tile is already 1 token — so
 the floor is stated in tokens. Where the consumers apply the flat
 estimate on top differs, and that split is the honest statement: only
-the compaction side-query's transport guard applies
-`max(resolution, floor)` (a 4K image still bills its full resolution
-charge there); the gate, `/context`, and the send-layer clamp bill the
+the side-query transport guard applies
+`max(resolution, floor)` — for the side queries that set no output limit
+of their own, not for the compaction request, which carries its own
+budget (a 4K image still bills its full resolution charge there); the gate, `/context`, and the send-layer clamp bill the
 resolution charge with its 258-token minimum and nothing more. Animated
 payloads (any GIF, APNG, animated WebP) and unparseable binaries keep
 the flat `imageTokenEstimate` until frame counting lands
