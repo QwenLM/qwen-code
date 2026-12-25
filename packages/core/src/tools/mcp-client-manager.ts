@@ -690,17 +690,6 @@ export class McpClientManager {
   }
 
   /**
-   * single release path for
-   * `reservedSlots`. Delete + re-evaluate hysteresis on every
-   * downward mutation so re-arming through the 37.5% boundary
-   * happens whether the release came from operator
-   * `disconnectServer`, config-driven `removeServer`, discovery
-   * timeout cleanup, or a connect-failure catch block.
-   *
-   * Returns `true` when the name was actually held (parity with
-   * `Set.delete`'s return); idempotent on already-released names.
-   */
-  /**
    * Drop this session's own client for `name`, and with it the workspace
    * slot the client held. Every removal goes through here, so a slot never
    * outlives its client.
@@ -759,6 +748,17 @@ export class McpClientManager {
     )[name];
   }
 
+  /**
+   * single release path for
+   * `reservedSlots`. Delete + re-evaluate hysteresis on every
+   * downward mutation so re-arming through the 37.5% boundary
+   * happens whether the release came from operator
+   * `disconnectServer`, config-driven `removeServer`, discovery
+   * timeout cleanup, or a connect-failure catch block.
+   *
+   * Returns `true` when the name was actually held (parity with
+   * `Set.delete`'s return); idempotent on already-released names.
+   */
   private releaseSlotName(name: string): boolean {
     const had = this.reservedSlots.delete(name);
     if (had) this.evaluateBudgetState();

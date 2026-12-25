@@ -75,12 +75,14 @@ function run() {
         }
       })
       .map((pid) => fs.readFileSync(path.join(pidDir, pid), 'utf8'));
-  /** Polls until the live processes are `want`, or gives up after 5 s. */
-  const aliveSettled = async (want: string[]) => {
-    for (let i = 0; i < 100; i++) {
-      // A process that is still to be started needs time to show up.
+  /**
+   * The live processes once they are `want`, or after 5 s. `settleMs` is how
+   * long a process that is still to be started gets to show up.
+   */
+  const aliveSettled = async (want: string[], settleMs = 300) => {
+    await wait(settleMs);
+    for (let i = 0; i < 100 && alive().join() !== want.join(); i++) {
       await wait(50);
-      if (i >= 6 && alive().join() === want.join()) break;
     }
     return alive();
   };
@@ -129,7 +131,7 @@ describe.skipIf(process.platform === 'win32')(
     )(
       'is not left behind by a %s that arrives %s after the add',
       async (action, moment) => {
-        const { open, close, pool, server, aliveSettled, alive } = run();
+        const { open, close, pool, server, aliveSettled } = run();
         const session = open('s');
         const { manager, registry } = session;
         const added = manager.addRuntimeMcpServer('srv', server('old'), 'c');
@@ -150,8 +152,8 @@ describe.skipIf(process.platform === 'win32')(
         expect(toolsOf(session)).toEqual(want);
 
         await pool.drainAll({ timeoutMs: 3000 });
-        await wait(100);
-        expect(alive()).toEqual([]);
+        // The pool has closed the pipes; a process needs a moment to exit.
+        expect(await aliveSettled([], 0)).toEqual([]);
       },
       30_000,
     );
@@ -159,7 +161,7 @@ describe.skipIf(process.platform === 'win32')(
     it.concurrent.each([0, 5, 40])(
       'is gone when a shutdown %i ms into its start returns',
       async (ms) => {
-        const { open, pool, server, alive } = run();
+        const { open, pool, server, alive, aliveSettled } = run();
         const added = open('s').manager.addRuntimeMcpServer(
           'srv',
           server('old'),
@@ -169,9 +171,7 @@ describe.skipIf(process.platform === 'win32')(
         await wait(ms);
 
         await pool.drainAll({ timeoutMs: 5000 });
-        // The pool has closed the pipes; the process needs a moment to exit.
-        await wait(300);
-        const left = alive();
+        const left = await aliveSettled([], 0);
         await wait(1000);
 
         expect([left, alive()]).toEqual([[], []]);

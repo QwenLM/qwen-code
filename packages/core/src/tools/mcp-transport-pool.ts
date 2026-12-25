@@ -1092,7 +1092,8 @@ export class McpTransportPool {
       (closedId) => {
         if (entryRef.current) this.evictEntry(closedId, entryRef.current);
       },
-      // The aggregate of a per-session entry is its own client's status.
+      // A per-session entry shares the status of its name with the other
+      // connections of that name the pool has.
       (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
     );
