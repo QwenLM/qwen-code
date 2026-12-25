@@ -539,6 +539,43 @@ describe('registerDaemonLogsRoutes', () => {
     );
   });
 
+  it('keeps a second cookie header on the same line redacted after a spaced value', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'double-cookie-header.log');
+    const shapes = [
+      ['Cookie: a= x Set-Cookie: sid=', 'twoHdrSecretAa1'],
+      ['Cookie: a= x Cookie: sid=', 'twoHdrSecretBb2'],
+      ['Set-Cookie: a= x Cookie: sid=', 'twoHdrSecretCc3'],
+      ['Cookie: a= x, Set-Cookie: sid=', 'twoHdrSecretDd4'],
+      ['Cookie: api key=x Set-Cookie: sid=', 'twoHdrSecretEe5'],
+    ] as const;
+    await fs.writeFile(
+      logPath,
+      shapes
+        .map(([prefix, secret], idx) => {
+          const pad = `0${idx + 1}`;
+          return `2026-12-18T00:00:${pad}.000Z [WARN] [DAEMON] ${prefix}${secret} status=200`;
+        })
+        .join('\n') + '\n',
+    );
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    for (const [, secret] of shapes) {
+      expect(combined).not.toContain(secret);
+      const probe = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+    expect(combined).toContain('Set-Cookie: [REDACTED]');
+    expect(combined).toContain('Cookie: [REDACTED]');
+  });
+
   it('redacts trailing-backslash unclosed quotes, secret_key aliases, PGP blocks, and second same-line PEM blocks', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'more-secrets.log');

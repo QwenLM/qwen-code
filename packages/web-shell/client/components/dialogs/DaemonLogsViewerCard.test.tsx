@@ -235,7 +235,7 @@ describe('DaemonLogsViewerCard', () => {
     expect(capturedSignal?.aborted).toBe(true);
   });
 
-  it('gracefully degrades for older daemon 404, missing client method, 403 permission, and stderr-only mode', async () => {
+  it('gracefully degrades for older daemon 404, missing client method, 403 permission, sandbox unsupported_operation, and stderr-only mode', async () => {
     // 1. Old daemon 404
     const err404 = Object.assign(new Error('Not Found'), { status: 404 });
     await render(
