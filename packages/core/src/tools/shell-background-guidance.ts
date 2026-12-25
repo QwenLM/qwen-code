@@ -19,7 +19,7 @@ export function statusFileGuidance(config: Config, statusPath: string): string {
   return [
     `status file: ${statusPath}`,
     'The status file reports running|completed|failed|cancelled. Do NOT infer liveness from the output file: programs often block-buffer stdout, so an empty file is normal (for live output, use `python -u` or `stdbuf -oL`).',
-    config.isInteractive()
+    config.isInteractive() && isTopLevelSession()
       ? 'To inspect: /tasks or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter).'
       : 'To inspect: read the output file after completion or on request.',
   ].join('\n');

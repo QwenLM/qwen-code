@@ -71,6 +71,7 @@ function isProcessRunning(pid: number | undefined): boolean {
 describe('background shell status sidecar (integration, real spawn)', () => {
   let shellTool: ShellTool;
   let registry: BackgroundShellRegistry;
+  let mockConfig: Config;
   let cwd: string;
 
   beforeEach(() => {
@@ -78,7 +79,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     const projectTempDir = makeTempDir('qwen-bg-status-tmp-');
     registry = new BackgroundShellRegistry();
 
-    const mockConfig = {
+    mockConfig = {
       getCoreTools: vi.fn().mockReturnValue([]),
       getDisabledTools: () => new Set(),
       getPermissionsAllow: vi.fn().mockReturnValue([]),
@@ -295,6 +296,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
   });
 
   it('keeps subagent background shells on status-file guidance', async () => {
+    vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
     registry.setNotificationCallback(vi.fn());
     await runWithAgentContext('general-purpose-child', async () => {
       const result = await shellTool
@@ -307,6 +309,8 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       const id = extractPath(text, 'id');
       expect(text).toContain('Do not sleep or poll');
       expect(text).toContain('Check the status file when needed');
+      expect(text).toContain('read the output file after completion');
+      expect(text).not.toContain('/tasks');
       expect(text).not.toMatch(/<task-notification>|task_stop/);
       expect(readStatus(extractPath(text, 'status file'))['ownerAgentId']).toBe(
         'general-purpose-child',
