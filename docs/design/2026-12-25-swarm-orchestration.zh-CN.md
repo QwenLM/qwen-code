@@ -2,7 +2,7 @@
 
 [English](2026-12-25-swarm-orchestration.md) | [简体中文](2026-12-25-swarm-orchestration.zh-CN.md)
 
-- **状态：** 已实现（Phase 1–3 于 #22438 一并交付，受 `experimental.swarm` 开关门控）
+- **状态：** 分为四个有依赖关系的 PR 交付，由 `experimental.swarm` 控制，默认关闭。
 - **日期：** 2026-12-25
 - **关联跟踪：** Epic #22251 · Phase 1 #22378 · Phase 2 #22379 · Phase 3 #22380
 - **特性开关：** `experimental.swarm`（默认 `false`）
@@ -44,7 +44,7 @@ Phase 1 刻意不另起一套平行的 Agent 执行器或守护进程框架：
 - 5 个原生 Swarm 工具：`swarm`、`post_message`、`read_board`、`swarm_wait`（Coordinator 与 Worker 共用），外加仅 Coordinator 可见的 `swarm_plan` 工具用于结构化更新 `plan.json` —— 仅在 `experimental.swarm` 开启且当前会话激活 Swarm 时暴露。
 - 覆盖 CLI TUI 与 ACP / headless 双模式的按会话隔离 Worker 工具审批转发。
 - 跨 ACP（`qwen/status/session/swarm`）、Daemon（`GET /session/:id/swarm`）、SSE 变更失效通知及 TypeScript SDK（`DaemonClient.sessionSwarm` / `DaemonSessionClient.swarm`）的只读快照与增量同步接口。
-- Web Shell Swarm 面板（`Open Swarm` 入口、`Overview`、`Board`、`Members`、独立于生命周期的页首 `Live / Reconnecting`、成员完整会话抽屉 / `@worker` 直聊）与 CLI `/swarm board` 三栏 TUI —— Phase 2（#22379），基于 §4.7 的只读快照接口构建。
+- CLI `/swarm board` 三栏 TUI 读取本地会话，支持查看 Worker 会话记录和发送私信。Web Shell 面板（`Open Swarm`、`Overview`、`Board`、`Members` 和独立的 `Live / Reconnecting` 指示器）使用 §4.7 的只读快照接口。选择成员时，若有可用会话则打开该会话，否则按作者筛选消息板。这两个界面均属于 Phase 2（#22379）。
 - Web Shell `Graph` 页签（`Hive` 主题蜂巢图、`Mentions` 定向互动图）与 `#1..#k` 时间轴 `Replay` —— Phase 3（#22380），由 `waitingOn` 与板帖前缀推导。
 
 ### 暂不包含
@@ -340,4 +340,4 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 - **默认活跃成员上限（已定）：** `8` 名活跃 Worker（不含 Coordinator），与现有 `subagent` 并发上限对齐。
 - **计划更新工具形态（已定）：** 独立且仅 Coordinator 可见的 `swarm_plan` 工具，支持对 `plan.json` 的原子局部 upsert；Worker 侧仍仅保留 4 个核心工具（`swarm`、`post_message`、`read_board`、`swarm_wait`）。
 - **多智能体运行架构（已定）：** 以持久化 `AgentInteractive` Worker + `agent-transcript` 复活 + 根会话 `BackgroundNotification` 唤醒为核心的平级多智能体编排（而非一次性 `AgentHeadless` subagent）。
-- **阶段打包（已定）：** Phase 1–3 于 #22438 一并交付，以保持跨包契约（核心运行时、ACP/daemon/SDK、CLI 看板、Web Shell 面板）同步。Phase 2（#22379）基于 §4.7 的只读快照接口交付 Web Shell 面板（`Overview`、`Board <head>`、`Members <count>` 及可点开的成员会话视图）和 CLI `/swarm board`；Phase 3（#22380）结合 `waitingOn` 与 `#1..#k` 板帖前缀补充 `Graph`（`Hive` / `Mentions`）与 `Replay`。
+- **交付顺序（已定）：** 第一个 PR 定义运行时、持久化状态和唤醒引擎。第二个 PR 加入工具、Coordinator Skill 和直接读取本地会话的 CLI 看板。第三个 PR 接入 ACP 会话，并通过 daemon 和 SDK 暴露 §4.7 的只读快照和更新契约。第四个 PR（#22438）基于该契约实现 Web Shell 面板，包括 `Overview`、`Board`、`Members`（#22379），以及包含 `Hive`、`Mentions` 和时间线 `Replay` 的 `Graph`（#22380）。

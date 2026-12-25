@@ -2,7 +2,7 @@
 
 [English](2026-12-25-swarm-orchestration.md) | [简体中文](2026-12-25-swarm-orchestration.zh-CN.md)
 
-- **Status:** Implemented behind `experimental.swarm` (Phases 1–3 delivered together in #22438)
+- **Status:** Split across four dependent PRs behind `experimental.swarm` (off by default).
 - **Date:** 2026-12-25
 - **Tracking:** Epic #22251 · Phase 1 #22378 · Phase 2 #22379 · Phase 3 #22380
 - **Feature gate:** `experimental.swarm` (default `false`)
@@ -44,7 +44,7 @@ Phase 1 deliberately avoids building a parallel agent executor or daemon framewo
 - Five native Swarm tools: `swarm`, `post_message`, `read_board`, `swarm_wait` (exposed to Coordinator and workers), plus a Coordinator-only `swarm_plan` tool for structured `plan.json` updates — gated so they are exposed only when `experimental.swarm` is enabled and Swarm is active in the session.
 - Per-session worker tool-approval forwarding across CLI TUI and ACP/headless modes.
 - Read-only snapshot and incremental sync API across ACP (`qwen/status/session/swarm`), Daemon (`GET /session/:id/swarm`), SSE invalidation events, and TypeScript SDK (`DaemonClient.sessionSwarm` / `DaemonSessionClient.swarm`).
-- Web Shell Swarm panel (`Open Swarm` entry, `Overview`, `Board`, `Members`, independent `Live / Reconnecting` header, member conversation drawer / `@worker` direct chat) and CLI `/swarm board` 3-pane TUI — Phase 2 (#22379), built on §4.7's snapshot API.
+- The CLI `/swarm board` three-pane TUI reads the local session and supports worker transcripts and direct messages. The Web Shell panel (`Open Swarm`, `Overview`, `Board`, `Members`, and a separate `Live / Reconnecting` indicator) uses §4.7's snapshot API. Selecting a member opens an available session or filters the board by author. Both surfaces are part of Phase 2 (#22379).
 - Web Shell `Graph` tab (`Hive` workstream hex map, `Mentions` directed graph) and `#1..#k` timeline `Replay` — Phase 3 (#22380), derived from `waitingOn` and board-post prefixes.
 
 ### Out of Scope
@@ -341,4 +341,4 @@ Because Swarm quality depends heavily on Coordinator/Verifier prompting as well 
 - **Default live worker cap (resolved):** `8` live workers (excluding Coordinator), matching existing `subagent` concurrency limits.
 - **Plan update surface (resolved):** Dedicated Coordinator-only `swarm_plan` tool supporting atomic partial upserts to `plan.json`, leaving workers with only the four core tools (`swarm`, `post_message`, `read_board`, `swarm_wait`).
 - **Multi-agent runtime architecture (resolved):** Peer multi-agent orchestration backed by persistent `AgentInteractive` workers + `agent-transcript` revival + root-session `BackgroundNotification` wake delivery (not one-shot `AgentHeadless` subagents).
-- **Phase bundling (resolved):** Phases 1–3 ship together in #22438 to keep the cross-package contracts (core runtime, ACP/daemon/SDK, CLI board, Web Shell panel) synchronized. Phase 2 (#22379) delivers Web Shell (`Overview`, `Board <head>`, `Members <count>`, clickable member conversation view) and CLI `/swarm board` on §4.7's snapshot API; Phase 3 (#22380) adds `Graph` (`Hive` / `Mentions` using `waitingOn` and board prefixes) and `#1..#k` `Replay`.
+- **Delivery order (resolved):** The first PR defines the runtime, persisted state, and wake engine. The second adds the tools, Coordinator skill, and CLI board, which reads the local session directly. The third connects ACP sessions and exposes the read-only snapshot and update contract in §4.7 through the daemon and SDK. The fourth (#22438) uses that contract for the Web Shell panel, including `Overview`, `Board`, `Members` (#22379), and `Graph` with `Hive`, `Mentions`, and timeline `Replay` (#22380).
