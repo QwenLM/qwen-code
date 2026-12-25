@@ -164,6 +164,10 @@ import {
   takePromptReconciliationResult,
 } from './session-detached-retention.js';
 import { createSessionAttachFastPath } from './session-attach-fast-path.js';
+import {
+  createResetPendingMethods,
+  ResetPendingBarrier,
+} from './reset-pending-barrier.js';
 import { createJournalGrowthPolicy } from '../replay/journalGrowthPolicy.js';
 import { summarizeReplay } from '../replay/replay-summary.js';
 import {
@@ -3348,7 +3352,7 @@ export function createSessionControlPlane(
     ),
     getEntries: () => byId.values(),
     getActiveSlots: activeSessionSlots,
-    isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
+    isResetPending: (sessionId) => resetPendingBarrier.isPending(sessionId),
     isShuttingDown: () => shuttingDown,
     isClosingOrAuthorizingClose,
     isOwnerCondemned: (entry) => {
@@ -4086,7 +4090,7 @@ export function createSessionControlPlane(
         !entry ||
         entry.channel !== ci.channel ||
         isClosingOrAuthorizingClose(entry) ||
-        resetPendingSessions.has(sessionId) ||
+        resetPendingBarrier.isPending(sessionId) ||
         ci.pendingRestoreIds.has(sessionId) ||
         !entryIsSettled(entry)
       ) {
@@ -4877,7 +4881,7 @@ export function createSessionControlPlane(
   // it on every outcome up to the marker flip; past the flip the release
   // belongs to a completed severance, so a post-commit failure leaves the
   // entry fenced for the retry that finishes the transfer.
-  const resetPendingSessions = new Set<string>();
+  const resetPendingBarrier = new ResetPendingBarrier();
 
   /**
    * Barrier check for the writers other than `sendPrompt`: a rewind restores
@@ -4891,7 +4895,7 @@ export function createSessionControlPlane(
    */
   function assertSessionResetNotPending(sessionId: string): void {
     assertRuntimeNotStopping();
-    if (resetPendingSessions.has(sessionId)) {
+    if (resetPendingBarrier.isPending(sessionId)) {
       throw new SessionResetPendingError(sessionId);
     }
   }
@@ -5193,7 +5197,7 @@ export function createSessionControlPlane(
           !entry ||
           entry.channel !== channel ||
           entry.closing ||
-          resetPendingSessions.has(sessionId) ||
+          resetPendingBarrier.isPending(sessionId) ||
           entry.backgroundStartsSuspended ||
           entry.goalTurnActive
         )
@@ -5209,7 +5213,7 @@ export function createSessionControlPlane(
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
-          resetPendingSessions.has(sessionId) ||
+          resetPendingBarrier.isPending(sessionId) ||
           entry.backgroundAdmissionEpoch !== epoch ||
           entry.backgroundTurn ||
           entry.goalTurnActive ||
@@ -10493,7 +10497,7 @@ export function createSessionControlPlane(
       [...byId.values()].some(
         (e) =>
           isClosingOrAuthorizingClose(e) ||
-          resetPendingSessions.has(e.sessionId),
+          resetPendingBarrier.isPending(e.sessionId),
       )
     )
       blockedReasons.push('session_closing');
@@ -11947,7 +11951,7 @@ export function createSessionControlPlane(
       // write to a checkout whose ownership just moved. Synchronous throw so
       // the prompt route rejects before returning 202 (same admission
       // contract as PromptQueueFullError).
-      if (resetPendingSessions.has(sessionId)) {
+      if (resetPendingBarrier.isPending(sessionId)) {
         throw new SessionResetPendingError(sessionId);
       }
       assertChannelAdmitsPrompts(entry);
@@ -13973,20 +13977,14 @@ export function createSessionControlPlane(
       }
     },
 
-    setSessionResetPending(sessionId) {
-      // The barrier is id-keyed and survives entry replacement; arming a
-      // session with no live entry still counts (a dormant session is
-      // quiescent, but a restore racing the transfer must not re-admit it —
-      // the reset route holds the worktree-keyed restore lock for that).
-      resetPendingSessions.add(sessionId);
-      return byId.has(sessionId);
-    },
-
-    clearSessionResetPending(sessionId) {
-      resetPendingSessions.delete(sessionId);
-      const entry = byId.get(sessionId);
-      if (entry) drainQuarantinedChannelFor(entry);
-    },
+    ...createResetPendingMethods(
+      resetPendingBarrier,
+      (sessionId) => byId.has(sessionId),
+      (sessionId) => {
+        const entry = byId.get(sessionId);
+        if (entry) drainQuarantinedChannelFor(entry);
+      },
+    ),
 
     async severSessionClients(sessionId) {
       // Detach every registered client. The last detach runs the natural

@@ -34,6 +34,7 @@ import {
 } from './mcp-tool.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { mcpConfigNeedsCheckout } from '../config/mcp-checkout.js';
 import { isLazyWorktree } from '../services/lazy-worktree-paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -3379,14 +3380,6 @@ export class McpClientManager {
       );
     }
 
-    const workingDir = this.cliConfig.getWorkingDir?.();
-    if (workingDir && (await isLazyWorktree(workingDir))) {
-      const { materializeLazyWorktree } = await import(
-        '../services/lazy-worktree.js'
-      );
-      await materializeLazyWorktree(workingDir);
-    }
-
     // An existing first-party binding masks pending approval on the merged view.
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
     const shadowedSettings = Object.hasOwn(settingsServers, name);
@@ -3498,6 +3491,19 @@ export class McpClientManager {
           skipped: true,
           reason: 'budget_warning_only',
         };
+      }
+    }
+
+    const needsCheckout =
+      transport === 'stdio' ||
+      (transport !== 'sdk' && mcpConfigNeedsCheckout(config));
+    if (needsCheckout) {
+      const workingDir = this.cliConfig.getWorkingDir?.();
+      if (workingDir && (await isLazyWorktree(workingDir))) {
+        const { materializeLazyWorktree } = await import(
+          '../services/lazy-worktree.js'
+        );
+        await materializeLazyWorktree(workingDir);
       }
     }
 

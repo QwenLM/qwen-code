@@ -1960,6 +1960,9 @@ export interface DaemonSessionSummary {
   scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
+  /** A shell or other side request is currently running in the session.
+   * Absent when none is active; never false. Absent on older daemons. */
+  hasActiveSideRequest?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
    * admission, before the active flag. Absent on older daemons. */
   pendingPromptCount?: number;

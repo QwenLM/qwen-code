@@ -250,5 +250,26 @@ describe.runIf(process.platform === 'linux')(
       );
       expect(await isLazyWorktree(h.worktree)).toBe(false);
     });
+
+    it('materializes through a symlink into a missing deferred directory', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await fsp.symlink(
+        path.join(h.worktreeRel, 'src'),
+        path.join(h.workspace, 'alias-src'),
+      );
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.resolve('alias-src/a', 'read')).toBe(
+        path.join(h.worktree, 'src/a'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(await fsp.readFile(path.join(h.worktree, 'src/a'), 'utf8')).toBe(
+        'original',
+      );
+    });
   },
 );

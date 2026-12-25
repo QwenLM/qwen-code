@@ -310,10 +310,8 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
-import {
-  findLazyWorktreeRoot,
-  isLazyWorktree,
-} from '../services/lazy-worktree-paths.js';
+import { findLazyWorktreeRoot } from '../services/lazy-worktree-paths.js';
+import { materializeLazyWorktreeForMcpIfNeeded } from './lazy-mcp-materialization.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -4486,6 +4484,13 @@ export class Config {
       !legacyBlockingMcp ||
       options?.skipMcpDiscovery === true;
 
+    if (!options?.skipMcpDiscovery) {
+      await materializeLazyWorktreeForMcpIfNeeded(
+        this.getWorkingDir(),
+        this.getMcpServers(),
+        BUNDLED_GENERATED_UI_SERVER,
+      );
+    }
     recordStartupEvent('config_initialize_tool_registry_start');
     const skipBuiltinTools = this.shouldSkipBuiltinTools();
     this.toolRegistry = await this.createToolRegistry(
@@ -9689,12 +9694,6 @@ export class Config {
   async reinitializeMcpServers(
     servers: Record<string, MCPServerConfig> | undefined,
   ): Promise<void> {
-    if (this.initialized && (await isLazyWorktree(this.getWorkingDir()))) {
-      const { materializeLazyWorktree } = await import(
-        '../services/lazy-worktree.js'
-      );
-      await materializeLazyWorktree(this.getWorkingDir());
-    }
     this.debugLogger.debug(
       `[mcp-hot-reload] reinitializeMcpServers: servers=[${Object.keys(
         servers ?? {},
@@ -9719,6 +9718,13 @@ export class Config {
       if (!nextConfigured.has(name)) {
         this.recentlyRemovedMcpServers.add(name);
       }
+    }
+    if (this.initialized) {
+      await materializeLazyWorktreeForMcpIfNeeded(
+        this.getWorkingDir(),
+        this.getMcpServers(),
+        BUNDLED_GENERATED_UI_SERVER,
+      );
     }
     await this.refreshMcpServers();
   }

@@ -194,8 +194,7 @@ function createToolMock(toolName: string) {
 const materializeLazyWorktreeForMcpMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(undefined),
 );
-vi.mock('../services/lazy-worktree.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../services/lazy-worktree.js')>()),
+vi.mock('../services/lazy-worktree.js', () => ({
   materializeLazyWorktree: materializeLazyWorktreeForMcpMock,
 }));
 
@@ -4840,20 +4839,20 @@ describe('Server Config (config.ts)', () => {
       materializeLazyWorktreeForMcpMock.mockClear();
       const setMcpServers = vi.fn();
       const refreshMcpServers = vi.fn().mockResolvedValue(undefined);
-      await Config.prototype.reinitializeMcpServers.call(
-        {
-          initialized: true,
-          debugLogger: { debug: vi.fn() },
-          getWorkingDir: () => worktree,
-          getMergedMcpServers: () => ({}),
-          setMcpServers,
-          recentlyRemovedMcpServers: new Set<string>(),
-          refreshMcpServers,
-        } as unknown as Config,
-        {},
-      );
+      const config = Object.create(Config.prototype) as Config;
+      Object.assign(config, {
+        initialized: true,
+        debugLogger: { debug: vi.fn() },
+        getWorkingDir: () => worktree,
+        getMcpServers: () => ({ local: srvA }),
+        getMergedMcpServers: () => ({}),
+        setMcpServers,
+        recentlyRemovedMcpServers: new Set<string>(),
+        refreshMcpServers,
+      });
+      await config.reinitializeMcpServers({ local: srvA });
       expect(materializeLazyWorktreeForMcpMock).toHaveBeenCalledWith(worktree);
-      expect(setMcpServers).toHaveBeenCalledWith({});
+      expect(setMcpServers).toHaveBeenCalledWith({ local: srvA });
       expect(refreshMcpServers).toHaveBeenCalled();
     });
 

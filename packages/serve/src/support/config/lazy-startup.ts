@@ -14,9 +14,19 @@ import {
   type HookDefinition,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookSettingsForConfig } from '@qwen-code/settings/config/hook-settings.js';
-import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { mcpServersNeedCheckout } from '@qwen-code/qwen-code-core/config/mcp-checkout.js';
 
 const EXTENSION_EMPTINESS_RETRY_DELAYS_MS = [20, 50, 100, 200] as const;
+
+function isTransientExtensionStoreUnknown(reason: string): boolean {
+  return (
+    reason === 'the extension store changed while it was read' ||
+    reason === 'the extension store could not be read (ENOENT)' ||
+    reason === 'the extension store could not be read (ENOTDIR)' ||
+    reason === 'extension enablement exists without a store state' ||
+    reason === 'the extension store state was replaced incompletely'
+  );
+}
 
 export async function needsExtensionCheckout(
   extensionsDir: string,
@@ -27,8 +37,9 @@ export async function needsExtensionCheckout(
   );
   const store = new ExtensionStore({ extensionsDir, storeDir });
   for (let attempt = 0; ; attempt++) {
-    const { status } = await store.inspectEmptiness();
-    if (status !== 'unknown') return status !== 'empty';
+    const result = await store.inspectEmptiness();
+    if (result.status !== 'unknown') return result.status !== 'empty';
+    if (!isTransientExtensionStoreUnknown(result.reason)) return true;
     const delay = EXTENSION_EMPTINESS_RETRY_DELAYS_MS[attempt];
     if (delay === undefined) return true;
     await new Promise((resolve) => setTimeout(resolve, delay));
@@ -92,37 +103,4 @@ export function needsStartupHooks({
   return false;
 }
 
-const remoteFields = new Set([
-  'url',
-  'httpUrl',
-  'headers',
-  'timeout',
-  'discoveryTimeoutMs',
-  'trust',
-  'description',
-  'includeTools',
-  'excludeTools',
-  'scope',
-  'alwaysLoadTools',
-]);
-
-export function needsMcpCheckout(
-  servers: Record<string, MCPServerConfig> | undefined,
-): boolean {
-  return Object.values(servers ?? {}).some((server) => {
-    if (
-      !server ||
-      Object.entries(server).some(
-        ([key, value]) => value !== undefined && !remoteFields.has(key),
-      )
-    )
-      return true;
-    const endpoint = server.httpUrl ?? server.url;
-    return (
-      (server.httpUrl !== undefined && server.url !== undefined) ||
-      typeof endpoint !== 'string' ||
-      !/^https?:\/\//.test(endpoint) ||
-      !URL.canParse(endpoint)
-    );
-  });
-}
+export const needsMcpCheckout = mcpServersNeedCheckout;

@@ -3139,12 +3139,7 @@ export function registerSessionRoutes(
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
         }
-        if (wtReq['lazy'] === true) {
-          checkoutDecision =
-            'checkoutDecision' in wtResult
-              ? wtResult.checkoutDecision
-              : 'eager:ineligible-request';
-        }
+        checkoutDecision = wtInit.readWorktreeCheckoutDecision(wtReq, wtResult);
         worktreeMeta = {
           slug,
           path: wtResult.worktree.path,
@@ -4377,7 +4372,7 @@ export function registerSessionRoutes(
               let worktreeCreated = false;
               let markerCreated = false;
               let mutationDispatched = false;
-              let clearBarrier: (() => void) | undefined;
+              let branchFence: wtInit.BranchRouteFence | undefined;
               let published: BridgePersistedBranchedSession | undefined;
               let restored: BridgeBranchedSession | undefined;
               const worktreeService = new GitWorktreeService(base.repoTop, {
@@ -4542,7 +4537,11 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
-                clearBarrier = wtInit.armBranchFence(runtime.bridge, sessionId);
+                branchFence = await wtInit.armBranchRouteFence(
+                  runtime.bridge,
+                  sessionId,
+                  base.checkoutCwd,
+                );
                 await materializeLazyWorktree(base.checkoutCwd);
                 journal = await createBranchWorktreeJournal({
                   journalPath,
@@ -4680,7 +4679,7 @@ export function registerSessionRoutes(
                 );
                 runtime.generationGuard?.assertOpen();
                 mutationDispatched = true;
-                clearBarrier?.();
+                branchFence?.releaseBarrier();
                 published = (await runtime.bridge.branchSession(
                   sessionId,
                   {
@@ -4853,7 +4852,7 @@ export function registerSessionRoutes(
                 }
                 return;
               } finally {
-                clearBarrier?.();
+                branchFence?.release();
                 reservation?.release();
               }
             },

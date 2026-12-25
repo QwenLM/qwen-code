@@ -67,7 +67,6 @@ import {
 } from './text-cursor.js';
 import {
   canonicalizeWorkspaces,
-  findExistingAncestor,
   hasSuspiciousPathPattern,
   resolveWithinWorkspace,
   type Intent,
@@ -91,6 +90,44 @@ const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
 const LAZY_INPUT_MAX_SYMLINK_HOPS = 40;
 
+async function resolvePathFollowingSymlinks(
+  absolute: string,
+  hops: { count: number },
+): Promise<string | undefined> {
+  const root = path.parse(absolute).root;
+  const parts = absolute.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
+  for (let i = 0; i < parts.length; i++) {
+    const next = path.join(current, parts[i]!);
+    let stat: Awaited<ReturnType<typeof fsp.lstat>>;
+    try {
+      stat = await fsp.lstat(next);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+      return path.join(current, ...parts.slice(i));
+    }
+    if (!stat.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    if (++hops.count > LAZY_INPUT_MAX_SYMLINK_HOPS) return undefined;
+    let target: string;
+    try {
+      target = await fsp.readlink(next);
+    } catch {
+      return undefined;
+    }
+    const targetPath = path.resolve(path.dirname(next), target);
+    const remaining = parts.slice(i + 1);
+    return resolvePathFollowingSymlinks(
+      remaining.length ? path.resolve(targetPath, ...remaining) : targetPath,
+      hops,
+    );
+  }
+  return fsp.realpath(current).catch(() => current);
+}
+
 async function canonicalizeLazyInputPath(
   absolute: string,
 ): Promise<string | undefined> {
@@ -100,40 +137,7 @@ async function canonicalizeLazyInputPath(
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
   }
-  let cursor = absolute;
-  const visited = new Set<string>();
-  for (let hop = 0; hop < LAZY_INPUT_MAX_SYMLINK_HOPS; hop++) {
-    let linkStat: Awaited<ReturnType<typeof fsp.lstat>>;
-    try {
-      linkStat = await fsp.lstat(cursor);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
-      break;
-    }
-    if (!linkStat.isSymbolicLink()) {
-      return await fsp.realpath(cursor).catch(() => undefined);
-    }
-    if (visited.has(cursor)) return undefined;
-    visited.add(cursor);
-    let target: string;
-    try {
-      target = await fsp.readlink(cursor);
-    } catch {
-      return undefined;
-    }
-    cursor = path.isAbsolute(target)
-      ? target
-      : path.resolve(path.dirname(cursor), target);
-  }
-  if (visited.size >= LAZY_INPUT_MAX_SYMLINK_HOPS) return undefined;
-  try {
-    const { ancestor, tail } = await findExistingAncestor(cursor);
-    const ancestorReal = await fsp.realpath(ancestor);
-    return tail ? path.join(ancestorReal, tail) : ancestorReal;
-  } catch {
-    return undefined;
-  }
+  return resolvePathFollowingSymlinks(absolute, { count: 0 });
 }
 
 async function collectLazyRoots(
@@ -162,14 +166,13 @@ async function materializeLazyRoots(
   roots: ReadonlySet<string>,
   generationGuard?: Pick<WorkspaceGenerationGuard, 'assertOpen'>,
 ): Promise<boolean> {
-  let materialized = false;
+  if (roots.size === 0) return false;
   for (const root of roots) {
     if (!(await isLazyWorktree(root))) continue;
     await materializeLazyWorktree(root);
-    materialized = true;
   }
-  if (roots.size > 0) generationGuard?.assertOpen();
-  return materialized;
+  generationGuard?.assertOpen();
+  return true;
 }
 
 async function materializeLazyWorktreeInput(

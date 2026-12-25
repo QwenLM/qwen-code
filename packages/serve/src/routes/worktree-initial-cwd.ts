@@ -5,13 +5,17 @@
  */
 
 import * as path from 'node:path';
-import { BranchWhilePromptActiveError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  BranchWhilePromptActiveError,
+  SessionResetPendingError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { acquireWorktreeOwnershipOp } from '../server/worktree-ownership-op.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
@@ -87,11 +91,59 @@ export async function resolveWorktreeCreateAllowedRoots(
   return allowedRoots;
 }
 
-export function assertSessionBranchIdle(
-  bridge: Pick<AcpSessionBridge, 'getSessionSummary'>,
+export function readWorktreeCheckoutDecision(
+  wtReq: Record<string, unknown>,
+  result: { checkoutDecision?: string },
+): string | undefined {
+  if (wtReq['lazy'] !== true) return undefined;
+  return result.checkoutDecision ?? 'eager:ineligible-request';
+}
+
+interface ResetBarrierBridge {
+  acquireSessionResetPending?(sessionId: string): () => void;
+  setSessionResetPending?(sessionId: string): boolean;
+  clearSessionResetPending?(sessionId: string): void;
+}
+
+interface BranchFenceBridge extends ResetBarrierBridge {
+  getSessionSummary(sessionId: string): {
+    hasActivePrompt: boolean;
+    hasActiveSideRequest?: boolean;
+    pendingPromptCount?: number;
+  };
+  isSessionResetPending?(sessionId: string): boolean;
+}
+
+export function armResetPendingBarrier(
+  bridge: ResetBarrierBridge,
   sessionId: string,
+  unsupportedMessage: string,
+): () => void {
+  if (typeof bridge.acquireSessionResetPending === 'function') {
+    return bridge.acquireSessionResetPending(sessionId);
+  }
+  const setResetPending = bridge.setSessionResetPending;
+  const clearResetPending = bridge.clearSessionResetPending;
+  if (setResetPending === undefined || clearResetPending === undefined) {
+    throw new Error(unsupportedMessage);
+  }
+  setResetPending.call(bridge, sessionId);
+  let cleared = false;
+  return () => {
+    if (cleared) return;
+    cleared = true;
+    clearResetPending.call(bridge, sessionId);
+  };
+}
+
+function assertBranchSummaryIdle(
+  sessionId: string,
+  summary: {
+    hasActivePrompt: boolean;
+    hasActiveSideRequest?: boolean;
+    pendingPromptCount?: number;
+  },
 ): void {
-  const summary = bridge.getSessionSummary(sessionId);
   if (
     summary.hasActivePrompt ||
     summary.hasActiveSideRequest === true ||
@@ -101,32 +153,69 @@ export function assertSessionBranchIdle(
   }
 }
 
+export function assertSessionBranchIdle(
+  bridge: BranchFenceBridge,
+  sessionId: string,
+): void {
+  if (bridge.isSessionResetPending?.(sessionId)) {
+    throw new SessionResetPendingError(sessionId);
+  }
+  assertBranchSummaryIdle(sessionId, bridge.getSessionSummary(sessionId));
+}
+
 export function armBranchFence(
-  bridge: Pick<
-    AcpSessionBridge,
-    'getSessionSummary' | 'setSessionResetPending' | 'clearSessionResetPending'
-  >,
+  bridge: BranchFenceBridge,
   sessionId: string,
 ): () => void {
-  const setResetPending = bridge.setSessionResetPending;
-  const clearResetPending = bridge.clearSessionResetPending;
-  if (setResetPending === undefined || clearResetPending === undefined) {
-    throw new Error('Bridge does not support branch serialization');
+  if (bridge.isSessionResetPending?.(sessionId)) {
+    throw new SessionResetPendingError(sessionId);
   }
-  setResetPending.call(bridge, sessionId);
-  let cleared = false;
-  const clear = () => {
-    if (cleared) return;
-    cleared = true;
-    clearResetPending.call(bridge, sessionId);
-  };
+  const release = armResetPendingBarrier(
+    bridge,
+    sessionId,
+    'Bridge does not support branch serialization',
+  );
   try {
-    assertSessionBranchIdle(bridge, sessionId);
+    assertBranchSummaryIdle(sessionId, bridge.getSessionSummary(sessionId));
   } catch (error) {
-    clear();
+    release();
     throw error;
   }
-  return clear;
+  return release;
+}
+
+export interface BranchRouteFence {
+  releaseBarrier(): void;
+  release(): void;
+}
+
+export async function armBranchRouteFence(
+  bridge: BranchFenceBridge,
+  sessionId: string,
+  checkoutCwd: string,
+): Promise<BranchRouteFence> {
+  const releaseOwnership = await acquireWorktreeOwnershipOp(checkoutCwd);
+  let releaseBarrier: (() => void) | undefined;
+  try {
+    releaseBarrier = armBranchFence(bridge, sessionId);
+  } catch (error) {
+    releaseOwnership();
+    throw error;
+  }
+  let released = false;
+  return {
+    releaseBarrier() {
+      releaseBarrier?.();
+      releaseBarrier = undefined;
+    },
+    release() {
+      if (released) return;
+      released = true;
+      releaseBarrier?.();
+      releaseBarrier = undefined;
+      releaseOwnership();
+    },
+  };
 }
 
 export function getWorktreeInitialCwdRejectionKind(

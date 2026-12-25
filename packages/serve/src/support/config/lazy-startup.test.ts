@@ -61,7 +61,7 @@ describe('extension checkout dependencies', () => {
     }
   });
 
-  it('requires checkout when the store stays unknown', async () => {
+  it('requires checkout immediately for a non-transient unknown store', async () => {
     const spy = vi
       .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
       .mockResolvedValue({
@@ -72,7 +72,7 @@ describe('extension checkout dependencies', () => {
       expect(
         await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
       ).toBe(true);
-      expect(spy).toHaveBeenCalledTimes(5);
+      expect(spy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
     }

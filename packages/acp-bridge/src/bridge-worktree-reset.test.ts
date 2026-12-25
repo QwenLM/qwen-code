@@ -238,6 +238,31 @@ describe('worktree reset session transfer', () => {
       }
     });
 
+    it('keeps a legacy barrier armed when an owned token releases', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+      });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        bridge.setSessionResetPending?.(session.sessionId);
+        const release = bridge.acquireSessionResetPending?.(session.sessionId);
+        expect(release).toBeTypeOf('function');
+        release?.();
+        expect(bridge.isSessionResetPending?.(session.sessionId)).toBe(true);
+        expect(() =>
+          bridge.sendPrompt(session.sessionId, {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'still fenced' }],
+          }),
+        ).toThrow(SessionResetPendingError);
+        bridge.clearSessionResetPending?.(session.sessionId);
+        expect(bridge.isSessionResetPending?.(session.sessionId)).toBe(false);
+      } finally {
+        await bridge.shutdown();
+      }
+    });
+
     it('does not accept an idle mid-turn message it cannot start while armed', async () => {
       const handle = makeChannel();
       const bridge = makeBridge({

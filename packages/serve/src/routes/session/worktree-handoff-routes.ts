@@ -203,11 +203,9 @@ export function registerSessionWorktreeHandoffRoutes(
             const releaseOwnership =
               await acquireWorktreeOwnershipOp(realTarget);
             // The reset-pending fence is a non-refcounted set: only clear it
-            // in the finally if THIS request armed it. A refusal that exits
-            // before arming (superseded sidecar, marker mismatch, ...) must
-            // not release a fence another operation (e.g. a refused reset)
-            // is still holding.
-            let barrierArmed = false;
+            // Own fence tokens can only release their own arm; a refusal
+            // that exits before arming leaves another operation's fence up.
+            let releaseBarrier: (() => void) | undefined;
             // R11-1: the realTarget lock serializes the worktree being LEFT,
             // not the local checkout being mutated. Two handoffs from
             // different worktrees into one checkout hold different realTarget
@@ -246,16 +244,11 @@ export function registerSessionWorktreeHandoffRoutes(
               // The reset-pending barrier is the bridge's existing
               // admission fence: sendPrompt, cd, workflow actions and goal
               // control all fail closed on it while it is armed.
-              if (
-                runtime.bridge.setSessionResetPending === undefined ||
-                runtime.bridge.clearSessionResetPending === undefined
-              ) {
-                throw new Error(
-                  'Bridge does not support handoff serialization',
-                );
-              }
-              runtime.bridge.setSessionResetPending(storageSessionId);
-              barrierArmed = true;
+              releaseBarrier = wtInit.armResetPendingBarrier(
+                runtime.bridge,
+                storageSessionId,
+                'Bridge does not support handoff serialization',
+              );
               let localCwd: string;
               try {
                 localCwd = await realpathAsync(sidecar.originalCwd);
@@ -818,9 +811,7 @@ export function registerSessionWorktreeHandoffRoutes(
                 currentCwd: relocatedCwd,
               });
             } finally {
-              if (barrierArmed) {
-                runtime.bridge.clearSessionResetPending?.(storageSessionId);
-              }
+              releaseBarrier?.();
               // Release in reverse acquisition order (local nested in realTarget).
               if (releaseLocalOwnership) {
                 releaseLocalOwnership();
@@ -840,11 +831,10 @@ export function registerSessionWorktreeHandoffRoutes(
             throw new WorktreeResetInvalidStateError(storageSessionId);
           }
           const releaseOwnership = await acquireWorktreeOwnershipOp(sourceCwd);
-          // Only clear the reset-pending fence in the finally if THIS
-          // request armed it (the set is non-refcounted); the "already has a
+          // Only this request's fence token is released; the "already has a
           // managed worktree" 409 exits before arming and must not release a
           // fence a concurrent transfer is holding.
-          let barrierArmed = false;
+          let releaseBarrier: (() => void) | undefined;
           try {
             // Decide inside the ownership lock, mirroring the to=local and
             // worktree-branch siblings: a pre-read outside it let two
@@ -874,14 +864,11 @@ export function registerSessionWorktreeHandoffRoutes(
             // closed synchronously, so the gate only has to catch prompts
             // admitted before the arm (pendingPromptCount covers the
             // attachment-resolution window where promptActive is false).
-            if (
-              runtime.bridge.setSessionResetPending === undefined ||
-              runtime.bridge.clearSessionResetPending === undefined
-            ) {
-              throw new Error('Bridge does not support handoff serialization');
-            }
-            runtime.bridge.setSessionResetPending(storageSessionId);
-            barrierArmed = true;
+            releaseBarrier = wtInit.armResetPendingBarrier(
+              runtime.bridge,
+              storageSessionId,
+              'Bridge does not support handoff serialization',
+            );
             const wtBusySummary =
               runtime.bridge.getSessionSummary(storageSessionId);
             if (
@@ -1107,9 +1094,7 @@ export function registerSessionWorktreeHandoffRoutes(
               throw error;
             }
           } finally {
-            if (barrierArmed) {
-              runtime.bridge.clearSessionResetPending?.(storageSessionId);
-            }
+            releaseBarrier?.();
             releaseOwnership();
           }
         }),

@@ -541,6 +541,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                     newSummary &&
                     (newSummary.hasActivePrompt ||
                       newSummary.hasActiveSideRequest === true ||
+                      (newSummary.pendingPromptCount ?? 0) > 0 ||
                       (newSummary.pendingInteractionCount ?? 0) > 0)
                   ) {
                     throw new WorktreeResetActiveError(replacementId);
@@ -618,6 +619,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                 oldSummary &&
                 (oldSummary.hasActivePrompt ||
                   oldSummary.hasActiveSideRequest === true ||
+                  (oldSummary.pendingPromptCount ?? 0) > 0 ||
                   (oldSummary.pendingInteractionCount ?? 0) > 0)
               ) {
                 throw new WorktreeResetActiveError(sessionId);
@@ -728,6 +730,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                   windingDown &&
                   (windingDown.hasActivePrompt ||
                     windingDown.hasActiveSideRequest === true ||
+                    (windingDown.pendingPromptCount ?? 0) > 0 ||
                     (windingDown.pendingInteractionCount ?? 0) > 0)
                 ) {
                   throw new WorktreeResetActiveError(sessionId);
@@ -1175,7 +1178,7 @@ export function registerSessionWorktreeOwnershipRoutes(
             storageSessionId,
           );
           const releaseOwnership = await acquireWorktreeOwnershipOp(realTarget);
-          let branchBarrierArmed = false;
+          let releaseBranchBarrier: (() => void) | undefined;
           try {
             // Re-read under the lock: a concurrent reset may have moved
             // ownership or branched the checkout since the pre-read.
@@ -1219,26 +1222,11 @@ export function registerSessionWorktreeOwnershipRoutes(
               });
               return;
             }
-            if (
-              runtime.bridge.setSessionResetPending === undefined ||
-              runtime.bridge.clearSessionResetPending === undefined
-            ) {
-              throw new Error(
-                'Bridge does not support worktree branch serialization',
-              );
-            }
-            runtime.bridge.setSessionResetPending(storageSessionId);
-            branchBarrierArmed = true;
-            const fencedSummary =
-              runtime.bridge.getSessionSummary(storageSessionId);
-            if (
-              fencedSummary.hasActivePrompt ||
-              fencedSummary.hasActiveSideRequest === true ||
-              (fencedSummary.pendingPromptCount ?? 0) > 0
-            ) {
-              throw new BranchWhilePromptActiveError(storageSessionId);
-            }
             assertRuntimeGenerationOpen?.();
+            releaseBranchBarrier = wtInit.armBranchFence(
+              runtime.bridge,
+              storageSessionId,
+            );
             await wtService.createWorktreeBranch(realTarget, name);
             await writeWorktreeSession(sidecarPath, {
               ...sidecar,
@@ -1264,9 +1252,7 @@ export function registerSessionWorktreeOwnershipRoutes(
               worktree: branchedWorktree,
             });
           } finally {
-            if (branchBarrierArmed) {
-              runtime.bridge.clearSessionResetPending?.(storageSessionId);
-            }
+            releaseBranchBarrier?.();
             releaseOwnership();
           }
         }),
