@@ -158,9 +158,12 @@ export async function readCachedPrReviewGuide(
     return { status: 'empty', stale: false, guide: null };
   }
 
-  const normalizedHead = currentHeadSha?.trim();
+  const normalizedHead = currentHeadSha?.trim().toLowerCase();
   if (normalizedHead) {
-    const exact = record.guides[normalizedHead];
+    const exactKey = Object.keys(record.guides).find(
+      (sha) => sha.trim().toLowerCase() === normalizedHead,
+    );
+    const exact = exactKey ? record.guides[exactKey] : undefined;
     if (exact && isDaemonGitHubPrReviewGuide(exact)) {
       return { status: 'ready', stale: false, guide: exact };
     }
@@ -254,8 +257,12 @@ export function writeCachedPrReviewGuide(
 
     const nextGuides: Record<string, PrReviewGuide> = {};
     if (existing) {
+      const normalizedIncoming = guide.headSha.trim().toLowerCase();
       for (const [sha, entry] of Object.entries(existing.guides)) {
-        if (sha !== guide.headSha && isDaemonGitHubPrReviewGuide(entry)) {
+        if (
+          sha.trim().toLowerCase() !== normalizedIncoming &&
+          isDaemonGitHubPrReviewGuide(entry)
+        ) {
           nextGuides[sha] = entry;
         }
       }

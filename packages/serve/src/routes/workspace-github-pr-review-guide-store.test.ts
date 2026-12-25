@@ -162,4 +162,67 @@ describe('workspace-github-pr-review-guide store', () => {
       ).toBe('ready');
     }
   });
+
+  it('matches a legacy uppercase cached headSha key when reading a lowercase head', async () => {
+    const runtimeBaseDir = path.join(root, 'store-case-parity-test');
+    const key = baseKey('ws-case', 102);
+    const upperSha = 'A'.repeat(40);
+    const lowerSha = upperSha.toLowerCase();
+
+    await writeCachedPrReviewGuide(
+      runtimeBaseDir,
+      key,
+      makeGuide(upperSha, '2026-12-22T05:00:00.000Z'),
+    );
+
+    const matched = await readCachedPrReviewGuide(
+      runtimeBaseDir,
+      key,
+      lowerSha,
+    );
+    expect(matched.status).toBe('ready');
+    expect(matched.stale).toBe(false);
+    expect(matched.guide?.headSha).toBe(upperSha);
+
+    const different = await readCachedPrReviewGuide(
+      runtimeBaseDir,
+      key,
+      'b'.repeat(40),
+    );
+    expect(different.status).toBe('stale');
+    expect(different.stale).toBe(true);
+    expect(different.guide?.headSha).toBe(upperSha);
+  });
+
+  it('replaces a legacy uppercase key when writing the same head in lowercase', async () => {
+    const runtimeBaseDir = path.join(root, 'store-case-replace-test');
+    const key = baseKey('ws-case-replace', 103);
+    const upperSha = 'C'.repeat(40);
+    const lowerSha = upperSha.toLowerCase();
+
+    await writeCachedPrReviewGuide(
+      runtimeBaseDir,
+      key,
+      makeGuide(upperSha, '2026-12-22T06:00:00.000Z'),
+    );
+    const replacement = {
+      ...makeGuide(lowerSha, '2026-12-22T07:00:00.000Z'),
+      summary: 'Fresh lowercase replacement',
+    };
+    await writeCachedPrReviewGuide(runtimeBaseDir, key, replacement);
+
+    const cacheFile = path.join(
+      reviewGuideStoreDir(runtimeBaseDir),
+      reviewGuideCacheFileName(key),
+    );
+    const persisted = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as {
+      guides: Record<string, { summary: string }>;
+    };
+    expect(Object.keys(persisted.guides)).toEqual([lowerSha]);
+
+    const read = await readCachedPrReviewGuide(runtimeBaseDir, key, lowerSha);
+    expect(read.status).toBe('ready');
+    expect(read.guide?.headSha).toBe(lowerSha);
+    expect(read.guide?.summary).toBe('Fresh lowercase replacement');
+  });
 });
