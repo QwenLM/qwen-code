@@ -51,6 +51,10 @@ Each replay reads persisted settings once and intersects their workspace IDs wit
 
 For case decisions, the workspace, correlation key, case ID, decision ID and human action identify a choice across live capture and backfill. The live record takes precedence, including when reopening older ledgers. Execution milestones are distinct by outcome and remain available for inspection. When a matching human choice exists, mining, replay and the corpus digest count only the choice. Backfill uses the mode saved on each execution intent. For older intents it uses the case mode only if the decision still owns the case context.
 
+Within authorized workspaces, replay links outcomes to human choices before applying `sinceDays` to the choice timestamp. The private ledger remembers this link on each outcome so eviction of the choice cannot turn the outcome into a negative sample. Unlinked outcomes still count. The HTTP episode format is unchanged.
+
+When rebuilding feedback for a dispatched playbook, backfill uses the policy IDs saved with the intent. A matching session creation receipt in the same case establishes private ownership. The episode stores the ownership category without copying the session ID.
+
 ## Acceptance Criteria Mapping
 
 The backend checks for the [Phase 2 contract](inbox-agent-phase2.md) combine `daemon-agent-learning.test.ts` with `phase2-learning.process.test.ts`. From `packages/serve`, the latter runs the built `dist/cli.js` with an isolated home, a loopback model and a fake `gh`. It exercises all 13 endpoints through `DaemonClient` and `createInboxLearningClient`. Desktop and mobile browser checks are separate.

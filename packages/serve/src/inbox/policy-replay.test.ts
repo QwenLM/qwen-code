@@ -976,5 +976,18 @@ describe('policy-replay', () => {
       'ep-decision',
       'ep-none',
     ]);
+
+    const windowed = replayInboxPolicies({
+      ...input,
+      episodes: [milestone, decision, standalone],
+      sinceDays: 1,
+      now: 86_400_000 + milestone.recordedAt,
+    });
+    expect(windowed.sampleCount).toBe(1);
+    expect(windowed.falsePositiveCount).toBe(1);
+    expect(windowed.samples.map((s) => s.episodeId)).toEqual(['ep-none']);
+    expect(windowed.corpusDigest).toBe(
+      computeInboxReplayCorpusDigest([standalone]),
+    );
   });
 });

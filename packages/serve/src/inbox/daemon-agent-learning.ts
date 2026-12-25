@@ -521,6 +521,7 @@ export function createDaemonInboxLearning(
       capture(() => {
         const { inboxCase: c, policyIds, prSignals } = event;
         if (!isAuthorized(c.workspaceId)) return;
+        const journal = safeJournal(c.id);
         recorder.recordCaseOutcome({
           workspaceId: c.workspaceId,
           correlationKey: c.correlationKey,
@@ -535,7 +536,7 @@ export function createDaemonInboxLearning(
           prSignals: parsePrSignals(prSignals),
           sessionOwnership: !c.sessionId
             ? 'none'
-            : isAgentPrivate(safeJournal(c.id), c.sessionId)
+            : isAgentPrivate(journal, c.sessionId)
               ? 'agent_private'
               : 'developer',
           hadActiveWatch: false,
@@ -548,6 +549,10 @@ export function createDaemonInboxLearning(
             event.proposedMode ?? effectiveMode(c.workspaceId, policyIds),
           policyIds,
           outcome: event.outcome,
+          hasHumanDecision: journal?.feedback.some(
+            (fb) =>
+              fb.decisionId === event.decisionId && fb.feedback === 'accept',
+          ),
           caseId: c.id,
           decisionId: event.decisionId,
           summary: event.summary ?? (c.title || 'Inbox Agent outcome'),

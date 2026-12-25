@@ -23,6 +23,7 @@ import {
   type InboxAgentPrSignal,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
+import { linkedInboxOutcomeFilter } from './episode-links.js';
 
 export const MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS = 256;
 export const MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH = 4096;
@@ -118,6 +119,7 @@ export const inboxEpisodeSchema = z.strictObject({
   proposedMode: inboxAgentModeSchema.optional(),
   policyIds: z.array(opaqueId),
   humanAction: inboxEpisodeHumanActionSchema,
+  hasHumanDecision: z.literal(true).optional(),
   selectedTargetKind: inboxEpisodeTargetKindSchema.optional(),
   outcome: inboxEpisodeOutcomeSchema,
   caseId: opaqueId.optional(),
@@ -149,6 +151,7 @@ export interface InboxEpisodeInput {
   proposedMode?: InboxAgentMode;
   policyIds?: readonly string[];
   humanAction: InboxEpisodeHumanAction;
+  hasHumanDecision?: true;
   selectedTargetKind?: InboxEpisodeTargetKind;
   outcome: InboxEpisodeOutcome;
   caseId?: string;
@@ -329,6 +332,7 @@ function normalizeEpisode(input: InboxEpisodeInput): InboxEpisode {
   if (input.proposedAction !== undefined) {
     candidate['proposedAction'] = input.proposedAction;
   }
+  if (input.hasHumanDecision) candidate['hasHumanDecision'] = true;
   if (input.proposedPlaybook !== undefined) {
     candidate['proposedPlaybook'] = input.proposedPlaybook;
   }
@@ -390,16 +394,25 @@ function readExistingSnapshot(file: string): InboxEpisode[] {
       throw new InboxEpisodeError(503, 'Corrupt inbox episode store');
     }
     const seenIds = new Set<string>();
+    const mergedKeys = new Set<string>();
     const byKey = new Map<string, InboxEpisode>();
     for (const ep of parsed.data.episodes) {
       const dedup = computeInboxEpisodeDedupKey(ep);
       const previous = byKey.get(dedup);
-      if (seenIds.has(ep.id) || previous?.source === ep.source) {
+      if (
+        seenIds.has(ep.id) ||
+        previous?.source === ep.source ||
+        mergedKeys.has(dedup)
+      ) {
         throw new InboxEpisodeError(503, 'Duplicate episode in store');
       }
       seenIds.add(ep.id);
       // Older ledgers may contain both copies. Keep the original session and policy context.
-      if (!previous || ep.source === 'live') byKey.set(dedup, ep);
+      if (previous) mergedKeys.add(dedup);
+      const preferred = previous?.source === 'live' ? previous : ep;
+      if (ep.hasHumanDecision || previous?.hasHumanDecision)
+        preferred.hasHumanDecision = true;
+      byKey.set(dedup, preferred);
     }
     return [...byKey.values()];
   } catch (error) {
@@ -414,6 +427,27 @@ interface StoredRow {
   seq: number;
   dedupKey: string;
   episode: InboxEpisode;
+}
+
+// Keep a milestone inspectable after eviction without turning it into negative feedback.
+function linkOutcomes(
+  rows: StoredRow[],
+  markedKeys?: ReadonlySet<string>,
+): StoredRow[] {
+  if (
+    !rows.some(
+      ({ episode: ep }) =>
+        ep.humanAction === 'none' && ep.decisionId && !ep.hasHumanDecision,
+    )
+  )
+    return rows;
+  const linked = linkedInboxOutcomeFilter(rows.map((row) => row.episode));
+  return rows.map((row) =>
+    !row.episode.hasHumanDecision &&
+    (linked(row.episode) || markedKeys?.has(row.dedupKey))
+      ? { ...row, episode: { ...row.episode, hasHumanDecision: true } }
+      : row,
+  );
 }
 
 export interface InboxEpisodeListOptions {
@@ -448,11 +482,13 @@ export interface InboxEpisodeStoreDeps {
 export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
   const now = deps.now ?? Date.now;
   let nextSeq = 0;
-  let rows: StoredRow[] = readExistingSnapshot(deps.file).map((episode) => ({
-    seq: nextSeq++,
-    dedupKey: computeInboxEpisodeDedupKey(episode),
-    episode,
-  }));
+  let rows = linkOutcomes(
+    readExistingSnapshot(deps.file).map((episode) => ({
+      seq: nextSeq++,
+      dedupKey: computeInboxEpisodeDedupKey(episode),
+      episode,
+    })),
+  );
 
   function persist(nextRows: StoredRow[]): void {
     const payload = JSON.stringify({
@@ -501,17 +537,14 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     return { kept, evicted: candidate.length - kept.length };
   }
 
-  function applyFileSizeCap(candidate: StoredRow[]): {
-    kept: StoredRow[];
-    evicted: number;
-  } {
-    if (candidate.length === 0) return { kept: candidate, evicted: 0 };
+  function applyFileSizeCap(candidate: StoredRow[]): StoredRow[] {
+    if (candidate.length === 0) return candidate;
     const payload = JSON.stringify({
       version: 1,
       episodes: candidate.map((row) => row.episode),
     });
     if (Buffer.byteLength(payload, 'utf8') <= MAX_EPISODE_FILE_BYTES) {
-      return { kept: candidate, evicted: 0 };
+      return candidate;
     }
     const ordered = [...candidate].sort(compareEvictionOrder);
     const rowBytes = new Map<StoredRow, number>();
@@ -537,10 +570,7 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     if (totalBytes > MAX_EPISODE_FILE_BYTES) {
       throw new InboxEpisodeError(503, 'Inbox episode store is too large');
     }
-    return {
-      kept: candidate.filter((row) => !evictedRows.has(row)),
-      evicted: evictedRows.size,
-    };
+    return candidate.filter((row) => !evictedRows.has(row));
   }
 
   function appendBatch(
@@ -549,17 +579,14 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
   ): InboxEpisodeAppendBatchResult {
     const nowMs = now();
     const replaceIds = new Set(options.replaceAttributableIds ?? []);
-    const { kept: baseRows, evicted: baseEvicted } = applyRetentionAndCap(
-      rows,
-      nowMs,
-    );
+    const { kept: baseRows } = applyRetentionAndCap(rows, nowMs);
     const byKey = new Map(baseRows.map((row) => [row.dedupKey, row]));
     const existingById = new Map(baseRows.map((row) => [row.episode.id, row]));
     const nextRows = [...baseRows];
     const stagedNewIds = new Set<string>();
     let skippedDuplicates = 0;
     let seqCursor = nextSeq;
-    let replacedExisting = false;
+    const markedKeys = new Set<string>();
     const singleEnvelopeBytes =
       Buffer.byteLength('{"version":1,"episodes":[', 'utf8') +
       Buffer.byteLength(']}', 'utf8');
@@ -577,6 +604,13 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
       const matching = byKey.get(dedupKey);
       const existing = existingById.get(normalized.id) ?? matching;
       if (existing) {
+        if (
+          existing === matching &&
+          normalized.humanAction === 'none' &&
+          (normalized.hasHumanDecision || existing.episode.hasHumanDecision)
+        ) {
+          markedKeys.add(dedupKey);
+        }
         const enrichUndo =
           replaceIds.has(normalized.id) &&
           existing.episode.id === normalized.id &&
@@ -599,7 +633,6 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
         if (index >= 0) nextRows.splice(index, 1);
         byKey.delete(existing.dedupKey);
         existingById.delete(existing.episode.id);
-        replacedExisting = true;
       }
       const row = {
         seq: seqCursor++,
@@ -612,20 +645,17 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
       nextRows.push(row);
     }
 
-    const { kept: afterCapRows } = applyRetentionAndCap(nextRows, nowMs);
-    const { kept: finalRows, evicted: sizeEvicted } =
-      applyFileSizeCap(afterCapRows);
+    const { kept: afterCapRows } = applyRetentionAndCap(
+      linkOutcomes(nextRows, markedKeys),
+      nowMs,
+    );
+    const finalRows = applyFileSizeCap(afterCapRows);
     const addedRows = finalRows.filter((row) =>
       stagedNewIds.has(row.episode.id),
     );
-    const finalIds = new Set(finalRows.map((row) => row.episode.id));
-    const existingEvicted =
-      baseEvicted > 0 ||
-      (replacedExisting &&
-        baseRows.some((row) => !finalIds.has(row.episode.id))) ||
-      (sizeEvicted > 0 &&
-        baseRows.some((row) => !finalIds.has(row.episode.id)));
-    const changed = addedRows.length > 0 || existingEvicted;
+    const changed =
+      finalRows.length !== rows.length ||
+      finalRows.some((row, i) => row !== rows[i]);
     if (changed) {
       persist(finalRows);
       rows = finalRows;
@@ -814,6 +844,7 @@ export interface CaseOutcomeCaptureEvent {
   proposedMode?: InboxAgentMode;
   policyIds?: readonly string[];
   humanAction?: InboxEpisodeHumanAction;
+  hasHumanDecision?: boolean;
   selectedTargetKind?: InboxEpisodeTargetKind;
   outcome: InboxEpisodeOutcome;
   caseId: string;
@@ -932,6 +963,7 @@ export function createInboxEpisodeRecorder(deps: InboxEpisodeRecorderDeps) {
         proposedMode: event.proposedMode,
         policyIds: event.policyIds,
         humanAction: event.humanAction ?? 'none',
+        hasHumanDecision: event.hasHumanDecision || undefined,
         selectedTargetKind: event.selectedTargetKind,
         outcome: event.outcome,
         caseId: event.caseId,

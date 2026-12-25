@@ -109,6 +109,7 @@ function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
 }
 
 function makeLearning(settings: InboxAgentSettings) {
+  const feedback: Array<{ decisionId: string; feedback: string }> = [];
   replaceUserInboxAgentSettings(settings, () => {});
   const app = express();
   app.use(express.json());
@@ -135,7 +136,7 @@ function makeLearning(settings: InboxAgentSettings) {
     service,
     caseStore: {
       list: () => ({ items: [] }),
-      journal: () => ({ proposedMode: 'assist', intents: [] }),
+      journal: () => ({ proposedMode: 'assist', intents: [], feedback }),
     } as unknown as DaemonInboxLearningDeps['caseStore'],
     inbox: { current: () => [] },
     gate: (_req, _res, next) => next(),
@@ -143,7 +144,7 @@ function makeLearning(settings: InboxAgentSettings) {
     resolveDefaultModelId: () => undefined,
     now: () => NOW,
   });
-  return { app, handle, runtimeB };
+  return { app, handle, runtimeB, feedback };
 }
 
 function makeCase(overrides: Partial<InboxCase> = {}): InboxCase {
@@ -187,6 +188,7 @@ function readEpisodes() {
       selectedTargetKind?: string;
       summary: string;
       humanAction: string;
+      hasHumanDecision?: true;
     }>;
   };
   return raw.episodes;
@@ -265,6 +267,25 @@ describe('daemon inbox learning regressions', () => {
     expect(episodes[1]!.summary).not.toContain(
       'DIAGNOSIS_TRANSCRIPT_MUST_NOT_LEAK',
     );
+  });
+
+  it('keeps a late outcome linked to its approval without exposing private metadata', async () => {
+    const h = makeLearning(makeSettings());
+    h.feedback.push({ decisionId: 'dec-1', feedback: 'accept' });
+    h.handle.recordOutcome({
+      inboxCase: makeCase(),
+      outcome: 'readonly_diagnosis_ready',
+      proposedAction: 'dispatch_playbook',
+      policyIds: ['p-ci'],
+      decisionId: 'dec-1',
+    });
+    expect(readEpisodes()).toMatchObject([{ hasHumanDecision: true }]);
+    const page = await request(h.app)
+      .get('/daemon/inbox/agent/learning/episodes')
+      .set(AUTH)
+      .expect(200);
+    expect(page.body.items).toHaveLength(1);
+    expect(page.body.items[0]).not.toHaveProperty('hasHumanDecision');
   });
 
   it('rejects SSH workspace learning capture even when listed in settings', () => {

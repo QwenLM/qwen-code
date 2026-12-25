@@ -11,6 +11,7 @@ import {
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { InboxPrSignal } from './cluster.js';
+import { linkedInboxOutcomeFilter } from './episode-links.js';
 import type { InboxEvent } from './events.js';
 import {
   matchInboxPolicies,
@@ -71,6 +72,7 @@ export interface InboxReplayEpisode {
   readonly proposedMode?: InboxReplayMode;
   readonly policyIds?: readonly string[];
   readonly humanAction: InboxReplayHumanAction;
+  readonly hasHumanDecision?: boolean;
   readonly selectedTargetKind?: InboxReplayTargetKind;
   readonly outcome?: InboxReplayOutcome;
   readonly caseId?: string;
@@ -568,45 +570,21 @@ function resolveScopedWorkspaces(
   return [...authorized].sort(compareCodeUnits);
 }
 
-export function collapseInboxOutcomeEpisodes<
-  T extends {
-    readonly workspaceId: string;
-    readonly humanAction: InboxReplayHumanAction;
-    readonly caseId?: string;
-    readonly decisionId?: string;
-  },
->(episodes: readonly T[]): T[] {
-  // Outcome milestones stay stored; learning counts the linked human choice once.
-  const humanDecisionKeys = new Set<string>();
-  for (const episode of episodes) {
-    if (
-      episode.humanAction === 'none' ||
-      !episode.caseId ||
-      !episode.decisionId
-    )
-      continue;
-    humanDecisionKeys.add(
-      JSON.stringify([episode.workspaceId, episode.caseId, episode.decisionId]),
-    );
-  }
-  if (humanDecisionKeys.size === 0) return [...episodes];
-  return episodes.filter((episode) => {
-    if (
-      episode.humanAction !== 'none' ||
-      !episode.caseId ||
-      !episode.decisionId
-    )
-      return true;
-    return !humanDecisionKeys.has(
-      JSON.stringify([episode.workspaceId, episode.caseId, episode.decisionId]),
-    );
-  });
+export function collapseInboxOutcomeEpisodes<T extends InboxReplayEpisode>(
+  episodes: readonly T[],
+): T[] {
+  const linked = linkedInboxOutcomeFilter(episodes);
+  return episodes.filter((ep) => !linked(ep));
 }
 
 function freezeCorpus(
   episodes: readonly InboxReplayEpisode[],
+  cutoffMs?: number,
 ): FrozenEpisode[] {
   return collapseInboxOutcomeEpisodes(episodes)
+    .filter(
+      (episode) => cutoffMs === undefined || episode.recordedAt >= cutoffMs,
+    )
     .map(freezeEpisode)
     .sort(
       (a, b) =>
@@ -638,11 +616,8 @@ export function replayInboxPolicies(
       : undefined;
 
   const frozenEpisodes = freezeCorpus(
-    input.episodes.filter(
-      (episode) =>
-        scopedSet.has(episode.workspaceId) &&
-        (cutoffMs === undefined || episode.recordedAt >= cutoffMs),
-    ),
+    input.episodes.filter((episode) => scopedSet.has(episode.workspaceId)),
+    cutoffMs,
   );
 
   const corpusDigest = sha256Hex(canonicalJson(frozenEpisodes));

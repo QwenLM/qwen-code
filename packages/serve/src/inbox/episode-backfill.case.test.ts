@@ -191,6 +191,72 @@ function counts(
   return { scannedSessions, addedEpisodes, skippedDuplicates };
 }
 describe('episode-backfill case attribution', () => {
+  it('restores a private diagnosis approval from its own session and policy receipts', async () => {
+    const fixture = makeFixture('backfill-private-approval-');
+    const store = fixture.caseStore;
+    const head = 'a'.repeat(40);
+    const evidence = { head, signals: ['failingCi'], threads: [] };
+    const plan = {
+      settingsRevision: 1,
+      reason: 'CI failure',
+      expectedOutcome: 'review',
+    };
+    let item = analyzed(fixture, 506, 'CI failure');
+    item = store.propose(
+      item.id,
+      item.revision,
+      { ...plan, action: 'create_session' },
+      ['p-create'],
+      'automatic',
+      evidence,
+    );
+    const { key } = store.reserve(item.id, item.revision, item.decision!.id);
+    item = store.acknowledge(item.id, key, {
+      id: 'create',
+      sessionId: 'private',
+    });
+    item = store.analyze(item.id, item.revision, head);
+    item = store.propose(
+      item.id,
+      item.revision,
+      {
+        ...plan,
+        action: 'dispatch_playbook',
+        playbookId: 'diagnose_pr_readonly',
+        targetSessionId: 'private',
+      },
+      ['p-ci'],
+      'assist',
+      evidence,
+    );
+    const decisionId = item.decision!.id;
+    item = acceptAndAcknowledge(fixture, item, decisionId, 'private', {
+      id: 'dispatch',
+      turnId: 'turn',
+    });
+    item = store.verify(item.id, item.revision);
+    store.recordReadOnlyDiagnosis(
+      item.id,
+      item.revision,
+      head,
+      'Diagnosis ready',
+    );
+
+    const { items } = await backfillFixture(fixture);
+    expect(items).toHaveLength(2);
+    expect(items.find((ep) => ep.humanAction === 'accept')).toMatchObject({
+      decisionId,
+      sessionOwnership: 'agent_private',
+      selectedTargetKind: 'agent_private',
+      policyIds: ['p-ci'],
+      proposedMode: 'assist',
+    });
+    expect(items.find((ep) => ep.humanAction === 'none')).toMatchObject({
+      decisionId,
+      hasHumanDecision: true,
+    });
+  });
+
   it('keeps the original diagnosis mode across retries and does not guess for legacy intents', async () => {
     const fixture = makeFixture('backfill-diagnosis-mode-');
     const store = fixture.caseStore;

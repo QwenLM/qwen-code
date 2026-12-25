@@ -210,6 +210,7 @@ const caseJournalEntrySchema = z.object({
     id: opaqueId,
     correlationKey: correlationKeySchema,
     workspaceId: opaqueId,
+    sessionId: opaqueId.optional(),
     policyIds: z.array(opaqueId),
     state: z.string(),
     title: z.string(),
@@ -246,12 +247,15 @@ const caseJournalEntrySchema = z.object({
       z.object({
         decisionId: opaqueId,
         action: z.string(),
+        target: opaqueId.optional(),
         playbookId: z.string().optional(),
         signals: z.array(z.string()).optional(),
         policyIds: z.array(opaqueId).optional(),
         proposedMode: z.enum(['assist', 'automatic']).optional(),
         title: z.string().optional(),
-        receipt: z.object({ id: opaqueId }).optional(),
+        receipt: z
+          .object({ id: opaqueId, sessionId: opaqueId.optional() })
+          .optional(),
       }),
     )
     .optional(),
@@ -795,18 +799,23 @@ function scanCaseJournal(
     const intentsByDecision = new Map(
       (row.intents ?? []).map((intent) => [intent.decisionId, intent]),
     );
+    const privateSession = row.intents?.find(
+      (intent) => intent.action === 'create_session',
+    )?.receipt?.sessionId;
+    const humanDecisions = new Set<string>();
 
     for (const fb of row.feedback) {
+      const humanAction = mapFeedbackHumanAction(fb.feedback);
+      if (!humanAction || fb.caseId !== row.case.id || fb.at > untilMs)
+        continue;
+      humanDecisions.add(fb.decisionId);
       if (
         feedbackContextOverwritten ||
         fb.at < sinceMs ||
-        fb.at > untilMs ||
         fb.decisionId !== attributedDecisionId
       ) {
         continue;
       }
-      const humanAction = mapFeedbackHumanAction(fb.feedback);
-      if (!humanAction) continue;
       const intent = intentsByDecision.get(fb.decisionId);
       const proposedAction = parseOptionalAction(
         intent?.action ?? decisionContext?.action,
@@ -814,6 +823,14 @@ function scanCaseJournal(
       const proposedPlaybook = parseOptionalPlaybook(
         intent?.playbookId ?? decisionContext?.playbookId,
       );
+      const sessionId =
+        intent?.target ??
+        intent?.receipt?.sessionId ??
+        (decisionContext ? row.case.sessionId : undefined);
+      const isPrivate =
+        proposedAction !== 'create_session' &&
+        !!privateSession &&
+        privateSession === sessionId;
       const undoReceiptId =
         humanAction === 'undo' && intent?.action === 'archive_session'
           ? intent.receipt?.id
@@ -834,12 +851,18 @@ function scanCaseJournal(
           : row.case.correlationKey,
         eventKind,
         prSignals,
-        sessionOwnership: 'developer',
+        sessionOwnership: isPrivate ? 'agent_private' : 'developer',
+        ...(isPrivate && humanAction === 'accept'
+          ? { selectedTargetKind: 'agent_private' }
+          : {}),
         hadActiveWatch: false,
         ...(proposedAction ? { proposedAction } : {}),
         ...(proposedPlaybook ? { proposedPlaybook } : {}),
         proposedMode: intent?.proposedMode ?? row.proposedMode,
-        policyIds: row.case.policyIds,
+        policyIds:
+          intent?.action === 'dispatch_playbook'
+            ? (intent.policyIds ?? row.case.policyIds)
+            : row.case.policyIds,
         humanAction,
         outcome: mapFeedbackOutcome(humanAction),
         caseId: row.case.id,
@@ -909,6 +932,9 @@ function scanCaseJournal(
         policyIds:
           histIntent.policyIds ?? (ownContext ? row.case.policyIds : []),
         humanAction: 'none',
+        ...(humanDecisions.has(hist.decisionId)
+          ? { hasHumanDecision: true }
+          : {}),
         outcome: 'readonly_diagnosis_ready',
         caseId: row.case.id,
         decisionId: hist.decisionId,
