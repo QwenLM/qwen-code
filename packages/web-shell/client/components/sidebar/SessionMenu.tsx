@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
@@ -36,12 +37,18 @@ export function SessionMenu({
   const rowAnchorRef = useRef(rowAnchor);
   rowAnchorRef.current = rowAnchor;
   const tokenRef = useRef<number | null>(null);
-  const currentToken = tokenRef.current;
+  const [currentToken, setCurrentToken] = useState<number | null>(null);
+  const releaseToken = useCallback((token: number | null) => {
+    if (token === null) return;
+    if (tokenRef.current === token) {
+      tokenRef.current = null;
+      setCurrentToken(null);
+    }
+    rowAnchorRef.current?.release(token);
+  }, []);
   const releaseContentToken = useCallback(() => {
-    if (currentToken === null) return;
-    if (tokenRef.current === currentToken) tokenRef.current = null;
-    rowAnchorRef.current?.release(currentToken);
-  }, [currentToken]);
+    releaseToken(currentToken);
+  }, [currentToken, releaseToken]);
   useEffect(
     () => () => {
       // Radix emits no onOpenChange(false) when an open menu unmounts (its
@@ -65,7 +72,9 @@ export function SessionMenu({
               tokenRef.current = null;
               rowAnchorRef.current?.release(previousToken);
             }
-            tokenRef.current = rowAnchorRef.current?.open() ?? null;
+            const nextToken = rowAnchorRef.current?.open() ?? null;
+            tokenRef.current = nextToken;
+            setCurrentToken(nextToken);
           }
           onOpenChange(open);
         }}

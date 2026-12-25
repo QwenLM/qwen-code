@@ -59,8 +59,8 @@ export function usePrimaryTreeEditingId(options: {
       pinnedSessions,
     ],
   );
-  const editingSessionCwd = editingSession?.workspaceCwd || undefined;
   const primaryCwd = primaryWorkspaceCwd || undefined;
+  const editingSessionCwd = editingSession?.workspaceCwd || primaryCwd;
   const editingSessionIdForPrimaryTree =
     pinnedSectionHostsEditing ||
     editingRecent ||

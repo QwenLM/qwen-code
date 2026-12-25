@@ -36,6 +36,21 @@ describe('usePrimaryTreeEditingId', () => {
     ).toBeUndefined();
   });
 
+  it('normalizes an empty editing cwd to the primary workspace', () => {
+    const { result } = renderHook(() =>
+      usePrimaryTreeEditingId({
+        ...base,
+        editingSession: editingSession(''),
+        primaryWorkspaceCwd: '/tmp/project',
+      }),
+    );
+    expect(result.current.editingSessionIdForPrimaryTree).toBe('child');
+    expect(result.current.editingSessionIdForSections).toBe('child');
+    expect(result.current.editingSessionWorkspaceCwdForSections).toBe(
+      '/tmp/project',
+    );
+  });
+
   it('scopes a defined workspace cwd to that workspace only', () => {
     const { result } = renderHook(() =>
       usePrimaryTreeEditingId({

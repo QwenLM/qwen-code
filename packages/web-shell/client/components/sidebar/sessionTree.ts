@@ -158,8 +158,10 @@ function previewChildren(
       .map((item) => item.child),
   );
   const hidden = ordered.filter((child) => !selected.has(child));
+  const visible = ordered.filter((child) => selected.has(child));
+  if (hidden.length === 0) return { visible };
   return {
-    visible: ordered.filter((child) => selected.has(child)),
+    visible,
     disclosure: {
       parentId,
       hidden: hidden.length,

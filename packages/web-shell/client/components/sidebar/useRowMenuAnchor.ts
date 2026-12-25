@@ -11,10 +11,12 @@ interface FollowUpTarget {
   session: { sessionId: string };
 }
 
+type AnchorChangeListener = (open: boolean) => void;
+
 interface AnchorEntry {
   id: number;
   sessionId: string;
-  release: () => void;
+  releases: Set<AnchorChangeListener>;
 }
 
 interface HoldEntry {
@@ -31,13 +33,16 @@ export function useRowMenuAnchor(
   const nextAnchorIdRef = useRef(0);
   const nextTokenRef = useRef(0);
   const groupTokenRef = useRef<number | null>(null);
+  const groupMenuHeldTokenRef = useRef<number | null>(null);
   const detailsTokenRef = useRef<number | null>(null);
   const actionSheetTokenRef = useRef<number | null>(null);
 
   const releaseAnchor = useCallback(() => {
     const anchor = anchorRef.current;
     anchorRef.current = null;
-    anchor?.release();
+    if (anchor) {
+      for (const notify of anchor.releases) notify(false);
+    }
   }, []);
 
   const releaseToken = useCallback(
@@ -47,6 +52,9 @@ export function useRowMenuAnchor(
       if (!hold) return;
       holdsRef.current.delete(token);
       if (groupTokenRef.current === token) groupTokenRef.current = null;
+      if (groupMenuHeldTokenRef.current === token) {
+        groupMenuHeldTokenRef.current = null;
+      }
       if (detailsTokenRef.current === token) detailsTokenRef.current = null;
       if (actionSheetTokenRef.current === token) {
         actionSheetTokenRef.current = null;
@@ -76,33 +84,29 @@ export function useRowMenuAnchor(
       if (!onRowMenuOpenChange) return null;
       let anchor = anchorRef.current;
       if (!anchor || anchor.sessionId !== sessionId) {
-        const previous = anchorRef.current;
-        anchorRef.current = null;
-        previous?.release();
+        releaseAnchor();
         const id = nextAnchorIdRef.current + 1;
         nextAnchorIdRef.current = id;
-        anchor = {
-          id,
-          sessionId,
-          release: () => onRowMenuOpenChange(false),
-        };
+        anchor = { id, sessionId, releases: new Set() };
         anchorRef.current = anchor;
-      } else {
-        anchor.release = () => onRowMenuOpenChange(false);
       }
+      anchor.releases.add(onRowMenuOpenChange);
       const token = nextTokenRef.current + 1;
       nextTokenRef.current = token;
       holdsRef.current.set(token, { anchorId: anchor.id });
       onRowMenuOpenChange(true);
       return token;
     },
-    [],
+    [releaseAnchor],
   );
 
   useEffect(() => {
-    if (groupMenu) return;
-    const token = groupTokenRef.current;
-    groupTokenRef.current = null;
+    if (groupMenu) {
+      groupMenuHeldTokenRef.current = groupTokenRef.current;
+      return;
+    }
+    const token = groupMenuHeldTokenRef.current;
+    groupMenuHeldTokenRef.current = null;
     releaseToken(token);
   }, [groupMenu, releaseToken]);
 
@@ -127,26 +131,35 @@ export function useRowMenuAnchor(
       open,
       release: releaseToken,
       holdGroup(sessionId: string): number | null {
+        const previous = groupTokenRef.current;
         const token = retain(sessionId);
         groupTokenRef.current = token;
+        if (previous !== null && previous !== token) releaseToken(previous);
         return token;
       },
       cancelGroup() {
         const token = groupTokenRef.current;
         groupTokenRef.current = null;
+        if (groupMenuHeldTokenRef.current === token) {
+          groupMenuHeldTokenRef.current = null;
+        }
         releaseToken(token);
       },
       holdDetails(sessionId: string): number | null {
+        const previous = detailsTokenRef.current;
         const token = retain(sessionId);
         detailsTokenRef.current = token;
+        if (previous !== null && previous !== token) releaseToken(previous);
         return token;
       },
       holdActionSheet(
         sessionId: string,
         tree?: SessionTreeRenderOptions,
       ): number | null {
+        const previous = actionSheetTokenRef.current;
         const token = open(sessionId, tree);
         actionSheetTokenRef.current = token;
+        if (previous !== null && previous !== token) releaseToken(previous);
         return token;
       },
       isActive(token: number | null): boolean {

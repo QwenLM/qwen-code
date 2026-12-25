@@ -201,6 +201,26 @@ describe('buildSessionTree', () => {
     );
     expect(rows.filter((row) => row.depth === 1)).toHaveLength(4);
     expect(ids(rows)).toEqual(['p:0', 'c-2:1', 'c-3:1', 'c-4:1', 'c-5:1']);
+    expect(rows.at(-1)?.disclosure).toMatchObject({ hidden: 2 });
+  });
+
+  it('omits the disclosure when all children stay visible under pinned rows', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 4 }, (_, i) => session(`c-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 3,
+        activeSessionId: 'c-0',
+        editingSessionId: 'c-1',
+        focusedChildSessionId: 'c-2',
+        menuAnchorSessionId: 'c-3',
+      },
+    );
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(4);
+    expect(rows.some((row) => row.disclosure)).toBe(false);
   });
 
   it('pins an open-menu anchor child inside the preview', () => {

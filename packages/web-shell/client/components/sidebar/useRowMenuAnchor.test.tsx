@@ -146,6 +146,73 @@ describe('useRowMenuAnchor', () => {
     expect(a.handle.current).toBe(false);
   });
 
+  it('notifies every tree that opened the same session before releasing', () => {
+    const a = makeTree();
+    const b = makeTree();
+    const { result } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let tokenA: number | null = null;
+    let tokenB: number | null = null;
+    act(() => {
+      tokenA = result.current.open('A', a.tree);
+      tokenB = result.current.open('A', b.tree);
+    });
+    expect(a.handle.current).toBe(true);
+    expect(b.handle.current).toBe(true);
+    act(() => result.current.release(tokenA));
+    expect(a.handle.current).toBe(true);
+    act(() => result.current.release(tokenB));
+    expect(a.handle.current).toBe(false);
+    expect(b.handle.current).toBe(false);
+  });
+
+  it('keeps a new group request hold when a prior group menu closes in the same commit', () => {
+    const a = makeTree();
+    const { result, rerender } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let menuToken: number | null = null;
+    let secondMenuToken: number | null = null;
+    let newGroupToken: number | null = null;
+    act(() => {
+      menuToken = result.current.open('A', a.tree);
+      result.current.holdGroup('A');
+    });
+    rerender({ groupMenu: { session: { sessionId: 'A' } } });
+    act(() => {
+      secondMenuToken = result.current.open('A', a.tree);
+      result.current.cancelGroup();
+      newGroupToken = result.current.holdGroup('A');
+      result.current.release(menuToken);
+      result.current.release(secondMenuToken);
+    });
+    rerender({ groupMenu: null });
+    expect(result.current.isActive(newGroupToken)).toBe(true);
+    expect(a.handle.current).toBe(true);
+    act(() => result.current.release(newGroupToken));
+    expect(a.handle.current).toBe(false);
+  });
+
+  it('releases a replaced hold token on action sheet reopen', () => {
+    const a = makeTree();
+    const { result, rerender } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let first: number | null = null;
+    let second: number | null = null;
+    act(() => {
+      first = result.current.holdActionSheet('A', a.tree);
+    });
+    rerender({ actionSheetTarget: { session: { sessionId: 'A' } } });
+    act(() => {
+      second = result.current.holdActionSheet('A', a.tree);
+      result.current.release(second);
+    });
+    expect(a.handle.current).toBe(false);
+    expect(result.current.isActive(first)).toBe(false);
+  });
+
   it('invalidates a group hold when another session anchor replaces it', () => {
     const a = makeTree();
     const b = makeTree();
