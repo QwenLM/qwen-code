@@ -159,6 +159,24 @@ describe('taskNotification', () => {
         usage: { total_tokens: 321, tool_uses: 4, duration_ms: 1_500 },
       });
     });
+
+    it('should include note and worktree metadata when provided', () => {
+      const xml = buildTaskNotificationXml({
+        taskId: 'agent-wt',
+        outputPath: '/tmp/agent.jsonl',
+        status: 'completed',
+        summary: 'Agent finished',
+        note: 'Agent stopped cleanly.',
+        worktreePath: '/tmp/wt/path',
+        worktreeBranch: 'feat/wt<1>',
+        event: 'CHROME_READY <ok>',
+      });
+      expect(xml).toContain('<event>CHROME_READY &lt;ok&gt;</event>');
+      expect(xml).toContain('<note>Agent stopped cleanly.</note>');
+      expect(xml).toContain(
+        '<worktree><worktreePath>/tmp/wt/path</worktreePath><worktreeBranch>feat/wt&lt;1&gt;</worktreeBranch></worktree>',
+      );
+    });
   });
 
   describe('parseTaskNotificationXml', () => {
@@ -195,7 +213,7 @@ describe('taskNotification', () => {
       });
     });
 
-    it('preserves empty output file fields', () => {
+    it('omits empty output-file tag while preserving empty outputFile on parse', () => {
       const xml = buildTaskNotificationXml({
         taskId: 'task-1',
         outputPath: '',
@@ -203,6 +221,7 @@ describe('taskNotification', () => {
         summary: 'Task finished',
       });
 
+      expect(xml).not.toContain('<output-file>');
       expect(parseTaskNotificationXml(xml)).toEqual({
         taskId: 'task-1',
         outputFile: '',
@@ -266,6 +285,16 @@ describe('taskNotification', () => {
       expect(
         buildMonitorCompletionSummary('service readiness', 'completed', 0),
       ).toBe('Monitor "service readiness" stream ended');
+      expect(
+        buildMonitorCompletionSummary(
+          'service readiness',
+          'completed',
+          0,
+          false,
+        ),
+      ).toBe(
+        'Monitor "service readiness" ended without producing output (exit 0)',
+      );
       expect(
         buildMonitorCompletionSummary('service readiness', 'failed', 2),
       ).toBe('Monitor "service readiness" script failed (exit 2)');

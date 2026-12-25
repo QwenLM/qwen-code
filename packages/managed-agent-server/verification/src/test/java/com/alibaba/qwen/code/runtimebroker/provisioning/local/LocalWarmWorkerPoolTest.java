@@ -17,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,8 +26,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -51,6 +54,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LocalWarmWorkerPoolTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
+    private static final long ROUND_GAP_MS = 100L;
 
     @TempDir
     Path temporary;
@@ -474,51 +478,66 @@ class LocalWarmWorkerPoolTest {
         LocalProcessRuntimeProvisionerTest.requireNode();
         Path okScript = writeStandbyFakeWorker(temporary.resolve("multi-slot-ok.mjs"));
         Path failScript = temporary.resolve("multi-slot-fail.mjs");
-        Files.writeString(failScript, "import process from 'node:process'; process.exit(1);\n");
+        Path failLog = temporary.resolve("multi-slot-fail.log");
+        Files.writeString(failScript, """
+                import { appendFileSync } from 'node:fs';
+                import process from 'node:process';
+                appendFileSync(%s, `${Date.now()}\\n`);
+                process.exit(1);
+                """.formatted(jsonString(failLog.toString())));
 
         Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
         CapturingAppender appender = new CapturingAppender();
         appender.start();
         poolLogger.addAppender(appender);
 
-        AtomicInteger attempts = new AtomicInteger();
-        List<Long> launchMs = new CopyOnWriteArrayList<>();
-        long startNanos = System.nanoTime();
+        RoundTracker tracker = new RoundTracker();
+        AtomicInteger failedAttempts = new AtomicInteger();
         Set<Long> before = childPids();
         LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
                 () -> {
-                    int attempt = attempts.incrementAndGet();
-                    launchMs.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
-                    Path script = attempt <= 8 ? failScript : okScript;
-                    return new ProcessBuilder("node", script.toString())
+                    int currentRound = tracker.recordLaunch();
+                    if (currentRound <= 2) {
+                        failedAttempts.incrementAndGet();
+                        return new ProcessBuilder("node", failScript.toString())
+                                .directory(temporary.toFile())
+                                .redirectError(ProcessBuilder.Redirect.DISCARD);
+                    }
+                    return new ProcessBuilder("node", okScript.toString())
                             .directory(temporary.toFile())
                             .redirectError(ProcessBuilder.Redirect.DISCARD);
                 },
                 4, Duration.ofMinutes(5), Duration.ofSeconds(10),
                 Duration.ofMillis(200), System::nanoTime);
         try {
-            // 4 slots * 2 failing rounds (8 failures) followed by 4 healthy spawns.
             await().atMost(15, TimeUnit.SECONDS).until(() ->
                     pool.readyCount() == 4 && pool.inFlightCount() == 0);
-            assertEquals(8L, pool.spawnFailureCount());
-            assertTrue(launchMs.size() >= 12, "expected 3 batches of 4 spawns, got " + launchMs);
-            long batch1 = launchMs.get(0);
-            long batch2 = launchMs.get(4);
-            long batch3 = launchMs.get(8);
-            long gap1 = batch2 - batch1;
-            long gap2 = batch3 - batch2;
+            assertEquals(failedAttempts.get(), pool.spawnFailureCount());
+            assertTrue(failedAttempts.get() >= 5,
+                    "expected multi-slot failures across 2 rounds, got " + failedAttempts.get());
+            List<Long> starts = tracker.starts();
+            List<Long> failTimes = readFailureTimes(failLog);
+            assertEquals(failedAttempts.get(), failTimes.size());
+            assertTrue(starts.size() >= 3, "expected at least 3 launch rounds, got " + starts);
+            long firstFail1 = failTimes.get(0);
+            long firstFail2 = failTimes.stream()
+                    .filter(time -> time >= starts.get(1))
+                    .findFirst()
+                    .orElseThrow();
+            long backoff1 = starts.get(1) - firstFail1;
+            long backoff2 = starts.get(2) - firstFail2;
             System.out.printf("LocalWarmWorkerPool multi-slot backoff (base=200ms, slots=4): "
-                    + "B1=%dms, B2=%dms (gap1=%dms), B3=%dms (gap2=%dms)%n",
-                    batch1, batch2, gap1, batch3, gap2);
-            // Retry round 1 backs off 1x (200ms); retry round 2 backs off 2x (400ms),
-            // NOT 16x (3200ms) from counting every failed slot in batch 1.
-            assertTrue(gap1 >= 180L && gap1 < 1500L,
-                    "first retry backoff should be ~1x (200ms), got gap1=" + gap1 + "ms, launchMs=" + launchMs);
-            assertTrue(gap2 >= 360L && gap2 < 2000L,
-                    "second retry backoff should be ~2x (400ms), got gap2=" + gap2 + "ms, launchMs=" + launchMs);
+                    + "R1=%dms, R2=%dms (backoff1=%dms), R3=%dms (backoff2=%dms), failures=%d%n",
+                    starts.get(0), starts.get(1), backoff1, starts.get(2), backoff2, failedAttempts.get());
+            // Retry round 1 backs off ~1x (200ms); retry round 2 backs off ~2x (400ms),
+            // NOT 16x (3200ms) from counting every failed slot in round 1.
+            assertTrue(backoff1 >= 180L && backoff1 < 1500L,
+                    "first retry backoff should be ~1x (200ms), got backoff1=" + backoff1 + "ms, starts=" + starts);
+            assertTrue(backoff2 >= 360L && backoff2 < 2000L,
+                    "second retry backoff should be ~2x (400ms), got backoff2=" + backoff2 + "ms, starts=" + starts);
             pool.close();
             assertEquals(1L, appender.warnCount(),
-                    "8 consecutive failures across 2 multi-slot rounds must emit only 1 WARN");
+                    "consecutive multi-slot failures across 2 rounds must emit only 1 WARN");
         } finally {
             pool.close();
             poolLogger.detachAppender(appender);
@@ -526,6 +545,278 @@ class LocalWarmWorkerPoolTest {
         }
         assertNull(pool.acquire());
         assertNoNewChildren(before);
+    }
+
+    @Test
+    void multiSlotPartialBatchStillAdvancesBackoffPerRetryRound() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path okScript = writeStandbyFakeWorker(temporary.resolve("partial-batch-ok.mjs"));
+        Path fastFail = temporary.resolve("partial-batch-fast-fail.mjs");
+        Path slowFail = temporary.resolve("partial-batch-slow-fail.mjs");
+        Path releaseSlow = temporary.resolve("partial-batch-release-slow");
+        Path failLog = temporary.resolve("partial-batch-fail.log");
+        Files.writeString(fastFail, """
+                import { appendFileSync } from 'node:fs';
+                import process from 'node:process';
+                appendFileSync(%s, `${Date.now()}\\n`);
+                process.exit(1);
+                """.formatted(jsonString(failLog.toString())));
+        Files.writeString(slowFail, """
+                import { appendFileSync, existsSync } from 'node:fs';
+                import process from 'node:process';
+                import { setTimeout } from 'node:timers';
+                const releasePath = %s;
+                const failLog = %s;
+                const deadline = Date.now() + 10_000;
+                const finish = () => {
+                  appendFileSync(failLog, `${Date.now()}\\n`);
+                  process.exit(1);
+                };
+                const check = () => {
+                  if (existsSync(releasePath) || Date.now() >= deadline) {
+                    finish();
+                  }
+                  setTimeout(check, 20);
+                };
+                check();
+                """.formatted(jsonString(releaseSlow.toString()), jsonString(failLog.toString())));
+
+        RoundTracker tracker = new RoundTracker();
+        AtomicInteger attemptCounter = new AtomicInteger();
+        AtomicInteger failedAttempts = new AtomicInteger();
+        Set<Long> before = childPids();
+        LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> {
+                    int attempt = attemptCounter.incrementAndGet();
+                    tracker.recordLaunch();
+                    if (attempt == 5) {
+                        // Round 2's partial batch size is already fixed once the 5th launch
+                        // request arrives; release the slow round-1 worker unconditionally.
+                        try {
+                            Files.writeString(releaseSlow, "release");
+                        } catch (IOException error) {
+                            throw new UncheckedIOException(error);
+                        }
+                    }
+                    if (attempt <= 7) {
+                        failedAttempts.incrementAndGet();
+                        Path script = (attempt == 4) ? slowFail : fastFail;
+                        return new ProcessBuilder("node", script.toString())
+                                .directory(temporary.toFile())
+                                .redirectError(ProcessBuilder.Redirect.DISCARD);
+                    }
+                    return new ProcessBuilder("node", okScript.toString())
+                            .directory(temporary.toFile())
+                            .redirectError(ProcessBuilder.Redirect.DISCARD);
+                },
+                4, Duration.ofMinutes(5), Duration.ofSeconds(10),
+                Duration.ofMillis(200), System::nanoTime);
+        try {
+            await().atMost(15, TimeUnit.SECONDS).until(() ->
+                    pool.readyCount() == 4 && pool.inFlightCount() == 0);
+            assertEquals(failedAttempts.get(), pool.spawnFailureCount());
+            List<Long> starts = tracker.starts();
+            List<Integer> sizes = tracker.sizes();
+            List<Long> failTimes = readFailureTimes(failLog);
+            assertEquals(failedAttempts.get(), failTimes.size());
+            assertTrue(starts.size() >= 3, "expected at least 3 rounds, got " + starts);
+            assertTrue(sizes.get(1) < 4,
+                    "round 2 should be a partial batch while round 1 slow slots remain inFlight, sizes=" + sizes);
+            long firstFail1 = failTimes.get(0);
+            long firstFail2 = failTimes.stream()
+                    .filter(time -> time >= starts.get(1))
+                    .findFirst()
+                    .orElseThrow();
+            long backoff1 = starts.get(1) - firstFail1;
+            long backoff2 = starts.get(2) - firstFail2;
+            assertTrue(backoff1 >= 180L && backoff1 < 1200L,
+                    "partial-batch first retry should be ~1x (200ms), got backoff1=" + backoff1 + "ms, starts=" + starts);
+            assertTrue(backoff2 >= 360L && backoff2 < 1200L,
+                    "partial-batch second retry should be ~2x (400ms), got backoff2=" + backoff2 + "ms, starts=" + starts);
+        } finally {
+            pool.close();
+        }
+        assertNull(pool.acquire());
+        assertNoNewChildren(before);
+    }
+
+    @DisabledOnOs(OS.WINDOWS)
+    @Test
+    void retireQueueSaturationDoesNotBlockAcquireAndForceKillsOverflowBeforeClose() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path sigtermLog = temporary.resolve("stubborn-sigterm.log");
+        Path stubbornScript = temporary.resolve("stubborn-standby.mjs");
+        Files.writeString(stubbornScript, """
+                import { appendFileSync } from 'node:fs';
+                import process from 'node:process';
+                const logFile = %s;
+                process.on('SIGTERM', () => { appendFileSync(logFile, `${process.pid}:${Date.now()}\\n`); });
+                process.on('SIGINT', () => { appendFileSync(logFile, `${process.pid}:${Date.now()}\\n`); });
+                process.stdin.resume();
+                process.stdout.write('{"type":"standby","version":1}\\n');
+                setInterval(() => {}, 10_000);
+                """.formatted(jsonString(sigtermLog.toString())));
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        Set<Long> before = childPids();
+        // poolSize=1 -> retireExecutor has 1 worker thread + queue capacity 8 (= 9 in-flight).
+        // Fake clock advances 11s per eviction to expire each ready worker past the 10s TTL.
+        LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", stubbornScript.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                1, Duration.ofSeconds(10), Duration.ofSeconds(15), clock::get);
+        try {
+            List<Eviction> evictions = new ArrayList<>();
+            Set<Long> retiredPids = new HashSet<>();
+            long maxAcquireMs = 0L;
+            long overflowPid = -1L;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (System.nanoTime() < deadline && overflowPid < 0L) {
+                awaitReadyWorker(pool, Duration.ofSeconds(15));
+                long readyPid = ProcessHandle.current().children()
+                        .map(ProcessHandle::pid)
+                        .filter(pid -> !before.contains(pid) && !retiredPids.contains(pid))
+                        .findFirst()
+                        .orElse(-1L);
+                if (readyPid < 0L) {
+                    continue;
+                }
+                clock.addAndGet(Duration.ofSeconds(11).toNanos());
+                long startedAtMs = System.currentTimeMillis();
+                long t0 = System.nanoTime();
+                assertNull(pool.acquire());
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+                long endedAtMs = System.currentTimeMillis();
+                maxAcquireMs = Math.max(maxAcquireMs, elapsedMs);
+                retiredPids.add(readyPid);
+                evictions.add(new Eviction(readyPid, startedAtMs, endedAtMs));
+                overflowPid = detectOverflowPid(evictions, sigtermLog);
+            }
+            assertTrue(overflowPid > 0L,
+                    "expected retire rejection overflow while thread+queue saturated; evictions=" + evictions.size());
+            // Synchronous destroyAndReap fallback would block acquire() for >= 2000ms (GRACE_BEFORE_FORCE).
+            assertTrue(maxAcquireMs < 500L,
+                    "saturated retireExecutor must not block acquire(), maxAcquireMs=" + maxAcquireMs);
+
+            // Trigger the next sweep while keeping the pool open so close() cannot mask
+            // a lingering overflow worker: it already received SIGTERM and must be
+            // force-killed directly instead of re-queued behind the retire backlog.
+            pool.evictExpiredAndDead();
+            long overflowTarget = overflowPid;
+            await().atMost(3, TimeUnit.SECONDS).until(() ->
+                    ProcessHandle.of(overflowTarget).map(handle -> !handle.isAlive()).orElse(true));
+        } finally {
+            pool.close();
+        }
+        assertNull(pool.acquire());
+        assertNoNewChildren(before);
+    }
+
+    private record Eviction(long pid, long startedAtMs, long endedAtMs) {}
+
+    private static final class RoundTracker {
+        private final List<Long> startsMs = new ArrayList<>();
+        private final List<Integer> sizes = new ArrayList<>();
+        private long lastLaunchNanos;
+        private boolean launched;
+
+        synchronized int recordLaunch() {
+            long nowNanos = System.nanoTime();
+            long nowMs = System.currentTimeMillis();
+            if (!launched || TimeUnit.NANOSECONDS.toMillis(nowNanos - lastLaunchNanos) >= ROUND_GAP_MS) {
+                startsMs.add(nowMs);
+                sizes.add(1);
+                launched = true;
+            } else {
+                int lastIdx = sizes.size() - 1;
+                sizes.set(lastIdx, sizes.get(lastIdx) + 1);
+            }
+            lastLaunchNanos = nowNanos;
+            return startsMs.size();
+        }
+
+        synchronized List<Long> starts() {
+            return List.copyOf(startsMs);
+        }
+
+        synchronized List<Integer> sizes() {
+            return List.copyOf(sizes);
+        }
+    }
+
+    private static List<Long> readFailureTimes(Path logFile) throws IOException {
+        if (!Files.exists(logFile)) {
+            return List.of();
+        }
+        List<Long> times = new ArrayList<>();
+        for (String line : Files.readAllLines(logFile, StandardCharsets.UTF_8)) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            try {
+                times.add(Long.parseLong(trimmed));
+            } catch (NumberFormatException ignored) {
+                // Ignore partially written lines.
+            }
+        }
+        Collections.sort(times);
+        return times;
+    }
+
+    private static void awaitReadyWorker(LocalWarmWorkerPool pool, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (pool.readyCount() < 1 && System.nanoTime() < deadline) {
+            Thread.sleep(10L);
+        }
+        assertTrue(pool.readyCount() >= 1, "timed out waiting for a ready standby worker");
+    }
+
+    private static long detectOverflowPid(List<Eviction> evictions, Path logFile) throws IOException {
+        if (evictions.size() < 10 || !Files.exists(logFile)) {
+            return -1L;
+        }
+        Map<Long, Long> signalTimes = readFirstSigtermTimes(logFile);
+        for (int i = 1; i < evictions.size(); i++) {
+            Eviction current = evictions.get(i);
+            Long currentSignal = signalTimes.get(current.pid());
+            if (currentSignal == null
+                    || currentSignal < current.startedAtMs() - 200L
+                    || currentSignal > current.endedAtMs() + 500L) {
+                continue;
+            }
+            for (int j = 0; j < i; j++) {
+                long earlierPid = evictions.get(j).pid();
+                if (!signalTimes.containsKey(earlierPid)
+                        && ProcessHandle.of(earlierPid).map(ProcessHandle::isAlive).orElse(false)) {
+                    // This eviction was signaled synchronously during acquire() while an
+                    // earlier queued eviction was still alive and unsignaled.
+                    return current.pid();
+                }
+            }
+        }
+        return -1L;
+    }
+
+    private static Map<Long, Long> readFirstSigtermTimes(Path logFile) throws IOException {
+        Map<Long, Long> times = new HashMap<>();
+        if (!Files.exists(logFile)) {
+            return times;
+        }
+        for (String line : Files.readAllLines(logFile, StandardCharsets.UTF_8)) {
+            int separator = line.indexOf(':');
+            if (separator <= 0) {
+                continue;
+            }
+            try {
+                long pid = Long.parseLong(line.substring(0, separator).trim());
+                long timestamp = Long.parseLong(line.substring(separator + 1).trim());
+                times.merge(pid, timestamp, Math::min);
+            } catch (NumberFormatException ignored) {
+                // Ignore partially written lines.
+            }
+        }
+        return times;
     }
 
     @Test
@@ -566,7 +857,10 @@ class LocalWarmWorkerPoolTest {
     void silentStandbyPipeReadsDoNotStarveVirtualThreadCarriers() throws Exception {
         String javaBin = ProcessHandle.current().info().command().orElse("java");
         String classpath = System.getProperty("java.class.path");
+        Path probeLog = temporary.resolve("carrier-probe.log");
         Set<Long> before = childPids();
+        // Intentionally constrain both parallelism and maxPoolSize to 2 so carrier pinning
+        // on 2 silent pipe reads would immediately starve unrelated virtual threads.
         Process probe = new ProcessBuilder(
                 javaBin,
                 "-Djdk.virtualThreadScheduler.parallelism=2",
@@ -574,18 +868,32 @@ class LocalWarmWorkerPoolTest {
                 "-cp", classpath,
                 CarrierIsolationProbeMain.class.getName())
                 .redirectErrorStream(true)
+                .redirectOutput(probeLog.toFile())
                 .start();
+        boolean exited = false;
         try {
-            String output = new String(probe.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(probe.waitFor(20, TimeUnit.SECONDS), "carrier probe timed out: " + output);
-            assertEquals(0, probe.exitValue(), "carrier probe failed: " + output);
-            assertTrue(output.contains("CARRIER_ISOLATION_OK"), output);
+            exited = probe.waitFor(20, TimeUnit.SECONDS);
         } finally {
-            if (probe.isAlive()) {
+            if (!exited || probe.isAlive()) {
+                List<ProcessHandle> descendants = probe.descendants().toList();
                 probe.destroyForcibly();
+                for (ProcessHandle descendant : descendants) {
+                    descendant.destroyForcibly();
+                }
                 probe.waitFor(2, TimeUnit.SECONDS);
+                for (ProcessHandle descendant : descendants) {
+                    try {
+                        descendant.onExit().get(2, TimeUnit.SECONDS);
+                    } catch (Exception ignored) {
+                        // Best-effort wait during timeout cleanup.
+                    }
+                }
             }
         }
+        String output = Files.exists(probeLog) ? Files.readString(probeLog, StandardCharsets.UTF_8) : "";
+        assertTrue(exited, "carrier probe timed out: " + output);
+        assertEquals(0, probe.exitValue(), "carrier probe failed: " + output);
+        assertTrue(output.contains("CARRIER_ISOLATION_OK"), output);
         assertNoNewChildren(before);
     }
 
@@ -607,15 +915,16 @@ class LocalWarmWorkerPoolTest {
                                 .redirectError(ProcessBuilder.Redirect.DISCARD);
                     },
                     2, Duration.ofMinutes(5), Duration.ofSeconds(30));
+            List<ProcessHandle> silentHandles;
             try {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while (ProcessHandle.current().children().count() < 2 && System.nanoTime() < deadline) {
                     Thread.sleep(20);
                 }
                 Thread.sleep(200);
-                long silentChildren = ProcessHandle.current().children().count();
-                if (silentChildren < 2) {
-                    throw new IllegalStateException("Expected 2 live silent children, got " + silentChildren);
+                silentHandles = ProcessHandle.current().children().toList();
+                if (silentHandles.size() < 2) {
+                    throw new IllegalStateException("Expected 2 live silent children, got " + silentHandles.size());
                 }
                 CountDownLatch virtualRan = new CountDownLatch(1);
                 long start = System.nanoTime();
@@ -630,7 +939,19 @@ class LocalWarmWorkerPoolTest {
                 if (!spawnOnPlatformDaemon.get()) {
                     throw new IllegalStateException("Expected standby spawns to run on daemon platform threads");
                 }
-                System.out.println("CARRIER_ISOLATION_OK silentChildren=" + silentChildren
+                pool.close();
+                for (ProcessHandle handle : silentHandles) {
+                    if (handle.isAlive()) {
+                        throw new IllegalStateException(
+                                "Silent standby child still alive after pool.close(): pid=" + handle.pid());
+                    }
+                }
+                long remaining = ProcessHandle.current().children().count();
+                if (remaining != 0L) {
+                    throw new IllegalStateException(
+                            "Expected zero remaining children after pool.close(), got " + remaining);
+                }
+                System.out.println("CARRIER_ISOLATION_OK silentChildren=" + silentHandles.size()
                         + " virtualLatencyMs=" + elapsedMs);
             } finally {
                 pool.close();

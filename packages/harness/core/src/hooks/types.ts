@@ -12,6 +12,8 @@ import { spillHookOutputToFile } from './hookOutputSpill.js';
 
 /** Internal attribution; never part of a serialized hook input. */
 export type HookRequestAttribution = {
+  readonly skillContext?: SkillHookContext;
+  readonly subagentContext?: SubagentHookContext;
   readonly observedAtMs?: number;
   readonly conversationFeatures?: Readonly<Record<string, unknown>>;
   readonly selectedModelDisplayName?: string;
@@ -939,7 +941,6 @@ export interface SubagentHookContext {
 }
 
 export interface PreToolUseInput extends HookInput {
-  skill_context?: SkillHookContext;
   tool_use_id: string;
   tool_name: string;
   tool_input: Record<string, unknown>;
@@ -983,8 +984,6 @@ export interface PostToolUseFileWrite {
  * PostToolUse hook input
  */
 export interface PostToolUseInput extends HookInput {
-  subagent_context?: SubagentHookContext;
-  skill_context?: SkillHookContext;
   tool_use_id: string;
   tool_name: string;
   tool_input: Record<string, unknown>;
@@ -1181,8 +1180,6 @@ export type PreCompactOutput = HookOutput;
  * PostToolUseFailure hook input
  */
 export interface PostToolUseFailureInput extends HookInput {
-  subagent_context?: SubagentHookContext;
-  skill_context?: SkillHookContext;
   tool_use_id: string;
   tool_name: string;
   tool_input: Record<string, unknown>;

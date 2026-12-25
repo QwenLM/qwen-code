@@ -207,6 +207,9 @@ public interface RuntimeBrokerOperations {
     public CompletionStage<Boolean> release(String harnessSessionId,
             String runtimeSessionId, boolean drain, RuntimeLifecycleAuthority authority);
 
+    public CompletionStage<Boolean> drain(String harnessSessionId,
+            String runtimeSessionId, String mountClaimId, RuntimeLifecycleAuthority authority);
+
     public CompletionStage<Boolean> releaseMount(String harnessSessionId,
             String runtimeSessionId, String mountClaimId,
             RuntimeLifecycleAuthority authority);

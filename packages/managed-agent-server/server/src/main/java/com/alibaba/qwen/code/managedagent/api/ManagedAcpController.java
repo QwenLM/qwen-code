@@ -15,8 +15,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
@@ -24,6 +22,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -127,6 +127,8 @@ public class ManagedAcpController {
     private static final long ASYNC_POLL_MILLIS = 250L;
     private static final Set<String> STOP_REASONS = Set.of("end_turn", "max_tokens", "max_turn_requests", "refusal");
     private static final Set<String> ACTIVE_TURN_STATUSES = Set.of("accepted", "running", "cancelling");
+    private static final Set<String> ACP_BLOCKING_TAIL_EVENTS = Set.of(
+            "turn.accepted", "item.input.added", "user_shell.completed", "stream.reconciled");
     private static final Set<String> APPROVAL_MODES = Set.of("plan", "default", "auto", "auto-edit", "yolo");
     private static final Set<String> TASK_CANCEL_KINDS = Set.of("agent", "shell", "monitor", "workflow", "cron");
     private static final Set<String> TASK_CANCEL_CRON_SOURCES = Set.of("cron", "wakeup");
@@ -1645,18 +1647,20 @@ public class ManagedAcpController {
             }
             String pageCursor = null;
             long snapshotSequence = 0L;
+            String snapshotActiveTurnId = null;
             boolean firstPage = true;
             Set<String> tools = new HashSet<>();
             long frameOffset = 0L;
             do {
-                PublicItemList page = loadItemsPage(tenant, sessionId, connection.hash(), gen, pageCursor);
+                MessageHandoffPage page = loadItemsPage(tenant, sessionId, connection.hash(), gen, pageCursor);
                 if (firstPage) {
-                    snapshotSequence = page.snapshotThroughSequence();
+                    snapshotSequence = page.throughSequence();
+                    snapshotActiveTurnId = page.activeTurnId();
                     firstPage = false;
                 }
-                for (var item : page.data()) {
+                for (var item : page.items()) {
                     List<JsonNode> frames = new ArrayList<>();
-                    ManagedAcpFrames.item(item, tools, mapper, frames::add);
+                    ManagedAcpFrames.item(item, page.usage().get(item.itemId()), tools, mapper, frames::add);
                     for (JsonNode update : frames) {
                         if (frameOffset >= CONTROL_REPLY_SLOT) {
                             break;
@@ -1674,7 +1678,8 @@ public class ManagedAcpController {
             } while (pageCursor != null);
             JsonNode resultNode;
             if ("PENDING".equals(row.state())) {
-                String activeTurnId = findActiveTurnId(tenant, sessionId);
+                String activeTurnId = snapshotActiveTurnId != null
+                        ? snapshotActiveTurnId : findActiveTurnId(tenant, sessionId);
                 boolean bound = store.bindSession(connection.hash(), sessionId, snapshotSequence,
                         activeTurnId, snapshotSequence);
                 ArrayNode configOptions = loadConfigOptions(tenant, sessionId);
@@ -1793,7 +1798,7 @@ public class ManagedAcpController {
                     }
                     continue;
                 }
-                var page = sessions.publicEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100);
+                var page = sessions.sessionEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100);
                 if (!page.data().isEmpty()) {
                     // Re-read binding after publicEvents so a concurrent cross-node submitTurn is always visible.
                     binding = waitPastAdmitting(connHash, sessionId);
@@ -1810,7 +1815,7 @@ public class ManagedAcpController {
                         ? List.of()
                         : assignedSessionReplies(sessionRequestRows, lastSentId);
                 int assignedIndex = 0;
-                for (PublicEvent event : page.data()) {
+                for (EventRecord event : page.data()) {
                     long seq = event.sequence();
                     if ("stream.reconciled".equals(event.type())) {
                         sendSyntheticQuietly(sink,
@@ -2151,7 +2156,7 @@ public class ManagedAcpController {
     }
 
     private long handleActionEvent(TenantContext tenant, String connHash, String sessionId, long gen,
-            SessionBinding binding, PublicEvent event, long lastSentId, Set<String> seenTools,
+            SessionBinding binding, EventRecord event, long lastSentId, Set<String> seenTools,
             Set<String> presentedActions, FrameSink sink) throws IOException {
         if (!(event.data().get("actionId") instanceof String actionId) || actionId.isBlank()) {
             return lastSentId;
@@ -2213,7 +2218,7 @@ public class ManagedAcpController {
                     toolName.isBlank() ? fallbackTitle : toolName,
                     toolName.isBlank() ? null : toolName,
                     "pending", null, new HashSet<>(), toolFrames::add);
-            sink.send(toolFrameId, toolFrames.getFirst());
+            sink.send(toolFrameId, ManagedAcpFrames.at(toolFrames.getFirst(), event.createdAt()));
             current = toolFrameId;
         }
         if (presentedActions.add(actionId) && permFrameId > current) {
@@ -2232,8 +2237,8 @@ public class ManagedAcpController {
         long cursor = initialCursor;
         long lastSentId = initialSentId;
         while (true) {
-            var page = sessions.publicEvents(tenant.tenantId(), tenant.actorId(), sessionId, cursor, 100);
-            for (PublicEvent event : page.data()) {
+            var page = sessions.sessionEvents(tenant.tenantId(), tenant.actorId(), sessionId, cursor, 100);
+            for (EventRecord event : page.data()) {
                 long seq = event.sequence();
                 if ("stream.reconciled".equals(event.type())) {
                     sendSyntheticQuietly(sink,
@@ -2264,39 +2269,32 @@ public class ManagedAcpController {
     }
 
     private long emitTurnTerminal(Connection connection, String sessionId, long gen, SessionBinding binding,
-            PublicEvent event, TerminalOutcome outcome, long lastSentId, FrameSink sink) throws IOException {
+            EventRecord event, TerminalOutcome outcome, long lastSentId, FrameSink sink) throws IOException {
         TenantContext tenant = connection.tenant();
         long baseId = event.sequence() * SESSION_STRIDE;
         long current = lastSentId;
-        boolean alreadySettledAtBase = lastSentId == baseId && "DONE".equals(binding.promptState())
-                && binding.lastEmittedId() == baseId;
-        TurnUsage usage = "turn.completed".equals(event.type())
+        if ("DONE".equals(binding.promptState()) && lastSentId >= baseId && lastSentId == binding.lastEmittedId()) {
+            // An older server may have sent the terminal frame in an earlier slot.
+            return current;
+        }
+        // Every frame has its own slot, so a replay with other diagnostics cannot renumber what the client has.
+        TurnUsage usage = baseId > current && "turn.completed".equals(event.type())
                 ? loadTurnUsage(tenant, sessionId, binding.promptTurnId())
                 : null;
         if (usage != null) {
-            if (baseId > current) {
-                requireReadable(tenant, sessionId);
-                sink.send(baseId, ManagedAcpFrames.usageUpdate(sessionId, usage.used(), usage.size()));
-                current = baseId;
-            }
-            long termId = baseId + 1L;
-            if (termId > current && !alreadySettledAtBase) {
-                requireReadable(tenant, sessionId);
-                settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, termId);
-                emitTerminal(connection, sessionId, binding, outcome, termId, sink);
-                current = termId;
-            }
-            return current;
-        }
-        if (baseId > current) {
             requireReadable(tenant, sessionId);
-            settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, baseId);
-            emitTerminal(connection, sessionId, binding, outcome, baseId, sink);
+            sink.send(baseId, ManagedAcpFrames.usageUpdate(sessionId, usage.used(), usage.size()));
             current = baseId;
-        } else if (lastSentId == baseId && ("TRACKING".equals(binding.promptState())
-                || ("DONE".equals(binding.promptState()) && binding.lastEmittedId() == baseId + 1L))) {
-            // Reconnect resumed right after usage_update at baseId while diagnostics later went stale.
-            long termId = baseId + 1L;
+        }
+        long turnUsageId = baseId + 1L;
+        JsonNode turnUsage = ManagedAcpFrames.turnUsage(event);
+        if (turnUsage != null && turnUsageId > current) {
+            requireReadable(tenant, sessionId);
+            sink.send(turnUsageId, turnUsage);
+            current = turnUsageId;
+        }
+        long termId = baseId + 2L;
+        if (termId > current) {
             requireReadable(tenant, sessionId);
             settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, termId);
             emitTerminal(connection, sessionId, binding, outcome, termId, sink);
@@ -2523,12 +2521,18 @@ public class ManagedAcpController {
         }
     }
 
-    private PublicItemList loadItemsPage(TenantContext tenant, String sessionId, String connHash,
+    private MessageHandoffPage loadItemsPage(TenantContext tenant, String sessionId, String connHash,
             long gen, String cursor) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
         while (true) {
             try {
-                return sessions.listPublicItems(tenant.tenantId(), tenant.actorId(), sessionId, cursor, 0, 50);
+                MessageHandoffPage page = sessions.listPublicItemsForHandoff(
+                        tenant.tenantId(), tenant.actorId(), sessionId, cursor, 50);
+                if (StringUtils.isBlank(cursor) && !isAcpSuffixComposable(page)) {
+                    throw new ManagedAgentException(503, "message_projection_pending",
+                            "Retry after pending messages have been projected.");
+                }
+                return page;
             } catch (ManagedAgentException pending) {
                 if (!"message_projection_pending".equals(pending.getCode())
                         || !store.isControlWriterActive(connHash, gen)
@@ -2538,6 +2542,26 @@ public class ManagedAcpController {
                 Thread.sleep(50L);
             }
         }
+    }
+
+    static boolean isAcpSuffixComposable(MessageHandoffPage page) {
+        if (page.coveredSequence() >= page.lastSequence()) {
+            return true;
+        }
+        if (page.activeTurnId() == null || page.unprojectedTail().truncated()) {
+            return false;
+        }
+        for (String type : page.unprojectedTail().eventTypes()) {
+            if (ACP_BLOCKING_TAIL_EVENTS.contains(type)) {
+                return false;
+            }
+        }
+        for (String turnId : page.unprojectedTail().turnIds()) {
+            if (!page.activeTurnId().equals(turnId)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private String findActiveTurnId(TenantContext tenant, String sessionId) {
@@ -2653,7 +2677,7 @@ public class ManagedAcpController {
         }
     }
 
-    private static TerminalOutcome terminalOutcome(PublicEvent event) {
+    private static TerminalOutcome terminalOutcome(EventRecord event) {
         return switch (event.type()) {
             case "turn.completed" -> {
                 String reason = String.valueOf(event.data().get("stopReason"));
@@ -2722,7 +2746,7 @@ public class ManagedAcpController {
         return current;
     }
 
-    private long handleSessionEvent(TenantContext tenant, String sessionId, PublicEvent event,
+    private long handleSessionEvent(TenantContext tenant, String sessionId, EventRecord event,
             long lastSentId, FrameSink sink) throws IOException {
         if (event.sequence() * SESSION_STRIDE + (ADOPT_SLOT_START - 1L) <= lastSentId) {
             return lastSentId;
@@ -2750,7 +2774,7 @@ public class ManagedAcpController {
             case "session.updated" -> {
                 if (event.data().get("metadata") instanceof Map<?, ?> metadata
                         && metadata.get("title") instanceof String title) {
-                    frames.add(ManagedAcpFrames.sessionInfoUpdate(sessionId, title, event.createdAt()));
+                    frames.add(ManagedAcpFrames.sessionInfoUpdate(sessionId, title, event.createdAt() / 1000));
                 }
             }
             case "session.closed" -> frames.add(ManagedAcpFrames.sessionClosedNotify(sessionId, "closed"));
@@ -2814,7 +2838,7 @@ public class ManagedAcpController {
             current = maybeReplayCompletedPromptError(tenant, sessionId, binding, current, Long.MAX_VALUE, sink);
             if (!checkedUnseenEvents) {
                 // A request can settle after this pass captured publicEvents; deliver those earlier events first.
-                if (!sessions.publicEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100)
+                if (!sessions.sessionEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100)
                         .data().isEmpty()) {
                     return new SessionRequestDrain(current, waitingPending, false);
                 }

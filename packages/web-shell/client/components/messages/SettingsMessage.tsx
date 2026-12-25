@@ -53,14 +53,19 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '../ui/empty';
-import { FieldGroup } from '../ui/field';
+import { FieldGroup, FieldSeparator } from '../ui/field';
 import { Spinner } from '../ui/spinner';
 import { Tabs, TabsContent } from '../ui/tabs';
-import { isItemVisible, type WebShellSettingsOptions } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  isItemVisible,
+  type WebShellSettingsOptions,
+} from '../../settings';
 import {
   collectPendingRestartLabels,
   countFilteredCategoryItems,
   isHttpUnsupportedStatus,
+  matchesCodexDiagnosticsQuery,
 } from './settings-search';
 import { CategoryIcon } from './settings/SettingsRow';
 import { SettingsCategoryNav } from './settings/SettingsCategoryNav';
@@ -82,9 +87,19 @@ import {
   type ChatWidthMode,
   type Scope,
   type SettingsPageCategory,
+  type SettingsPageItem,
 } from './settings/settings-formatting';
 
 export { formatSettingLabel };
+
+const MEDIA_MODEL_KEYS = new Set([
+  'voiceModel',
+  ...DICTATION_SETTINGS,
+  'imageModel',
+  'videoModel',
+]);
+const MODEL_FIELDS =
+  'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
 interface SettingsMessageProps {
   settingsState: SettingsMessageSettingsState;
@@ -128,6 +143,7 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  codexDiagnostics?: ReactNode;
   /**
    * Desktop-shell Conversations root selection (#19428). A shell-level,
    * scope-independent choice; rendered only when the host provides it.
@@ -189,6 +205,7 @@ export function SettingsMessage({
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  codexDiagnostics,
   desktopConversationsSection,
   workspaceControl,
   embedded = false,
@@ -698,11 +715,20 @@ export function SettingsMessage({
     modelManagementSectionProps,
     modelPreferencesWorkspaceCwd,
   );
+  const mediaRows = auxiliaryRows.filter(
+    (item) => item.type === 'setting' && MEDIA_MODEL_KEYS.has(item.setting.key),
+  );
+  const primaryRows = auxiliaryRows.length
+    ? auxiliaryRows.filter((item) => !mediaRows.includes(item))
+    : activeRows;
 
   const showScopeTabs =
     activeGroup?.id !== 'Connections' && !showArchivedSessions;
   const showFilterToolbar =
     Boolean(activeGroup) && showScopeTabs && !showInitialLoading;
+  const showFilteredResults = Boolean(
+    activeGroup && isFiltering && showFilterToolbar,
+  );
 
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
@@ -743,8 +769,23 @@ export function SettingsMessage({
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
+  const codexAvailable =
+    scope === 'workspace' &&
+    Boolean(codexDiagnostics) &&
+    isItemVisible('builtin:local-control', presentation);
+  const showCodex = activeGroup?.id === 'Daemon' && codexAvailable;
+  const codexSearchMatch =
+    codexAvailable &&
+    !modifiedOnly &&
+    normalizedQuery.length > 0 &&
+    matchesCodexDiagnosticsQuery(normalizedQuery, t);
+  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const showCodexCard =
+    Boolean(codexDiagnostics) &&
+    (showFilteredResults ? codexSearchMatch : showCodex);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
+    showCodex ||
     showAutofixPrCard ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
@@ -781,7 +822,16 @@ export function SettingsMessage({
     hasAppearance,
     localAppearance,
     workspaceRecapWritable: settingsState.workspaceRecapWritable,
+    voiceModel: settings.find((setting) => setting.key === 'voiceModel'),
   };
+  const renderRow = (item: SettingsPageItem, index: number) => (
+    <SettingsPageRowItem
+      key={settingsPageItemKey(item, scope)}
+      {...rowItemProps}
+      item={item}
+      index={index}
+    />
+  );
 
   return (
     <div
@@ -879,12 +929,12 @@ export function SettingsMessage({
                 </EmptyHeader>
               </Empty>
             )}
-            {activeGroup && isFiltering && showFilterToolbar && (
-              <div className="mx-auto w-full max-w-5xl space-y-4">
+            {showFilteredResults && (
+              <div className="mx-auto mb-4 w-full max-w-5xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
-                      count: filteredTotalCount,
+                      count: searchResultCount,
                     })}
                   </span>
                   <Button
@@ -900,7 +950,23 @@ export function SettingsMessage({
                     {t('settings.search.clearFilters')}
                   </Button>
                 </div>
-                {filteredCategories.length === 0 ? (
+              </div>
+            )}
+            {codexAvailable && codexDiagnostics && (
+              <div
+                className={
+                  showCodexCard ? 'mx-auto mb-4 w-full max-w-5xl' : 'hidden'
+                }
+                data-codex-diagnostics-slot=""
+              >
+                <Card>
+                  <CardContent className="p-4">{codexDiagnostics}</CardContent>
+                </Card>
+              </div>
+            )}
+            {showFilteredResults && (
+              <div className="mx-auto w-full max-w-5xl space-y-4">
+                {filteredCategories.length === 0 && !codexSearchMatch ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -970,14 +1036,7 @@ export function SettingsMessage({
                             </CardHeader>
                             <CardContent className="-mb-(--card-spacing) p-0">
                               <FieldGroup className="gap-0">
-                                {rowItems.map((item, index) => (
-                                  <SettingsPageRowItem
-                                    key={settingsPageItemKey(item, scope)}
-                                    {...rowItemProps}
-                                    item={item}
-                                    index={index}
-                                  />
-                                ))}
+                                {rowItems.map(renderRow)}
                               </FieldGroup>
                             </CardContent>
                           </Card>
@@ -988,7 +1047,7 @@ export function SettingsMessage({
                 )}
               </div>
             )}
-            {activeGroup && (!isFiltering || !showFilterToolbar) && (
+            {activeGroup && !showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl">
                 {showModelManagement && modelManagementSectionProps && (
                   <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
@@ -1007,26 +1066,19 @@ export function SettingsMessage({
                   <Card
                     className={
                       auxiliaryRows.length > 0 || advancedRows.length > 0
-                        ? 'mb-4'
-                        : undefined
+                        ? 'mb-4 gap-0'
+                        : 'gap-0'
                     }
                   >
-                    <CardHeader>
+                    <CardHeader className="border-b">
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
                         {t('settings.models.sessionDefaults')}
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="-mb-(--card-spacing) p-0">
-                      <FieldGroup className="gap-0">
-                        {sessionDefaultRows.map((item, index) => (
-                          <SettingsPageRowItem
-                            key={settingsPageItemKey(item, scope)}
-                            {...rowItemProps}
-                            item={item}
-                            index={index}
-                          />
-                        ))}
+                      <FieldGroup className={MODEL_FIELDS}>
+                        {sessionDefaultRows.map(renderRow)}
                       </FieldGroup>
                     </CardContent>
                   </Card>
@@ -1036,13 +1088,17 @@ export function SettingsMessage({
                   : activeRows.length > 0) && (
                   <Card
                     className={
-                      splitModelSections && auxiliaryRows.length === 0
-                        ? 'py-0'
+                      splitModelSections
+                        ? auxiliaryRows.length === 0
+                          ? 'py-0'
+                          : 'gap-0'
                         : undefined
                     }
                   >
                     {(!splitModelSections || auxiliaryRows.length > 0) && (
-                      <CardHeader>
+                      <CardHeader
+                        className={splitModelSections ? 'border-b' : undefined}
+                      >
                         <CardTitle className="flex items-center gap-2">
                           <CategoryIcon category={activeGroup.id} />
                           {auxiliaryRows.length
@@ -1059,18 +1115,18 @@ export function SettingsMessage({
                       }
                     >
                       {(!splitModelSections || auxiliaryRows.length > 0) && (
-                        <FieldGroup className="gap-0">
-                          {(auxiliaryRows.length
-                            ? auxiliaryRows
-                            : activeRows
-                          ).map((item, index) => (
-                            <SettingsPageRowItem
-                              key={settingsPageItemKey(item, scope)}
-                              {...rowItemProps}
-                              item={item}
-                              index={index}
-                            />
-                          ))}
+                        <FieldGroup
+                          className={
+                            splitModelSections ? MODEL_FIELDS : 'gap-0'
+                          }
+                        >
+                          {primaryRows.map(renderRow)}
+                          {mediaRows.length > 0 && primaryRows.length > 0 && (
+                            <FieldSeparator className="mx-4 my-0 text-xs">
+                              {t('settings.models.media')}
+                            </FieldSeparator>
+                          )}
+                          {mediaRows.map(renderRow)}
                         </FieldGroup>
                       )}
                       {advancedRows.length > 0 && (
@@ -1087,15 +1143,8 @@ export function SettingsMessage({
                             />
                           </CollapsibleTrigger>
                           <CollapsibleContent>
-                            <FieldGroup className="gap-0">
-                              {advancedRows.map((item, index) => (
-                                <SettingsPageRowItem
-                                  key={settingsPageItemKey(item, scope)}
-                                  {...rowItemProps}
-                                  item={item}
-                                  index={index}
-                                />
-                              ))}
+                            <FieldGroup className={MODEL_FIELDS}>
+                              {advancedRows.map(renderRow)}
                             </FieldGroup>
                           </CollapsibleContent>
                         </Collapsible>

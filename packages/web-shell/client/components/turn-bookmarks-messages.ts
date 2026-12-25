@@ -26,6 +26,19 @@ export const TURN_BOOKMARKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'timeline.filterBookmarks': 'Show bookmarked turns only',
   'timeline.showAllTurns': 'Show all turns',
 };
+export const TURN_BOOKMARKS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'timeline.bookmarked': 'ブックマーク済み',
+  'timeline.addBookmark': 'ブックマークを追加',
+  'timeline.removeBookmark': 'ブックマークを削除',
+  'timeline.bookmarkToggle': 'ブックマーク',
+  'timeline.bookmarkAdded': 'ブックマークを追加しました',
+  'timeline.bookmarkRemoved': 'ブックマークを削除しました',
+  'timeline.bookmarkUpdateFailed':
+    'ブックマークを更新できませんでした。もう一度お試しください。',
+  'timeline.bookmarksCount': (v) => `${v?.['count'] ?? 0} 件のブックマーク`,
+  'timeline.filterBookmarks': 'ブックマークしたターンのみ表示',
+  'timeline.showAllTurns': 'すべてのターンを表示',
+};
 
 export const TURN_BOOKMARKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'timeline.bookmarked': '已收藏',

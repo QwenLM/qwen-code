@@ -210,6 +210,8 @@ export const RU_PART1: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цитата', 'цитаты', 'цитат')}`,
   'daemon.connection.paused':
     'Сервис недоступен. Автообновление приостановлено на время переподключения.',
+  'daemon.connection.offline':
+    'Нет подключения к сети. Соединение восстановится автоматически, когда сеть появится.',
   'daemon.connection.authRequired':
     'Ошибка аутентификации сервиса. Проверьте учётные данные; автообновление приостановлено.',
   'daemon.connection.unavailable': 'Сервис недоступен.',
@@ -252,6 +254,8 @@ export const RU_PART1: Record<
   'managed.more': 'Загрузить ещё',
   'managed.titleSearch': 'Поиск по заголовкам сессий',
   'managed.titleSearchPlaceholder': 'Фильтр по заголовку…',
+  'managed.searchTruncated':
+    'Показаны первые совпадения. Уточните запрос, чтобы увидеть больше.',
   'managed.prompt': 'Сообщение управляемому агенту',
   'managed.queue.title': 'Сообщения в очереди',
   'managed.queue.paused': 'Пауза',
@@ -439,7 +443,7 @@ export const RU_PART1: Record<
   'managed.permissionRules.description':
     'Правила принадлежат этому разговору. Редактируйте в простое. Запрет имеет приоритет, а явное «Спрашивать» всегда требует вашего одобрения, в том числе в YOLO.',
   'managed.permissionRules.syntax':
-    'Одно правило в строке: Read, Bash(git status*), WebFetch(domain:example.com) или mcp__server__tool. Правила путей не поддерживаются. До 32 в каждом списке и 64 всего.',
+    'Одно правило в строке: Read, Bash(git status*), WebFetch(domain:example.com) или mcp__server__tool. Правила путей не поддерживаются. До 64 в «Разрешить», по 32 в «Спрашивать» и «Запретить» и 64 всего.',
   'managed.permissionRules.allow': 'Разрешить',
   'managed.permissionRules.ask': 'Спрашивать каждый раз',
   'managed.permissionRules.deny': 'Запретить',

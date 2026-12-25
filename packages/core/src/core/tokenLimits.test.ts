@@ -134,6 +134,12 @@ describe('normalize', () => {
     expect(normalize('qwen-vl-max-latest')).toBe('qwen-vl-max-latest');
   });
 
+  it('should not remove "-latest" from gemini-pro-latest', () => {
+    expect(normalize('gemini-pro-latest')).toBe('gemini-pro-latest');
+    expect(normalize('models/gemini-pro-latest')).toBe('gemini-pro-latest');
+    expect(normalize('gemini-flash-latest')).toBe('gemini-flash');
+  });
+
   it('should preserve date suffixes for Kimi K2 models', () => {
     expect(normalize('kimi-k2-0905-preview')).toBe('kimi-k2-0905');
     expect(normalize('kimi-k2-0711-preview')).toBe('kimi-k2-0711');
@@ -580,6 +586,18 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gemini-3-flash-preview', 'output')).toBe(65536);
     });
 
+    it('should leave Gemini 3.x and 4.x image models to the catalog', () => {
+      for (const id of [
+        'gemini-3-pro-image-preview',
+        'gemini-3.1-flash-lite-image',
+        'gemini-4-flash-image',
+      ]) {
+        expect(hasExplicitOutputLimit(id)).toBe(false);
+      }
+      expect(tokenLimit('gemini-3.1-flash-live', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2.5-flash-image', 'output')).toBe(8192);
+    });
+
     it('should return 64K output for Gemini 2.5', () => {
       expect(tokenLimit('gemini-2.5-pro', 'output')).toBe(65536);
       expect(tokenLimit('gemini-2.5-flash', 'output')).toBe(65536);
@@ -591,6 +609,11 @@ describe('tokenLimit with output type', () => {
       );
       expect(tokenLimit('gemini-flash-latest', 'output')).toBe(65536);
       expect(tokenLimit('gemini-flash-lite-latest', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-pro-latest', 'output')).toBe(65536);
+      expect(tokenLimit('models/gemini-pro-latest', 'output')).toBe(65536);
+      expect(hasExplicitOutputLimit('gemini-pro-latest')).toBe(true);
+      expect(tokenLimit('gemini-pro', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-pro-latest')).toBe(1000000);
       expect(defaultOutputCeiling('gemini-2.5-pro')).toBe(64000);
     });
 

@@ -68,19 +68,27 @@ export async function registerTopLevelCommands(
     import('./hooks.js').then((module) => module.hooksCommand),
   );
   await register(commandMetadata.channel, () =>
-    import('./channel.js').then((module) => module.channelCommand),
+    import('@qwen-code/serve/support/commands/channel.js').then(
+      (module) => module.channelCommand,
+    ),
   );
   await register(commandMetadata.board, () =>
     import('./board.js').then((module) => module.boardCommand),
   );
   await register(commandMetadata.serve, () =>
-    import('./serve.js').then((module) => module.serveCommand),
+    import('@qwen-code/serve/support/commands/serve.js').then(
+      (module) => module.serveCommand,
+    ),
   );
   await register(commandMetadata.daemon, () =>
-    import('./daemon.js').then((module) => module.daemonCommand),
+    import('@qwen-code/serve/support/commands/daemon.js').then(
+      (module) => module.daemonCommand,
+    ),
   );
   await register(commandMetadata.attach, () =>
-    import('./attach.js').then((module) => module.attachCommand),
+    import('@qwen-code/serve/support/commands/attach.js').then(
+      (module) => module.attachCommand,
+    ),
   );
   await register(commandMetadata.sessions, () =>
     import('./sessions.js').then((module) => module.sessionsCommand),
@@ -96,5 +104,8 @@ export async function registerTopLevelCommands(
   );
   await register(commandMetadata.sandbox, () =>
     import('./sandbox.js').then((module) => module.sandboxCommand),
+  );
+  await register(commandMetadata.worker, () =>
+    import('./worker.js').then((module) => module.workerCommand),
   );
 }
