@@ -51,7 +51,7 @@ vi.mock(
 );
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/42';
-const HEAD_SHA_1 = '1'.repeat(40);
+const HEAD_SHA_1 = 'a'.repeat(40);
 const HEAD_SHA_2 = '2'.repeat(40);
 const BASE_SHA = '0'.repeat(40);
 
@@ -343,6 +343,16 @@ describe('workspace-github-pr-review-guide routes', () => {
     );
     expect(hitRes.status).toBe(200);
     expect(hitRes.body).toMatchObject({
+      status: 'ready',
+      stale: false,
+      cached: true,
+      currentHeadSha: HEAD_SHA_1,
+    });
+    const uppercaseHitRes = await request(app).get(
+      `/workspaces/${primary.workspaceId}/github/prs/42/review-guide?repo=QwenLM/qwen-code&headSha=${HEAD_SHA_1.toUpperCase()}`,
+    );
+    expect(uppercaseHitRes.status).toBe(200);
+    expect(uppercaseHitRes.body).toMatchObject({
       status: 'ready',
       stale: false,
       cached: true,

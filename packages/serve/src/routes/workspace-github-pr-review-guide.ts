@@ -102,7 +102,7 @@ function parseHeadShaQuery(
   const trimmed = rawHeadSha.trim();
   if (!trimmed) return { ok: true, value: undefined };
   if (!isValidGitHubFullHeadSha(trimmed)) return { ok: false };
-  return { ok: true, value: trimmed };
+  return { ok: true, value: trimmed.toLowerCase() };
 }
 
 function makeInFlightKey(key: PrReviewGuideCacheKey, headSha: string): string {
