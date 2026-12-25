@@ -1164,9 +1164,13 @@ export class HostedWorkspaceBroker {
     return result as unknown as ManagedMcpOperationView;
   }
 
-  /** An aborted `retrySignal` stops the repeats, never a request in flight. */
+  /**
+   * Repeats a refused control for up to `budgetMs`. An aborted `retrySignal`
+   * stops the repeats, never a request in flight.
+   */
   async hookControl(
     operation: ManagedHookControl,
+    budgetMs?: number,
     retrySignal?: AbortSignal,
   ): Promise<ManagedHookOperationView> {
     const envelope = await this.request(
@@ -1175,6 +1179,8 @@ export class HostedWorkspaceBroker {
       false,
       undefined,
       retrySignal,
+      undefined,
+      budgetMs,
     );
     const result = object(envelope['result']);
     if (
@@ -1624,11 +1630,15 @@ export class HostedWorkspaceBroker {
     maximumResponseBytes = 2 * 1024 * 1024,
     retrySignal?: AbortSignal,
     requestSignal?: AbortSignal,
+    budgetMs = BROKER_REQUEST_TIMEOUT_MS,
   ): Promise<Record<string, unknown>> {
     await this.beforeRequest?.();
-    const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
+    const deadline = Date.now() + budgetMs;
     for (;;) {
       requestSignal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(
+        Math.max(1, Math.min(BROKER_REQUEST_TIMEOUT_MS, deadline - Date.now())),
+      );
       const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
       const fields = {
         protocolVersion: 1,
@@ -1660,11 +1670,8 @@ export class HostedWorkspaceBroker {
         ...(body ? { body: JSON.stringify(fields) } : {}),
         redirect: 'error',
         signal: requestSignal
-          ? AbortSignal.any([
-              AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-              requestSignal,
-            ])
-          : AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          ? AbortSignal.any([timeout, requestSignal])
+          : timeout,
       });
       if (!response.body) throw new Error('Runtime Broker returned no body.');
       const reader = response.body.getReader();
