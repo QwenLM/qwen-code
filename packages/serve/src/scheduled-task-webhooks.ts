@@ -12,7 +12,6 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Request } from 'express';
 import {
@@ -229,8 +228,9 @@ async function acquireFileLock(lockPath: string): Promise<FileLockLease> {
   const deadline = Date.now() + FILE_LOCK_TIMEOUT_MS;
   for (;;) {
     if (Date.now() > deadline) {
-      throw new Error(
-        `Timed out waiting for scheduled task webhook store lock (${lockPath})`,
+      throw new ScheduledTaskWebhookStoreError(
+        'webhook_store_unreadable',
+        `Timed out waiting for scheduled task webhook store lock (${lockPath}); retry the operation.`,
       );
     }
     try {
@@ -258,7 +258,13 @@ async function acquireFileLock(lockPath: string): Promise<FileLockLease> {
         },
       };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        if (error instanceof ScheduledTaskWebhookStoreError) throw error;
+        throw new ScheduledTaskWebhookStoreError(
+          'webhook_store_unreadable',
+          `Failed to acquire scheduled task webhook store lock: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     let ownerContent: string | null = null;
     let mtimeMs = 0;
@@ -269,7 +275,10 @@ async function acquireFileLock(lockPath: string): Promise<FileLockLease> {
       ]);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
+      throw new ScheduledTaskWebhookStoreError(
+        'webhook_store_unreadable',
+        `Failed to read scheduled task webhook store lock: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
     const ownerPid = Number.parseInt(ownerContent?.split(':')[0] ?? '', 10);
     const ownerAlive = Number.isInteger(ownerPid) ? pidIsAlive(ownerPid) : null;
@@ -332,7 +341,11 @@ export async function withScheduledTaskWebhookTaskLock<T>(
   const lockName = `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`;
   return withKeyedLock(taskTransitionChains, key, async () => {
     const lease = await acquireFileLock(
-      path.join(os.tmpdir(), 'qwen-scheduled-task-webhook-locks', lockName),
+      path.join(
+        path.dirname(path.dirname(getCronFilePath(workspaceCwd))),
+        'webhook-task-locks',
+        lockName,
+      ),
     );
     try {
       return await fn();
@@ -1164,7 +1177,10 @@ export async function deleteScheduledTaskWebhookRecord(
         ((await webhookStoreWasInitialized(workspaceCwd)) ||
           (await storeFileExists(configPath)))
       ) {
-        throw initializedWebhookStoreMissingError();
+        throw new ScheduledTaskWebhookStoreError(
+          'webhook_store_unreadable',
+          `${WEBHOOKS_FILE_NAME} was initialized but is missing, or exists but could not be read; restore the file if missing and retry the operation.`,
+        );
       }
       return false;
     }

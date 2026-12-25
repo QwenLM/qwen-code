@@ -337,9 +337,12 @@ describe('scheduled task webhook cleanup races', () => {
   });
   it('holds a cross-process task transition lock file while the callback runs', async () => {
     const key = `${path.resolve(workspace)}\0task-1`;
+    const lockDir = path.join(
+      path.dirname(path.dirname(getCronFilePath(workspace))),
+      'webhook-task-locks',
+    );
     const lockPath = path.join(
-      os.tmpdir(),
-      'qwen-scheduled-task-webhook-locks',
+      lockDir,
       `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`,
     );
     let owner = '';

@@ -262,6 +262,7 @@ export function ScheduledTaskWebhookDialog({
   const tRef = useRef(t);
   tRef.current = t;
   const busyRef = useRef(false);
+  const deliveriesSeqRef = useRef(0);
   const busy = saving || rotating || removing;
   const draftRef = useRef({
     enabled,
@@ -302,6 +303,7 @@ export function ScheduledTaskWebhookDialog({
   const loadDeliveries = useCallback(async () => {
     const fn = actionsRef.current.listScheduledTaskWebhookDeliveries;
     if (!fn) return;
+    const seq = ++deliveriesSeqRef.current;
     setLoadingDeliveries(true);
     setDeliveriesError(null);
     try {
@@ -310,21 +312,24 @@ export function ScheduledTaskWebhookDialog({
         expectedSessionId: expectedOwner,
         limit: SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
       });
+      if (seq !== deliveriesSeqRef.current) return;
       setDeliveries(res.deliveries);
       setDeliveriesTotal(res.total);
     } catch (err) {
+      if (seq !== deliveriesSeqRef.current) return;
       setDeliveriesError(
         err instanceof Error
           ? err.message
           : tRef.current('scheduledTasks.webhook.error.deliveriesFailed'),
       );
     } finally {
-      setLoadingDeliveries(false);
+      if (seq === deliveriesSeqRef.current) setLoadingDeliveries(false);
     }
   }, [expectedOwner, task.id, task.workspaceId]);
 
   useEffect(() => {
     let active = true;
+    deliveriesSeqRef.current += 1;
     setTab('config');
     setRevealedSecret(null);
     setConfirmRotate(false);

@@ -458,7 +458,7 @@ interface RegisterWebhookTriggerBaseDeps {
 
 function createRawWebhookBodyParser(): RequestHandler[] {
   const rawParser = express.raw({
-    type: '*/*',
+    type: () => true,
     limit: WEBHOOK_MAX_BODY_BYTES,
   });
   const handleParserError: express.ErrorRequestHandler = (

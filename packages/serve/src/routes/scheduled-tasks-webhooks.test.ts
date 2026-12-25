@@ -47,6 +47,19 @@ import {
   upsertScheduledTaskWebhookRecord,
 } from '../scheduled-task-webhooks.js';
 import { createRateLimiter } from '../rate-limit.js';
+const AUTH = { Authorization: 'Bearer daemon-operator-token' };
+function postTask(app: express.Express, body: Record<string, unknown>) {
+  return request(app)
+    .post('/scheduled-tasks')
+    .set(AUTH)
+    .send({ cron: '0 9 * * *', recurring: true, ...body })
+    .then((res) => res);
+}
+const delWebhook = (app: express.Express, id: string) =>
+  request(app)
+    .delete(`/scheduled-tasks/${id}/webhook`)
+    .set(AUTH)
+    .then((res) => res);
 function safeBody(req: Request): Record<string, unknown> {
   return req.body && typeof req.body === 'object'
     ? (req.body as Record<string, unknown>)
@@ -268,18 +281,12 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     });
     return { app, primaryBridgeHarness, secondaryBridgeHarness };
   }
-  const AUTH = { Authorization: 'Bearer daemon-operator-token' };
   it('supports webhook CRUD, exposes secret only on initial create and rotate, redacts list/get, and cascades task delete', async () => {
     const { app } = buildApp();
-    const createdTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'PR Patrol',
-        cron: '0 9 * * *',
-        prompt: 'Check PR queue.',
-        recurring: true,
-      });
+    const createdTask = await postTask(app, {
+      name: 'PR Patrol',
+      prompt: 'Check PR queue.',
+    });
     expect(createdTask.status).toBe(201);
     const taskId = createdTask.body.id as string;
     const missing = await request(app)
@@ -358,16 +365,11 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   it('triggers persistent and per_run tasks via Bearer and HMAC-SHA256 without daemon bearer auth, filters events, redacts deliveries, and rejects bad credentials without polluting logs', async () => {
     const { app, primaryBridgeHarness } = buildApp();
     // Create a persistent task.
-    const persistentTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Deploy Watcher',
-        cron: '0 9 * * *',
-        prompt: 'Inspect the incoming webhook event.',
-        recurring: true,
-        sessionMode: 'persistent',
-      });
+    const persistentTask = await postTask(app, {
+      name: 'Deploy Watcher',
+      prompt: 'Inspect the incoming webhook event.',
+      sessionMode: 'persistent',
+    });
     expect(persistentTask.status).toBe(201);
     const persistentId = persistentTask.body.id as string;
     const boundSessionId = persistentTask.body.sessionId as string;
@@ -493,11 +495,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       maxConcurrentPerTask: 1,
     });
     const { app, primaryBridgeHarness } = buildApp({ guard });
-    const created = await request(app).post('/scheduled-tasks').set(AUTH).send({
+    const created = await postTask(app, {
       name: 'Rate-limited task',
-      cron: '0 9 * * *',
       prompt: 'Check alerts.',
-      recurring: true,
     });
     const taskId = created.body.id as string;
     const wh = await request(app)
@@ -541,15 +541,10 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(req3.body.code).toBe('webhook_rate_limited');
     expect(req3.headers['retry-after']).toBeDefined();
     // Separate task verifies disabled webhook guard (409 webhook_disabled).
-    const disabledTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Disabled webhook task',
-        cron: '0 9 * * *',
-        prompt: 'No-op.',
-        recurring: true,
-      });
+    const disabledTask = await postTask(app, {
+      name: 'Disabled webhook task',
+      prompt: 'No-op.',
+    });
     const disabledWh = await request(app)
       .put(`/scheduled-tasks/${disabledTask.body.id}/webhook`)
       .set(AUTH)
@@ -561,16 +556,11 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(disabledTrigger.status).toBe(409);
     expect(disabledTrigger.body.code).toBe('webhook_disabled');
     // Busy persistent session (hasActivePrompt === true) returns 429 webhook_concurrency_limited.
-    const busyTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Busy persistent task',
-        cron: '0 9 * * *',
-        prompt: 'Check.',
-        recurring: true,
-        sessionMode: 'persistent',
-      });
+    const busyTask = await postTask(app, {
+      name: 'Busy persistent task',
+      prompt: 'Check.',
+      sessionMode: 'persistent',
+    });
     const busyWh = await request(app)
       .put(`/scheduled-tasks/${busyTask.body.id}/webhook`)
       .set(AUTH)
@@ -600,11 +590,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   });
   it('rejects a mismatched persistent session workspace and throttles pre-auth IP floods', async () => {
     const { app, primaryBridgeHarness } = buildApp();
-    const task = await request(app).post('/scheduled-tasks').set(AUTH).send({
+    const task = await postTask(app, {
       name: 'Workspace mismatch task',
-      cron: '0 9 * * *',
       prompt: 'Check.',
-      recurring: true,
       sessionMode: 'persistent',
     });
     expect(task.status).toBe(201);
@@ -650,17 +638,12 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   it('keeps gate instructions in webhook-triggered prompts, rejects one-shot webhooks, and counts malformed JSON against the per-task rate limit', async () => {
     // Gated per_run task keeps the existing manual-run gate instructions.
     const { app, primaryBridgeHarness } = buildApp();
-    const gatedTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Gated Webhook Task',
-        cron: '0 9 * * *',
-        prompt: 'Run gated checks.',
-        recurring: true,
-        sessionMode: 'per_run',
-        gate: 'test -f ready.txt',
-      });
+    const gatedTask = await postTask(app, {
+      name: 'Gated Webhook Task',
+      prompt: 'Run gated checks.',
+      sessionMode: 'per_run',
+      gate: 'test -f ready.txt',
+    });
     expect(gatedTask.status).toBe(201);
     const gatedWh = await request(app)
       .put(`/scheduled-tasks/${gatedTask.body.id}/webhook`)
@@ -699,15 +682,10 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       .send({ enabled: true, authMode: 'bearer' });
     expect(oneShotPut.status).toBe(409);
     expect(oneShotPut.body.code).toBe('webhook_requires_recurring');
-    const convertedTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Converted To One-shot',
-        cron: '0 9 * * *',
-        prompt: 'Run converted.',
-        recurring: true,
-      });
+    const convertedTask = await postTask(app, {
+      name: 'Converted To One-shot',
+      prompt: 'Run converted.',
+    });
     const convertedPatch = await request(app)
       .patch(`/scheduled-tasks/${convertedTask.body.id}`)
       .set(AUTH)
@@ -767,15 +745,10 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   it('keeps workspace-scoped webhook routes strictly inside the resolved runtime and never falls back to primary', async () => {
     const { app, primaryBridgeHarness, secondaryBridgeHarness } = buildApp();
     // Create tasks in BOTH primary and secondary workspaces.
-    const primaryTask = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Primary Task',
-        cron: '0 9 * * *',
-        prompt: 'Primary prompt.',
-        recurring: true,
-      });
+    const primaryTask = await postTask(app, {
+      name: 'Primary Task',
+      prompt: 'Primary prompt.',
+    });
     const secondaryTask = await request(app)
       .post('/workspaces/ws-secondary/scheduled-tasks')
       .set(AUTH)
@@ -841,18 +814,14 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   });
   it('keeps corrupt webhook storage intact and surfaces a diagnostic error', async () => {
     const { app } = buildApp();
-    const taskA = await request(app).post('/scheduled-tasks').set(AUTH).send({
+    const taskA = await postTask(app, {
       name: 'Corrupt store A',
-      cron: '0 9 * * *',
       prompt: 'Check A.',
-      recurring: true,
       sessionMode: 'persistent',
     });
-    const taskB = await request(app).post('/scheduled-tasks').set(AUTH).send({
+    const taskB = await postTask(app, {
       name: 'Corrupt store B',
-      cron: '0 9 * * *',
       prompt: 'Check B.',
-      recurring: true,
       sessionMode: 'persistent',
     });
     expect(taskA.status).toBe(201);
@@ -888,11 +857,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   });
   it('rejects configuring a webhook before the task has a bound session', async () => {
     const { app } = buildApp({ hidePrimaryBridge: true });
-    const created = await request(app).post('/scheduled-tasks').set(AUTH).send({
+    const created = await postTask(app, {
       name: 'Unbound webhook task',
-      cron: '0 9 * * *',
       prompt: 'Run later.',
-      recurring: true,
     });
     expect(created.status).toBe(201);
     expect(created.body.sessionId ?? null).toBeNull();
@@ -914,13 +881,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       .send({ event: 'release' })
       .then((res) => res);
     await blocker.startedP;
-    expect(
-      (
-        await request(app)
-          .delete(`/scheduled-tasks/${task.id}/webhook`)
-          .set(AUTH)
-      ).status,
-    ).toBe(200);
+    expect((await delWebhook(app, task.id)).status).toBe(200);
     const recreated = await request(app)
       .put(`/scheduled-tasks/${task.id}/webhook`)
       .set(AUTH)
@@ -940,10 +901,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   it('keeps webhook management working when delivery history is corrupt', async () => {
     const { app } = buildApp();
     const taskA = await createWebhookTask(app);
-    const taskB = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({ name: 'B', cron: '0 9 * * *', prompt: 'B.', recurring: true });
+    const taskB = await postTask(app, { name: 'B', prompt: 'B.' });
     expect(taskB.status).toBe(201);
     const triggered = await triggerBearer(app, taskA.id, taskA.secret);
     expect(triggered.status).toBe(202);
@@ -976,11 +934,9 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   });
   it('blocks converting a webhook-configured task to one-shot and preserves another session during PATCH -> run', async () => {
     const { app } = buildApp();
-    const task = await request(app).post('/scheduled-tasks').set(AUTH).send({
+    const task = await postTask(app, {
       name: 'Webhook conversion task',
-      cron: '0 9 * * *',
       prompt: 'Run webhook task.',
-      recurring: true,
       sessionMode: 'persistent',
     });
     expect(task.status).toBe(201);
@@ -1187,16 +1143,11 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   it('serializes concurrent one-shot conversion and webhook creation', async () => {
     const { app } = buildApp();
     for (let i = 0; i < 10; i += 1) {
-      const created = await request(app)
-        .post('/scheduled-tasks')
-        .set(AUTH)
-        .send({
-          name: `Race task ${i}`,
-          cron: '0 9 * * *',
-          prompt: 'Run race task.',
-          recurring: true,
-          sessionMode: 'persistent',
-        });
+      const created = await postTask(app, {
+        name: `Race task ${i}`,
+        prompt: 'Run race task.',
+        sessionMode: 'persistent',
+      });
       expect(created.status).toBe(201);
       const id = created.body.id as string;
       const [patchRes, putRes] = await Promise.all([
@@ -1241,21 +1192,13 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     const validDeliveries = await fsp.readFile(deliveriesPath, 'utf8');
     const corrupt = validDeliveries.trimEnd().slice(0, -1);
     await fsp.writeFile(deliveriesPath, corrupt, 'utf8');
-    const failedDelete = await request(app)
-      .delete(`/scheduled-tasks/${first.id}/webhook`)
-      .set(AUTH);
+    const failedDelete = await delWebhook(app, first.id);
     expect(failedDelete.status).toBe(500);
     expect(failedDelete.body.code).toBe('webhook_store_corrupt');
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(corrupt);
     expect(await fsp.readFile(webhookPath, 'utf8')).toBe(validConfig);
     await fsp.writeFile(deliveriesPath, validDeliveries, 'utf8');
-    expect(
-      (
-        await request(app)
-          .delete(`/scheduled-tasks/${first.id}/webhook`)
-          .set(AUTH)
-      ).status,
-    ).toBe(200);
+    expect((await delWebhook(app, first.id)).status).toBe(200);
     const second = await request(app)
       .put(`/scheduled-tasks/${first.id}/webhook`)
       .set(AUTH)
@@ -1308,9 +1251,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(config.webhooks.map((entry) => entry.taskId)).toEqual([taskC.id]);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(corrupt);
     await fsp.writeFile(deliveriesPath, validDeliveries, 'utf8');
-    const retryA = await request(app)
-      .delete(`/scheduled-tasks/${taskA.id}/webhook`)
-      .set(AUTH);
+    const retryA = await delWebhook(app, taskA.id);
     expect(retryA.status).toBe(404);
     expect(retryA.body.code).toBe('task_not_found');
     const deliveries = JSON.parse(
@@ -1378,9 +1319,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       cron: '0 9 * * *',
       prompt: 'Bare.',
     });
-    const bareDelete = await request(app)
-      .delete(`/scheduled-tasks/${bare.body.id}/webhook`)
-      .set(AUTH);
+    const bareDelete = await delWebhook(app, bare.body.id);
     expect(bareDelete.status).toBe(200);
     expect(bareDelete.body.deleted).toBe(false);
     const { cronPath, webhookPath, deliveriesPath } = webhookPaths();
@@ -1399,9 +1338,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       .set(AUTH);
     expect(missingGet.status).toBe(500);
     expect(missingGet.body.code).toBe('webhook_store_unreadable');
-    const missingDelete = await request(app)
-      .delete(`/scheduled-tasks/${task.id}/webhook`)
-      .set(AUTH);
+    const missingDelete = await delWebhook(app, task.id);
     expect(missingDelete.status).toBe(500);
     expect(missingDelete.body.code).toBe('webhook_store_unreadable');
     const missingRotate = await request(app)
@@ -1447,16 +1384,11 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       () => getScheduledTaskWebhooksFilePath(primaryWorkspace),
     );
     for (let i = 0; i < 5; i += 1) {
-      const created = await request(app)
-        .post('/scheduled-tasks')
-        .set(AUTH)
-        .send({
-          name: `Delete race ${i}`,
-          cron: '0 9 * * *',
-          prompt: 'Delete race prompt.',
-          recurring: true,
-          sessionMode: 'persistent',
-        });
+      const created = await postTask(app, {
+        name: `Delete race ${i}`,
+        prompt: 'Delete race prompt.',
+        sessionMode: 'persistent',
+      });
       expect(created.status).toBe(201);
       const id = created.body.id as string;
       const [deleteRes, putRes] = await Promise.all([
@@ -1481,17 +1413,12 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     taskOverrides: Record<string, unknown> = {},
     webhookOverrides: Record<string, unknown> = {},
   ) {
-    const created = await request(app)
-      .post('/scheduled-tasks')
-      .set(AUTH)
-      .send({
-        name: 'Webhook test',
-        cron: '0 9 * * *',
-        prompt: 'Test prompt.',
-        recurring: true,
-        sessionMode: 'persistent',
-        ...taskOverrides,
-      });
+    const created = await postTask(app, {
+      name: 'Webhook test',
+      prompt: 'Test prompt.',
+      sessionMode: 'persistent',
+      ...taskOverrides,
+    });
     expect(created.status).toBe(201);
     const id = created.body.id as string;
     const put = await request(app)
@@ -1913,6 +1840,47 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(
       list.body.tasks.find((e: { id: string }) => e.id === task.id).runs ?? [],
     ).toEqual([]);
+  });
+  it('reads raw HMAC bodies and enforces size cap without a Content-Type header', async () => {
+    const { app, primaryBridgeHarness } = buildApp();
+    const cond = [{ path: 'action', operator: 'equals', value: 'opened' }];
+    const task = await createWebhookTask(
+      app,
+      { sessionMode: 'per_run' },
+      {
+        authMode: 'hmac_sha256',
+        filter: { mode: 'all', conditions: cond },
+      },
+    );
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const base = `http://127.0.0.1:${port}/scheduled-tasks/${task.id}/webhook/trigger`;
+      const raw = Buffer.from(JSON.stringify({ action: 'opened' }));
+      const sig = createHmac('sha256', task.secret).update(raw).digest('hex');
+      const res = await fetch(base, {
+        method: 'POST',
+        headers: { 'X-Qwen-Signature-256': `sha256=${sig}` },
+        body: raw,
+      });
+      expect(res.status).toBe(202);
+      expect(((await res.json()) as { triggered?: boolean }).triggered).toBe(
+        true,
+      );
+      expect(primaryBridgeHarness.prompts).toHaveLength(1);
+      const big = await fetch(base, {
+        method: 'POST',
+        body: Buffer.alloc(300 * 1024, 'x'),
+      });
+      const bigBody = (await big.json()) as { code?: string };
+      expect([big.status, bigBody.code]).toEqual([
+        413,
+        'webhook_payload_too_large',
+      ]);
+    } finally {
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    }
   });
   it('waits for queued task writes before final persistent validation', async () => {
     const { app, primaryBridgeHarness } = buildApp();

@@ -3,9 +3,9 @@
  * @license
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
- */
-import * as React from 'react';
+ */ import * as React from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -168,9 +168,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     const nameInput = screen.getByLabelText(/^name$/i) as HTMLInputElement;
     expect(nameInput.value).toBe('Dependency security audit');
     // User can edit the pre-filled name before creating.
-    fireEvent.change(nameInput, {
-      target: { value: 'Custom security audit' },
-    });
+    fireEvent.change(nameInput, { target: { value: 'Custom security audit' } });
     fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
     await waitFor(() => {
       expect(createScheduledTask).toHaveBeenCalledWith(
@@ -233,9 +231,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     const dialogHeading = await screen.findByText(/external webhook trigger/i);
     expect(portalEl.contains(dialogHeading)).toBe(true);
     // Copy trigger URL once webhook config finishes loading
-    const copyUrlBtn = await screen.findByRole('button', {
-      name: /copy url/i,
-    });
+    const copyUrlBtn = await screen.findByRole('button', { name: /copy url/i });
     fireEvent.click(copyUrlBtn);
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
@@ -436,10 +432,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       expect(upsertScheduledTaskWebhook).toHaveBeenCalledTimes(1);
     });
     fireEvent.change(eventsInput, { target: { value: 'draft-while-saving' } });
-    resolveSave({
-      ...existingConfig,
-      filter: { eventTypes: ['release'] },
-    });
+    resolveSave({ ...existingConfig, filter: { eventTypes: ['release'] } });
     await waitFor(() => {
       expect(
         (
@@ -516,6 +509,44 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm remove/i }));
     await screen.findByText('Failed to remove webhook configuration.');
     expect(screen.getByText(/external webhook trigger/i)).toBeTruthy();
+  });
+  it('keeps newer delivery results when an earlier tab-triggered load resolves last', async () => {
+    await openWebhookDialog();
+    await screen.findByRole('tab', { name: /deliveries/i });
+    const defer = () => {
+      let resolve!: (v: unknown) => void;
+      const promise = new Promise((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const d1 = defer();
+    const d2 = defer();
+    listScheduledTaskWebhookDeliveries.mockReset();
+    listScheduledTaskWebhookDeliveries
+      .mockImplementationOnce(() => d1.promise)
+      .mockImplementationOnce(() => d2.promise);
+    const tab = (name: RegExp) =>
+      fireEvent.click(screen.getByRole('tab', { name }));
+    tab(/deliveries/i);
+    tab(/^configuration$/i);
+    tab(/deliveries/i);
+    const row = (id: string, eventType: string) => ({
+      id,
+      receivedAt: 1,
+      eventType,
+      matched: true,
+      status: 'triggered',
+    });
+    await act(async () => {
+      d2.resolve({ deliveries: [row('d2', 'fresh-event-type')], total: 1 });
+    });
+    await screen.findByText('fresh-event-type');
+    await act(async () => {
+      d1.resolve({ deliveries: [row('d1', 'stale-event-type')], total: 1 });
+    });
+    expect(screen.queryByText('stale-event-type')).toBeNull();
+    expect(screen.getByText('fresh-event-type')).toBeTruthy();
   });
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();
