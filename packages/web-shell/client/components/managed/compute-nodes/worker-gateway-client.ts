@@ -479,6 +479,17 @@ export function formatCountdownMmSs(expiresAt: number, now: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+const WINDOWS_ROOT_PATTERN = /^(?:[a-z]:[\\/]|\\\\)/i;
+
+export function hasWindowsEnrollShellSpecials(
+  root: string,
+  server?: string,
+): boolean {
+  if (!WINDOWS_ROOT_PATTERN.test(root)) return false;
+  const special = /["$%`]/;
+  return special.test(root) || (server !== undefined && special.test(server));
+}
+
 export function buildWorkerEnrollCommand(
   enrollmentToken: string,
   gatewayOrigin: string,
@@ -488,10 +499,18 @@ export function buildWorkerEnrollCommand(
     /^[a-zA-Z0-9_./:@-]+$/.test(arg)
       ? arg
       : `'${arg.replaceAll("'", `'"'"'`)}'`;
-  const rootArg = /^(?:[a-z]:[\\/]|\\\\)/i.test(root)
-    ? `"${root.replaceAll('"', '\\"')}"`
-    : quote(root);
-  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${rootArg} --start`;
+  if (WINDOWS_ROOT_PATTERN.test(root)) {
+    if (hasWindowsEnrollShellSpecials(root, gatewayOrigin)) {
+      throw new Error(
+        'Windows enrollment arguments cannot contain quotes, $, % or backtick characters',
+      );
+    }
+    const quoteWindows = (arg: string) =>
+      `"${arg.replace(/\\+$/, (m) => m.repeat(2)).replaceAll('"', '\\"')}"`;
+    const serverArg = quoteWindows(normalizeBaseUrl(gatewayOrigin));
+    return `qwen worker connect --server ${serverArg} --token ${quote(enrollmentToken)} --root ${quoteWindows(root)} --start`;
+  }
+  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${quote(root)} --start`;
 }
 
 export function createWorkerGatewayClient(

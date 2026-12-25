@@ -30,6 +30,7 @@ import {
 import {
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
+  hasWindowsEnrollShellSpecials,
   isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
   type WorkerGatewayClient,
@@ -269,7 +270,11 @@ export const WorkerPairingDialog = React.forwardRef<
     event: React.FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
-    if (!validGateway(server.trim()) || !validRootPath(root.trim())) {
+    if (
+      !validGateway(server.trim()) ||
+      !validRootPath(root.trim()) ||
+      hasWindowsEnrollShellSpecials(root.trim(), server.trim())
+    ) {
       setEnrollError(copy.invalidSettings);
       return;
     }

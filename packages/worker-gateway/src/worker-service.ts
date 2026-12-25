@@ -721,8 +721,10 @@ export class WorkerService {
       return null;
     }
     if (pairing?.state === 'CONSUMED' && pairing.nodeId) {
-      const node = this.requireOwnedNode(tenantId, actorId, pairing.nodeId);
-      if (node.status === 'ACTIVE') return node;
+      const node = this.#store.findNodeById(tenantId, pairing.nodeId);
+      if (node && node.actorId === actorId && node.status === 'ACTIVE') {
+        return node;
+      }
     }
     throw new GatewayError(
       404,

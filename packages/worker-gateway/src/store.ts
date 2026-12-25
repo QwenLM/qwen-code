@@ -612,6 +612,7 @@ export class SqliteGatewayStore implements GatewayStore {
                  AND (n.status IS NULL OR n.status <> 'ACTIVE')
                )
              )
+           ORDER BY p.updated_at ASC
            LIMIT ?
          )`,
       )

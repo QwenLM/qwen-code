@@ -204,7 +204,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   gatewayHint:
     'Use an HTTPS gateway reachable from the worker. Localhost only works on the same machine.',
   invalidSettings:
-    'Enter a gateway URL (HTTPS or loopback HTTP) and an absolute project directory.',
+    'Enter a gateway URL (HTTPS or loopback HTTP) and an absolute project directory. Windows enrollment arguments (path or URL) cannot contain quotes, $, % or backticks.',
   waitingForWorker: 'Waiting for registration…',
   waitingForConnection: 'Registered. Waiting for the worker to connect…',
   checkFailed:
@@ -333,7 +333,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   gatewayHint:
     '请使用远端可访问的 HTTPS 网关地址。localhost 仅适用于同一台机器。',
   invalidSettings:
-    '请填写 HTTPS 或本机回环 HTTP 网关地址，以及项目目录的绝对路径。',
+    '请填写 HTTPS 或本机回环 HTTP 网关地址，以及项目目录的绝对路径。Windows 注册参数（路径或 URL）不能包含引号、$、% 或反引号。',
   waitingForWorker: '等待设备注册…',
   waitingForConnection: '设备已注册，等待上线…',
   checkFailed: '无法查询注册状态。请重试，或关闭后刷新节点列表并手动绑定。',

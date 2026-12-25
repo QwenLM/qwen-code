@@ -635,6 +635,34 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(
       request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
     ).toBe(false);
+    for (const unsafeWindowsRoot of [
+      'C:\\Projects\\$repo',
+      'C:\\Projects\\%USER%\\repo',
+      'C:\\Projects\\`repo',
+      'C:\\x"; calc; echo "',
+      '\\\\server\\$share\\repo',
+    ]) {
+      await act(async () => setInputValue(input, unsafeWindowsRoot));
+      await act(async () =>
+        findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+      );
+      expect(
+        request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+      ).toBe(false);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(portalRoot.querySelector('[role="alert"]')?.textContent).toContain(
+        'Windows enrollment arguments',
+      );
+    }
+    await act(async () => setInputValue(server, 'https://gw.example.com/$gw'));
+    await act(async () => setInputValue(input, 'C:\\Projects\\ok'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com'));
     await act(async () => setInputValue(input, '/srv/requested'));
     vi.useFakeTimers();
     await act(async () =>

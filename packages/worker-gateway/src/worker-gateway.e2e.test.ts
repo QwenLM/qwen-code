@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { computeExternalStorageRef } from './crypto-utils.js';
 import { createWorkerGateway } from './gateway-server.js';
@@ -97,6 +101,58 @@ describe('Worker Gateway E2E', () => {
     expect(revoked.status).toBe(200);
     gateway.workerService.sweepStaleState();
     expect((await fetch(url, { headers })).status).toBe(404);
+  });
+
+  it('folds missing node rows for consumed pairings into pairing_not_found and prunes them', async () => {
+    let now = Date.now();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-orphan-pairing-'));
+    const dbPath = path.join(dir, 'gateway.db');
+    const gateway = await createWorkerGateway({
+      dbPath,
+      providerToken: 'prov-secret-1',
+      managementToken: 'mgmt-secret-1',
+      now: () => now,
+      sweepIntervalMs: 0,
+    });
+    activeCleanups.push(async () => {
+      await gateway.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const base = `${gateway.publicUrl}/v1/personal-workers`;
+    const issued = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      { enrollmentToken: issued.json['enrollmentToken'] },
+    );
+    expect(enrolled.status).toBe(200);
+    const url = `${base}/pairings/${issued.json['pairingId']}/node`;
+    expect((await fetch(url, { headers })).status).toBe(200);
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.prepare('DELETE FROM worker_nodes WHERE node_id = ?').run(
+        String(enrolled.json['nodeId']),
+      );
+    } finally {
+      db.close();
+    }
+
+    const orphan = await fetch(url, { headers });
+    expect(orphan.status).toBe(404);
+    expect(await orphan.json()).toMatchObject({
+      error: { code: 'personal_worker_pairing_not_found' },
+    });
+
+    now += 2 * 60 * 60 * 1000;
+    gateway.workerService.sweepStaleState();
+    expect(
+      gateway.store.findOwnedPairing(
+        'tenant-1',
+        'actor-alice',
+        String(issued.json['pairingId']),
+      ),
+    ).toBeNull();
   });
 
   it('supports Device Flow pairing, enrollment tokens, 4409 replacement, and 4401 rotation/revocation eviction', async () => {

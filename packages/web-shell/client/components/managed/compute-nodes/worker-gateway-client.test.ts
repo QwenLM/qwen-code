@@ -43,6 +43,44 @@ function makeNode(
   };
 }
 
+function parseMsvcCommandLine(commandLine: string): string[] {
+  const args: string[] = [];
+  let i = 0;
+  while (i < commandLine.length) {
+    while (commandLine[i] === ' ' || commandLine[i] === '\t') i++;
+    if (i >= commandLine.length) break;
+    let arg = '';
+    let inQuotes = false;
+    while (
+      i < commandLine.length &&
+      (inQuotes || (commandLine[i] !== ' ' && commandLine[i] !== '\t'))
+    ) {
+      if (commandLine[i] === '\\') {
+        let slashes = 0;
+        while (commandLine[i] === '\\') {
+          slashes++;
+          i++;
+        }
+        if (commandLine[i] === '"') {
+          arg += '\\'.repeat(slashes >> 1);
+          if (slashes % 2) arg += '"';
+          else inQuotes = !inQuotes;
+          i++;
+        } else {
+          arg += '\\'.repeat(slashes);
+        }
+      } else if (commandLine[i] === '"') {
+        inQuotes = !inQuotes;
+        i++;
+      } else {
+        arg += commandLine[i++];
+      }
+    }
+    args.push(arg);
+  }
+  return args;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -328,6 +366,13 @@ describe('worker-gateway-client', () => {
       buildWorkerEnrollCommand(
         'tok_123',
         'https://gw.example.com',
+        '/srv/$repo',
+      ),
+    ).toContain(`--root '/srv/$repo' --start`);
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
         'C:\\Users\\Alice\\My Project',
       ),
     ).toContain('--root "C:\\Users\\Alice\\My Project" --start');
@@ -338,6 +383,76 @@ describe('worker-gateway-client', () => {
         'C:\\Projects\\R&D',
       ),
     ).toContain('--root "C:\\Projects\\R&D" --start');
+    for (const unsafeRoot of [
+      'C:\\Projects\\$repo',
+      'C:\\Projects\\%USER%\\repo',
+      'C:\\Projects\\`repo',
+      'C:\\x"; calc; echo "',
+      '\\\\server\\$share\\repo',
+    ]) {
+      expect(() =>
+        buildWorkerEnrollCommand(
+          'tok_123',
+          'https://gw.example.com',
+          unsafeRoot,
+        ),
+      ).toThrow(/cannot contain/);
+    }
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'http://[::1]:4170',
+        'C:\\Projects\\R&D',
+      ),
+    ).toContain(
+      '--server "http://[::1]:4170" --token tok_123 --root "C:\\Projects\\R&D" --start',
+    );
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com/',
+        'C:\\Users\\alice\\project\\',
+      ),
+    ).toContain('--root "C:\\Users\\alice\\project\\\\" --start');
+    for (const unsafeServer of [
+      'https://gw.example.com/$gw',
+      'https://gw.example.com/a%20b',
+      'https://gw.example.com/a"b',
+    ]) {
+      expect(() =>
+        buildWorkerEnrollCommand('tok_123', unsafeServer, 'C:\\Projects\\ok'),
+      ).toThrow(/cannot contain/);
+    }
+    for (const winCase of [
+      {
+        root: 'C:\\Users\\alice\\My Project',
+        server: 'https://gw.example.com',
+      },
+      { root: 'C:\\Users\\alice\\project\\', server: 'http://[::1]:4170' },
+      {
+        root: '\\\\server\\share\\dir\\',
+        server: 'https://gw.example.com/base/',
+      },
+      { root: 'C:\\', server: 'https://gw.example.com' },
+    ]) {
+      const cmd = buildWorkerEnrollCommand(
+        'tok_123',
+        winCase.server,
+        winCase.root,
+      );
+      expect(parseMsvcCommandLine(cmd)).toEqual([
+        'qwen',
+        'worker',
+        'connect',
+        '--server',
+        winCase.server.replace(/\/+$/, ''),
+        '--token',
+        'tok_123',
+        '--root',
+        winCase.root,
+        '--start',
+      ]);
+    }
     expect(
       buildWorkerEnrollCommand(
         'tok_123',
