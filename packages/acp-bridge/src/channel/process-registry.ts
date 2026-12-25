@@ -32,6 +32,13 @@ const STRING_EXEC_OPTIONS: ExecFileOptionsWithStringEncoding = {
 /** A proven exit with a nonzero code or signal, not a failure to prove cleanup. */
 export class ProcessExitError extends Error {}
 
+/**
+ * Windows taskkill succeeded but the child exit event missed the deadline.
+ * POSIX timeouts stay ordinary errors because even a complete scan can miss
+ * a reparented descendant or a process group created after the scan.
+ */
+export class ProcessTreeExitTimeoutError extends Error {}
+
 export interface ProcessAttachmentOptions {
   /**
    * The caller owns the complete process tree rooted at this child. POSIX
@@ -491,10 +498,10 @@ class TrackedChild implements TrackedChildProcess {
     );
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
-        throw new Error(
-          `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms` +
-            (treeKillError ? `; ${treeKillError.message}` : ''),
-        );
+        const message = `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`;
+        if (treeKillError)
+          throw new Error(`${message}; ${treeKillError.message}`);
+        throw new ProcessTreeExitTimeoutError(message);
       },
     );
     this.release();
