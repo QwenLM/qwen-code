@@ -264,6 +264,21 @@ it.each([
   }
   render({ data: [] });
   expect(host.textContent).toContain('没有匹配');
+  if (coverage !== 'loading') {
+    expect(document.activeElement).toBe(host.querySelector('[role="status"]'));
+  }
+});
+
+it('does not steal focus if the user moves away during retry', () => {
+  render({ coverage: 'error' });
+  click('待我处理');
+  act(() => button('重试').focus());
+  click('重试');
+  render({ coverage: 'loading' });
+  const filter = button('筛选会话');
+  act(() => filter.focus());
+  render();
+  expect(document.activeElement).toBe(filter);
 });
 
 it('restores the selected category per daemon and ignores invalid preferences', () => {
