@@ -153,6 +153,7 @@ describe('Managed local service environment', () => {
       'qwen.managed-agent.harness.approval-mode': 'default',
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
+      'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
       'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
