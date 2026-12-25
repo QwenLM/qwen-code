@@ -126,8 +126,6 @@ function fakeClient() {
         (url ? new URL(String(url)).pathname.slice(1) : 'sdk');
       self.closed = false;
       fake.connects.push(self.target);
-      self.listed = new Set();
-      forbidden = fake.forbidden.has(self.target);
       stopped = new Promise<never>((_, reject) => {
         stop = reject;
       });
@@ -146,6 +144,8 @@ function fakeClient() {
         if (!self.closed) fake.failed.add(self.target);
         throw error;
       }
+      self.listed = new Set();
+      forbidden = fake.forbidden.has(self.target);
       const plan = fake.plan(self.target);
       for (let i = 0; i < plan.ticks; i++) {
         await Promise.race([
