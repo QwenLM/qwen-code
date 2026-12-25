@@ -286,7 +286,12 @@ function mergeCommentsById(
       merged.push(item);
     }
   }
-  return merged;
+  return merged.sort((left, right) => {
+    const byTime = Date.parse(left.createdAt) - Date.parse(right.createdAt);
+    if (byTime !== 0) return byTime;
+    if (left.id === right.id) return 0;
+    return left.id < right.id ? -1 : 1;
+  });
 }
 
 function computeActionFlags(
