@@ -24,12 +24,26 @@ import {
 } from './sessionTree';
 import { deriveSessionStacks } from './session-stack';
 
-function getDeepActiveElement(element: HTMLElement): Element | null {
-  let active: Element | null = element.ownerDocument.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
+function getActiveElements(element: HTMLElement): Element[] {
+  const activeElements: Element[] = [];
+  const rootNode = element.getRootNode();
+  if (
+    (rootNode instanceof Document || rootNode instanceof ShadowRoot) &&
+    rootNode.activeElement
+  ) {
+    activeElements.push(rootNode.activeElement);
   }
-  return active;
+  let active: Element | null = element.ownerDocument.activeElement;
+  while (active) {
+    activeElements.push(active);
+    active = active.shadowRoot?.activeElement ?? null;
+  }
+  return activeElements;
+}
+
+function findElementById(root: ParentNode, id: string): Element | null {
+  const escaped = id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return root.querySelector<Element>(`[id="${escaped}"]`);
 }
 
 function menuTriggeredByElement(menu: Element, element: HTMLElement): boolean {
@@ -38,23 +52,52 @@ function menuTriggeredByElement(menu: Element, element: HTMLElement): boolean {
   while (current && !visited.has(current)) {
     visited.add(current);
     const menuId: string = current.id;
-    if (!menuId) return false;
-    if (
-      Array.from(element.querySelectorAll<HTMLElement>('[aria-controls]')).some(
-        (trigger) => trigger.getAttribute('aria-controls') === menuId,
-      )
-    ) {
-      return true;
-    }
+    const triggerIds = new Set(
+      (current.getAttribute('aria-labelledby') ?? '')
+        .split(/\s+/)
+        .filter(Boolean),
+    );
+    if (menuId) triggerIds.add(menuId);
+    if (triggerIds.size === 0) return false;
     const rootNode = current.getRootNode();
     if (!(rootNode instanceof Document || rootNode instanceof ShadowRoot)) {
       return false;
     }
-    const trigger: HTMLElement | undefined = Array.from(
-      rootNode.querySelectorAll<HTMLElement>('[aria-controls]'),
-    ).find((node) => node.getAttribute('aria-controls') === menuId);
-    const parentMenu: HTMLElement | null =
-      trigger?.closest<HTMLElement>('[role="menu"]') ?? null;
+    const rowIds = new Set(
+      Array.from(element.querySelectorAll<HTMLElement>('[id]')).map(
+        (node) => node.id,
+      ),
+    );
+    for (const triggerId of triggerIds) {
+      if (rowIds.has(triggerId)) return true;
+    }
+    let parentMenu: Element | null = null;
+    if (menuId) {
+      if (
+        Array.from(
+          element.querySelectorAll<HTMLElement>('[aria-controls]'),
+        ).some((trigger) => trigger.getAttribute('aria-controls') === menuId)
+      ) {
+        return true;
+      }
+      const controllers = Array.from(
+        rootNode.querySelectorAll<HTMLElement>('[aria-controls]'),
+      ).filter((node) => node.getAttribute('aria-controls') === menuId);
+      for (const trigger of controllers) {
+        if (element.contains(trigger)) return true;
+        const menuAncestor = trigger.closest<HTMLElement>('[role="menu"]');
+        if (menuAncestor) parentMenu = menuAncestor;
+      }
+    }
+    for (const triggerId of triggerIds) {
+      const trigger = findElementById(rootNode, triggerId);
+      if (!trigger || trigger === current || current.contains(trigger)) {
+        continue;
+      }
+      if (element.contains(trigger)) return true;
+      const menuAncestor = trigger.closest<HTMLElement>('[role="menu"]');
+      if (menuAncestor) parentMenu = menuAncestor;
+    }
     if (!parentMenu || parentMenu === current) return false;
     current = parentMenu;
   }
@@ -63,11 +106,15 @@ function menuTriggeredByElement(menu: Element, element: HTMLElement): boolean {
 
 function isFocusedElement(element: HTMLElement): boolean {
   if (!element.isConnected) return false;
-  const active = getDeepActiveElement(element);
-  if (active === null) return false;
-  if (element.contains(active)) return true;
-  const menu = active.closest<HTMLElement>('[role="menu"]');
-  return menu !== null && menuTriggeredByElement(menu, element);
+  const activeElements = getActiveElements(element);
+  for (const active of activeElements) {
+    if (element.contains(active)) return true;
+  }
+  for (const active of activeElements) {
+    const menu = active.closest<HTMLElement>('[role="menu"]');
+    if (menu !== null && menuTriggeredByElement(menu, element)) return true;
+  }
+  return false;
 }
 
 export interface SessionTreeControllers {

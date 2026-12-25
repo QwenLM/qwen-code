@@ -7,20 +7,27 @@ export const SESSION_MENU_PORTAL_STYLE: CSSProperties = {
 
 export function SessionMenu({
   onOpenChange,
+  onUnmount,
   children,
 }: {
   onOpenChange: (open: boolean) => void;
+  onUnmount?: () => void;
   children: ReactNode;
 }) {
   const openRef = useRef(false);
   const onOpenChangeRef = useRef(onOpenChange);
+  const onUnmountRef = useRef(onUnmount);
   onOpenChangeRef.current = onOpenChange;
+  onUnmountRef.current = onUnmount;
   useEffect(
     () => () => {
       // Radix emits no onOpenChange(false) when an open menu unmounts (its
       // row removed by a poll or preview slice); without the close signal the
       // collapsed surface's dismissal guards stay blocked forever.
-      if (openRef.current) onOpenChangeRef.current(false);
+      if (openRef.current) {
+        onOpenChangeRef.current(false);
+        onUnmountRef.current?.();
+      }
     },
     [],
   );

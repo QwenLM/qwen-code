@@ -7955,8 +7955,9 @@ export function WebShellSidebar({
                           <SessionMenu
                             onOpenChange={(open) => {
                               handleSessionMenuOpenChange(open);
-                              tree?.onRowMenuOpenChange?.(open);
+                              if (open) tree?.onRowMenuOpenChange?.(true);
                             }}
+                            onUnmount={() => tree?.onRowMenuOpenChange?.(false)}
                           >
                             <DropdownMenuTrigger asChild>
                               <SessionMenuTrigger
@@ -7992,7 +7993,10 @@ export function WebShellSidebar({
                               onPointerDownOutside={
                                 handleSessionMenuPointerDownOutside
                               }
-                              onCloseAutoFocus={handleSessionMenuCloseAutoFocus}
+                              onCloseAutoFocus={(event) => {
+                                handleSessionMenuCloseAutoFocus(event);
+                                tree?.onRowMenuOpenChange?.(false);
+                              }}
                             >
                               <SessionActionMenuItems
                                 actions={
