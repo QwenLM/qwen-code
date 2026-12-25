@@ -12,6 +12,7 @@ import {
   type HookExecutionRequest,
   type HookExecutionResponse,
 } from '../confirmation-bus/types.js';
+import { InputFormat } from '../output/types.js';
 import type { AutoModeDecision } from '../permissions/autoMode.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { MockTool } from '../test-utils/mock-tool.js';
@@ -66,6 +67,7 @@ async function runOnce(
     preToolUse?: 'allow' | 'ask';
     auto?: AutoModeDecision;
     disableAllHooks?: boolean;
+    inputFormat?: InputFormat;
     allow?: string[];
     ask?: string[];
     deny?: string[];
@@ -114,6 +116,7 @@ async function runOnce(
     targetDir: '/repo',
     approvalMode: options.mode ?? ApprovalMode.DEFAULT,
     interactive: false,
+    inputFormat: options.inputFormat,
     disableAllHooks: options.disableAllHooks ?? false,
     chatRecording: false,
     usageStatisticsEnabled: false,
@@ -209,6 +212,17 @@ describe('PermissionRequest hook in a one-shot run', () => {
       });
       expect(approved.executed).toEqual([call.args]);
     });
+  });
+
+  it('decides in stream-json input whose host never sent initialize', async () => {
+    const inputFormat = InputFormat.STREAM_JSON;
+    const undecided = await runOnce(TOUCH, { inputFormat });
+    expect(undecided.asked).toBe(1);
+    expect(undecided.executed).toEqual([]);
+    expect(undecided.error).toContain('was not run: it needs the user');
+
+    const approved = await runOnce(TOUCH, { inputFormat, decision: ALLOW });
+    expect(approved.executed).toEqual([TOUCH.args]);
   });
 
   it('decides about any other call that would ask', async () => {

@@ -4874,12 +4874,13 @@ export class CoreToolScheduler {
             const isNonInteractiveDeny =
               !this.config.isInteractive() &&
               !this.config.getExperimentalZedIntegration() &&
-              // STREAM_JSON is exempt because a host can answer
-              // `can_use_tool` — but that host is programmatic, so it cannot
+              // STREAM_JSON is exempt because a host that sent `initialize`
+              // can answer `can_use_tool` — but it is programmatic, so it cannot
               // give the human-only confirmation the destructive guard
               // escalated to. Deny here rather than hand it a dialog it is
               // allowed to approve.
               (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
+                !this.config.getSdkMode() ||
                 autoModeFallbackRequiresHuman);
 
             const portableAllow =
@@ -6556,7 +6557,8 @@ export class CoreToolScheduler {
     const isNonInteractive =
       !this.config.isInteractive() &&
       !this.config.getExperimentalZedIntegration() &&
-      this.config.getInputFormat() !== InputFormat.STREAM_JSON;
+      (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
+        !this.config.getSdkMode());
     if (isNonInteractive) {
       return false;
     }
