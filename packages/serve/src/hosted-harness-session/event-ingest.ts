@@ -49,8 +49,8 @@ export interface HostedEventIngest {
   pause(): Promise<void>;
   /** Drains committed events after pause and before sealing the writer. */
   flush(): Promise<void>;
-  /** After a clean seal: posts the remaining tail with the park marker. */
-  park(): Promise<void>;
+  /** After a clean seal: posts the remaining tail with the end marker. */
+  park(end?: 'parked' | 'handed_over'): Promise<void>;
   stop(): void;
 }
 
@@ -442,7 +442,7 @@ export function startHostedEventIngest(options: {
         );
       }
     },
-    async park() {
+    async park(end = 'parked') {
       await handle.pause();
       if (stopped) return;
       try {
@@ -460,7 +460,7 @@ export function startHostedEventIngest(options: {
                   afterSequence: cursor,
                   throughSequence: through,
                   events,
-                  end: 'parked',
+                  end,
                 },
                 sentDeltaThrough,
               );
