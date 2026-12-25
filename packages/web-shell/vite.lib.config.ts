@@ -753,12 +753,17 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
-    // Only the managed-host pass owns its outDir, so it can safely empty it;
-    // the other passes share `dist/` with the app build.
-    emptyOutDir: mode === 'managed-host',
+    // Only the managed-host pass (or an isolated staging outDir) owns its
+    // outDir, so it can safely empty it; the other passes share `dist/` with
+    // the app build.
+    emptyOutDir:
+      mode === 'managed-host' || Boolean(process.env['WEB_SHELL_LIB_OUT_DIR']),
     // Outside `dist/`: the app build empties that directory, which would
     // silently delete a host bundle a maintainer had just produced.
-    outDir: mode === 'managed-host' ? 'dist-managed-host' : 'dist',
+    outDir:
+      mode === 'managed-host'
+        ? 'dist-managed-host'
+        : process.env['WEB_SHELL_LIB_OUT_DIR'] || 'dist',
     // Same floor as the app build: the lib bundle minifies the same xterm
     // (it is not external), and Vite 5's default target lowers its logical
     // assignments into code that throws on the first mode query. Also covers

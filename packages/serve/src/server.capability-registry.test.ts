@@ -390,7 +390,8 @@ describe('createServeApp', () => {
         }
         if (
           feature === 'workspace_generation' ||
-          feature === 'workspace_generation_options'
+          feature === 'workspace_generation_options' ||
+          feature === 'workspace_github_pr_review_guide'
         ) {
           const key =
             feature === 'workspace_generation'
