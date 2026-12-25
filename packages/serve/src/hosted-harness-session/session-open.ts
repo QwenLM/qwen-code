@@ -157,6 +157,7 @@ import {
 import { readHostedSkillActivations } from '../hosted-skill-grants.js';
 import { HostedTeamSession } from '../hosted-team-session.js';
 import {
+  endHostedAction,
   hostedApprovalDefinition,
   HostedApprovalWaiters,
   parseHostedApprovalSettings,
@@ -1273,6 +1274,7 @@ export function registerHostedSessionOpenRoutes({
       }
       return;
     }
+    let cancelsHookTurn = false;
     // The re-answer hands over the resident Session's client id again, so
     // both below branches re-prove the store identity the attachment was
     // opened with once, before either runs: the writer fence proves the
@@ -1349,6 +1351,10 @@ export function registerHostedSessionOpenRoutes({
           );
         }
       }
+      // A cancellation that gets here names the Turn this Session has parked.
+      cancelsHookTurn =
+        typeof cancellationPromptId === 'string' &&
+        (await endCancelledHookWaits(resident));
       // The cancellation signal pays identically on an attached re-answer
       // (R9-2): the settle separation lived only on the first-load branch,
       // so a cancellation takeover forced onto an attached Session fell
@@ -1358,7 +1364,7 @@ export function registerHostedSessionOpenRoutes({
       // unconditionally here too, and the owed-work gate reads the work
       // exactly as on the first load.
       if (
-        !resident.hooks &&
+        (!resident.hooks || cancelsHookTurn) &&
         resident.active === undefined &&
         (passiveRecovery || driveRecovery) &&
         body?.['cancellationTakeover'] === true
@@ -1417,6 +1423,7 @@ export function registerHostedSessionOpenRoutes({
             // with the re-answer, or /prompt refuses this Session for
             // the rest of the incarnation.
             resident.recoveredTurn = undefined;
+            if (resident.hooks) liftRecoveryBlock(resident);
             // The journal owes nothing more: the re-answer carries the
             // refreshed watermark the already-running stream settles from.
             refusedAdoptions.delete(sessionId);
@@ -1746,7 +1753,8 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_turn_recovery_required', 'inputs_unsettled');
           return;
         }
-        if (parked && !resident.hooks) {
+        if (parked && (!resident.hooks || cancelsHookTurn)) {
+          if (cancelsHookTurn) resident.recoveryCancelPromptId = parked;
           if (!resident.toolProfile || !brokerOptions) {
             error(
               res,
@@ -2987,7 +2995,8 @@ export function registerHostedSessionOpenRoutes({
         !pumpOwnedParked
           ? (takeover ||
               extensionsCommandStepTakeover ||
-              hooksNativeTakeover) &&
+              hooksNativeTakeover ||
+              typeof cancellationPromptId === 'string') &&
             unsettled !== undefined
             ? fileHistory.pendingTurn === unsettled
               ? null
@@ -4009,4 +4018,39 @@ export function registerHostedSessionOpenRoutes({
   return {
     freeColdOpenSlots: () => Math.max(0, coldOpenLimit - coldOpensInFlight),
   };
+}
+
+/**
+ * Ends what a cancelled Hook Turn waits for: its Hooks and its approval, which
+ * no Harness can resume here. False while a Hook may still be running.
+ */
+async function endCancelledHookWaits(session: HostedSession): Promise<boolean> {
+  const { hooks, managed } = session;
+  if (!hooks) return false;
+  try {
+    if (hooks.hasPendingOperations)
+      await hooks.reconcileUnsettled(undefined, Date.now() + 5_000);
+    const { authority } = managed;
+    const authorization = await authority.harnessRunAuthorization();
+    const requestId =
+      authorization.status === 'runnable'
+        ? authorization.checkpoint.approval?.requestId
+        : undefined;
+    if (
+      requestId !== undefined &&
+      authority.action(requestId)?.state === 'requested'
+    )
+      await endHostedAction(
+        managed,
+        requestId,
+        'cancelled',
+        () => !authority.writesStopped,
+      );
+  } catch (cause) {
+    writeStderrLineSafe(
+      `qwen serve: Hosted waits of a cancelled Hook Turn are not settled yet: ${sanitizeDaemonLogLine(String(cause))}`,
+    );
+    return false;
+  }
+  return !hooks.hasPendingOperations;
 }
