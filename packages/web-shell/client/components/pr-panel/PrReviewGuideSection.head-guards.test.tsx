@@ -283,4 +283,30 @@ describe('PrReviewGuideSection head guards', () => {
     expect(fetchGuide).toHaveBeenCalledTimes(1);
     expect(byId('pr-guide-stale-banner')).not.toBeNull();
   });
+
+  it('preserves the active stop and open stop list when a refresh returns the same guide', async () => {
+    const response = guideResponse(HEAD_SHA_1, 'Head A stop');
+    response.guide!.stops.push({
+      ...response.guide!.stops[0]!,
+      id: 'stop-two',
+      title: 'Second stop',
+    });
+    const fetchGuide = vi.fn().mockResolvedValue(response);
+
+    mount({ fetchGuide, currentHeadSha: HEAD_SHA_1 });
+    await flush();
+    await act(async () => byId('pr-guide-next-stop')!.click());
+    await flush();
+    await act(async () => byId('pr-guide-stop-list-toggle')!.click());
+    await flush();
+    expect(byId('pr-guide-active-stop')?.textContent).toContain('Second stop');
+    expect(byId('pr-guide-stop-list')).not.toBeNull();
+
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_1, refreshSeq: 1 });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(2);
+    expect(byId('pr-guide-active-stop')?.textContent).toContain('Second stop');
+    expect(byId('pr-guide-stop-list')).not.toBeNull();
+  });
 });

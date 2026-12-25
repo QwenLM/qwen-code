@@ -197,10 +197,20 @@ export function PrReviewGuideSection({
           void readGuide(requestHeadSha ? latestHeadSha : undefined);
           return;
         }
+        const previousGuide = responseRef.current?.guide;
+        const nextGuide = res.guide;
+        const sameGuide = Boolean(
+          previousGuide &&
+            nextGuide &&
+            previousGuide.headSha === nextGuide.headSha &&
+            previousGuide.generatedAt === nextGuide.generatedAt,
+        );
         setResponse(res);
         setPropHeadOverride(null);
-        setActiveStopIndex(0);
-        setStopListOpen(false);
+        if (!sameGuide) {
+          setActiveStopIndex(0);
+          setStopListOpen(false);
+        }
       } catch (err) {
         if (
           controller.signal.aborted ||
