@@ -27041,6 +27041,7 @@ export function App({
                 isPreparingPrompt && connected && !sessionHasActivePrompt,
               fill: fillFollowup,
               submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
+              submitBlocked: composerSubmitBlocked,
               clear: clearFollowup,
               preflightConflict: conflictPreflightFetcher,
               precompress: buildPrSuggestionPrecompressInput({

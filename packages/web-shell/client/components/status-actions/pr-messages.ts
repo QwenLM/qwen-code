@@ -222,10 +222,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verifyBaseRef: (baseBranch) =>
         `Verify the PR's base repository and matching Git remote${baseBranch ? ` (base branch: ${baseBranch})` : ''} before fetching or merging.`,
       guardrails: (baseRefLabel) => [
-        `1. Fetch the latest ${baseRefLabel} and merge it into the PR head branch.`,
+        `1. Fetch the latest ${baseRefLabel} and merge it into the PR head branch (re-verify the live branch state first).`,
         '2. After starting the merge, list unresolved conflicts with `git diff --name-only --diff-filter=U` — do not run a full `git status` (large merges can flood context).',
         '3. Resolve every conflict carefully and audit symbols deleted or renamed by this PR for new references introduced by upstream changes.',
-        '4. Run affected build, typecheck, and unit tests, and after pushing re-read PR `mergeable` and `mergeStateStatus` to confirm conflicts are cleared.',
+        '4. Run affected build, typecheck, and unit tests before committing and pushing to the PR head branch.',
+        '5. After pushing, re-read PR `mergeable` and `mergeStateStatus` to confirm conflicts are cleared. Do not auto-merge the PR.',
       ],
     },
     clues: {
@@ -382,10 +383,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verifyBaseRef: (baseBranch) =>
         `拉取或合并前，请先确认 PR 的目标仓库、对应的 Git remote${baseBranch ? `（基线分支：${baseBranch}）` : ''}。`,
       guardrails: (baseRefLabel) => [
-        `1. 拉取最新 ${baseRefLabel} 并在 PR 源分支上执行合并。`,
+        `1. 先核实源分支实时状态，拉取最新 ${baseRefLabel} 并在 PR 源分支上执行合并。`,
         '2. 合并后使用 `git diff --name-only --diff-filter=U` 查看未解冲突文件，不要直接运行全量 `git status`（大跨度合并会刷屏上下文）。',
         '3. 完整解决冲突后，复核本 PR 删除或重命名的符号在上游合入改动中是否新增了引用。',
-        '4. 运行受影响范围的构建、类型检查和单元测试，推送后回读 PR 的 `mergeable` 与 `mergeStateStatus` 确认已恢复可合并。',
+        '4. 运行受影响范围的构建、类型检查和单元测试，全部通过后再提交并推送到 PR 源分支。',
+        '5. 推送后回读 PR 的 `mergeable` 与 `mergeStateStatus` 确认已恢复可合并。不要自动合并 PR。',
       ],
     },
     clues: {
@@ -529,10 +531,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verifyBaseRef: (baseBranch) =>
         `抓取或合併前，請先確認 PR 的目標倉庫、對應的 Git remote${baseBranch ? `（基準分支：${baseBranch}）` : ''}。`,
       guardrails: (baseRefLabel) => [
-        `1. 抓取最新 ${baseRefLabel} 並在 PR 來源分支上執行合併。`,
+        `1. 先確認來源分支即時狀態，抓取最新 ${baseRefLabel} 並在 PR 來源分支上執行合併。`,
         '2. 合併後使用 `git diff --name-only --diff-filter=U` 檢視未解衝突檔案，不要直接執行全量 `git status`（大跨度合併會洗版上下文）。',
         '3. 完整解決衝突後，覆核本 PR 刪除或重新命名的符號在上游合入變更中是否新增了參考。',
-        '4. 執行受影響範圍的建置、型別檢查與單元測試，推送後回讀 PR 的 `mergeable` 與 `mergeStateStatus` 確認衝突已清除。',
+        '4. 執行受影響範圍的建置、型別檢查與單元測試，通過後再提交並推送至 PR 來源分支。',
+        '5. 推送後回讀 PR 的 `mergeable` 與 `mergeStateStatus` 確認衝突已清除。不要自動合併 PR。',
       ],
     },
     clues: {
@@ -678,10 +681,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verifyBaseRef: (baseBranch) =>
         `Перед получением или слиянием проверьте целевой репозиторий PR и соответствующий Git remote${baseBranch ? ` (базовая ветка: ${baseBranch})` : ''}.`,
       guardrails: (baseRefLabel) => [
-        `1. Получи свежую ${baseRefLabel} и влей её в исходную ветку PR.`,
+        `1. Проверь актуальное состояние ветки, получи свежую ${baseRefLabel} и влей её в исходную ветку PR.`,
         '2. После старта слияния смотри неразрешённые конфликты через `git diff --name-only --diff-filter=U` — не запускай полный `git status` (большое слияние переполнит контекст).',
         '3. Разреши конфликты и проверь, не появились ли во влитых изменениях новые ссылки на символы, удалённые или переименованные в этом PR.',
-        '4. Запусти затронутую сборку, проверку типов и юнит-тесты, а после пуша перечитай `mergeable` и `mergeStateStatus` PR, чтобы убедиться, что конфликты сняты.',
+        '4. Запусти затронутую сборку, проверку типов и юнит-тесты перед коммитом и пушем в исходную ветку PR.',
+        '5. После пуша перечитай `mergeable` и `mergeStateStatus` PR, чтобы убедиться, что конфликты сняты. Не вливай PR автоматически.',
       ],
     },
     clues: {
@@ -831,10 +835,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verifyBaseRef: (baseBranch) =>
         `قبل الجلب أو الدمج، تحقق من مستودع الهدف لطلب السحب و Git remote المطابق${baseBranch ? ` (الفرع الأساسي: ${baseBranch})` : ''}.`,
       guardrails: (baseRefLabel) => [
-        `1. اجلب أحدث ${baseRefLabel} وادمجه في الفرع المصدر لطلب السحب.`,
+        `1. تحقق من حالة الفرع المباشرة، واجلب أحدث ${baseRefLabel} وادمجه في الفرع المصدر لطلب السحب.`,
         '2. بعد بدء الدمج، اعرض الملفات المتعارضة عبر `git diff --name-only --diff-filter=U` ولا تشغّل `git status` الكامل (الدمج الكبير يُغرق السياق).',
         '3. حلّ كل التعارضات وراجع الرموز المحذوفة أو المعاد تسميتها في هذا الطلب للتأكد من عدم وجود مراجع جديدة لها في التغييرات القادمة من الفرع الأساسي.',
-        '4. شغّل البناء وفحص الأنواع واختبارات الوحدة المتأثرة، وبعد الدفع أعد قراءة `mergeable` و `mergeStateStatus` للتأكد من زوال التعارضات.',
+        '4. شغّل البناء وفحص الأنواع واختبارات الوحدة المتأثرة قبل التثبيت والدفع إلى الفرع المصدر.',
+        '5. بعد الدفع، أعد قراءة `mergeable` و `mergeStateStatus` للتأكد من زوال التعارضات. لا تدمج طلب السحب تلقائياً.',
       ],
     },
     clues: {
@@ -982,10 +987,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verifyBaseRef: (baseBranch) =>
         `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,
       guardrails: (baseRefLabel) => [
-        `1. 最新の ${baseRefLabel} をフェッチし、PR のヘッドブランチにマージします。`,
+        `1. 先に実際のブランチ状態を再確認し、最新の ${baseRefLabel} をフェッチして PR のヘッドブランチにマージします。`,
         '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
         '3. すべての競合を慎重に解決し、この PR で削除または改名されたシンボルに対する上流変更の新しい参照を監査します。',
-        '4. 影響を受けるビルド、型チェック、単体テストを実行し、プッシュ後に PR の `mergeable` と `mergeStateStatus` を再確認して競合が解消されたことを確認します。',
+        '4. 関連するビルド、型チェック、単体テストを実行し、検証に合格した場合のみコミットして PR のヘッドブランチにプッシュしてください。',
+        '5. プッシュ後に `mergeable` と `mergeStateStatus` を再取得して競合が解消されたことを確認してください。PR を自動的にマージしないでください。',
       ],
     },
     clues: {

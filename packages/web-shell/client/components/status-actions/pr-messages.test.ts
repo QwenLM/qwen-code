@@ -241,6 +241,16 @@ describe('pr-messages i18n catalog', () => {
 
   it('emits structured conflict context, shallow-clone recovery, file cap, and guardrails across locales', () => {
     const manyFiles = Array.from({ length: 33 }, (_, i) => `src/f-${i}.ts`);
+    expect(prMessages.en.conflict.guardrails('origin/main')).toHaveLength(5);
+    expect(prMessages.en.conflict.guardrails('origin/main')[0]).toContain(
+      're-verify the live branch state first',
+    );
+    expect(prMessages.en.conflict.guardrails('origin/main')[4]).toContain(
+      'Do not auto-merge the PR.',
+    );
+    expect(prMessages.ja.conflict.guardrails('origin/main')[0]).toContain(
+      '実際のブランチ状態を再確認',
+    );
     for (const language of WEB_SHELL_LANGUAGES) {
       const prompt = prPrompt(
         prMessages[language],
@@ -270,6 +280,10 @@ describe('pr-messages i18n catalog', () => {
       expect(prompt).toContain('git status');
       expect(prompt).toContain('mergeable');
       expect(prompt).toContain('mergeStateStatus');
+      const guardrails = prMessages[language].conflict.guardrails('main');
+      expect(guardrails).toHaveLength(5);
+      expect(prompt).toContain(guardrails[4]);
+      expect(prompt).toContain(guardrails[0]);
       expect(prompt).not.toContain('origin/main');
       expect(prompt).toContain('Git remote');
       expect(prompt).not.toMatch(/[\r\u2028\u2029\u202e\u200b]/);

@@ -155,6 +155,8 @@ export interface PrSuggestionOptions {
   /** Actual active session/workspace, independent of PR bar visibility. */
   readonly sessionTarget?: PrSuggestionTarget;
   submit: (text: string, commitAccepted: () => void) => boolean | 'deferred';
+  /** Composer content-independent submit gate; parked dispatches wait until it clears. */
+  submitBlocked?: boolean;
   clear: () => void;
   /** Optional model output language for generated prompts; UI labels still use `language`. */
   promptLanguage?: WebShellLanguage;
@@ -1222,7 +1224,8 @@ export function usePrSuggestions(
       session.sessionId !== pending.sessionId ||
       session.workspaceCwd !== pending.workspaceCwd ||
       session.hasActivePrompt ||
-      options.preparing
+      options.preparing ||
+      options.submitBlocked
     ) {
       return;
     }

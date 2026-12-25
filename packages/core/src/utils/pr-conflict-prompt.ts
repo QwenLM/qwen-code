@@ -382,7 +382,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
     verifyBaseRef: (baseBranch) =>
       `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,
     guardrails: (baseRefLabel) => [
-      `1. 最新の ${baseRefLabel} をフェッチし、PR のヘッドブランチにマージします。`,
+      `1. 先に実際のブランチ状態を再確認し、最新の ${baseRefLabel} をフェッチして PR のヘッドブランチにマージします。`,
       '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
       '3. すべての競合を慎重に解決し、この PR で削除または改名されたシンボルに対する上流変更の新しい参照を監査します。',
       '4. 関連するビルド、型チェック、単体テストを実行し、検証に合格した場合のみコミットして PR のヘッドブランチにプッシュしてください。',

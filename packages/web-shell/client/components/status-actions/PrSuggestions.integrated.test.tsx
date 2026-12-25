@@ -769,6 +769,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
   it('parks a queued repair when the composer stays guarded past the retry budget and delivers it on the next observation', async () => {
     try {
       let guarded = true;
+      let composerBlocked = false;
       let resolveCompact!: () => void;
       const compactSession = vi.fn(
         () =>
@@ -785,6 +786,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         watch: null,
         fill: vi.fn(() => true),
         submit,
+        submitBlocked: composerBlocked,
         clear: vi.fn(),
         sessionTarget: {
           sessionId: 'sess-conflict-int',
@@ -849,6 +851,22 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       });
       expect(submit).toHaveBeenCalledTimes(4);
 
+      composerBlocked = true;
+      for (let index = 0; index < 4; index += 1) {
+        rerender(
+          <Harness
+            session={makeConflictSession()}
+            language="en"
+            options={buildOptions()}
+          />,
+        );
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(4);
+
+      composerBlocked = false;
       guarded = false;
       rerender(
         <Harness
