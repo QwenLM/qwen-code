@@ -1072,4 +1072,116 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     loaded.setValues(plan.writes);
     expect(readWorkspace().model.baseUrl).toBe(newUrl);
   });
+
+  it('migrates a workspace-declared model.name on a user-scope rename', () => {
+    const oldUrl = 'https://gw.example/v1';
+    writeUser({
+      model: { name: 'gpt-4o', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { name: 'gpt-4o', baseUrl: oldUrl } });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.scope === 'user',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes).toContainEqual({
+      scope: SettingScope.Workspace,
+      key: 'model.name',
+      value: 'gpt-4.1',
+    });
+  });
+
+  it('does not write a workspace model.name on a baseUrl-only edit when the workspace inherits the name', () => {
+    const oldUrl = 'https://gw.example/v1';
+    writeUser({
+      model: { name: 'gpt-4o', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { baseUrl: oldUrl } });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.scope === 'user',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      baseUrl: 'https://new.example/v1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(
+      plan.writes.some(
+        (w) => w.scope === SettingScope.Workspace && w.key === 'model.name',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not rewrite a session policy still served by a same-channel sibling', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai', baseUrl } },
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', baseUrl }, { id: 'gpt-4o' }],
+      },
+    });
+    const oldChannel = policyChannel(load(), 'gpt-4o · openai · ');
+    writeUser({ ...readUser(), serve: { newSessionModel: oldChannel } });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'gpt-4o' && c.baseUrl === baseUrl,
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.some((w) => w.key === 'serve.newSessionModel')).toBe(
+      false,
+    );
+  });
+
+  it('migrates aux selectors on a wireApi-only switch without renaming', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      fastModel: `openai:gpt-4o\0${baseUrl}`,
+      compactionModel: 'openai:gpt-4o',
+      model: { name: 'gpt-4o', baseUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      wireApi: 'responses',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.fastModel).toBe(`openai-responses:gpt-4o\0${baseUrl}`);
+    expect(saved.compactionModel).toBe('openai-responses:gpt-4o');
+    expect(saved.model.name).toBe('gpt-4o');
+  });
+
+  it('migrates model.name when selectedType is openai-responses but the entry is openai chat', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai-responses' } },
+      model: { name: 'gpt-4o', baseUrl },
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', baseUrl, wireApi: 'chat-completions' }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().model.name).toBe('gpt-4.1');
+  });
 });
