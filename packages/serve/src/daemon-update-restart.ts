@@ -120,6 +120,7 @@ function resolveFinalRestartWorkspaceArgs(
   preflight: RestartWorkspacePreflight,
   options: {
     getStartupWorkspaces?: () => readonly string[] | undefined;
+    validateWorkspace?: (rawWorkspace: string) => string;
     logWarning: (message: string) => void;
   },
 ): string[] {
@@ -146,6 +147,33 @@ function resolveFinalRestartWorkspaceArgs(
     } catch {
       // Keep pre-close validated candidates if the live registry is unavailable.
     }
+  }
+
+  // The registry does not observe disk moves during close(); revalidate each
+  // surviving secondary on disk before building args for the new process.
+  if (options.validateWorkspace && remaining.length > 1) {
+    const revalidated: RestartWorkspaceCandidate[] = [remaining[0]!];
+    for (const entry of remaining.slice(1)) {
+      let canonicalNow: string;
+      try {
+        canonicalNow = options.validateWorkspace(entry.raw);
+      } catch (error) {
+        options.logWarning(
+          `qwen serve: dropping unavailable secondary --workspace ${JSON.stringify(entry.raw)} on update restart after close: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        continue;
+      }
+      if (canonicalNow !== entry.canonical) {
+        options.logWarning(
+          `qwen serve: dropping secondary --workspace ${JSON.stringify(entry.raw)} on update restart after close: resolved directory changed from ${JSON.stringify(entry.canonical)} to ${JSON.stringify(canonicalNow)}`,
+        );
+        continue;
+      }
+      revalidated.push(entry);
+    }
+    remaining = revalidated;
   }
 
   // Conflict filtering runs after registry deletions have settled so a
@@ -457,6 +485,7 @@ export function createDaemonUpdateRestarter(options: {
       preflightWorkspaces,
       {
         getStartupWorkspaces: options.getStartupWorkspaces,
+        validateWorkspace: options.validateWorkspace,
         logWarning,
       },
     );
