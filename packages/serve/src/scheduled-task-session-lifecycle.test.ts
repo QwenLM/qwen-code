@@ -3,7 +3,6 @@
  * Copyright 2025 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -27,7 +26,6 @@ import {
   listScheduledTaskWebhookDeliveryRecords,
   upsertScheduledTaskWebhookRecord,
 } from './scheduled-task-webhooks.js';
-
 function task(over: Partial<DurableCronTask>): DurableCronTask {
   return {
     id: 't',
@@ -39,28 +37,23 @@ function task(over: Partial<DurableCronTask>): DurableCronTask {
     ...over,
   };
 }
-
 describe('scheduled-task session lifecycle', () => {
   let scratch: string;
   let workspace: string;
-
   beforeEach(async () => {
     scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-lifecycle-'));
     workspace = path.join(scratch, 'workspace');
     await fsp.mkdir(workspace, { recursive: true });
     Storage.setRuntimeBaseDir(scratch);
   });
-
   afterEach(async () => {
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
   });
-
   const seed = (tasks: DurableCronTask[]) =>
     updateCronTasks(workspace, () => tasks);
   const byId = async () =>
     Object.fromEntries((await readCronTasks(workspace)).map((t) => [t.id, t]));
-
   it('disables only tasks bound to the given sessions', async () => {
     await seed([
       task({ id: 'a', sessionId: 'sess-1' }),
@@ -74,7 +67,6 @@ describe('scheduled-task session lifecycle', () => {
     expect(tasks['b']!.enabled).toBeUndefined(); // other session — untouched
     expect(tasks['c']!.enabled).toBeUndefined(); // unbound — untouched
   });
-
   it('re-enables archive-disabled tasks (clears flag, resets recurring anchor)', async () => {
     await seed([
       task({
@@ -106,7 +98,6 @@ describe('scheduled-task session lifecycle', () => {
     expect(tasks['b']!.createdAt).toBe(now);
     expect(tasks['b']!.lastFiredAt).toBe(now - (now % 60_000));
   });
-
   it('leaves a user-disabled task disabled across an unarchive (no flag)', async () => {
     // Task the user disabled themselves — enabled:false but NOT disabledByArchive.
     await seed([
@@ -115,7 +106,6 @@ describe('scheduled-task session lifecycle', () => {
     await enableTasksForSessions(workspace, ['sess-1'], 1_700_000_123_456);
     expect((await byId())['a']!.enabled).toBe(false); // stays disabled
   });
-
   it('removes only tasks bound to the given sessions', async () => {
     await seed([
       task({ id: 'a', sessionId: 'sess-1' }),
@@ -125,7 +115,6 @@ describe('scheduled-task session lifecycle', () => {
     await removeTasksForSessions(workspace, ['sess-1']);
     expect(Object.keys(await byId()).sort()).toEqual(['b', 'c']);
   });
-
   it('cleans webhook config and deliveries for removed session tasks without touching another session', async () => {
     await seed([
       task({ id: 'shared', sessionId: 'sess-1' }),
@@ -165,9 +154,7 @@ describe('scheduled-task session lifecycle', () => {
         payloadPreview: '{}',
       }),
     );
-
     await removeTasksForSessions(workspace, ['sess-1']);
-
     expect(
       await getScheduledTaskWebhookRecord(workspace, 'shared', 'sess-1'),
     ).toBeUndefined();
@@ -191,16 +178,13 @@ describe('scheduled-task session lifecycle', () => {
       ).total,
     ).toBe(1);
   });
-
   it('advances owner deletion generations only for removed tasks', async () => {
     await seed([
       task({ id: 'a', sessionId: 'sess-1' }),
       task({ id: 'b', sessionId: 'sess-1', recurring: false }),
       task({ id: 'c', sessionId: 'sess-2' }),
     ]);
-
     await removeTasksForSessions(workspace, ['sess-1']);
-
     let generations = new Map<string, number>();
     const ownerKey = (id: string) => JSON.stringify(['sess-1', id]);
     await updateCronTasks(workspace, (tasks) => tasks, {
@@ -218,14 +202,12 @@ describe('scheduled-task session lifecycle', () => {
     );
     expect(Object.keys(await byId())).toEqual(['c']);
   });
-
   it('does not expose a same-id sibling to a bare deletion tombstone', async () => {
     await seed([
       task({ id: 'shared', sessionId: 'sess-1' }),
       task({ id: 'shared', sessionId: 'sess-2' }),
     ]);
     await removeTasksForSessions(workspace, ['sess-1']);
-
     let generations = new Map<string, number>();
     const ownerKey = JSON.stringify(['sess-1', 'shared']);
     await updateCronTasks(workspace, (tasks) => tasks, {
@@ -248,7 +230,6 @@ describe('scheduled-task session lifecycle', () => {
       ]),
     );
   });
-
   it('is a no-op when nothing matches (no write, ordinary sessions untouched)', async () => {
     await seed([task({ id: 'a', sessionId: 'sess-1' })]);
     await disableTasksForSessions(workspace, ['unrelated']);
@@ -258,12 +239,9 @@ describe('scheduled-task session lifecycle', () => {
     expect(Object.keys(tasks)).toEqual(['a']);
     expect(tasks['a']!.enabled).toBeUndefined();
   });
-
   it('records session deletion even while its one-shot task is consumed', async () => {
     await seed([]);
-
     await removeTasksForSessions(workspace, ['sess-1']);
-
     let generations = new Map<string, number>();
     await updateCronTasks(workspace, (tasks) => tasks, {
       observeDeletionIds: ['session:sess-1', 'session:sess-2'],
@@ -279,20 +257,16 @@ describe('scheduled-task session lifecycle', () => {
     );
     expect(await readCronTasks(workspace)).toEqual([]);
   });
-
   it('does not create task storage when deleting an unrelated session', async () => {
     const directory = path.dirname(getCronFilePath(workspace));
     await expect(fsp.access(directory)).rejects.toMatchObject({
       code: 'ENOENT',
     });
-
     await removeTasksForSessions(workspace, ['unrelated']);
-
     await expect(fsp.access(directory)).rejects.toMatchObject({
       code: 'ENOENT',
     });
   });
-
   it('empty session id list is a no-op', async () => {
     await seed([task({ id: 'a', sessionId: 'sess-1' })]);
     await disableTasksForSessions(workspace, []);
@@ -300,11 +274,9 @@ describe('scheduled-task session lifecycle', () => {
     await enableTasksForSessions(workspace, []);
     expect(Object.keys(await byId())).toEqual(['a']);
   });
-
   it('checks the runtime generation at the task-store commit point', async () => {
     await seed([task({ id: 'a', sessionId: 'sess-1' })]);
     const generationClosed = new Error('generation closed');
-
     await expect(
       disableTasksForSessions(workspace, ['sess-1'], {
         assertCanCommit: () => {

@@ -677,7 +677,13 @@ async function teardownBoundSession(
 export async function dispatchTaskToFreshSession(
   target: ScheduledTaskTarget,
   task: DurableCronTask,
-  options?: { promptText?: string },
+  options?: {
+    promptText?: string;
+    revalidateBeforePrompt?: () => Promise<{
+      promptText: string;
+      taskName?: string;
+    }>;
+  },
 ): Promise<string> {
   const { bridge } = target;
   const sendPrompt = bridge?.sendPrompt?.bind(bridge);
@@ -702,10 +708,23 @@ export async function dispatchTaskToFreshSession(
         `Scheduled task model selection failed: ${task.modelServiceId}`,
       );
     }
+    const revalidated = await options?.revalidateBeforePrompt?.();
+    const effectivePromptText =
+      revalidated?.promptText ??
+      options?.promptText ??
+      buildScheduledTaskRunPrompt({
+        id: task.id,
+        name: task.name,
+        cron: task.cron,
+        prompt: task.prompt,
+        triggeredAt,
+        trigger: 'manual',
+        ...(task.gate ? { gate: task.gate } : {}),
+      });
     try {
       bridge.updateSessionMetadata(child.sessionId, {
         displayName: scheduledTaskRunSessionName(
-          task.name ?? task.prompt,
+          revalidated?.taskName ?? task.name ?? task.prompt,
           triggeredAt,
         ),
         titleSource: 'auto',
@@ -726,17 +745,7 @@ export async function dispatchTaskToFreshSession(
         prompt: [
           {
             type: 'text',
-            text:
-              options?.promptText ??
-              buildScheduledTaskRunPrompt({
-                id: task.id,
-                name: task.name,
-                cron: task.cron,
-                prompt: task.prompt,
-                triggeredAt,
-                trigger: 'manual',
-                ...(task.gate ? { gate: task.gate } : {}),
-              }),
+            text: effectivePromptText,
           },
         ],
       },

@@ -3,8 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
-import { promises as fsp } from 'node:fs';
+import { promises as fsp, unlinkSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,19 +23,16 @@ import {
   reconcileScheduledTaskWebhooks,
   upsertScheduledTaskWebhookRecord,
 } from './scheduled-task-webhooks.js';
-
 const readHook = vi.hoisted(() => ({
   intercept: null as
     | null
     | ((filePath: string) => NodeJS.ErrnoException | null),
 }));
-
 const renameHook = vi.hoisted(() => ({
   intercept: null as
     | null
     | ((sourcePath: string, destPath: string) => NodeJS.ErrnoException | null),
 }));
-
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -53,13 +49,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
   };
 });
-
 function enoent(): NodeJS.ErrnoException {
   const error = new Error('ENOENT injected') as NodeJS.ErrnoException;
   error.code = 'ENOENT';
   return error;
 }
-
 function task(over: Partial<DurableCronTask>): DurableCronTask {
   return {
     id: 't',
@@ -71,13 +65,11 @@ function task(over: Partial<DurableCronTask>): DurableCronTask {
     ...over,
   };
 }
-
 describe('scheduled task webhook cleanup races', () => {
   let scratch: string;
   let workspace: string;
   let configPath: string;
   let deliveriesPath: string;
-
   beforeEach(async () => {
     readHook.intercept = null;
     renameHook.intercept = null;
@@ -88,14 +80,12 @@ describe('scheduled task webhook cleanup races', () => {
     configPath = getScheduledTaskWebhooksFilePath(workspace);
     deliveriesPath = getScheduledTaskWebhookDeliveriesFilePath(workspace);
   });
-
   afterEach(async () => {
     readHook.intercept = null;
     renameHook.intercept = null;
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
   });
-
   async function seedOwner(taskId: string, sessionId: string): Promise<void> {
     await upsertScheduledTaskWebhookRecord(workspace, {
       taskId,
@@ -115,7 +105,6 @@ describe('scheduled task webhook cleanup races', () => {
       }),
     );
   }
-
   it('preserves delivery history when the config read itself hits ENOENT during pruning', async () => {
     await updateCronTasks(workspace, () => [
       task({ id: 'a', sessionId: 'sess-a' }),
@@ -124,7 +113,6 @@ describe('scheduled task webhook cleanup races', () => {
     await seedOwner('a', 'sess-a');
     await seedOwner('b', 'sess-b');
     const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
-
     let configReads = 0;
     readHook.intercept = (filePath) => {
       if (filePath !== configPath) return null;
@@ -133,11 +121,9 @@ describe('scheduled task webhook cleanup races', () => {
     };
     await reconcileScheduledTaskWebhooks(workspace);
     readHook.intercept = null;
-
     expect(configReads).toBeGreaterThanOrEqual(2);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
   });
-
   it('skips orphan cascade when the lock re-read of tasks hits ENOENT', async () => {
     await updateCronTasks(workspace, () => [
       task({ id: 'c', sessionId: 'sess-c' }),
@@ -152,7 +138,6 @@ describe('scheduled task webhook cleanup races', () => {
     };
     await reconcileScheduledTaskWebhooks(workspace);
     readHook.intercept = null;
-
     expect(cronReads).toBeGreaterThanOrEqual(2);
     const records = await loadScheduledTaskWebhooks(workspace);
     expect(records.map((record) => record.taskId)).toEqual(['orphan']);
@@ -161,7 +146,6 @@ describe('scheduled task webhook cleanup races', () => {
     ) as { byTask: Record<string, unknown[]> };
     expect(Object.keys(deliveries.byTask)).toHaveLength(1);
   });
-
   it('preserves delivery history when the webhook config commit fails', async () => {
     await updateCronTasks(workspace, () => [
       task({ id: 'a', sessionId: 'sess-1' }),
@@ -184,7 +168,6 @@ describe('scheduled task webhook cleanup races', () => {
     expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
   });
-
   it('recovers upsert from a transient config ENOENT and preserves siblings', async () => {
     await seedOwner('a', 'sess-a');
     await seedOwner('b', 'sess-b');
@@ -210,7 +193,6 @@ describe('scheduled task webhook cleanup races', () => {
         .sort(),
     ).toEqual(['a', 'b', 'c']);
   });
-
   it('returns false without pruning deliveries when delete hits config ENOENT', async () => {
     await seedOwner('a', 'sess-a');
     const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
@@ -231,5 +213,63 @@ describe('scheduled task webhook cleanup races', () => {
     expect(injected).toBe(true);
     expect(removed).toBe(false);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+  });
+  it('preserves other delivery histories when append hits a transient ENOENT', async () => {
+    await seedOwner('a', 'sess-a');
+    await seedOwner('b', 'sess-b');
+    let injected = false;
+    readHook.intercept = (filePath) => {
+      if (!injected && filePath === deliveriesPath) {
+        injected = true;
+        return enoent();
+      }
+      return null;
+    };
+    await appendScheduledTaskWebhookDelivery(
+      workspace,
+      'b',
+      'sess-b',
+      createWebhookDeliveryRecord({
+        eventType: 'push',
+        matched: true,
+        status: 'triggered',
+        payloadPreview: '{}',
+      }),
+    );
+    readHook.intercept = null;
+    expect(injected).toBe(true);
+    const parsed = JSON.parse(await fsp.readFile(deliveriesPath, 'utf8')) as {
+      byTask: Record<string, unknown[]>;
+    };
+    expect(
+      Object.values(parsed.byTask)
+        .map((rows) => rows.length)
+        .sort(),
+    ).toEqual([1, 2]);
+  });
+  it('aborts a commit when lock ownership is lost before writing', async () => {
+    await seedOwner('a', 'sess-a');
+    await expect(
+      upsertScheduledTaskWebhookRecord(
+        workspace,
+        {
+          taskId: 'b',
+          sessionId: 'sess-b',
+          enabled: true,
+          authMode: 'bearer',
+        },
+        Date.now(),
+        {
+          assertCanCommit: () => {
+            unlinkSync(`${configPath}.lock`);
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
+    expect(
+      (await loadScheduledTaskWebhooks(workspace)).map(
+        (record) => record.taskId,
+      ),
+    ).toEqual(['a']);
   });
 });

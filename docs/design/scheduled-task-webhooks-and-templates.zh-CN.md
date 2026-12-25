@@ -60,9 +60,9 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 - `scheduled-task-webhooks.json`（`0o600` 权限、随机临时文件原子 `rename`、进程内队列加跨进程 `<file>.lock` 锁覆盖整个读改写过程）
 - `scheduled-task-webhook-deliveries.json`（`0o600` 权限、原子写，每个 `(taskId, sessionId, webhookId)` 实例键最多保留 50 条最新记录，按 `receivedAt` 倒序排列）
 
-所有存储写入与清理复用同一跨进程锁路径与加锁顺序，多 daemon 指向同一工作区也不会互相覆盖记录。管理变更在提交前后都会检查工作区 generation 守卫，失效或后续提交失败时恢复先前文件状态并返回 `503 workspace_runtime_unavailable`；删除先提交 Webhook 配置再清理投递历史，配置写入失败不会丢失原历史，而投递存储不可读时直接删除仍按要求返回错误且保留配置。
+所有存储写入与清理复用同一跨进程锁路径与加锁顺序，多 daemon 指向同一工作区也不会互相覆盖记录。锁文件携带持有者 token 并检查存活 PID，不会仅按锁龄接管存活写入者；提交前验证所有权，释放时仅删除自己的 token。管理变更在提交前后都会检查工作区 generation 守卫，失效或后续提交失败时恢复先前文件状态并返回 `503 workspace_runtime_unavailable`；删除先提交 Webhook 配置再清理投递历史，配置写入失败不会丢失原历史，而投递存储不可读时直接删除仍按要求返回错误且保留配置。
 
-将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。配置成功提交后会写入 `scheduled-task-webhooks.json.initialized` 标记；初始化后的存储若配置文件确实缺失，upsert 会以 `webhook_store_unreadable` 失败关闭，直接 DELETE 返回 `{ deleted: false }` 且不清理投递历史；upsert 还会在判定存储缺失前重新打开已有配置文件，以从一次读取瞬时 `ENOENT` 中恢复。`PUT .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享按工作区/任务粒度的状态转换互斥锁，并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
+将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。配置成功提交后会写入 `scheduled-task-webhooks.json.initialized` 标记；初始化后的存储若配置缺失，读取与 upsert 均以 `webhook_store_unreadable` 失败关闭，直接 DELETE 返回可重试错误，只有未初始化的确认缺失才返回 `{ deleted: false }`。配置读取与 upsert 会重新打开已有文件以从一次读取瞬时 `ENOENT` 中恢复。投递追加会重试瞬时缺失的投递文件，且初始化后的投递历史在重试失败时跳过追加并报告错误，避免用空快照覆盖。`PUT .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享跨进程的按工作区/任务状态转换互斥锁，并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
 
 ### 5.2 鉴权、限流与并发保护
 
@@ -85,7 +85,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 
 - **最新状态复核**：触发请求在接收时记录 `receivedAt`，并在任务文件锁内（排队 PATCH 之后）重读最新持久任务，重新判断启用状态、周期/运行模式、遗留门禁与 Prompt，并据此生成派发 Prompt；`persistent` 触发在等待 `resumeSession` 后、发送前会再次读取任务。
 - **运行时 generation 复查**：等待新子会话创建或会话恢复后，在调用 `sendPrompt` 前重新检查工作区 generation 守卫；失效时返回 `503 workspace_runtime_unavailable`，清理尚未接收 Prompt 的新建子会话并回滚预登记的运行记录。
-- **`per_run` 任务**：写入 `cron-tasks.json` 运行记录（沿用 `kind: 'manual'` 保持 core 校验零变动），调用 `dispatchTaskToFreshSession` 创建独立子会话执行并关联 `childSessionId`，投递日志记为 `triggered` 并附 `runSessionId`。
+- **`per_run` 任务**：先写入临时运行记录（沿用 `kind: 'manual'` 保持 core 校验零变动，且不裁剪既有历史），调用 `dispatchTaskToFreshSession` 创建独立子会话；首次发送前在任务文件锁内复核任务归属、启用状态、运行模式与最新 Prompt（中止时清理未使用的子会话），仅在确认接收后才关联 `childSessionId`、裁剪到最新 20 条并更新 `lastFiredAt`；中止/回滚会移除临时记录且不推进时间、不丢失旧运行。
 - **`persistent` 任务**：检查绑定会话状态（若会话已休眠且 bridge 支持 `resumeSession` 则先唤醒），校验工作区一致且无活跃执行轮次或待确认交互后通过 `bridge.sendPrompt` 投递 Prompt，更新 `lastFiredAt`/`runs` 并记录 `triggered`。
 - **时间戳单调性**：更新 `lastFiredAt` 时取现有值与本次时间的较大值，较慢的触发不会让最近时间倒退；投递历史按 `receivedAt` 倒序保留，最近投递摘要取最大 `receivedAt`。
 

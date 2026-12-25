@@ -390,7 +390,7 @@ export function ScheduledTaskWebhookDialog({
     [baseUrl, config, task],
   );
 
-  const effectiveAuthMode = authMode;
+  const effectiveAuthMode = config?.authMode ?? authMode;
   const curlExample = useMemo(
     () =>
       revealedSecret
@@ -554,11 +554,14 @@ export function ScheduledTaskWebhookDialog({
     setRemoving(true);
     setError(null);
     try {
-      await actions.deleteScheduledTaskWebhook(
+      const deleted = await actions.deleteScheduledTaskWebhook(
         task.id,
         task.workspaceId,
         expectedOwner,
       );
+      if (!deleted) {
+        throw new Error(t('scheduledTasks.webhook.error.deleteFailed'));
+      }
       setRevealedSecret(null);
       setConfirmRemove(false);
       onChanged();

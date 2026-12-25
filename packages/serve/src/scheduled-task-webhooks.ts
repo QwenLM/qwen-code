@@ -12,6 +12,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Request } from 'express';
 import {
@@ -196,12 +197,35 @@ async function withKeyedLock<T>(
 }
 
 const FILE_LOCK_STALE_MS = 5_000;
-const FILE_LOCK_TIMEOUT_MS = 15_000;
+const FILE_LOCK_TIMEOUT_MS = 30_000;
 const FILE_LOCK_RETRY_MS = 10;
 let fileLockStaleSeq = 0;
 
-async function acquireFileLock(lockPath: string): Promise<() => Promise<void>> {
-  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+function pidIsAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function storeLockLostError(lockPath: string): ScheduledTaskWebhookStoreError {
+  return new ScheduledTaskWebhookStoreError(
+    'webhook_store_unreadable',
+    `Lost scheduled task webhook store lock (${lockPath}); retry the operation.`,
+  );
+}
+
+interface FileLockLease {
+  assertOwned: () => Promise<void>;
+  release: () => Promise<void>;
+}
+
+async function acquireFileLock(lockPath: string): Promise<FileLockLease> {
+  await fs.mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const token = `${process.pid}:${randomUUID()}`;
   const deadline = Date.now() + FILE_LOCK_TIMEOUT_MS;
   for (;;) {
     if (Date.now() > deadline) {
@@ -210,34 +234,62 @@ async function acquireFileLock(lockPath: string): Promise<() => Promise<void>> {
       );
     }
     try {
-      await fs.writeFile(lockPath, String(process.pid), {
+      await fs.writeFile(lockPath, token, {
         flag: 'wx',
         mode: 0o600,
       });
-      return async () => {
-        await fs.unlink(lockPath).catch(() => {});
+      return {
+        assertOwned: async () => {
+          let current: string;
+          try {
+            current = await fs.readFile(lockPath, 'utf8');
+          } catch {
+            throw storeLockLostError(lockPath);
+          }
+          if (current !== token) throw storeLockLostError(lockPath);
+        },
+        release: async () => {
+          try {
+            const current = await fs.readFile(lockPath, 'utf8');
+            if (current === token) await fs.unlink(lockPath);
+          } catch {
+            // Another writer already reclaimed the lock; never unlink it.
+          }
+        },
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
+    let ownerContent: string | null = null;
+    let mtimeMs = 0;
     try {
-      const stat = await fs.stat(lockPath);
-      if (Date.now() - stat.mtimeMs > FILE_LOCK_STALE_MS) {
-        const stalePath = `${lockPath}.stale.${process.pid}.${fileLockStaleSeq++}`;
-        try {
-          await fs.rename(lockPath, stalePath);
-        } catch {
-          continue;
-        }
-        const moved = await fs.stat(stalePath).catch(() => null);
-        if (moved && Date.now() - moved.mtimeMs <= FILE_LOCK_STALE_MS) {
-          await fs.link(stalePath, lockPath).catch(() => {});
-        }
-        await fs.unlink(stalePath).catch(() => {});
-      }
+      [ownerContent, mtimeMs] = await Promise.all([
+        fs.readFile(lockPath, 'utf8'),
+        fs.stat(lockPath).then((stat) => stat.mtimeMs),
+      ]);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw error;
+    }
+    const ownerPid = Number.parseInt(ownerContent?.split(':')[0] ?? '', 10);
+    const ownerAlive = Number.isInteger(ownerPid) ? pidIsAlive(ownerPid) : null;
+    const reclaimable =
+      ownerAlive === false ||
+      (ownerAlive === null && Date.now() - mtimeMs > FILE_LOCK_STALE_MS);
+    if (reclaimable) {
+      const stalePath = `${lockPath}.stale.${process.pid}.${fileLockStaleSeq++}`;
+      try {
+        await fs.rename(lockPath, stalePath);
+      } catch {
+        continue;
+      }
+      const movedContent = await fs
+        .readFile(stalePath, 'utf8')
+        .catch(() => null);
+      if (movedContent !== ownerContent) {
+        await fs.link(stalePath, lockPath).catch(() => {});
+      }
+      await fs.unlink(stalePath).catch(() => {});
     }
     await new Promise((resolve) => setTimeout(resolve, FILE_LOCK_RETRY_MS));
   }
@@ -245,14 +297,14 @@ async function acquireFileLock(lockPath: string): Promise<() => Promise<void>> {
 
 async function withFileLock<T>(
   filePath: string,
-  fn: () => Promise<T>,
+  fn: (assertOwned: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   return withKeyedLock(fileWriteChains, filePath, async () => {
-    const release = await acquireFileLock(`${filePath}.lock`);
+    const lease = await acquireFileLock(`${filePath}.lock`);
     try {
-      return await fn();
+      return await fn(lease.assertOwned);
     } finally {
-      await release();
+      await lease.release();
     }
   });
 }
@@ -277,7 +329,17 @@ export async function withScheduledTaskWebhookTaskLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const key = `${path.resolve(workspaceCwd)}\0${taskId}`;
-  return withKeyedLock(taskTransitionChains, key, fn);
+  const lockName = `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`;
+  return withKeyedLock(taskTransitionChains, key, async () => {
+    const lease = await acquireFileLock(
+      path.join(os.tmpdir(), 'qwen-scheduled-task-webhook-locks', lockName),
+    );
+    try {
+      return await fn();
+    } finally {
+      await lease.release();
+    }
+  });
 }
 
 export function getScheduledTaskWebhooksFilePath(workspaceCwd: string): string {
@@ -690,10 +752,21 @@ async function markWebhookStoreInitialized(
     .catch(() => {});
 }
 
+function initializedWebhookStoreMissingError(): ScheduledTaskWebhookStoreError {
+  return new ScheduledTaskWebhookStoreError(
+    'webhook_store_unreadable',
+    `${WEBHOOKS_FILE_NAME} is missing even though this webhook store was initialized; restore the file or remove its .initialized marker before retrying.`,
+  );
+}
+
 async function readWebhooksFile(
   workspaceCwd: string,
 ): Promise<StoredScheduledTaskWebhook[]> {
-  return (await readWebhooksFileIfPresent(workspaceCwd)) ?? [];
+  const records = await readWebhooksFileForUpsert(workspaceCwd);
+  if (records === null && (await webhookStoreWasInitialized(workspaceCwd))) {
+    throw initializedWebhookStoreMissingError();
+  }
+  return records ?? [];
 }
 
 async function restoreConfigRecords(
@@ -722,9 +795,11 @@ async function commitConfigRecords(
   nextRecords: StoredScheduledTaskWebhook[],
   previousRecords: StoredScheduledTaskWebhook[] | null,
   options: { assertCanCommit?: () => void } = {},
+  assertOwned?: () => Promise<void>,
 ): Promise<void> {
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   options.assertCanCommit?.();
+  await assertOwned?.();
   await writePrivateJsonAtomic(filePath, {
     version: 1,
     webhooks: nextRecords,
@@ -738,22 +813,9 @@ async function commitConfigRecords(
   await markWebhookStoreInitialized(workspaceCwd);
 }
 
-async function readDeliveriesFile(
-  workspaceCwd: string,
-): Promise<Record<string, DaemonScheduledTaskWebhookDelivery[]>> {
-  const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
-  let raw: string;
-  try {
-    raw = await fs.readFile(filePath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return {};
-    }
-    throw new ScheduledTaskWebhookStoreError(
-      'webhook_store_unreadable',
-      `Failed to read ${DELIVERIES_FILE_NAME}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+function parseStoredDeliveriesRaw(
+  raw: string,
+): Record<string, DaemonScheduledTaskWebhookDelivery[]> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -788,6 +850,111 @@ async function readDeliveriesFile(
     ) as unknown as DaemonScheduledTaskWebhookDelivery[];
   }
   return out;
+}
+
+async function readDeliveriesFile(
+  workspaceCwd: string,
+): Promise<Record<string, DaemonScheduledTaskWebhookDelivery[]>> {
+  const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
+  let raw: string;
+  try {
+    raw = await fs.readFile(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {};
+    }
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to read ${DELIVERIES_FILE_NAME}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return parseStoredDeliveriesRaw(raw);
+}
+
+function initializedDeliveriesMarker(workspaceCwd: string): string {
+  return `${getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd)}.initialized`;
+}
+
+async function deliveriesStoreWasInitialized(
+  workspaceCwd: string,
+): Promise<boolean> {
+  try {
+    await fs.access(initializedDeliveriesMarker(workspaceCwd));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to inspect scheduled task webhook deliveries marker: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+async function markDeliveriesStoreInitialized(
+  workspaceCwd: string,
+): Promise<void> {
+  await fs
+    .writeFile(initializedDeliveriesMarker(workspaceCwd), '1', {
+      encoding: 'utf8',
+      mode: 0o600,
+    })
+    .catch(() => {});
+}
+
+async function readDeliveriesFileForAppend(
+  workspaceCwd: string,
+): Promise<Record<string, DaemonScheduledTaskWebhookDelivery[]>> {
+  const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
+  let raw: string | null = null;
+  try {
+    raw = await fs.readFile(filePath, 'utf8');
+  } catch (error) {
+    if (error instanceof ScheduledTaskWebhookStoreError) throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new ScheduledTaskWebhookStoreError(
+        'webhook_store_unreadable',
+        `Failed to read ${DELIVERIES_FILE_NAME}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  if (raw === null) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      let handle: Awaited<ReturnType<typeof fs.open>>;
+      try {
+        handle = await fs.open(filePath, 'r');
+      } catch (openError) {
+        if ((openError as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw new ScheduledTaskWebhookStoreError(
+          'webhook_store_unreadable',
+          `Failed to read ${DELIVERIES_FILE_NAME}: ${openError instanceof Error ? openError.message : String(openError)}`,
+        );
+      }
+      try {
+        raw = await handle.readFile({ encoding: 'utf8' });
+        break;
+      } catch (retryError) {
+        throw new ScheduledTaskWebhookStoreError(
+          'webhook_store_unreadable',
+          `Failed to read ${DELIVERIES_FILE_NAME}: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+        );
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    }
+  }
+  if (raw === null) {
+    if (await deliveriesStoreWasInitialized(workspaceCwd)) {
+      throw new ScheduledTaskWebhookStoreError(
+        'webhook_store_unreadable',
+        `${DELIVERIES_FILE_NAME} is missing even though delivery history was initialized; restore the file or remove its .initialized marker before retrying.`,
+      );
+    }
+    return {};
+  }
+  return parseStoredDeliveriesRaw(raw);
 }
 
 export async function loadScheduledTaskWebhooks(
@@ -849,16 +1016,13 @@ export async function upsertScheduledTaskWebhookRecord(
   options: { assertCanCommit?: () => void } = {},
 ): Promise<{ record: StoredScheduledTaskWebhook; secretGenerated: boolean }> {
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
-  return withFileLock(filePath, async () => {
+  return withFileLock(filePath, async (assertOwned) => {
     const previousRecords = await readWebhooksFileForUpsert(workspaceCwd);
     if (
       previousRecords === null &&
       (await webhookStoreWasInitialized(workspaceCwd))
     ) {
-      throw new ScheduledTaskWebhookStoreError(
-        'webhook_store_unreadable',
-        `${WEBHOOKS_FILE_NAME} is missing even though this webhook store was initialized; restore the file or remove its .initialized marker before retrying.`,
-      );
+      throw initializedWebhookStoreMissingError();
     }
     const records = previousRecords ?? [];
     const idx = records.findIndex(
@@ -900,6 +1064,7 @@ export async function upsertScheduledTaskWebhookRecord(
       nextRecords,
       previousRecords,
       options,
+      assertOwned,
     );
     return { record, secretGenerated };
   });
@@ -913,7 +1078,7 @@ export async function rotateScheduledTaskWebhookRecordSecret(
   options: { assertCanCommit?: () => void } = {},
 ): Promise<StoredScheduledTaskWebhook | undefined> {
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
-  return withFileLock(filePath, async () => {
+  return withFileLock(filePath, async (assertOwned) => {
     const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
     const records = previousRecords ?? [];
     const idx = records.findIndex(
@@ -937,6 +1102,7 @@ export async function rotateScheduledTaskWebhookRecordSecret(
       nextRecords,
       previousRecords,
       options,
+      assertOwned,
     );
     return updated;
   });
@@ -946,14 +1112,25 @@ export async function deleteScheduledTaskWebhookRecord(
   workspaceCwd: string,
   taskId: string,
   sessionId: string | null,
-  options: { assertCanCommit?: () => void } = {},
+  options: {
+    assertCanCommit?: () => void;
+    throwOnIndeterminateMissing?: boolean;
+  } = {},
 ): Promise<boolean> {
   const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const deliveriesPath =
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
-  return withFileLock(configPath, async () => {
+  return withFileLock(configPath, async (assertOwned) => {
     const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
-    if (previousRecords === null) return false;
+    if (previousRecords === null) {
+      if (
+        options.throwOnIndeterminateMissing &&
+        (await webhookStoreWasInitialized(workspaceCwd))
+      ) {
+        throw initializedWebhookStoreMissingError();
+      }
+      return false;
+    }
     const records = previousRecords;
     const nextRecords = records.filter(
       (entry) => !(entry.taskId === taskId && entry.sessionId === sessionId),
@@ -973,6 +1150,7 @@ export async function deleteScheduledTaskWebhookRecord(
       }
     }
     options.assertCanCommit?.();
+    await assertOwned();
     let configWritten = false;
     let deliveriesWritten = false;
     try {
@@ -984,6 +1162,7 @@ export async function deleteScheduledTaskWebhookRecord(
         configWritten = true;
       }
       options.assertCanCommit?.();
+      await assertOwned();
       if (deliveriesChanged) {
         await writePrivateJsonAtomic(deliveriesPath, {
           version: 1,
@@ -1021,7 +1200,7 @@ export async function cascadeDeleteScheduledTaskWebhookRecord(
   const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const deliveriesPath =
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
-  return withFileLock(configPath, async () => {
+  return withFileLock(configPath, async (assertOwned) => {
     const records = await readWebhooksFile(workspaceCwd);
     const idFilter = options.webhookIds
       ? new Set(options.webhookIds)
@@ -1038,6 +1217,7 @@ export async function cascadeDeleteScheduledTaskWebhookRecord(
     const remainingForOwner = nextRecords.some(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
     );
+    await assertOwned();
     await writePrivateJsonAtomic(configPath, {
       version: 1,
       webhooks: nextRecords,
@@ -1079,7 +1259,7 @@ async function pruneOrphanScheduledTaskWebhookDeliveries(
   const deliveriesPath =
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
   try {
-    await withFileLock(configPath, async () => {
+    await withFileLock(configPath, async (assertOwned) => {
       const records = await readWebhooksFileIfPresent(workspaceCwd);
       if (records === null) return;
       const validKeys = new Set(
@@ -1094,6 +1274,7 @@ async function pruneOrphanScheduledTaskWebhookDeliveries(
         }
       }
       if (changed) {
+        await assertOwned();
         await writePrivateJsonAtomic(deliveriesPath, {
           version: 1,
           byTask,
@@ -1184,7 +1365,7 @@ export async function appendScheduledTaskWebhookDelivery(
 ): Promise<boolean> {
   const lockPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
-  return withFileLock(lockPath, async () => {
+  return withFileLock(lockPath, async (assertOwned) => {
     const records = await readWebhooksFile(workspaceCwd);
     const current = records.find(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
@@ -1196,16 +1377,18 @@ export async function appendScheduledTaskWebhookDelivery(
     ) {
       return false;
     }
-    const byTask = await readDeliveriesFile(workspaceCwd);
+    const byTask = await readDeliveriesFileForAppend(workspaceCwd);
     const key = webhookDeliveryStorageKey(current);
     const prev = Object.hasOwn(byTask, key) ? byTask[key]! : [];
     byTask[key] = [delivery, ...prev]
       .sort((left, right) => right.receivedAt - left.receivedAt)
       .slice(0, SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES);
+    await assertOwned();
     await writePrivateJsonAtomic(filePath, {
       version: 1,
       byTask,
     } satisfies StoredDeliveriesFile);
+    await markDeliveriesStoreInitialized(workspaceCwd);
     return true;
   });
 }

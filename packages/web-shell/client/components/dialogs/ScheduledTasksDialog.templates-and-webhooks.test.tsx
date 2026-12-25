@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import * as React from 'react';
 import {
   cleanup,
@@ -22,7 +21,6 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { ScheduledTasksDialog } from './ScheduledTasksDialog';
 import { WebhookCopyButton } from './ScheduledTaskWebhookDialog';
-
 const {
   listScheduledTasks,
   createScheduledTask,
@@ -79,12 +77,10 @@ const {
     mockActions,
   };
 });
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => mockWorkspaceState,
   useWorkspaceActions: () => mockActions,
 }));
-
 const SAMPLE_TASK: DaemonScheduledTask = {
   id: 'task-1',
   name: 'Daily PR patrol',
@@ -99,7 +95,6 @@ const SAMPLE_TASK: DaemonScheduledTask = {
   sessionMode: 'persistent',
   runs: [],
 };
-
 function renderWithProviders(ui: React.ReactElement) {
   const portalEl = document.createElement('div');
   portalEl.dataset.testid = 'custom-portal-root';
@@ -113,7 +108,22 @@ function renderWithProviders(ui: React.ReactElement) {
     ),
   };
 }
-
+function webhookConfig(
+  secretPreview: string,
+  overrides: Partial<DaemonScheduledTaskWebhookConfig> = {},
+): DaemonScheduledTaskWebhookConfig {
+  return {
+    taskId: 'task-1',
+    enabled: true,
+    authMode: 'bearer',
+    secretPreview,
+    triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+    secretUpdatedAt: 1_700_000_000_000,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
 describe('ScheduledTasksDialog templates and webhooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -125,41 +135,32 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       total: 0,
     });
   });
-
   afterEach(() => {
     cleanup();
     document.body.innerHTML = '';
   });
-
   it('keeps templates off the main task list and pre-fills prompt, name, and schedule inside the create form', async () => {
     renderWithProviders(
       <ScheduledTasksDialog onRunPrompt={vi.fn()} onError={vi.fn()} />,
     );
-
     await screen.findByText('Daily PR patrol');
     // No permanent template footprint on the main list screen.
     expect(screen.queryByTestId('scheduled-task-templates')).toBeNull();
-
     fireEvent.click(
       screen.getByRole('button', { name: /new scheduled task/i }),
     );
-
     const templates = await screen.findByTestId('scheduled-task-templates');
     expect(templates).toBeTruthy();
-
     fireEvent.click(
       screen.getByRole('button', { name: /dependency security audit/i }),
     );
-
     const nameInput = screen.getByLabelText(/^name$/i) as HTMLInputElement;
     expect(nameInput.value).toBe('Dependency security audit');
-
     // User can edit the pre-filled name before creating.
     fireEvent.change(nameInput, {
       target: { value: 'Custom security audit' },
     });
     fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
-
     await waitFor(() => {
       expect(createScheduledTask).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -171,30 +172,21 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       );
     });
   });
-
   it('configures webhook filters, reveals one-time secret on create/rotate, and inspects redacted deliveries', async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
-
-    const createdConfig: DaemonScheduledTaskWebhookConfig = {
-      taskId: 'task-1',
-      enabled: true,
+    const createdConfig = webhookConfig('qwh_init…alue', {
       authMode: 'hmac_sha256',
       secret: 'qwh_initial_secret_value',
-      secretPreview: 'qwh_init…alue',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
       filter: {
         eventTypes: ['pull_request'],
         mode: 'all',
         conditions: [{ path: 'action', operator: 'equals', value: 'opened' }],
       },
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    };
+    });
     upsertScheduledTaskWebhook.mockResolvedValue(createdConfig);
     rotateScheduledTaskWebhookSecret.mockResolvedValue({
       ...createdConfig,
@@ -216,7 +208,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       ],
       total: 1,
     });
-
     const onOpenSession = vi.fn();
     const { portalEl } = renderWithProviders(
       <ScheduledTasksDialog
@@ -226,13 +217,10 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         webhooksAvailable
       />,
     );
-
     await screen.findByText('Daily PR patrol');
     fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
-
     const dialogHeading = await screen.findByText(/external webhook trigger/i);
     expect(portalEl.contains(dialogHeading)).toBe(true);
-
     // Copy trigger URL once webhook config finishes loading
     const copyUrlBtn = await screen.findByRole('button', {
       name: /copy url/i,
@@ -243,7 +231,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         'https://daemon.example/scheduled-tasks/task-1/webhook/trigger',
       );
     });
-
     // Configure auth mode + event type + payload condition
     fireEvent.change(screen.getByLabelText(/authentication/i), {
       target: { value: 'hmac_sha256' },
@@ -258,9 +245,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.change(screen.getByPlaceholderText(/expected value/i), {
       target: { value: 'opened' },
     });
-
     fireEvent.click(screen.getByRole('button', { name: /save webhook/i }));
-
     await waitFor(() => {
       expect(upsertScheduledTaskWebhook).toHaveBeenCalledWith(
         'task-1',
@@ -279,25 +264,20 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         'sess-1',
       );
     });
-
     // One-time secret banner shown
     await screen.findByText('qwh_initial_secret_value');
-
     // Rotate secret with confirmation
     fireEvent.click(screen.getByRole('button', { name: /rotate secret/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm rotate/i }));
     await screen.findByText('qwh_rotated_secret_value');
-
     // Switch to Deliveries tab and inspect redacted payload + open session
     fireEvent.click(screen.getByRole('tab', { name: /deliveries/i }));
     await screen.findByText('pull_request');
     fireEvent.click(screen.getByRole('button', { name: /payload preview/i }));
     await screen.findByText(/\[REDACTED\]/);
-
     fireEvent.click(screen.getByRole('button', { name: /open session/i }));
     expect(onOpenSession).toHaveBeenCalledWith('sess-run-9');
   });
-
   it('shows masked secret preview on reload and deletes webhook after confirmation', async () => {
     getScheduledTaskWebhook.mockResolvedValue({
       taskId: 'task-1',
@@ -309,8 +289,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       createdAt: 1_700_000_000_000,
       updatedAt: 1_700_000_000_000,
     });
-    deleteScheduledTaskWebhook.mockResolvedValue(undefined);
-
+    deleteScheduledTaskWebhook.mockResolvedValue(true);
     renderWithProviders(
       <ScheduledTasksDialog
         onRunPrompt={vi.fn()}
@@ -318,12 +297,10 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         webhooksAvailable
       />,
     );
-
     await screen.findByText('Daily PR patrol');
     fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
     await screen.findByText('qwh_mask…1234');
     expect(getScheduledTaskWebhook).toHaveBeenCalledTimes(1);
-
     fireEvent.click(screen.getByRole('button', { name: /remove webhook/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm remove/i }));
     await waitFor(() => {
@@ -334,26 +311,18 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       );
     });
   });
-
   it('blocks saving when webhook config loading fails and recovers after retry', async () => {
     getScheduledTaskWebhook.mockRejectedValueOnce(new Error('Load timed out'));
-    const existingConfig: DaemonScheduledTaskWebhookConfig = {
-      taskId: 'task-1',
+    const existingConfig = webhookConfig('qwh_retry…9999', {
       enabled: false,
       authMode: 'hmac_sha256',
-      secretPreview: 'qwh_retry…9999',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
       filter: {
         eventTypes: ['pull_request'],
         mode: 'all',
         conditions: [{ path: 'action', operator: 'equals', value: 'opened' }],
       },
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    };
+    });
     getScheduledTaskWebhook.mockResolvedValueOnce(existingConfig);
-
     renderWithProviders(
       <ScheduledTasksDialog
         onRunPrompt={vi.fn()}
@@ -361,10 +330,8 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         webhooksAvailable
       />,
     );
-
     await screen.findByText('Daily PR patrol');
     fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
-
     await screen.findByText('Load timed out');
     const saveButton = screen.getByRole('button', {
       name: /save webhook/i,
@@ -372,7 +339,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     expect(saveButton.disabled).toBe(true);
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
-
     fireEvent.click(screen.getByRole('button', { name: /^retry$/i }));
     await screen.findByText('qwh_retry…9999');
     expect(
@@ -383,24 +349,13 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       ).disabled,
     ).toBe(false);
   });
-
   it('keeps config saving independent from webhook delivery loading failures', async () => {
-    const existingConfig: DaemonScheduledTaskWebhookConfig = {
-      taskId: 'task-1',
-      enabled: true,
-      authMode: 'bearer',
-      secretPreview: 'qwh_deliv…8888',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    };
+    const existingConfig = webhookConfig('qwh_deliv…8888');
     getScheduledTaskWebhook.mockResolvedValue(existingConfig);
     listScheduledTaskWebhookDeliveries.mockRejectedValue(
       new Error('Deliveries timed out'),
     );
     upsertScheduledTaskWebhook.mockResolvedValue(existingConfig);
-
     renderWithProviders(
       <ScheduledTasksDialog
         onRunPrompt={vi.fn()}
@@ -408,14 +363,11 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         webhooksAvailable
       />,
     );
-
     await screen.findByText('Daily PR patrol');
     fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
     await screen.findByText('qwh_deliv…8888');
-
     fireEvent.click(screen.getByRole('tab', { name: /deliveries/i }));
     await screen.findByText('Deliveries timed out');
-
     fireEvent.click(screen.getByRole('tab', { name: /configuration/i }));
     const saveButton = screen.getByRole('button', {
       name: /save webhook/i,
@@ -426,11 +378,9 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       expect(upsertScheduledTaskWebhook).toHaveBeenCalled();
     });
   });
-
   it('disables webhook saving for an unbound task', async () => {
     listScheduledTasks.mockResolvedValue([{ ...SAMPLE_TASK, sessionId: null }]);
     getScheduledTaskWebhook.mockResolvedValue(null);
-
     renderWithProviders(
       <ScheduledTasksDialog
         onRunPrompt={vi.fn()}
@@ -438,7 +388,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         webhooksAvailable
       />,
     );
-
     await screen.findByText('Daily PR patrol');
     fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
     await screen.findByText(/has no bound session yet/i);
@@ -449,22 +398,12 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
   });
-
   it('blocks saving while webhook deletion is in flight', async () => {
-    const existingConfig: DaemonScheduledTaskWebhookConfig = {
-      taskId: 'task-1',
-      enabled: true,
-      authMode: 'bearer',
-      secretPreview: 'qwh_del…7777',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    };
+    const existingConfig = webhookConfig('qwh_del…7777');
     getScheduledTaskWebhook.mockResolvedValue(existingConfig);
-    let resolveDelete!: () => void;
+    let resolveDelete!: (deleted: boolean) => void;
     deleteScheduledTaskWebhook.mockReturnValue(
-      new Promise<void>((resolve) => {
+      new Promise<boolean>((resolve) => {
         resolveDelete = resolve;
       }),
     );
@@ -489,24 +428,15 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     expect(saveButton.disabled).toBe(true);
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
-    resolveDelete();
+    resolveDelete(true);
     await waitFor(() => {
       expect(screen.queryByText(/external webhook trigger/i)).toBeNull();
     });
   });
-
   it('keeps unsaved filter edits across rotation and slow save responses', async () => {
-    const existingConfig: DaemonScheduledTaskWebhookConfig = {
-      taskId: 'task-1',
-      enabled: true,
-      authMode: 'bearer',
-      secretPreview: 'qwh_keep…1111',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+    const existingConfig = webhookConfig('qwh_keep…1111', {
       filter: { eventTypes: ['push'] },
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    };
+    });
     getScheduledTaskWebhook.mockResolvedValue(existingConfig);
     rotateScheduledTaskWebhookSecret.mockResolvedValue({
       ...existingConfig,
@@ -532,7 +462,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.click(screen.getByRole('button', { name: /confirm rotate/i }));
     await screen.findByText('qwh_rotated_keep_secret');
     expect(eventsInput.value).toBe('release');
-
     let resolveSave!: (value: DaemonScheduledTaskWebhookConfig) => void;
     upsertScheduledTaskWebhook.mockReturnValue(
       new Promise<DaemonScheduledTaskWebhookConfig>((resolve) => {
@@ -559,7 +488,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     });
     expect(eventsInput.value).toBe('draft-while-saving');
   });
-
   it('explains the recurring-only limit and disables saving for a one-shot task', async () => {
     listScheduledTasks.mockResolvedValue([
       { ...SAMPLE_TASK, recurring: false },
@@ -582,7 +510,74 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
   });
-
+  it('uses the saved auth mode in the copied curl example after rotation without reverting draft edits', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const config = webhookConfig('qwh_save…1234');
+    getScheduledTaskWebhook.mockResolvedValue(config);
+    rotateScheduledTaskWebhookSecret.mockResolvedValue({
+      ...config,
+      secret: 'qwh_rotated_curl_secret',
+      secretPreview: 'qwh_rota…cret',
+    });
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText('qwh_save…1234');
+    const authSelect = screen.getByLabelText(
+      /authentication/i,
+    ) as HTMLSelectElement;
+    fireEvent.change(authSelect, { target: { value: 'hmac_sha256' } });
+    fireEvent.click(screen.getByRole('button', { name: /rotate secret/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm rotate/i }));
+    await screen.findByText('qwh_rotated_curl_secret');
+    fireEvent.click(screen.getByRole('button', { name: /copy curl/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Authorization: Bearer qwh_rotated_curl_secret',
+        ),
+      );
+    });
+    expect(writeText.mock.calls[0]?.[0]).not.toContain('X-Qwen-Signature');
+    expect(authSelect.value).toBe('hmac_sha256');
+  });
+  it('keeps the dialog open when delete reports no deletion', async () => {
+    getScheduledTaskWebhook.mockResolvedValue({
+      taskId: 'task-1',
+      enabled: true,
+      authMode: 'bearer',
+      secretPreview: 'qwh_keep…5678',
+      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
+      secretUpdatedAt: 1_700_000_000_000,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+    });
+    deleteScheduledTaskWebhook.mockResolvedValue(false);
+    renderWithProviders(
+      <ScheduledTasksDialog
+        onRunPrompt={vi.fn()}
+        onError={vi.fn()}
+        webhooksAvailable
+      />,
+    );
+    await screen.findByText('Daily PR patrol');
+    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await screen.findByText('qwh_keep…5678');
+    fireEvent.click(screen.getByRole('button', { name: /remove webhook/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm remove/i }));
+    await screen.findByText('Failed to remove webhook configuration.');
+    expect(screen.getByText(/external webhook trigger/i)).toBeTruthy();
+  });
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();
     renderWithProviders(

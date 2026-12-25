@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { spawn } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -13,13 +12,11 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { loadScheduledTaskWebhooks } from './scheduled-task-webhooks.js';
-
 const packageDir = process.cwd();
 const sourceUrl = pathToFileURL(
   path.resolve(packageDir, 'src/scheduled-task-webhooks.ts'),
 ).href;
 const tsxCli = createRequire(import.meta.url).resolve('tsx/cli');
-
 function runWriter(
   runtimeDir: string,
   workspace: string,
@@ -64,7 +61,6 @@ function runWriter(
     );
   });
 }
-
 describe('scheduled task webhook multi-process storage', () => {
   it('preserves concurrent webhook writes from two separate processes', async () => {
     const scratch = await fsp.mkdtemp(

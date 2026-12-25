@@ -935,7 +935,7 @@ export interface DaemonWorkspaceActions
     id: string,
     workspaceId?: string,
     expectedSessionId?: string | null,
-  ): Promise<void>;
+  ): Promise<boolean>;
   listScheduledTaskWebhookDeliveries?(
     id: string,
     options?: {

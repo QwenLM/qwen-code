@@ -10,6 +10,7 @@ import {
   appendCronRun,
   annotateCronRunSession,
   generateCronTaskId,
+  MAX_TASK_RUNS,
   readCronTasks,
   taskHasLegacyCondition,
   updateCronTasks,
@@ -84,6 +85,17 @@ import {
   sendAmbiguousScheduledTaskIdError,
   sendScheduledTaskOverload,
 } from './scheduled-tasks.js';
+
+class WebhookTriggerAbortedError extends Error {
+  constructor(
+    readonly statusCode: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'WebhookTriggerAbortedError';
+  }
+}
 
 export interface RegisterScheduledTaskWebhookManagementDeps {
   prefix: string;
@@ -393,7 +405,10 @@ export function registerScheduledTaskWebhookManagementRoutes(
           target.workspaceCwd,
           task.id,
           sessionId,
-          { assertCanCommit: target.assertGenerationOpen },
+          {
+            assertCanCommit: target.assertGenerationOpen,
+            throwOnIndeterminateMissing: true,
+          },
         ),
       );
       res.status(200).json({ deleted, id: task.id });
@@ -817,14 +832,20 @@ function registerScheduledTaskWebhookTriggerSurface(
                   if (current.sessionMode !== 'per_run') {
                     return currentTasks;
                   }
+                  const baseRuns = Array.isArray(current.runs)
+                    ? current.runs
+                    : [];
+                  let insertAt = baseRuns.length;
+                  while (insertAt > 0 && baseRuns[insertAt - 1]!.at > now) {
+                    insertAt -= 1;
+                  }
                   const next: DurableCronTask = {
                     ...current,
-                    lastFiredAt: Math.max(current.lastFiredAt ?? 0, now),
-                    runs: appendCronRun(current.runs, {
-                      at: now,
-                      runId,
-                      kind: 'manual',
-                    }),
+                    runs: [
+                      ...baseRuns.slice(0, insertAt),
+                      { at: now, runId, kind: 'manual' },
+                      ...baseRuns.slice(insertAt),
+                    ],
                   };
                   rollbackBefore = current;
                   updated = next;
@@ -896,14 +917,10 @@ function registerScheduledTaskWebhookTriggerSurface(
                     if (!runs.some((run) => run.runId === runId)) {
                       return candidate;
                     }
-                    const restored: DurableCronTask = {
+                    return {
                       ...candidate,
                       runs: runs.filter((run) => run.runId !== runId),
                     };
-                    if (candidate.lastFiredAt === updated!.lastFiredAt) {
-                      restored.lastFiredAt = previous.lastFiredAt ?? null;
-                    }
-                    return restored;
                   }),
                 ),
               ).catch((rollbackError) => {
@@ -918,16 +935,82 @@ function registerScheduledTaskWebhookTriggerSurface(
                 updateCronTasks(
                   target.workspaceCwd,
                   (currentTasks) =>
-                    currentTasks.map((candidate) =>
-                      candidate.id === updated!.id &&
-                      (candidate.sessionId ?? null) ===
-                        (updated!.sessionId ?? null)
-                        ? annotateCronRunSession(candidate, now, outcome, runId)
-                        : candidate,
-                    ),
+                    currentTasks.map((candidate) => {
+                      if (
+                        candidate.id !== updated!.id ||
+                        (candidate.sessionId ?? null) !==
+                          (updated!.sessionId ?? null)
+                      ) {
+                        return candidate;
+                      }
+                      const annotated = annotateCronRunSession(
+                        candidate,
+                        now,
+                        outcome,
+                        runId,
+                      );
+                      return {
+                        ...annotated,
+                        runs: (annotated.runs ?? []).slice(-MAX_TASK_RUNS),
+                        lastFiredAt: Math.max(annotated.lastFiredAt ?? 0, now),
+                      };
+                    }),
                   { assertCanCommit: target.assertGenerationOpen },
                 ),
               );
+            };
+            const revalidateBeforePrompt = async () => {
+              let latestTasks: DurableCronTask[] = [];
+              await runWithScheduledTaskTarget(target, () =>
+                updateCronTasks(
+                  target.workspaceCwd,
+                  (currentTasks) => {
+                    latestTasks = currentTasks;
+                    return currentTasks;
+                  },
+                  { assertCanCommit: target.assertGenerationOpen },
+                ),
+              );
+              const match = findScheduledTaskIndex(latestTasks, id, {
+                provided: true,
+                sessionId: ownerSessionId,
+              });
+              const latest =
+                !match.ambiguous && match.index >= 0
+                  ? latestTasks[match.index]
+                  : undefined;
+              if (!latest) {
+                throw new WebhookTriggerAbortedError(
+                  404,
+                  'task_not_found',
+                  'Scheduled task not found',
+                );
+              }
+              if (!latest.recurring) {
+                throw new WebhookTriggerAbortedError(
+                  409,
+                  'webhook_requires_recurring',
+                  'Webhook triggers require a recurring task',
+                );
+              }
+              if (taskHasLegacyCondition(latest) || latest.enabled === false) {
+                throw new WebhookTriggerAbortedError(
+                  409,
+                  'task_disabled',
+                  'Scheduled task is disabled',
+                );
+              }
+              if (latest.sessionMode !== 'per_run') {
+                throw new WebhookTriggerAbortedError(
+                  409,
+                  'webhook_task_changed',
+                  'Scheduled task mode changed before dispatch',
+                );
+              }
+              return {
+                promptText: buildPromptForTask(latest),
+                taskName: latest.name,
+              };
             };
             let childSessionId: string;
             try {
@@ -936,12 +1019,27 @@ function registerScheduledTaskWebhookTriggerSurface(
                 updated,
                 {
                   promptText,
+                  revalidateBeforePrompt,
                 },
               );
             } catch (error) {
               if (isGenerationClosedError(error)) {
                 await rollbackTask();
                 sendGenerationClosedError(res, error);
+                return true;
+              }
+              if (error instanceof WebhookTriggerAbortedError) {
+                await rollbackTask();
+                const delivery = await recordDelivery({
+                  matched: false,
+                  status: 'disabled',
+                  reason: error.message,
+                });
+                res.status(error.statusCode).json({
+                  error: error.message,
+                  code: error.code,
+                  deliveryId: delivery.id,
+                });
                 return true;
               }
               await persistOutcome({ dispatchFailed: true }).catch(
@@ -1104,8 +1202,16 @@ function registerScheduledTaskWebhookTriggerSurface(
             return;
           }
 
-          const freshTasks = await runWithScheduledTaskTarget(target, () =>
-            readCronTasks(target.workspaceCwd),
+          let freshTasks: DurableCronTask[] = [];
+          await runWithScheduledTaskTarget(target, () =>
+            updateCronTasks(
+              target.workspaceCwd,
+              (currentTasks) => {
+                freshTasks = currentTasks;
+                return currentTasks;
+              },
+              { assertCanCommit: target.assertGenerationOpen },
+            ),
           );
           if (!requireOpenGeneration(target, res)) return;
           const freshMatch = findScheduledTaskIndex(freshTasks, id, {

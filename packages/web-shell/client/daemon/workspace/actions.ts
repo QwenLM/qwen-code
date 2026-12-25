@@ -1405,6 +1405,10 @@ export function createDaemonWorkspaceActions({
           await readDaemonError(res, `DELETE ${path}`),
         );
       }
+      const data = (await res.json().catch(() => ({}))) as {
+        deleted?: boolean;
+      };
+      return data.deleted === true;
     },
 
     async listScheduledTaskWebhookDeliveries(id, options) {

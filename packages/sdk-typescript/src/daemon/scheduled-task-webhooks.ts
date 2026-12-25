@@ -261,11 +261,17 @@ export async function deleteScheduledTaskWebhook(
   client: DaemonScheduledTaskWebhookClient,
   taskId: string,
   options?: DaemonScheduledTaskWebhookTargetOptions,
-): Promise<void> {
+): Promise<boolean> {
   const path = buildScheduledTaskWebhookPath(taskId, '', options);
-  await requestWebhookJson<{ deleted: boolean }>(client, 'DELETE', path, {
-    signal: options?.signal,
-  });
+  const data = await requestWebhookJson<{ deleted?: boolean }>(
+    client,
+    'DELETE',
+    path,
+    {
+      signal: options?.signal,
+    },
+  );
+  return data.deleted === true;
 }
 
 export async function listScheduledTaskWebhookDeliveries(
