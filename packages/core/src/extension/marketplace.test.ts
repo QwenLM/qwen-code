@@ -9,6 +9,7 @@ import {
   parseInstallSource,
   loadMarketplaceConfigFromSource,
 } from './marketplace.js';
+import { GitHubWebUrlError } from './github.js';
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -166,6 +167,25 @@ describe('parseInstallSource', () => {
         type: 'git',
         pluginName: 'my-plugin',
       }));
+
+    it('rejects GitHub folder URLs with actionable guidance', async () => {
+      await expect(
+        parseInstallSource(
+          'https://github.com/owner/repo/tree/main/plugins/my-plugin',
+        ),
+      ).rejects.toThrow(
+        'Use owner/repo:plugin-name to install a plugin from the repository, or clone the repository locally and install from its local path.',
+      );
+    });
+
+    it.each(['blob', 'commit', 'pull', 'pulls'])(
+      'rejects GitHub /%s/ web URLs as direct clone sources',
+      async (view) => {
+        await expect(
+          parseInstallSource(`https://github.com/owner/repo/${view}/main/path`),
+        ).rejects.toBeInstanceOf(GitHubWebUrlError);
+      },
+    );
 
     it('should not treat port number as plugin name', () =>
       expectParsed('https://example.com:8080/repo', {

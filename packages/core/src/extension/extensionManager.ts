@@ -43,6 +43,7 @@ import {
 import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
 import {
+  GitHubWebUrlError,
   checkForExtensionUpdate,
   cloneFromGit,
   downloadFromArchiveUrl,
@@ -1897,7 +1898,10 @@ export class ExtensionManager {
       // marketplace probe above has already attempted the fetch by this
       // point; rethrowing here only changes the reported reason, not the
       // request behaviour.
-      if (probeError instanceof InsecureArchiveUrlError) {
+      if (
+        probeError instanceof InsecureArchiveUrlError ||
+        probeError instanceof GitHubWebUrlError
+      ) {
         throw probeError;
       }
       throw new Error(

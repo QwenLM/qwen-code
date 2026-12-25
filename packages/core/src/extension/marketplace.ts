@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { stat } from 'node:fs/promises';
 import {
+  assertGitHubCloneSourceIsRepositoryRoot,
   isArchiveShapedUrl,
   isSupportedArchiveUrl,
   parseGitHubRepoForReleases,
@@ -443,6 +444,7 @@ export async function parseInstallSource(
 ): Promise<ExtensionInstallMetadata> {
   // Step 1: Parse source into repo and optional pluginName
   const { repo, pluginName } = parseSourceAndPluginName(source);
+  assertGitHubCloneSourceIsRepositoryRoot(repo);
   const localRepo =
     options.cwd === undefined ? repo : path.resolve(options.cwd, repo);
 
