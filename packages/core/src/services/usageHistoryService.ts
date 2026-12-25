@@ -80,10 +80,16 @@ import {
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
 import {
+  hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
   isTranscriptAlreadyCovered,
   isTranscriptCoveredInUsageHistoryAsync,
   isTranscriptCoveredInUsageHistorySync,
 } from './usage-coverage-index.js';
+import {
+  preferEqualTimestampRecord,
+  rebuildCoversRun,
+} from './usage-history-dedup.js';
+import { readTranscriptHeaderIdentityForSalvage } from './usage-salvage-prefetch.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1063,13 +1069,41 @@ export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
   try {
+    const usagePath = getUsageHistoryPath();
+    const header = await readTranscriptHeaderIdentityForSalvage(
+      transcriptPath,
+      retainTranscriptRows,
+    );
+    if (header.kind === 'skip') return null;
+    let prefetchStamp: string | undefined;
+    if (header.kind === 'header') {
+      try {
+        const legacyCheck =
+          await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
+            usagePath,
+            header.sessionId,
+            header.project,
+          );
+        if (legacyCheck.covered) {
+          return null;
+        }
+        prefetchStamp = legacyCheck.verifiedStamp;
+      } catch (e) {
+        debugLogger.debug(
+          `prepareUsageBeforeTranscriptDeletion: legacy prefetch check failed: ${e}`,
+        );
+      }
+    }
+
     const summarized = await summarizeTranscriptFile(transcriptPath);
     const rebuilt = summarized?.record;
     if (!rebuilt) return null;
-
-    const usagePath = getUsageHistoryPath();
     try {
-      if (await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt)) {
+      if (
+        await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt, {
+          verifiedStamp: prefetchStamp,
+        })
+      ) {
         return null;
       }
     } catch (e) {
@@ -3550,72 +3584,6 @@ function withCoveredRunSkills(
   };
 }
 
-// Model execution identity does not prove best-effort tool/file telemetry survived.
-function toolsAndFilesCoverRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-): boolean {
-  if (
-    !rebuilt.tools?.byName ||
-    !run.tools?.byName ||
-    !rebuilt.files ||
-    !run.files
-  ) {
-    return false;
-  }
-  return (
-    rebuilt.tools.totalCalls >= run.tools.totalCalls &&
-    rebuilt.tools.totalSuccess >= run.tools.totalSuccess &&
-    rebuilt.tools.totalFail >= run.tools.totalFail &&
-    Object.entries(run.tools.byName).every(([name, counters]) => {
-      const full = rebuilt.tools.byName[name];
-      return (
-        full &&
-        full.count >= counters.count &&
-        full.success >= counters.success &&
-        full.fail >= counters.fail
-      );
-    }) &&
-    rebuilt.files.linesAdded >= run.files.linesAdded &&
-    rebuilt.files.linesRemoved >= run.files.linesRemoved
-  );
-}
-
-function rebuildCoversRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-  allowLaterStart = false,
-): boolean {
-  // Exit/persist is a separate clock from the last transcript event.
-  if (!allowLaterStart && rebuilt.startTime > run.startTime) return false;
-  if (run.requestExecutionIds && rebuilt.requestExecutionIds) {
-    const rebuiltIds = new Set(rebuilt.requestExecutionIds);
-    if (!run.requestExecutionIds.every((id) => rebuiltIds.has(id))) {
-      return false;
-    }
-  }
-  if (!!run.requestExecutionIds !== !!rebuilt.requestExecutionIds) return false;
-  const fields = [
-    'requests',
-    'errors',
-    'inputTokens',
-    'outputTokens',
-    'cachedTokens',
-    'thoughtsTokens',
-    'totalTokens',
-  ] as const;
-  if (!run.models || !rebuilt.models) return false;
-  return (
-    Object.entries(run.models).every(([model, counters]) => {
-      const full = rebuilt.models[model];
-      return (
-        full &&
-        fields.every((field) => (full[field] ?? 0) >= (counters[field] ?? 0))
-      );
-    }) && toolsAndFilesCoverRun(rebuilt, run)
-  );
-}
-
 export function dedupBySessionId(
   records: UsageSummaryRecord[],
 ): UsageSummaryRecord[] {
@@ -3638,7 +3606,11 @@ export function dedupBySessionId(
       const last = group[group.length - 1]!;
       const newestRebuild = rebuilt.length
         ? rebuilt.reduce((latest, record) =>
-            record.timestamp > latest.timestamp ? record : latest,
+            record.timestamp > latest.timestamp ||
+            (record.timestamp === latest.timestamp &&
+              preferEqualTimestampRecord(record, latest))
+              ? record
+              : latest,
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
@@ -3655,7 +3627,10 @@ export function dedupBySessionId(
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
-        (newestRebuild.timestamp > last.timestamp || coversSupplement)
+        (newestRebuild.timestamp > last.timestamp ||
+          coversSupplement ||
+          (newestRebuild.timestamp === last.timestamp &&
+            preferEqualTimestampRecord(newestRebuild, last)))
       ) {
         out.push(newestRebuild);
       } else {

@@ -1,0 +1,455 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import { sanitizeCwd } from '../utils/paths.js';
+import {
+  _resetReplayCacheForTest,
+  commitUsageBeforeTranscriptDeletion,
+  dedupBySessionId,
+  loadUsageHistory,
+  prepareUsageBeforeTranscriptDeletion,
+  type UsageSummaryRecord,
+} from './usageHistoryService.js';
+import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
+import {
+  getUsageCoverageIndexStatsForTesting,
+  hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
+  resetUsageCoverageIndexCacheForTesting,
+  setUsageCoverageIndexLimitsForTesting,
+} from './usage-coverage-index.js';
+
+function tokensModel(totalTokens: number, requests = 1) {
+  return {
+    'qwen-max': {
+      requests,
+      inputTokens: Math.floor(totalTokens / 2),
+      outputTokens: totalTokens - Math.floor(totalTokens / 2),
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens,
+    },
+  };
+}
+
+function makeUsageRecord(
+  overrides: Partial<UsageSummaryRecord> = {},
+): UsageSummaryRecord {
+  const startTime = overrides.startTime ?? Date.parse('2026-07-01T00:00:00Z');
+  const timestamp = overrides.timestamp ?? Date.parse('2026-07-01T00:00:10Z');
+  return {
+    version: 1,
+    sessionId: 'sess-default',
+    project: '/salvage/default',
+    startTime,
+    timestamp,
+    durationMs: Math.max(0, timestamp - startTime),
+    models: tokensModel(1_000),
+    tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+    files: { linesAdded: 0, linesRemoved: 0 },
+    ...overrides,
+  };
+}
+
+function transcriptPathFor(
+  home: string,
+  project: string,
+  sessionId: string,
+): string {
+  return path.join(
+    home,
+    'projects',
+    sanitizeCwd(project),
+    'chats',
+    `${sessionId}.jsonl`,
+  );
+}
+
+function writeTranscript(
+  filePath: string,
+  opts: {
+    sessionId: string;
+    cwd: string;
+    tokens?: number;
+    leadingLines?: string[];
+    extraLines?: string[];
+  },
+): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const lines = [
+    ...(opts.leadingLines ?? []),
+    JSON.stringify({
+      uuid: `u-hdr-${opts.sessionId}`,
+      parentUuid: null,
+      sessionId: opts.sessionId,
+      cwd: opts.cwd,
+      timestamp: '2026-07-01T00:00:00.000Z',
+      type: 'user',
+      version: '1.0.0',
+      message: { role: 'user', parts: [{ text: 'hi' }] },
+    }),
+    JSON.stringify({
+      uuid: `u-tel-${opts.sessionId}`,
+      parentUuid: `u-hdr-${opts.sessionId}`,
+      sessionId: opts.sessionId,
+      cwd: opts.cwd,
+      timestamp: '2026-07-01T00:00:10.000Z',
+      type: 'system',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        uiEvent: {
+          'event.name': 'qwen-code.api_response',
+          'event.timestamp': '2026-07-01T00:00:10.000Z',
+          model: 'qwen-max',
+          duration_ms: 50,
+          input_token_count: Math.floor((opts.tokens ?? 500) / 2),
+          output_token_count:
+            (opts.tokens ?? 500) - Math.floor((opts.tokens ?? 500) / 2),
+          cached_content_token_count: 0,
+          thoughts_token_count: 0,
+          total_token_count: opts.tokens ?? 500,
+        },
+      },
+    }),
+    ...(opts.extraLines ?? []),
+  ];
+  fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+}
+
+describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
+  let tmpHome: string;
+  let usagePath: string;
+
+  beforeEach(() => {
+    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-salvage-prefetch-'));
+    usagePath = path.join(tmpHome, 'usage_record.jsonl');
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(tmpHome);
+    _resetReplayCacheForTest();
+    resetUsageCoverageIndexCacheForTesting();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    _resetReplayCacheForTest();
+    resetUsageCoverageIndexCacheForTesting();
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('skips summarizeTranscriptFile completely when an authoritative legacy record exists', async () => {
+    const project = '/salvage/big-project';
+    const bigPayload = JSON.stringify({
+      uuid: 'u-big',
+      parentUuid: 'u-hdr-sess-legacy-fast',
+      sessionId: 'sess-legacy-fast',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:05.000Z',
+      type: 'tool',
+      data: 'x'.repeat(128 * 1024),
+    });
+    const transcriptPath = transcriptPathFor(
+      tmpHome,
+      project,
+      'sess-legacy-fast',
+    );
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-legacy-fast',
+      cwd: project,
+      extraLines: [bigPayload, bigPayload],
+    });
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(
+        makeUsageRecord({ sessionId: 'sess-legacy-fast', project }),
+      )}\n`,
+      'utf8',
+    );
+
+    const readlineSpy = vi.spyOn(readline, 'createInterface');
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath),
+    ).toBeNull();
+    expect(readlineSpy).not.toHaveBeenCalled();
+  });
+
+  it('ignores forkedFrom inherited lines so a parent legacy record never suppresses child salvage', async () => {
+    const project = '/salvage/fork-project';
+    const inheritedLine = JSON.stringify({
+      uuid: 'u-parent-1',
+      parentUuid: null,
+      sessionId: 'sess-parent-legacy',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:00.000Z',
+      type: 'user',
+      forkedFrom: { sessionId: 'sess-parent-legacy', uuid: 'u-parent-1' },
+      message: { role: 'user', parts: [{ text: 'inherited' }] },
+    });
+    const transcriptPath = transcriptPathFor(tmpHome, project, 'sess-child');
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-child',
+      cwd: project,
+      leadingLines: [inheritedLine],
+      tokens: 777,
+    });
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(
+        makeUsageRecord({ sessionId: 'sess-parent-legacy', project }),
+      )}\n`,
+      'utf8',
+    );
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.sessionId).toBe('sess-child');
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(777);
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+  });
+
+  it('resolves worktree transcript cwd to its canonical ancestor project for legacy fast-skip', async () => {
+    const repo = path.join(tmpHome, 'workspace-repo');
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'wt-alpha');
+    const transcriptPath = transcriptPathFor(tmpHome, repo, 'sess-wt-legacy');
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-wt-legacy',
+      cwd: worktree,
+    });
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(
+        makeUsageRecord({ sessionId: 'sess-wt-legacy', project: repo }),
+      )}\n`,
+      'utf8',
+    );
+
+    const readlineSpy = vi.spyOn(readline, 'createInterface');
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath),
+    ).toBeNull();
+    expect(readlineSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back to summarizeTranscriptFile on wide header (>64KiB), empty transcript with sidecar, or oversized legacy streaming', async () => {
+    const project = '/salvage/fallback-project';
+    const wideHeaderPath = transcriptPathFor(tmpHome, project, 'sess-wide-hdr');
+    fs.mkdirSync(path.dirname(wideHeaderPath), { recursive: true });
+    const wideFirstLine = JSON.stringify({
+      uuid: 'u-wide',
+      parentUuid: null,
+      sessionId: 'sess-wide-hdr',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:00.000Z',
+      type: 'user',
+      padding: 'p'.repeat(70 * 1024),
+    });
+    const telemetryLine = JSON.stringify({
+      uuid: 'u-wide-tel',
+      parentUuid: 'u-wide',
+      sessionId: 'sess-wide-hdr',
+      cwd: project,
+      timestamp: '2026-07-01T00:00:05.000Z',
+      type: 'system',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        uiEvent: {
+          'event.name': 'qwen-code.api_response',
+          'event.timestamp': '2026-07-01T00:00:05.000Z',
+          model: 'qwen-max',
+          duration_ms: 50,
+          input_token_count: 100,
+          output_token_count: 50,
+          cached_content_token_count: 0,
+          thoughts_token_count: 0,
+          total_token_count: 150,
+        },
+      },
+    });
+    fs.writeFileSync(wideHeaderPath, `${wideFirstLine}\n${telemetryLine}\n`);
+    const widePrepared =
+      await prepareUsageBeforeTranscriptDeletion(wideHeaderPath);
+    expect(widePrepared?.record.sessionId).toBe('sess-wide-hdr');
+    expect(widePrepared?.record.models['qwen-max']?.totalTokens).toBe(150);
+
+    const emptyWithSidecar = transcriptPathFor(
+      tmpHome,
+      project,
+      'sess-sidecar-only',
+    );
+    fs.writeFileSync(emptyWithSidecar, '');
+    writeTranscript(
+      sessionTelemetrySidecarPathForTranscript(emptyWithSidecar),
+      {
+        sessionId: 'sess-sidecar-only',
+        cwd: project,
+        tokens: 321,
+      },
+    );
+    const sidecarPrepared =
+      await prepareUsageBeforeTranscriptDeletion(emptyWithSidecar);
+    expect(sidecarPrepared?.record.sessionId).toBe('sess-sidecar-only');
+    expect(sidecarPrepared?.record.models['qwen-max']?.totalTokens).toBe(321);
+
+    // Oversized legacy streaming check still finds legacy coverage without caching.
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    fs.writeFileSync(
+      usagePath,
+      [
+        JSON.stringify(
+          makeUsageRecord({ sessionId: 'other-1', project, runScoped: true }),
+        ),
+        JSON.stringify(
+          makeUsageRecord({ sessionId: 'legacy-stream', project }),
+        ),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const streamed = await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
+      usagePath,
+      'legacy-stream',
+      project,
+    );
+    expect(streamed.covered).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('revalidates when the ledger changes between legacy prefetch and post-summarize check', async () => {
+    const project = '/salvage/concurrent-append';
+    const sessionId = 'sess-mid-append';
+    const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
+    writeTranscript(transcriptPath, { sessionId, cwd: project, tokens: 400 });
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(makeUsageRecord({ sessionId: 'other', project, runScoped: true }))}\n`,
+      'utf8',
+    );
+
+    // Intercept readline.createInterface (called by summarizeTranscriptFile) to
+    // append a covering legacy record while summarize runs.
+    const origCreateInterface = readline.createInterface;
+    vi.spyOn(readline, 'createInterface').mockImplementation(((
+      ...args: Parameters<typeof readline.createInterface>
+    ) => {
+      fs.appendFileSync(
+        usagePath,
+        `${JSON.stringify(makeUsageRecord({ sessionId, project }))}\n`,
+        'utf8',
+      );
+      return origCreateInterface.apply(readline, args);
+    }) as typeof readline.createInterface);
+
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath),
+    ).toBeNull();
+  });
+
+  it('detects a same-stamp in-place rewrite between legacy prefetch and post-summarize check', async () => {
+    const project = '/salvage/same-stamp-rewrite';
+    const sessionId = 'sess-same-stamp';
+    const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
+    writeTranscript(transcriptPath, { sessionId, cwd: project, tokens: 400 });
+    const seedLine = `${JSON.stringify(makeUsageRecord({ sessionId: 'sess-other-xxxx', project }))}\n`;
+    const coverLine = `${JSON.stringify(makeUsageRecord({ sessionId, project }))}\n`;
+    expect(Buffer.byteLength(seedLine)).toBe(Buffer.byteLength(coverLine));
+    fs.writeFileSync(usagePath, seedLine, 'utf8');
+    const initialStat = fs.statSync(usagePath, { bigint: true });
+
+    // Mask ctimeNs/mtimeNs changes on the ledger handle so only anchor bytes distinguish the in-place rewrite.
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      targetPath: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(targetPath, flags as number, mode);
+      if (path.resolve(String(targetPath)) === path.resolve(usagePath)) {
+        const origStat = handle.stat.bind(handle);
+        handle.stat = (async (opts?: fs.StatOptions) => {
+          const st = await origStat(opts);
+          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+            mtimeNs: initialStat.mtimeNs,
+            ctimeNs: initialStat.ctimeNs,
+          });
+        }) as typeof handle.stat;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const origCreateInterface = readline.createInterface;
+    vi.spyOn(readline, 'createInterface').mockImplementation(((
+      ...args: Parameters<typeof readline.createInterface>
+    ) => {
+      fs.writeFileSync(usagePath, coverLine, 'utf8');
+      return origCreateInterface.apply(readline, args);
+    }) as typeof readline.createInterface);
+
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath),
+    ).toBeNull();
+  });
+
+  it('prefers an earlier strict-superset or overflowed-ID complete rebuild when end times tie', async () => {
+    const end = Date.parse('2026-07-01T00:00:10.000Z');
+    const common = {
+      sessionId: 'sess-equal-end',
+      project: '/salvage/equal-end',
+      timestamp: end,
+      transcriptRebuild: true,
+    };
+    const oldWithId = makeUsageRecord({
+      ...common,
+      startTime: end - 5_000,
+      requestExecutionIds: ['request-Y'],
+      models: tokensModel(777),
+    });
+    const fullWithIds = makeUsageRecord({
+      ...common,
+      startTime: end - 10_000,
+      requestExecutionIds: ['request-X', 'request-Y'],
+      models: tokensModel(5_777, 2),
+    });
+    expect(dedupBySessionId([oldWithId, fullWithIds])).toEqual([fullWithIds]);
+    expect(dedupBySessionId([fullWithIds, oldWithId])).toEqual([fullWithIds]);
+
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(oldWithId)}\n${JSON.stringify(fullWithIds)}\n`,
+      'utf8',
+    );
+    const loaded = await loadUsageHistory();
+    expect(
+      loaded.find((r) => r.sessionId === common.sessionId)?.models['qwen-max']
+        ?.totalTokens,
+    ).toBe(5_777);
+
+    // 10,001 requests overflow the execution-ID tracker on the complete rebuild
+    // while the shorter earlier summary retains its ID.
+    const overflowCommon = {
+      sessionId: 'sess-id-overflow',
+      project: '/salvage/id-overflow',
+      timestamp: end,
+      transcriptRebuild: true,
+    };
+    const shortOld = makeUsageRecord({
+      ...overflowCommon,
+      startTime: end - 1_000,
+      requestExecutionIds: ['request-last'],
+      models: tokensModel(777),
+    });
+    const overflowFull = makeUsageRecord({
+      ...overflowCommon,
+      startTime: end - 10_000,
+      models: tokensModel(1_000_777, 10_001),
+    });
+    expect(dedupBySessionId([shortOld, overflowFull])).toEqual([overflowFull]);
+    expect(dedupBySessionId([overflowFull, shortOld])).toEqual([overflowFull]);
+  });
+});
