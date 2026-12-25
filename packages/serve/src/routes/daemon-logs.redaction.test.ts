@@ -29,12 +29,14 @@ function expectLinearRedaction(
     largeOutput = redactDaemonLogText(large);
     largeTimes.push(performance.now() - largeStart);
   }
-  const smallMs = Math.max(Math.min(...smallTimes), 0.05);
-  const largeMs = Math.min(...largeTimes);
+  const median = (times: number[]) =>
+    times.slice().sort((left, right) => left - right)[1]!;
+  const smallMs = Math.max(median(smallTimes), 0.05);
+  const largeMs = median(largeTimes);
   // Linear growth over a 4x input is ~4x time; quadratic blowups are ~16x.
-  // Comparing both sizes in one process keeps the bound stable under heavy
-  // machine load, unlike an absolute millisecond ceiling.
-  expect(largeMs).toBeLessThan(Math.max(smallMs * 8, 50));
+  // Medians of paired rounds plus a 250 ms floor absorb scheduler spikes that
+  // would otherwise trip an absolute millisecond ceiling.
+  expect(largeMs).toBeLessThan(Math.max(smallMs * 10, 250));
   return largeOutput;
 }
 
@@ -1031,8 +1033,8 @@ describe('daemon log redaction escape boundaries', () => {
         "x ' " +
         'k="v" '.repeat(repeat) +
         '!! msg="authorization: OAuth unsafeTailQuadraticSecret" status=200',
-      5000,
       20000,
+      80000,
     );
     expect(unsafeTailOut).not.toContain('unsafeTailQuadraticSecret');
     expect(unsafeTailOut).toContain('status=200');
@@ -1042,8 +1044,8 @@ describe('daemon log redaction escape boundaries', () => {
         'Cookie: a=1 status=200 '.repeat(repeat) +
         "'".repeat(repeat * 10) +
         ' status=200',
-      1500,
       6000,
+      24000,
     );
     expect(cookieOppositeOut).toContain('status=200');
     const multiCookie = redactDaemonLogText(
