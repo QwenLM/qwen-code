@@ -132,6 +132,17 @@ spec:
               value: {{ .Values.server.actionParking | quote }}
             - name: QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED
               value: {{ .Values.server.actionParking | quote }}
+            {{- range $limit := list (list "approvalTimeoutSeconds" 86400 "QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT") (list "turnDeadlineSeconds" 2147483 "QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE") }}
+            {{- $raw := index $.Values.server (index $limit 0) }}
+            {{- if not (or (kindIs "invalid" $raw) (eq (toString $raw) "")) }}
+            {{- $number := or (kindIs "int" $raw) (kindIs "int64" $raw) (kindIs "float64" $raw) }}
+            {{- if or (not $number) (ne (float64 (int $raw)) (float64 $raw)) (lt (int $raw) 1) (gt (int $raw) (index $limit 1)) }}
+            {{- fail (printf "Set server.%s to an integer between 1 and %d, or leave it empty." (index $limit 0) (index $limit 1)) }}
+            {{- end }}
+            - name: {{ index $limit 2 }}
+              value: {{ printf "%ds" (int $raw) | quote }}
+            {{- end }}
+            {{- end }}
             {{- if $eventTransportEnabled }}
             - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ENABLED
               value: 'true'

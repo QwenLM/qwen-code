@@ -2915,7 +2915,7 @@ class QwenHostedHarnessConnectorTest {
         when(recovery.getCheckpointId()).thenReturn("takeover-checkpoint");
         when(recovery.getActivationId()).thenReturn("takeover-activation");
         var expectedRecovery = new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery(
-                null, "takeover-checkpoint", "takeover-activation", List.of(), false, false, false);
+                null, "takeover-checkpoint", "takeover-activation", List.of(), false, false, false, 0L);
         PromptReceipt receipt = mock(PromptReceipt.class);
         when(capabilities.getBootId()).thenReturn(BOOT_ID);
         when(client.capabilities()).thenReturn(capabilities);
@@ -4548,7 +4548,7 @@ class QwenHostedHarnessConnectorTest {
         when(recovery.getCheckpointId()).thenReturn("unknown-create-checkpoint");
         when(recovery.getActivationId()).thenReturn("unknown-create-activation");
         var expectedRecovery = new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery(
-                null, "unknown-create-checkpoint", "unknown-create-activation", List.of(), false, false, false);
+                null, "unknown-create-checkpoint", "unknown-create-activation", List.of(), false, false, false, 0L);
         when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
         when(attached.getRuntimeRecovery()).thenReturn(recovery);
         when(attached.getHarnessLastEventId()).thenReturn(41L);
@@ -4602,6 +4602,7 @@ class QwenHostedHarnessConnectorTest {
         when(recovery.getPhase()).thenReturn("results_ready");
         when(recovery.getCheckpointId()).thenReturn("checkpoint");
         when(recovery.getActivationId()).thenReturn("activation");
+        when(recovery.getSavedReplySequence()).thenReturn(12L);
         when(recovery.getExecutions()).thenReturn(List.of(execution));
         when(recovery.isContinuationReady()).thenReturn(true);
         when(recovery.isCancellationReady()).thenReturn(true);
@@ -4609,7 +4610,7 @@ class QwenHostedHarnessConnectorTest {
                 "results_ready", "checkpoint", "activation",
                 List.of(new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery.Execution(
                         "function-call", "shell", "execution-call", "runtime-session", "cursor", "known",
-                        Map.of("state", "settled"))), false, true, true);
+                        Map.of("state", "settled"))), false, true, true, 12L);
         when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
         when(attached.getRuntimeRecovery()).thenReturn(recovery);
         when(attached.getHarnessLastEventId()).thenReturn(23L);
