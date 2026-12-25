@@ -287,23 +287,29 @@ async function allowed(
 }
 
 async function readAppHtml() {
-  const { assetsDir } = resolveGeneratedUiAssets();
-  if ((await realpath(assetsDir)) !== assetsDir) return;
-  const handle = await openNoFollowWithParentIdentity(
-    join(assetsDir, 'app.html'),
-    { nonBlocking: true },
-  );
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || !stat.size || stat.size > 1024 * 1024) return;
-    const buffer = Buffer.alloc(stat.size + 1);
-    if ((await readRangeAsync(handle, buffer, buffer.length, 0)) !== stat.size)
-      return;
-    return new TextDecoder('utf-8', { fatal: true }).decode(
-      buffer.subarray(0, stat.size),
+    const { assetsDir } = resolveGeneratedUiAssets();
+    if ((await realpath(assetsDir)) !== assetsDir) return;
+    const handle = await openNoFollowWithParentIdentity(
+      join(assetsDir, 'app.html'),
+      { nonBlocking: true },
     );
-  } finally {
-    await handle.close();
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || !stat.size || stat.size > 1024 * 1024) return;
+      const buffer = Buffer.alloc(stat.size + 1);
+      if (
+        (await readRangeAsync(handle, buffer, buffer.length, 0)) !== stat.size
+      )
+        return;
+      return new TextDecoder('utf-8', { fatal: true }).decode(
+        buffer.subarray(0, stat.size),
+      );
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return;
   }
 }
 
@@ -387,16 +393,14 @@ export function registerWorkspaceGeneratedUi(
         res.status(409).json({ code: 'workspace_generation_changed' });
         return false;
       }
-      if (revoked || !runtime.trusted || !(await allowed(runtime, daemonEnv))) {
-        res.status(403).json({ code: 'generated_ui_unavailable' });
-        return false;
-      }
+      const allowedNow =
+        !revoked && runtime.trusted ? await allowed(runtime, daemonEnv) : false;
       if (res.destroyed || res.writableEnded) return false;
       if (!isRuntimeCurrent()) {
         res.status(409).json({ code: 'workspace_generation_changed' });
         return false;
       }
-      if (revoked || !runtime.trusted) {
+      if (revoked || !runtime.trusted || !allowedNow) {
         res.status(403).json({ code: 'generated_ui_unavailable' });
         return false;
       }

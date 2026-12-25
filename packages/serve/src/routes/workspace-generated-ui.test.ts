@@ -1602,6 +1602,31 @@ it('refuses missing or oversized files and never serves bytes after generation c
   expect(response.text).not.toContain(marker);
 });
 
+it('checks authority before reporting unreadable app assets', async () => {
+  const { get, head } = setup();
+  await writeFile(
+    settings,
+    JSON.stringify({ experimental: { generatedUi: false } }),
+  );
+  await get().expect(403);
+  await head().expect(403);
+  await writeFile(settings, '{}');
+  await get().expect(503);
+  await head().expect(503);
+});
+
+it('reports a generation closed during HEAD app validation as generation_changed', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  const { guard, head } = setup();
+  const read = files.readRangeAsync;
+  vi.spyOn(files, 'readRangeAsync').mockImplementationOnce(async (...args) => {
+    const bytes = await read(...args);
+    guard.close();
+    return bytes;
+  });
+  await head().expect(409);
+});
+
 it.skipIf(process.platform === 'win32')(
   'does not follow a linked App',
   async () => {

@@ -48,8 +48,9 @@ export function UsageAnalysis({
     if (view) setEditing(false);
   }, [view]);
   useEffect(() => {
-    if (editing && visible) section.current?.querySelector('textarea')?.focus();
-  }, [editing, visible]);
+    if (editing && visible && ready)
+      section.current?.querySelector('textarea')?.focus();
+  }, [editing, visible, ready]);
 
   useLayoutEffect(() => {
     if (attempt === 'revoked') {
