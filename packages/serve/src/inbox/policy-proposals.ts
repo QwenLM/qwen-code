@@ -789,27 +789,6 @@ function extractPositiveAction(
   return { action, playbook };
 }
 
-function isPatternCovered(
-  settings: InboxAgentSettings,
-  scope: {
-    workspaceId: string;
-    eventKind: InboxAgentEventKind;
-    prSignals: readonly InboxAgentPrSignal[];
-  },
-  mode: InboxAgentMode,
-  actions: readonly InboxAgentAction[],
-  playbooks: readonly InboxAgentPlaybook[],
-): boolean {
-  return policyScopeCovers(
-    settings,
-    scope.workspaceId,
-    scope,
-    mode,
-    actions,
-    playbooks,
-  );
-}
-
 function findUpdatablePolicies(
   settings: InboxAgentSettings,
   g: EpisodeGroup,
@@ -856,6 +835,8 @@ function buildPositiveCandidate(
   existingPolicyIds: Set<string>,
   plannedSettings: InboxAgentSettings,
 ): CandidateDraft | undefined {
+  if (g.eventKind === 'pr_attention' && g.prSignals.length === 0)
+    return undefined;
   const votes = new Map<
     string,
     {
@@ -903,7 +884,16 @@ function buildPositiveCandidate(
     })
       ? 'automatic'
       : minMode('assist', settings.mode);
-  if (isPatternCovered(settings, g, desiredMode, actions, playbooks))
+  if (
+    policyScopeCovers(
+      settings,
+      g.workspaceId,
+      g,
+      desiredMode,
+      actions,
+      playbooks,
+    )
+  )
     return undefined;
   const evidenceEpisodeIds = dom.episodes
     .map((ep) => ep.id)
@@ -1140,19 +1130,27 @@ function collectWorkspaceCandidates(
         emitted = true;
       }
       if (!emitted) {
-        const pos = g.episodes.filter(
+        const fallbackCorrections = corrections.filter(
           (ep) =>
-            ep.humanAction === 'accept' || ep.humanAction === 'manual_archive',
-        ).length;
-        push(
-          buildExperienceCandidate(
-            g,
-            corrections,
-            pos,
-            `Detected ${corrections.length} repeated operator corrections for ${g.eventKind} without a specific enabled policy; proposing workspace experience guidance.`,
-          ),
+            ep.policyIds.length === 0 ||
+            ep.policyIds.every((pid) => !consumedByPolicy.get(pid)?.has(ep.id)),
         );
-        emitted = true;
+        if (fallbackCorrections.length >= MIN_CORRECTION_SUPPORT) {
+          const pos = g.episodes.filter(
+            (ep) =>
+              ep.humanAction === 'accept' ||
+              ep.humanAction === 'manual_archive',
+          ).length;
+          push(
+            buildExperienceCandidate(
+              g,
+              fallbackCorrections,
+              pos,
+              `Detected ${fallbackCorrections.length} repeated operator corrections for ${g.eventKind} without a specific enabled policy; proposing workspace experience guidance.`,
+            ),
+          );
+          emitted = true;
+        }
       }
     }
     if (emitted) continue;
@@ -1550,7 +1548,12 @@ export function createInboxPolicyProposalService(
       reconcileWithView(commitView);
       const existingActiveFps = new Set(
         [...rows.values()]
-          .filter((p) => p.status === 'pending' || p.status === 'snoozed')
+          .filter(
+            (p) =>
+              p.status === 'pending' ||
+              p.status === 'snoozed' ||
+              p.status === 'dismissed',
+          )
           .map(proposalFingerprint),
       );
       const batchFps = new Set<string>();
@@ -1602,9 +1605,10 @@ export function createInboxPolicyProposalService(
           if (
             changed &&
             draft.positiveGroup &&
-            isPatternCovered(
+            policyScopeCovers(
               cfg,
-              { workspaceId: draft.workspaceId, ...draft.positiveGroup },
+              draft.workspaceId,
+              draft.positiveGroup,
               draft.draftPolicy.mode,
               draft.draftPolicy.allowedActions,
               draft.draftPolicy.allowedPlaybooks,

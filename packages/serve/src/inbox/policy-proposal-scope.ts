@@ -222,11 +222,17 @@ export function candidatePolicyActionsAreEffective(
       : settings.policies.map((policy) =>
           policy.id === targetPolicy.id ? candidate : policy,
         );
-  return [...new Set(candidate.eventKinds)].every((eventKind) => {
-    const scope: PolicyScope = {
-      eventKind,
-      signals: eventKind === 'pr_attention' ? (candidate.prSignals ?? []) : [],
-    };
+  const relevantScopes = targetScopes(candidate).filter((scope) =>
+    scope.eventKind !== 'pr_attention'
+      ? true
+      : candidate.prSignals === undefined
+        ? true
+        : scope.signals.length > 0 &&
+          scope.signals.every((signal) =>
+            candidate.prSignals!.includes(signal),
+          ),
+  );
+  return relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
     return (
       !access.conflicted &&
