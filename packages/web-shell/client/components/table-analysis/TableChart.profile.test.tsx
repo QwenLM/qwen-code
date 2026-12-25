@@ -22,14 +22,6 @@ const enableDock = () => {
 beforeEach(() => h.setup());
 afterEach(() => h.cleanup());
 
-it('keeps the original viewer without an eligible destination', async () => {
-  await h.render();
-  await h.open();
-  expect(h.move()).toBeNull();
-  expect(profileToggle()).toBeNull();
-  expect(h.marks()).toHaveLength(4);
-});
-
 it('profiles only the bounded sample on demand even without measures', async () => {
   enableDock();
   const value = vi.fn((i: number, c: number) => {

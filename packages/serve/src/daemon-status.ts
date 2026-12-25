@@ -641,6 +641,9 @@ interface DaemonStatusRuntime {
     activePrompts: number;
     pendingPrompts: number;
     queuedPrompts: number;
+    runningBackgroundTaskSessions?: number;
+    backgroundOnlySessions?: number;
+    hasInspectableBackgroundSessions?: boolean;
     lastActivityAt: string | null;
     idleSinceMs: number | null;
   };
@@ -1252,10 +1255,18 @@ export async function buildDaemonStatusResponse(
   const rateLimitHits = input.rateLimiter?.getHitCounts() ?? zeroRateHits();
   let pendingPrompts = 0;
   let derivedQueuedPrompts = 0;
+  let runningBackgroundTaskSessions = 0;
+  let backgroundOnlySessions = 0;
+  let hasInspectableBackgroundSessions = false;
   const derivedQueuedPromptsByWorkspace: number[] = [];
-  for (const [index, { snapshot }] of workspaceSnapshots.entries()) {
+  for (const [index, { snapshot, internal }] of workspaceSnapshots.entries()) {
     let derivedQueuedPromptsForWorkspace = 0;
     for (const session of snapshot.sessions) {
+      if (session.hasRunningBackgroundTasks === true) {
+        runningBackgroundTaskSessions += 1;
+        if (!internal) hasInspectableBackgroundSessions = true;
+        if (!session.hasActivePrompt) backgroundOnlySessions += 1;
+      }
       pendingPrompts += session.pendingPromptCount;
       const sessionQueuedPrompts = Math.max(
         0,
@@ -1407,6 +1418,9 @@ export async function buildDaemonStatusResponse(
       0,
     pendingPrompts,
     queuedPrompts,
+    runningBackgroundTaskSessions,
+    backgroundOnlySessions,
+    hasInspectableBackgroundSessions,
     lastActivityAt:
       aggregatedLastActivity !== null
         ? new Date(aggregatedLastActivity).toISOString()

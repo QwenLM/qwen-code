@@ -1079,6 +1079,32 @@ export interface ChannelDeliveryTarget {
   id: string;
 }
 
+export function isChannelDeliveryReplyStarts(
+  value: unknown,
+  textLength: number,
+): value is number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length >= textLength
+  ) {
+    return false;
+  }
+  let previous = 0;
+  for (const start of value) {
+    if (
+      typeof start !== 'number' ||
+      !Number.isInteger(start) ||
+      start <= previous ||
+      start >= textLength
+    ) {
+      return false;
+    }
+    previous = start;
+  }
+  return true;
+}
+
 export type ChannelDeliveryInfo = {
   sessionId: string;
   deliveryId: string;
@@ -1087,6 +1113,7 @@ export type ChannelDeliveryInfo = {
   taskId?: string;
   firedAt?: number;
   stage?: ScheduledDeliveryStage;
+  replyStarts?: number[];
 } & (
   | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
   | {
