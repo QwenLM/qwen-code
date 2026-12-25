@@ -577,9 +577,15 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       upsertScheduledTaskWebhook.mock.calls[0]?.[1]?.filter?.eventTypes,
     ).toEqual(['order,shipped']);
   });
-  it('ignores Escape while a secret rotation is in flight', async () => {
+  it('blocks both Escape and delivery navigation while a secret rotation is in flight', async () => {
     getScheduledTaskWebhook.mockResolvedValue(webhookConfig('qwh_old…1234'));
-    await openWebhookDialog();
+    const open = vi.fn();
+    dm.mockResolvedValue({
+      deliveries: [{ ...deliveryRow('recent', 'push'), runSessionId: 'run' }],
+      total: 1,
+    });
+    renderWebhookDialog(open);
+    fireEvent.click(await screen.findByRole('button', { name: /^webhook$/i }));
     fireEvent.click(
       await screen.findByRole('button', { name: /rotate secret/i }),
     );
@@ -592,12 +598,24 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       cancelable: true,
     });
     expect(screen.getByRole('button', { name: /rotating/i })).toBeTruthy();
+    clickTab(/deliveries/i);
+    expect(screen.queryByRole('button', { name: /open session/i })).toBeNull();
+    expect(
+      screen
+        .getByRole('tab', { name: /deliveries/i })
+        .getAttribute('aria-selected'),
+    ).toBe('false');
     await act(async () =>
       rotated.resolve(
         webhookConfig('qwh_new…1234', { secret: 'qwh_new_secret_once' }),
       ),
     );
     await screen.findByText('qwh_new_secret_once');
+    clickTab(/deliveries/i);
+    fireEvent.click(
+      await screen.findByRole('button', { name: /open session/i }),
+    );
+    expect(open).toHaveBeenCalledWith('run');
   });
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();

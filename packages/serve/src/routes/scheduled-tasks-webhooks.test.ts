@@ -19,6 +19,7 @@ import {
   getCronFilePath,
   updateCronTasks,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { CronDeleteTool } from '@qwen-code/qwen-code-core/tools/cron-delete.js';
 import { removeTasksForSessions } from '../scheduled-task-session-lifecycle.js';
 import type {
@@ -1649,6 +1650,39 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       persistentView.runs.length,
       persistentView.lastFiredAt > 0,
     ]).toEqual([1, true]);
+  });
+  it('uses the new group and prompt as title when the name is cleared during spawn', async () => {
+    const { app, primaryBridgeHarness } = buildApp();
+    const org = () => new SessionOrganizationService(primaryWorkspace);
+    const group = await Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => org().createGroup({ name: 'New group', color: 'blue' }),
+    );
+    const task = await createWebhookTask(app, { sessionMode: 'per_run' });
+    const spawn = makeBlocker();
+    primaryBridgeHarness.setSpawnBlocker(spawn.fn);
+    const pending = triggerBearer(app, task.id, task.secret);
+    await spawn.startedP;
+    const changed = await patchT(app, task.id, {
+      groupId: group.id,
+      name: null,
+      prompt: 'Updated prompt',
+    });
+    spawn.release();
+    const result = await pending;
+    expect(changed.status).toBe(200);
+    expect(result.status).toBe(202);
+    const snapshot = await Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => org().readSnapshot(),
+    );
+    expect(snapshot.sessions.get(result.body.runSessionId)?.groupId).toBe(
+      group.id,
+    );
+    expect(primaryBridgeHarness.titles.at(-1)).toContain('Updated prompt');
+    expect(primaryBridgeHarness.prompts.at(-1)?.text).toContain(
+      'Updated prompt',
+    );
   });
   it('aborts a per_run trigger when the task pauses or changes model after spawn starts', async () => {
     const { app, primaryBridgeHarness } = buildApp();

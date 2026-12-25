@@ -643,6 +643,7 @@ export function ScheduledTaskWebhookDialog({
             type="button"
             role="tab"
             aria-selected={tab === 'deliveries'}
+            disabled={busy}
             variant={tab === 'deliveries' ? 'default' : 'ghost'}
             size="sm"
             onClick={() => {
@@ -880,7 +881,7 @@ export function ScheduledTaskWebhookDialog({
                 >
                   {t('scheduledTasks.webhook.filterModeLabel')}
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   <select
                     id="scheduled-task-webhook-filter-mode"
                     value={filterMode}

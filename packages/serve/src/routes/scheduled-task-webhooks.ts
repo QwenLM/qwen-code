@@ -152,14 +152,16 @@ export function registerScheduledTaskWebhookManagementRoutes(
       req: Request,
       res: Response,
       target: ScheduledTaskTarget,
+      deadline: number,
     ) => Promise<void>,
   ): RequestHandler =>
     withTarget(async (req, res, target) => {
+      const deadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
       try {
         await runWithScheduledTaskTarget(target, () =>
           reconcileScheduledTaskWebhooks(target.workspaceCwd),
         );
-        await handler(req, res, target);
+        await handler(req, res, target, deadline);
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
         if (error instanceof ScheduledTaskWebhookStoreError) {
@@ -219,7 +221,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
   app.put(
     `${base}/:id/webhook`,
     mutate(),
-    withManagementTarget(async (req, res, target) => {
+    withManagementTarget(async (req, res, target, deadline) => {
       const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
       if (id.length === 0) {
         res
@@ -227,7 +229,6 @@ export function registerScheduledTaskWebhookManagementRoutes(
           .json({ error: 'Task id is required', code: 'invalid_id' });
         return;
       }
-      const deadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
       await runWithScheduledTaskTarget(target, () =>
         withScheduledTaskWebhookTaskLock(
           target.workspaceCwd,
@@ -311,6 +312,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
             }
 
             const sessionId = task.sessionId ?? null;
+            const latestMap = await loadLatestDeliveriesSafely(target);
             const { record, secretGenerated } =
               await runWithScheduledTaskTarget(target, () =>
                 upsertScheduledTaskWebhookRecord(
@@ -327,7 +329,6 @@ export function registerScheduledTaskWebhookManagementRoutes(
                   { assertCanCommit: target.assertGenerationOpen, deadline },
                 ),
               );
-            const latestMap = await loadLatestDeliveriesSafely(target);
             const workspaceParam =
               typeof req.params['workspace'] === 'string'
                 ? req.params['workspace']
@@ -354,12 +355,12 @@ export function registerScheduledTaskWebhookManagementRoutes(
   app.post(
     `${base}/:id/webhook/rotate-secret`,
     mutate(),
-    withManagementTarget(async (req, res, target) => {
-      const deadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
+    withManagementTarget(async (req, res, target, deadline) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
       const sessionId = task.sessionId ?? null;
+      const latestMap = await loadLatestDeliveriesSafely(target);
       const rotated = await runWithScheduledTaskTarget(target, () =>
         rotateScheduledTaskWebhookRecordSecret(
           target.workspaceCwd,
@@ -376,7 +377,6 @@ export function registerScheduledTaskWebhookManagementRoutes(
         });
         return;
       }
-      const latestMap = await loadLatestDeliveriesSafely(target);
       const workspaceParam =
         typeof req.params['workspace'] === 'string'
           ? req.params['workspace']
@@ -399,8 +399,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
   app.delete(
     `${base}/:id/webhook`,
     mutate(),
-    withManagementTarget(async (req, res, target) => {
-      const deadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
+    withManagementTarget(async (req, res, target, deadline) => {
       const resolved = await resolveTaskForManagement(req, res, target);
       if (!resolved) return;
       const { task } = resolved;
@@ -992,7 +991,7 @@ function registerScheduledTaskWebhookTriggerSurface(
               }
               return {
                 promptText: buildPromptForTask(latest),
-                taskName: latest.name,
+                task: latest,
               };
             };
             let childSessionId: string;

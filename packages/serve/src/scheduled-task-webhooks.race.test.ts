@@ -23,6 +23,8 @@ import {
   appendScheduledTaskWebhookDelivery,
   createWebhookDeliveryRecord,
   deleteScheduledTaskWebhookRecord,
+  findScheduledTaskWebhooksByTaskId,
+  getScheduledTaskWebhookRecord,
   getScheduledTaskWebhookDeliveriesFilePath,
   getScheduledTaskWebhooksFilePath,
   listScheduledTaskWebhookDeliveryRecords,
@@ -276,6 +278,138 @@ describe('scheduled task webhook cleanup races', () => {
         .map((rows) => rows.length)
         .sort(),
     ).toEqual([1, 2]);
+  });
+  it.each(['management', 'trigger', 'deliveries'])(
+    'waits for delete rollback before reading %s',
+    async (reader) => {
+      await seedOwner('a', 'sess-a');
+      const previous = readFileSync(configPath);
+      const lock = `${configPath}.lock`;
+      writeFileSync(lock, `${process.pid}:deleting`);
+      writeFileSync(configPath, JSON.stringify({ version: 1, webhooks: [] }));
+      // Simulate another daemon rolling back on the first lock retry.
+      let restored = false;
+      readHook.intercept = (file) => {
+        if (file === lock && !restored) {
+          restored = true;
+          writeFileSync(configPath, previous);
+          unlinkSync(lock);
+        }
+        return null;
+      };
+      if (reader === 'management') {
+        expect(
+          await getScheduledTaskWebhookRecord(workspace, 'a', 'sess-a'),
+        ).toBeDefined();
+      } else if (reader === 'trigger') {
+        expect(
+          await findScheduledTaskWebhooksByTaskId(workspace, 'a'),
+        ).toHaveLength(1);
+      } else {
+        expect(
+          (
+            await listScheduledTaskWebhookDeliveryRecords(
+              workspace,
+              'a',
+              'sess-a',
+            )
+          ).total,
+        ).toBe(1);
+      }
+    },
+  );
+
+  function exhaustDiskAtMarker(filePath: string) {
+    let full = false;
+    readHook.write = (file) => {
+      if (file === `${filePath}.initialized`) full = true;
+      return full
+        ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+        : null;
+    };
+  }
+
+  it('preserves legacy configuration if the disk stays full after marker failure', async () => {
+    await seedOwner('a', 'sess-a');
+    await fsp.unlink(`${configPath}.initialized`);
+    const previous = await fsp.readFile(configPath, 'utf8');
+    exhaustDiskAtMarker(configPath);
+    await expect(
+      rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a'),
+    ).rejects.toThrow(/marker/);
+    expect(await fsp.readFile(configPath, 'utf8')).toBe(previous);
+  });
+
+  it('keeps both legacy histories after a transient missing read and marker write failure', async () => {
+    await seedOwner('a', 'sess-a');
+    await seedOwner('b', 'sess-b');
+    await fsp.unlink(`${deliveriesPath}.initialized`);
+    const previous = await fsp.readFile(deliveriesPath, 'utf8');
+    let missed = false;
+    readHook.intercept = (file) => {
+      if (file !== deliveriesPath || missed) return null;
+      missed = true;
+      return enoent();
+    };
+    exhaustDiskAtMarker(deliveriesPath);
+    await expect(
+      appendScheduledTaskWebhookDelivery(
+        workspace,
+        'b',
+        'sess-b',
+        deliveryRecord(),
+      ),
+    ).rejects.toThrow(/marker/);
+    expect(missed).toBe(true);
+    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(previous);
+  });
+
+  it('does not rotate if writing the temporary file exhausts the deadline', async () => {
+    await seedOwner('a', 'sess-a');
+    const previous = readFileSync(configPath);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    readHook.write = (file) => {
+      if (file.startsWith(configPath) && file.endsWith('.tmp'))
+        clock.mockReturnValue(now + 1100);
+      return null;
+    };
+    try {
+      await expect(
+        rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a', now, {
+          deadline: now + 1000,
+        }),
+      ).rejects.toThrow(/Timed out/);
+      expect(readFileSync(configPath)).toEqual(previous);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('shares the cleanup deadline with a contended orphan cascade', async () => {
+    await updateCronTasks(workspace, () => [task({ id: 'live' })]);
+    await seedOwner('orphan', 'sess-orphan');
+    const lock = `${configPath}.lock`;
+    const previous = readFileSync(configPath);
+    writeFileSync(lock, `${process.pid}:busy`);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let released = false;
+    readHook.intercept = (file) => {
+      if (file === lock && !released) {
+        released = true;
+        clock.mockReturnValue(now + 1000);
+        unlinkSync(lock);
+      }
+      return null;
+    };
+    try {
+      await reconcileScheduledTaskWebhooks(workspace);
+      expect(released).toBe(true);
+      expect(readFileSync(configPath)).toEqual(previous);
+    } finally {
+      clock.mockRestore();
+    }
   });
   it('aborts a commit when lock ownership is lost before writing', async () => {
     await seedOwner('a', 'sess-a');

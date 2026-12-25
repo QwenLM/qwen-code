@@ -683,7 +683,7 @@ export async function dispatchTaskToFreshSession(
     triggeredAt?: number;
     revalidateBeforePrompt?: () => Promise<{
       promptText: string;
-      taskName?: string;
+      task: DurableCronTask;
     }>;
   },
 ): Promise<string> {
@@ -711,6 +711,7 @@ export async function dispatchTaskToFreshSession(
       );
     }
     const revalidated = await options?.revalidateBeforePrompt?.();
+    const currentTask = revalidated?.task ?? task;
     const effectivePromptText =
       revalidated?.promptText ??
       options?.promptText ??
@@ -726,7 +727,7 @@ export async function dispatchTaskToFreshSession(
     try {
       bridge.updateSessionMetadata(child.sessionId, {
         displayName: scheduledTaskRunSessionName(
-          revalidated?.taskName ?? task.name ?? task.prompt,
+          currentTask.name ?? currentTask.prompt,
           triggeredAt,
         ),
         titleSource: 'auto',
@@ -768,20 +769,20 @@ export async function dispatchTaskToFreshSession(
         (error) => Promise.reject(error),
       ),
     ]);
-    if (task.groupId) {
+    if (currentTask.groupId) {
       try {
         await runWithScheduledTaskTarget(target, () =>
           createSessionOrganizationService(
             target.workspaceCwd,
           ).updateSessionOrganization(child.sessionId, {
-            groupId: task.groupId,
+            groupId: currentTask.groupId,
             color: null,
           }),
         );
         bridge.markSessionCatalogChanged?.();
       } catch (error) {
         writeStderrLine(
-          `qwen serve: scheduled-task session ${child.sessionId} could not be assigned to group ${task.groupId}: ${error instanceof Error ? error.message : String(error)}`,
+          `qwen serve: scheduled-task session ${child.sessionId} could not be assigned to group ${currentTask.groupId}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
