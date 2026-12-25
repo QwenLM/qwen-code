@@ -312,6 +312,7 @@ describe('following a launch on a linked daemon', () => {
       const body =
         sse('accepted', { sessionId: 'child', ...BINDING }) +
         ': keepalive\r\n\r\n' +
+        sse('dispatched', {}) +
         sse('waiting', { waitingForInput: true }) +
         sse('first_turn', { result: 'PONG', stopReason: 'end_turn' }) +
         sse('settled', { status: 'completed' });
@@ -323,6 +324,7 @@ describe('following a launch on a linked daemon', () => {
     expect(error).toBeUndefined();
     expect(events).toEqual([
       { type: 'accepted', sessionId: 'child', ...BINDING },
+      { type: 'dispatched' },
       { type: 'waiting', waitingForInput: true },
       { type: 'first_turn', result: 'PONG', stopReason: 'end_turn' },
       { type: 'settled', status: 'completed' },

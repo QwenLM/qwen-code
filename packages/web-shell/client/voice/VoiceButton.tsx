@@ -42,6 +42,9 @@ const COLLAPSED_BAR_COUNT = 8;
 const NOTICE_TIMEOUT_MS = 2_000;
 const HOLD_THRESHOLD_MS = 250;
 
+// A remount or A → B → A must not join a status read from before cleanup.
+let probeEpoch = 0;
+
 export interface VoiceButtonProps {
   /** Insert the final transcript into the composer (user reviews, then sends). */
   onInsert: (text: string, options?: { focus?: boolean }) => void;
@@ -145,42 +148,31 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     );
     const interimScrollRef = useRef<HTMLSpanElement>(null);
     const features = workspace.capabilities?.features ?? [];
-    const captureSupported = supportsVoiceCapture(target, features);
+    const workspaces = workspace.capabilities?.workspaces;
+    const registered = workspaces?.find((entry) => entry.cwd === target?.cwd);
+    const captureSupported =
+      supportsVoiceCapture(target, features) &&
+      (!workspaces || registered?.trusted === true);
     const settingsVersion =
       target?.sessionId &&
       target.sessionId === connection.sessionId &&
       (!target.cwd || target.cwd === connection.workspaceCwd)
-        ? signals?.settingsVersion
+        ? (signals?.voiceSettingsVersion ?? signals?.settingsVersion)
         : undefined;
     const [localRevision, setLocalRevision] = useState(0);
     const [capabilityRefreshFailed, setCapabilityRefreshFailed] =
       useState(false);
-    const probeCoalesceKey = useMemo(
-      () =>
-        target
-          ? JSON.stringify([
-              target.workspaceKey,
-              settingsVersion ?? null,
-              statusRevision.user,
-              statusRevision.workspace,
-              localRevision,
-            ])
-          : undefined,
-      [
-        localRevision,
-        settingsVersion,
-        statusRevision.user,
-        statusRevision.workspace,
-        target,
-      ],
-    );
     const queryKey = useMemo(
       () =>
         target
           ? JSON.stringify([
               target.workspaceKey,
               target.ownerKey,
-              settingsVersion ?? null,
+              target.streamPath,
+              registered?.id,
+              registered?.workspaceGeneration,
+              sessionKey,
+              settingsVersion,
               statusRevision.user,
               statusRevision.workspace,
               localRevision,
@@ -188,6 +180,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           : undefined,
       [
         localRevision,
+        registered?.id,
+        registered?.workspaceGeneration,
+        sessionKey,
         settingsVersion,
         statusRevision.user,
         statusRevision.workspace,
@@ -195,23 +190,17 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       ],
     );
     const [voiceGate, setVoiceGate] = useState<{
-      queryKey: string | undefined;
+      client: typeof workspace.client;
+      queryKey: string;
       enabled: boolean;
       mode: DaemonVoiceMode;
-      settled: boolean;
-    }>(() => ({
-      queryKey,
-      enabled: false,
-      mode: 'hold',
-      settled: false,
-    }));
+    }>();
     const holdPointerIdRef = useRef<number | null>(null);
     const controlRef = useRef<HTMLButtonElement>(null);
     const holdStartedAtRef = useRef(0);
     const ignoreNextClickRef = useRef(false);
     const targetRef = useRef(target);
     targetRef.current = target;
-    const requestGenerationRef = useRef(0);
     const capabilityRefreshGenerationRef = useRef(0);
     const mountedRef = useRef(false);
 
@@ -224,69 +213,57 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     }, []);
 
     useEffect(() => {
-      const generation = ++requestGenerationRef.current;
       const requestTarget = targetRef.current;
       let current = true;
-      const canProbe = Boolean(
-        requestTarget &&
-          queryKey &&
-          captureSupported &&
-          !capabilityRefreshFailed,
-      );
-      setVoiceGate({
-        queryKey,
-        enabled: false,
-        mode: 'hold',
-        settled: !canProbe,
-      });
-      if (!canProbe || !requestTarget || !queryKey) {
+      setVoiceGate(undefined);
+      if (
+        !captureSupported ||
+        capabilityRefreshFailed ||
+        !requestTarget ||
+        !queryKey
+      ) {
         return undefined;
       }
 
       void loadVoiceStatus(workspace.client, requestTarget, {
         includeModels: false,
-        coalesceKey: probeCoalesceKey,
+        coalesceKey: `${probeEpoch}:${queryKey}`,
       })
         .then((voice) => {
-          if (current && requestGenerationRef.current === generation) {
+          if (current) {
             setVoiceGate({
+              client: workspace.client,
               queryKey,
               enabled: voice.enabled === true,
               mode: voice.mode,
-              settled: true,
             });
           }
         })
         .catch((error: unknown) => {
-          // Keep `settled: false` on transient probe errors so a one-off
-          // transport blip hides the trigger (fail-closed) without wiping an
-          // unreviewed collapsed transcript; only a definitive `enabled: false`
-          // settlement clears `pendingTranscript`.
+          // An unknown status hides the trigger without discarding an
+          // unreviewed transcript as an explicit disable would.
           console.warn('[web-shell] Voice status probe failed:', error);
         });
 
       return () => {
         current = false;
+        probeEpoch++;
       };
-    }, [
-      capabilityRefreshFailed,
-      captureSupported,
-      probeCoalesceKey,
-      queryKey,
-      workspace.client,
-    ]);
+    }, [capabilityRefreshFailed, captureSupported, queryKey, workspace.client]);
 
+    const currentGate =
+      voiceGate !== undefined &&
+      voiceGate.client === workspace.client &&
+      voiceGate.queryKey === queryKey;
     const voiceEnabled =
       captureSupported &&
       !capabilityRefreshFailed &&
-      voiceGate.queryKey === queryKey &&
+      currentGate &&
       voiceGate.enabled;
     const voiceDisabledSettled =
       !captureSupported ||
       capabilityRefreshFailed ||
-      (voiceGate.queryKey === queryKey &&
-        voiceGate.settled &&
-        !voiceGate.enabled);
+      (currentGate && !voiceGate.enabled);
     // Surfaced when a recording finalizes with no transcript (e.g. silence).
     const [hasNoSpeech, setHasNoSpeech] = useState(false);
     const noticeMessage = hasNoSpeech ? t('voice.noSpeech') : undefined;

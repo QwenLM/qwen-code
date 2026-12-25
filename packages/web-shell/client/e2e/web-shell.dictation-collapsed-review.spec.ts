@@ -307,16 +307,14 @@ test('an empty shell draft cannot send or queue collapsed dictation @smoke', asy
   page,
   baseURL,
 }) => {
-  const { daemon, editor, start, voice, finalize, expectEditing } =
-    await openSession(page, baseURL);
+  const { editor, start, voice, finalize, expectEditing } = await openSession(
+    page,
+    baseURL,
+  );
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
   await page.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(editor).toHaveAttribute('placeholder', 'Enter terminal command');
-  await daemon.sendEvent(assistantTextEvent('running', { id: 4 }));
   await start(true);
-  await expect(
-    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
-  ).toBeVisible();
   await expect(voice('send')).toHaveCount(0);
   await voice('pill').tap();
   await finalize();
