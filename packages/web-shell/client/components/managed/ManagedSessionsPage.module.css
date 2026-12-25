@@ -296,7 +296,7 @@
 /* Short portrait with the reattach banner: keep a readable transcript and
    keep the search trigger off the banner by collapsing static workspace
    chrome and the composer hint until there is room again. */
-@media (max-width: 640px) and (orientation: portrait) and (max-height: 640px) {
+@media (max-width: 640px) and (orientation: portrait) and (max-height: 760px) {
   .standalonePane:has([data-web-shell-external-reattach-container])
     .standaloneMetaRow,
   .standalonePane:has([data-web-shell-external-reattach-container])

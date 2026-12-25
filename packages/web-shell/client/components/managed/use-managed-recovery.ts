@@ -67,6 +67,31 @@ interface ActionAvailabilityBlock {
   readonly requestSeq: number;
 }
 
+function withoutConfirmReattach(
+  recovery: ManagedSessionRecovery | undefined,
+): ManagedSessionRecovery | undefined {
+  if (!recovery?.actions?.confirmReattach) return recovery;
+  return {
+    ...recovery,
+    actions: { ...recovery.actions, confirmReattach: false },
+  };
+}
+
+function gateConfirmReattach(
+  recovery: ManagedSessionRecovery | undefined,
+  requestSeq: number | undefined,
+  floor: number,
+): ManagedSessionRecovery | undefined {
+  if (
+    recovery?.actions?.confirmReattach &&
+    requestSeq !== undefined &&
+    requestSeq <= floor
+  ) {
+    return withoutConfirmReattach(recovery);
+  }
+  return recovery;
+}
+
 export function useManagedRecovery(
   provider: ManagedAgentProvider,
   clientId: string,
@@ -75,6 +100,7 @@ export function useManagedRecovery(
   refreshSummary: () => Promise<ManagedAgentSessionSummary | undefined>,
   summaryRequestSeq?: number,
   requestClock?: ManagedRequestClock,
+  turnConflict?: boolean,
 ) {
   const fallbackClockRef = useRef<ManagedRequestClock | null>(null);
   if (!fallbackClockRef.current) {
@@ -128,6 +154,9 @@ export function useManagedRecovery(
     undefined,
   );
   const latestIssuedQuerySeqRef = useRef(0);
+  const confirmActionFloorRef = useRef(0);
+  const turnConflictRef = useRef(turnConflict === true);
+  turnConflictRef.current = turnConflict === true;
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
@@ -143,6 +172,10 @@ export function useManagedRecovery(
     const blockSeq = clock.latest();
     latestAcceptedOrderRef.current = Math.max(
       latestAcceptedOrderRef.current,
+      blockSeq,
+    );
+    confirmActionFloorRef.current = Math.max(
+      confirmActionFloorRef.current,
       blockSeq,
     );
     const block: ActionAvailabilityBlock = {
@@ -165,6 +198,8 @@ export function useManagedRecovery(
     latestAcceptedSourceRef.current = undefined;
     lastAppliedSummaryStampRef.current = undefined;
     latestIssuedQuerySeqRef.current = 0;
+    confirmActionFloorRef.current = 0;
+    turnConflictRef.current = false;
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -333,7 +368,15 @@ export function useManagedRecovery(
       updatedAt: summary.updatedAt,
       lastSequence: summary.lastSequence,
     };
-    const decision = accept(summary.recovery);
+    let recoveryForPublish = gateConfirmReattach(
+      summary.recovery,
+      summaryRequestSeq,
+      confirmActionFloorRef.current,
+    );
+    if (turnConflictRef.current) {
+      recoveryForPublish = withoutConfirmReattach(recoveryForPublish);
+    }
+    const decision = accept(recoveryForPublish);
     if (decision.held) {
       setPending(true);
       publishHeld(decision.value);
@@ -355,6 +398,7 @@ export function useManagedRecovery(
     const api = provider.recovery;
     const abort = lifetime.current;
     if (!api || !sessionId || !abort || abort.signal.aborted) return;
+    if (turnConflictRef.current) return;
     const querySeq = clock.next();
     latestIssuedQuerySeqRef.current = querySeq;
     const startedSummaryRevision = summaryRevisionRef.current;
@@ -398,6 +442,12 @@ export function useManagedRecovery(
       if (queryScope !== 'closed' && querySeq <= latestAcceptedOrderRef.current)
         return;
       const decision = accept(next);
+      if (next.actions?.confirmReattach !== true) {
+        confirmActionFloorRef.current = Math.max(
+          confirmActionFloorRef.current,
+          querySeq,
+        );
+      }
       latestAcceptedOrderRef.current =
         queryScope === 'closed'
           ? Math.max(latestAcceptedOrderRef.current, querySeq)
@@ -406,12 +456,18 @@ export function useManagedRecovery(
       latestAcceptedSourceRef.current = 'query';
       if (decision.held) {
         setPending(true);
-        publishHeld(decision.value);
+        publishHeld(
+          turnConflictRef.current
+            ? withoutConfirmReattach(decision.value)
+            : decision.value,
+        );
         if (block) clearActionBlock();
         return;
       }
       setPending(false);
-      const previous = publish(next);
+      const previous = publish(
+        turnConflictRef.current ? withoutConfirmReattach(next) : next,
+      );
       if (block) clearActionBlock();
       if (
         previous?.state !== next.state ||
@@ -497,6 +553,7 @@ export function useManagedRecovery(
       () => undefined,
     );
     if (abort.signal.aborted || !api) return;
+    if (turnConflictRef.current) return;
     if (
       !hasSummaryRequestSeq &&
       summaryRevisionRef.current !== startedSummaryRevision &&
@@ -560,6 +617,12 @@ export function useManagedRecovery(
         return;
       }
       const decision = accept(next);
+      if (next.actions?.confirmReattach !== true) {
+        confirmActionFloorRef.current = Math.max(
+          confirmActionFloorRef.current,
+          querySeq,
+        );
+      }
       latestAcceptedOrderRef.current =
         queryScope === 'closed'
           ? Math.max(latestAcceptedOrderRef.current, querySeq)
@@ -568,12 +631,16 @@ export function useManagedRecovery(
       latestAcceptedSourceRef.current = 'query';
       if (decision.held) {
         setPending(true);
-        publishHeld(decision.value);
+        publishHeld(
+          turnConflictRef.current
+            ? withoutConfirmReattach(decision.value)
+            : decision.value,
+        );
         if (block) clearActionBlock();
         return;
       }
       setPending(false);
-      publish(next);
+      publish(turnConflictRef.current ? withoutConfirmReattach(next) : next);
       if (block) clearActionBlock();
       if (
         refreshedSummary &&
@@ -606,7 +673,7 @@ export function useManagedRecovery(
       value.reasonCode !== summaryVerdict.reasonCode ||
       value.turnId !== summaryVerdict.turnId);
   const displayedValue =
-    value && actionBlock
+    value && (actionBlock || turnConflictRef.current)
       ? {
           ...value,
           actions: { ...value.actions, confirmReattach: false },

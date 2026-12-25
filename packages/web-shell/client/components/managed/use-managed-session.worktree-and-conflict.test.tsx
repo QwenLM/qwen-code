@@ -166,6 +166,8 @@ describe('useManagedSession worktree and turn conflict', () => {
     });
     let resolveR1!: (value: ManagedAgentSessionSummary) => void;
     let resolveResync!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR4!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR6!: (value: ManagedAgentSessionSummary) => void;
     const getSession = vi
       .fn()
       .mockResolvedValueOnce(turn('t2', 'completed'))
@@ -180,6 +182,19 @@ describe('useManagedSession worktree and turn conflict', () => {
         () =>
           new Promise<ManagedAgentSessionSummary>((resolve) => {
             resolveResync = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR4 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(turn('t2', 'completed'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR6 = resolve;
           }),
       );
     const provider = providerWith(getSession);
@@ -212,16 +227,40 @@ describe('useManagedSession worktree and turn conflict', () => {
     });
 
     await act(async () => {
-      resolveResync(turn('t3', 'running'));
+      resolveResync(turn('t2', 'completed'));
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(latest!.summaryTurnConflict).toBe(false);
     expect(latest!.summary).toMatchObject({
-      activeTurnId: 't3',
-      phase: 'running',
+      activeTurnId: 't2',
+      phase: 'completed',
       capabilities: { canSend: true },
     });
+
+    let r4!: Promise<ManagedAgentSessionSummary | undefined>;
+    act(() => {
+      r4 = latest!.refreshSummary();
+    });
+    await act(async () => {
+      await latest!.refreshSummary();
+    });
+    await act(async () => {
+      resolveR4(turn('t3', 'running'));
+      await r4;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(latest!.summaryTurnConflict).toBe(true);
+    expect(getSession).toHaveBeenCalledTimes(7);
+
+    await act(async () => {
+      resolveR6(turn('t2', 'completed'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(latest!.summaryTurnConflict).toBe(false);
   });
 });

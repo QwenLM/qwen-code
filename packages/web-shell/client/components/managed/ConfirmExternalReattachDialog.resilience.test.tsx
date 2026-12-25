@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedExternalReattachResult,
   ManagedSessionRecovery,
@@ -51,6 +52,7 @@ interface InvalidatingBannerProps {
   readonly onRefreshRecovery: () => Promise<void>;
   readonly onFocusFallback?: () => void;
   readonly onReattachConfirmed?: () => void;
+  readonly onReattachRejected?: () => void;
 }
 
 function InvalidatingBanner({
@@ -61,6 +63,7 @@ function InvalidatingBanner({
   onRefreshRecovery,
   onFocusFallback,
   onReattachConfirmed,
+  onReattachRejected,
 }: InvalidatingBannerProps) {
   const [effective, setEffective] = useState(recovery);
   useEffect(() => {
@@ -85,6 +88,7 @@ function InvalidatingBanner({
         );
         onReattachConfirmed?.();
       }}
+      onReattachRejected={onReattachRejected}
       onFocusFallback={onFocusFallback}
     />
   );
@@ -123,6 +127,7 @@ describe('ManagedExternalReattachBanner resilience', () => {
     onRefreshRecovery?: () => Promise<void>;
     onFocusFallback?: () => void;
     onReattachConfirmed?: () => void;
+    onReattachRejected?: () => void;
   }) {
     const onRefreshRecovery =
       props.onRefreshRecovery ??
@@ -139,6 +144,7 @@ describe('ManagedExternalReattachBanner resilience', () => {
               onRefreshRecovery={onRefreshRecovery}
               onFocusFallback={props.onFocusFallback}
               onReattachConfirmed={props.onReattachConfirmed}
+              onReattachRejected={props.onReattachRejected}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
@@ -585,4 +591,110 @@ describe('ManagedExternalReattachBanner resilience', () => {
     expect(calls[1]?.idempotencyKey).toBe(calls[0]?.idempotencyKey);
     expect('reason' in calls[1]!).toBe(false);
   });
+
+  it('keeps the success notice hidden when the session closes before the confirmation resolves', async () => {
+    let resolveConfirm!: (result: ManagedExternalReattachResult) => void;
+    const onConfirmReattach = vi.fn(
+      () =>
+        new Promise<ManagedExternalReattachResult>((resolve) => {
+          resolveConfirm = resolve;
+        }),
+    );
+    const onRefreshRecovery = vi.fn(() => new Promise<void>(() => undefined));
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    await renderBanner({
+      recovery: makeRecovery({
+        reasonCode: 'session_not_active',
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      resolveConfirm({
+        operationId: 'op-success',
+        sessionId: 'sess-1',
+        workspaceId: 'ws-1',
+        clearedBindingIds: ['b-1'],
+        state: 'reattached',
+        replayed: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-container]'),
+    ).toBeNull();
+  });
+
+  it.each([
+    ['403', new JavaManagedAgentHttpError(403, 'forbidden', 'Forbidden')],
+    ['404', new JavaManagedAgentHttpError(404, 'not_found', 'Not found')],
+    [
+      '409 unavailable',
+      new JavaManagedAgentHttpError(
+        409,
+        'external_owner_recovery_unavailable',
+        'Unavailable',
+      ),
+    ],
+  ])(
+    'invalidates the old action after a non-retryable refusal (%s)',
+    async (_label, error) => {
+      const onConfirmReattach = vi.fn().mockRejectedValue(error);
+      const onRefreshRecovery = vi.fn(() => new Promise<void>(() => undefined));
+      const onReattachRejected = vi.fn();
+      await renderBanner({
+        recovery: makeRecovery(),
+        onConfirmReattach,
+        onRefreshRecovery,
+        onReattachRejected,
+      });
+      await act(async () => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-trigger]',
+          )!
+          .click();
+      });
+      await act(async () => {
+        portalContainer
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-confirm]',
+          )!
+          .click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onReattachRejected).toHaveBeenCalledTimes(1);
+      expect(onRefreshRecovery).toHaveBeenCalledTimes(1);
+    },
+  );
 });

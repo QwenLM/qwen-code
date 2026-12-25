@@ -22,6 +22,7 @@ export interface ManagedExternalReattachBannerProps {
   ) => Promise<ManagedExternalReattachResult>;
   readonly onRefreshRecovery: () => Promise<void>;
   readonly onReattachConfirmed?: () => void;
+  readonly onReattachRejected?: () => void;
   readonly onSessionEnded?: () => void;
   readonly onFocusFallback?: () => void;
   readonly runningTurnKey?: string;
@@ -41,6 +42,7 @@ export function ManagedExternalReattachBanner({
   onConfirmReattach,
   onRefreshRecovery,
   onReattachConfirmed,
+  onReattachRejected,
   onSessionEnded,
   onFocusFallback,
   runningTurnKey,
@@ -69,14 +71,10 @@ export function ManagedExternalReattachBanner({
       onConfirmReattach &&
       recovery?.actions?.confirmReattach === true,
   );
+  const sessionClosed = recovery?.reasonCode === 'session_not_active';
   useEffect(() => {
-    if (canConfirmReattach) setSuccessNotice(undefined);
-  }, [canConfirmReattach]);
-  useEffect(() => {
-    if (recovery?.reasonCode === 'session_not_active') {
-      setSuccessNotice(undefined);
-    }
-  }, [recovery?.reasonCode]);
+    if (canConfirmReattach || sessionClosed) setSuccessNotice(undefined);
+  }, [canConfirmReattach, sessionClosed]);
   useEffect(() => {
     if (
       successNotice &&
@@ -89,6 +87,7 @@ export function ManagedExternalReattachBanner({
   const visibleSuccess =
     successNotice &&
     !canConfirmReattach &&
+    !sessionClosed &&
     successNotice.sessionId === sessionId
       ? successNotice
       : undefined;
@@ -115,8 +114,9 @@ export function ManagedExternalReattachBanner({
   );
 
   const handleConflictRefresh = useCallback(() => {
+    onReattachRejected?.();
     void onRefreshRecovery();
-  }, [onRefreshRecovery]);
+  }, [onReattachRejected, onRefreshRecovery]);
 
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {

@@ -506,6 +506,7 @@ export function useManagedSession(
         acceptedSummaryRequestSeqRef.current = requestSeq;
       }
       summaryTurnConflictRef.current = turnConflict;
+      if (!turnConflict) summaryConflictSignatureRef.current = undefined;
       return { summary, requestSeq, turnConflict };
     },
     [clock, retainSummary],

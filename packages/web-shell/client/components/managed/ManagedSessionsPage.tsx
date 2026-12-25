@@ -720,6 +720,7 @@ function ManagedSessionsContent({
     detail.refreshSummary,
     detail.summaryRequestSeq,
     recoveryRequestClock,
+    detail.summaryTurnConflict,
   );
   const confirmExternalReattach = useMemo(
     () =>
@@ -4146,6 +4147,7 @@ function ManagedSessionsContent({
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
                       onReattachConfirmed={recovery.invalidateActions}
+                      onReattachRejected={recovery.invalidateActions}
                       onSessionEnded={markExternalReattachSessionEnded}
                       onFocusFallback={focusAfterExternalReattach}
                       runningTurnKey={

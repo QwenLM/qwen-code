@@ -50,6 +50,11 @@ async function installRecovery(
     reattach?: boolean;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
+    onRecoveryQuery?: (route: Route) => Promise<boolean> | boolean;
+    onConfirm?: (
+      route: Route,
+      body: Record<string, unknown>,
+    ) => Promise<boolean> | boolean;
   } = {},
 ) {
   const errors: string[] = [];
@@ -235,10 +240,13 @@ async function installRecovery(
       });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
-    if (path.endsWith('/session-recovery/query'))
+    if (path.endsWith('/session-recovery/query')) {
+      if (await options.onRecoveryQuery?.(route)) return;
       return route.fulfill({ json: summary.recovery });
+    }
     if (path.endsWith('/session-recovery/confirm-reattach')) {
       writes.push({ path, body });
+      if (await options.onConfirm?.(route, body)) return;
       if (options.rejectSessionEnded) {
         return route.fulfill({
           status: 409,
@@ -948,5 +956,140 @@ test('request failure stays in the message stream on a narrow English screen', a
   await expectNoExtraErrors(page);
   await capture(page, 'request-error-en-light-narrow-reloaded');
   await retryInMessage(page, scenario);
+  expect(scenario.errors).toEqual([]);
+});
+
+test.describe('reattach layout across the compact portrait breakpoint', () => {
+  test.use({
+    viewport: { width: 360, height: 641 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the success close button clear of search at 360x641 @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+    });
+    await page.addStyleTag({
+      content: '* { font-family: "DejaVu Sans", sans-serif !important; }',
+    });
+    await expectTranscriptReadable(page);
+    await page
+      .locator('textarea[data-web-shell-composer-editor]')
+      .fill('Первая строка\nВторая строка');
+    await page.locator('[data-web-shell-external-reattach-trigger]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    const success = page.locator('[data-web-shell-external-reattach-success]');
+    await expect(success).toBeVisible();
+    await expectTranscriptReadable(page);
+    const closeBox = await success.locator('button').boundingBox();
+    expect(closeBox).not.toBeNull();
+    await page.touchscreen.tap(
+      closeBox!.x + closeBox!.width / 2,
+      closeBox!.y + closeBox!.height / 2,
+    );
+    await expect(success).toHaveCount(0);
+    await expect(page.locator('[data-conversation-search]')).toHaveCount(0);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test.describe('reattach portrait layout at the compact breakpoint boundary', () => {
+  test.use({
+    viewport: { width: 320, height: 650 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps history readable and search clear on both sides of the breakpoint @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+    });
+    await page.addStyleTag({
+      content: '* { font-family: "DejaVu Sans", sans-serif !important; }',
+    });
+    const banner = page.locator('[data-web-shell-external-reattach-container]');
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    const search = page.locator('[data-managed-conversation-search-trigger]');
+    const assertLayout = async (height: number) => {
+      await expectTranscriptReadable(page);
+      const searchBox = await search.boundingBox();
+      const bannerBox = await banner.boundingBox();
+      const triggerBox = await trigger.boundingBox();
+      expect(searchBox).not.toBeNull();
+      expect(bannerBox).not.toBeNull();
+      expect(triggerBox).not.toBeNull();
+      expect(boxesOverlap(searchBox!, bannerBox!)).toBe(false);
+      expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+      const submitBox = await page
+        .locator('[data-web-shell-composer-submit]')
+        .boundingBox();
+      expect(submitBox).not.toBeNull();
+      expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(height);
+    };
+    await assertLayout(650);
+    await page.setViewportSize({ width: 320, height: 761 });
+    await assertLayout(761);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test('keeps a refused confirmation entry hidden after the dialog closes when refresh fails @smoke', async ({
+  page,
+}) => {
+  let rejected = false;
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    onConfirm: async (route) => {
+      rejected = true;
+      await route.fulfill({
+        status: 403,
+        json: { error: { code: 'forbidden', message: 'Forbidden' } },
+      });
+      return true;
+    },
+    onSummaryGet: async (route) => {
+      if (!rejected) return false;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'unavailable' } },
+      });
+      return true;
+    },
+    onRecoveryQuery: async (route) => {
+      if (!rejected) return false;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'unavailable' } },
+      });
+      return true;
+    },
+  });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const dialog = page.locator('[data-web-shell-external-reattach-dialog]');
+  await expect(dialog).toBeVisible();
+  await page.locator('[data-web-shell-external-reattach-confirm]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-error]'),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toHaveCount(0);
+  expect(
+    scenario.writes.filter((write) =>
+      write.path.endsWith('/session-recovery/confirm-reattach'),
+    ),
+  ).toHaveLength(1);
   expect(scenario.errors).toEqual([]);
 });
