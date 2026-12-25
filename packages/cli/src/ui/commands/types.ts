@@ -274,7 +274,8 @@ export interface OpenDialogActionReturn {
     | 'rewind'
     | 'artifacts'
     | 'diff'
-    | 'stats';
+    | 'stats'
+    | 'swarm_board';
 }
 
 /**

@@ -52,9 +52,15 @@ export class BundledSkillLoader implements ICommandLoader {
     try {
       const allSkills = await skillManager.listSkills({ level: 'bundled' });
 
-      // Hide skills whose allowedTools require cron when cron is disabled
+      // Hide skills whose allowedTools require cron when cron is disabled,
+      // and skills served by a dedicated built-in command handler (`swarm`
+      // is owned by `swarmCommand`, which handles feature gating, tool
+      // activation + setTools(), subcommands, and injects the bundled skill).
       const cronEnabled = this.config?.isCronEnabled() ?? false;
       const cronVisible = allSkills.filter((skill) => {
+        if (skill.name.toLowerCase() === 'swarm') {
+          return false;
+        }
         if (
           !cronEnabled &&
           skill.allowedTools?.some((t) => t.startsWith('cron_'))

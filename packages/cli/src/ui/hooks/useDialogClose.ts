@@ -86,6 +86,10 @@ export interface DialogCloseOptions {
   isStatsDialogOpen?: boolean;
   closeStatsDialog?: () => void;
 
+  // Swarm board TUI
+  isSwarmBoardOpen?: boolean;
+  closeSwarmBoard?: () => void;
+
   // Worktree exit dialog (Phase C)
   showWorktreeExitDialog?: boolean;
   closeWorktreeExitDialog?: () => void;
@@ -179,6 +183,11 @@ export function useDialogClose(options: DialogCloseOptions) {
     // the diff-vs-background pair previously matched the wrong way.
     if (options.isStatsDialogOpen && options.closeStatsDialog) {
       options.closeStatsDialog();
+      return true;
+    }
+
+    if (options.isSwarmBoardOpen && options.closeSwarmBoard) {
+      options.closeSwarmBoard();
       return true;
     }
 

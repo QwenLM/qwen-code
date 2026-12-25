@@ -56,6 +56,8 @@ import { SessionPicker } from './SessionPicker.js';
 import { RewindSelector } from './RewindSelector.js';
 import { ArtifactsDialog } from './ArtifactsDialog.js';
 import { DiffDialog } from './DiffDialog.js';
+import { SwarmBoardView } from './SwarmBoardView.js';
+import { ToolConfirmationMessage } from './messages/ToolConfirmationMessage.js';
 import { MemoryDialog } from './MemoryDialog.js';
 import { SkillReviewDialog } from './SkillReviewDialog.js';
 import { Help } from './Help.js';
@@ -627,6 +629,40 @@ export const DialogManager = ({
         width={mainAreaWidth}
         height={listDialogHeight}
         onClose={uiActions.closeArtifactsDialog}
+      />
+    );
+  }
+
+  if (uiState.forwardedSwarmApproval) {
+    const approval = uiState.forwardedSwarmApproval;
+    return (
+      <Box flexDirection="column" width={mainAreaWidth}>
+        <Box paddingX={1}>
+          <Text
+            bold
+            color={approval.teammateColor ?? theme.text.accent}
+          >
+            Swarm Worker Approval · @{approval.teammateName}
+          </Text>
+        </Box>
+        <ToolConfirmationMessage
+          confirmationDetails={approval.details}
+          config={config}
+          isFocused
+          availableTerminalHeight={constrainedDialogHeight}
+          contentWidth={mainAreaWidth}
+        />
+      </Box>
+    );
+  }
+
+  if (uiState.isSwarmBoardOpen && uiActions.closeSwarmBoard) {
+    return (
+      <SwarmBoardView
+        config={config}
+        width={mainAreaWidth}
+        height={listDialogHeight}
+        onClose={uiActions.closeSwarmBoard}
       />
     );
   }

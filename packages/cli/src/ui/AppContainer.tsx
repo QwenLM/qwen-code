@@ -213,6 +213,7 @@ import { useTerminalProgress } from './hooks/useTerminalProgress.js';
 import { useProgramStatus } from './hooks/use-program-status.js';
 import { useFolderTrust } from './hooks/useFolderTrust.js';
 import { useMcpApproval } from './hooks/useMcpApproval.js';
+import { useSwarmApprovals } from './hooks/use-swarm-approvals.js';
 import { useProjectHooksApproval } from './hooks/use-project-hooks-approval.js';
 import { useIdeTrustListener } from './hooks/useIdeTrustListener.js';
 import { type IdeIntegrationNudgeResult } from './IdeIntegrationNudge.js';
@@ -2194,6 +2195,17 @@ export const AppContainer = (props: AppContainerProps) => {
     setIsDiffDialogOpen(false);
   }, []);
 
+  const [isSwarmBoardOpen, setIsSwarmBoardOpen] = useState(false);
+  const openSwarmBoard = useCallback(() => {
+    setIsSwarmBoardOpen(true);
+  }, []);
+  const closeSwarmBoard = useCallback(() => {
+    setIsSwarmBoardOpen(false);
+  }, []);
+
+  const { currentApproval: forwardedSwarmApproval } =
+    useSwarmApprovals(config);
+
   // Skill-review dialog: confirms auto-generated skills before they enter the
   // skill library. This state is populated by the skill-review subscription
   // effect below; the dialog component itself lives in SkillReviewDialog.tsx.
@@ -2336,6 +2348,7 @@ export const AppContainer = (props: AppContainerProps) => {
         openRewindSelectorRef.current(origin),
       openArtifactsDialog,
       openDiffDialog,
+      openSwarmBoard,
       handleResume,
       handleBranch,
       openDeleteDialog,
@@ -2373,6 +2386,7 @@ export const AppContainer = (props: AppContainerProps) => {
       openHelpDialog,
       openArtifactsDialog,
       openDiffDialog,
+      openSwarmBoard,
       config,
     ],
   );
@@ -4520,6 +4534,8 @@ export const AppContainer = (props: AppContainerProps) => {
     isRewindSelectorOpen ||
     isArtifactsDialogOpen ||
     isDiffDialogOpen ||
+    isSwarmBoardOpen ||
+    !!forwardedSwarmApproval ||
     isSkillReviewDialogOpen ||
     bgTasksDialogOpen ||
     showWorktreeExitDialog ||
@@ -4968,6 +4984,8 @@ export const AppContainer = (props: AppContainerProps) => {
     isDiffDialogOpen,
     closeArtifactsDialog,
     closeDiffDialog,
+    isSwarmBoardOpen,
+    closeSwarmBoard,
     isStatsDialogOpen,
     closeStatsDialog,
     showWorktreeExitDialog,
@@ -5082,6 +5100,21 @@ export const AppContainer = (props: AppContainerProps) => {
       if (keyMatchers[Command.TOGGLE_THINKING_EXPANDED](key)) {
         setThoughtExpanded((prev) => !prev);
         refreshStatic();
+        return;
+      }
+
+      // Alt+S: toggle the full-screen 3-pane Swarm board TUI when Swarm is enabled/active.
+      if (
+        key.meta &&
+        !key.ctrl &&
+        !key.paste &&
+        key.name === 's' &&
+        ((config as { isSwarmEnabled?: () => boolean }).isSwarmEnabled?.() ||
+          Boolean(
+            (config as { getSwarmManager?: () => unknown }).getSwarmManager?.(),
+          ))
+      ) {
+        setIsSwarmBoardOpen((prev) => !prev);
         return;
       }
 
@@ -5574,6 +5607,8 @@ export const AppContainer = (props: AppContainerProps) => {
       // Artifact and diff dialogs
       isArtifactsDialogOpen,
       isDiffDialogOpen,
+      isSwarmBoardOpen,
+      forwardedSwarmApproval,
     }),
     [
       isThemeDialogOpen,
@@ -5729,6 +5764,8 @@ export const AppContainer = (props: AppContainerProps) => {
       // Artifact and diff dialogs
       isArtifactsDialogOpen,
       isDiffDialogOpen,
+      isSwarmBoardOpen,
+      forwardedSwarmApproval,
     ],
   );
 
@@ -5831,6 +5868,8 @@ export const AppContainer = (props: AppContainerProps) => {
       openDiffDialog,
       closeArtifactsDialog,
       closeDiffDialog,
+      openSwarmBoard,
+      closeSwarmBoard,
     }),
     [
       openThemeDialog,
@@ -5925,6 +5964,8 @@ export const AppContainer = (props: AppContainerProps) => {
       openDiffDialog,
       closeArtifactsDialog,
       closeDiffDialog,
+      openSwarmBoard,
+      closeSwarmBoard,
     ],
   );
 

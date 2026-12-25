@@ -1,0 +1,771 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import * as fs from 'node:fs/promises';
+import { Box, Text } from 'ink';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type {
+  SwarmBoardMessage,
+  SwarmMemberRecord,
+  SwarmMemberState,
+  SwarmSnapshotResponse,
+} from '@qwen-code/qwen-code-core/agents/swarm/types.js';
+import type { SwarmManager } from '@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js';
+import { readSwarmSnapshot } from '@qwen-code/qwen-code-core/agents/swarm/swarm-store.js';
+import { useKeypress, type Key } from '../hooks/useKeypress.js';
+import { theme } from '../semantic-colors.js';
+import { ICON } from '../constants.js';
+
+export type SwarmBoardPane = 'roster' | 'posts' | 'message';
+export type SwarmMessageMode = 'board' | 'direct';
+
+export interface TranscriptEntry {
+  role: string;
+  text: string;
+  ts?: number;
+}
+
+export interface SwarmBoardData {
+  swarmId: string;
+  title: string;
+  head: number;
+  members: SwarmMemberRecord[];
+  posts: SwarmBoardMessage[];
+}
+
+const STATE_ORDER: Record<SwarmMemberState, number> = {
+  working: 1,
+  waiting: 2,
+  stopped: 3,
+  killed: 4,
+};
+
+export function sortRosterMembers(
+  members: readonly SwarmMemberRecord[],
+): SwarmMemberRecord[] {
+  return [...members].sort((a, b) => {
+    if (a.name === 'coordinator' && b.name !== 'coordinator') return -1;
+    if (b.name === 'coordinator' && a.name !== 'coordinator') return 1;
+    const aApproval = a.awaitingApproval ? 0 : 1;
+    const bApproval = b.awaitingApproval ? 0 : 1;
+    if (aApproval !== bApproval) return aApproval - bApproval;
+    const stateDiff = STATE_ORDER[a.state] - STATE_ORDER[b.state];
+    if (stateDiff !== 0) return stateDiff;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function filterBoardPosts(
+  posts: readonly SwarmBoardMessage[],
+  options: { memberFilter?: string | null; query?: string },
+): SwarmBoardMessage[] {
+  const member = options.memberFilter?.trim().toLowerCase() || '';
+  const query = options.query?.trim().toLowerCase() || '';
+  return posts.filter((post) => {
+    if (member) {
+      const fromMatch = post.agent.toLowerCase() === member;
+      const mentionMatch =
+        post.all || post.mentions.some((m) => m.toLowerCase() === member);
+      if (!fromMatch && !mentionMatch) return false;
+    }
+    if (query) {
+      const haystack = `${post.seq} ${post.agent} ${post.text}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+export function parseTranscriptLines(raw: string): TranscriptEntry[] {
+  const entries: TranscriptEntry[] = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const role =
+        typeof parsed['role'] === 'string'
+          ? parsed['role']
+          : typeof parsed['type'] === 'string'
+            ? parsed['type']
+            : 'event';
+      const ts =
+        typeof parsed['ts'] === 'number'
+          ? parsed['ts']
+          : typeof parsed['timestamp'] === 'number'
+            ? parsed['timestamp']
+            : undefined;
+      let text = '';
+      if (typeof parsed['text'] === 'string') {
+        text = parsed['text'];
+      } else if (typeof parsed['content'] === 'string') {
+        text = parsed['content'];
+      } else if (Array.isArray(parsed['parts'])) {
+        text = parsed['parts']
+          .map((p) =>
+            typeof p === 'object' && p !== null && 'text' in p
+              ? String((p as { text?: unknown }).text ?? '')
+              : '',
+          )
+          .filter(Boolean)
+          .join('\n');
+      } else if (typeof parsed['message'] === 'string') {
+        text = parsed['message'];
+      }
+      if (text.trim()) {
+        entries.push({ role, text: text.trim(), ts });
+      }
+    } catch {
+      // Skip malformed/partial trailing JSONL line
+    }
+  }
+  return entries;
+}
+
+function extractBoardData(
+  snapshot: SwarmSnapshotResponse | null | undefined,
+): SwarmBoardData | null {
+  if (
+    !snapshot ||
+    snapshot.state === 'not_found' ||
+    snapshot.unchanged ||
+    !snapshot.swarm
+  ) {
+    return null;
+  }
+  return {
+    swarmId: snapshot.swarm.swarmId,
+    title: snapshot.swarm.title || snapshot.swarm.swarmId,
+    head: snapshot.head,
+    members: snapshot.members,
+    posts: snapshot.posts,
+  };
+}
+
+function formatTime(ts?: number): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function memberStateBadge(member: SwarmMemberRecord): {
+  symbol: string;
+  color: string;
+  label: string;
+} {
+  if (member.awaitingApproval) {
+    return { symbol: '!', color: theme.status.warning, label: 'approval' };
+  }
+  switch (member.state) {
+    case 'working':
+      return { symbol: '●', color: theme.status.success, label: 'working' };
+    case 'waiting':
+      return { symbol: '○', color: theme.text.accent, label: 'waiting' };
+    case 'stopped':
+      return { symbol: '◌', color: theme.text.secondary, label: 'stopped' };
+    case 'killed':
+      return { symbol: '✕', color: theme.status.error, label: 'retired' };
+    default:
+      return { symbol: '·', color: theme.text.secondary, label: member.state };
+  }
+}
+
+export interface SwarmBoardViewProps {
+  config: Config;
+  width: number;
+  height?: number;
+  onClose: () => void;
+  /** Optional initial snapshot data for tests or preloaded views. */
+  initialData?: SwarmBoardData | null;
+  /** Optional custom post handler override for tests. */
+  onSendBoardPost?: (text: string) => Promise<void>;
+  /** Optional custom direct message handler override for tests. */
+  onSendDirectMessage?: (memberName: string, text: string) => Promise<void>;
+  /** Optional transcript loader override for tests. */
+  loadTranscript?: (member: SwarmMemberRecord) => Promise<TranscriptEntry[]>;
+}
+
+export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
+  config,
+  width,
+  height = 24,
+  onClose,
+  initialData,
+  onSendBoardPost,
+  onSendDirectMessage,
+  loadTranscript,
+}) => {
+  const [data, setData] = useState<SwarmBoardData | null>(initialData ?? null);
+  const [activePane, setActivePane] = useState<SwarmBoardPane>('posts');
+  const [selectedMemberIdx, setSelectedMemberIdx] = useState(0);
+  const [memberFilter, setMemberFilter] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchEditing, setSearchEditing] = useState(false);
+  const [followLatest, setFollowLatest] = useState(true);
+  const [postScrollOffset, setPostScrollOffset] = useState(0);
+  const [messageMode, setMessageMode] = useState<SwarmMessageMode>('board');
+  const [draftText, setDraftText] = useState('');
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [transcriptMember, setTranscriptMember] =
+    useState<SwarmMemberRecord | null>(null);
+  const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>(
+    [],
+  );
+  const [transcriptScrollOffset, setTranscriptScrollOffset] = useState(0);
+
+  const getManager = useCallback((): SwarmManager | null => {
+    const getter = (config as { getSwarmManager?: () => SwarmManager | null })
+      .getSwarmManager;
+    return typeof getter === 'function' ? (getter.call(config) ?? null) : null;
+  }, [config]);
+
+  const refreshSnapshot = useCallback(async () => {
+    const manager = getManager();
+    if (manager) {
+      const snap = await manager.getSnapshot();
+      const extracted = extractBoardData(snap);
+      if (extracted) setData(extracted);
+      return;
+    }
+    try {
+      const snap = await readSwarmSnapshot(config.getSessionId());
+      const extracted = extractBoardData(snap);
+      if (extracted) setData(extracted);
+    } catch {
+      // No persisted swarm available
+    }
+  }, [config, getManager]);
+
+  useEffect(() => {
+    if (initialData !== undefined) return;
+    void refreshSnapshot();
+    const manager = getManager();
+    if (!manager) return;
+    const onUpdated = () => {
+      void refreshSnapshot();
+    };
+    const emitter = manager as {
+      on?: (event: string, listener: () => void) => unknown;
+      off?: (event: string, listener: () => void) => unknown;
+      events?: {
+        on: (event: string, listener: () => void) => unknown;
+        off: (event: string, listener: () => void) => unknown;
+      };
+    };
+    if (typeof emitter.on === 'function' && typeof emitter.off === 'function') {
+      emitter.on('swarm_updated', onUpdated);
+      return () => {
+        emitter.off?.('swarm_updated', onUpdated);
+      };
+    }
+    if (emitter.events) {
+      emitter.events.on('swarm_updated', onUpdated);
+      return () => {
+        emitter.events?.off('swarm_updated', onUpdated);
+      };
+    }
+    return undefined;
+  }, [getManager, initialData, refreshSnapshot]);
+
+  const sortedMembers = useMemo(
+    () => sortRosterMembers(data?.members ?? []),
+    [data?.members],
+  );
+  const clampedMemberIdx = Math.min(
+    selectedMemberIdx,
+    Math.max(0, sortedMembers.length - 1),
+  );
+  const selectedMember = sortedMembers[clampedMemberIdx] ?? null;
+
+  const filteredPosts = useMemo(
+    () =>
+      filterBoardPosts(data?.posts ?? [], {
+        memberFilter,
+        query: searchQuery,
+      }),
+    [data?.posts, memberFilter, searchQuery],
+  );
+
+  const visiblePostRows = Math.max(4, height - 11);
+  const maxPostScroll = Math.max(0, filteredPosts.length - visiblePostRows);
+  const effectivePostScroll = followLatest
+    ? maxPostScroll
+    : Math.min(postScrollOffset, maxPostScroll);
+
+  const openMemberConversation = useCallback(
+    async (member: SwarmMemberRecord) => {
+      setTranscriptMember(member);
+      setTranscriptScrollOffset(0);
+      if (member.name !== 'coordinator' && member.state !== 'killed') {
+        setMessageMode('direct');
+      }
+      if (loadTranscript) {
+        const entries = await loadTranscript(member);
+        setTranscriptEntries(entries);
+        return;
+      }
+      if (member.transcriptPath) {
+        try {
+          const raw = await fs.readFile(member.transcriptPath, 'utf8');
+          setTranscriptEntries(parseTranscriptLines(raw));
+          return;
+        } catch {
+          // Fall back to empty state below
+        }
+      }
+      setTranscriptEntries([]);
+    },
+    [loadTranscript],
+  );
+
+  const submitMessage = useCallback(async () => {
+    const trimmed = draftText.trim();
+    if (!trimmed) return;
+    setDraftText('');
+
+    const directTarget =
+      transcriptMember && transcriptMember.name !== 'coordinator'
+        ? transcriptMember
+        : messageMode === 'direct' &&
+            selectedMember &&
+            selectedMember.name !== 'coordinator'
+          ? selectedMember
+          : null;
+
+    try {
+      if (directTarget) {
+        if (onSendDirectMessage) {
+          await onSendDirectMessage(directTarget.name, trimmed);
+        } else {
+          const manager = getManager();
+          if (!manager) {
+            setStatusNotice('No active live swarm manager for direct chat.');
+            return;
+          }
+          await manager.sendDirectMessage(directTarget.name, trimmed);
+        }
+        setTranscriptEntries((prev) => [
+          ...prev,
+          { role: 'user', text: trimmed, ts: Date.now() },
+        ]);
+        setStatusNotice(
+          `Sent direct message to @${directTarget.name} (private, not posted to board).`,
+        );
+      } else {
+        if (onSendBoardPost) {
+          await onSendBoardPost(trimmed);
+        } else {
+          const manager = getManager();
+          if (!manager) {
+            setStatusNotice('No active live swarm manager to post to board.');
+            return;
+          }
+          await manager.postMessage('coordinator', { text: trimmed });
+        }
+        setStatusNotice('Posted message to public board.');
+        setFollowLatest(true);
+        await refreshSnapshot();
+      }
+    } catch (error) {
+      setStatusNotice(error instanceof Error ? error.message : String(error));
+    }
+  }, [
+    draftText,
+    getManager,
+    messageMode,
+    onSendBoardPost,
+    onSendDirectMessage,
+    refreshSnapshot,
+    selectedMember,
+    transcriptMember,
+  ]);
+
+  const handleKeypress = useCallback(
+    (key: Key) => {
+      if (searchEditing) {
+        if (key.name === 'escape' || key.name === 'return') {
+          setSearchEditing(false);
+          return;
+        }
+        if (key.name === 'backspace' || key.name === 'delete') {
+          setSearchQuery((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (
+          key.sequence &&
+          !key.ctrl &&
+          !key.meta &&
+          key.sequence.length === 1
+        ) {
+          setSearchQuery((prev) => prev + key.sequence);
+        }
+        return;
+      }
+
+      if (key.name === 'escape') {
+        if (transcriptMember) {
+          setTranscriptMember(null);
+          return;
+        }
+        onClose();
+        return;
+      }
+
+      if (key.name === 'tab') {
+        const order: SwarmBoardPane[] = ['roster', 'posts', 'message'];
+        const idx = order.indexOf(activePane);
+        const nextIdx = key.shift
+          ? (idx + order.length - 1) % order.length
+          : (idx + 1) % order.length;
+        setActivePane(order[nextIdx]!);
+        return;
+      }
+
+      if (activePane === 'message') {
+        if (key.name === 'return') {
+          void submitMessage();
+          return;
+        }
+        if (key.name === 'backspace' || key.name === 'delete') {
+          setDraftText((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (key.ctrl && key.name === 'd') {
+          setMessageMode((prev) => (prev === 'board' ? 'direct' : 'board'));
+          return;
+        }
+        if (
+          key.sequence &&
+          !key.ctrl &&
+          !key.meta &&
+          key.sequence.length === 1
+        ) {
+          setDraftText((prev) => prev + key.sequence);
+        }
+        return;
+      }
+
+      if (key.sequence === 'q') {
+        if (transcriptMember) {
+          setTranscriptMember(null);
+        } else {
+          onClose();
+        }
+        return;
+      }
+
+      if (key.sequence === '/') {
+        setSearchEditing(true);
+        return;
+      }
+
+      if (key.sequence === 'r') {
+        void refreshSnapshot();
+        return;
+      }
+
+      if (key.sequence === 'F') {
+        setFollowLatest((prev) => !prev);
+        return;
+      }
+
+      if (key.sequence === 'd') {
+        setMessageMode((prev) => (prev === 'board' ? 'direct' : 'board'));
+        return;
+      }
+
+      if (key.sequence === 'f' && selectedMember) {
+        setMemberFilter((prev) =>
+          prev === selectedMember.name ? null : selectedMember.name,
+        );
+        return;
+      }
+
+      if (key.sequence === 'a') {
+        setMemberFilter(null);
+        setSearchQuery('');
+        return;
+      }
+
+      if (transcriptMember) {
+        if (key.name === 'up' || key.sequence === 'k') {
+          setTranscriptScrollOffset((prev) => Math.max(0, prev - 1));
+        } else if (key.name === 'down' || key.sequence === 'j') {
+          setTranscriptScrollOffset((prev) =>
+            Math.min(
+              Math.max(0, transcriptEntries.length - visiblePostRows),
+              prev + 1,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (activePane === 'roster') {
+        if (key.name === 'up' || key.sequence === 'k') {
+          setSelectedMemberIdx((prev) => Math.max(0, prev - 1));
+        } else if (key.name === 'down' || key.sequence === 'j') {
+          setSelectedMemberIdx((prev) =>
+            Math.min(Math.max(0, sortedMembers.length - 1), prev + 1),
+          );
+        } else if (key.name === 'return' && selectedMember) {
+          void openMemberConversation(selectedMember);
+        }
+        return;
+      }
+
+      if (activePane === 'posts') {
+        if (key.name === 'up' || key.sequence === 'k') {
+          setFollowLatest(false);
+          setPostScrollOffset(Math.max(0, effectivePostScroll - 1));
+        } else if (key.name === 'down' || key.sequence === 'j') {
+          const next = Math.min(maxPostScroll, effectivePostScroll + 1);
+          setPostScrollOffset(next);
+          if (next >= maxPostScroll) setFollowLatest(true);
+        }
+      }
+    },
+    [
+      activePane,
+      effectivePostScroll,
+      maxPostScroll,
+      onClose,
+      openMemberConversation,
+      refreshSnapshot,
+      searchEditing,
+      selectedMember,
+      sortedMembers.length,
+      submitMessage,
+      transcriptEntries.length,
+      transcriptMember,
+      visiblePostRows,
+    ],
+  );
+
+  useKeypress(handleKeypress, { isActive: true });
+
+  const rosterWidth = Math.max(22, Math.min(34, Math.floor(width * 0.3)));
+  const postsWidth = Math.max(30, width - rosterWidth - 4);
+  const visiblePosts = filteredPosts.slice(
+    effectivePostScroll,
+    effectivePostScroll + visiblePostRows,
+  );
+  const visibleTranscript = transcriptEntries.slice(
+    transcriptScrollOffset,
+    transcriptScrollOffset + visiblePostRows,
+  );
+
+  const directRecipient =
+    transcriptMember && transcriptMember.name !== 'coordinator'
+      ? transcriptMember.name
+      : messageMode === 'direct' &&
+          selectedMember &&
+          selectedMember.name !== 'coordinator'
+        ? selectedMember.name
+        : null;
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={theme.border.focused}
+      width={width}
+      paddingX={1}
+    >
+      {/* Header */}
+      <Box justifyContent="space-between" width="100%">
+        <Text bold color={theme.text.accent}>
+          {ICON.DIAMOND} Swarm Board: {data?.title ?? 'No active swarm'} (
+          {data ? `#${data.head} posts` : 'idle'})
+        </Text>
+        <Text color={theme.text.secondary}>
+          {followLatest ? 'Follow: ON' : 'Follow: OFF'}
+          {memberFilter ? ` · Filter: @${memberFilter}` : ''}
+          {searchQuery ? ` · Search: "${searchQuery}"` : ''}
+        </Text>
+      </Box>
+
+      {/* Main 2-column split: Roster (left) + Posts or Member Transcript (right) */}
+      <Box flexDirection="row" width="100%" marginTop={1} gap={1}>
+        {/* Pane 1: Roster */}
+        <Box
+          flexDirection="column"
+          width={rosterWidth}
+          borderStyle="single"
+          borderColor={
+            activePane === 'roster' ? theme.text.accent : theme.border.default
+          }
+          paddingX={1}
+        >
+          <Text bold color={theme.text.primary}>
+            Roster ({sortedMembers.length})
+          </Text>
+          {sortedMembers.length === 0 ? (
+            <Text color={theme.text.secondary}>No members yet</Text>
+          ) : (
+            sortedMembers.map((member, idx) => {
+              const badge = memberStateBadge(member);
+              const isSelected = idx === clampedMemberIdx;
+              const isFiltered = memberFilter === member.name;
+              return (
+                <Box key={member.name} justifyContent="space-between">
+                  <Text
+                    color={isSelected ? theme.text.accent : theme.text.primary}
+                    bold={isSelected}
+                    wrap="truncate-end"
+                  >
+                    {isSelected ? '› ' : '  '}
+                    <Text color={badge.color}>{badge.symbol}</Text>{' '}
+                    {member.name}
+                    {isFiltered ? ' *' : ''}
+                  </Text>
+                  <Text color={theme.text.secondary}>
+                    {badge.label} ({member.postsCount})
+                  </Text>
+                </Box>
+              );
+            })
+          )}
+        </Box>
+
+        {/* Pane 2: Posts or Member Conversation Transcript */}
+        <Box
+          flexDirection="column"
+          width={postsWidth}
+          borderStyle="single"
+          borderColor={
+            activePane === 'posts' ? theme.text.accent : theme.border.default
+          }
+          paddingX={1}
+          flexGrow={1}
+        >
+          {transcriptMember ? (
+            <>
+              <Box justifyContent="space-between">
+                <Text bold color={theme.text.accent}>
+                  Conversation: @{transcriptMember.name} (
+                  {transcriptMember.state}
+                  {transcriptMember.model ? ` · ${transcriptMember.model}` : ''}
+                  )
+                </Text>
+                <Text color={theme.text.secondary}>[Esc back to board]</Text>
+              </Box>
+              {visibleTranscript.length === 0 ? (
+                <Text color={theme.text.secondary}>
+                  No persisted transcript entries yet.
+                </Text>
+              ) : (
+                visibleTranscript.map((entry, idx) => (
+                  <Box key={`${idx}-${entry.ts ?? 0}`} flexDirection="column">
+                    <Text color={theme.text.accent} bold>
+                      [{entry.role}] {formatTime(entry.ts)}
+                    </Text>
+                    <Text color={theme.text.primary} wrap="wrap">
+                      {entry.text}
+                    </Text>
+                  </Box>
+                ))
+              )}
+            </>
+          ) : (
+            <>
+              <Box justifyContent="space-between">
+                <Text bold color={theme.text.primary}>
+                  Posts ({filteredPosts.length}/{data?.head ?? 0})
+                </Text>
+                {searchEditing && (
+                  <Text color={theme.text.accent}>Search: {searchQuery}█</Text>
+                )}
+              </Box>
+              {visiblePosts.length === 0 ? (
+                <Text color={theme.text.secondary}>
+                  No matching board posts.
+                </Text>
+              ) : (
+                visiblePosts.map((post) => {
+                  const targets = post.all
+                    ? '@all'
+                    : post.mentions.length > 0
+                      ? post.mentions.map((m) => `@${m}`).join(' ')
+                      : '';
+                  return (
+                    <Box key={post.seq} flexDirection="column">
+                      <Text>
+                        <Text color={theme.text.secondary}>#{post.seq} </Text>
+                        <Text color={theme.text.accent} bold>
+                          @{post.agent}
+                        </Text>
+                        {targets ? (
+                          <Text color={theme.text.link}> → {targets}</Text>
+                        ) : null}
+                        <Text color={theme.text.secondary}>
+                          {' '}
+                          {formatTime(post.ts)}
+                        </Text>
+                      </Text>
+                      <Text color={theme.text.primary} wrap="wrap">
+                        {post.text}
+                      </Text>
+                    </Box>
+                  );
+                })
+              )}
+            </>
+          )}
+        </Box>
+      </Box>
+
+      {/* Pane 3: Message input */}
+      <Box
+        flexDirection="column"
+        borderStyle="single"
+        borderColor={
+          activePane === 'message' ? theme.text.accent : theme.border.default
+        }
+        paddingX={1}
+        marginTop={1}
+        width="100%"
+      >
+        <Box justifyContent="space-between">
+          <Text
+            bold
+            color={directRecipient ? theme.status.warning : theme.text.accent}
+          >
+            {directRecipient
+              ? `Direct chat → @${directRecipient} (local, not posted to public board)`
+              : 'Public board post (as @coordinator)'}
+          </Text>
+          <Text color={theme.text.secondary}>
+            {activePane === 'message'
+              ? 'Enter send · Ctrl+D toggle direct/board · Tab switch pane'
+              : 'Tab to focus message · d toggle direct/board'}
+          </Text>
+        </Box>
+        <Text color={theme.text.primary}>
+          {'> '}
+          {draftText}
+          {activePane === 'message' ? '█' : ''}
+        </Text>
+      </Box>
+
+      {/* Footer hints */}
+      <Box justifyContent="space-between" width="100%">
+        <Text color={theme.text.secondary}>
+          Tab panes · ↑/↓ navigate · Enter open member · f filter · / search · F
+          follow · d direct · r refresh · Esc close
+        </Text>
+        {statusNotice ? (
+          <Text color={theme.status.success}>{statusNotice}</Text>
+        ) : null}
+      </Box>
+    </Box>
+  );
+};
