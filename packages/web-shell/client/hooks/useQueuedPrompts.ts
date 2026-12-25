@@ -1866,9 +1866,9 @@ export function useQueuedPrompts({
             ({ prompt, text, quotes }) =>
               !prompt.text || textWasRestored || (quotes.length > 0 && !text),
           );
-      const attachmentPrompts = attachmentEntries.map(({ prompt }) => prompt);
+      const attachmentPrompts = planned.map(({ prompt }) => prompt);
       const currentAttachments =
-        explicitEdit && editor.getImages && editor.getFiles
+        editor.getImages && editor.getFiles
           ? { images: editor.getImages(), files: editor.getFiles() }
           : undefined;
       const missingAttachments = takeMissingPromptAttachments(

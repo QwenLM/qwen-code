@@ -2557,8 +2557,8 @@ export function useComposerCore(
     markDraftEdited: markComposerDraftEdited,
     t,
   });
-  const quoteStateRef = useRef(quoteState);
-  quoteStateRef.current = quoteState;
+  const qRef = useRef(quoteState);
+  qRef.current = quoteState;
   const previousAttachmentsEnabledRef = useRef({
     enabled: attachmentsEnabled,
     key: composerDraftStorageKey,
@@ -3180,6 +3180,7 @@ export function useComposerCore(
         restoredInputAnnotationsRef.current,
         pastedImagesRef.current,
         pastedFilesRef.current,
+        qRef.current.replyQuotesRef.current,
         modeVersionRef.current,
       ];
     };
@@ -4617,7 +4618,7 @@ export function useComposerCore(
       setSlashMenu(null);
       composerTagsRef.current = [];
       setComposerTags([]);
-      quoteStateRef.current.clearReplyQuotes(
+      qRef.current.clearReplyQuotes(
         submissionIdentity.draftStorageKey,
         draftAssignment.assignedSessionId
           ? currentIdentity.draftStorageKey
@@ -5716,7 +5717,7 @@ export function useComposerCore(
         adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
     }
-    quoteStateRef.current.switchReplyQuotes(
+    qRef.current.switchReplyQuotes(
       previousDraftIdentity.storageKey,
       composerDraftStorageKey,
       !wasBrowsingHistory && !wasSearchingHistory,
@@ -6571,8 +6572,7 @@ export function useComposerCore(
 
   const setText = useCallback(
     (rawText: string, options?: ComposerTextReplacementOptions) => {
-      const q = quoteStateRef.current;
-      const text = q.prepareRestore(rawText, !shellModeRef.current);
+      const text = qRef.current.prepareRestore(rawText, !shellModeRef.current);
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
@@ -6656,7 +6656,7 @@ export function useComposerCore(
       if (clearTags) {
         composerTagsRef.current = [];
         setComposerTags([]);
-        quoteStateRef.current.clearReplyQuotes();
+        qRef.current.clearReplyQuotes();
         if (persistFileReferencesRef.current) scheduleDraftSaveRef.current();
         if (!clearTextOpt) {
           removeInlineTags();
@@ -7366,7 +7366,7 @@ export function useComposerCore(
   const restoreInputAnnotations = useCallback(
     (inputAnnotations: readonly DaemonInputAnnotation[]) => {
       const incoming =
-        quoteStateRef.current.consumeRestoredAnnotations(inputAnnotations);
+        qRef.current.consumeRestoredAnnotations(inputAnnotations);
       const restored = new Map(
         restoredInputAnnotationsRef.current.map((annotation) => [
           `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`,
