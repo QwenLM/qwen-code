@@ -52,8 +52,27 @@ more request. A single request still times out after 30 seconds, and the dispatc
 grant is valid for 300. A dispatch refused for the whole time is recorded as
 unknown without a status read, because the Worker never received it. Status reads
 outside a waiting Hook, such as those of a drain, keep the 30-second budget.
-Cancelling a Hook that already runs can take as long as the recovery, because the
-cancellation has to reach the same Worker.
+
+Cancelling a Hook that already runs has to reach the same Worker, so it can take
+as long as the recovery. The cancellation does not wait for anything else. It
+ends the repeats of a refused status read and goes out as soon as a request in
+flight is answered. When it is refused for the whole 180 seconds, the Hook is
+recorded as unknown without another status read. When its reply brings the
+result, that result is final. When it gets no answer, the Turn reads the status
+and sends it again if the Hook is still running; the Worker accepts a repeated
+cancellation. After the Worker confirms that it is stopping the Hook, status
+reads use the full budget again.
+
+A status read can also end without an answer: the connection breaks, no reply
+comes in time, a proxy answers with an error page, or the Broker reports a 5xx
+error of its own or of its call to the Worker. That proves nothing about the
+Hook, and a read is safe to repeat. The Turn therefore asks again every 100 ms,
+as it does for a running Hook, until it has had no answer for 180 seconds. A
+cancellation without an answer is repeated in the same way. The Turn still stops
+at once when the Worker does not know the Hook or the Broker refuses with a 4xx
+code, for example after the Runtime was lost. A dispatch without an answer is
+never repeated. The one status read that a drain or a later Turn makes for an
+unsettled Hook is not repeated either; the next one corrects its record.
 
 ## Verification
 
@@ -66,9 +85,13 @@ same replica and on another one: neither reaches the Worker, and each runs once
 when it is repeated after the recovery. Cancel a Hook between two repeats: it
 never reaches the Worker. Lose a Broker during a recovery and let a Hook
 dispatch, a status read, and a cancellation each meet its claim: the Hook runs
-once, and the Turn continues when the claim lapses. In the Hangzhou acceptance
-run, verify exact file bytes, the original Turn's terminal event, and Session
-cleanup.
+once, and the Turn continues when the claim lapses. Cancel a running Hook while
+its status read is refused: the cancellation goes out at once. Refuse the
+cancellation to the last, lose its reply, and lose the Broker right after it
+confirmed: the first ends as unknown without a status read, the second is sent
+again, and the third keeps the confirmed result. Lose the reply to a status read:
+the Hook runs once and the Turn continues. In the Hangzhou acceptance run,
+verify exact file bytes, the original Turn's terminal event, and Session cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes
 

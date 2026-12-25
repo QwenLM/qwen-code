@@ -18,6 +18,7 @@ import {
 } from '../../ui/dialog';
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
+import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 import {
   formatWorkerGatewayError,
   useComputeNodesMessages,
@@ -34,6 +35,7 @@ export interface WorkerWorkspaceBindDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly node: WorkerGatewayNode | null;
+  readonly fromWizard?: boolean;
   readonly client: WorkerGatewayClient;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
@@ -42,7 +44,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   HTMLDivElement,
   WorkerWorkspaceBindDialogProps
 >(function WorkerWorkspaceBindDialog(
-  { open, onOpenChange, node, client, onWorkspaceCreated },
+  { open, onOpenChange, node, client, onWorkspaceCreated, fromWizard },
   ref,
 ) {
   const copy = useComputeNodesMessages();
@@ -161,7 +163,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
 
   const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!node || !cleanTargetPath) return;
+    if (
+      !node ||
+      !cleanTargetPath ||
+      createBusy ||
+      (fromWizard && (!probeAllowed || createdWorkspace))
+    )
+      return;
     const requestNodeId = node.nodeId;
     const requestPath = activeProbe?.canonicalPath ?? cleanTargetPath;
     setCreateBusy(true);
@@ -206,16 +214,24 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         ? 'not_a_directory'
         : 'local_policy_denied');
 
+  const handleOpenChange = (next: boolean) => {
+    if (!next && createBusy) return;
+    onOpenChange(next);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         ref={ref}
         data-testid="worker-workspace-bind-dialog"
         className="sm:max-w-lg"
       >
-        <form onSubmit={(event) => void handleCreate(event)}>
+        <form
+          className="min-w-0"
+          onSubmit={(event) => void handleCreate(event)}
+        >
           <DialogHeader>
-            <DialogTitle>
+            <DialogTitle className="break-all pr-6">
               {copy.workspaceBindTitle(node?.displayName ?? node?.nodeId ?? '')}
             </DialogTitle>
             <DialogDescription>
@@ -223,7 +239,8 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </DialogDescription>
           </DialogHeader>
 
-          <div className="my-3 space-y-3">
+          <div className="my-3 min-w-0 space-y-3">
+            {fromWizard && <WorkerRegistrationSteps step={3} />}
             {node && node.allowedRoots.length > 0 && (
               <div className="space-y-1">
                 <p className="text-xs text-muted-foreground">
@@ -368,7 +385,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </Button>
             <Button
               type="submit"
-              disabled={createBusy || !node || !targetPath.trim()}
+              disabled={
+                createBusy ||
+                !node ||
+                !targetPath.trim() ||
+                (fromWizard && (!probeAllowed || !!createdWorkspace))
+              }
             >
               {createBusy ? copy.workspaceCreating : copy.workspaceCreate}
             </Button>

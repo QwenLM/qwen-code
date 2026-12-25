@@ -236,6 +236,11 @@ import {
   settleCancelledHookTurn,
   settleProjectablePromptId,
 } from './turn-cancellation.js';
+import {
+  parkedOnRuntime,
+  savedToolResults,
+  startHostedToolRecovery,
+} from './tool-recovery.js';
 import { hostedOriginalPromptText, startHostedRecoveredTurn } from './turn.js';
 import {
   hasUnsettledInput,
@@ -1883,6 +1888,18 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_session_closing');
           return;
         }
+        // Every pending execution reads known, so the cancel this load answers
+        // may settle the parked Turn past the block its live run left behind.
+        if (
+          parked &&
+          (recovery?.phase === 'await_runtime' ||
+            recovery?.phase === 'results_ready') &&
+          body?.['cancellationTakeover'] === true &&
+          resident.recoveredTurn === parked &&
+          !resident.cleanupBlocked &&
+          !resident.managed.authority.writesStopped
+        )
+          resident.recoveryCancelPromptId = parked;
         // A marker whose parked Turn left the unsettled set has no route left
         // to discharge it, so this answer discharges it — the drive redrive's
         // restatement does the same.
@@ -2941,6 +2958,21 @@ export function registerHostedSessionOpenRoutes({
         hostedApprovalResumeShapeRefusal(session, brokerOptions) === undefined;
       const hooksNativeTakeover =
         takeoverFlags && !lifecycle && hooksNativePark;
+      // A tool of the dead Harness was running: its execution is settled
+      // under its own id, and the Hook resume below takes over from there.
+      const hooksToolPark =
+        !!session.hooks &&
+        !session.publication &&
+        !lifecycle &&
+        !pendingContinuation &&
+        brokerOptions !== undefined &&
+        unsettled !== undefined &&
+        (await parkedOnRuntime(managed, unsettled));
+      const hooksToolTakeover =
+        hooksToolPark &&
+        driveRecovery &&
+        !passiveRecovery &&
+        body?.['cancellationTakeover'] !== true;
       // A parked command-step or Hooks native round must never be answered by
       // a cold load: answering writes a durable tool_result for one of the
       // plan's own calls, which permanently destroys the continuation. Both
@@ -3032,6 +3064,7 @@ export function registerHostedSessionOpenRoutes({
           ? (takeover ||
               extensionsCommandStepTakeover ||
               hooksNativeTakeover ||
+              hooksToolTakeover ||
               typeof cancellationPromptId === 'string') &&
             unsettled !== undefined
             ? fileHistory.pendingTurn === unsettled
@@ -3471,6 +3504,7 @@ export function registerHostedSessionOpenRoutes({
           }
         }
       } else if (
+        !hooksToolTakeover &&
         !lifecycle &&
         restore.recoveryStatus === 'ok' &&
         (session.publication || session.hooks || fileHistory) &&
@@ -3530,33 +3564,15 @@ export function registerHostedSessionOpenRoutes({
           (item) => item.type === 'assistant',
         );
         const tail = current.slice(lastAssistant + 1);
-        const user = current.find((item) => item.type === 'user');
-        const prompt = user?.message?.parts
-          ?.filter((part) => typeof part.text === 'string')
-          .map((part) => part.text)
-          .join('\n');
-        const parts = tail.flatMap((item) => item.message?.parts ?? []);
-        if (
-          promptId &&
-          authorization.status === 'runnable' &&
-          authorization.checkpoint.continuation.phase === 'results_ready' &&
-          authorization.checkpoint.tools?.items.every(
-            (item) => item.state === 'settled',
-          ) &&
-          lastAssistant >= 0 &&
-          tail.length > 0 &&
-          tail.every((item) => item.type === 'tool_result') &&
-          typeof prompt === 'string' &&
-          prompt.length > 0 &&
-          parts.length > 0 &&
-          (!fileHistory ||
-            (await canSettleHostedFileHistory(managed, {
-              ...fileHistory,
-              pendingTurn: promptId,
-              pendingMessageId: current[lastAssistant].uuid,
-            })) === null)
-        )
-          resume = { promptId, text: prompt, parts };
+        if (promptId)
+          resume =
+            (await savedToolResults(
+              managed,
+              promptId,
+              authorization,
+              current,
+              fileHistory,
+            )) ?? resume;
         if (
           promptId &&
           authorization.status === 'runnable' &&
@@ -3590,7 +3606,11 @@ export function registerHostedSessionOpenRoutes({
           !settlePromptId &&
           // A Hooks Session otherwise recovers through this load, but only a
           // takeover may resume a parked command step or native batch (R9-1).
-          (!session.hooks || continuationPark) &&
+          (!session.hooks ||
+            continuationPark ||
+            (hooksToolPark &&
+              !hooksToolTakeover &&
+              body?.['cancellationTakeover'] !== true)) &&
           !recovery &&
           !inapplicableAnswer)
       ) {
@@ -3644,7 +3664,8 @@ export function registerHostedSessionOpenRoutes({
         !resume &&
         !settlePromptId &&
         !recovery &&
-        !inapplicableAnswer
+        !inapplicableAnswer &&
+        !hooksToolTakeover
       )
         session.blocked = true;
       if (unsettled && takeoverFlags)
@@ -3660,6 +3681,15 @@ export function registerHostedSessionOpenRoutes({
           resumeApproval,
           resumeModel,
           body?.['cancellationTakeover'] === true,
+        );
+      else if (hooksToolTakeover)
+        startHostedToolRecovery(
+          session,
+          sessionId,
+          cwd,
+          unsettled!,
+          brokerOptions!,
+          fileHistory,
         );
       const deliveryRecoveryLane = session.backgroundLane ?? session.shell;
       // A resumed approval can share its park with a background hold. Restore

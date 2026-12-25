@@ -51,7 +51,6 @@ import {
   hostedRuntimeSessionId,
   type HostedWorkspaceBrokerOptions,
 } from '../hosted-workspace-broker.js';
-import { isHostedWorkspacePublicShellProfile } from '../hosted-workspace-profiles.js';
 import { compressionBusy } from './lifecycle-routes.js';
 import {
   type HostedRuntimeOwnership,
@@ -62,6 +61,7 @@ import {
 import type {
   HostedHarnessSessionOptions,
   HostedSession,
+  HostedStepBoundary,
   HostedSessionOpenings,
   HostedSuspensionStats,
 } from './session-state.js';
@@ -75,12 +75,19 @@ import {
   wakeDispatchOwnsInput,
 } from './wake-recovery.js';
 
+// MCP configurations own their Runtime: closing their owner settles it.
+const heldTurnLease = ({ mcp, runtimeLeaseHeld }: HostedSession): boolean =>
+  runtimeLeaseHeld !== undefined &&
+  !(
+    mcp &&
+    runtimeLeaseHeld.runtimeSessionId !==
+      hostedRuntimeSessionId(runtimeLeaseHeld.promptId)
+  );
+
 const heldWork = (session: HostedSession): number =>
   Number(Boolean(session.automations?.hasPendingGateReleases)) +
-  Number(Boolean(session.shell?.publisher)) +
-  Number(Boolean(session.backgroundLane?.publisher)) +
   session.heldRuntimeTurns.size +
-  Number(Boolean(session.runtimeLeaseHeld)) +
+  Number(heldTurnLease(session)) +
   [...(session.shell?.monitorLoops?.values() ?? [])].length +
   [...(session.backgroundLane?.monitorLoops?.values() ?? [])].length +
   ['child_run', 'monitor_run'].reduce(
@@ -98,6 +105,8 @@ const heldWork = (session: HostedSession): number =>
 export const heldResources = (session: HostedSession): number =>
   Number(Boolean(session.hooks)) +
   Number(Boolean(session.mcp)) +
+  Number(Boolean(session.shell?.publisher)) +
+  Number(Boolean(session.backgroundLane?.publisher)) +
   heldWork(session);
 
 // The owners themselves are closed by a suspension or a drain release; only
@@ -105,10 +114,7 @@ export const heldResources = (session: HostedSession): number =>
 const ownersBusy = (session: HostedSession): boolean =>
   (session.mcp?.hasPendingOperations() ?? false) ||
   (session.mcp?.hasUnsettledConfigurations ?? false) ||
-  (session.hooks?.hasPendingOperations ?? false) ||
-  (session.mcp !== undefined &&
-    isHostedWorkspacePublicShellProfile(session.toolProfile) &&
-    session.lifecycleProtocolVersion !== 2);
+  (session.hooks?.hasPendingOperations ?? false);
 
 export type HostedSessionSuspension = ReturnType<
   typeof createHostedSessionSuspension
@@ -217,6 +223,8 @@ export function createHostedSessionSuspension({
           // Closing an owner can commit records, so the writer must still renew.
           await session.hooks?.close({ terminal: false });
           await session.mcp?.suspend();
+          await session.shell?.publisher?.close();
+          await session.backgroundLane?.publisher?.close();
           await session.stores!.quiesceOwnership(session.placement!);
           release.proof = await session.managed.prepareOwnershipRelease();
         }
@@ -300,6 +308,7 @@ export function createHostedSessionSuspension({
     if (!session) return;
     const suspension = suspensionFor(sessionId);
     session.suspension = suspension;
+    session.handOverStep = (step) => attemptSuspend(sessionId, step);
     const onTimeout = () => {
       // Tie the fire to the entry that armed it. A dropped entry's timer stays
       // armed, and attemptSuspend re-resolves both actors by id: without this
@@ -341,7 +350,11 @@ export function createHostedSessionSuspension({
   };
 
   interface ActionParkCandidate {
-    readonly registration: HostedActionParkRegistration;
+    /** Whether the Turn still waits where this candidate was read. */
+    readonly held: () => boolean;
+    readonly freeze: () => boolean;
+    /** Set for a Turn at a step boundary: it needs a dispatch, not an answer. */
+    readonly step?: true;
     readonly promptId: string;
     readonly wakeAt: number;
     readonly approvalRevision?: number;
@@ -443,7 +456,9 @@ export function createHostedSessionSuspension({
     }
     const deadline = accepted.payload['deadline'];
     return {
-      registration,
+      held: () =>
+        hostedActionParkRegistration(session.managed) === registration,
+      freeze: () => registration.freeze(),
       promptId: registration.promptId,
       wakeAt:
         typeof deadline === 'number'
@@ -455,6 +470,56 @@ export function createHostedSessionSuspension({
         registration.promptId,
       )),
       wakeOwned,
+    };
+  };
+
+  // Undefined keeps the Turn here: it goes on and is asked again after its
+  // next step.
+  const stepParkCandidate = async (
+    session: HostedSession,
+    step: HostedStepBoundary,
+  ): Promise<ActionParkCandidate | undefined> => {
+    if (
+      !step.held() ||
+      session.active?.promptId !== step.promptId ||
+      session.placement === undefined ||
+      // The control plane learns of the hand-over from the pushed end marker.
+      !session.eventIngests?.has(step.promptId) ||
+      session.stores?.supportsStepHandOver?.() !== true
+    )
+      return undefined;
+    const unsettled = unsettledInputs(session);
+    if (unsettled.size !== 1 || !unsettled.has(step.promptId)) return undefined;
+    const { authority } = session.managed;
+    const accepted = authority
+      .eventsInSequenceRange(1, authority.committedSequence)
+      .find(
+        (event) =>
+          event.kind === 'input.accepted' &&
+          event.payload['turnId'] === step.promptId,
+      );
+    if (!accepted || isWakeOwnedInput(accepted)) return undefined;
+    const authorization = await authority.harnessRunAuthorization();
+    if (
+      authorization.status !== 'runnable' ||
+      authorization.checkpoint.identity.promptId !== step.promptId ||
+      authorization.checkpoint.continuation.phase !== 'results_ready' ||
+      !authorization.checkpoint.tools?.items.every(
+        (item) => item.state === 'settled',
+      )
+    )
+      return undefined;
+    return {
+      held: step.held,
+      freeze: step.freeze,
+      step: true,
+      promptId: step.promptId,
+      wakeAt: 0,
+      cleanupExempt: !(await hasHostedCleanupDebtExcluding(
+        session.managed,
+        step.promptId,
+      )),
+      wakeOwned: false,
     };
   };
 
@@ -555,7 +620,10 @@ export function createHostedSessionSuspension({
     }
   };
 
-  const attemptSuspend = async (sessionId: string): Promise<void> => {
+  const attemptSuspend = async (
+    sessionId: string,
+    step?: HostedStepBoundary,
+  ): Promise<void> => {
     const session = sessions.get(sessionId);
     const suspension = suspensions.get(sessionId);
     if (!session || !suspension) return;
@@ -602,7 +670,10 @@ export function createHostedSessionSuspension({
       pendingInputs: async () => {
         // Derived inside the attempt so a failed read reverts and rearms;
         // the pass under the gate re-reads the approval selection (§4.1).
-        if (!marked) {
+        if (step) {
+          actionPark = await stepParkCandidate(session, step);
+          if (!actionPark) return true;
+        } else if (!marked) {
           const candidate = await actionParkCandidate(session);
           if (typeof candidate === 'string') {
             // Each wait counts once, under the first reason that kept it
@@ -617,10 +688,7 @@ export function createHostedSessionSuspension({
           } else actionPark = candidate;
         } else if (actionPark) {
           const current = await actionParkCandidate(session);
-          if (
-            typeof current === 'string' ||
-            current?.registration !== actionPark.registration
-          )
+          if (!current || typeof current === 'string' || !actionPark.held())
             return true;
           actionPark = current;
         }
@@ -631,13 +699,15 @@ export function createHostedSessionSuspension({
         );
         const park = actionPark;
         if (park) {
-          const certificateLost = await refreshBackgroundCertificate();
+          // Background work keeps a Turn at a step boundary here: without the
+          // certificate, the live-work check below refuses it.
+          const certificateLost =
+            !park.step && (await refreshBackgroundCertificate());
           const blocked =
             (backgroundCertified &&
               session.stores?.supportsBackgroundActionParking?.() !== true) ||
             certificateLost ||
-            hostedActionParkRegistration(session.managed) !==
-              park.registration ||
+            !park.held() ||
             pending.some((input) => input.turnId !== park.promptId);
           // A Monitor may exit after emitting this wake. Its terminal no longer
           // certifies a background hold, but the originating Runtime still needs
@@ -673,7 +743,8 @@ export function createHostedSessionSuspension({
           session.ownershipRelease !== undefined ||
           session.lifecycle !== undefined ||
           session.mcpClosing === true ||
-          instance?.accepting === false
+          // A drain releases idle owners itself, but not a Turn between steps.
+          (instance?.accepting === false && !step)
         ) {
           suspensionStats.eligibilityFailures += 1;
           return false;
@@ -692,11 +763,7 @@ export function createHostedSessionSuspension({
         if (!park) return true;
         // A poll or resolution in flight refuses the freeze; the attempt
         // reverts and the next idle period tries again.
-        if (
-          hostedActionParkRegistration(session.managed) !== park.registration ||
-          !park.registration.freeze()
-        )
-          return false;
+        if (!park.held() || !park.freeze()) return false;
         // The frozen Turn's promise never settles to end its own span.
         endInteractionSpan('ok', { promptId: park.promptId });
         if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
@@ -806,14 +873,20 @@ export function createHostedSessionSuspension({
                 pending: actionPark.wakeOwned,
                 dueAt: actionPark.wakeOwned ? actionPark.wakeAt : 0,
                 ...(backgroundCertified ? { backgroundHeld: true } : {}),
-                parkedTurn: {
-                  promptId: actionPark.promptId,
-                  wakeAt: actionPark.wakeAt,
-                  ...(actionPark.approvalRevision === undefined
-                    ? {}
-                    : { approvalRevision: actionPark.approvalRevision }),
-                  ...(actionPark.wakeOwned ? { owner: 'wake' as const } : {}),
-                },
+                ...(actionPark.step
+                  ? {}
+                  : {
+                      parkedTurn: {
+                        promptId: actionPark.promptId,
+                        wakeAt: actionPark.wakeAt,
+                        ...(actionPark.approvalRevision === undefined
+                          ? {}
+                          : { approvalRevision: actionPark.approvalRevision }),
+                        ...(actionPark.wakeOwned
+                          ? { owner: 'wake' as const }
+                          : {}),
+                      },
+                    }),
               };
             } else if (session.stores?.supportsWakeDispatch?.()) {
               const { first, earliestDeferred } = pickWakeInputs(
@@ -839,7 +912,9 @@ export function createHostedSessionSuspension({
           // The park marker rides the sealed incarnation, which the
           // placement release below fences.
           if (actionPark)
-            await session.eventIngests?.get(actionPark.promptId)?.park();
+            await session.eventIngests
+              ?.get(actionPark.promptId)
+              ?.park(actionPark.step ? 'handed_over' : 'parked');
           if (placement !== undefined) {
             const release = session.ownershipRelease!;
             release.proof ??= session.managed.authority.commitProof;
@@ -890,7 +965,9 @@ export function createHostedSessionSuspension({
       if (suspensions.get(sessionId) === suspension && !sessions.has(sessionId))
         dropSuspension(sessionId);
       writeStderrLineSafe(
-        `qwen serve: Hosted Session ${sessionId} suspended idle.`,
+        step
+          ? `qwen serve: Hosted Session ${sessionId} handed over Turn ${step.promptId} after a step.`
+          : `qwen serve: Hosted Session ${sessionId} suspended idle.`,
       );
     } else if (outcome === 'reverted') {
       suspensionStats.revertedAttempts += 1;

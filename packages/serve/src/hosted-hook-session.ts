@@ -66,6 +66,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
+  isBrokerOutage,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -259,7 +260,8 @@ const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
  * How long a Turn repeats a Hook control that the Broker refuses over a held
  * claim. A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s,
  * the next recovery may take four times as long, and the last attempt needs its
- * own 30 s. The dispatch grant below outlives all of it.
+ * own 30 s. The dispatch grant below outlives all of it. A Turn also waits this
+ * long, counted from the last answer, for a Hook that nobody answers for.
  */
 const HOOK_CLAIM_WAIT_MS = 180_000;
 
@@ -498,6 +500,15 @@ function cancelledResult(): ManagedHookResult {
     },
   };
 }
+
+/**
+ * Marks an unknown outcome that the Worker did not report. A `refused` control
+ * never reached it, and one that went `unanswered` may have.
+ */
+type HookLookup = ManagedHookOperationView & {
+  readonly refused?: boolean;
+  readonly unanswered?: boolean;
+};
 
 function executionUnavailable(response: ManagedHookOperationView): boolean {
   return (
@@ -1863,7 +1874,16 @@ export class HostedHookSession {
       return cancelledResult();
     };
     const perform = async (): Promise<ManagedHookResult> => {
-      let response: ManagedHookOperationView;
+      let response: HookLookup;
+      let cancelled = false;
+      // A due cancel cuts the repeats of a refused status read short.
+      const observe = () =>
+        this.lookup(
+          record,
+          false,
+          HOOK_CLAIM_WAIT_MS,
+          cancelled ? undefined : executionSignal,
+        );
       if (record.run.execution === 'intent') {
         if (
           executionSignal.aborted ||
@@ -2016,20 +2036,31 @@ export class HostedHookSession {
             // The Worker cannot know a Hook that was refused to the last.
             response = refused
               ? { operationId: id, state: 'outcome_unknown' }
-              : await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
+              : await observe();
           }
         }
-      } else response = await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
-      if (response.state === 'running') admit!();
+      } else response = await observe();
       const deadline = Date.now() + 660_000;
-      let cancelled = false;
-      while (response.state === 'running' && Date.now() < deadline) {
+      let answeredAt = Date.now();
+      while (
+        (response.state === 'running' ||
+          (response.unanswered &&
+            Date.now() - answeredAt < HOOK_CLAIM_WAIT_MS) ||
+          (response.refused && executionSignal.aborted && !cancelled)) &&
+        Date.now() < deadline
+      ) {
+        if (response.state === 'running') {
+          admit!();
+          answeredAt = Date.now();
+        }
         if (executionSignal.aborted && !cancelled) {
-          cancelled = true;
           response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
+          if (response.state === 'settled' || response.refused) break;
+          // An unanswered cancel may never have arrived, so it is due again.
+          cancelled = response.state === 'running';
         }
         await delay(100);
-        response = await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
+        response = await observe();
       }
       if (executionUnavailable(response)) {
         await this.commit('hook_execution', id, {
@@ -2189,7 +2220,8 @@ export class HostedHookSession {
     record: HookExecution,
     cancel = false,
     budgetMs?: number,
-  ): Promise<ManagedHookOperationView> {
+    retrySignal?: AbortSignal,
+  ): Promise<HookLookup> {
     // Only a Prompt Hook has no Runtime. It ran inside the Harness that wrote
     // this record; once another one owns the Session, its result can never be
     // saved, so a cancellation may settle it.
@@ -2221,7 +2253,7 @@ export class HostedHookSession {
     };
     try {
       try {
-        return await broker.hookControl(operation, budgetMs);
+        return await broker.hookControl(operation, budgetMs, retrySignal);
       } catch (cause) {
         if (
           !(cause instanceof HostedWorkspaceBrokerRejection) ||
@@ -2229,10 +2261,15 @@ export class HostedHookSession {
         )
           throw cause;
         broker = await this.executionBroker(record, true);
-        return await broker.hookControl(operation, budgetMs);
+        return await broker.hookControl(operation, budgetMs, retrySignal);
       }
-    } catch {
-      return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
+    } catch (cause) {
+      return {
+        operationId: record.hookExecutionId,
+        state: 'outcome_unknown',
+        refused: isBrokerContention(cause),
+        unanswered: isBrokerOutage(cause),
+      };
     }
   }
 

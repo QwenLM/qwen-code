@@ -5,7 +5,7 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
@@ -30,9 +30,50 @@ import {
 import {
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
+  hasWindowsEnrollShellSpecials,
+  isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
   type WorkerGatewayClient,
+  type WorkerGatewayNode,
 } from './worker-gateway-client';
+import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
+
+const PAIRING_STATUS_POLL_INTERVAL_MS = 2_500;
+const PAIRING_STATUS_REQUEST_TIMEOUT_MS = 10_000;
+
+function hasControlCharacters(value: string) {
+  return Array.from(value).some((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  });
+}
+
+function validGateway(value: string) {
+  if (
+    hasControlCharacters(value) ||
+    value.includes('?') ||
+    value.includes('#')
+  ) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return (
+      !url.username &&
+      !url.password &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' &&
+          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function validRootPath(value: string) {
+  if (hasControlCharacters(value)) return false;
+  return /^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/])[^\r\n]+$/i.test(value);
+}
 
 export interface WorkerPairingDialogProps {
   readonly open: boolean;
@@ -40,19 +81,24 @@ export interface WorkerPairingDialogProps {
   readonly client: WorkerGatewayClient;
   readonly gatewayOrigin?: string;
   readonly onPairingChanged?: () => void;
+  readonly onConnected?: (node: WorkerGatewayNode) => void;
 }
 
 export const WorkerPairingDialog = React.forwardRef<
   HTMLDivElement,
   WorkerPairingDialogProps
 >(function WorkerPairingDialog(
-  { open, onOpenChange, client, gatewayOrigin, onPairingChanged },
+  { open, onOpenChange, client, gatewayOrigin, onPairingChanged, onConnected },
   ref,
 ) {
   const copy = useComputeNodesMessages();
-  const [activeTab, setActiveTab] = useState<'device-code' | 'enrollment'>(
-    'device-code',
-  );
+  const [activeTab, setActiveTab] = useState('enrollment');
+  const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
+  const [root, setRoot] = useState('');
+  const [lookupError, setLookupError] = useState<
+    'invalid' | 'unsupported' | 'transient' | null
+  >(null);
+  const [registered, setRegistered] = useState(false);
 
   const [userCodeInput, setUserCodeInput] = useState('');
   const [approveDisplayName, setApproveDisplayName] = useState('');
@@ -70,10 +116,19 @@ export const WorkerPairingDialog = React.forwardRef<
   const [enrollError, setEnrollError] = useState<string | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const resultRef = useRef<HTMLDivElement>(null);
   const [tokenCopied, flashTokenCopied] = useCopiedFlash();
   const [cmdCopied, flashCmdCopied] = useCopiedFlash();
   const enrollmentExpired =
-    enrollment !== null && nowMs >= enrollment.expiresAt;
+    enrollment !== null &&
+    (nowMs >= enrollment.expiresAt || lookupError === 'invalid');
+  const canRetry =
+    lookupError === 'transient' ||
+    (lookupError === 'unsupported' && (!enrollmentExpired || registered));
+
+  useEffect(() => {
+    if (open && enrollment) resultRef.current?.focus();
+  }, [open, enrollment]);
 
   useEffect(() => {
     if (!open) return;
@@ -84,6 +139,85 @@ export const WorkerPairingDialog = React.forwardRef<
     }, 1000);
     return () => window.clearInterval(timer);
   }, [open, enrollment, enrollmentExpired]);
+
+  useEffect(() => {
+    if (!open || !enrollment || lookupError || !onConnected) {
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    const poll = async () => {
+      const requestController = new AbortController();
+      let rejectAborted: ((reason?: unknown) => void) | undefined;
+      const abortedPromise = new Promise<never>((_, reject) => {
+        rejectAborted = reject;
+      });
+      const abortRequest = () => {
+        requestController.abort();
+        rejectAborted?.(new Error('Worker pairing status request aborted'));
+      };
+      if (signal.aborted) {
+        abortRequest();
+      } else {
+        signal.addEventListener('abort', abortRequest, { once: true });
+      }
+      let timeoutId: number | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(() => {
+            requestController.abort();
+            reject(new Error('Worker pairing status request timed out'));
+          }, PAIRING_STATUS_REQUEST_TIMEOUT_MS);
+        });
+        const node = await Promise.race([
+          client.getPairingNode(enrollment.pairingId, requestController.signal),
+          timeoutPromise,
+          abortedPromise,
+        ]);
+        if (signal.aborted) return;
+        if (
+          node?.online &&
+          node.status === 'ACTIVE' &&
+          !node.draining &&
+          node.allowedRoots.length > 0
+        ) {
+          onConnected(node);
+          return;
+        }
+        if (node) setRegistered(true);
+        timer = window.setTimeout(
+          () => void poll(),
+          PAIRING_STATUS_POLL_INTERVAL_MS,
+        );
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isWorkerGatewayClientError(error)) {
+          if (
+            error.status === 410 ||
+            (error.isNotFound &&
+              error.code === 'personal_worker_pairing_not_found')
+          ) {
+            setLookupError('invalid');
+            return;
+          }
+          if (error.isUnsupported) {
+            setLookupError('unsupported');
+            return;
+          }
+        }
+        setLookupError('transient');
+      } finally {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+        signal.removeEventListener('abort', abortRequest);
+      }
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [open, enrollment, enrollmentExpired, lookupError, client, onConnected]);
 
   const handleCopy = useCallback(async (text: string, onFlash: () => void) => {
     try {
@@ -136,6 +270,16 @@ export const WorkerPairingDialog = React.forwardRef<
     event: React.FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
+    if (
+      !validGateway(server.trim()) ||
+      !validRootPath(root.trim()) ||
+      hasWindowsEnrollShellSpecials(root.trim(), server.trim())
+    ) {
+      setEnrollError(copy.invalidSettings);
+      return;
+    }
+    setLookupError(null);
+    setRegistered(false);
     setEnrollBusy(true);
     setEnrollError(null);
     try {
@@ -152,10 +296,29 @@ export const WorkerPairingDialog = React.forwardRef<
   };
 
   const resolvedOrigin =
-    enrollment?.gatewayOrigin || gatewayOrigin || client.baseUrl || undefined;
-  const enrollCommand = enrollment
-    ? buildWorkerEnrollCommand(enrollment.enrollmentToken, resolvedOrigin)
-    : '';
+    enrollment?.gatewayOrigin ||
+    server.trim() ||
+    gatewayOrigin ||
+    client.baseUrl ||
+    '';
+  const invalidSettings = enrollError === copy.invalidSettings;
+  const enrollCommand =
+    enrollment && !enrollmentExpired && !registered
+      ? buildWorkerEnrollCommand(
+          enrollment.enrollmentToken,
+          resolvedOrigin,
+          root.trim(),
+        )
+      : '';
+
+  let status = registered ? copy.waitingForConnection : copy.waitingForWorker;
+  if (canRetry) {
+    status = copy.checkFailed;
+  } else if (lookupError === 'invalid' && registered) {
+    status = copy.pairingInvalid;
+  } else if (enrollmentExpired && !registered) {
+    status = copy.pairingExpired;
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -166,24 +329,38 @@ export const WorkerPairingDialog = React.forwardRef<
       >
         <DialogHeader className="min-w-0">
           <DialogTitle>{copy.pairingTitle}</DialogTitle>
-          <DialogDescription>{copy.pairingDescription}</DialogDescription>
+          <DialogDescription
+            className={
+              activeTab === 'device-code' || enrollment ? 'sr-only' : undefined
+            }
+          >
+            {copy.pairingDescription}
+          </DialogDescription>
         </DialogHeader>
 
         <Tabs
           value={activeTab}
-          onValueChange={(value) =>
-            setActiveTab(value as 'device-code' | 'enrollment')
-          }
+          onValueChange={setActiveTab}
           className="min-w-0 w-full"
         >
-          <TabsList className="w-full">
-            <TabsTrigger value="device-code" className="flex-1">
-              {copy.pairingTabDeviceCode}
-            </TabsTrigger>
-            <TabsTrigger value="enrollment" className="flex-1">
-              {copy.pairingTabEnrollmentToken}
-            </TabsTrigger>
-          </TabsList>
+          {!enrollment && (
+            <TabsList className="w-full">
+              <TabsTrigger
+                value="enrollment"
+                className="flex-1"
+                disabled={approveBusy !== null}
+              >
+                {copy.pairingTabEnrollmentToken}
+              </TabsTrigger>
+              <TabsTrigger
+                value="device-code"
+                className="flex-1"
+                disabled={enrollBusy}
+              >
+                {copy.pairingTabDeviceCode}
+              </TabsTrigger>
+            </TabsList>
+          )}
 
           <TabsContent value="device-code" className="mt-3 min-w-0 space-y-3">
             <p className="text-xs text-muted-foreground">
@@ -267,100 +444,167 @@ export const WorkerPairingDialog = React.forwardRef<
           </TabsContent>
 
           <TabsContent value="enrollment" className="mt-3 min-w-0 space-y-3">
-            <form
-              onSubmit={(event) => void handleGenerateEnrollment(event)}
-              className="space-y-3 rounded-lg border border-border p-3"
-            >
-              <p className="text-xs text-muted-foreground">
-                {copy.enrollmentTokenDescription}
-              </p>
-              <div className="space-y-1">
-                <Label htmlFor="worker-enrollment-name">
-                  {copy.pairingDisplayNameLabel}
-                </Label>
-                <Input
-                  id="worker-enrollment-name"
-                  value={enrollName}
-                  onChange={(event) => setEnrollName(event.target.value)}
-                  placeholder={copy.pairingDisplayNamePlaceholder}
-                />
-              </div>
-              <Button type="submit" size="sm" disabled={enrollBusy}>
-                {enrollBusy
-                  ? copy.enrollmentGenerating
-                  : copy.enrollmentGenerate}
-              </Button>
-              {enrollError && (
-                <p
-                  role="alert"
-                  className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+            <div className="pb-2">
+              <WorkerRegistrationSteps step={enrollment ? 2 : 1} />
+            </div>
+            {!enrollment && (
+              <form
+                onSubmit={(event) => void handleGenerateEnrollment(event)}
+                className="space-y-3"
+              >
+                <fieldset disabled={enrollBusy} className="min-w-0 space-y-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="worker-enrollment-name">
+                      {copy.pairingDisplayNameLabel}
+                    </Label>
+                    <Input
+                      id="worker-enrollment-name"
+                      value={enrollName}
+                      onChange={(event) => setEnrollName(event.target.value)}
+                      placeholder={copy.pairingDisplayNamePlaceholder}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="worker-enrollment-root">
+                      {copy.workspacePathLabel}
+                    </Label>
+                    <Input
+                      id="worker-enrollment-root"
+                      required
+                      value={root}
+                      onChange={(event) => setRoot(event.target.value)}
+                      placeholder={copy.workspacePathPlaceholder}
+                      aria-invalid={invalidSettings || undefined}
+                      aria-describedby={
+                        invalidSettings ? 'worker-enrollment-error' : undefined
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="worker-enrollment-server">
+                      {copy.gatewayAddress}
+                    </Label>
+                    <Input
+                      id="worker-enrollment-server"
+                      required
+                      type="url"
+                      value={server}
+                      onChange={(event) => setServer(event.target.value)}
+                      placeholder="https://gateway.example.com"
+                      aria-invalid={invalidSettings || undefined}
+                      aria-describedby={
+                        invalidSettings
+                          ? 'worker-server-hint worker-enrollment-error'
+                          : 'worker-server-hint'
+                      }
+                    />
+                    <p
+                      id="worker-server-hint"
+                      className="text-xs text-muted-foreground"
+                    >
+                      {copy.gatewayHint}
+                    </p>
+                  </div>
+                </fieldset>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={enrollBusy || !root.trim() || !server.trim()}
                 >
-                  {enrollError}
-                </p>
-              )}
-            </form>
+                  {enrollBusy
+                    ? copy.enrollmentGenerating
+                    : copy.enrollmentGenerate}
+                </Button>
+                {enrollError && (
+                  <p
+                    id="worker-enrollment-error"
+                    role="alert"
+                    className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                  >
+                    {enrollError}
+                  </p>
+                )}
+              </form>
+            )}
 
             {enrollment && (
               <div
+                ref={resultRef}
+                tabIndex={-1}
                 data-testid="enrollment-token-result"
-                className="space-y-3 rounded-lg border border-border bg-muted/30 p-3"
+                className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/30 p-3"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground">
-                    {copy.enrollmentTokenLabel}
-                  </span>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {enrollmentExpired
-                      ? copy.pairingExpired
-                      : copy.pairingExpiresIn(
+                {enrollCommand && (
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      {copy.enrollmentTokenDescription}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        {copy.pairingExpiresIn(
                           formatCountdownMmSs(enrollment.expiresAt, nowMs),
                         )}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <code
-                    data-testid="enrollment-token-value"
-                    className="min-w-0 flex-1 break-all rounded bg-background px-2 py-1.5 font-mono text-xs text-foreground ring-1 ring-border"
-                  >
-                    {enrollment.enrollmentToken}
-                  </code>
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void handleCopy(
+                            enrollment.enrollmentToken,
+                            flashTokenCopied,
+                          )
+                        }
+                      >
+                        {tokenCopied ? copy.copied : copy.enrollmentCopyToken}
+                      </Button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-foreground">
+                          {copy.enrollmentCommandLabel}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            void handleCopy(enrollCommand, flashCmdCopied)
+                          }
+                        >
+                          {cmdCopied ? copy.copied : copy.enrollmentCopyCommand}
+                        </Button>
+                      </div>
+                      <pre
+                        data-testid="enrollment-command-value"
+                        className="min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono text-xs text-foreground ring-1 ring-border"
+                      >
+                        <code>{enrollCommand}</code>
+                      </pre>
+                    </div>
+                  </>
+                )}
+                <p role="status" className="text-sm">
+                  {status}
+                </p>
+                <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() =>
-                      void handleCopy(
-                        enrollment.enrollmentToken,
-                        flashTokenCopied,
-                      )
-                    }
+                    onClick={() => setEnrollment(null)}
                   >
-                    {tokenCopied ? copy.copied : copy.enrollmentCopyToken}
+                    {copy.editSettings}
                   </Button>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground">
-                      {copy.enrollmentCommandLabel}
-                    </span>
+                  {canRetry && (
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        void handleCopy(enrollCommand, flashCmdCopied)
-                      }
+                      onClick={() => setLookupError(null)}
                     >
-                      {cmdCopied ? copy.copied : copy.enrollmentCopyCommand}
+                      {copy.retry}
                     </Button>
-                  </div>
-                  <pre
-                    data-testid="enrollment-command-value"
-                    className="min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono text-xs text-foreground ring-1 ring-border"
-                  >
-                    <code>{enrollCommand}</code>
-                  </pre>
+                  )}
                 </div>
               </div>
             )}

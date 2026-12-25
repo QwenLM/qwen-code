@@ -10,7 +10,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('PR binding filters and reversible local Done @smoke', async ({
+test('PR binding filters and reversible local Done', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/inbox-recovery';
