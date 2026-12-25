@@ -1370,6 +1370,7 @@ export {
   WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
 } from './capabilities.js';
 export {
@@ -1473,6 +1474,25 @@ export {
   fetchWorkspaceGitHubPrFileDiff,
   type DaemonWorkspacePrFileDiffOptions,
 } from './workspace-pr-file-diff.js';
+export {
+  isDaemonGitHubPrReviewGuide,
+  isDaemonGitHubPrReviewGuideResponse,
+  type DaemonGitHubPrReviewGuide,
+  type DaemonGitHubPrReviewGuideFileRef,
+  type DaemonGitHubPrReviewGuideFileStatus,
+  type DaemonGitHubPrReviewGuideLookClosely,
+  type DaemonGitHubPrReviewGuideLookCloselyKind,
+  type DaemonGitHubPrReviewGuideMechanicalFile,
+  type DaemonGitHubPrReviewGuideResponse,
+  type DaemonGitHubPrReviewGuideStatus,
+  type DaemonGitHubPrReviewGuideStop,
+} from './workspace-pr-review-guide-types.js';
+export {
+  fetchWorkspaceGitHubPrReviewGuide,
+  generateWorkspaceGitHubPrReviewGuide,
+  type DaemonWorkspacePrReviewGuideFetchOptions,
+  type DaemonWorkspacePrReviewGuideGenerateOptions,
+} from './workspace-pr-review-guide.js';
 export {
   isDaemonWorkspacePrFileViewedResult,
   setWorkspaceGitHubPrFileViewed,

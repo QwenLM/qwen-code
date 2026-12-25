@@ -494,6 +494,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR viewed-files sync route',
   ),
+  workspace_github_pr_review_guide: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR review guide route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
