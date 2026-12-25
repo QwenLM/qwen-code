@@ -58,7 +58,8 @@ describe('buildHeatmapData', () => {
   });
 
   it('includes the last local day across a midnight DST jump', () => {
-    // Changing TZ inside a Vitest worker thread does not change its timezone.
+    // A child process isolates TZ and works in both Vitest pools. Unlike forks,
+    // worker threads can't change their timezone by assigning process.env.TZ.
     const output = execFileSync(
       process.execPath,
       ['--import', 'tsx', '--input-type=module', '-'],
@@ -70,11 +71,14 @@ describe('buildHeatmapData', () => {
           import { mock } from 'node:test';
           import { buildHeatmapData } from './asciiCharts.ts';
           mock.timers.enable({ apis: ['Date'], now: new Date(2024, 8, 10, 12) });
-          const today = buildHeatmapData({ '2024-09-10': 5 }, 8);
+          const today = buildHeatmapData(
+            { '2024-09-08': 5, '2024-09-10': 5 }, 8,
+          );
           mock.timers.setTime(new Date(2024, 9, 10, 12).getTime());
           const previous = buildHeatmapData({ '2024-09-30': 5 }, 8, 1);
           console.log(JSON.stringify([
             new Date(2024, 8, 8).getHours(),
+            today.rows[6].cells.at(-2),
             today.rows[1].cells.at(-1),
             previous.rows[0].cells.at(-1),
           ]));
@@ -84,6 +88,7 @@ describe('buildHeatmapData', () => {
 
     expect(JSON.parse(output)).toMatchObject([
       1,
+      { isToday: false, intensity: 1 },
       { isToday: true, intensity: 1 },
       { isToday: false, intensity: 1 },
     ]);
