@@ -4,7 +4,7 @@
 
 - **Status**: Implemented
 - **Date**: 2026-12-25
-- **Scope**: `packages/serve`, `packages/web-shell`
+- **Scope**: `packages/serve`, `packages/sdk-typescript`, `packages/web-shell`
 
 ## Problem statement
 
@@ -106,10 +106,14 @@ instantiated when `serve.oauth` is disabled).
 
 ### 2. Route ownership and API contract
 
-| Route                         | Auth & Gate                                         | Ownership                                                                          | Behavior                                                                                                                                                                                                                               |
-| ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /auth/oauth/session`     | Authenticated (`bearerAuth`)                        | Process-global (`primary` listener only; 404 elsewhere)                            | Existing response plus optional `alerts?: OAuthSecurityAlertsSnapshot` when OAuth is enabled.                                                                                                                                          |
-| `POST /auth/oauth/alerts/ack` | Authenticated (`bearerAuth` + `strictMutationGate`) | Process-global (`primary` listener only; 404 elsewhere; `Cache-Control: no-store`) | Optional JSON body `{ code?: OAuthAlertCode }`. Empty/omitted body acknowledges all active OAuth alerts; invalid body or unknown `code` returns `400 { error, code: 'invalid_alert_code' }`. Returns `200 { acknowledgedAt, alerts }`. |
+| Route                         | Auth & Gate                                         | Ownership                                                                          | Behavior                                                                                                                                                                               |
+| ----------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /auth/oauth/session`     | Authenticated (`bearerAuth`)                        | Process-global (`primary` listener only; 404 elsewhere)                            | Existing response plus optional `alerts?: OAuthSecurityAlertsSnapshot` when OAuth is enabled.                                                                                          |
+| `POST /auth/oauth/alerts/ack` | Authenticated (`bearerAuth` + `strictMutationGate`) | Process-global (`primary` listener only; 404 elsewhere; `Cache-Control: no-store`) | Optional JSON body `{ code?: OAuthAlertCode }`. Invalid JSON fields or an unknown `code` return `400 { error, code: 'invalid_alert_code' }`. Returns `200 { acknowledgedAt, alerts }`. |
+
+Only an omitted body or `{}` clears all categories. Unknown fields return
+`400`, and a nonempty body skipped by the JSON parser returns `415`.
+Both leave the alerts and `acknowledgedAt` unchanged.
 
 ### 3. `DaemonStatus` integration
 
@@ -119,9 +123,15 @@ instantiated when `serve.oauth` is disabled).
 - Bootstrap `/daemon/status` also appends `remoteOAuth?.alertMonitor.toDaemonIssues()`
   so probes or rejections during the cold-start window are visible.
 - When `remoteOAuth` is not configured, no OAuth alert issues are emitted.
+- With OAuth enabled, live summary and full reports include
+  `security.canAcknowledgeOAuthAlerts`. All listeners report the same issues.
+  Only the primary listener advertises acknowledgement.
 
 ### 4. Structured `daemonLog` coverage
 
+- When the primary HTTP/WS rejection count reaches 20 in 15 minutes, the
+  runtime logs one `oauth.probe_spike` warning with `count` and `windowMs`.
+  Further rejections above the threshold do not repeat the warning.
 - `registerRemoteOAuthPreAuthRoutes` logs:
   - `oauth.login.succeeded` (`info`): `providerId`, `providerType`, `sessionId`, `subject`.
   - `oauth.login.cancelled` (`info`): `providerId`, `providerType`, `code: 'access_denied'`.
@@ -145,9 +155,9 @@ instantiated when `serve.oauth` is disabled).
   - Maps all 4 codes in `daemon-issue-navigation.ts` to
     `{ tab: 'diagnostics', section: 'logs' }` (reusing `daemon.issue.action.logs`)
     so operators can jump straight to the daemon log path and log health card.
-  - Renders an inline Acknowledge button beside the navigation link on OAuth
-    security issue rows, calling `POST /auth/oauth/alerts/ack` with
-    `{ code: issue.code }` and refreshing status immediately.
+  - When the connection supports acknowledgement, the inline button sends
+    `{ code: issue.code }` to `POST /auth/oauth/alerts/ack` and refreshes status.
+    Secondary connections keep the log link and direct users to the primary connection.
   - Passes `showAlerts={false}` to `<OAuthSessionCard />` in the Overview tab
     so warnings shown in the top Issues card are never duplicated.
 - **`OAuthSessionCard`**:
@@ -159,6 +169,10 @@ instantiated when `serve.oauth` is disabled).
     every active alert message with natural wrapping (no hover-only `title`
     truncation) plus an inline Acknowledge button; renders zero DOM when there
     are no active alerts.
+  - The button acknowledges each displayed code separately and refreshes
+    the snapshot once if any request succeeds. A new category arriving after
+    the card loaded stays visible. If the refresh fails temporarily, only
+    failed codes remain available to retry.
 - **Bundle budget**: All new i18n keys live in `oauth-session-messages.ts`
   across all 6 locales (`en`, `ja`, `zh-CN`, `zh-TW`, `ru`, `ar`), which is
   already paired in `TRANSCRIPT_STUBS` (`0` bytes added to HTML export).
@@ -178,6 +192,10 @@ instantiated when `serve.oauth` is disabled).
   messages.
 
 ## Validation plan & acceptance criteria
+
+Verify that an unseen category survives acknowledgement, invalid inputs preserve
+the snapshot, secondary connections offer only log navigation, and a burst of
+WebSocket rejections produces one threshold warning in the daemon log.
 
 1. Unit tests for `OAuthAlertMonitor`: thresholds, sliding window expiry,
    bounded 512-entry flood cap with clean decay, per-code and all-code

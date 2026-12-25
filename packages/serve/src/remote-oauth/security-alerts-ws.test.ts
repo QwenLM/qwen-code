@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountAcpHttp } from '../acp-http/index.js';
+import type { DaemonLogger } from '../daemon-logger.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { createOAuthTestFixture } from './revoke-disconnect.test-helpers.js';
 
@@ -102,7 +103,10 @@ describe('remote OAuth WS upgrade auth-rejection counting', () => {
     );
     const port = (server.address() as AddressInfo).port;
     const origin = `http://127.0.0.1:${port}`;
-    const fixture = createOAuthTestFixture(origin, 'static-bearer');
+    const warn = vi.fn();
+    const fixture = createOAuthTestFixture(origin, 'static-bearer', {
+      warn,
+    } as unknown as DaemonLogger);
 
     const recordRejectionSpy = vi.spyOn(
       fixture.credentials,
@@ -194,6 +198,7 @@ describe('remote OAuth WS upgrade auth-rejection counting', () => {
     // A burst of rejected WS upgrades crosses the primary-listener threshold:
     // 4 primary rejections above + 16 more = 20.
     for (let i = 0; i < 16; i += 1) {
+      expect(warn).not.toHaveBeenCalled();
       expect(
         await sendUpgradeRequest(
           port,
@@ -205,5 +210,19 @@ describe('remote OAuth WS upgrade auth-rejection counting', () => {
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.code).toBe('oauth_probe_spike');
     expect(alerts[0]!.count).toBe(20);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), {
+      event: 'oauth.probe_spike',
+      count: 20,
+      windowMs: 900_000,
+    });
+    for (let i = 0; i < 600; i++) {
+      fixture.credentials.recordAuthRejection({ kind: 'primary' });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    fixture.runtime.alertMonitor.acknowledge('oauth_probe_spike');
+    for (let i = 0; i < 20; i++) {
+      fixture.credentials.recordAuthRejection({ kind: 'primary' });
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 });

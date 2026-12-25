@@ -41,6 +41,7 @@ function makeReport(
       allowOriginMode: 'default',
       sessionShellCommandEnabled: false,
       oauthEnabled: true,
+      canAcknowledgeOAuthAlerts: true,
     },
     limits: {
       maxSessions: 8,
@@ -263,6 +264,25 @@ describe('DaemonStatusDialog OAuth security alerts', () => {
     });
     expect(summaryReload).toHaveBeenCalled();
     expect(fullReload).toHaveBeenCalled();
+  });
+
+  it('keeps log navigation but offers no acknowledgement on a secondary connection', () => {
+    const issues = [
+      {
+        code: 'oauth_provider_error',
+        severity: 'warning' as const,
+        message: 'Provider error',
+      },
+    ];
+    summaryReportState = makeReport('summary', issues);
+    fullReportState = makeReport('full', issues);
+    summaryReportState.security.canAcknowledgeOAuthAlerts = false;
+    fullReportState.security.canAcknowledgeOAuthAlerts = false;
+    mount();
+    expect(container!.textContent).toContain('Provider error');
+    expect(container!.querySelector('[data-daemon-issue-nav]')).not.toBeNull();
+    expect(container!.querySelector('[data-daemon-oauth-ack]')).toBeNull();
+    expect(container!.textContent).toContain('primary daemon connection');
   });
 
   it('shows inline error feedback when acknowledging an OAuth alert fails', async () => {

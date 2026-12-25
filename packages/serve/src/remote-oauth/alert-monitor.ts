@@ -41,7 +41,7 @@ class BoundedEventWindow {
     private readonly maxEntries: number,
   ) {}
 
-  record(now: number, providerId?: string): void {
+  record(now: number, providerId?: string): number {
     this.prune(now);
     if (this.#entries.length >= this.maxEntries) {
       this.#entries.shift();
@@ -50,6 +50,7 @@ class BoundedEventWindow {
     this.#entries.push(
       providerId !== undefined ? { at: now, providerId } : { at: now },
     );
+    return this.#entries.length;
   }
 
   clear(): void {
@@ -185,8 +186,8 @@ export class OAuthAlertMonitor {
     this.#callbackProbeWindow.record(this.#now());
   }
 
-  recordAuthRejection(): void {
-    this.#authRejectionWindow.record(this.#now());
+  recordAuthRejection(): number {
+    return this.#authRejectionWindow.record(this.#now());
   }
 
   recordProviderError(providerId?: string): void {

@@ -39,6 +39,8 @@ export const OAUTH_SESSION_MESSAGES_EN: Record<string, MessageEntry> = {
   'oauthSession.acknowledgeAlert': 'Acknowledge',
   'oauthSession.acknowledging': 'Acknowledging…',
   'oauthSession.ackFailed': 'Could not acknowledge alert.',
+  'oauthSession.ackRequiresPrimary':
+    'Use the primary daemon connection to acknowledge alerts.',
   'daemon.connection.oauthSessionExpired':
     'Your sign-in session expired or was revoked. Sign in again to continue.',
   'daemon.connection.relogin': 'Sign in again',
@@ -66,6 +68,8 @@ export const OAUTH_SESSION_MESSAGES_JA: Record<string, MessageEntry> = {
   'oauthSession.acknowledgeAlert': '確認済みにする',
   'oauthSession.acknowledging': '確認中…',
   'oauthSession.ackFailed': '警告の確認に失敗しました。',
+  'oauthSession.ackRequiresPrimary':
+    '警告を確認済みにするには、デーモンのプライマリ接続を使用してください。',
   'daemon.connection.oauthSessionExpired':
     'サインインセッションの有効期限が切れたか、取り消されました。続行するには再度サインインしてください。',
   'daemon.connection.relogin': '再度サインイン',
@@ -91,6 +95,7 @@ export const OAUTH_SESSION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'oauthSession.acknowledgeAlert': '确认已知晓',
   'oauthSession.acknowledging': '确认中…',
   'oauthSession.ackFailed': '确认告警失败，请稍后重试。',
+  'oauthSession.ackRequiresPrimary': '请通过 Daemon 主连接确认告警。',
   'daemon.connection.oauthSessionExpired':
     '登录会话已过期或已被吊销，请重新登录以继续。',
   'daemon.connection.relogin': '重新登录',
@@ -116,6 +121,7 @@ export const OAUTH_SESSION_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'oauthSession.acknowledgeAlert': '確認已知悉',
   'oauthSession.acknowledging': '確認中…',
   'oauthSession.ackFailed': '確認警示失敗，請稍後再試。',
+  'oauthSession.ackRequiresPrimary': '請透過 Daemon 主連線確認警示。',
   'daemon.connection.oauthSessionExpired':
     '登入工作階段已過期或已被撤銷，請重新登入以繼續。',
   'daemon.connection.relogin': '重新登入',
@@ -143,6 +149,8 @@ export const OAUTH_SESSION_MESSAGES_RU: Record<string, MessageEntry> = {
   'oauthSession.acknowledgeAlert': 'Подтвердить',
   'oauthSession.acknowledging': 'Подтверждение…',
   'oauthSession.ackFailed': 'Не удалось подтвердить предупреждение.',
+  'oauthSession.ackRequiresPrimary':
+    'Для подтверждения предупреждений используйте основное подключение к демону.',
   'daemon.connection.oauthSessionExpired':
     'Сессия входа истекла или была отозвана. Войдите снова, чтобы продолжить.',
   'daemon.connection.relogin': 'Войти снова',
@@ -170,6 +178,8 @@ export const OAUTH_SESSION_MESSAGES_AR: Record<string, MessageEntry> = {
   'oauthSession.acknowledgeAlert': 'تأكيد الاطلاع',
   'oauthSession.acknowledging': 'جارٍ التأكيد…',
   'oauthSession.ackFailed': 'تعذر تأكيد التنبيه.',
+  'oauthSession.ackRequiresPrimary':
+    'استخدم الاتصال الرئيسي بالخدمة الخلفية لتأكيد التنبيهات.',
   'daemon.connection.oauthSessionExpired':
     'انتهت صلاحية جلسة تسجيل الدخول أو تم إبطالها. سجّل الدخول مجددًا للمتابعة.',
   'daemon.connection.relogin': 'تسجيل الدخول مجددًا',

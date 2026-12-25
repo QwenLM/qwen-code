@@ -71,6 +71,7 @@ const OAUTH_SESSION_KEYS = [
   'oauthSession.acknowledgeAlert',
   'oauthSession.acknowledging',
   'oauthSession.ackFailed',
+  'oauthSession.ackRequiresPrimary',
   'daemon.connection.oauthSessionExpired',
   'daemon.connection.relogin',
 ] as const;
@@ -336,7 +337,7 @@ describe('OAuthSessionCard', () => {
           if (getCount === 2) {
             return await new Promise<Response>((resolve) => {
               resolveStaleRefresh = () =>
-                resolve(jsonResponse({ error: 'stale' }, 500));
+                resolve(jsonResponse({ error: 'stale' }, 404));
             });
           }
           return jsonResponse({
@@ -572,7 +573,7 @@ describe('OAuthSessionCard', () => {
     expect(container.querySelector('[data-oauth-security-alerts]')).toBeNull();
   });
 
-  it('renders a compact alert strip when alerts exist, clears on acknowledge, and hides when showAlerts is false', async () => {
+  it('acknowledges only displayed categories and hides the strip when showAlerts is false', async () => {
     const now = Date.now();
     const session: OAuthSessionItem = {
       id: 'sess-1',
@@ -624,10 +625,13 @@ describe('OAuthSessionCard', () => {
         }
         if (url.endsWith('/auth/oauth/alerts/ack') && method === 'POST') {
           ackBodies.push(init?.body as string | undefined);
-          activeAlerts = [];
+          const { code } = JSON.parse(String(init?.body)) as { code?: string };
+          activeAlerts = activeAlerts.filter(
+            (item) => code && item.code !== code,
+          );
           return jsonResponse({
             acknowledgedAt: now,
-            alerts: { alerts: [], acknowledgedAt: now },
+            alerts: { alerts: activeAlerts, acknowledgedAt: now },
           });
         }
         return jsonResponse({}, 404);
@@ -673,92 +677,112 @@ describe('OAuthSessionCard', () => {
       '[data-oauth-alerts-ack="all"]',
     );
     expect(ackBtn).not.toBeNull();
+    activeAlerts.push({
+      code: 'oauth_session_evicted',
+      severity: 'warning',
+      count: 1,
+      lastOccurredAt: now,
+      providers: ['dingtalk'],
+      message: 'New session eviction',
+    });
+    expect(container.textContent).not.toContain('New session eviction');
     await act(async () => {
       ackBtn!.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(ackBodies).toEqual(['{}']);
+    expect(ackBodies).toEqual([
+      '{"code":"oauth_unauthorized_attempt"}',
+      '{"code":"oauth_provider_error"}',
+    ]);
+    expect(container.textContent).toContain('New session eviction');
+    expect(container.textContent).not.toContain('2 unauthorized OAuth');
+    await act(async () => {
+      ackBtn!.click();
+    });
+    expect(ackBodies.at(-1)).toBe('{"code":"oauth_session_evicted"}');
     expect(container.querySelector('[data-oauth-security-alerts]')).toBeNull();
   });
 
-  it('shows the localized ack failure message and keeps alerts visible when acknowledging fails', async () => {
-    const now = Date.now();
-    const session: OAuthSessionItem = {
-      id: 'sess-1',
-      providerId: 'dingtalk',
-      providerType: 'dingtalk',
-      subject: 'union-alice',
-      displayName: 'Alice Ding',
-      createdAt: now - 60_000,
-      lastSeenAt: now - 5_000,
-      expiresAt: now + 3_600_000,
-      idleExpiresAt: now + 1_800_000,
-      current: true,
-    };
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        const method = init?.method ?? 'GET';
-        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
-          return jsonResponse({
-            enabled: true,
-            allowBearer: false,
-            authenticatedVia: 'oauth',
-            currentSession: session,
-            sessions: [session],
-            alerts: {
-              alerts: [
-                {
-                  code: 'oauth_unauthorized_attempt',
-                  severity: 'warning',
-                  count: 1,
-                  lastOccurredAt: now - 1_000,
-                  providers: ['dingtalk'],
-                  message:
-                    '1 unauthorized OAuth sign-in attempt(s) blocked (providers: dingtalk). Check the daemon log for details.',
-                },
-              ],
-              acknowledgedAt: null,
-            },
-          });
-        }
-        if (url.endsWith('/auth/oauth/alerts/ack') && method === 'POST') {
-          return jsonResponse({ error: 'Server error' }, 500);
-        }
-        return jsonResponse({}, 404);
-      },
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="zh-CN">
-          <OAuthSessionCard />
-        </I18nProvider>,
+  it.each([200, 503])(
+    'keeps only failed alerts available to retry when the refresh returns %i',
+    async (refreshStatus) => {
+      const now = Date.now();
+      let alerts = [
+        { code: 'oauth_unauthorized_attempt', message: 'Unauthorized attempt' },
+        { code: 'oauth_provider_error', message: 'Provider error' },
+      ];
+      let refreshes = 0;
+      const requested: string[] = [];
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = init?.method ?? 'GET';
+          if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+            if (requested.length) {
+              refreshes++;
+              if (refreshStatus !== 200) return jsonResponse({}, refreshStatus);
+            }
+            return jsonResponse({
+              enabled: true,
+              sessions: [],
+              alerts: { alerts, acknowledgedAt: null },
+            });
+          }
+          if (url.endsWith('/auth/oauth/alerts/ack') && method === 'POST') {
+            const { code } = JSON.parse(String(init?.body)) as { code: string };
+            requested.push(code);
+            if (code === 'oauth_unauthorized_attempt') {
+              return jsonResponse({ error: 'Server error' }, 500);
+            }
+            alerts = alerts.filter((item) => item.code !== code);
+            return jsonResponse({
+              acknowledgedAt: now,
+              alerts: { alerts, acknowledgedAt: now },
+            });
+          }
+          return jsonResponse({}, 404);
+        },
       );
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
-    const ackBtn = container.querySelector<HTMLButtonElement>(
-      '[data-oauth-alerts-ack="all"]',
-    );
-    expect(ackBtn).not.toBeNull();
-    await act(async () => {
-      ackBtn!.click();
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
+      vi.stubGlobal('fetch', fetchMock);
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      '确认告警失败',
-    );
-    expect(
-      container.querySelector('[data-oauth-security-alerts]'),
-    ).not.toBeNull();
-    expect(ackBtn!.disabled).toBe(false);
-  });
+      await act(async () => {
+        root.render(
+          <I18nProvider language="zh-CN">
+            <OAuthSessionCard />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const ackBtn = container.querySelector<HTMLButtonElement>(
+        '[data-oauth-alerts-ack="all"]',
+      );
+      expect(ackBtn).not.toBeNull();
+      await act(async () => {
+        ackBtn!.click();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        '确认告警失败',
+      );
+      expect(container.textContent).toContain('Unauthorized attempt');
+      expect(container.textContent).not.toContain('Provider error');
+      expect(refreshes).toBe(1);
+      expect(ackBtn!.disabled).toBe(false);
+      await act(async () => {
+        ackBtn!.click();
+      });
+      expect(requested).toEqual([
+        'oauth_unauthorized_attempt',
+        'oauth_provider_error',
+        'oauth_unauthorized_attempt',
+      ]);
+    },
+  );
 });

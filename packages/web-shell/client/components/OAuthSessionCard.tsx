@@ -71,19 +71,17 @@ export function OAuthSessionCard({
   const [acknowledging, setAcknowledging] = useState(false);
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
-  const mountedRef = useRef(true);
-  const targetBaseUrlRef = useRef(baseUrl);
+  const connectionIdRef = useRef(0);
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    targetBaseUrlRef.current = baseUrl;
+    setSnapshot(null);
+    setError('');
     setBusy(false);
     setAcknowledging(false);
-  }, [baseUrl]);
+    return () => {
+      connectionIdRef.current += 1;
+      requestIdRef.current += 1;
+    };
+  }, [baseUrl, token]);
 
   const loadSnapshot = useCallback(
     async (isCancelled?: () => boolean) => {
@@ -98,7 +96,9 @@ export function OAuthSessionCard({
         )('/auth/oauth/session', { method: 'GET' });
         if (isStale()) return;
         if (!response.ok) {
-          setSnapshot(null);
+          if (response.status < 500 && response.status !== 429) {
+            setSnapshot(null);
+          }
           return;
         }
         const data = (await response.json()) as Partial<OAuthSessionSnapshot>;
@@ -110,7 +110,9 @@ export function OAuthSessionCard({
         const alerts =
           data.alerts && Array.isArray(data.alerts.alerts)
             ? {
-                alerts: data.alerts.alerts,
+                alerts: data.alerts.alerts.filter(
+                  (alert) => typeof alert?.code === 'string',
+                ),
                 acknowledgedAt:
                   typeof data.alerts.acknowledgedAt === 'number'
                     ? data.alerts.acknowledgedAt
@@ -149,33 +151,44 @@ export function OAuthSessionCard({
   const activeAlerts = showAlerts ? (snapshot.alerts?.alerts ?? []) : [];
 
   const handleAcknowledgeAlerts = async () => {
-    const targetBaseUrl = baseUrl;
+    const connectionId = connectionIdRef.current;
+    const isCurrent = () => connectionIdRef.current === connectionId;
     setBusy(true);
     setAcknowledging(true);
     setError('');
     try {
-      const response = await createDaemonRestRequest(
-        targetBaseUrl,
-        token,
-        client,
-      )('/auth/oauth/alerts/ack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+      const request = createDaemonRestRequest(baseUrl, token, client);
+      // A blanket acknowledgement would clear categories that arrived
+      // after this card loaded. Refresh once all visible codes have settled.
+      const results = await Promise.allSettled(
+        activeAlerts.map(({ code }) =>
+          request('/auth/oauth/alerts/ack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code }),
+          }),
+        ),
+      );
+      if (!isCurrent()) return;
+      const failed = activeAlerts.filter((_, i) => {
+        const result = results[i]!;
+        return result.status === 'rejected' || !result.value.ok;
       });
-      if (!mountedRef.current || targetBaseUrlRef.current !== targetBaseUrl) {
-        return;
+      // Keep retry scoped to failed codes even if the refresh is unavailable.
+      if (failed.length < activeAlerts.length) {
+        setSnapshot({
+          ...snapshot,
+          alerts: { ...snapshot.alerts!, alerts: failed },
+        });
+        await loadSnapshot();
       }
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      await loadSnapshot();
-    } catch {
-      if (mountedRef.current && targetBaseUrlRef.current === targetBaseUrl) {
+      if (isCurrent() && failed.length > 0) {
         setError(t('oauthSession.ackFailed'));
       }
+    } catch {
+      if (isCurrent()) setError(t('oauthSession.ackFailed'));
     } finally {
-      if (mountedRef.current && targetBaseUrlRef.current === targetBaseUrl) {
+      if (isCurrent()) {
         setBusy(false);
         setAcknowledging(false);
       }

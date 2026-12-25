@@ -15,7 +15,12 @@ import {
 } from '../local-control/credentials.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
 import type { DaemonLogger } from '../daemon-logger.js';
-import { OAuthAlertMonitor } from './alert-monitor.js';
+import { hasUnparsedBody } from '../server/request-helpers.js';
+import {
+  OAUTH_ALERT_PROBE_WINDOW_MS,
+  OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
+  OAuthAlertMonitor,
+} from './alert-monitor.js';
 import {
   OAUTH_CALLBACK_PREFIX,
   OAUTH_CONFIG_PATH,
@@ -270,7 +275,14 @@ export function createRemoteOAuthRuntime(
     registerSessionConnection: (sessionId, onRevoke) =>
       sessionStore.registerSessionConnection(sessionId, onRevoke),
     recordAuthRejection: () => {
-      alertMonitor.recordAuthRejection();
+      const count = alertMonitor.recordAuthRejection();
+      if (count === OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD) {
+        options.daemonLog?.warn?.('Primary HTTP/WS auth rejection spike', {
+          event: 'oauth.probe_spike',
+          count,
+          windowMs: OAUTH_ALERT_PROBE_WINDOW_MS,
+        });
+      }
     },
   };
 
@@ -793,13 +805,21 @@ export function registerRemoteOAuthSessionRoutes(
         res.status(404).json({ error: 'Not found' });
         return;
       }
+      if (hasUnparsedBody(req)) {
+        res.status(415).json({
+          error: 'OAuth alert acknowledgement requires application/json',
+          code: 'unsupported_media_type',
+        });
+        return;
+      }
       const rawBody: unknown = req.body;
       let targetCode: OAuthAlertCode | undefined;
       if (rawBody !== undefined) {
         if (
           rawBody === null ||
           typeof rawBody !== 'object' ||
-          Array.isArray(rawBody)
+          Array.isArray(rawBody) ||
+          Object.keys(rawBody).some((key) => key !== 'code')
         ) {
           res.status(400).json({
             error: 'Invalid request body',

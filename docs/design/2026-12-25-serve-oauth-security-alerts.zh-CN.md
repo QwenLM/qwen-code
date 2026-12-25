@@ -4,7 +4,7 @@
 
 - **状态**：已实现
 - **日期**：2026-12-25
-- **范围**：`packages/serve`、`packages/web-shell`
+- **范围**：`packages/serve`、`packages/sdk-typescript`、`packages/web-shell`
 
 ## 问题陈述
 
@@ -50,10 +50,12 @@
 
 ### 2. 路由归属与接口契约
 
-| 路由                          | 鉴权与门控                                    | 归属作用域                                                                 | 行为                                                                                                                                                                                          |
-| ----------------------------- | --------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /auth/oauth/session`     | 已鉴权（`bearerAuth`）                        | 进程全局（仅限 `primary` 监听器；其余返回 404）                            | 保持既有响应，启用 OAuth 时附带可选字段 `alerts?: OAuthSecurityAlertsSnapshot`。                                                                                                              |
-| `POST /auth/oauth/alerts/ack` | 已鉴权（`bearerAuth` + `strictMutationGate`） | 进程全局（仅限 `primary` 监听器；其余返回 404；`Cache-Control: no-store`） | 可选 JSON 请求体 `{ code?: OAuthAlertCode }`。省略或空对象确认全部告警；非法 body 或未知 `code` 返回 `400 { error, code: 'invalid_alert_code' }`。成功返回 `200 { acknowledgedAt, alerts }`。 |
+| 路由                          | 鉴权与门控                                    | 归属作用域                                                                 | 行为                                                                                                                                                                    |
+| ----------------------------- | --------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /auth/oauth/session`     | 已鉴权（`bearerAuth`）                        | 进程全局（仅限 `primary` 监听器；其余返回 404）                            | 保持既有响应，启用 OAuth 时附带可选字段 `alerts?: OAuthSecurityAlertsSnapshot`。                                                                                        |
+| `POST /auth/oauth/alerts/ack` | 已鉴权（`bearerAuth` + `strictMutationGate`） | 进程全局（仅限 `primary` 监听器；其余返回 404；`Cache-Control: no-store`） | 可选 JSON 请求体 `{ code?: OAuthAlertCode }`。无效 JSON 字段或未知 `code` 返回 `400 { error, code: 'invalid_alert_code' }`。成功返回 `200 { acknowledgedAt, alerts }`。 |
+
+仅省略请求体或发送 `{}` 时确认全部类别。含未知字段的请求返回 `400`，JSON 解析器跳过的非空请求体返回 `415`。这两种错误均保留全部告警和原有的 `acknowledgedAt`。
 
 ### 3. `DaemonStatus` 接入
 
@@ -61,9 +63,11 @@
 - `pushRuntimeIssues`（覆盖 `detail=health`、`detail=summary`、`detail=full` 以及 Daemon Inbox）追加 `getOAuthSecurityIssues?.() ?? []`。
 - 冷启动阶段的 bootstrap `/daemon/status` 同样追加 `remoteOAuth?.alertMonitor.toDaemonIssues()`，保证冷启动窗口内的扫描/被拒也可被观测。
 - 未配置 `remoteOAuth` 时不产出任何 OAuth 告警。
+- 启用 OAuth 后，运行态的摘要和完整报告包含 `security.canAcknowledgeOAuthAlerts`。所有监听器均报告相同的告警，只有主监听器支持确认操作。
 
 ### 4. 结构化 `daemonLog` 覆盖
 
+- 主监听器的 HTTP/WS 拒绝次数在 15 分钟内达到 20 次时，运行时记录一条包含 `count` 和 `windowMs` 的 `oauth.probe_spike` 警告。超过阈值后继续发生的拒绝不会重复写入该警告。
 - `registerRemoteOAuthPreAuthRoutes` 记录：
   - `oauth.login.succeeded`（`info`）：`providerId`、`providerType`、`sessionId`、`subject`。
   - `oauth.login.cancelled`（`info`）：`providerId`、`providerType`、`code: 'access_denied'`。
@@ -81,11 +85,12 @@
 - **`DaemonStatusDialog`**：
   - 将 4 个 OAuth 告警编码加入 `SUMMARY_REDERIVED_ISSUE_CODES`，确保轮询摘要能够干净地更新或清空告警。
   - 在 `daemon-issue-navigation.ts` 中将 4 个编码统一映射到 `{ tab: 'diagnostics', section: 'logs' }`（复用既有 `daemon.issue.action.logs`），点击直达日志诊断区查看日志路径与健康态。
-  - 在 OAuth 安全告警行提供行内「确认」按钮，调用 `POST /auth/oauth/alerts/ack` 传入 `{ code: issue.code }` 并立即刷新状态。
+  - 当前连接支持确认时，行内「确认」按钮调用 `POST /auth/oauth/alerts/ack` 传入 `{ code: issue.code }` 并刷新状态。次级连接保留日志入口，并提示用户通过主连接确认。
   - 在 Overview 页给 `<OAuthSessionCard showAlerts={false} />` 关闭重复告警条，避免与顶部全局 Issues 卡片同屏重复。
 - **`OAuthSessionCard`**：
   - 在每条活跃会话中补充展示 `createdAt`（`oauthSession.signedInAt`）与 `lastSeenAt`（`oauthSession.lastSeenAt`）。
   - 仅在 `showAlerts !== false`（如 `Settings -> Connections`）且存在未确认告警时，于卡片顶部渲染紧凑警告区，逐条展示全部活跃告警文案（自然换行，不依赖 hover `title` 截断）并提供「确认」按钮；无异常时零 DOM。
+  - 按钮逐个确认当前展示的告警编码，全部请求完成且至少有一个成功后刷新一次快照。卡片加载后新出现的其他类别告警仍会显示。若刷新暂时失败，用户可以只重试确认失败的类别。
 - **导出体积预算**：所有新增多语言文案均写入 `oauth-session-messages.ts` 覆盖全部 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`），该模块已在 `TRANSCRIPT_STUBS` 中配对，对 HTML 导出体积净增 **0 字节**。
 
 ## 约束与风险
@@ -95,6 +100,8 @@
 - **不反射未受控外部输入**：未知 provider 路径片段及查询参数绝不拼入告警文案。
 
 ## 验证计划与验收标准
+
+验证确认操作会保留尚未展示的其他类别告警，非法输入不会改变快照，次级连接仅提供日志跳转，且一轮 WebSocket 拒绝突发只在 daemon 日志中产生一条阈值告警。
 
 1. `OAuthAlertMonitor` 单元测试：验证四类告警阈值、滑窗自然过期、512 上限洪泛有界性与干净衰减、单条与全部确认消警、确认后新事件重触发以及零陌生人 PII。
 2. `packages/serve` 集成单测：验证 `remote-oauth` 路由与结构化 `daemonLog`、`session-store` 淘汰与断连失败回调、`bearerAuth` 与 WS 升级仅转发主监听拒绝、`POST /auth/oauth/alerts/ack` 鉴权/CSRF/监听边界/参数校验，以及 `/daemon/status`（含 `detail=health` 与 bootstrap）透出。

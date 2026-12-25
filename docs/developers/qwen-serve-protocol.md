@@ -1380,7 +1380,12 @@ warning severity, otherwise `ok`. Issue codes are stable and include
 `channel_worker_partial_connect`, `channel_restore_failed`, and
 `workspace_status_unavailable`. The four `oauth_*` warning codes are emitted
 only when remote OAuth is enabled, and direct operators to the daemon log for
-full details. During
+full details. With OAuth enabled, live summary and full reports include
+`security.canAcknowledgeOAuthAlerts`. Only the primary listener sets it to
+`true`. An authenticated `POST /auth/oauth/alerts/ack` on that listener accepts
+`{ "code": "oauth_provider_error" }` to acknowledge one category or an omitted
+body or `{}` to acknowledge all. Unknown fields and codes return 400. Nonempty
+requests skipped by the JSON parser return 415. During
 the short window after the listener is ready but before the full runtime is
 mounted, `/daemon/status` may report `daemon_runtime_starting`; if the async
 runtime mount fails, it reports `daemon_runtime_failed` while non-status

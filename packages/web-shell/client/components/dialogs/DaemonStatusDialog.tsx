@@ -2055,6 +2055,7 @@ function DaemonStatusDialogInner({
     ? `${backgroundSessions} (${t('daemon.runtime.backgroundOnlyCount', { count: backgroundOnly })})`
     : backgroundSessions;
   const resolvedOverloadReport = overloadReport ?? report;
+  const { canAcknowledgeOAuthAlerts } = resolvedOverloadReport.security;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const liveCleanup = resolvedOverloadReport.runtime.cleanup;
   const freshDaemon = resolvedOverloadReport.daemon;
@@ -2486,7 +2487,7 @@ function DaemonStatusDialogInner({
                           {t(issueNavigation.actionKey)}
                         </button>
                       )}
-                      {isOAuthAlert && (
+                      {isOAuthAlert && canAcknowledgeOAuthAlerts && (
                         <button
                           type="button"
                           className={styles.issueNavAction}
@@ -2502,6 +2503,11 @@ function DaemonStatusDialogInner({
                         </button>
                       )}
                     </div>
+                  )}
+                  {isOAuthAlert && canAcknowledgeOAuthAlerts === false && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('oauthSession.ackRequiresPrimary')}
+                    </span>
                   )}
                   {isOAuthAlert && oauthAckErrorCode === issue.code && (
                     <span role="alert" className={styles.issueActionError}>

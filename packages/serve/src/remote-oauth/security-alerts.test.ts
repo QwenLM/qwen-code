@@ -15,6 +15,8 @@ import { buildDaemonStatusResponse } from '../daemon-status.js';
 import { makeOptions } from '../daemon-status.test-helpers.js';
 import { CredentialStore } from '../local-control/credentials.js';
 import { tagListener } from '../local-control/listener-identity.js';
+import { registerDaemonStatusRoutes } from '../routes/daemon-status.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { resolveRemoteOAuthConfig } from './config.js';
 import {
   OAUTH_ALERTS_ACK_PATH,
@@ -632,6 +634,70 @@ describe('remote OAuth security alerts and structured logging', () => {
       .set('Authorization', 'Bearer lan-pair-secret')
       .send({});
     expect(nonPrimary.status).toBe(404);
+  });
+
+  it('rejects unparsed and unknown acknowledgement inputs without clearing alerts', async () => {
+    const { app, runtime } = mountOAuthApp({
+      providerBaseUrl: 'http://127.0.0.1:4170',
+    });
+    runtime.alertMonitor.recordProviderError('github');
+    runtime.alertMonitor.recordUnauthorizedAttempt('github');
+    const before = runtime.alertMonitor.getSnapshot();
+    const ack = () =>
+      request(app)
+        .post(OAUTH_ALERTS_ACK_PATH)
+        .set('Authorization', 'Bearer daemon-token');
+    const code = 'oauth_provider_error';
+    await ack()
+      .send({ codes: [code] })
+      .expect(400);
+    await ack().send({ code, extra: true }).expect(400);
+    await ack().type('text').send(JSON.stringify({ code })).expect(415);
+    await ack().type('form').send({ code }).expect(415);
+    expect(runtime.alertMonitor.getSnapshot()).toEqual(before);
+
+    await ack().expect(200);
+    expect(runtime.alertMonitor.getSnapshot().alerts).toEqual([]);
+  });
+
+  it('advertises acknowledgement only on the primary listener while keeping global warnings', async () => {
+    const { app, runtime, credentials, setListenerKind } = mountOAuthApp({
+      providerBaseUrl: 'http://127.0.0.1:4170',
+    });
+    credentials.setRemoteToken('remote-token');
+    runtime.alertMonitor.recordProviderError('github');
+    registerDaemonStatusRoutes(app, {
+      ...makeOptions(),
+      workspaceRegistry: {
+        list: () => [],
+        listAll: () => [],
+      } as unknown as WorkspaceRegistry,
+      getAcpHandle: () => undefined,
+      getRateLimiter: () => undefined,
+      currentServeFeatures: () => [],
+      getSupportedDeviceFlowProviders: () => [],
+      oauthEnabled: true,
+      getOAuthSecurityIssues: () => runtime.alertMonitor.toDaemonIssues(),
+    });
+    for (const [kind, token] of [
+      ['primary', 'daemon-token'],
+      ['local-control', 'lan-pair-secret'],
+      ['remote-access', 'remote-token'],
+    ] as const) {
+      setListenerKind(kind);
+      for (const detail of ['summary', 'full']) {
+        const { body } = await request(app)
+          .get(`/daemon/status?detail=${detail}`)
+          .set('Authorization', `Bearer ${token}`)
+          .expect(200);
+        expect(body.issues).toContainEqual(
+          expect.objectContaining({ code: 'oauth_provider_error' }),
+        );
+        expect(body.security.canAcknowledgeOAuthAlerts).toBe(
+          kind === 'primary',
+        );
+      }
+    }
   });
 
   it('surfaces OAuth security alerts through buildDaemonStatusResponse health and clears on ack', async () => {

@@ -383,6 +383,7 @@ interface DaemonStatusSecurity {
   allowOriginMode: string;
   sessionShellCommandEnabled: boolean;
   oauthEnabled?: boolean;
+  canAcknowledgeOAuthAlerts?: boolean;
 }
 
 interface DaemonStatusLimits {
