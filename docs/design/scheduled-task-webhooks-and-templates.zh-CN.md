@@ -62,7 +62,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 
 所有存储写入与清理复用同一跨进程锁路径与加锁顺序，多 daemon 指向同一工作区也不会互相覆盖记录。锁文件携带持有者 token 并检查存活 PID，不会仅按锁龄接管存活写入者；提交前验证所有权，释放时仅删除自己的 token。管理变更在提交前后都会检查工作区 generation 守卫，失效或后续提交失败时恢复先前文件状态并返回 `503 workspace_runtime_unavailable`；删除先提交 Webhook 配置再清理投递历史，配置写入失败不会丢失原历史，而投递存储不可读时直接删除仍按要求返回错误且保留配置。
 
-将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。配置成功提交后会写入 `scheduled-task-webhooks.json.initialized` 标记；初始化后的存储若配置缺失，读取与 upsert 均以 `webhook_store_unreadable` 失败关闭，直接 DELETE 返回可重试错误，只有未初始化的确认缺失才返回 `{ deleted: false }`。配置读取与 upsert 会重新打开已有文件以从一次读取瞬时 `ENOENT` 中恢复；若文件实际存在但两次读取仍报 `ENOENT`，即使没有初始化标记也会失败关闭，避免无标记旧存储被空快照覆盖。密钥轮换使用相同的失败关闭判定，并在读取返回空但磁盘配置文件仍存在时同样以 `webhook_store_unreadable` 失败关闭。直接 `DELETE .../webhook`（`throwOnIndeterminateMissing`）在返回 `{ deleted: false }` 前也执行同样的文件存在性或初始化标记检查，避免无标记但存在的配置在读取故障窗口被误报为未配置。投递追加、投递列表读取与直接 `DELETE .../webhook` 清理都会重试瞬时缺失的投递文件，文件仍存在或历史已初始化时以 `webhook_store_unreadable` 失败关闭；追加路径否则跳过并报告错误，避免用空快照覆盖，而任务列表的最近投递摘要会退化为无最近投递。`PUT .../webhook`、`DELETE .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享跨进程的按工作区/任务状态转换互斥锁，锁文件存放在共享运行时临时根目录下的 `webhook-task-locks/` 子目录（即 `path.dirname(getCronFilePath(workspaceCwd))` 的父目录，而非 `os.tmpdir()`）。因此即使多 daemon 的 `TMPDIR` 不同（如 systemd `PrivateTmp`），只要共享运行时目录就仍然互斥；同时锁目录位于按项目哈希划分的 cron 目录之外，删除不存在任务时不会顺带创建工作区任务存储目录。并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。锁获取超时及锁文件读写 I/O 错误在 Webhook 管理路由以及任务 `PATCH`/`DELETE` 路由上均返回带 `webhook_store_unreadable` 错误码的结构化错误。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
+将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。配置成功提交后会写入 `scheduled-task-webhooks.json.initialized` 标记（首次标记写入失败会回滚本次配置/投递文件写入并返回 `webhook_store_unreadable`，已存在的标记不会重复覆写）；初始化后的存储若配置缺失，读取与 upsert 均以 `webhook_store_unreadable` 失败关闭，直接 DELETE 返回可重试错误，只有未初始化的确认缺失才返回 `{ deleted: false }`。配置读取与 upsert 会重新打开已有文件以从一次读取瞬时 `ENOENT` 中恢复；若文件实际存在但两次读取仍报 `ENOENT`，即使没有初始化标记也会失败关闭，避免无标记旧存储被空快照覆盖。密钥轮换使用相同的失败关闭判定，并在读取返回空但磁盘配置文件仍存在时同样以 `webhook_store_unreadable` 失败关闭。直接 `DELETE .../webhook`（`throwOnIndeterminateMissing`）在返回 `{ deleted: false }` 前也执行同样的文件存在性或初始化标记检查，避免无标记但存在的配置在读取故障窗口被误报为未配置。投递追加、投递列表读取与直接 `DELETE .../webhook` 清理都会重试瞬时缺失的投递文件，文件仍存在或历史已初始化时以 `webhook_store_unreadable` 失败关闭；追加路径否则跳过并报告错误，避免用空快照覆盖，而任务列表的最近投递摘要会退化为无最近投递。存储中的每条投递记录都会校验必需字段、状态枚举、时间戳、可选文本字段与字符串 header 映射；结构损坏时以 `webhook_store_corrupt` 失败关闭并保留原文件字节。`PUT .../webhook`、`DELETE .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享跨进程的按工作区/任务状态转换互斥锁，锁文件存放在目标 runtime 解析后的临时根目录下的 `webhook-task-locks/` 子目录（在 `runWithScheduledTaskTarget` 上下文内取 `path.dirname(getCronFilePath(workspaceCwd))` 的父目录，而非 ambient runtime 或 `os.tmpdir()`），清理路径也在同一 runtime 上下文内获取该锁。因此即使多 daemon 的默认 runtime 目录或 `TMPDIR` 不同（如 systemd `PrivateTmp`），只要共享目标 runtime 目录就仍然互斥；同时锁目录位于按项目哈希划分的 cron 目录之外，删除不存在任务时不会顺带创建工作区任务存储目录。并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。锁获取超时及锁文件读写 I/O 错误在 Webhook 管理路由以及任务 `PATCH`/`DELETE` 路由上均返回带 `webhook_store_unreadable` 错误码的结构化错误。Webhook 管理写请求共享 24 秒请求级截止时间（短于客户端 30 秒动作超时），对账清理使用 750ms 有界锁等待；过期请求会在获取锁或提交前所有权复核时被拒绝，不会修改配置或密钥，避免客户端超时后服务端仍延迟完成轮换/提交。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
 
 ### 5.2 鉴权、限流与并发保护
 
@@ -79,7 +79,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 - **载荷过滤安全**：
   - 字段路径拒绝 `__proto__`、`constructor`、`prototype`，深度上限 8 层，严格通过 `Object.hasOwn` 访问属性。
 - **脱敏与 Prompt Injection 隔离**：
-  - 请求头仅白名单保留非敏感元信息（`content-type`、`user-agent`、`x-github-event`、`x-github-delivery`、`x-qwen-event`、`x-event-type`），鉴权与 Cookie 头一律丢弃。
+  - 请求头仅白名单保留非敏感元信息（`content-type`、`user-agent`、`x-github-event`、`x-github-delivery`、`x-qwen-event`、`x-event-type`），鉴权与 Cookie 头一律丢弃，且保留的 header 值同样先经过内联凭据脱敏再存储。
   - 载荷预览递归替换敏感键（`secret`、`token`、`password`、`api_key`、`authorization`、`credential`、`cookie`、`signature` 等）、内联凭据串及多行 `Authorization` 续行、引号/三引号包裹值，以及 URL userinfo 凭据（`scheme://user:password@host`、空用户名 `scheme://:password@host` 与仅 token 形式 `scheme://token@host`）为 `[REDACTED]`，再按码点安全截断至 512 字符。
   - 提取出的事件类型与过滤原因同样先经过内联凭据脱敏，再写入投递记录、经 API 返回或写入触发 Prompt。
   - 派发给模型的 Prompt 将脱敏后的事件元数据与载荷预览包裹在 `<external_webhook_payload untrusted="true">...</external_webhook_payload>` 隔离块内（转义闭合标签），明确声明为不可信外部数据。
@@ -87,9 +87,10 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 ### 5.3 任务执行派发
 
 - **最新状态复核**：触发请求在接收时记录 `receivedAt`，并在任务文件锁内（排队 PATCH 之后）重读最新持久任务，重新判断启用状态、周期/运行模式、遗留门禁与 Prompt，并据此生成派发 Prompt；`persistent` 触发在等待 `resumeSession` 后、发送前会再次读取任务。
-- **运行时 generation 复查**：等待新子会话创建或会话恢复后，在调用 `sendPrompt` 前重新检查工作区 generation 守卫；失效时返回 `503 workspace_runtime_unavailable`，清理尚未接收 Prompt 的新建子会话并回滚预登记的运行记录。
-- **`per_run` 任务**：先写入临时运行记录（沿用 `kind: 'manual'` 保持 core 校验零变动，且不裁剪既有历史），调用 `dispatchTaskToFreshSession` 创建独立子会话；首次发送前在任务文件锁内复核任务归属、启用状态、运行模式与最新 Prompt（中止时清理未使用的子会话），仅在确认接收后才关联 `childSessionId`、裁剪到最新 20 条并更新 `lastFiredAt`；中止/回滚会移除临时记录且不推进时间、不丢失旧运行。
-- **`persistent` 任务**：检查绑定会话状态（若会话已休眠且 bridge 支持 `resumeSession` 则先唤醒），校验工作区一致且无活跃执行轮次或待确认交互后通过 `bridge.sendPrompt` 投递 Prompt，更新 `lastFiredAt`/`runs` 并记录 `triggered`。
+- **运行时 generation 复查**：等待新子会话创建或会话恢复后，在调用 `sendPrompt` 前重新检查工作区 generation 守卫；失效时返回 `503 workspace_runtime_unavailable`，清理尚未接收 Prompt 的新建子会话且不记录运行。
+- **`per_run` 任务**：在任务文件锁内校验任务快照，调用 `dispatchTaskToFreshSession` 创建独立子会话（标题使用本次触发 `receivedAt` 而非过期的 `lastFiredAt`），首次发送前在任务文件锁内复核任务归属、启用状态、运行模式、模型与最新 Prompt；模型变更会以 `409 webhook_task_changed` 中止并清理未使用的子会话。不再持久化临时运行记录：仅在 Prompt 被确认接收后才原子追加运行记录（`runId`、`kind: 'manual'`、子会话 `sessionId`）、裁剪到最新 20 条并推进 `lastFiredAt`；中止或失败不会改动既有运行历史。
+- **`persistent` 任务**：先检查绑定会话状态（若会话已休眠且 bridge 支持 `resumeSession` 则先唤醒），随后在任务转换锁内重读最新任务、再次复核会话摘要（工作区一致、无活跃执行轮次或待确认交互）后通过 `bridge.sendPrompt` 投递 Prompt，原子追加运行记录、更新 `lastFiredAt` 并记录 `triggered`。等待期间会话变忙或出现待确认交互会返回 `429 webhook_concurrency_limited`/`409 session_workspace_mismatch`。
+- **接收后结算**：一旦 `sendPrompt` 确认接收 Prompt，运行历史结算与 `lastFiredAt` 更新不再受 generation 守卫阻塞，运行时在接收后关闭也会立即记录已接收运行（含子会话归属），不会留下无法结算的临时记录。
 - **时间戳单调性**：更新 `lastFiredAt` 时取现有值与本次时间的较大值，较慢的触发不会让最近时间倒退；投递历史按 `receivedAt` 倒序保留，最近投递摘要取最大 `receivedAt`。
 
 ## 6. Web Shell 交互与开箱模板
@@ -109,7 +110,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 - 当 daemon 广告 `scheduled_task_webhooks` 时，任务卡片既有操作栏内增加紧凑 `Webhook` 图标按钮（不增加额外信息行）。
 - `ScheduledTaskWebhookDialog` 基于 `DialogShell`（内部使用 `useWebShellPortalRoot()`）与共享 shadcn primitives（`Button`、`Input`、`Badge`、`Switch`）构建，复制按钮 `WebhookCopyButton` 使用 `React.forwardRef` 透传引用。
 - 弹窗分为「触发配置」与「投递日志」双标签页：前者支持开关、触发地址复制、鉴权方式切换、一次性密钥与 cURL 示例复制条、带二次确认的轮换/移除及事件与载荷条件编辑；后者支持刷新查看最近 50 条投递状态、展开脱敏载荷/请求头预览与一键跳转关联会话。
-- 保存、轮换与移除共享同一在途提交锁（互斥且按钮禁用）；轮换只更新密钥元信息，保存响应仅回填提交后未被修改的字段，避免丢失未保存的草稿编辑；一次性任务会展示不支持限制且不可保存。投递列表请求（含弹窗首次打开的初始加载与切页/刷新重载）携带请求序号，旧响应不会覆盖较新结果或提前清除加载态；配置加载失败后的 Retry 也会使重置前发起的投递加载失效。
+- 保存、轮换与移除共享同一在途提交锁（互斥且按钮禁用，在途期间同时禁用弹窗关闭——Esc、遮罩点击与关闭按钮——避免丢失轮换返回的一次性密钥）；轮换只更新密钥元信息，保存响应仅回填提交后未被修改的字段，避免丢失未保存的草稿编辑；一次性任务会展示不支持限制且不可保存。从服务端载入的事件类型数组在未编辑该字段时原样往返提交（含逗号的事件名保留原始数组）。配置请求结束后立即清除配置 loading；首次投递加载独立进行，投递列表请求（含初始加载与切页/刷新重载）携带请求序号，旧响应不会覆盖较新结果或提前清除加载态；配置加载失败后的 Retry 也会使重置前发起的投递加载失效。
 - 所有文案集中维护在独立模块 `scheduled-task-webhook-messages.ts`（覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五语），并在 `vite.lib.config.ts` 中配置 `.transcript-stub.ts` 保证导出 HTML 体积零膨胀。
 
 ## 7. 验收标准

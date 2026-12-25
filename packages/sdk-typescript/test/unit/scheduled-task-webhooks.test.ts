@@ -21,6 +21,11 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { 'Content-Type': 'application/json' },
   });
 }
+function restClient(...responses: Response[]) {
+  const requestRest = vi.fn<DaemonScheduledTaskWebhookClient['requestRest']>();
+  for (const response of responses) requestRest.mockResolvedValueOnce(response);
+  return { requestRest, client: { requestRest } };
+}
 const SAMPLE_CONFIG: DaemonScheduledTaskWebhookConfig = {
   taskId: 'task-1',
   enabled: true,
@@ -53,53 +58,41 @@ describe('scheduled-task-webhooks SDK helpers', () => {
     );
   });
   it('returns null when webhook is not configured (404 webhook_not_configured) and throws on task 404', async () => {
-    const requestRest = vi
-      .fn<DaemonScheduledTaskWebhookClient['requestRest']>()
-      .mockResolvedValueOnce(
-        jsonResponse(
-          { error: 'Webhook not configured', code: 'webhook_not_configured' },
-          404,
-        ),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({ error: 'Task not found', code: 'task_not_found' }, 404),
-      );
-    const client: DaemonScheduledTaskWebhookClient = { requestRest };
+    const { client } = restClient(
+      jsonResponse(
+        { error: 'Webhook not configured', code: 'webhook_not_configured' },
+        404,
+      ),
+      jsonResponse({ error: 'Task not found', code: 'task_not_found' }, 404),
+    );
     await expect(getScheduledTaskWebhook(client, 'task-1')).resolves.toBeNull();
     await expect(
       getScheduledTaskWebhook(client, 'missing'),
     ).rejects.toBeInstanceOf(DaemonHttpError);
   });
   it('supports upsert, secret rotation, delete, and deliveries listing', async () => {
-    const requestRest = vi
-      .fn<DaemonScheduledTaskWebhookClient['requestRest']>()
-      .mockResolvedValueOnce(
-        jsonResponse({
-          webhook: { ...SAMPLE_CONFIG, secret: 'qwh_once_secret' },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          webhook: { ...SAMPLE_CONFIG, secret: 'qwh_rotated_secret' },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          deliveries: [
-            {
-              id: 'del-1',
-              receivedAt: 1_700_000_001_000,
-              eventType: 'pull_request',
-              matched: true,
-              status: 'triggered',
-              payloadPreview: '{"action":"opened"}',
-            },
-          ],
-          total: 1,
-        }),
-      )
-      .mockResolvedValueOnce(jsonResponse({ deleted: true }));
-    const client: DaemonScheduledTaskWebhookClient = { requestRest };
+    const { requestRest, client } = restClient(
+      jsonResponse({
+        webhook: { ...SAMPLE_CONFIG, secret: 'qwh_once_secret' },
+      }),
+      jsonResponse({
+        webhook: { ...SAMPLE_CONFIG, secret: 'qwh_rotated_secret' },
+      }),
+      jsonResponse({
+        deliveries: [
+          {
+            id: 'del-1',
+            receivedAt: 1_700_000_001_000,
+            eventType: 'pull_request',
+            matched: true,
+            status: 'triggered',
+            payloadPreview: '{"action":"opened"}',
+          },
+        ],
+        total: 1,
+      }),
+      jsonResponse({ deleted: true }),
+    );
     const created = await upsertScheduledTaskWebhook(
       client,
       'task-1',
@@ -115,18 +108,8 @@ describe('scheduled-task-webhooks SDK helpers', () => {
       { workspaceId: 'ws-1', expectedSessionId: 'sess-1' },
     );
     expect(created.secret).toBe('qwh_once_secret');
-    expect(requestRest).toHaveBeenNthCalledWith(
-      1,
-      '/workspaces/ws-1/scheduled-tasks/task-1/webhook?expectedSessionId=sess-1',
-      expect.objectContaining({ method: 'PUT' }),
-    );
     const rotated = await rotateScheduledTaskWebhookSecret(client, 'task-1');
     expect(rotated.secret).toBe('qwh_rotated_secret');
-    expect(requestRest).toHaveBeenNthCalledWith(
-      2,
-      '/scheduled-tasks/task-1/webhook/rotate-secret',
-      expect.objectContaining({ method: 'POST' }),
-    );
     const deliveries = await listScheduledTaskWebhookDeliveries(
       client,
       'task-1',
@@ -135,10 +118,20 @@ describe('scheduled-task-webhooks SDK helpers', () => {
     expect(deliveries.total).toBe(1);
     expect(deliveries.deliveries[0]?.id).toBe('del-1');
     expect(await deleteScheduledTaskWebhook(client, 'task-1')).toBe(true);
-    expect(requestRest).toHaveBeenNthCalledWith(
-      4,
-      '/scheduled-tasks/task-1/webhook',
-      expect.objectContaining({ method: 'DELETE' }),
-    );
+    for (const [n, path, method] of [
+      [
+        1,
+        '/workspaces/ws-1/scheduled-tasks/task-1/webhook?expectedSessionId=sess-1',
+        'PUT',
+      ],
+      [2, '/scheduled-tasks/task-1/webhook/rotate-secret', 'POST'],
+      [4, '/scheduled-tasks/task-1/webhook', 'DELETE'],
+    ] as const) {
+      expect(requestRest).toHaveBeenNthCalledWith(
+        n,
+        path,
+        expect.objectContaining({ method }),
+      );
+    }
   });
 });

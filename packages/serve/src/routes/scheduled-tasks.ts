@@ -86,6 +86,7 @@ import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { DaemonScheduledTaskWebhookSummary } from '@qwen-code/sdk/daemon';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import {
+  SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS,
   ScheduledTaskWebhookStoreError,
   buildWebhookTriggerPath,
   cascadeDeleteScheduledTaskWebhookRecord,
@@ -679,6 +680,7 @@ export async function dispatchTaskToFreshSession(
   task: DurableCronTask,
   options?: {
     promptText?: string;
+    triggeredAt?: number;
     revalidateBeforePrompt?: () => Promise<{
       promptText: string;
       taskName?: string;
@@ -690,7 +692,7 @@ export async function dispatchTaskToFreshSession(
   if (!bridge || !sendPrompt || !task.sessionId) {
     throw new Error('Fresh-session dispatch is unavailable for this task');
   }
-  const triggeredAt = task.lastFiredAt ?? Date.now();
+  const triggeredAt = options?.triggeredAt ?? task.lastFiredAt ?? Date.now();
   const child = await runWithScheduledTaskTarget(target, () =>
     bridge.spawnOrAttach({
       workspaceCwd: target.workspaceCwd,
@@ -2166,9 +2168,14 @@ function registerScheduledTaskCrudRoutes(
         }
         return true;
       };
+      const patchDeadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
       const patchApplied =
         patch.recurring === false
-          ? await withScheduledTaskWebhookTaskLock(workspaceCwd, id, applyPatch)
+          ? await runWithScheduledTaskTarget(target, () =>
+              withScheduledTaskWebhookTaskLock(workspaceCwd, id, applyPatch, {
+                deadline: patchDeadline,
+              }),
+            )
           : await applyPatch();
       if (!patchApplied) return;
       if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
@@ -2445,10 +2452,12 @@ function registerScheduledTaskCrudRoutes(
         });
         return true;
       };
-      const deleted = await withScheduledTaskWebhookTaskLock(
-        workspaceCwd,
-        id,
-        applyDelete,
+      const deleteDeadline =
+        Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
+      const deleted = await runWithScheduledTaskTarget(target, () =>
+        withScheduledTaskWebhookTaskLock(workspaceCwd, id, applyDelete, {
+          deadline: deleteDeadline,
+        }),
       );
       if (!deleted) return;
       // Remove the now-orphaned live session only after its child confirms that

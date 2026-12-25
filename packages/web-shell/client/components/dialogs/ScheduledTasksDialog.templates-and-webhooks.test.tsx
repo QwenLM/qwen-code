@@ -126,14 +126,17 @@ function webhookConfig(
     ...overrides,
   };
 }
-async function openWebhookDialog() {
+const renderWebhookDialog = (onOpenSession?: (id: string) => void) =>
   renderWithProviders(
     <ScheduledTasksDialog
       onRunPrompt={vi.fn()}
       onError={vi.fn()}
+      onOpenSession={onOpenSession}
       webhooksAvailable
     />,
   );
+async function openWebhookDialog() {
+  renderWebhookDialog();
   await screen.findByText('Daily PR patrol');
   fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
 }
@@ -149,6 +152,13 @@ const deliveryRow = (id: string, eventType: string) => ({
   matched: true,
   status: 'triggered',
 });
+const clickButton = (name: RegExp) =>
+  fireEvent.click(screen.getByRole('button', { name }));
+const findSave = () => screen.findByRole('button', { name: /save webhook/i });
+const getSaveButton = () =>
+  screen.getByRole('button', { name: /save webhook/i }) as HTMLButtonElement;
+const change = (el: HTMLElement, value: string) =>
+  fireEvent.change(el, { target: { value } });
 const clickTab = (name: RegExp) =>
   fireEvent.click(screen.getByRole('tab', { name }));
 const settleList = (d: ReturnType<typeof defer>, eventType: string) =>
@@ -177,14 +187,10 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     await screen.findByText('Daily PR patrol');
     // No permanent template footprint on the main list screen.
     expect(screen.queryByTestId('scheduled-task-templates')).toBeNull();
-    fireEvent.click(
-      screen.getByRole('button', { name: /new scheduled task/i }),
-    );
+    clickButton(/new scheduled task/i);
     const templates = await screen.findByTestId('scheduled-task-templates');
     expect(templates).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole('button', { name: /dependency security audit/i }),
-    );
+    clickButton(/dependency security audit/i);
     const nameInput = screen.getByLabelText(/^name$/i) as HTMLInputElement;
     expect(nameInput.value).toBe('Dependency security audit');
     // User can edit the pre-filled name before creating.
@@ -238,14 +244,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       total: 1,
     });
     const onOpenSession = vi.fn();
-    const { portalEl } = renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onOpenSession={onOpenSession}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
+    const { portalEl } = renderWebhookDialog(onOpenSession);
     await screen.findByText('Daily PR patrol');
     fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
     const dialogHeading = await screen.findByText(/external webhook trigger/i);
@@ -259,19 +258,11 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       );
     });
     // Configure auth mode + event type + payload condition
-    fireEvent.change(screen.getByLabelText(/authentication/i), {
-      target: { value: 'hmac_sha256' },
-    });
-    fireEvent.change(screen.getByLabelText(/allowed event types/i), {
-      target: { value: 'pull_request' },
-    });
+    change(screen.getByLabelText(/authentication/i), 'hmac_sha256');
+    change(screen.getByLabelText(/allowed event types/i), 'pull_request');
     fireEvent.click(screen.getByRole('button', { name: /add condition/i }));
-    fireEvent.change(screen.getByPlaceholderText(/field path/i), {
-      target: { value: 'action' },
-    });
-    fireEvent.change(screen.getByPlaceholderText(/expected value/i), {
-      target: { value: 'opened' },
-    });
+    change(screen.getByPlaceholderText(/field path/i), 'action');
+    change(screen.getByPlaceholderText(/expected value/i), 'opened');
     fireEvent.click(screen.getByRole('button', { name: /save webhook/i }));
     await waitFor(() => {
       expect(upsertScheduledTaskWebhook).toHaveBeenCalledWith(
@@ -335,21 +326,13 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     getScheduledTaskWebhook.mockResolvedValueOnce(existingConfig);
     await openWebhookDialog();
     await screen.findByText('Load timed out');
-    const saveButton = screen.getByRole('button', {
-      name: /save webhook/i,
-    }) as HTMLButtonElement;
+    const saveButton = getSaveButton();
     expect(saveButton.disabled).toBe(true);
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /^retry$/i }));
     await screen.findByText('qwh_retry…9999');
-    expect(
-      (
-        screen.getByRole('button', {
-          name: /save webhook/i,
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(false);
+    expect(getSaveButton().disabled).toBe(false);
   });
   it('keeps config saving independent from webhook delivery loading failures', async () => {
     const existingConfig = webhookConfig('qwh_deliv…8888');
@@ -363,9 +346,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.click(screen.getByRole('tab', { name: /deliveries/i }));
     await screen.findByText('Deliveries timed out');
     fireEvent.click(screen.getByRole('tab', { name: /configuration/i }));
-    const saveButton = screen.getByRole('button', {
-      name: /save webhook/i,
-    }) as HTMLButtonElement;
+    const saveButton = getSaveButton();
     expect(saveButton.disabled).toBe(false);
     fireEvent.click(saveButton);
     await waitFor(() => {
@@ -377,9 +358,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     getScheduledTaskWebhook.mockResolvedValue(null);
     await openWebhookDialog();
     await screen.findByText(/has no bound session yet/i);
-    const saveButton = screen.getByRole('button', {
-      name: /save webhook/i,
-    }) as HTMLButtonElement;
+    const saveButton = getSaveButton();
     expect(saveButton.disabled).toBe(true);
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
@@ -400,9 +379,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     await waitFor(() => {
       expect(deleteScheduledTaskWebhook).toHaveBeenCalledTimes(1);
     });
-    const saveButton = screen.getByRole('button', {
-      name: /save webhook/i,
-    }) as HTMLButtonElement;
+    const saveButton = getSaveButton();
     expect(saveButton.disabled).toBe(true);
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
@@ -445,13 +422,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     fireEvent.change(eventsInput, { target: { value: 'draft-while-saving' } });
     resolveSave({ ...existingConfig, filter: { eventTypes: ['release'] } });
     await waitFor(() => {
-      expect(
-        (
-          screen.getByRole('button', {
-            name: /save webhook/i,
-          }) as HTMLButtonElement
-        ).disabled,
-      ).toBe(false);
+      expect(getSaveButton().disabled).toBe(false);
     });
     expect(eventsInput.value).toBe('draft-while-saving');
   });
@@ -462,9 +433,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     getScheduledTaskWebhook.mockResolvedValue(null);
     await openWebhookDialog();
     await screen.findByText(/one-shot tasks cannot use webhook triggers/i);
-    const saveButton = screen.getByRole('button', {
-      name: /save webhook/i,
-    }) as HTMLButtonElement;
+    const saveButton = getSaveButton();
     expect(saveButton.disabled).toBe(true);
     fireEvent.click(saveButton);
     expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
@@ -514,7 +483,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
   });
   it('keeps newer delivery results when an earlier tab-triggered load resolves last', async () => {
     await openWebhookDialog();
-    await screen.findByRole('button', { name: /save webhook/i });
+    await findSave();
     const [d1, d2] = [defer(), defer()];
     dm.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
     clickTab(/deliveries/i);
@@ -533,8 +502,12 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     clickTab(/deliveries/i);
     await waitFor(() => expect(dm).toHaveBeenCalledTimes(2));
     await settleList(d1, 'fresh-after-tab');
-    await settleList(d0, 'stale-initial-effect');
     await screen.findByText('fresh-after-tab');
+    expect(
+      (screen.getByRole('button', { name: /refresh/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    await settleList(d0, 'stale-initial-effect');
     expect(screen.queryByText('stale-initial-effect')).toBeNull();
   });
   it('ignores stale initial-effect delivery errors that settle after a newer tab load', async () => {
@@ -554,7 +527,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
   });
   it('keeps loading state owned by the newest delivery load until it resolves', async () => {
     await openWebhookDialog();
-    await screen.findByRole('button', { name: /save webhook/i });
+    await findSave();
     const [d1, d2] = [defer(), defer()];
     dm.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
     clickTab(/deliveries/i);
@@ -588,6 +561,43 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       'Deliveries',
     );
     expect(screen.queryByText('pre-reset-stale-row')).toBeNull();
+  });
+  it('preserves comma-containing event type names when the field was not edited', async () => {
+    const config = webhookConfig('qwh_order…1234', {
+      filter: { mode: 'all', eventTypes: ['order,shipped'] },
+    });
+    getScheduledTaskWebhook.mockResolvedValue(config);
+    upsertScheduledTaskWebhook.mockResolvedValue(config);
+    await openWebhookDialog();
+    fireEvent.click(await findSave());
+    await waitFor(() =>
+      expect(upsertScheduledTaskWebhook).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      upsertScheduledTaskWebhook.mock.calls[0]?.[1]?.filter?.eventTypes,
+    ).toEqual(['order,shipped']);
+  });
+  it('ignores Escape while a secret rotation is in flight', async () => {
+    getScheduledTaskWebhook.mockResolvedValue(webhookConfig('qwh_old…1234'));
+    await openWebhookDialog();
+    fireEvent.click(
+      await screen.findByRole('button', { name: /rotate secret/i }),
+    );
+    const rotated = defer<DaemonScheduledTaskWebhookConfig>();
+    rotateScheduledTaskWebhookSecret.mockReturnValueOnce(rotated.promise);
+    fireEvent.click(screen.getByRole('button', { name: /confirm rotate/i }));
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(screen.getByRole('button', { name: /rotating/i })).toBeTruthy();
+    await act(async () =>
+      rotated.resolve(
+        webhookConfig('qwh_new…1234', { secret: 'qwh_new_secret_once' }),
+      ),
+    );
+    await screen.findByText('qwh_new_secret_once');
   });
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();

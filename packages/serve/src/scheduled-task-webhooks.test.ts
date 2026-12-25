@@ -10,7 +10,10 @@ import * as path from 'node:path';
 import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES } from '@qwen-code/sdk/daemon';
+import {
+  SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
+  type DaemonScheduledTaskWebhookPayloadCondition,
+} from '@qwen-code/sdk/daemon';
 import {
   ScheduledTaskWebhookGuard,
   WEBHOOK_MAX_PAYLOAD_PREVIEW_CHARS,
@@ -53,6 +56,27 @@ const expectRedactedPair = (input: string, secret: string) => {
   expect(preview).not.toContain(secret);
   expect(preview).toContain('[REDACTED]');
 };
+const redactObj = (value: unknown) =>
+  redactAndTruncatePayloadPreview(value, '');
+const cond = (
+  path: string,
+  operator: DaemonScheduledTaskWebhookPayloadCondition['operator'],
+  value?: string,
+): DaemonScheduledTaskWebhookPayloadCondition => ({
+  path,
+  operator,
+  ...(value === undefined ? {} : { value }),
+});
+const pushDelivery = (
+  overrides: Partial<Parameters<typeof createWebhookDeliveryRecord>[0]> = {},
+) =>
+  createWebhookDeliveryRecord({
+    eventType: 'push',
+    matched: true,
+    status: 'triggered',
+    payloadPreview: '{}',
+    ...overrides,
+  });
 describe('scheduled-task-webhooks core utilities', () => {
   let tmpRoot: string;
   let workspaceCwd: string;
@@ -64,110 +88,80 @@ describe('scheduled-task-webhooks core utilities', () => {
   afterEach(async () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
+  const upsertRecord = (
+    taskId: string,
+    authMode: 'bearer' | 'hmac_sha256' = 'bearer',
+  ) =>
+    upsertScheduledTaskWebhookRecord(workspaceCwd, {
+      taskId,
+      sessionId: 'sess-1',
+      enabled: true,
+      authMode,
+    });
   it('generates high-entropy prefixed secrets and masks previews without exposing the body', () => {
     const s1 = generateWebhookSecret();
-    const s2 = generateWebhookSecret();
-    expect(s1).not.toBe(s2);
-    expect(s1.startsWith('qwh_')).toBe(true);
-    expect(s1.length).toBeGreaterThanOrEqual(45);
     const preview = maskWebhookSecret(s1);
-    expect(preview).toContain('…');
-    expect(preview.length).toBeLessThan(s1.length);
+    expect(s1).not.toBe(generateWebhookSecret());
+    expect([
+      s1.startsWith('qwh_'),
+      s1.length >= 45,
+      preview.includes('…'),
+      preview.length < s1.length,
+    ]).toEqual([true, true, true, true]);
     expect(preview).toBe(`${s1.slice(0, 8)}…${s1.slice(-4)}`);
   });
   it('verifies Bearer and HMAC-SHA256 signatures in constant time and rejects invalid formats', () => {
     const secret = generateWebhookSecret();
     const rawBody = Buffer.from('{"action":"opened","number":42}', 'utf8');
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ Authorization: `Bearer ${secret}` }),
-        rawBody,
-        { authMode: 'bearer', secret },
-      ),
-    ).toBe(true);
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ 'X-Qwen-Webhook-Secret': secret }),
-        rawBody,
-        { authMode: 'bearer', secret },
-      ),
-    ).toBe(true);
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ Authorization: 'Bearer wrong-token' }),
-        rawBody,
-        { authMode: 'bearer', secret },
-      ),
-    ).toBe(false);
     const mac = createHmac('sha256', secret).update(rawBody).digest('hex');
+    const check = (
+      headers: Record<string, string>,
+      authMode: 'bearer' | 'hmac_sha256',
+      body = rawBody,
+    ) => verifyWebhookRequestAuth(fakeReq(headers), body, { authMode, secret });
+    for (const [headers, mode, expected] of [
+      [{ Authorization: `Bearer ${secret}` }, 'bearer', true],
+      [{ 'X-Qwen-Webhook-Secret': secret }, 'bearer', true],
+      [{ Authorization: 'Bearer wrong-token' }, 'bearer', false],
+      [{ 'X-Hub-Signature-256': `sha256=${mac}` }, 'hmac_sha256', true],
+      [
+        { 'X-Qwen-Signature-256': `sha256=${mac.toUpperCase()}` },
+        'hmac_sha256',
+        true,
+      ],
+      [{ 'X-Hub-Signature-256': 'sha256=not-hex' }, 'hmac_sha256', false],
+      [{ Authorization: `Bearer ${secret}` }, 'hmac_sha256', false],
+    ] as const) {
+      expect(check({ ...headers }, mode)).toBe(expected);
+    }
     expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ 'X-Hub-Signature-256': `sha256=${mac}` }),
-        rawBody,
-        { authMode: 'hmac_sha256', secret },
-      ),
-    ).toBe(true);
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ 'X-Qwen-Signature-256': `sha256=${mac.toUpperCase()}` }),
-        rawBody,
-        { authMode: 'hmac_sha256', secret },
-      ),
-    ).toBe(true);
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ 'X-Hub-Signature-256': `sha256=${mac}` }),
+      check(
+        { 'X-Hub-Signature-256': `sha256=${mac}` },
+        'hmac_sha256',
         Buffer.from('{"action":"tampered"}', 'utf8'),
-        { authMode: 'hmac_sha256', secret },
-      ),
-    ).toBe(false);
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ Authorization: `Bearer ${secret}` }),
-        rawBody,
-        { authMode: 'hmac_sha256', secret },
-      ),
-    ).toBe(false);
-    expect(
-      verifyWebhookRequestAuth(
-        fakeReq({ 'X-Hub-Signature-256': 'sha256=not-hex' }),
-        rawBody,
-        { authMode: 'hmac_sha256', secret },
       ),
     ).toBe(false);
   });
   it('rejects prototype pollution paths and invalid filters during validation', () => {
-    expect(
-      validateAndNormalizeWebhookFilter({
-        conditions: [{ path: '__proto__.polluted', operator: 'exists' }],
-      }).error,
-    ).toMatch(/disallowed/i);
-    expect(
-      validateAndNormalizeWebhookFilter({
-        conditions: [{ path: 'a.constructor.name', operator: 'exists' }],
-      }).error,
-    ).toMatch(/disallowed/i);
+    for (const path of ['__proto__.polluted', 'a.constructor.name']) {
+      expect(
+        validateAndNormalizeWebhookFilter({
+          conditions: [{ path, operator: 'exists' }],
+        }).error,
+      ).toMatch(/disallowed/i);
+    }
     expect(
       validateAndNormalizeWebhookFilter({
         conditions: [{ path: 'action', operator: 'equals' }],
       }).error,
     ).toMatch(/requires a string/i);
-    expect(
-      validateAndNormalizeWebhookFilter({
-        eventTypes: ['pull_request', 'PULL_REQUEST'],
-        mode: 'all',
-        conditions: [
-          { path: 'pull_request.base.ref', operator: 'equals', value: 'main' },
-        ],
-      }),
-    ).toEqual({
-      value: {
-        eventTypes: ['pull_request'],
-        mode: 'all',
-        conditions: [
-          { path: 'pull_request.base.ref', operator: 'equals', value: 'main' },
-        ],
-      },
+    const valid = {
+      eventTypes: ['pull_request', 'PULL_REQUEST'],
+      mode: 'all' as const,
+      conditions: [cond('pull_request.base.ref', 'equals', 'main')],
+    };
+    expect(validateAndNormalizeWebhookFilter(valid)).toEqual({
+      value: { ...valid, eventTypes: ['pull_request'] },
     });
   });
   it('evaluates event types and payload condition operators safely across nested objects and arrays', () => {
@@ -187,39 +181,15 @@ describe('scheduled-task-webhooks core utilities', () => {
           eventTypes: ['pull_request'],
           mode: 'all',
           conditions: [
-            { path: 'action', operator: 'in', value: 'opened, reopened' },
-            {
-              path: 'pull_request.base.ref',
-              operator: 'equals',
-              value: 'main',
-            },
-            {
-              path: 'pull_request.title',
-              operator: 'starts_with',
-              value: 'fix(',
-            },
-            {
-              path: 'pull_request.title',
-              operator: 'ends_with',
-              value: 'loop',
-            },
-            {
-              path: 'pull_request.title',
-              operator: 'contains',
-              value: 'retry',
-            },
-            {
-              path: 'pull_request.draft',
-              operator: 'not_equals',
-              value: 'true',
-            },
-            {
-              path: 'pull_request.labels',
-              operator: 'equals',
-              value: 'priority-p1',
-            },
-            { path: 'commits.0.id', operator: 'exists' },
-            { path: 'nonexistent.field', operator: 'not_exists' },
+            cond('action', 'in', 'opened, reopened'),
+            cond('pull_request.base.ref', 'equals', 'main'),
+            cond('pull_request.title', 'starts_with', 'fix('),
+            cond('pull_request.title', 'ends_with', 'loop'),
+            cond('pull_request.title', 'contains', 'retry'),
+            cond('pull_request.draft', 'not_equals', 'true'),
+            cond('pull_request.labels', 'equals', 'priority-p1'),
+            cond('commits.0.id', 'exists'),
+            cond('nonexistent.field', 'not_exists'),
           ],
         },
         'pull_request',
@@ -235,24 +205,17 @@ describe('scheduled-task-webhooks core utilities', () => {
         {
           mode: 'any',
           conditions: [
-            { path: 'action', operator: 'equals', value: 'closed' },
-            {
-              path: 'pull_request.base.ref',
-              operator: 'equals',
-              value: 'main',
-            },
+            cond('action', 'equals', 'closed'),
+            cond('pull_request.base.ref', 'equals', 'main'),
           ],
         },
         'pull_request',
         payload,
       ).matched,
     ).toBe(true);
-    // Prototype properties must never match even if manually constructed.
     expect(
       evaluateWebhookFilter(
-        {
-          conditions: [{ path: 'toString', operator: 'exists' }],
-        },
+        { conditions: [{ path: 'toString', operator: 'exists' }] },
         'pull_request',
         payload,
       ).matched,
@@ -289,57 +252,55 @@ describe('scheduled-task-webhooks core utilities', () => {
     );
     expect(headerEventType).not.toContain('ghp_head-secret');
     expect(headerEventType).toContain('[REDACTED]');
-    const filteredRecord = createWebhookDeliveryRecord({
+    const redactedHeaders = extractSafeWebhookHeaders(
+      fakeReq({ 'X-GitHub-Event': 'Bearer ghp_header-secret' }),
+    );
+    expect(redactedHeaders['x-github-event']).not.toContain(
+      'ghp_header-secret',
+    );
+    expect(redactedHeaders['x-github-event']).toContain('[REDACTED]');
+    const filteredRecord = pushDelivery({
       eventType: 'token: ghp_rec-secret',
       matched: false,
       reason: 'Authorization: Basic Z2hwX3JlYXNvbg==',
       status: 'filtered',
-      payloadPreview: '{}',
     });
     expect(JSON.stringify(filteredRecord)).not.toMatch(
       /ghp_rec-secret|Z2hwX3JlYXNvbg==/,
     );
-    const preview = redactAndTruncatePayloadPreview(
-      {
-        action: 'opened',
-        access_token: 'ghp_12345',
-        nested: {
-          apiKey: 'sk-secret',
-          password: 'p@ss',
-          ok: 'visible',
-          'x-api-key': 'sk-live-api-key',
-          privateKey: 'pk-live-private',
-          accessKeyId: 'AKIAACCESSKEY',
-          sessionKey: 'sess-live-key',
-        },
-        note: 'Authorization: Bearer leaked-inline-token',
+    const preview = redactObj({
+      action: 'opened',
+      access_token: 'ghp_12345',
+      nested: {
+        apiKey: 'sk-secret',
+        password: 'p@ss',
+        ok: 'visible',
+        'x-api-key': 'sk-live-api-key',
+        privateKey: 'pk-live-private',
+        accessKeyId: 'AKIAACCESSKEY',
+        sessionKey: 'sess-live-key',
       },
-      '',
-    );
+      note: 'Authorization: Bearer leaked-inline-token',
+    });
     expect(preview).not.toMatch(
       /ghp_12345|sk-secret|p@ss|sk-live-api-key|pk-live-private|AKIAACCESSKEY|sess-live-key|leaked-inline-token/,
     );
     expect(preview).toContain('[REDACTED]');
     expect(preview).toContain('visible');
-    const urlPreview = redactAndTruncatePayloadPreview(
-      {
-        url: 'https://alice:url-s3cret@example.com/hook',
-        link: 'https://ghp_url-token@github.com/org/repo.git',
-        emptyUser: 'redis://:f11-redis-secret@cache:6379/0',
-        plain: 'https://example.com:8443/hook',
-      },
-      '',
-    );
+    const urlPreview = redactObj({
+      url: 'https://alice:url-s3cret@example.com/hook',
+      link: 'https://ghp_url-token@github.com/org/repo.git',
+      emptyUser: 'redis://:f11-redis-secret@cache:6379/0',
+      plain: 'https://example.com:8443/hook',
+    });
     expect(urlPreview).not.toMatch(/url-s3cret|ghp_url-token|f11-redis-secret/);
     expect(urlPreview).toContain('https://alice:[REDACTED]@example.com/hook');
     expect(urlPreview).toContain('https://[REDACTED]@github.com/org/repo.git');
     expect(urlPreview).toContain('redis://:[REDACTED]@cache:6379/0');
     expect(urlPreview).toContain('https://example.com:8443/hook');
-    const emptyUserRawPreview = redactRaw(
-      'https://:f11-raw-secret@host.example/x',
-    );
-    expect(emptyUserRawPreview).not.toContain('f11-raw-secret');
-    expect(emptyUserRawPreview).toContain('https://:[REDACTED]@host.example/x');
+    const emptyRaw = redactRaw('https://:f11-raw-secret@host.example/x');
+    expect(emptyRaw).not.toContain('f11-raw-secret');
+    expect(emptyRaw).toContain('https://:[REDACTED]@host.example/x');
     for (const [input, secret] of [
       [
         'Authorization: Bearer f9-lf\n  response="f9-multiline-secret-lf"\nnext=visible',
@@ -366,11 +327,9 @@ describe('scheduled-task-webhooks core utilities', () => {
     ] as const) {
       expectRedactedPair(input, secret);
     }
-    const rawPreview = redactRaw(
-      'privateKey=raw-private password=raw-password',
-    );
-    expect(rawPreview).not.toMatch(/raw-private|raw-password/);
-    expect(rawPreview).toContain('[REDACTED]');
+    const raw = redactRaw('privateKey=raw-private password=raw-password');
+    expect(raw).not.toMatch(/raw-private|raw-password/);
+    expect(raw).toContain('[REDACTED]');
     for (const malformed of [
       '{"password":"p1-secret",',
       '{"password":"p5-secret',
@@ -462,10 +421,9 @@ describe('scheduled-task-webhooks core utilities', () => {
     );
     expect(redactRaw('secretary: visible')).toBe('secretary: visible');
     expect(redactRaw('{"action":"opened",')).toBe('{"action":"opened",');
-    const longPreview = redactNote('x'.repeat(2000));
-    expect(longPreview.length).toBeLessThanOrEqual(
-      WEBHOOK_MAX_PAYLOAD_PREVIEW_CHARS,
-    );
+    expect(
+      redactNote('x'.repeat(2000)).length <= WEBHOOK_MAX_PAYLOAD_PREVIEW_CHARS,
+    ).toBe(true);
     const prompt = buildScheduledTaskWebhookPrompt({
       taskId: 'task-1',
       name: 'CI Watch',
@@ -532,23 +490,13 @@ describe('scheduled-task-webhooks core utilities', () => {
   });
   it('persists private 0o600 webhook config, rotates secrets, caps delivery history, and cascades delete', async () => {
     await Storage.runWithResolvedRuntimeBaseDir(tmpRoot, async () => {
-      const created = await upsertScheduledTaskWebhookRecord(workspaceCwd, {
-        taskId: 'task-1',
-        sessionId: 'sess-1',
-        enabled: true,
-        authMode: 'bearer',
-      });
+      const created = await upsertRecord('task-1');
       expect(created.secretGenerated).toBe(true);
       const stat = await fs.stat(
         getScheduledTaskWebhooksFilePath(workspaceCwd),
       );
       expect(stat.mode & 0o777).toBe(0o600);
-      const updated = await upsertScheduledTaskWebhookRecord(workspaceCwd, {
-        taskId: 'task-1',
-        sessionId: 'sess-1',
-        enabled: true,
-        authMode: 'hmac_sha256',
-      });
+      const updated = await upsertRecord('task-1', 'hmac_sha256');
       expect(updated.secretGenerated).toBe(false);
       expect(updated.record.secret).toBe(created.record.secret);
       const rotated = await rotateScheduledTaskWebhookRecordSecret(
@@ -562,12 +510,9 @@ describe('scheduled-task-webhooks core utilities', () => {
           workspaceCwd,
           'task-1',
           'sess-1',
-          createWebhookDeliveryRecord({
+          pushDelivery({
             id: `del-${i}`,
             receivedAt: 1_700_000_000_000 + i,
-            eventType: 'push',
-            matched: true,
-            status: 'triggered',
             payloadPreview: `{"seq":${i}}`,
           }),
         );
@@ -593,18 +538,8 @@ describe('scheduled-task-webhooks core utilities', () => {
   });
   it('rejects corrupt webhook and delivery stores without overwriting them', async () => {
     await Storage.runWithResolvedRuntimeBaseDir(tmpRoot, async () => {
-      await upsertScheduledTaskWebhookRecord(workspaceCwd, {
-        taskId: 'task-a',
-        sessionId: 'sess-1',
-        enabled: true,
-        authMode: 'bearer',
-      });
-      await upsertScheduledTaskWebhookRecord(workspaceCwd, {
-        taskId: 'task-b',
-        sessionId: 'sess-1',
-        enabled: true,
-        authMode: 'bearer',
-      });
+      await upsertRecord('task-a');
+      await upsertRecord('task-b');
       const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
       const validConfig = await fs.readFile(configPath, 'utf8');
       const corruptConfig = validConfig.trimEnd().slice(0, -1);
@@ -621,27 +556,22 @@ describe('scheduled-task-webhooks core utilities', () => {
         }),
       ).rejects.toMatchObject({ code: 'webhook_store_corrupt' });
       expect(await fs.readFile(configPath, 'utf8')).toBe(corruptConfig);
-      const malformedFilterConfig = JSON.parse(validConfig) as {
+      const malformed = JSON.parse(validConfig) as {
         webhooks: Array<Record<string, unknown>>;
       };
-      malformedFilterConfig.webhooks[0]!['filter'] = { conditions: 'bogus' };
-      const malformedFilterRaw = JSON.stringify(malformedFilterConfig);
-      await fs.writeFile(configPath, malformedFilterRaw, 'utf8');
+      malformed.webhooks[0]!['filter'] = { conditions: 'bogus' };
+      const malformedRaw = JSON.stringify(malformed);
+      await fs.writeFile(configPath, malformedRaw, 'utf8');
       await expect(
         getScheduledTaskWebhookRecord(workspaceCwd, 'task-a', 'sess-1'),
       ).rejects.toMatchObject({ code: 'webhook_store_corrupt' });
-      expect(await fs.readFile(configPath, 'utf8')).toBe(malformedFilterRaw);
+      expect(await fs.readFile(configPath, 'utf8')).toBe(malformedRaw);
       await fs.writeFile(configPath, validConfig, 'utf8');
       await appendScheduledTaskWebhookDelivery(
         workspaceCwd,
         'task-a',
         'sess-1',
-        createWebhookDeliveryRecord({
-          eventType: 'push',
-          matched: true,
-          status: 'triggered',
-          payloadPreview: '{}',
-        }),
+        pushDelivery(),
       );
       const deliveriesPath =
         getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
@@ -660,30 +590,15 @@ describe('scheduled-task-webhooks core utilities', () => {
   });
   it('skips delivery appends when the webhook was replaced by a new identity', async () => {
     await Storage.runWithResolvedRuntimeBaseDir(tmpRoot, async () => {
-      const first = await upsertScheduledTaskWebhookRecord(workspaceCwd, {
-        taskId: 'task-1',
-        sessionId: 'sess-1',
-        enabled: true,
-        authMode: 'bearer',
-      });
+      const first = await upsertRecord('task-1');
       await deleteScheduledTaskWebhookRecord(workspaceCwd, 'task-1', 'sess-1');
-      const recreated = await upsertScheduledTaskWebhookRecord(workspaceCwd, {
-        taskId: 'task-1',
-        sessionId: 'sess-1',
-        enabled: true,
-        authMode: 'bearer',
-      });
+      const recreated = await upsertRecord('task-1');
       expect(recreated.record.webhookId).not.toBe(first.record.webhookId);
       const appended = await appendScheduledTaskWebhookDelivery(
         workspaceCwd,
         'task-1',
         'sess-1',
-        createWebhookDeliveryRecord({
-          eventType: 'push',
-          matched: true,
-          status: 'triggered',
-          payloadPreview: '{}',
-        }),
+        pushDelivery(),
         first.record.webhookId,
       );
       expect(appended).toBe(false);

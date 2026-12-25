@@ -237,6 +237,7 @@ export function ScheduledTaskWebhookDialog({
   const [authMode, setAuthMode] =
     useState<DaemonScheduledTaskWebhookAuthMode>('bearer');
   const [eventTypesText, setEventTypesText] = useState('');
+  const [eventTypesEdited, setEventTypesEdited] = useState(false);
   const [filterMode, setFilterMode] =
     useState<DaemonScheduledTaskWebhookFilterMode>('all');
   const [conditions, setConditions] = useState<ConditionDraft[]>([]);
@@ -268,6 +269,7 @@ export function ScheduledTaskWebhookDialog({
     enabled,
     authMode,
     eventTypesText,
+    eventTypesEdited,
     filterMode,
     conditions,
   });
@@ -275,6 +277,7 @@ export function ScheduledTaskWebhookDialog({
     enabled,
     authMode,
     eventTypesText,
+    eventTypesEdited,
     filterMode,
     conditions,
   };
@@ -287,12 +290,14 @@ export function ScheduledTaskWebhookDialog({
         setEnabled(next.enabled);
         setAuthMode(next.authMode);
         setEventTypesText((next.filter?.eventTypes ?? []).join(', '));
+        setEventTypesEdited(false);
         setFilterMode(next.filter?.mode ?? 'all');
         setConditions(createDraftConditions(next.filter));
       } else {
         setEnabled(true);
         setAuthMode('bearer');
         setEventTypesText('');
+        setEventTypesEdited(false);
         setFilterMode('all');
         setConditions([]);
       }
@@ -360,28 +365,28 @@ export function ScheduledTaskWebhookDialog({
               : tRef.current('scheduledTasks.webhook.error.loadFailed'),
           );
         }
-        const listFn = actionsRef.current.listScheduledTaskWebhookDeliveries;
-        if (listFn) {
-          try {
-            const deliveryRes = await listFn(task.id, {
-              workspaceId: task.workspaceId,
-              expectedSessionId: expectedOwner,
-              limit: SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
-            });
-            if (!active || seq !== deliveriesSeqRef.current) return;
-            setDeliveries(deliveryRes.deliveries);
-            setDeliveriesTotal(deliveryRes.total);
-          } catch (err) {
-            if (!active || seq !== deliveriesSeqRef.current) return;
-            setDeliveriesError(
-              err instanceof Error
-                ? err.message
-                : tRef.current('scheduledTasks.webhook.error.deliveriesFailed'),
-            );
-          }
-        }
       } finally {
         if (active) setLoading(false);
+      }
+      const listFn = actionsRef.current.listScheduledTaskWebhookDeliveries;
+      if (listFn) {
+        try {
+          const deliveryRes = await listFn(task.id, {
+            workspaceId: task.workspaceId,
+            expectedSessionId: expectedOwner,
+            limit: SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
+          });
+          if (!active || seq !== deliveriesSeqRef.current) return;
+          setDeliveries(deliveryRes.deliveries);
+          setDeliveriesTotal(deliveryRes.total);
+        } catch (err) {
+          if (!active || seq !== deliveriesSeqRef.current) return;
+          setDeliveriesError(
+            err instanceof Error
+              ? err.message
+              : tRef.current('scheduledTasks.webhook.error.deliveriesFailed'),
+          );
+        }
       }
     };
     void load();
@@ -430,14 +435,16 @@ export function ScheduledTaskWebhookDialog({
     }
     setError(null);
 
-    const parsedEvents = Array.from(
-      new Set(
-        eventTypesText
-          .split(',')
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0),
-      ),
-    );
+    const parsedEvents = eventTypesEdited
+      ? Array.from(
+          new Set(
+            eventTypesText
+              .split(',')
+              .map((item) => item.trim())
+              .filter((item) => item.length > 0),
+          ),
+        )
+      : [...(config?.filter?.eventTypes ?? [])];
     const parsedConditions: DaemonScheduledTaskWebhookPayloadCondition[] = [];
     for (const draft of conditions) {
       const trimmedPath = draft.path.trim();
@@ -483,8 +490,12 @@ export function ScheduledTaskWebhookDialog({
       setConfig(saved);
       if (latest.enabled === enabled) setEnabled(saved.enabled);
       if (latest.authMode === authMode) setAuthMode(saved.authMode);
-      if (latest.eventTypesText === eventTypesText) {
+      if (
+        latest.eventTypesText === eventTypesText &&
+        latest.eventTypesEdited === eventTypesEdited
+      ) {
         setEventTypesText((saved.filter?.eventTypes ?? []).join(', '));
+        setEventTypesEdited(false);
       }
       if (latest.filterMode === filterMode) {
         setFilterMode(saved.filter?.mode ?? 'all');
@@ -513,8 +524,10 @@ export function ScheduledTaskWebhookDialog({
     actions,
     authMode,
     conditions,
+    config,
     configLoadFailed,
     enabled,
+    eventTypesEdited,
     eventTypesText,
     expectedOwner,
     filterMode,
@@ -605,6 +618,8 @@ export function ScheduledTaskWebhookDialog({
   return (
     <DialogShell
       onClose={onClose}
+      dismissible={!busy}
+      aria-busy={busy}
       title={`${t('scheduledTasks.webhook.dialogTitle')} · ${taskLabel}`}
       subtitle={t('scheduledTasks.webhook.dialogSubtitle')}
       size="lg"
@@ -844,7 +859,10 @@ export function ScheduledTaskWebhookDialog({
                 <Input
                   id="scheduled-task-webhook-events"
                   value={eventTypesText}
-                  onChange={(e) => setEventTypesText(e.target.value)}
+                  onChange={(e) => {
+                    setEventTypesText(e.target.value);
+                    setEventTypesEdited(true);
+                  }}
                   placeholder={t(
                     'scheduledTasks.webhook.eventTypesPlaceholder',
                   )}

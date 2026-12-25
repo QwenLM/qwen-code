@@ -118,7 +118,7 @@ describe('scheduled task webhook cleanup races', () => {
   const upsertRecord = (
     taskId: string,
     sessionId = `sess-${taskId}`,
-    options: { assertCanCommit?: () => void } = {},
+    options: { assertCanCommit?: () => void; deadline?: number } = {},
   ) =>
     upsertScheduledTaskWebhookRecord(
       workspace,
@@ -302,18 +302,6 @@ describe('scheduled task webhook cleanup races', () => {
     });
     expect(readFileSync(`${configPath}.lock`, 'utf8')).toBe('foreign:token');
   });
-  it('keeps deliveries fail-closed after initialization when the file is missing', async () => {
-    await seedOwner('a', 'sess-a');
-    await fsp.unlink(deliveriesPath);
-    await expect(
-      appendScheduledTaskWebhookDelivery(
-        workspace,
-        'a',
-        'sess-a',
-        deliveryRecord(),
-      ),
-    ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
-  });
   it('fails closed on double ENOENT for existing markerless config and delivery files', async () => {
     await seedOwner('a', 'sess-a');
     await seedOwner('b', 'sess-b');
@@ -403,6 +391,67 @@ describe('scheduled task webhook cleanup races', () => {
         )?.code,
       ).toBe(badCode);
       await fsp.unlink(lockDirOf(workspace));
+      await fsp.unlink(lockFile);
+      const base = Date.now();
+      let calls = 0;
+      const deadlineSpy = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => base + (calls++ >= 5 ? 10_000 : 0));
+      expect(
+        (await errOf(upsertRecord('dl', 'sess-dl', { deadline: base + 5_000 })))
+          ?.code,
+      ).toBe(badCode);
+      deadlineSpy.mockRestore();
+      await expect(fsp.stat(configPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      readHook.write = (p) =>
+        p === `${configPath}.initialized`
+          ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+          : null;
+      expect((await errOf(upsertRecord('mk')))?.code).toBe(badCode);
+      await expect(fsp.stat(configPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      readHook.write = null;
+      await upsertRecord('mk');
+      readHook.write = (p) =>
+        p === `${deliveriesPath}.initialized`
+          ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+          : null;
+      expect(
+        (
+          await errOf(
+            appendScheduledTaskWebhookDelivery(
+              workspace,
+              'mk',
+              'sess-mk',
+              deliveryRecord(),
+            ),
+          )
+        )?.code,
+      ).toBe(badCode);
+      await expect(fsp.stat(deliveriesPath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      readHook.write = null;
+      await expect(
+        appendScheduledTaskWebhookDelivery(
+          workspace,
+          'mk',
+          'sess-mk',
+          deliveryRecord(),
+        ),
+      ).resolves.toBe(true);
+      await fsp.unlink(deliveriesPath);
+      await expect(
+        appendScheduledTaskWebhookDelivery(
+          workspace,
+          'mk',
+          'sess-mk',
+          deliveryRecord(),
+        ),
+      ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
     } finally {
       readHook.write = null;
       readHook.intercept = null;
