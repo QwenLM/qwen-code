@@ -44,6 +44,7 @@ async function startSend(...args: Parameters<typeof mountDictation>) {
 it.each([
   { planMode: true },
   { workflowMode: { requested: true, available: true, effective: true } },
+  { workflowMode: { requested: true, available: false, effective: false } },
 ])('requires review for collapsed dictation in %j', async (props) => {
   const { directSend, insertVoice, onSubmit, onTranscriptInserted, ref } =
     await mountDictation(true, false, '', true, undefined, props);
