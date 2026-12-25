@@ -452,7 +452,7 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     fs.appendFileSync(
       path.join(repo, '.git', 'config'),
       Array.from(
-        { length: 129 },
+        { length: 257 },
         (_, index) => `[merge "d${index}"]\n\tdriver = false\n`,
       ).join(''),
     );
@@ -461,7 +461,7 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     expect(result).toMatchObject({ status: 'unavailable', reason: 'error' });
   });
 
-  it('disables merge.renormalize so filter drivers cannot execute during merge-tree', async () => {
+  it('neutralizes filter clean/smudge/required commands while preserving merge.renormalize', async () => {
     if (process.platform === 'win32') return;
     const repo = initRepo('main');
     writeAndCommit(
@@ -493,6 +493,7 @@ describe('preflightMergeConflicts (real git repositories)', () => {
       'filter.evil.smudge',
       `sh -c 'printf smudge >> "${marker}"; cat'`,
     );
+    git(repo, 'config', 'filter.evil.required', 'true');
 
     expect(() =>
       git(
@@ -518,6 +519,124 @@ describe('preflightMergeConflicts (real git repositories)', () => {
       truncated: false,
     });
     expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('neutralizes filter process commands during merge-tree', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initRepo('main');
+    writeAndCommit(
+      repo,
+      {
+        'victim.txt': 'base\n',
+        '.gitattributes': 'victim.txt filter=evil\n',
+      },
+      'base',
+    );
+    git(repo, 'checkout', '-b', 'feat/conflict');
+    writeAndCommit(repo, { 'victim.txt': 'feat\n' }, 'feat');
+    git(repo, 'checkout', 'main');
+    writeAndCommit(repo, { 'victim.txt': 'main\n' }, 'main');
+    git(repo, 'checkout', 'feat/conflict');
+
+    const markerDir = mkTempDir('git-conflict-filter-marker-');
+    const marker = path.join(markerDir, 'process');
+    git(repo, 'config', 'merge.renormalize', 'true');
+    git(
+      repo,
+      'config',
+      'filter.evil.process',
+      `sh -c 'printf process >> "${marker}"; exit 1'`,
+    );
+
+    expect(() =>
+      git(
+        repo,
+        'merge-tree',
+        '--write-tree',
+        '--name-only',
+        '--no-messages',
+        '-z',
+        'main',
+        'feat/conflict',
+      ),
+    ).toThrow();
+    expect(fs.existsSync(marker)).toBe(true);
+    fs.rmSync(marker, { force: true });
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'main',
+      conflictedFiles: ['victim.txt'],
+      totalConflictedFiles: 1,
+      truncated: false,
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('preserves merge.renormalize so EOL-sensitive merges match git merge', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initRepo('main');
+    git(repo, 'config', 'core.autocrlf', 'false');
+    writeAndCommit(
+      repo,
+      {
+        'doc.txt': 'one\nkeep\ntwo\n',
+        '.gitattributes': 'doc.txt text\n',
+      },
+      'base',
+    );
+    git(repo, 'checkout', '-b', 'feat/renorm');
+    fs.writeFileSync(
+      path.join(repo, 'doc.txt'),
+      Buffer.from('one\r\nkeep\r\nfeature\r\n'),
+    );
+    const crlfBlob = git(
+      repo,
+      'hash-object',
+      '-w',
+      '--no-filters',
+      path.join(repo, 'doc.txt'),
+    );
+    git(repo, 'update-index', '--cacheinfo', `100644,${crlfBlob},doc.txt`);
+    git(repo, 'commit', '-m', 'feat raw crlf');
+    git(repo, 'checkout', '-f', 'main');
+    writeAndCommit(repo, { 'doc.txt': 'main\nkeep\ntwo\n' }, 'main');
+    git(repo, 'checkout', '-f', 'feat/renorm');
+    git(repo, 'config', 'merge.renormalize', 'true');
+
+    expect(() =>
+      git(
+        repo,
+        'merge-tree',
+        '--write-tree',
+        '--name-only',
+        '--no-messages',
+        'main',
+        'feat/renorm',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      git(
+        repo,
+        '-c',
+        'merge.renormalize=false',
+        'merge-tree',
+        '--write-tree',
+        '--name-only',
+        '--no-messages',
+        'main',
+        'feat/renorm',
+      ),
+    ).toThrow();
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result).toMatchObject({
+      status: 'clean',
+      baseRef: 'main',
+      conflictedFiles: [],
+      truncated: false,
+    });
   });
 
   it('does not lazily fetch missing promisor blobs during preflight', async () => {

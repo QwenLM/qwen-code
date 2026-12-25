@@ -267,7 +267,7 @@ async function runGit(
   }
 }
 
-const MAX_MERGE_CONFIG_OVERRIDES = 128;
+const MAX_CONFIG_SAFETY_OVERRIDES = 256;
 
 async function readMergeConfigKeysRaw(
   context: GitContext,
@@ -290,7 +290,7 @@ async function readMergeConfigKeysRaw(
         '--null',
         '--name-only',
         '--get-regexp',
-        '^merge\\.',
+        '^(merge|filter)\\.',
       ],
       {
         cwd: context.cwd,
@@ -337,21 +337,45 @@ function hasAsciiControlChar(value: string): boolean {
   return false;
 }
 
+function matchesAsciiPrefix(raw: Buffer, prefix: Buffer): boolean {
+  if (raw.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i += 1) {
+    const byte = raw[i]!;
+    const lowered = byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+    if (lowered !== prefix[i]!) return false;
+  }
+  return true;
+}
+
+function matchesAsciiSuffix(raw: Buffer, suffix: Buffer): boolean {
+  if (raw.length < suffix.length) return false;
+  const offset = raw.length - suffix.length;
+  for (let i = 0; i < suffix.length; i += 1) {
+    const byte = raw[offset + i]!;
+    const lowered = byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+    if (lowered !== suffix[i]!) return false;
+  }
+  return true;
+}
+
 function isMergeDriverKeyBytes(rawKey: Buffer): boolean {
   const prefix = Buffer.from('merge.');
   const suffix = Buffer.from('.driver');
-  if (rawKey.length < prefix.length + suffix.length) return false;
-  const asciiLower = (byte: number) =>
-    byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
-  for (let i = 0; i < prefix.length; i += 1) {
-    if (asciiLower(rawKey[i]!) !== prefix[i]!) return false;
-  }
-  for (let i = 0; i < suffix.length; i += 1) {
-    if (asciiLower(rawKey[rawKey.length - suffix.length + i]!) !== suffix[i]!) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    rawKey.length >= prefix.length + suffix.length &&
+    matchesAsciiPrefix(rawKey, prefix) &&
+    matchesAsciiSuffix(rawKey, suffix)
+  );
+}
+
+function filterKeyOverride(rawKey: Buffer): string | undefined {
+  const prefix = Buffer.from('filter.');
+  if (!matchesAsciiPrefix(rawKey, prefix)) return undefined;
+  if (matchesAsciiSuffix(rawKey, Buffer.from('.clean'))) return '';
+  if (matchesAsciiSuffix(rawKey, Buffer.from('.smudge'))) return '';
+  if (matchesAsciiSuffix(rawKey, Buffer.from('.process'))) return '';
+  if (matchesAsciiSuffix(rawKey, Buffer.from('.required'))) return 'false';
+  return undefined;
 }
 
 async function collectMergeSafetyEnv(
@@ -369,7 +393,7 @@ async function collectMergeSafetyEnv(
   if (res.kind === 'error') {
     return { kind: 'error' };
   }
-  const keys = new Set<string>();
+  const overrides: Array<[string, string]> = [['merge.default', 'false']];
   if (res.kind === 'ok') {
     const rawKeys: Buffer[] = [];
     let start = 0;
@@ -381,7 +405,13 @@ async function collectMergeSafetyEnv(
     }
     if (start < res.stdout.length) rawKeys.push(res.stdout.subarray(start));
     for (const rawKey of rawKeys) {
-      if (!isMergeDriverKeyBytes(rawKey)) continue;
+      let override: string | undefined;
+      if (isMergeDriverKeyBytes(rawKey)) {
+        override = 'false';
+      } else {
+        override = filterKeyOverride(rawKey);
+      }
+      if (override === undefined) continue;
       const decoded = rawKey.toString('utf8');
       if (
         !Buffer.from(decoded, 'utf8').equals(rawKey) ||
@@ -389,18 +419,15 @@ async function collectMergeSafetyEnv(
       ) {
         return { kind: 'error' };
       }
-      keys.add(decoded);
+      overrides.push([decoded, override]);
     }
   }
-  // Custom merge drivers are user code; preflight must not execute them.
-  // `-c key=value` splits at the first `=`, so override all keys through
-  // Git's config environment instead (handles `=` and empty subsections).
-  const overrides: Array<[string, string]> = [
-    ['merge.renormalize', 'false'],
-    ['merge.default', 'false'],
-    ...Array.from(keys, (key): [string, string] => [key, 'false']),
-  ];
-  if (overrides.length > MAX_MERGE_CONFIG_OVERRIDES) {
+  // Custom merge drivers and filter commands are user code; preflight must
+  // not execute them. `-c key=value` splits at the first `=`, so override all
+  // keys through Git's config environment instead (handles `=` and empty
+  // subsections). Keep merge.renormalize intact so EOL normalization matches
+  // a normal merge; emptying filter commands disables only custom filters.
+  if (overrides.length > MAX_CONFIG_SAFETY_OVERRIDES) {
     return { kind: 'error' };
   }
   const env: NodeJS.ProcessEnv = { ...context.env };
