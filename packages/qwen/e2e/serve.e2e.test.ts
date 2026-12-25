@@ -9,9 +9,16 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { reply, startFakeModel, userText } from './helpers/fake-model.js';
+import {
+  reply,
+  startFakeModel,
+  toolCall,
+  userText,
+  type Step,
+} from './helpers/fake-model.js';
 import {
   CLI,
+  FAKE_MODEL,
   fakeProviderSettings,
   killGroup,
   newSandbox,
@@ -364,6 +371,187 @@ describe('qwen serve', () => {
     const r = await runQwen({ args: ['--debug', 'serve'] });
     expect(r.exitCode).toBe(1);
     expect(r.stderr).toContain('Put `serve` first');
+  });
+});
+
+describe('messages queued in Web Shell during a turn', () => {
+  /** A command that runs until the test writes the file `go`. */
+  const wait = toolCall('Bash', {
+    command: 'echo $$ > pid; until [ -e go ]; do sleep 0.1; done',
+    description: 'wait',
+  });
+
+  async function start(model: Step[]) {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel(model);
+    onTestFinished(() => fake.close());
+    const settings = fakeProviderSettings(fake.baseUrl);
+    // Otherwise the kernel leaves images out of its requests.
+    Object.assign((settings['providers'] as { fake: object }).fake, {
+      models: [{ model: FAKE_MODEL, capabilities: { vision: true } }],
+    });
+    await sandbox.writeUserSettings(settings);
+    // A busy machine can take longer than the default to start the child.
+    const { url, stop } = await startServe(sandbox, [
+      '--initialize-timeout-ms=60000',
+    ]);
+    const created = await createSession(url);
+    expect(created.status).toBe(200);
+    const { clientId } = (await created.json()) as { clientId: string };
+    const call = async (method: string, route: string, body?: unknown) => {
+      const res = await fetch(`${url}/session/${ID}/${route}`, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          'x-qwen-client-id': clientId,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      expect(res.ok, `${method} ${route}: ${res.status}`).toBe(true);
+      return (await res.json()) as Record<string, unknown>;
+    };
+    await call('POST', 'approval-mode', { mode: 'yolo' });
+
+    const abort = new AbortController();
+    onTestFinished(() => abort.abort());
+    const events = await fetch(`${url}/session/${ID}/events`, {
+      signal: abort.signal,
+      headers: { accept: 'text/event-stream' },
+    });
+    let stream = '';
+    void (async () => {
+      const decoder = new TextDecoder();
+      for await (const chunk of events.body!) stream += decoder.decode(chunk);
+    })().catch(() => {});
+
+    const file = (name: string) => path.join(sandbox.project, name);
+    return {
+      fake,
+      stop,
+      call,
+      prompt: () =>
+        call('POST', 'prompt', { prompt: [{ type: 'text', text: 'PING' }] }),
+      queue: (messageId: string, content?: unknown[]) =>
+        call('POST', 'mid-turn-message', {
+          message: `TEXT-${messageId}`,
+          messageId,
+          ...(content ? { content } : {}),
+        }),
+      state: () =>
+        call('GET', 'mid-turn-messages') as Promise<{
+          messages: Array<{ messageId: string }>;
+          settledMessageIds: string[];
+          promotedMessageIds: string[];
+        }>,
+      seen: (text: string) =>
+        until(
+          `${text} in the events`,
+          () => stream.includes(text) || undefined,
+        ),
+      stream: () => stream,
+      shell: async () =>
+        Number(
+          await until('the shell command', () =>
+            existsSync(file('pid'))
+              ? readFileSync(file('pid'), 'utf8').trim() || undefined
+              : undefined,
+          ),
+        ),
+      go: () => fs.writeFile(file('go'), ''),
+    };
+  }
+
+  it('reach the turn as the user left them: reordered, one removed', async () => {
+    const serve = await start([wait, reply('DONE')]);
+    await serve.prompt();
+    await serve.shell();
+    for (const id of ['m1', 'm2', 'm3']) {
+      expect(await serve.queue(id)).toMatchObject({ accepted: true });
+    }
+    await serve.call('POST', 'mid-turn-messages/reorder', {
+      messageId: 'm3',
+      targetId: 'm1',
+      position: 'before',
+    });
+    await serve.call('DELETE', 'mid-turn-messages/m2');
+    expect((await serve.state()).messages.map((m) => m.messageId)).toEqual([
+      'm3',
+      'm1',
+    ]);
+    await serve.go();
+    await serve.seen('DONE');
+    await serve.seen('mid_turn_message_injected');
+
+    expect(serve.fake.requests).toHaveLength(2);
+    const sent = userText(serve.fake.requests[1]!);
+    expect(sent.match(/TEXT-m\d/g)).toEqual(['TEXT-m3', 'TEXT-m1']);
+    expect(await serve.state()).toMatchObject({
+      messages: [],
+      settledMessageIds: expect.arrayContaining(['m1', 'm2', 'm3']),
+      promotedMessageIds: [],
+    });
+    await serve.stop();
+  });
+
+  it('can carry an image', async () => {
+    const serve = await start([wait, reply('DONE')]);
+    await serve.prompt();
+    await serve.shell();
+    await serve.queue('m1', [
+      {
+        type: 'image',
+        mimeType: 'image/png',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      },
+    ]);
+    await serve.go();
+    await serve.seen('DONE');
+    const sent = JSON.stringify(serve.fake.requests[1]!.messages);
+    expect(sent).toContain('TEXT-m1');
+    expect(sent).toContain('data:image/');
+    await serve.stop();
+  });
+
+  it('interrupt a running command when sent now', async () => {
+    const serve = await start([wait, reply('NEXT'), reply('LAST')]);
+    await serve.prompt();
+    const pid = await serve.shell();
+    await serve.queue('m1');
+    await serve.queue('m2');
+    expect(await serve.call('POST', 'mid-turn-messages/send-now')).toEqual({
+      requested: true,
+    });
+    await expectAllGone([pid]);
+    await serve.seen('NEXT');
+    // The daemon prompts with each message it still holds.
+    await until('both messages', () =>
+      serve.fake.requests.some((r) => userText(r).includes('TEXT-m2'))
+        ? true
+        : undefined,
+    );
+    expect(userText(serve.fake.requests[1]!)).toContain('TEXT-m1');
+    const state = await serve.state();
+    expect(state.messages).toEqual([]);
+    expect(state.promotedMessageIds).toEqual(['m1', 'm2']);
+    expect(serve.stream()).toContain('cancelled');
+    expect(serve.stream()).not.toContain('[Error]');
+    await serve.stop();
+  });
+
+  it('interrupt a streaming answer when sent now', async () => {
+    const serve = await start([
+      { kind: 'hang', text: 'THINKING' },
+      reply('NEXT'),
+    ]);
+    await serve.prompt();
+    await serve.seen('THINKING');
+    await serve.queue('m1');
+    await serve.call('POST', 'mid-turn-messages/send-now');
+    await serve.seen('NEXT');
+    expect(userText(serve.fake.requests[1]!)).toContain('TEXT-m1');
+    expect((await serve.state()).promotedMessageIds).toEqual(['m1']);
+    expect(serve.stream()).not.toContain('[Error]');
+    await serve.stop();
   });
 });
 
