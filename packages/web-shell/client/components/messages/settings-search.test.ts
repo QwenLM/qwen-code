@@ -110,6 +110,20 @@ describe('matchesLocalSettingQuery', () => {
       false,
     );
   });
+
+  it('matches the mobile brand name setting by label across locales', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+
+    expect(matchesLocalSettingQuery('appearance', 'brand name', en)).toBe(true);
+    expect(
+      matchesLocalSettingQuery('appearance', 'show brand name on mobile', en),
+    ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', '品牌名称', zh)).toBe(true);
+    expect(
+      matchesLocalSettingQuery('appearance', '移动端显示品牌名称', zh),
+    ).toBe(true);
+  });
 });
 
 describe('model-management search and filter matching', () => {

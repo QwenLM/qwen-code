@@ -215,6 +215,7 @@ export function matchesLocalSettingQuery(
       'theme',
       'accent',
       'font',
+      'mobileBrandName',
       'background',
       'foreground',
       'advanced',
