@@ -410,7 +410,7 @@ export function testExtendRhsStatus(
   rhs: string,
 ): 'none' | 'balanced' | 'unclosed' {
   const match =
-    /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\?\.|\.)\s*extend\s*\(/.exec(
+    /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\?\.|\.)\s*extend\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\(/.exec(
       rhs,
     );
   if (!match) return 'none';
@@ -424,6 +424,126 @@ export function testExtendRhsStatus(
     }
   }
   return 'unclosed';
+}
+
+export function extractCallbackHeaderParamFallback(
+  line: string,
+): string[] | null {
+  const arrowIdx = line.indexOf('=>');
+  if (arrowIdx < 0) return null;
+  let bestOpen = -1;
+  let bestClose = -1;
+  for (
+    let open = line.indexOf('(');
+    open >= 0 && open < arrowIdx;
+    open = line.indexOf('(', open + 1)
+  ) {
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i <= arrowIdx; i++) {
+      if (line[i] === '(') depth++;
+      else if (line[i] === ')') {
+        depth--;
+        if (depth === 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    if (
+      close >= 0 &&
+      /^\s*(?::[^=;{}]*)?$/.test(line.slice(close + 1, arrowIdx))
+    ) {
+      bestOpen = open;
+      bestClose = close;
+    }
+  }
+  if (bestOpen < 0) return null;
+  const raw = line
+    .slice(bestOpen + 1, bestClose)
+    .split(',')[0]!
+    .trim();
+  const param = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(raw);
+  return param?.[1] ? [param[1]] : [];
+}
+
+function isAliasNameShadowedAt(
+  line: string,
+  name: string,
+  index: number,
+): boolean {
+  const paramsIncludeName = (params: string) => {
+    const tokens: string[] = params.match(/[A-Za-z_$][\w$]*/g) ?? [];
+    return tokens.includes(name);
+  };
+  for (const match of line.matchAll(
+    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)[^{;]*/g,
+  )) {
+    if (!paramsIncludeName(match[1] ?? '')) continue;
+    let brace = match.index + match[0].length;
+    while (brace < line.length && /\s/.test(line[brace]!)) brace++;
+    if (line[brace] !== '{') continue;
+    let depth = 0;
+    let close = -1;
+    for (let i = brace; i < line.length; i++) {
+      if (line[i] === '{') depth++;
+      else if (line[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    const end = close >= 0 ? close + 1 : line.length;
+    if (index >= match.index && index < end) return true;
+  }
+  for (const match of line.matchAll(
+    /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>/g,
+  )) {
+    const params = match[1] ?? match[2] ?? '';
+    if (!paramsIncludeName(params)) continue;
+    let idx = match.index + match[0].length;
+    while (idx < line.length && /\s/.test(line[idx]!)) idx++;
+    let end = line.length;
+    if (line[idx] === '{') {
+      let depth = 0;
+      for (let i = idx; i < line.length; i++) {
+        if (line[i] === '{') depth++;
+        else if (line[i] === '}') {
+          depth--;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+    } else {
+      let paren = 0;
+      let brace = 0;
+      let bracket = 0;
+      for (let i = idx; i < line.length; i++) {
+        const ch = line[i]!;
+        if (
+          (ch === ';' || ch === ',' || ch === ')') &&
+          paren === 0 &&
+          brace === 0 &&
+          bracket === 0
+        ) {
+          end = i;
+          break;
+        }
+        if (ch === '(') paren++;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (ch === '{') brace++;
+        else if (ch === '}') brace = Math.max(0, brace - 1);
+        else if (ch === '[') bracket++;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+      }
+    }
+    if (index >= match.index && index < end) return true;
+  }
+  return false;
 }
 
 export function trackCallableSkipAliases(
@@ -528,13 +648,9 @@ export function trackCallableSkipAliases(
     };
     return false;
   }
-  const lineShadows = new Set<string>();
   for (const name of extractLineParamNames(sanitized)) {
-    if (!state.aliases.has(name)) continue;
-    if (braceDepth > lineStartDepth) {
+    if (state.aliases.has(name) && braceDepth > lineStartDepth) {
       hideCallableAlias(state, name, braceDepth);
-    } else {
-      lineShadows.add(name);
     }
   }
   for (const match of sanitized.matchAll(
@@ -561,11 +677,14 @@ export function trackCallableSkipAliases(
   }
   if (!isAdded || state.aliases.size === 0) return false;
   for (const name of state.aliases.keys()) {
-    if (lineShadows.has(name)) continue;
     const re = new RegExp(
       `(?:^|[;\\s{(=!:,&?>)\\[\\]}])\\s*${escapeAliasName(name)}\\s*(?:\\?\\.)?\\s*\\(`,
+      'g',
     );
-    if (re.test(sanitized)) return true;
+    for (const match of sanitized.matchAll(re)) {
+      const index = match.index + match[0].lastIndexOf(name);
+      if (!isAliasNameShadowedAt(sanitized, name, index)) return true;
+    }
   }
   return false;
 }

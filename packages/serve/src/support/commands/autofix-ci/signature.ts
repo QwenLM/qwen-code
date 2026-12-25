@@ -13,6 +13,7 @@ import {
 import {
   clearCallableSkipAliasState,
   createCallableSkipAliasState,
+  extractCallbackHeaderParamFallback,
   hasOpenTestCallArgumentPhase,
   JS_SKIP_COMPUTED_OPTION_RE,
   JS_SKIP_OPTION_RE,
@@ -1511,6 +1512,8 @@ function extractCallbackHeaderParams(line: string): string[] | null {
       line,
     );
   if (paren) return paren[1] ? [paren[1]] : [];
+  const fallback = extractCallbackHeaderParamFallback(line);
+  if (fallback !== null) return fallback;
   const single = /(?:async\s+)?\b([A-Za-z_$][\w$]*)\s*=>/.exec(line);
   if (single) return [single[1]!];
   const fn =

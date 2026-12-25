@@ -23,7 +23,6 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
-import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   HOSTNAME_RE,
   normalizeGhHostForUrl,
@@ -35,9 +34,8 @@ import {
   getSystemSettingsPath,
 } from '@qwen-code/settings/config/settings.js';
 import {
-  getTrustedFoldersPath,
+  getWorkspaceTrustStatus,
   loadTrustedFoldersFresh,
-  LoadedTrustedFolders,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
@@ -443,18 +441,16 @@ function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
     if (system.error || user.error || defaults.error) return false;
     const enabled = system.value ?? user.value ?? defaults.value ?? false;
     if (!enabled) return true;
-    const ideTrust = ideContextStore.getWorkspaceTrust(root);
-    if (ideTrust !== undefined) return ideTrust;
     const folders = loadTrustedFoldersFresh();
     if (folders.errors.length > 0) return false;
-    const trusted = new LoadedTrustedFolders(
-      {
-        path: getTrustedFoldersPath(),
-        config: { ...folders.user.config },
-      },
-      [],
+    const status = getWorkspaceTrustStatus(
+      { security: { folderTrust: { enabled } } } as Parameters<
+        typeof getWorkspaceTrustStatus
+      >[0],
+      root,
+      { ...folders.user.config },
     );
-    return trusted.isPathTrusted(root) === true;
+    return status.effective.state === 'trusted';
   } catch {
     return false;
   }
@@ -1016,8 +1012,14 @@ export function parseGitHubRemoteUrl(
   // HTTPS / SSH URL: https://github.com/owner/repo.git
   try {
     const url = new URL(trimmed);
+    const defaultPorts: Record<string, string> = {
+      'ssh:': '22',
+      'git+ssh:': '22',
+      'ssh+git:': '22',
+      'git:': '9418',
+    };
     const hostPart =
-      url.port && !(url.protocol === 'ssh:' && url.port === '22')
+      url.port && defaultPorts[url.protocol] !== url.port
         ? `${url.hostname}:${url.port}`
         : url.hostname;
     const host = normalizeGhHostForUrl(hostPart);
