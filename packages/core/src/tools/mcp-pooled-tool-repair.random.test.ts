@@ -168,7 +168,7 @@ async function sequence(seed: number): Promise<string[]> {
     if (outcome === 'refuses') {
       throw new ProtocolError(
         -32001,
-        seed % 2 ? 'Browser session expired' : 'No such document',
+        seed % 4 < 2 ? 'Browser session expired' : 'No such document',
       );
     }
     connection.drop!(outcome === 'drops quietly');

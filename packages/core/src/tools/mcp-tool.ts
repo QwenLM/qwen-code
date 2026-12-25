@@ -98,6 +98,10 @@ const debugLogger = createDebugLogger('MCP_TOOL');
  */
 const MCP_DEAD_SESSION_ERROR_PATTERN =
   /session (not found|terminated|expired)/i;
+const MCP_LEGACY_DEAD_SESSION_REPLY_PATTERN = new RegExp(
+  `^(?:MCP error -32001: )?(?:MCP )?${MCP_DEAD_SESSION_ERROR_PATTERN.source}\\.?$`,
+  'i',
+);
 
 const MCP_CONNECTION_ERROR_PATTERNS = [
   /ECONNREFUSED/i,
@@ -165,9 +169,9 @@ function isMcpDeadSessionHttpError(error: unknown): boolean {
 /**
  * The server answered the request with an error, so its connection works.
  * Structural check for the SDK's `ProtocolError`, as in
- * `isMcpSdkRequestTimeout`. An HTTP server can also answer with `-32001` that
- * it no longer knows the session of the connection; other transports have no
- * such session, so there the text is about something of the application.
+ * `isMcpSdkRequestTimeout`. HTTP and SSE can report a lost transport session
+ * with a legacy `-32001` reply. Match the whole reply so an application error
+ * like "Browser session expired" cannot end calls on a shared connection.
  */
 function isMcpServerReply(
   error: unknown,
@@ -178,7 +182,7 @@ function isMcpServerReply(
   return !(
     (transportKind === 'http' || transportKind === 'sse') &&
     isMcpRequestTimeout(error) &&
-    MCP_DEAD_SESSION_ERROR_PATTERN.test(error.message)
+    MCP_LEGACY_DEAD_SESSION_REPLY_PATTERN.test(error.message.trim())
   );
 }
 

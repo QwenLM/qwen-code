@@ -123,6 +123,7 @@ async function openSession(
 const stdio = (...args: string[]) =>
   ({ command: 'node', args }) as unknown as MCPServerConfig;
 const http = { httpUrl: 'http://127.0.0.1:9/http' } as MCPServerConfig;
+const sse = { url: 'http://127.0.0.1:9/sse' } as MCPServerConfig;
 const sdk = { type: 'sdk' } as unknown as MCPServerConfig;
 
 /** Holds the next call until `finish()` or `fail()`. */
@@ -163,6 +164,7 @@ describe('a failed call of a pooled MCP tool', () => {
       workspaceContext: {} as WorkspaceContext,
       debugMode: false,
       drainDelayMs: 1_000,
+      pooledTransports: new Set(['stdio', 'http', 'sse']),
     });
   });
 
@@ -491,19 +493,61 @@ describe('a failed call of a pooled MCP tool', () => {
     expect(processes).toHaveLength(1);
   });
 
-  it('opens a new session when an HTTP server answers that the old one is unknown', async () => {
-    const a = await openSession(pool, 'a');
-    await a.manager.addRuntimeMcpServer('srv', http, 'client');
-    processes.length = 0;
-    processes.push({ alive: true, target: 'http' });
-    callTool.mockRejectedValueOnce(
-      new ProtocolError(-32001, 'Session not found'),
-    );
+  describe.each([
+    ['HTTP', http],
+    ['SSE', sse],
+  ] as const)('shared %s', (_transport, server) => {
+    it.each([
+      'Browser session expired',
+      'MCP error -32001: Browser session terminated',
+      'Session not found in browser',
+    ])('keeps the connection on an application reply %s', async (message) => {
+      const a = await openSession(pool, 'a', server);
+      const b = await openSession(pool, 'b', server);
+      expect(processes).toHaveLength(1);
+      const held = holdCall();
+      const busy = b.run();
+      const error = new ProtocolError(-32001, message);
+      callTool.mockRejectedValueOnce(error);
 
-    await expect(a.run()).rejects.toThrow(notReplayed);
+      const outcome = await a.run().catch((err: unknown) => err);
+      held.finish();
 
-    expect(processes).toHaveLength(2);
-    await expect(a.run()).resolves.toBeDefined();
+      expect((await busy).llmContent).toEqual([{ text: 'held' }]);
+      expect(processes.map(({ alive }) => alive)).toEqual([true]);
+      expect(outcome).toBe(error);
+    });
+
+    it('keeps the connection on an MCP App application reply', async () => {
+      const a = await openSession(pool, 'a', server);
+      const onResult = vi.fn();
+      callTool.mockRejectedValueOnce(
+        new ProtocolError(-32001, 'Browser session expired'),
+      );
+
+      const call = a.tool().buildForApp({}, onResult);
+      await expect(call.execute(new AbortController().signal)).rejects.toThrow(
+        'MCP App tool call failed',
+      );
+
+      expect(processes).toHaveLength(1);
+      expect(processes[0].alive).toBe(true);
+      expect(onResult).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'Session not found',
+      'MCP error -32001: Session terminated',
+      'MCP session expired',
+    ])('opens a new session after a legacy reply %s', async (message) => {
+      const a = await openSession(pool, 'a', server);
+      callTool.mockRejectedValueOnce(new ProtocolError(-32001, message));
+
+      await expect(a.run()).rejects.toThrow(notReplayed);
+
+      expect(processes.map(({ alive }) => alive)).toEqual([false, true]);
+      expect((await a.run()).llmContent).toEqual(pong);
+    });
   });
 
   it('connects again when the pool has dropped the connection', async () => {
