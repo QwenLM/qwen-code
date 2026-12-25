@@ -15,16 +15,16 @@ import { vi } from 'vitest';
 
 /** One connection a fake client opened, named after the server it reached. */
 export interface FakeConnection {
+  /** What it has listed since it connected last. */
+  listed?: Set<'prompts' | 'resources' | 'tools'>;
+  /** Ends it from the server's side by closing the transport. */
+  hangUp?: () => void;
   target: string;
   closed: boolean;
   /** How often it connected: a client is used again by a restart. */
   opened?: number;
-  /** What it has listed since it connected last. */
-  listed?: Set<'prompts' | 'resources' | 'tools'>;
   /** Ends it from the server's side; a quiet end is only seen by calls. */
   drop?: (quiet: boolean) => void;
-  /** Ends it from the server's side by closing the transport. */
-  hangUp?: () => void;
 }
 
 /** A local server process: alive from the start of a connect until killed. */
@@ -126,6 +126,8 @@ function fakeClient() {
         (url ? new URL(String(url)).pathname.slice(1) : 'sdk');
       self.closed = false;
       fake.connects.push(self.target);
+      self.listed = new Set();
+      forbidden = fake.forbidden.has(self.target);
       stopped = new Promise<never>((_, reject) => {
         stop = reject;
       });
@@ -157,8 +159,6 @@ function fakeClient() {
           ? new Error(`${self.target} is down`)
           : plan.fail;
       }
-      forbidden = fake.forbidden.has(self.target);
-      self.listed = new Set();
       self.opened = (self.opened ?? 0) + 1;
       fake.live.add(self);
       fake.connected.push(self.target);
@@ -176,10 +176,6 @@ function fakeClient() {
       if (!quiet) {
         (self['onerror'] as (error: Error) => void)(new Error('EPIPE'));
       }
-    },
-    hangUp: () => {
-      self.drop?.(true);
-      (self['onclose'] as () => void)();
     },
     callTool: async (params: { arguments?: Record<string, unknown> }) => {
       if (!fake.live.has(self)) throw new Error('Not connected');
@@ -216,13 +212,19 @@ function fakeClient() {
       resources: [{ uri: `x://${toolName()}`, name: toolName() }],
     }),
     listPrompts: async () => ({ prompts: [{ name: toolName() }] }),
-    listTools: async () => {
-      list('tools');
-      return {
-        tools: [{ name: toolName(), annotations: { readOnlyHint: true } }],
-      };
-    },
+    listTools: async () => ({
+      tools: [{ name: toolName(), annotations: { readOnlyHint: true } }],
+    }),
   });
+  self.hangUp = () => {
+    self.drop?.(true);
+    (self['onclose'] as () => void)();
+  };
+  const listTools = self['listTools'] as () => Promise<unknown>;
+  self['listTools'] = async () => {
+    list('tools');
+    return listTools();
+  };
   return self;
 }
 
