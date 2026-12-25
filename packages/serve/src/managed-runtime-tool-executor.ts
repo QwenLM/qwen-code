@@ -1775,6 +1775,7 @@ export class ManagedToolExecutor {
           'Managed context directory is unavailable.',
         );
       }
+      const resolvedTools = tools;
       if (pendingLoad.cancelled) {
         await this.releaseCancelledCapture(capture);
         return this.settleCancelledV3(
@@ -1794,7 +1795,12 @@ export class ManagedToolExecutor {
           tools.sessionId,
           reference.promptId,
           reference.callId,
-          () => this.executeV3Monitor(request, tools, structuredClone(input)),
+          () =>
+            this.executeV3Monitor(
+              request,
+              resolvedTools,
+              structuredClone(input),
+            ),
           tools.projectDir,
           tools.sessionModel,
         );
@@ -1818,7 +1824,7 @@ export class ManagedToolExecutor {
           tools.sessionId,
           reference.promptId,
           reference.callId,
-          () => this.executeV3Background(request, tools, normalized),
+          () => this.executeV3Background(request, resolvedTools, normalized),
           tools.projectDir,
           tools.sessionModel,
         );
@@ -1828,7 +1834,7 @@ export class ManagedToolExecutor {
           tools.sessionId,
           reference.promptId,
           reference.callId,
-          () => this.executeV3Monitor(request, tools, normalized),
+          () => this.executeV3Monitor(request, resolvedTools, normalized),
           tools.projectDir,
           tools.sessionModel,
         );
