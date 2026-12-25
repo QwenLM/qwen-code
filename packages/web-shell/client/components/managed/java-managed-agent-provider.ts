@@ -34,6 +34,7 @@ import type {
   ManagedTaskCancelOperation,
   ManagedApprovalMode,
   ManagedModelContext,
+  ManagedModelPreferencesListener,
   ManagedModelPreferencesSnapshot,
   ManagedModelSelection,
   ManagedModelPreset,
@@ -124,7 +125,7 @@ export function createJavaManagedAgentProvider(
   options: JavaManagedAgentProviderOptions,
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
-  const preferenceListeners = new Set<() => void>();
+  const preferenceListeners = new Set<ManagedModelPreferencesListener>();
   const browserSave = options.saveArtifact
     ? undefined
     : resolveBrowserArtifactSave();
@@ -785,7 +786,9 @@ export function createJavaManagedAgentProvider(
         const snapshot = validatePreferences(
           await client.updateModelPreferences(request, signal),
         );
-        for (const listener of preferenceListeners) listener();
+        for (const listener of preferenceListeners) {
+          listener(snapshot, request.workspaceId);
+        }
         return snapshot;
       },
     },

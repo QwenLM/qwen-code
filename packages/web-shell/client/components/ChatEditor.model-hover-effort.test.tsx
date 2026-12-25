@@ -1133,6 +1133,19 @@ describe('ChatEditor model hover card and mobile slider', () => {
     localStorage.clear();
   });
 
+  function searchModels(value: string) {
+    const search = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(search, value);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
   it('filters models by saved channel aliases and reacts to alias storage updates', () => {
     localStorage.clear();
     const channelKey = 'c'.repeat(64);
@@ -1150,17 +1163,7 @@ describe('ChatEditor model hover card and mobile slider', () => {
       modelPickerScope: scope,
     });
     open(container);
-    const search = document.querySelector<HTMLInputElement>(
-      'input[type="search"]',
-    )!;
-    const setSearch = (value: string) => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(search, value);
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    act(() => setSearch('Blue'));
+    searchModels('Blue');
     expect(
       document.querySelector('[data-model-id="channel-model"]'),
     ).toBeNull();
@@ -1175,6 +1178,32 @@ describe('ChatEditor model hover card and mobile slider', () => {
     ).not.toBeNull();
     expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
     localStorage.clear();
+  });
+
+  it('searches raw model ids without matching the shared agent key', () => {
+    const raw = 'org/qwen:1';
+    const availableModels = Array.from({ length: 9 }, (_, i) => {
+      const hostModelId = i === 0 ? raw : `other-${i}`;
+      return {
+        id: `model:qwen-code:${encodeURIComponent(hostModelId)}`,
+        hostModelId,
+        label: `Option ${i}`,
+      };
+    });
+    open(
+      renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: availableModels[1]!.id,
+        availableModels,
+        modelPickerScope: scope,
+      }),
+    );
+    expect(row(raw).querySelector('[data-model-vendor="qwen"]')).not.toBeNull();
+    for (const query of [raw, 'qwen']) {
+      searchModels(query);
+      expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
+      expect(row(raw)).not.toBeNull();
+    }
   });
 
   it('keeps internal selection keys while exposing raw model ids to host picker content and callbacks', () => {

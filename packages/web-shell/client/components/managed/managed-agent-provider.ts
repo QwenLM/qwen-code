@@ -268,6 +268,10 @@ export type ManagedModelDefault =
   components['schemas']['WebShellModelPreference'];
 export type ManagedModelPreferencesSnapshot =
   components['schemas']['WebShellModelPreferences'];
+export type ManagedModelPreferencesListener = (
+  snapshot?: ManagedModelPreferencesSnapshot,
+  workspaceId?: string,
+) => void;
 
 export interface ManagedSessionModels {
   models: {
@@ -826,7 +830,7 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedApprovalChangeResult>;
   };
   readonly modelPreferences?: {
-    subscribe?(listener: () => void): () => void;
+    subscribe?(listener: ManagedModelPreferencesListener): () => void;
     query(
       request: { workspaceId?: string },
       options: { signal?: AbortSignal },

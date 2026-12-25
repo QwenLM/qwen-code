@@ -9,6 +9,7 @@ import type {
   ManagedModelPreferencesSnapshot,
 } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { managedModelKey } from './use-managed-creation-model';
 
 let editor: ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>;
@@ -300,6 +301,81 @@ describe('Managed creation defaults', () => {
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
+
+  describe.each([
+    {
+      action: 'saving a personal default',
+      before: { models, user },
+      request: { selection: workspace },
+      after: { models, user: workspace },
+      expected: workspace,
+    },
+    {
+      action: 'resetting a workspace override',
+      before: { models, user, workspace },
+      request: { workspaceId: 'one' },
+      after: { models, user },
+      expected: user,
+    },
+    {
+      action: 'saving a personal default under a workspace override',
+      before: { models, user, workspace },
+      request: { selection: { modelId: 'a' } },
+      after: { models, user: { modelId: 'a' } },
+      expected: workspace,
+    },
+    {
+      action: 'saving an override for a different workspace',
+      before: { models, user },
+      request: { workspaceId: 'two', selection: workspace },
+      after: { models, user, workspace },
+      expected: user,
+    },
+  ])(
+    'keeps the confirmed selection after $action',
+    ({ request, before, after, expected }) => {
+      it.each([true, false])(
+        'handles a failed refresh with interactive=%s during save',
+        async (interactive) => {
+          const fetch = vi
+            .fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(Response.json(before))
+            .mockResolvedValueOnce(Response.json(after))
+            .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+          const { modelPreferences } = createJavaManagedAgentProvider({
+            baseUrl: 'https://example.test',
+            fetch,
+          });
+          const host = { ...provider, modelPreferences };
+          await render('one', true, host);
+          await flush();
+          if (!interactive) await render('one', false, host);
+          await act(async () => {
+            await modelPreferences!.update(request, {});
+          });
+          if (!interactive) {
+            expect(fetch).toHaveBeenCalledTimes(2);
+            await render('one', true, host);
+          }
+          await flush();
+          expect(alertText()).toContain('Could not load available models.');
+          getSession.mockResolvedValueOnce({
+            sessionId: 'session',
+            agentId: binding.agentId,
+            initialApprovalMode: 'default',
+            modelSelection: expected,
+            workspace: { workspaceId: 'one', cwdRelative: '.' },
+          });
+          await send();
+          expect(create.mock.calls[0][0]).toMatchObject({
+            ...expected,
+            workspaceId: 'one',
+          });
+          expect(onCreated).toHaveBeenCalledWith('session', 'one');
+        },
+      );
+    },
+  );
 
   it('retains a saved workspace pair when a refresh fails', async () => {
     const { host, refresh } = subscribableHost();

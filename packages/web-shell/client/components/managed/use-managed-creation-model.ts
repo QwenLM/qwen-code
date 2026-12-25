@@ -42,9 +42,6 @@ export function useManagedCreationModel(
   const [explicit, select] = useState<string>();
   const [state, setState] = useState<LoadState>();
   const [retryCount, setRetryCount] = useState(0);
-  const supportedRef = useRef<NonNullable<typeof preferences> | undefined>(
-    undefined,
-  );
   const knownRef = useRef<
     | {
         preferences: NonNullable<typeof preferences>;
@@ -55,12 +52,38 @@ export function useManagedCreationModel(
     | undefined
   >(undefined);
   useEffect(() => {
-    if (!preferences || !workspaceId) {
+    if (!preferences) {
       setState(undefined);
       return;
     }
-    let request: AbortController;
-    const refresh = () => {
+    const remember = (
+      value: ManagedModelPreferencesSnapshot,
+      scope?: string,
+    ) => {
+      const previous = knownRef.current;
+      const workspaces =
+        previous?.preferences === preferences
+          ? previous.workspaces
+          : new Map<string, ManagedModelPreferencesSnapshot['workspace']>();
+      if (scope) workspaces.set(scope, value.workspace);
+      knownRef.current = {
+        preferences,
+        models: value.models,
+        user: value.user,
+        workspaces,
+      };
+    };
+    let request: AbortController | undefined;
+    const refresh = (
+      saved?: ManagedModelPreferencesSnapshot,
+      scope?: string,
+    ) => {
+      if (saved) remember(saved, scope);
+      // Keep listening for confirmed saves while Settings hides the form.
+      if (!workspaceId) {
+        setState(undefined);
+        return;
+      }
       request?.abort();
       request = new AbortController();
       const { signal } = request;
@@ -69,28 +92,14 @@ export function useManagedCreationModel(
         .query({ workspaceId }, { signal })
         .then((value) => {
           if (signal.aborted) return;
-          let known = knownRef.current;
-          if (!known || known.preferences !== preferences) {
-            known = {
-              preferences,
-              models: value.models,
-              user: value.user,
-              workspaces: new Map(),
-            };
-            knownRef.current = known;
-          } else {
-            known.models = value.models;
-            known.user = value.user;
-          }
-          known.workspaces.set(workspaceId, value.workspace);
-          supportedRef.current = preferences;
+          remember(value, workspaceId);
           setState({ preferences, workspaceId, status: 'ready', value });
         })
         .catch((error: unknown) => {
           if (signal.aborted) return;
           const unsupported =
             isUnsupportedPreferencesError(error) &&
-            (!workspaceId || supportedRef.current !== preferences);
+            knownRef.current?.preferences !== preferences;
           setState({
             preferences,
             workspaceId,

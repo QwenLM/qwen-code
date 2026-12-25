@@ -442,13 +442,10 @@ export function WorkspaceBindingCreator({
     retryRequired: modelPreferencesRetryRequired,
     retry: retryModelPreferences,
   } = useManagedCreationModel(
-    interactive &&
-      !creationOnly &&
-      !pending &&
-      sessionOptions?.modelSelectionSupported
+    sessionOptions?.modelSelectionSupported
       ? provider.modelPreferences
       : undefined,
-    selected,
+    interactive && !creationOnly && !pending ? selected : '',
     modelPresets,
     { agentId: binding.agentId, label: t('managed.modelDefault') },
     sessionOptions?.reasoningEffortSupported === true,

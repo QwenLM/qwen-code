@@ -167,7 +167,9 @@ export function ToolbarDropdownRow({
   const activeHealthSummary = activeHealth
     ? formatModelHealthMetric(activeHealth, language)
     : '';
-  const vendor = pickerContext ? resolveModelVendor(item) : undefined;
+  const vendor = pickerContext
+    ? resolveModelVendor({ ...item, id: hostModelId })
+    : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
     entries && Object.hasOwn(entries, hostModelId)
