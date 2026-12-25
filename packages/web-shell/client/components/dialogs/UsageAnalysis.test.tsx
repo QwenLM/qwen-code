@@ -361,6 +361,35 @@ it('restores focus to the question editor after a failed refresh recovers', asyn
   expect(document.activeElement).toBe(restored);
 });
 
+it('does not steal focus when a same-page refresh completes', async () => {
+  const { page, view } = setup(new Date().toISOString(), {
+    usageStatus: 200,
+  });
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '保留问题' } });
+  fireEvent.click(screen.getByText('生成分析'));
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+  fireEvent.click(screen.getByText('编辑问题'));
+  const team = screen.getByText('团队扩容');
+  act(() => team.focus());
+  expect(document.activeElement).toBe(team);
+  act(() => {
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={page} refreshing />
+      </I18nProvider>,
+    );
+  });
+  act(() => {
+    view.rerender(
+      <I18nProvider language="zh-CN">
+        <UsageAnalysis id="usage" page={page} refreshing={false} />
+      </I18nProvider>,
+    );
+  });
+  expect(document.activeElement).toBe(team);
+});
+
 it('shows a specific clock-skew notice when timestamp is ahead without server calibration', () => {
   const { request } = setup(new Date(Date.now() + 10_000).toISOString());
   expect(screen.getByRole('status').textContent).toContain('时钟');

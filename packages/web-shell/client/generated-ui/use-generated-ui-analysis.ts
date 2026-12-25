@@ -380,6 +380,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
       const result = await generate(analyze, snapshot.data, signal);
       if (signal.aborted) return;
       if (result === 'revoked') return teardown('revoked');
+      if (Date.now() >= snapshot.expiresAt) return teardown('expired');
       if (!result) throw new Error('Invalid analysis');
       await access('HEAD');
       if (signal.aborted) return;
