@@ -2148,8 +2148,33 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
       20_000,
     );
     expectStatus(() => h.service.decide(update!.id, accept), 403);
+    const acceptWildcard = () =>
+      h.service.decide(update!.id, {
+        ...accept,
+        editedPolicy: { ...update!.draftPolicy!, prSignals: undefined },
+      });
+    expectStatus(acceptWildcard, 403);
     h.episodeStore.clear('ws-a');
     expectStatus(() => h.service.decide(update!.id, accept), 403);
+    expectStatus(acceptWildcard, 403);
+    expect(h.state.settings.policies).toEqual([a]);
+    h.addEpisodes(1, {
+      ...rejectCi,
+      sessionOwnership: 'none',
+      proposedAction: 'create_session',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    expectStatus(acceptWildcard, 403);
+    const result = h.service.decide(update!.id, {
+      ...accept,
+      editedPolicy: update!.draftPolicy,
+    });
+    expect(result.proposal.status).toBe('accepted');
+    expect(h.state.settings.policies[0]!.prSignals).toEqual([
+      'conflict',
+      'failingCi',
+    ]);
   });
   it('does not let a pending update unlock an equivalent update for another policy', async () => {
     const a = makePolicy({
@@ -2234,4 +2259,38 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     expect(pending).toHaveLength(1);
     expect(pending[0]!.kind).toBe('create_policy');
   });
+  it.each(['update_policy', 'tighten_policy'] as const)(
+    'rejects a no-op %s edit without consuming evidence or changing the settings revision',
+    async (kind) => {
+      const target = makePolicy({
+        eventKinds: ['turn_completed'],
+        prSignals: undefined,
+        allowedActions: ['dismiss_event', 'escalate_human'],
+      });
+      const h = harnessWith([target]);
+      h.addEpisodes(3, {
+        ...dismissTurn,
+        policyIds: [target.id],
+        humanAction: kind === 'tighten_policy' ? 'reject' : 'defer',
+      });
+      const [proposal] = (await h.service.mine()).created;
+      expect(proposal!.kind).toBe(kind);
+      const revision = h.state.revision;
+      const accept = { choice: 'accept' as const, settingsRevision: revision };
+      for (const editedPolicy of [
+        target,
+        { ...target, allowedActions: [...target.allowedActions].reverse() },
+      ]) {
+        expectStatus(
+          () => h.service.decide(proposal!.id, { ...accept, editedPolicy }),
+          403,
+        );
+      }
+      expect(h.state.revision).toBe(revision);
+      expect(h.service.get(proposal!.id).status).toBe('pending');
+      const result = h.service.decide(proposal!.id, accept);
+      expect(result.proposal.status).toBe('accepted');
+      expect(h.state.revision).toBe(revision + 1);
+    },
+  );
 });

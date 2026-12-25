@@ -524,6 +524,12 @@ export function assertDraftPolicyNoEscalation(
     d.mode === 'automatic' && !hasAutoGrant(cur, ws, d),
     'Draft policy cannot escalate mode above assist without prior automatic grant',
   );
+  if (t && kind !== 'create_policy') {
+    deny(
+      policySemanticallyEqual(d, t),
+      'Draft policy must change the target policy',
+    );
+  }
   if (kind !== 'tighten_policy') {
     for (const a of d.allowedActions) {
       deny(

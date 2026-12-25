@@ -579,9 +579,15 @@ export function candidatePolicyActionsAreEffective(
       return false;
   }
   const addedSignals =
-    kind === 'update_policy' && targetPolicy && candidate.prSignals
-      ? candidate.prSignals.filter(
-          (signal) => !(targetPolicy.prSignals ?? []).includes(signal),
+    kind === 'update_policy' &&
+    targetPolicy &&
+    candidate.eventKinds.includes('pr_attention')
+      ? (candidate.prSignals ?? INBOX_AGENT_PR_SIGNALS).filter(
+          (signal) =>
+            !matchesScope(targetPolicy, workspaceId, {
+              eventKind: 'pr_attention',
+              signals: [signal],
+            }),
         )
       : [];
   const modeUpgrade =
