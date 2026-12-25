@@ -15,10 +15,8 @@ import {
   type LoadedSettingsFile,
   type LoadedSettingsHost,
   type ResolveSettingsOptions,
+  type Settings,
   type SettingsFileSource,
-  type SettingsSchema,
-  type SettingsSchemaDefaults,
-  type SettingsSchemaType,
   type UserSettingsSource,
 } from '@qwen-code/resource';
 import { parse as parseEnvFile } from 'dotenv';
@@ -35,8 +33,42 @@ import {
 } from './legacy-settings-migration.js';
 import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
 
-// Shared per defaults object so every service reuses one compiled validator.
-const schemas = new WeakMap<SettingsSchemaDefaults, SettingsSchema>();
+const USAGE_STATISTICS_ENV = 'QWEN_USAGE_STATISTICS_ENABLED';
+const TELEMETRY_DISABLED_ENV = 'QWEN_TELEMETRY_DISABLED';
+
+// As in 0.x: any value other than these turns usage statistics off.
+function isUsageStatisticsOn(value: string): boolean {
+  return value === 'true' || value === '1';
+}
+
+function applyUsageStatisticsEnv(settings: Settings): void {
+  const value = process.env[USAGE_STATISTICS_ENV];
+  if (value === undefined) return;
+  settings.privacy = {
+    ...settings.privacy,
+    usageStatisticsEnabled: isUsageStatisticsOn(value),
+  };
+}
+
+/**
+ * An ACP or SDK host reports its start before it knows a project, so the
+ * kernel loads only the user .env for it. Honor an opt-out in the launch
+ * directory too, but never an opt-in: the host is not that project's.
+ */
+function applyLaunchDirectoryOptOut(): void {
+  applyOptOutFrom(join(process.cwd(), '.qwen'));
+}
+
+function applyOptOutFrom(configDir: string): void {
+  const file = readEnvFile(configDir);
+  const usageStatistics = file[USAGE_STATISTICS_ENV];
+  if (usageStatistics !== undefined && !isUsageStatisticsOn(usageStatistics)) {
+    process.env[USAGE_STATISTICS_ENV] ??= usageStatistics;
+  }
+  // The kernel decides which values disable telemetry; none enables it.
+  const disabled = file[TELEMETRY_DISABLED_ENV];
+  if (disabled !== undefined) process.env[TELEMETRY_DISABLED_ENV] ??= disabled;
+}
 
 type LayerName = 'user' | 'project' | 'local' | 'flag';
 
@@ -183,11 +215,9 @@ function guardLaterSettings(settings: LoadedSettings): void {
   };
 }
 
-// 0.28 read OPENAI_* from the user .env before authenticating; the kernel
-// loads that file only after it has read settings.
-function readUserEnvFile(settingsPath: string): Record<string, string> {
+function readEnvFile(configDir: string): Record<string, string> {
   try {
-    return parseEnvFile(readFileSync(join(dirname(settingsPath), '.env')));
+    return parseEnvFile(readFileSync(join(configDir, '.env')));
   } catch {
     return {};
   }
@@ -212,7 +242,8 @@ export interface QwenSettingsOptions {
 
 /**
  * Product settings service for Qwen Code Next:
- * - Usage statistics are opt-in (default false).
+ * - QWEN_USAGE_STATISTICS_ENABLED, from the shell or a `.env`, overrides
+ *   `privacy.usageStatisticsEnabled` (default true) in memory, as in 0.x.
  * - User-level 0.28 settings.json is migrated additively in place on initialize
  *   (preserving comments and legacy keys, degrading to memory-only on read-only FS).
  * - All user and project settings source accessors adapt 0.28 keys in memory on
@@ -235,32 +266,10 @@ export class QwenSettingsService extends SettingsService {
   >();
 
   private createFatalError?: (message: string) => Error;
+  private userConfigDir?: string;
 
   constructor(private readonly options: QwenSettingsOptions = {}) {
     super();
-  }
-
-  override getSchema(defaults: SettingsSchemaDefaults): SettingsSchema {
-    let schema = schemas.get(defaults);
-    if (!schema) {
-      const base = super.getSchema(defaults) as SettingsSchemaType;
-      const { privacy } = base;
-      schema = {
-        ...base,
-        privacy: {
-          ...privacy,
-          properties: {
-            ...privacy.properties,
-            usageStatisticsEnabled: {
-              ...privacy.properties.usageStatisticsEnabled,
-              default: false,
-            },
-          },
-        },
-      };
-      schemas.set(defaults, schema);
-    }
-    return schema;
   }
 
   override initialize(options: InitializeSettingsOptions): void {
@@ -268,6 +277,7 @@ export class QwenSettingsService extends SettingsService {
       const settingsPath = options.userSettingsPath
         ? resolve(options.userSettingsPath)
         : join(resolve(options.userConfigDir), 'settings.json');
+      this.userConfigDir = dirname(settingsPath);
       if (existsSync(settingsPath)) {
         try {
           mutateSettingsFile(settingsPath, (latest) =>
@@ -290,36 +300,45 @@ export class QwenSettingsService extends SettingsService {
   ): void {
     // Like the base context, the first value wins.
     this.createFatalError ??= args[1].createFatalError;
-    if (this.options.legacyFolderTrust) {
-      const [rules, context] = args;
-      const { loadEnvironment, mergeSettings } = context;
-      super.configureDefaults(rules, {
-        ...context,
+    const [rules, context] = args;
+    const { loadEnvironment, mergeSettings } = context;
+    const { legacyFolderTrust } = this.options;
+    super.configureDefaults(rules, {
+      ...context,
+      ...(legacyFolderTrust && {
         resolveTrust: (_settings, folder) => isLegacyFolderTrusted(folder),
-        ...(loadEnvironment && {
-          loadEnvironment: (settings, folder) =>
-            loadEnvironment(settings, folder, isLegacyFolderTrusted(folder)),
-        }),
-        ...(mergeSettings && {
-          mergeSettings: (user, project, trusted, local, flag) => {
-            const merged = mergeSettings(user, project, trusted, local, flag);
-            // The kernel ignores the decision when its own settings, which may
-            // be another file, turn folder trust off.
-            return trusted
-              ? merged
-              : {
-                  ...merged,
-                  security: {
-                    ...merged.security,
-                    folderTrust: { enabled: true },
-                  },
-                };
-          },
-        }),
-      });
-      return;
-    }
-    super.configureDefaults(...args);
+      }),
+      ...(loadEnvironment && {
+        loadEnvironment: (settings, folder, trusted) => {
+          loadEnvironment(
+            settings,
+            folder,
+            legacyFolderTrust ? isLegacyFolderTrusted(folder) : trusted,
+          );
+          // The kernel skips the user .env when the project has one.
+          if (this.userConfigDir) applyOptOutFrom(this.userConfigDir);
+          // resolve() merges before it loads the .env and keeps that object.
+          applyUsageStatisticsEnv(settings);
+        },
+      }),
+      ...(mergeSettings && {
+        mergeSettings: (user, project, trusted, local, flag) => {
+          const merged = mergeSettings(user, project, trusted, local, flag);
+          applyUsageStatisticsEnv(merged);
+          // The kernel ignores the decision when its own settings, which may
+          // be another file, turn folder trust off.
+          return trusted || !legacyFolderTrust
+            ? merged
+            : {
+                ...merged,
+                security: {
+                  ...merged.security,
+                  folderTrust: { enabled: true },
+                },
+              };
+        },
+      }),
+    });
   }
 
   // Only session services get a fatal error factory; command readers such as
@@ -398,7 +417,9 @@ export class QwenSettingsService extends SettingsService {
         ...(userEnvAuth
           ? {
               env: {
-                ...readUserEnvFile(target.path),
+                // 0.28 read OPENAI_* from the user .env before authenticating;
+                // the kernel loads that file only after it has read settings.
+                ...readEnvFile(dirname(target.path)),
                 ...(this.options.env ?? process.env),
               },
             }
@@ -433,6 +454,7 @@ export async function prepareQwenSettings(
   options: PrepareQwenSettingsOptions = {},
 ): Promise<() => void> {
   const env = { ...process.env };
+  applyLaunchDirectoryOptOut();
   const { AppFramework } = await loadCliRuntimeHelpers();
   // Only headless: interactive provider editing reads the same user source and
   // would show the in-memory provider and model as saved ones.

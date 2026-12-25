@@ -16,8 +16,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SettingsService } from '@qwen-code/resource';
 import {
-  SettingsService,
   type LoadedSettings,
   type LoadedSettingsFile,
   type SettingsSchemaDefaults,
@@ -50,25 +50,12 @@ const defaults = {
 } as unknown as SettingsSchemaDefaults;
 
 describe('QwenSettingsService', () => {
-  it('turns usage statistics off by default and keeps the rest of the schema', () => {
-    const base = SettingsService.getDefaultSchema(defaults);
+  it('leaves usage statistics on by default', () => {
     const schema = new QwenSettingsService().getSchema(
       defaults,
     ) as SettingsSchemaType;
 
-    expect(base.privacy.properties.usageStatisticsEnabled.default).toBe(true);
-    expect(schema.privacy.properties.usageStatisticsEnabled).toEqual({
-      ...base.privacy.properties.usageStatisticsEnabled,
-      default: false,
-    });
-    expect(Object.keys(schema)).toEqual(Object.keys(base));
-    expect(schema.model).toBe(base.model);
-  });
-
-  it('shares one schema per defaults object across services', () => {
-    expect(new QwenSettingsService().getSchema(defaults)).toBe(
-      new QwenSettingsService().getSchema(defaults),
-    );
+    expect(schema.privacy.properties.usageStatisticsEnabled.default).toBe(true);
   });
 
   it('migrates user settings additively on disk while adapting project settings safely in memory', () => {
@@ -333,6 +320,122 @@ describe('QwenSettingsService envAuth', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe('QwenSettingsService usage statistics', () => {
+  const ENV = 'QWEN_USAGE_STATISTICS_ENABLED';
+  let root: string;
+  let userFile: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'qwen-settings-usage-'));
+    userFile = join(root, 'home', '.qwen', 'settings.json');
+    mkdirSync(join(root, 'home', '.qwen'), { recursive: true });
+    mkdirSync(join(root, 'repo', '.qwen'), { recursive: true });
+    vi.stubEnv(ENV, undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const text = (enabled?: boolean) =>
+    JSON.stringify(
+      enabled === undefined
+        ? {}
+        : { privacy: { usageStatisticsEnabled: enabled } },
+    );
+
+  /** `dotEnv` is what the kernel's .env loading puts into process.env. */
+  function resolveSettings(setting?: boolean, dotEnv?: string): LoadedSettings {
+    writeFileSync(userFile, text(setting));
+    const service = new QwenSettingsService();
+    service.configureDefaults(
+      {
+        schema: {},
+        validation: { safeParse: (data: unknown) => ({ success: true, data }) },
+      } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+      {
+        resolveTrust: () => true,
+        mergeSettings: (user) =>
+          ({
+            privacy: { usageStatisticsEnabled: true, ...user.privacy },
+          }) as LoadedSettings['merged'],
+        loadEnvironment: () => {
+          if (dotEnv !== undefined) vi.stubEnv(ENV, dotEnv);
+        },
+      },
+    );
+    service.initialize({ userConfigDir: join(root, 'home', '.qwen') });
+    return service.resolve({ projectPath: join(root, 'repo') });
+  }
+
+  const enabled = (settings: LoadedSettings) =>
+    settings.merged.privacy.usageStatisticsEnabled;
+
+  it.each([
+    [undefined, undefined, true],
+    [undefined, false, false],
+    ['true', false, true],
+    ['1', false, true],
+    ['false', true, false],
+    ['0', true, false],
+    ['', true, false],
+    ['TRUE', true, false],
+  ])('resolves %j over the setting %j to %j', (env, setting, expected) => {
+    vi.stubEnv(ENV, env);
+    expect(enabled(resolveSettings(setting))).toBe(expected);
+  });
+
+  it('applies a value the .env brings in, also after a reload', () => {
+    const settings = resolveSettings(true, 'false');
+    expect(enabled(settings)).toBe(false);
+    expect(settings.getSnapshot().merged.privacy.usageStatisticsEnabled).toBe(
+      false,
+    );
+
+    writeFileSync(userFile, `${text(true)}\n`);
+    settings.reload();
+    expect(enabled(settings)).toBe(false);
+  });
+
+  it.each([
+    [undefined, false],
+    ['true', true],
+  ])(
+    'honors an opt-out in the user .env when the kernel loads %j',
+    (dotEnv, expected) => {
+      writeFileSync(join(root, 'home', '.qwen', '.env'), `${ENV}=false\n`);
+      expect(enabled(resolveSettings(undefined, dotEnv))).toBe(expected);
+    },
+  );
+
+  it('never writes the override to disk', () => {
+    const settings = resolveSettings(true, 'false');
+    expect(readFileSync(userFile, 'utf8')).toBe(text(true));
+
+    settings.setValue('user', ['general', 'language'], 'zh');
+    expect(JSON.parse(readFileSync(userFile, 'utf8')).privacy).toEqual({
+      usageStatisticsEnabled: true,
+    });
+    expect(enabled(settings)).toBe(false);
+  });
+
+  it.each([
+    [undefined, 'false', 'false'],
+    [undefined, 'true', undefined],
+    ['true', 'false', 'true'],
+  ])(
+    'with %j in the shell and %j in the launch directory .env, keeps %j',
+    async (shell, launch, expected) => {
+      vi.stubEnv(ENV, shell);
+      writeFileSync(join(root, 'repo', '.qwen', '.env'), `${ENV}=${launch}\n`);
+      vi.spyOn(process, 'cwd').mockReturnValue(join(root, 'repo'));
+      await prepareQwenSettings();
+      expect(process.env[ENV]).toBe(expected);
+    },
+  );
 });
 
 describe('QwenSettingsService 0.28 tool names', () => {
