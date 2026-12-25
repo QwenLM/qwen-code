@@ -9,7 +9,9 @@ import type { Config, MCPServerConfig } from '../config/config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { McpClientManager } from './mcp-client-manager.js';
 import { MCPServerStatus, type McpClient } from './mcp-client.js';
+import type { McpPoolBindings } from './mcp-pool-bindings.js';
 import type { PooledConnection } from './mcp-pool-entry.js';
+import type { McpTransportPool } from './mcp-transport-pool.js';
 
 function createFakeClient(status: MCPServerStatus): McpClient {
   return {
@@ -21,37 +23,52 @@ function createFakePooledConnection(status: MCPServerStatus): PooledConnection {
   return {
     client: createFakeClient(status),
     release: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn(),
   } as unknown as PooledConnection;
 }
 
+/** A pool-mode manager that holds `connections`, and its internals. */
+async function managerHolding(
+  servers: Record<string, MCPServerConfig>,
+  connections: Record<string, PooledConnection>,
+) {
+  const config = {
+    getMcpServers: () => servers,
+    getDebugMode: () => false,
+    getSessionId: () => 'sid-1',
+    getPromptRegistry: () => ({}),
+    getResourceRegistry: () => ({}),
+    getWorkspaceContext: () => ({ getDirectories: () => ['/tmp'] }),
+  } as unknown as Config;
+  const pool = {
+    acquire: vi.fn(async (name: string) => connections[name]),
+    getBudget: () => undefined,
+  } as unknown as McpTransportPool;
+  const manager = new McpClientManager(config, {} as ToolRegistry, { pool });
+  const internal = manager as unknown as {
+    pooled: McpPoolBindings;
+    clients: Map<string, McpClient>;
+  };
+  for (const name of Object.keys(connections)) {
+    await internal.pooled.bind(name, servers[name], { project: false }).outcome;
+  }
+  return { manager, internal };
+}
+
 describe('McpClientManager.getMcpClientAccounting with pooled connections', () => {
-  it('counts CONNECTED pooledConnections in total, byTransport, and subprocessCount without touching reservedSlots', () => {
+  it('counts CONNECTED pool connections in total, byTransport, and subprocessCount without touching reservedSlots', async () => {
     const servers: Record<string, MCPServerConfig> = {
       'pooled-stdio': { command: 'node', args: ['a.js'] },
       'pooled-disconnected': { command: 'node', args: ['b.js'] },
       'direct-http': { httpUrl: 'https://example.test/mcp' },
     };
-    const config = {
-      getMcpServers: () => servers,
-      getDebugMode: () => false,
-      getPromptRegistry: () => ({}),
-      getResourceRegistry: () => ({}),
-      getWorkspaceContext: () => ({ getDirectories: () => ['/tmp'] }),
-    } as unknown as Config;
-    const manager = new McpClientManager(config, {} as ToolRegistry);
-
-    const internal = manager as unknown as {
-      pooledConnections: Map<string, PooledConnection>;
-      clients: Map<string, McpClient>;
-    };
-    internal.pooledConnections.set(
-      'pooled-stdio',
-      createFakePooledConnection(MCPServerStatus.CONNECTED),
-    );
-    internal.pooledConnections.set(
-      'pooled-disconnected',
-      createFakePooledConnection(MCPServerStatus.DISCONNECTED),
-    );
+    const { manager, internal } = await managerHolding(servers, {
+      'pooled-stdio': createFakePooledConnection(MCPServerStatus.CONNECTED),
+      'pooled-disconnected': createFakePooledConnection(
+        MCPServerStatus.DISCONNECTED,
+      ),
+    });
     internal.clients.set(
       'direct-http',
       createFakeClient(MCPServerStatus.CONNECTED),
@@ -66,26 +83,13 @@ describe('McpClientManager.getMcpClientAccounting with pooled connections', () =
     expect(manager.getMcpDirectClientCount()).toBe(1);
   });
 
-  it('deduplicates a server present in both pooledConnections and clients', () => {
+  it('deduplicates a server present in both the pool bindings and clients', async () => {
     const servers: Record<string, MCPServerConfig> = {
       shared: { command: 'node', args: ['s.js'] },
     };
-    const config = {
-      getMcpServers: () => servers,
-      getDebugMode: () => false,
-      getPromptRegistry: () => ({}),
-      getResourceRegistry: () => ({}),
-      getWorkspaceContext: () => ({ getDirectories: () => ['/tmp'] }),
-    } as unknown as Config;
-    const manager = new McpClientManager(config, {} as ToolRegistry);
-    const internal = manager as unknown as {
-      pooledConnections: Map<string, PooledConnection>;
-      clients: Map<string, McpClient>;
-    };
-    internal.pooledConnections.set(
-      'shared',
-      createFakePooledConnection(MCPServerStatus.CONNECTED),
-    );
+    const { manager, internal } = await managerHolding(servers, {
+      shared: createFakePooledConnection(MCPServerStatus.CONNECTED),
+    });
     internal.clients.set('shared', createFakeClient(MCPServerStatus.CONNECTED));
 
     const accounting = manager.getMcpClientAccounting();

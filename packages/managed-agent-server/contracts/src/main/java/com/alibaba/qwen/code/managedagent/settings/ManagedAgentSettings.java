@@ -110,7 +110,6 @@ public interface ManagedAgentSettings {
         public Duration getLoadTimeout();
         public Duration getConnectTimeout();
         public Duration getRequestTimeout();
-        public Duration getHeartbeatInterval();
         public Duration getTurnDeadline();
         public default Duration getClaimDeadline() {
             return Duration.ofSeconds(120);
