@@ -36,12 +36,14 @@ function Harness({
   activeSessionId,
   isTouchActions,
   inputFor,
+  menuFor,
 }: {
   items: readonly DaemonSessionSummary[];
   searchActive: boolean;
   activeSessionId?: string;
   isTouchActions?: boolean;
   inputFor?: string;
+  menuFor?: string;
 }) {
   const tree = useSessionTree('ws-1', items, searchActive, {
     activeSessionId,
@@ -75,8 +77,24 @@ function Harness({
           }
         >
           {inputFor === row.session.sessionId && <input data-edit-input />}
+          {menuFor === row.session.sessionId && (
+            <button
+              type="button"
+              aria-controls="row-menu"
+              data-row-menu-trigger
+            >
+              More
+            </button>
+          )}
         </div>
       ))}
+      {menuFor && (
+        <div role="menu" id="row-menu" tabIndex={-1}>
+          <button type="button" data-menu-item>
+            Action
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -90,6 +108,7 @@ function treeView(
   activeSessionId?: string,
   isTouchActions?: boolean,
   inputFor?: string,
+  menuFor?: string,
 ) {
   return (
     <I18nProvider language="en">
@@ -99,6 +118,7 @@ function treeView(
         activeSessionId={activeSessionId}
         isTouchActions={isTouchActions}
         inputFor={inputFor}
+        menuFor={menuFor}
       />
     </I18nProvider>
   );
@@ -110,10 +130,18 @@ function render(
   activeSessionId?: string,
   isTouchActions?: boolean,
   inputFor?: string,
+  menuFor?: string,
 ) {
   act(() => {
     root.render(
-      treeView(items, searchActive, activeSessionId, isTouchActions, inputFor),
+      treeView(
+        items,
+        searchActive,
+        activeSessionId,
+        isTouchActions,
+        inputFor,
+        menuFor,
+      ),
     );
   });
 }
@@ -204,7 +232,7 @@ describe('sidebar child session preview', () => {
     expect(disclosure().textContent).toBe('Show 1 more');
   });
 
-  it('keeps a focused child visible when a status update changes the preview', () => {
+  it('keeps a focused child visible when a status update changes the preview', async () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
     render(sessions);
     const focused = container.querySelector<HTMLElement>(
@@ -224,7 +252,10 @@ describe('sidebar child session preview', () => {
     expect(childrenShown()).toContain('child-5');
     expect(document.activeElement).toBe(focused);
 
-    act(() => focused.blur());
+    await act(async () => {
+      focused.blur();
+      await Promise.resolve();
+    });
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');
@@ -358,6 +389,9 @@ describe('sidebar child session preview', () => {
       act(() => button.click());
       expect(childrenShown()).toHaveLength(5);
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      scrollIntoView.mockClear();
+      render([...sessions]);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
     } finally {
       if (descriptor) {
         Object.defineProperty(
@@ -406,6 +440,36 @@ describe('sidebar child session preview', () => {
       act(() => shadowRoot.unmount());
       host.remove();
     }
+  });
+
+  it('keeps a focused row pinned while focus is in its menu portal', async () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions);
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
+    );
+    const updated = sessions.map((session) =>
+      session.sessionId === 'child-5'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated);
+    expect(childrenShown()).toContain('child-4');
+
+    render(updated, false, undefined, undefined, undefined, 'child-4');
+    const item = container.querySelector<HTMLElement>('[data-menu-item]')!;
+    await act(async () => {
+      item.focus();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(item);
+    expect(childrenShown()).toContain('child-4');
+    expect(container.querySelector('[role="menu"]')).not.toBeNull();
+
+    render(updated);
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
   });
 
   it('resets full disclosure before a synchronous reopen of the family', () => {

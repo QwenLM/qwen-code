@@ -27,7 +27,17 @@ import { deriveSessionStacks } from './session-stack';
 
 function isFocusedElement(element: HTMLElement): boolean {
   const active = getShadowAwareActiveElement(element);
-  return element.isConnected && active !== null && element.contains(active);
+  if (!element.isConnected || active === null) return false;
+  if (element.contains(active)) return true;
+  if (!(active instanceof Element)) return false;
+  const menu = active.closest<HTMLElement>('[role="menu"]');
+  const menuId = menu?.id;
+  return Boolean(
+    menuId &&
+      Array.from(element.querySelectorAll<HTMLElement>('[aria-controls]')).some(
+        (trigger) => trigger.getAttribute('aria-controls') === menuId,
+      ),
+  );
 }
 
 export interface SessionTreeControllers {
@@ -110,9 +120,13 @@ export function useSessionTree(
   );
   const blurChildRow = useCallback(
     (sessionId: string) => {
-      if (focusedChildRowRef.current?.sessionId !== sessionId) return;
-      focusedChildRowRef.current = null;
-      invalidateFocusedRow();
+      queueMicrotask(() => {
+        const current = focusedChildRowRef.current;
+        if (!current || current.sessionId !== sessionId) return;
+        if (isFocusedElement(current.element)) return;
+        focusedChildRowRef.current = null;
+        invalidateFocusedRow();
+      });
     },
     [invalidateFocusedRow],
   );
@@ -129,9 +143,13 @@ export function useSessionTree(
   );
   const blurDisclosure = useCallback(
     (parentId: string) => {
-      if (focusedDisclosureRef.current?.parentId !== parentId) return;
-      focusedDisclosureRef.current = null;
-      invalidateFocusedRow();
+      queueMicrotask(() => {
+        const current = focusedDisclosureRef.current;
+        if (!current || current.parentId !== parentId) return;
+        if (isFocusedElement(current.element)) return;
+        focusedDisclosureRef.current = null;
+        invalidateFocusedRow();
+      });
     },
     [invalidateFocusedRow],
   );

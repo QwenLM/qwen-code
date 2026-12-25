@@ -405,6 +405,126 @@ describe('WorkspaceSection session tree enhancements', () => {
     );
     expect(document.activeElement).toBe(button);
 
+    const child = container.querySelector<HTMLElement>(
+      '[data-session-id="child-0"]',
+    )!;
+    act(() => child.focus());
+    await flush();
+    expect(document.activeElement).toBe(child);
+    expect(
+      container.querySelector('[data-session-id="parent"]'),
+    ).not.toBeNull();
+
+    act(() => button.focus());
+    await flush();
+    expect(document.activeElement).toBe(button);
+    expect(
+      container.querySelector('[data-session-id="parent"]'),
+    ).not.toBeNull();
+
+    act(() => button.blur());
+    await flush();
+    expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
+    getSessionCatalogStore(client).dispose();
+  });
+
+  it('retains a focused disclosure in the Working fold during catalog refresh', async () => {
+    const stamp = (day: number) =>
+      `2026-01-${String(day).padStart(2, '0')}T00:00:00.000Z`;
+    const rootRow = (sessionId: string, day: number) =>
+      ({
+        sessionId,
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: sessionId,
+        sourceType: 'default',
+        hasActivePrompt: true,
+        updatedAt: stamp(day),
+      }) as DaemonSessionSummary;
+    const baseSessions = [
+      rootRow('r-0', 25),
+      rootRow('r-1', 24),
+      rootRow('r-2', 23),
+      rootRow('r-3', 22),
+      rootRow('parent', 21),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        sessionId: `child-${i}`,
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: `child-${i}`,
+        parentSessionId: 'parent',
+        sourceType: 'default',
+        updatedAt: stamp(19 - i),
+      })),
+    ] as DaemonSessionSummary[];
+    let currentSessions = baseSessions;
+    const list = vi.fn(async () => ({
+      sessions: [...currentSessions],
+      hasMore: false,
+      total: currentSessions.length,
+    }));
+    const handle = {
+      listWorkspaceSessionsPage: list,
+      listSessionGroups: vi.fn().mockResolvedValue({
+        groups: [],
+        colorOptions: ['red'],
+      }),
+    };
+    const client = {
+      listWorkspaceSessionsPage: list,
+      workspaceByCwd: vi.fn(() => handle),
+    } as unknown as DaemonClient;
+    const query = {
+      routeKind: 'qualified' as const,
+      workspaceCwd: secondaryWorkspace.cwd,
+      options: {
+        pageSize: 1000,
+        archiveState: 'active' as const,
+        sourceType: 'default',
+      },
+    };
+    writeSessionTreeExpanded(secondaryWorkspace.id, new Set(['parent']));
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={client}
+            reloadToken={0}
+            expanded
+            sourceType="default"
+            foldWorking
+            renderSession={makeTreeRow}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const fold = container.querySelector<HTMLElement>(
+      '[data-web-shell-working-fold]',
+    )!;
+    expect(fold).not.toBeNull();
+    act(() => fold.querySelector<HTMLButtonElement>('button')!.click());
+    await flush();
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-child-preview]',
+    )!;
+    expect(button).not.toBeNull();
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+
+    currentSessions = [rootRow('r-new', 30), ...baseSessions];
+    await act(async () => {
+      await getSessionCatalogStore(client).refresh(query);
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-session-id="parent"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-web-shell-child-preview]')).toBe(
+      button,
+    );
+    expect(document.activeElement).toBe(button);
+
     act(() => button.blur());
     await flush();
     expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
@@ -506,7 +626,20 @@ describe('WorkspaceSection session tree enhancements', () => {
     expect(container.querySelector('[data-session-id="child-1"]')).toBe(child);
     expect(document.activeElement).toBe(child);
 
-    act(() => child.blur());
+    const sibling = container.querySelector<HTMLElement>(
+      '[data-session-id="child-0"]',
+    )!;
+    act(() => sibling.focus());
+    await flush();
+    expect(document.activeElement).toBe(sibling);
+    expect(
+      container.querySelector('[data-session-id="parent"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-session-id="child-1"]'),
+    ).not.toBeNull();
+
+    act(() => sibling.blur());
     await flush();
     expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
     getSessionCatalogStore(client).dispose();

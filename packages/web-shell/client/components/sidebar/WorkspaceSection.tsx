@@ -1769,6 +1769,7 @@ export function WorkspaceSection({
             scopeId={`ws:${storageId}`}
             count={searchedPartition.workingRootCount}
             itemCount={workingTree.rootCount}
+            focusedRootIndex={workingTree.focusedRootIndex}
             forceExpanded={searchActive}
             limitSessions={limitSessions}
             renderChildren={(limit) => workingTree.renderNodes(limit)}

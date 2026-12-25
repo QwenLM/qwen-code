@@ -32,6 +32,7 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import {
   countSessionTreeRoots,
+  findSessionTreeRootIndex,
   sliceSessionTreeRows,
   type SessionTreeChildStatus,
   type SessionTreeRenderOptions,
@@ -225,7 +226,7 @@ function SessionChildDisclosure({
     const button = buttonRef.current;
     if (!button || getShadowAwareActiveElement(button) !== button) return;
     button.scrollIntoView?.({ block: 'nearest' });
-  }, [hidden]);
+  });
   return (
     <button
       ref={buttonRef}
@@ -909,7 +910,17 @@ export function buildSessionTreeSection<Extra = undefined>(
       limit === undefined ? rows : sliceSessionTreeRows(rows, limit),
       (row, tree) => renderRow(row, tree, getExtra?.(row)),
     );
-  return { rows, rootCount, renderNodes };
+  const focusedSessionId =
+    sessionTree.focusedChildSessionId ??
+    sessionTree.focusedDisclosureParentId ??
+    undefined;
+  const focusedRootIndex = focusedSessionId
+    ? findSessionTreeRootIndex(
+        rows,
+        (session) => session.sessionId === focusedSessionId,
+      )
+    : -1;
+  return { rows, rootCount, focusedRootIndex, renderNodes };
 }
 
 export function renderSessionTreeRows(
