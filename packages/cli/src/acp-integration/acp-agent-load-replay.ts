@@ -50,16 +50,24 @@ const RESUME_RESPONSE_FRAME_HEADROOM = 2 * 1024 * 1024;
 function responseHeadroomForProjection(
   projection: SessionRestoreProjection,
 ): number {
+  let headroom = RESUME_RESPONSE_FRAME_HEADROOM;
   const artifact = projection.runtime?.artifactSnapshot;
-  if (artifact === undefined) return RESUME_RESPONSE_FRAME_HEADROOM;
-  try {
-    return (
-      RESUME_RESPONSE_FRAME_HEADROOM +
-      Buffer.byteLength(JSON.stringify(artifact), 'utf8')
-    );
-  } catch {
-    return Number.POSITIVE_INFINITY;
+  if (artifact !== undefined) {
+    try {
+      headroom += Buffer.byteLength(JSON.stringify(artifact), 'utf8');
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
   }
+  const goalRecords = projection.runtime?.goalRecords;
+  if (goalRecords?.length) {
+    try {
+      headroom += 4 * Buffer.byteLength(JSON.stringify(goalRecords), 'utf8');
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
+  }
+  return headroom;
 }
 
 function goalBootstrapForProjection(
