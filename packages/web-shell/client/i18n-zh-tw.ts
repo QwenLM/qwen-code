@@ -35,6 +35,7 @@ import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer
 import { BACKGROUND_STATUS_MESSAGES_ZH_TW } from './components/background-status-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH_TW } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW } from './components/managed/local-workspace-managed-import-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
@@ -1960,7 +1961,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.usage.loading': '載入用量中…',
   'daemon.usage.failed': '載入用量失敗',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 天',
   'daemon.usage.rangeWordMonth': '30 天',
@@ -5137,6 +5138,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sources.attachmentsLoadFailed': (v) =>
     `上傳檔案載入失敗：${v?.error ?? '未知錯誤'}`,
   'sources.openOriginal': '開啟原連結',
+  'sources.openSession': '開啟會話',
+  'sources.displayOnly': '僅顯示',
+  'sources.details': '來源詳情',
   'sources.unavailable': '此引用在當前工作區中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '產物',
@@ -5234,6 +5238,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.failed': '失敗',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暫停',
+  'tasks.starting': '啟動中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
   'tasks.kind.mcpEvents': 'MCP 事件',
@@ -5448,6 +5453,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sessionsOverview.empty': '傳送訊息開始對話，在這裡查看對話狀態。',
   'changeOverview.emptyUncommitted':
     '修改工作區檔案後，重新整理即可查看尚未提交的變更。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': '本輪',
+        'changes.unifiedDescription': '檢視本輪差異、未提交變更與 PR。',
+      }),
   'sessionsOverview.loadFailed': '載入會話失敗',
   'sessionsOverview.loading': '正在載入會話…',
   'sessionsOverview.noData': '沒有符合條件的對話',
@@ -6399,6 +6410,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '麥克風需要安全上下文，請透過 localhost、127.0.0.1 或 HTTPS 開啟 Web Shell。',
   'voice.error.sampleRate': (v) =>
     `瀏覽器音訊取樣率為 ${v?.actual} Hz，不符合要求的 ${v?.required} Hz。`,
+  'voice.error.captureInterrupted': '錄音已中斷，請檢查麥克風後重試。',
   'voice.error.startTimeout': '語音採集啟動超時，請重試。',
   'voice.error.bufferLimit': '啟動期間的語音緩衝區已達上限，請重試。',
   'voice.error.noResponse': '伺服器無響應，請檢查語音模型是否正在執行。',
@@ -6860,6 +6872,21 @@ export const ZH_TW: Record<string, MessageValue> = {
     '選擇已設定影片協定和 API 金鑰的影片生成模型。',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
+  'settings.label.general.voice.enabled': '語音聽寫',
+  'settings.description.general.voice.enabled':
+    '請使用 HTTPS 或 localhost。首次在輸入框聽寫時，請允許瀏覽器使用麥克風。',
+  'settings.dictation.chooseModel': '請先選擇語音轉寫模型，再開啟聽寫。',
+  'settings.dictation.realtime': '即時轉寫',
+  'settings.dictation.batch': '錄完後轉寫',
+  'settings.label.general.voice.mode': '聽寫方式',
+  'settings.description.general.voice.mode':
+    '按住說話、放開停止，或點一下開始、再點一下停止。',
+  'settings.option.general.voice.mode.hold': '按住說話',
+  'settings.option.general.voice.mode.tap': '點選切換',
+  'settings.label.general.voice.language': '聽寫辨識語言',
+  'settings.description.general.voice.language':
+    '輸入語言代碼（如 zh 或 en），留空則自動辨識。',
+  'settings.dictation.auto': '自動辨識',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
   'settings.description.compactionModel':
     '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',
@@ -7844,6 +7871,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...CHAT_NOISE_MODE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
+  ...WORKING_FOLD_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
@@ -7882,6 +7910,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'appearance.sans': '系統',
   'appearance.serif': '襯線',
   'appearance.mono': '等寬',
+  'appearance.mobileBrandName': '行動版顯示品牌名稱',
+  'appearance.mobileBrandNameHint': '在側邊欄頂部的圖示旁顯示名稱。',
   'appearance.advanced': '進階',
   'appearance.reset': '還原目前主題',
   'appearance.inherit': '恢復跟隨系統',

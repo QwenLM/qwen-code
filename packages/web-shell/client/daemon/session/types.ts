@@ -755,12 +755,16 @@ export interface DaemonSessionActions {
        * in the header before the load response lands. Omit when unknown. */
       displayNameHint?: string;
       /**
-       * Hydrated client returned by restoreWorktreeSession. Ownership moves
-       * to this load; the provider consumes its replay instead of loading again.
+       * Hydrated client from a prior load. Ownership moves to this load;
+       * the provider consumes its replay instead of loading again.
        */
       restoredSession?: DaemonSessionClient;
     },
   ): Promise<void>;
+  prepareSessionLoad(
+    sessionId: string,
+    context: Exclude<DaemonProductSessionContext, { kind: 'standalone' }>,
+  ): Promise<{ session: DaemonSessionClient; discard(): Promise<void> }>;
   /**
    * Restore a retained worktree into a hydrated client without binding it to
    * this provider. Pass the result to loadSession, or detach it if navigation
@@ -1049,7 +1053,9 @@ export interface DaemonSessionActions {
   addArtifact(
     artifact: DaemonSessionArtifactInput,
   ): Promise<DaemonSessionArtifactMutationResult>;
-  listSources(): Promise<SessionSourcesResult>;
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult>;
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult>;
   removeSource(sourceId: string): Promise<SessionSourceRemoveResult>;
   branchSession(options?: DaemonBranchSessionRequest): Promise<{
@@ -1081,6 +1087,7 @@ export interface DaemonWorkspaceEventSignals {
   agentsVersion: number;
   toolsVersion: number;
   settingsVersion: number;
+  voiceSettingsVersion?: number;
   skillsVersion: number;
   lastSkillMutation?: DaemonSkillToggleMutation;
   skillMutationsByCwd?: Record<string, DaemonSkillToggleMutation[]>;

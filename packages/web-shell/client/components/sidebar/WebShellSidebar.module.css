@@ -1213,6 +1213,26 @@ button.livePendingSession:hover {
   gap: 2px;
 }
 
+.workingFoldHeader {
+  white-space: nowrap;
+}
+
+.workingFoldHeader:disabled {
+  cursor: default;
+}
+
+.workingFoldHeader .sessionGroupCount {
+  color: var(--muted-foreground);
+}
+
+.workingFoldDot {
+  background: color-mix(
+    in srgb,
+    var(--agent-blue-500, var(--accent-color)) 78%,
+    transparent
+  );
+}
+
 .showAllSessions {
   align-self: flex-start;
   margin-inline-start: 30px;
@@ -4104,7 +4124,7 @@ button.livePendingSession:hover {
   display: flex;
   z-index: 50;
 }
-.sidebar[data-compact] .brandName {
+.sidebar[data-compact] .brandName[data-hide-on-mobile] {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4625,6 +4645,10 @@ button.livePendingSession:hover {
   align-items: center;
 }
 
+.sidebar.mobileOpen .workingFoldHeader {
+  min-height: var(--sidebar-touch-target);
+}
+
 @media (pointer: coarse) {
   .projectsHeader {
     height: auto;
@@ -4667,5 +4691,9 @@ button.livePendingSession:hover {
     text-align: start;
     display: flex;
     align-items: center;
+  }
+
+  .workingFoldHeader {
+    min-height: var(--sidebar-touch-target);
   }
 }

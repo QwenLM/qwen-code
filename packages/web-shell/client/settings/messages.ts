@@ -55,6 +55,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.sans': 'System',
   'appearance.serif': 'Serif',
   'appearance.mono': 'Monospace',
+  'appearance.mobileBrandName': 'Show brand name on mobile',
+  'appearance.mobileBrandNameHint': 'Show the name beside the sidebar logo.',
   'appearance.advanced': 'Advanced',
   'appearance.reset': 'Restore current theme',
   'appearance.inherit': 'Reset to system mode',
@@ -181,6 +183,22 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Choose a video generation model configured with its own protocol and API key.',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
+  'settings.label.general.voice.enabled': 'Voice dictation',
+  'settings.description.general.voice.enabled':
+    'Use HTTPS or localhost. Allow microphone access when you first dictate in the prompt.',
+  'settings.dictation.chooseModel':
+    'Select a Voice Model before turning on dictation.',
+  'settings.dictation.realtime': 'Real-time',
+  'settings.dictation.batch': 'After recording',
+  'settings.label.general.voice.mode': 'Dictation controls',
+  'settings.description.general.voice.mode':
+    'Hold and release, or tap once to start and again to stop.',
+  'settings.option.general.voice.mode.hold': 'Hold to talk',
+  'settings.option.general.voice.mode.tap': 'Tap to toggle',
+  'settings.label.general.voice.language': 'Dictation language',
+  'settings.description.general.voice.language':
+    'Enter a language code (e.g. en or zh). Leave blank for automatic detection.',
+  'settings.dictation.auto': 'Automatic',
   'settings.description.advisorModel':
     'Model used to review recent conversation progress. Leave empty to use the main model.',
   'settings.description.compactionModel':
@@ -513,6 +531,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.sans': 'システム',
   'appearance.serif': '明朝体',
   'appearance.mono': '等幅',
+  'appearance.mobileBrandName': 'モバイルでブランド名を表示',
+  'appearance.mobileBrandNameHint': 'サイドバーのロゴの横に名前を表示します。',
   'appearance.advanced': '詳細設定',
   'appearance.reset': '現在のテーマを復元',
   'appearance.inherit': 'デフォルトのカラーモードを使用',
@@ -644,6 +664,22 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '専用のプロトコルと API キーを設定した動画生成モデルを選択してください。',
   'settings.label.imageModel': '画像モデル',
   'settings.label.voiceModel': '音声モデル',
+  'settings.label.general.voice.enabled': '音声入力',
+  'settings.description.general.voice.enabled':
+    'HTTPS または localhost を使用し、入力欄で初めて音声入力するときにマイクへのアクセスを許可してください。',
+  'settings.dictation.chooseModel':
+    '音声モデルを選択してから、音声入力を有効にしてください。',
+  'settings.dictation.realtime': 'リアルタイム文字起こし',
+  'settings.dictation.batch': '録音後に文字起こし',
+  'settings.label.general.voice.mode': '音声入力の操作',
+  'settings.description.general.voice.mode':
+    '押しながら話して離すと停止します。タップの場合はもう一度タップすると停止します。',
+  'settings.option.general.voice.mode.hold': '長押しで話す',
+  'settings.option.general.voice.mode.tap': 'タップで切り替え',
+  'settings.label.general.voice.language': '音声認識の言語',
+  'settings.description.general.voice.language':
+    '言語コード（ja、en など）を入力します。空欄で自動検出します。',
+  'settings.dictation.auto': '自動検出',
   'settings.description.advisorModel':
     '最近の会話の進捗を確認するために使用するモデル。空欄にするとメインモデルを使用します。',
   'settings.description.compactionModel':
@@ -1287,6 +1323,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.sans': '系统',
   'appearance.serif': '衬线',
   'appearance.mono': '等宽',
+  'appearance.mobileBrandName': '移动端显示品牌名称',
+  'appearance.mobileBrandNameHint': '在侧边栏顶部的图标旁显示名称。',
   'appearance.advanced': '高级',
   'appearance.reset': '恢复当前主题',
   'appearance.inherit': '恢复跟随系统',
@@ -1376,6 +1414,21 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '选择已配置视频协议和 API 密钥的视频生成模型。',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
+  'settings.label.general.voice.enabled': '语音听写',
+  'settings.description.general.voice.enabled':
+    '请使用 HTTPS 或 localhost。首次在输入框听写时，请允许浏览器使用麦克风。',
+  'settings.dictation.chooseModel': '请先选择语音转写模型，再开启听写。',
+  'settings.dictation.realtime': '实时转写',
+  'settings.dictation.batch': '录完转写',
+  'settings.label.general.voice.mode': '听写方式',
+  'settings.description.general.voice.mode':
+    '按住说话、松开停止，或点击开始、再次点击停止。',
+  'settings.option.general.voice.mode.hold': '按住说话',
+  'settings.option.general.voice.mode.tap': '点击切换',
+  'settings.label.general.voice.language': '听写识别语言',
+  'settings.description.general.voice.language':
+    '输入语言代码（如 zh 或 en），留空则自动识别。',
+  'settings.dictation.auto': '自动识别',
   'settings.description.advisorModel': '用于复查近期对话进展，默认使用主模型。',
   'settings.description.compactionModel':
     '用于压缩对话上下文，留空则使用主模型（推荐，优先复用提示词缓存）。',
@@ -2003,6 +2056,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.sans': 'Системный',
   'appearance.serif': 'С засечками',
   'appearance.mono': 'Моноширинный',
+  'appearance.mobileBrandName': 'Показывать название на телефоне',
+  'appearance.mobileBrandNameHint': 'Рядом с логотипом на боковой панели.',
   'appearance.advanced': 'Дополнительно',
   'appearance.reset': 'Сбросить текущую тему',
   'appearance.inherit': 'Вернуть системный режим',
@@ -2121,6 +2176,22 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Выберите модель генерации видео с настроенными протоколом и ключом API.',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
+  'settings.label.general.voice.enabled': 'Голосовой ввод',
+  'settings.description.general.voice.enabled':
+    'Используйте HTTPS или localhost. При первой диктовке в поле ввода разрешите браузеру доступ к микрофону.',
+  'settings.dictation.chooseModel':
+    'Сначала выберите голосовую модель, затем включите диктовку.',
+  'settings.dictation.realtime': 'В реальном времени',
+  'settings.dictation.batch': 'После записи',
+  'settings.label.general.voice.mode': 'Режим диктовки',
+  'settings.description.general.voice.mode':
+    'Удерживайте кнопку во время речи или нажмите один раз для начала и ещё раз для остановки.',
+  'settings.option.general.voice.mode.hold': 'Удерживать',
+  'settings.option.general.voice.mode.tap': 'Нажимать',
+  'settings.label.general.voice.language': 'Язык распознавания',
+  'settings.description.general.voice.language':
+    'Введите код языка (например, ru или en). Оставьте поле пустым для автоопределения.',
+  'settings.dictation.auto': 'Автоматически',
   'settings.description.advisorModel':
     'Модель для проверки недавнего хода разговора. Оставьте пустым, чтобы использовать основную модель.',
   'settings.description.compactionModel':
@@ -2794,6 +2865,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.sans': 'خط النظام',
   'appearance.serif': 'مذيّل',
   'appearance.mono': 'ثابت العرض',
+  'appearance.mobileBrandName': 'عرض اسم العلامة التجارية على الهاتف',
+  'appearance.mobileBrandNameHint': 'عرض الاسم بجانب شعار الشريط الجانبي.',
   'appearance.advanced': 'متقدم',
   'appearance.reset': 'استعادة السمة الحالية',
   'appearance.inherit': 'استعادة وضع النظام',
@@ -2886,6 +2959,21 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'اختر نموذج توليد فيديو له بروتوكول ومفتاح API.',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
+  'settings.label.general.voice.enabled': 'الإملاء الصوتي',
+  'settings.description.general.voice.enabled':
+    'استخدم HTTPS أو localhost. اسمح للمتصفح باستخدام الميكروفون عند الإملاء لأول مرة في حقل الإدخال.',
+  'settings.dictation.chooseModel': 'اختر نموذج الصوت أولًا، ثم فعّل الإملاء.',
+  'settings.dictation.realtime': 'نسخ فوري',
+  'settings.dictation.batch': 'نسخ بعد التسجيل',
+  'settings.label.general.voice.mode': 'طريقة الإملاء',
+  'settings.description.general.voice.mode':
+    'اضغط مطولًا للتحدث ثم ارفع إصبعك للتوقف، أو انقر مرة للبدء ومرة أخرى للتوقف.',
+  'settings.option.general.voice.mode.hold': 'اضغط مطولًا للتحدث',
+  'settings.option.general.voice.mode.tap': 'انقر للتبديل',
+  'settings.label.general.voice.language': 'لغة الإملاء',
+  'settings.description.general.voice.language':
+    'أدخل رمز اللغة (مثل ar أو en). اترك الحقل فارغًا للاكتشاف التلقائي.',
+  'settings.dictation.auto': 'تلقائي',
   'settings.description.advisorModel':
     'النموذج المستخدم لمراجعة تقدم المحادثة الأخيرة. اتركه فارغاً لاستخدام النموذج الرئيسي.',
   'settings.description.compactionModel':

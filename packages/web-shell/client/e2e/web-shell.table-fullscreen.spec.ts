@@ -383,6 +383,91 @@ test.describe('enhanced table fullscreen', () => {
       .toBe(chatTop);
   });
 
+  test('closes table dialogs when browser history leaves the chat @smoke', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    await openFixture(page, testInfo, { theme: 'light' });
+    const table = page.locator('[data-selection-copy-table]').first();
+    const rail = page.locator('[data-web-shell-navigation-rail]');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await page.goBack();
+    await expect(table).toBeVisible();
+
+    await page
+      .getByRole('button', { name: 'Sort by Name', exact: true })
+      .click();
+    await page
+      .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
+      .click();
+    const firstCell = table.locator(
+      'td[data-row-index="0"][data-column-index="0"]',
+    );
+    await expect(firstCell).toHaveText('Item 80');
+
+    const menus = [
+      ['Table density', '[data-density-menu]'],
+      ['Copy', '[data-copy-menu]'],
+      ['Custom columns', '[data-slot="popover-content"]'],
+    ] as const;
+    for (const [button, menu] of menus) {
+      await table.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.locator(menu)).toBeVisible();
+      await page.goForward();
+      await expect(page.getByTestId('goals-page')).toBeVisible();
+      await expect(page.locator(menu)).toHaveCount(0);
+      await page.goBack();
+      await expect(table).toBeVisible();
+      await expect(firstCell).toHaveText('Item 80');
+    }
+
+    await table
+      .getByRole('button', { name: 'Fullscreen', exact: true })
+      .hover();
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await expect(firstCell).toHaveText('Item 80');
+
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await expect(
+      page.getByRole('dialog', { name: 'Fullscreen' }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+    ).not.toBe('none');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await table
+      .locator('td[data-row-index="0"][data-column-index="0"]')
+      .dblclick();
+    await expect(
+      page.getByRole('dialog', { name: /^Current field value/ }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+    ).not.toBe('none');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await expect(firstCell).toHaveText('Item 80');
+  });
+
   test('preserves sorting, filters, column settings, density, details and selection', async ({
     page,
     context,
@@ -736,6 +821,9 @@ test.describe('enhanced table fullscreen', () => {
     expect(
       await chart.evaluate((node) => node.getRootNode() instanceof ShadowRoot),
     ).toBe(true);
+    await expect(chart.locator('[data-web-shell-analysis-open]')).toHaveCount(
+      0,
+    );
     await chart.getByRole('region').focus();
     await page.keyboard.press('Tab');
     await expect(
