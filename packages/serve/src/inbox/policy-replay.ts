@@ -18,7 +18,6 @@ import {
   type InboxPolicySettings,
 } from './policy.js';
 
-// A hypothetical replay candidate, not a registered Settings playbook.
 export const INBOX_REPLAY_READONLY_PLAYBOOK_ID = 'diagnose_pr_readonly';
 
 export type InboxReplayMode = InboxPolicySettings['mode'];
@@ -247,6 +246,21 @@ export function isReplayActionableEpisode(episode: {
   );
 }
 
+export function isReadonlyDiagnosisEpisode(episode: {
+  eventKind: string;
+  prSignals: readonly string[];
+  sessionOwnership: InboxReplaySessionOwnership;
+  proposedAction?: string | null;
+}): boolean {
+  return (
+    episode.eventKind === 'pr_attention' &&
+    episode.sessionOwnership === 'agent_private' &&
+    episode.proposedAction !== 'resume_session' &&
+    episode.prSignals.length > 0 &&
+    episode.prSignals.every((signal) => ACTIONABLE_PR_SIGNALS.has(signal))
+  );
+}
+
 function canonicalJson(value: unknown): string {
   if (value === undefined) return 'null';
   if (value === null || typeof value !== 'object') {
@@ -401,8 +415,7 @@ function evaluateEpisode(
     allowedExecutionActions.push({ action: 'create_session' });
   }
   if (
-    actionablePr &&
-    episode.sessionOwnership === 'agent_private' &&
+    isReadonlyDiagnosisEpisode(episode) &&
     match.allows('dispatch_playbook', INBOX_REPLAY_READONLY_PLAYBOOK_ID)
   ) {
     allowedExecutionActions.push({
