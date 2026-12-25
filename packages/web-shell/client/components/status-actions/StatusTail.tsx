@@ -68,10 +68,9 @@ import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 export function usePrSuggestionFillHost(
   connectionRef: { readonly current: { readonly sessionId?: string } },
   getWorkspaceCwd: () => string | undefined,
-  editorRef: { readonly current: { clear(): void } | null },
 ): PrSuggestionFillHostHooks {
   const [host] = useState(() =>
-    createPrSuggestionFillHost(connectionRef, getWorkspaceCwd, editorRef),
+    createPrSuggestionFillHost(connectionRef, getWorkspaceCwd),
   );
   return host;
 }

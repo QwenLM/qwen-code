@@ -83,6 +83,7 @@ import type {
   PrSuggestionFillRecord,
   PrSuggestionFillTracker,
 } from './pr-suggestion-fill';
+import { getSessionIdentity } from '../overview/overview-model';
 import {
   PrSuggestionBar,
   type PrSuggestionBarAction,
@@ -240,7 +241,6 @@ interface ComputePrSuggestionsParams {
   barPendingOwners: ReadonlySet<string>;
   watchErrors: WatchErrorMap;
   onInspect?: (button: HTMLButtonElement) => void;
-  markHandled: (owner: string, key: string, kind: PrSuggestionKind) => void;
   onSyncEventInbox: (
     targetSession: DaemonSessionSummary,
     prUrl?: string,
@@ -251,6 +251,7 @@ interface ComputePrSuggestionsParams {
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
   mountedRef: MutableRefObject<boolean>;
+  fillTracker?: PrSuggestionFillTracker;
 }
 
 function* prSuggestionCandidates(
@@ -425,12 +426,12 @@ function computePrSuggestions({
   barPendingOwners,
   watchErrors,
   onInspect,
-  markHandled,
   onSyncEventInbox,
   setBarPendingOwners,
   setWatchErrors,
   barPendingOwnersRef,
   mountedRef,
+  fillTracker,
 }: ComputePrSuggestionsParams): PrSuggestionComputation {
   const { watch, submit, clear } = options;
   const text = prMessages[language];
@@ -534,11 +535,20 @@ function computePrSuggestions({
           onSelect={(label, edited) => {
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
+            fillTracker?.track({
+              owner,
+              key,
+              kind: action.kind,
+              prompt: action.prompt,
+              sessionId: session.sessionId,
+              workspaceCwd: session.workspaceCwd,
+              prUrl: target.url,
+              prHeadSha: attention.headSha,
+            });
+            // Editor commit only clears the draft; handled marking and inbox
+            // sync run at daemon admission via the fill tracker, and skip the
+            // event if the edited prompt targets a different PR.
             return submit(edited ?? action.prompt, () => {
-              markHandled(owner, key, action.kind);
-              if (action.kind !== 'analyze') {
-                onSyncEventInbox(session, target.url, attention.headSha);
-              }
               clear();
             });
           }}
@@ -791,8 +801,9 @@ export function usePrSuggestions(
   const sessionCacheRef = useRef(new Map<string, DaemonSessionSummary>());
   useEffect(() => {
     if (!currentSession) return;
-    sessionCacheRef.current.delete(currentSession.sessionId);
-    sessionCacheRef.current.set(currentSession.sessionId, currentSession);
+    const identity = getSessionIdentity(currentSession);
+    sessionCacheRef.current.delete(identity);
+    sessionCacheRef.current.set(identity, currentSession);
     if (sessionCacheRef.current.size > 16) {
       const oldest = sessionCacheRef.current.keys().next().value;
       if (oldest !== undefined) sessionCacheRef.current.delete(oldest);
@@ -844,12 +855,13 @@ export function usePrSuggestions(
       // than volatile suggestion keys that change when the bar hides.
       const current = syncContextRef.current;
       const sessionId = target.sessionId ?? current.session?.sessionId;
+      const workspaceCwd = target.workspaceCwd ?? current.session?.workspaceCwd;
+      if (!sessionId || !workspaceCwd) return;
+      const identity = getSessionIdentity({ sessionId, workspaceCwd });
       const targetSession =
-        sessionId === current.session?.sessionId
+        current.session && getSessionIdentity(current.session) === identity
           ? current.session
-          : sessionId
-            ? sessionCacheRef.current.get(sessionId)
-            : undefined;
+          : sessionCacheRef.current.get(identity);
       if (!targetSession) return;
       // A legacy fill without a captured head must not sync against the live
       // head; only ack/cancel with the head recorded at fill time.
@@ -905,12 +917,12 @@ export function usePrSuggestions(
           barPendingOwners,
           watchErrors,
           onInspect,
-          markHandled,
           onSyncEventInbox: syncEventInboxForPr,
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,
           mountedRef,
+          fillTracker,
         })
       : undefined;
   const activeBarScope = computation?.barResult

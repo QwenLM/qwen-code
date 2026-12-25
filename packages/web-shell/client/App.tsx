@@ -13788,7 +13788,6 @@ export function App({
   const prFill = usePrSuggestionFillHost(
     connectionRef,
     getComposerWorkspaceCwd,
-    editorRef,
   );
   const sessionPreparationOwnersRef = useRef(
     new WeakMap<object, ReturnType<typeof createOwner>>(),
@@ -16119,6 +16118,7 @@ export function App({
       commitComposerAccepted?: ComposerSubmitCommit,
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
+      onPromptAdmitted?: () => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16155,7 +16155,7 @@ export function App({
           files,
           onComplete,
           annotations,
-          undefined,
+          onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
           ...(link ? [link] : []),
@@ -23100,7 +23100,7 @@ export function App({
         const { trackSendFailure = false, ...sendOptions } = opts ?? {};
         const startedWithoutSession = !connectionRef.current.sessionId;
         const acknowledgeReminder = visibleReminderRef.current;
-        const commitPr = prFill.prepare(promptText, admissionOwner, metadata);
+        const commitPr = prFill.prepare(promptText, admissionOwner);
         const deferComposerCommit =
           Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current) ||
           createSessionPromiseRef.current !== null;
@@ -24652,8 +24652,10 @@ export function App({
             images,
             files,
             undefined,
-            prFill.wrapQueue(text, metadata, commitComposerAccepted),
+            commitComposerAccepted,
             metadata?.inputAnnotations,
+            text,
+            prFill.prepareQueue(text),
           );
         }
         return submitPromptFromEditor(

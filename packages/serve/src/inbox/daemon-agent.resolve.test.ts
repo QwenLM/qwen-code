@@ -93,6 +93,9 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
     ['pr-gone', 'v1'],
     ['pr-review', 'v1'],
     ['pr-live', 'v1'],
+    // Lives in a temporarily invisible workspace: hasEventRow sees it, current()
+    // omits it; its tombstone must survive for the whole run.
+    ['pr-hidden', 'v1'],
   ]);
   const forget = vi.fn((ids: readonly string[]) => {
     for (const id of ids) resolved.delete(id);
@@ -139,7 +142,7 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
         },
       ],
       prBinding: () => undefined,
-      hasEventRow: (id: string) => id === 'pr-live',
+      hasEventRow: (id: string) => id === 'pr-live' || id === 'pr-hidden',
       subscribe(fn) {
         listeners.add(fn);
         return () => listeners.delete(fn);
@@ -203,8 +206,10 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
   });
   expect(resolved.has('pr-review')).toBe(false);
   expect(resolved.get('pr-live')).toBe('v1');
+  expect(forget.mock.calls.flat()).not.toContain('pr-hidden');
 
   forget.mockClear();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(forget).not.toHaveBeenCalled();
+  expect(resolved.get('pr-hidden')).toBe('v1');
 });

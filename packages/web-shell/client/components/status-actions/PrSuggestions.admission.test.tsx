@@ -37,6 +37,7 @@ const PR_A_URL = 'https://github.com/owner/repo/pull/123';
 const PR_B_URL = 'https://github.com/owner/repo/pull/999';
 const TRUSTED_WS: readonly DaemonWorkspaceCapability[] = [
   { id: 'ws-1', cwd: '/repo', primary: true, trusted: true },
+  { id: 'ws-b', cwd: '/repo-b', primary: false, trusted: true },
 ];
 
 function makePr(
@@ -64,10 +65,11 @@ function makePr(
 function makeSession(
   sessionId: string,
   pr: DaemonSessionPrInfo,
+  workspaceCwd = '/repo',
 ): DaemonSessionSummary {
   return {
     sessionId,
-    workspaceCwd: '/repo',
+    workspaceCwd,
     displayName: sessionId,
     updatedAt: NOW_ISO,
     clientCount: 1,
@@ -83,6 +85,8 @@ function HookHarness({
   editor,
   client,
   portalRoot,
+  details,
+  submit,
 }: {
   session: DaemonSessionSummary;
   watch: AutofixPrContextValue;
@@ -90,6 +94,8 @@ function HookHarness({
   editor: Parameters<PrSuggestionFillTracker['fill']>[0];
   client: DaemonClient;
   portalRoot: HTMLElement;
+  details?: boolean;
+  submit?: (prompt: string, commit: () => void) => boolean;
 }) {
   const result = usePrSuggestions(
     session,
@@ -97,9 +103,11 @@ function HookHarness({
     {
       watch,
       fill: () => true,
+      clear: () => undefined,
       fillRecord: (record) => tracker.fill(editor, record),
       inboxSyncClient: client,
       inboxSyncWorkspaces: TRUSTED_WS,
+      ...(submit ? { submit } : {}),
     } as Parameters<typeof usePrSuggestions>[2],
     true,
     undefined,
@@ -108,7 +116,7 @@ function HookHarness({
   return (
     <I18nProvider language="en">
       <WebShellPortalRootContext.Provider value={portalRoot}>
-        {result?.bar ?? null}
+        {(details ? result?.details : result?.bar) ?? null}
       </WebShellPortalRootContext.Provider>
     </I18nProvider>
   );
@@ -402,6 +410,201 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       await act(async () => commit?.());
       expect(decideInboxCase).not.toHaveBeenCalled();
       expect(readInboxAckMap()[inboxId]).toBeUndefined();
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('targets the workspace-qualified original session when sessionId collides across workspaces', async () => {
+    const pr = makePr(123, PR_A_URL, HEAD_A);
+    const cases = [
+      {
+        id: 'case-A',
+        workspaceId: 'ws-1',
+        correlationKey: JSON.stringify([
+          'ws-1',
+          'pr',
+          'github.com/owner/repo',
+          123,
+        ]),
+        revision: 1,
+        state: 'pending',
+      },
+      {
+        id: 'case-B',
+        workspaceId: 'ws-b',
+        correlationKey: JSON.stringify([
+          'ws-b',
+          'pr',
+          'github.com/owner/repo',
+          123,
+        ]),
+        revision: 1,
+        state: 'pending',
+      },
+    ];
+    const { client, decideInboxCase } = createInboxClient(cases);
+    const tracker = createPrSuggestionFillTracker();
+    let draft = '';
+    const editor = {
+      getText: () => draft,
+      insertText: (chunk: string) => {
+        draft += chunk;
+      },
+      isShellMode: () => false,
+      focus: () => undefined,
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const stage = mountStage();
+    const inboxA = makeEventInboxId('/repo\0s1', 'pr_attention');
+    const inboxB = makeEventInboxId('/repo-b\0s1', 'pr_attention');
+    try {
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr, '/repo')}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+        />,
+      );
+      act(() => {
+        stage.host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="ci"]',
+          )!
+          .click();
+      });
+      // Switch to another workspace with the SAME sessionId and PR head.
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr, '/repo-b')}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+        />,
+      );
+      const commit = tracker.prepareSubmit(draft, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      });
+      await act(async () => commit!());
+      expect(readInboxAckMap()[inboxA]).toBeDefined();
+      expect(readInboxAckMap()[inboxB]).toBeUndefined();
+      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith('case-A', {
+        choice: 'cancel',
+        revision: 1,
+        expectedHead: HEAD_A,
+      });
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('details submit syncs only at admission and skips a retargeted prompt', async () => {
+    const pr = makePr(123, PR_A_URL, HEAD_A);
+    const cases = [
+      {
+        id: 'case-123',
+        workspaceId: 'ws-1',
+        correlationKey: JSON.stringify([
+          'ws-1',
+          'pr',
+          'github.com/owner/repo',
+          123,
+        ]),
+        revision: 1,
+        state: 'pending',
+      },
+    ];
+    const { client, decideInboxCase } = createInboxClient(cases);
+    const tracker = createPrSuggestionFillTracker();
+    const editor = {
+      getText: () => '',
+      insertText: vi.fn(),
+      isShellMode: () => false,
+      focus: () => undefined,
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    // Mimic selectFollowupChip: commits the editor draft synchronously on return.
+    const submit = vi.fn((_prompt: string, commit: () => void) => {
+      commit();
+      return true;
+    });
+    const stage = mountStage();
+    const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
+    const setTextarea = (area: HTMLTextAreaElement, value: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )!.set!.call(area, value);
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    try {
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr)}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+          details
+          submit={submit}
+        />,
+      );
+      // 1) Edit URL to another PR (#999) and send from details.
+      act(() => {
+        stage.host
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+          .click();
+      });
+      let area = document.querySelector('textarea')!;
+      const retargeted = area.value.replaceAll(PR_A_URL, PR_B_URL);
+      setTextarea(area, retargeted);
+      act(() => {
+        (area.nextElementSibling as HTMLButtonElement).click();
+      });
+      expect(submit).toHaveBeenCalledWith(retargeted, expect.any(Function));
+      expect(decideInboxCase).not.toHaveBeenCalled();
+      expect(readInboxAckMap()).toEqual({});
+      // Admission of the retargeted prompt must still skip the original PR.
+      tracker.prepareSubmit(retargeted, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      })?.();
+      expect(decideInboxCase).not.toHaveBeenCalled();
+      expect(readInboxAckMap()).toEqual({});
+
+      // 2) Send the intact details prompt: no sync before admission, sync at it.
+      act(() => {
+        stage.host
+          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
+          .click();
+      });
+      area = document.querySelector('textarea')!;
+      const intact = area.value;
+      act(() => {
+        (area.nextElementSibling as HTMLButtonElement).click();
+      });
+      expect(decideInboxCase).not.toHaveBeenCalled();
+      expect(readInboxAckMap()).toEqual({});
+
+      const commitAdmission = tracker.prepareSubmit(intact, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      });
+      expect(commitAdmission).toBeDefined();
+      await act(async () => commitAdmission!());
+      expect(readInboxAckMap()[inboxId]).toBeDefined();
+      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith('case-123', {
+        choice: 'cancel',
+        revision: 1,
+        expectedHead: HEAD_A,
+      });
     } finally {
       stage.cleanup();
     }

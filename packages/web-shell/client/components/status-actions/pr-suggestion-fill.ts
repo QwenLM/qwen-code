@@ -23,6 +23,7 @@ export interface PrSuggestionHandledTarget {
   readonly key: string;
   readonly kind: PrSuggestionKind;
   readonly sessionId?: string;
+  readonly workspaceCwd?: string;
   readonly prUrl?: string;
   readonly prHeadSha?: string;
 }
@@ -54,6 +55,7 @@ export interface PrSuggestionFillTracker {
     record: PrSuggestionFillRecord,
     expand?: () => void,
   ): boolean;
+  track(record: PrSuggestionFillRecord): void;
   syncDraft(
     text: string,
     scope: PrSuggestionFillScope | string | undefined,
@@ -63,14 +65,6 @@ export interface PrSuggestionFillTracker {
     submittedText: string,
     scope: PrSuggestionFillScope,
     draftText?: string | null,
-  ): (() => void) | undefined;
-  wrapQueuedCommit(
-    submittedText: string,
-    sessionId: string | undefined,
-    workspaceCwd: string | undefined,
-    draftText: string | undefined,
-    commitComposerAccepted: (() => void) | undefined,
-    clearEditor: () => void,
   ): (() => void) | undefined;
   subscribeHandled(
     listener: (target: PrSuggestionHandledTarget) => void,
@@ -217,42 +211,32 @@ export function matchesPrFillScope(
   return true;
 }
 
-function prFillReferenceInfo(text: string): {
-  numbers: number[];
-  repos: string[];
-} {
-  const numbers: number[] = [];
-  const repos: string[] = [];
-  const pushNumber = (value: string | undefined) => {
-    if (value) numbers.push(Number(value));
-  };
-  for (const m of text.matchAll(/\bpull\/(\d+)/g)) pushNumber(m[1]);
-  for (const m of text.matchAll(/\b(?:pulls|merge_requests)\/(\d+)/g)) {
-    pushNumber(m[1]);
+function normalizePrBase(base: string): string {
+  return base
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/+$/, '');
+}
+
+function prFillExplicitIds(text: string): string[] {
+  const ids: string[] = [];
+  const re =
+    /((?:https?:\/\/)?(?:www\.)?[^\s/]{1,255}\/[^\s/]{1,255}\/[^\s/]{1,255})\/pull\/(\d+)/gi;
+  for (const m of text.matchAll(re)) {
+    ids.push(`${normalizePrBase(m[1])}#${Number(m[2])}`);
   }
-  for (const m of text.matchAll(/#(\d+)/g)) pushNumber(m[1]);
-  for (const m of text.matchAll(/\bPR\s*#?(\d+)|\bPR-(\d+)/gi)) {
-    pushNumber(m[1] ?? m[2]);
+  return ids;
+}
+
+function prFillShorthandNumbers(text: string): number[] {
+  const nums: number[] = [];
+  const re =
+    /\bpull\/(\d+)|\bPR\s*#?(\d+)|\bPR-(\d+)|\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi;
+  for (const m of text.matchAll(re)) {
+    nums.push(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
   }
-  for (const m of text.matchAll(
-    /\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi,
-  )) {
-    pushNumber(m[1]);
-  }
-  for (const m of text.matchAll(
-    /(?:https?:\/\/)?(?:www\.)?[^\s/]{1,255}\/([^\s/]{1,255})\/([^\s/]{1,255})\/pull\/\d+/gi,
-  )) {
-    repos.push(`${m[1]}/${m[2]}`.toLowerCase());
-  }
-  for (const m of text.matchAll(
-    /([\w.-]{1,255})\/([\w.-]{1,255})\/pull\/\d+/g,
-  )) {
-    repos.push(`${m[1]}/${m[2]}`.toLowerCase());
-  }
-  for (const m of text.matchAll(/([\w.-]{1,255})\/([\w.-]{1,255})#\d+/g)) {
-    repos.push(`${m[1]}/${m[2]}`.toLowerCase());
-  }
-  return { numbers, repos };
+  return nums;
 }
 
 function mentionsPrUrl(text: string, url: string): boolean {
@@ -273,18 +257,27 @@ export function isDerivedFromPrSuggestionFill(
     return submittedText.includes(record.prompt);
   }
   if (record.prUrl) {
-    const recordMatch = /([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/.exec(record.prUrl);
-    const recordNumber = recordMatch ? Number(recordMatch[3]) : NaN;
-    const recordRepo = recordMatch
-      ? `${recordMatch[1]}/${recordMatch[2]}`.toLowerCase()
-      : undefined;
-    const { numbers, repos } = prFillReferenceInfo(submittedText);
-    const otherRepo =
-      recordRepo !== undefined && repos.some((repo) => repo !== recordRepo);
-    const mentionsRecord =
-      mentionsPrUrl(submittedText, record.prUrl) ||
-      (numbers.includes(recordNumber) && !otherRepo);
-    const mentionsOther = otherRepo || numbers.some((n) => n !== recordNumber);
+    const recordMatch = /\/pull\/(\d+)/.exec(record.prUrl);
+    const recordNumber = recordMatch ? Number(recordMatch[1]) : NaN;
+    const recordBase = normalizePrBase(
+      recordMatch ? record.prUrl.slice(0, recordMatch.index) : record.prUrl,
+    );
+    const recordId = `${recordBase}#${recordNumber}`;
+    const explicitIds = prFillExplicitIds(submittedText);
+    let mentionsRecord =
+      explicitIds.includes(recordId) ||
+      mentionsPrUrl(submittedText, record.prUrl);
+    let mentionsOther = false;
+    if (explicitIds.length > 0) {
+      // Explicit links compare host, repository and number together.
+      mentionsOther = explicitIds.some((id) => id !== recordId);
+    } else {
+      // No explicit host link: number-only shorthand fallback (bare #N is
+      // ambiguous with issue numbers and job names, so it is not a PR ref).
+      const numbers = prFillShorthandNumbers(submittedText);
+      mentionsRecord = mentionsRecord || numbers.includes(recordNumber);
+      mentionsOther = numbers.some((n) => n !== recordNumber);
+    }
     // The draft is about a different PR only when it references another PR
     // without still referencing the filled one (intact prompt or kept URL).
     if (mentionsOther && !mentionsRecord) return false;
@@ -347,19 +340,13 @@ export interface PrSuggestionFillHostHooks {
   prepare(
     promptText: string,
     scope: PrSuggestionFillScope,
-    metadata?: { readonly draftText?: string },
   ): (() => void) | undefined;
-  wrapQueue(
-    text: string,
-    metadata: { readonly draftText?: string } | undefined,
-    commitComposerAccepted: (() => void) | undefined,
-  ): (() => void) | undefined;
+  prepareQueue(text: string): (() => void) | undefined;
 }
 
 export function createPrSuggestionFillHost(
   connectionRef: { readonly current: { readonly sessionId?: string } },
   getWorkspaceCwd: () => string | undefined,
-  editorRef: { readonly current: { clear(): void } | null },
 ): PrSuggestionFillHostHooks {
   const tracker = createPrSuggestionFillTracker();
   const getScope = (): PrSuggestionFillScope => ({
@@ -371,21 +358,11 @@ export function createPrSuggestionFillHost(
     syncDraft(text) {
       tracker.syncDraft(text, getScope());
     },
-    prepare(promptText, scope, metadata) {
-      return metadata?.draftText !== undefined
-        ? tracker.prepareSubmit(promptText, scope)
-        : undefined;
+    prepare(promptText, scope) {
+      return tracker.prepareSubmit(promptText, scope);
     },
-    wrapQueue(text, metadata, commitComposerAccepted) {
-      const scope = getScope();
-      return tracker.wrapQueuedCommit(
-        text,
-        scope.sessionId,
-        scope.workspaceCwd,
-        metadata?.draftText,
-        commitComposerAccepted,
-        () => editorRef.current?.clear(),
-      );
+    prepareQueue(text) {
+      return tracker.prepareSubmit(text, getScope());
     },
   };
 }
@@ -427,6 +404,11 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       return true;
     },
 
+    track(record) {
+      lastFill = record;
+      writeStoredLastFill(lastFill);
+    },
+
     syncDraft(text, scopeOrSessionId, workspaceCwd) {
       if (text.trim() !== '') return;
       const scope: PrSuggestionFillScope =
@@ -456,6 +438,9 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
         ...(record.sessionId !== undefined
           ? { sessionId: record.sessionId }
           : {}),
+        ...(record.workspaceCwd !== undefined
+          ? { workspaceCwd: record.workspaceCwd }
+          : {}),
         ...(record.prUrl !== undefined ? { prUrl: record.prUrl } : {}),
         ...(record.prHeadSha !== undefined
           ? { prHeadSha: record.prHeadSha }
@@ -484,27 +469,6 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
         if (pendingHandled.length > MAX_PENDING_HANDLED) {
           pendingHandled = pendingHandled.slice(-MAX_PENDING_HANDLED);
         }
-      };
-    },
-
-    wrapQueuedCommit(
-      submittedText,
-      sessionId,
-      workspaceCwd,
-      draftText,
-      commitComposerAccepted,
-      clearEditor,
-    ) {
-      if (draftText === undefined) return commitComposerAccepted;
-      const commitFill = this.prepareSubmit(submittedText, {
-        sessionId,
-        workspaceCwd,
-      });
-      if (!commitFill) return commitComposerAccepted;
-      return () => {
-        commitFill();
-        if (commitComposerAccepted) commitComposerAccepted();
-        else clearEditor();
       };
     },
 
