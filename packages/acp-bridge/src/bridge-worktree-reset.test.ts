@@ -550,6 +550,53 @@ describe('worktree reset session transfer', () => {
       }
     });
 
+    it('rejects a shell command when reset is armed while materialization is in flight', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        sessionShellCommandEnabled: true,
+        channelFactory: async () => handle.channel,
+      });
+      const execute = vi
+        .spyOn(ShellExecutionService, 'execute')
+        .mockResolvedValue({
+          pid: 123,
+          result: Promise.resolve({
+            rawOutput: Buffer.from('ok'),
+            output: 'ok',
+            exitCode: 0,
+            signal: null,
+            error: null,
+            aborted: false,
+            pid: 123,
+            executionMethod: 'none',
+          }),
+        });
+      const started = deferred<void>();
+      const release = deferred<void>();
+      materializeLazyWorktreeMock.mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+      });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const waiting = bridge.executeShellCommand(
+          session.sessionId,
+          'touch written-after-materialize',
+          undefined,
+          { clientId: session.clientId },
+        );
+        await started.promise;
+        expect(bridge.setSessionResetPending?.(session.sessionId)).toBe(true);
+        release.resolve();
+        await expect(waiting).rejects.toBeInstanceOf(SessionResetPendingError);
+        expect(execute).not.toHaveBeenCalled();
+        bridge.clearSessionResetPending?.(session.sessionId);
+      } finally {
+        execute.mockRestore();
+        await bridge.shutdown();
+      }
+    });
+
     it('keeps a running shell command visible as active side work', async () => {
       const handle = makeChannel();
       const bridge = makeBridge({

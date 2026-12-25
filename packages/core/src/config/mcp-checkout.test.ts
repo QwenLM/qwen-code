@@ -9,6 +9,7 @@ import {
   mcpConfigNeedsCheckout,
   mcpServersNeedCheckout,
 } from './mcp-checkout.js';
+import { AuthProviderType } from './mcp-server-config.js';
 
 describe('MCP checkout classification', () => {
   it('treats stdio and unknown transports as needing checkout', () => {
@@ -29,8 +30,18 @@ describe('MCP checkout classification', () => {
         httpUrl: 'https://example.invalid/mcp',
         headers: { Authorization: 'Bearer token' },
         includeTools: ['a'],
+        versionNegotiation: 'auto',
+        authProviderType: AuthProviderType.DYNAMIC_DISCOVERY,
+        targetAudience: 'client.apps.googleusercontent.com',
+        targetServiceAccount: 'sa@example.iam.gserviceaccount.com',
+        agentPluginV1: true,
+        appResourceMaxBytes: 1024,
+        appResourceTimeoutMs: 5000,
+        extensionName: 'demo',
+        extensionArtifactRevision: 'rev',
       }),
     ).toBe(false);
+    expect(mcpConfigNeedsCheckout({ type: 'sdk' })).toBe(false);
   });
 
   it('conservatively checks mixed or malformed remote configs', () => {

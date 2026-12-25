@@ -10,6 +10,7 @@ import { constants as fsConstants, existsSync, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
+  canonicalizeLazyWorktreePath,
   findLazyWorktreeRoot,
   isLazyWorktree,
   isLazyWorktreeSync,
@@ -89,58 +90,6 @@ import { PathMutexRegistry } from './path-mutex-registry.js';
 const GLOB_RESOLVE_CONCURRENCY = 32;
 const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
-const LAZY_INPUT_MAX_SYMLINK_HOPS = 40;
-
-async function resolvePathFollowingSymlinks(
-  absolute: string,
-  hops: { count: number },
-): Promise<string | undefined> {
-  const root = path.parse(absolute).root;
-  const parts = absolute.slice(root.length).split(path.sep).filter(Boolean);
-  let current = root;
-  for (let i = 0; i < parts.length; i++) {
-    const next = path.join(current, parts[i]!);
-    let stat: Awaited<ReturnType<typeof fsp.lstat>>;
-    try {
-      stat = await fsp.lstat(next);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
-      return path.join(current, ...parts.slice(i));
-    }
-    if (!stat.isSymbolicLink()) {
-      current = next;
-      continue;
-    }
-    if (++hops.count > LAZY_INPUT_MAX_SYMLINK_HOPS) return undefined;
-    let target: string;
-    try {
-      target = await fsp.readlink(next);
-    } catch {
-      return undefined;
-    }
-    const targetPath = path.resolve(path.dirname(next), target);
-    const remaining = parts.slice(i + 1);
-    return resolvePathFollowingSymlinks(
-      remaining.length ? path.resolve(targetPath, ...remaining) : targetPath,
-      hops,
-    );
-  }
-  return fsp.realpath(current).catch(() => current);
-}
-
-async function canonicalizeLazyInputPath(
-  absolute: string,
-): Promise<string | undefined> {
-  try {
-    return await fsp.realpath(absolute);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
-  }
-  return resolvePathFollowingSymlinks(absolute, { count: 0 });
-}
-
 async function collectLazyRoots(
   candidates: readonly string[],
   workspaces: readonly string[],
@@ -195,7 +144,7 @@ async function materializeLazyWorktreeInput(
   if (lazyWorkspaces.length === 0) return false;
   const absolute = path.resolve(primaryWorkspace, input);
   const candidates = [absolute];
-  const canonical = await canonicalizeLazyInputPath(absolute);
+  const canonical = await canonicalizeLazyWorktreePath(absolute);
   if (canonical && canonical !== absolute) candidates.push(canonical);
   const roots = await collectLazyRoots(candidates, lazyWorkspaces);
   return materializeLazyRoots(roots, generationGuard);
