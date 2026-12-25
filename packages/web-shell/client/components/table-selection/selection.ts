@@ -35,6 +35,17 @@ const SAMPLE_LIMIT = 5;
 const revisionIds = new WeakMap<object, number>();
 let nextRevisionId = 0;
 
+export function isChartEligible(
+  selection: Pick<TableSelection, 'rowCount' | 'columns' | 'filtered'>,
+): boolean {
+  return (
+    selection.rowCount > 0 &&
+    selection.columns.length > 0 &&
+    (!!selection.filtered ||
+      (selection.rowCount > 1 && selection.columns.length > 1))
+  );
+}
+
 export function selectionRevision(parts: readonly unknown[]): string {
   return JSON.stringify(
     parts.map((part) => {

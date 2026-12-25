@@ -82,6 +82,42 @@ export function delimitedSelection(
   };
 }
 
+export function focusMountedCell(
+  scroller: HTMLElement | null,
+  pendingFocus: { current: Cell | null },
+  axes: 'horizontal' | 'both',
+) {
+  const pending = pendingFocus.current;
+  if (!scroller || !pending) return;
+  const cell = scroller.querySelector<HTMLTableCellElement>(
+    `tbody tr[data-index="${pending.row}"] td[data-col="${pending.col}"]`,
+  );
+  if (!cell) return;
+  pendingFocus.current = null;
+  cell.focus({ preventScroll: true });
+  const rect = cell.getBoundingClientRect();
+  const viewport = scroller.getBoundingClientRect();
+  const gutter =
+    cell.parentElement?.querySelector('th')?.getBoundingClientRect().width ?? 0;
+  const left = viewport.left + scroller.clientLeft + gutter;
+  const right = viewport.left + scroller.clientLeft + scroller.clientWidth;
+  if (rect.left < left || rect.width > right - left) {
+    scroller.scrollLeft += rect.left - left;
+  } else if (rect.right > right) {
+    scroller.scrollLeft += rect.right - right;
+  }
+  if (axes === 'horizontal') return;
+  const header =
+    scroller.querySelector('thead')?.getBoundingClientRect().height ?? 0;
+  const top = viewport.top + scroller.clientTop + header;
+  const bottom = viewport.top + scroller.clientTop + scroller.clientHeight;
+  if (rect.top < top || rect.height > bottom - top) {
+    scroller.scrollTop += rect.top - top;
+  } else if (rect.bottom > bottom) {
+    scroller.scrollTop += rect.bottom - bottom;
+  }
+}
+
 export function nextSpreadsheetCell(
   key: string,
   row: number,
