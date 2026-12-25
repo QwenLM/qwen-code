@@ -111,6 +111,30 @@ afterEach(async () => {
 });
 
 describe('source preview', () => {
+  it('stops showing session details when the daemon drops support', async () => {
+    const child: SessionSource = {
+      ...source({
+        type: 'session',
+        scope: 'external',
+        targetKey: 'host-ref',
+        sessionId: 'review-42',
+      }),
+      kind: 'session',
+    };
+    mock.connection.capabilities.features.push('session_source_sessions');
+    try {
+      await render(child);
+      expect(container.textContent).toContain('review-42');
+      expect(container.textContent).toContain('Display only');
+      expect(container.innerHTML).not.toContain('host-ref');
+    } finally {
+      mock.connection.capabilities.features = ['session_sources'];
+    }
+    await render(child);
+    expect(container.textContent).not.toContain('review-42');
+    expect(container.textContent).toContain('no longer available');
+  });
+
   it('offers retry only after attachment loading fails', async () => {
     mock.standalone = true;
     mock.sessionActions.readAttachment
