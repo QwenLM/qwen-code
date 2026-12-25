@@ -16,18 +16,39 @@ import {
   RequestError,
 } from '@agentclientprotocol/sdk';
 
-const { MODEL_BASE_URL, BAD_CHILD_ANSWER } = process.env;
+const {
+  MODEL_BASE_URL,
+  BAD_CHILD_ANSWER,
+  BAD_CHILD_DECLINES,
+  BAD_CHILD_LAST_PROMPT,
+  BAD_CHILD_LAST_PROMPT_METHOD: LAST_PROMPT,
+} = process.env;
 const running = new Map();
 const tools = [{ type: 'function', function: { name: 'read' } }];
 
+async function sendLastPrompt(connection, sessionId) {
+  const params = { v: 1, sessionId, timestamp: new Date().toISOString() };
+  if (BAD_CHILD_LAST_PROMPT === 'valid') {
+    await connection.extNotification(LAST_PROMPT, params);
+  }
+  if (BAD_CHILD_LAST_PROMPT === 'other-session') {
+    await connection.extNotification(LAST_PROMPT, {
+      ...params,
+      sessionId: randomUUID(),
+    });
+  }
+  if (BAD_CHILD_LAST_PROMPT === 'request') {
+    await connection.extMethod(LAST_PROMPT, params).catch(() => {});
+  }
+}
+
 new AgentSideConnection(
   (connection) => ({
-    // Claims whatever it is offered.
     initialize: async ({ _meta }) => ({
       protocolVersion: PROTOCOL_VERSION,
       agentCapabilities: {},
       _meta: {
-        ..._meta,
+        ...(BAD_CHILD_DECLINES ? {} : _meta),
         'qwen-code/external-tool-guard-ready': 'required-v1',
       },
     }),
@@ -68,6 +89,7 @@ new AgentSideConnection(
             content: { type: 'text', text: answer },
           },
         });
+        await sendLastPrompt(connection, sessionId);
         return { stopReason: 'end_turn' };
       } catch (error) {
         if (abort.signal.aborted) return { stopReason: 'cancelled' };
