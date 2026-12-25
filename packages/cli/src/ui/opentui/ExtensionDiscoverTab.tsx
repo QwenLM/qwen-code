@@ -732,6 +732,7 @@ export function OpenTuiExtensionDiscoverTab(
     <box flexDirection="column">
       <text fg={C.text}>{heading}</text>
       <box
+        id="screen-reader-input-line"
         flexDirection="row"
         borderStyle="rounded"
         borderColor={C.dim}
@@ -742,7 +743,9 @@ export function OpenTuiExtensionDiscoverTab(
         {queryWidth > 0 ? (
           <>
             {beforeCaret ? <text fg={C.text}>{beforeCaret}</text> : null}
-            <text bg={C.accent}>{caret}</text>
+            <text fg={C.hover} bg={C.accent}>
+              {caret}
+            </text>
             {afterCaret ? <text fg={C.text}>{afterCaret}</text> : null}
           </>
         ) : null}

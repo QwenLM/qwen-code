@@ -8,20 +8,18 @@ name: 'PR self-report label'
 # under pull_request_target (needed for write access on fork PRs) is safe.
 
 on:
-  pull_request_target:
-    types: ['opened', 'edited', 'reopened', 'synchronize']
+  workflow_call:
 
 permissions:
   contents: 'read'
   issues: 'write'
   pull-requests: 'write'
 
-concurrency:
-  group: 'pr-self-report-${{ github.event.pull_request.number }}'
-  cancel-in-progress: true
-
 jobs:
   label:
+    concurrency:
+      group: 'pr-self-report-${{ github.event.pull_request.number }}'
+      cancel-in-progress: true
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' }}
     # Checks out nothing and runs no repository code (pull_request_target

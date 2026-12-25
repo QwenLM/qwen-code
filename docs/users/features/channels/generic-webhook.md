@@ -36,9 +36,28 @@ Starting makes the Channel locally ready. It does not contact the receiver or
 verify credentials. Stopping cancels in-flight requests. Restart or reload the
 Channel to apply configuration changes.
 
-The backend provides configuration and delivery APIs. Builds without the
-corresponding Web integration do not show Generic Webhook in Channels; use
-`settings.json` and `qwen serve --channel` until that integration is available.
+## Use Web Shell
+
+In Channels, select the intended workspace and choose **Generic Webhook**. Give
+the instance a name, enter the webhook URL, and optionally enter a Bearer token.
+For an intentional local or private receiver, expand **Advanced settings** and
+enable **Allow local and private endpoints**. Save and start the Channel.
+
+The URL and token use the existing secret controls, including environment
+references and explicit replacement or clearing of the optional token. Receiving,
+pairing and agent-session settings do not apply to this integration.
+
+When creating a scheduled task, use a persistent task session and select the
+named Channel as its delivery destination. Web Shell fills the configured
+endpoint automatically; no observed contacts or manually entered chat ID are
+needed. Existing manual-trigger and per-run-session restrictions still apply.
+Task cards display the Channel name and destination ID; the editor describes
+Generic targets as endpoints and keeps IM group wording for platform adapters.
+
+These controls are shared with hosts using `WebShellWithProviders` when the host
+enables Channels and Scheduled Tasks and supplies a daemon workspace. Builds
+containing only the backend support do not show Generic Webhook in Channels;
+use the `settings.json` and `qwen serve --channel` steps above until upgrading.
 
 ## Receiving contract
 
@@ -61,7 +80,7 @@ The response body is ignored. Acceptance does not mean that a downstream
 notification has been read or delivered. Redirects are not followed.
 
 There are no custom payload templates, arbitrary headers, attachments, event
-metadata, HMAC signatures or automatic retries. Repeated manual submissions can
+metadata or HMAC signatures. Repeated manual submissions can
 produce duplicate messages; no exactly-once or idempotency guarantee is made.
 
 ## Destination and task delivery
@@ -134,10 +153,12 @@ shared delivery layer's **100,000 UTF-16-unit** text bound applies first and can
 shorten longer input before it reaches the adapter. The adapter rejects bodies
 over its byte limit and does not further truncate or split text.
 
-HTTP 408, 425, 429 and 5xx responses are reported as transient delivery failures;
-other non-2xx responses are permanent failures. Neither classification adds
-automatic retries. Timeouts and cancellation can leave remote acceptance
-unknown. Diagnostics omit the receiver URL, token, body and raw response text.
+If the receiver explicitly returns HTTP 413 for a scheduled final message that
+combines more than one reply, Qwen Code makes one further attempt with the last
+reply by itself. HTTP 408, 425, 429 and 5xx responses are reported as transient
+delivery failures. Other non-2xx responses are permanent failures. Timeouts
+and cancellation can leave remote acceptance unknown. Diagnostics omit the
+receiver URL, token, body and raw response text.
 
 ## Minimal local receiver
 

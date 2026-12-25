@@ -26,6 +26,10 @@ import { recordAutoSkillUsage } from '../skills/skill-curator.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { ToolNames } from './tool-names.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
+import type { ChatRecord } from '../services/chatRecordingService.js';
+import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 
 // Type for accessing protected methods in tests
 type SkillToolWithProtectedMethods = SkillTool & {
@@ -145,6 +149,7 @@ describe('SkillTool', () => {
     config = {
       getProjectRoot: vi.fn().mockReturnValue('/test/project'),
       enableReviewWorkflow: vi.fn().mockResolvedValue(undefined),
+      enableAutofixPrTool: vi.fn().mockResolvedValue(undefined),
       getAutoSkillEnabled: vi.fn().mockReturnValue(true),
       getSessionId: vi.fn().mockReturnValue('test-session-id'),
       isExplicitlyTrustedFolder: vi.fn().mockReturnValue(true),
@@ -159,6 +164,8 @@ describe('SkillTool', () => {
       // Read by refreshSkills, validateToolParams and execute to apply the
       // user's `skills.disabled` filter; empty by default, per-test overrides.
       getDisabledSkillNames: vi.fn().mockReturnValue(new Set<string>()),
+      isInteractive: vi.fn().mockReturnValue(true),
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(false),
       isSkillEnabled: vi.fn(
         (skill: SkillConfig) =>
           !config.getDisabledSkillNames().has(skill.name.toLowerCase()),
@@ -181,6 +188,7 @@ describe('SkillTool', () => {
       }),
       getParseErrors: vi.fn().mockReturnValue(new Map()),
       hasDiscoveryErrors: vi.fn().mockReturnValue(false),
+      hasDiscoveryReadErrors: vi.fn().mockReturnValue(false),
       getCachedSkills: vi.fn().mockReturnValue(mockSkills),
       // "All skills active" by default so unconditional-skill tests are
       // unaffected by the `paths:` conditional-skill gating.
@@ -452,20 +460,28 @@ describe('SkillTool', () => {
 
   describe('schema generation', () => {
     const expectStaticSchema = (tool: SkillTool) => {
-      const { properties } = tool.schema.parametersJsonSchema as {
+      const schemaObj = tool.schema.parametersJsonSchema as {
         properties: {
           skill: { type: string; description: string; enum?: string[] };
           args: { type: string; description: string };
+          query: { type: string; description: string };
         };
+        required: string[];
+        additionalProperties: boolean;
       };
+      const { properties } = schemaObj;
+      expect(schemaObj.required).toEqual([]);
+      expect(schemaObj.additionalProperties).toBe(false);
       expect(properties.skill.type).toBe('string');
       expect(properties.skill.description).toBe(
-        'The skill or command name. E.g., "pdf" or "xlsx"',
+        'The skill or command name. E.g., "pdf" or "xlsx". Omit with `query`.',
       );
       expect(properties.args.type).toBe('string');
       expect(properties.args.description).toBe(
         'Optional arguments for model-invocable slash commands.',
       );
+      expect(properties.query.type).toBe('string');
+      expect(properties.query.description).toContain('select:<name1,name2>');
       expect(properties.skill.enum).toBeUndefined();
     };
 
@@ -647,6 +663,42 @@ describe('SkillTool', () => {
     expect(result).toContain('hook registration failed');
     expect(result).not.toContain('already loaded');
     expect(config.enableReviewWorkflow).toHaveBeenCalledOnce();
+  });
+
+  const bundledAutofixPr: SkillConfig = {
+    name: 'autofix-pr',
+    description: 'Autofix PR',
+    level: 'bundled',
+    filePath: '/bundled/autofix-pr/SKILL.md',
+    body: 'Autofix PR body.',
+  };
+
+  it('activates the autofix_pr tool when loading bundled autofix-pr and retries on initial failure', async () => {
+    loads(bundledAutofixPr);
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('autofix tool refresh failed'),
+    );
+    expect(await execText('autofix-pr')).toContain(
+      'autofix tool refresh failed',
+    );
+    const retry = await execText('autofix-pr');
+    expect(retry).toContain('Autofix PR body.');
+    expect(retry).not.toContain('already loaded');
+    expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a resident autofix-pr loaded and warns when tool activation fails', async () => {
+    loads(bundledAutofixPr);
+    await exec('autofix-pr');
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('autofix tool refresh failed'),
+    );
+    const result = await execText('autofix-pr');
+    expect(result).toContain('already loaded');
+    expect(result).toContain('Warning:');
+    expect(result).toContain('autofix tool refresh failed');
+    expect(result).not.toContain('Failed to load skill');
+    expect(result).not.toContain('Autofix PR body.');
   });
 
   describe('project skill side effects require a trusted folder', () => {
@@ -1122,6 +1174,61 @@ describe('SkillTool', () => {
       expect(permission).toBe('ask');
     });
 
+    describe('in a one-shot run', () => {
+      const text: SkillConfig = {
+        ...mockSkills[0],
+        allowedTools: undefined,
+        hooks: undefined,
+      };
+      const permission = (skill = inv('code-review')) =>
+        skill.getDefaultPermission();
+
+      beforeEach(() => {
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+      });
+
+      it.each<[string, Partial<SkillConfig>, 'allow' | 'ask']>([
+        ['only text', {}, 'allow'],
+        ['a model', { model: 'fast' }, 'allow'],
+        ['empty lists', { allowedTools: [], hooks: {} }, 'allow'],
+        ['allowedTools', { allowedTools: ['Edit'] }, 'ask'],
+        ['hooks', { hooks: { PreToolUse: [] } }, 'ask'],
+        ['no model invocation', { disableModelInvocation: true }, 'ask'],
+      ])('loads a skill with %s: %s %s', async (_name, extra, expected) => {
+        loads({ ...text, ...extra });
+        expect(await permission()).toBe(expected);
+      });
+
+      it('asks for a command, a disabled skill and a failed load', async () => {
+        loads(null);
+        expect(await permission()).toBe('ask');
+        loads(text);
+        setDisabled('code-review');
+        expect(await permission()).toBe('ask');
+        setDisabled();
+        loadFails('unreadable');
+        expect(await permission()).toBe('ask');
+      });
+
+      it('loads the skill it checked, not a later skill or command', async () => {
+        const executor = setExecutor(vi.fn().mockResolvedValue('command'));
+        loads(text);
+        const invocation = inv('code-review');
+        expect(await permission(invocation)).toBe('allow');
+
+        const later = { ...text, body: 'changed', allowedTools: ['Edit'] };
+        loads(later);
+        setSkills([{ ...later, disableModelInvocation: true }]);
+        await skillTool.refreshSkills();
+        setDisabled('code-review');
+        const result = await invocation.execute();
+
+        expect(partToString(result.llmContent)).toContain(text.body);
+        expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+        expect(executor).not.toHaveBeenCalled();
+      });
+    });
+
     it('should provide correct description', () => {
       expect(inv('code-review').getDescription()).toBe(
         'Use skill: "code-review"',
@@ -1244,6 +1351,44 @@ describe('SkillTool', () => {
       );
     });
 
+    it('does not register a Code Mode skill that finishes loading after cancellation', async () => {
+      let releaseOldLoad!: (skill: SkillConfig) => void;
+      const oldLoad = new Promise<SkillConfig>((resolve) => {
+        releaseOldLoad = resolve;
+      });
+      vi.mocked(mockSkillManager.loadSkillForRuntime).mockReturnValueOnce(
+        oldLoad,
+      );
+      const controller = new AbortController();
+      const pending = runWithToolCallSource({ kind: 'code_mode' }, () =>
+        inv('code-review').execute(controller.signal),
+      );
+      controller.abort();
+      const current = await execText('code-review');
+      releaseOldLoad({ ...mockRuntimeConfig, body: 'obsolete skill body' });
+      await expect(pending).rejects.toThrow();
+
+      expectLoadedContents(current);
+      expect(await execText('code-review')).toBe(alreadyLoaded);
+    });
+
+    it('forgets only the new skill body when its Code Mode batch aborts', async () => {
+      const review = await execText('code-review');
+      loads(mockSkills[1]);
+      const controller = new AbortController();
+      const result = await runWithToolCallSource(
+        { kind: 'code_mode', signal: controller.signal },
+        () => inv('testing').execute(controller.signal),
+      );
+      expectLoadedContents(review, partToString(result.llmContent));
+      controller.abort();
+      expectLoadedNames('code-review');
+      expectLoadedContents(review);
+      expect(await execText('testing')).toContain(
+        'Help write comprehensive tests.',
+      );
+    });
+
     it('restores loaded Skill state from full bodies in resumed history', async () => {
       const output = bodyOf(mockSkills[0]);
       await restore(skillPair('skill-call', 'code-review', output));
@@ -1358,6 +1503,71 @@ describe('SkillTool', () => {
         expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
           trustGated: false,
         });
+      });
+
+      it('restores only effects approved after a one-shot text-only load', async () => {
+        const recorded = (id: string, result: ToolResult): Content[] => [
+          content(
+            'model',
+            fnCall(ToolNames.SKILL, { skill: gatedSkill.name }, id),
+          ),
+          content(
+            'user',
+            ...convertToFunctionResponse(
+              ToolNames.SKILL,
+              id,
+              result.llmContent,
+              result,
+            ),
+          ),
+        ];
+        const resume = (history: Content[]) => {
+          const messages: ChatRecord[] = history.map((message, index) => ({
+            uuid: `message-${index}`,
+            parentUuid: index > 0 ? `message-${index - 1}` : null,
+            sessionId: 'test-session',
+            cwd: '/project',
+            version: 'test',
+            timestamp: '2026-12-24T00:00:00Z',
+            type: message.role === 'model' ? 'assistant' : 'tool_result',
+            message,
+          }));
+          return restore(
+            buildSessionHistoryFromConversation({
+              messages: JSON.parse(JSON.stringify(messages)) as ChatRecord[],
+            }).apiHistory,
+          );
+        };
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        loads({ ...gatedSkill, allowedTools: undefined, hooks: undefined });
+        const first = inv(gatedSkill.name);
+        expect(await first.getDefaultPermission()).toBe('allow');
+        const textHistory = recorded('text', await first.execute());
+
+        vi.mocked(config.isInteractive).mockReturnValue(true);
+        await resume(textHistory);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
+
+        loads(gatedSkill);
+        const next = inv(gatedSkill.name);
+        expect(await next.getDefaultPermission()).toBe('ask');
+        const approved = await next.execute();
+        expect(partToString(approved.llmContent)).toContain('already loaded');
+        const history = [...textHistory, ...recorded('approved', approved)];
+        vi.clearAllMocks();
+
+        await resume(history);
+        expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
+          trustGated: false,
+        });
+        expect(registerSkillHooks).toHaveBeenCalledTimes(1);
+        vi.clearAllMocks();
+
+        caches([{ ...gatedSkill, allowedTools: ['Write'] }]);
+        await resume(history);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
       });
 
       it('does not re-arm a Skill recorded only inside exec output', async () => {
@@ -1561,6 +1771,33 @@ describe('SkillTool', () => {
           await expect(
             restore(resumedHistory(reviewSkill)),
           ).resolves.toBeUndefined();
+          expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
+            trustGated: false,
+          });
+        });
+      });
+
+      describe('bundled autofix-pr activation on resume', () => {
+        const autofixPrSkill: SkillConfig = {
+          ...gatedSkill,
+          name: 'autofix-pr',
+          level: 'bundled',
+          filePath: '/bundled/autofix-pr/SKILL.md',
+        };
+
+        beforeEach(() => {
+          caches([autofixPrSkill]);
+        });
+
+        it('re-activates the autofix_pr tool and does not fail resume on activation error', async () => {
+          vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+            new Error('autofix registry unavailable'),
+          );
+
+          await expect(
+            restore(resumedHistory(autofixPrSkill)),
+          ).resolves.toBeUndefined();
+          expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(1);
           expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
             trustGated: false,
           });

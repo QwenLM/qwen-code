@@ -8,7 +8,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecord
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.StoreFaultGate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -82,7 +81,7 @@ class HostedHookReplyLossFaultGatesIT {
     private static final String PROOF = "FG13_HOOK_TOOL_PROOF";
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-    private final String tenant = "hook-fault-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure = new AtomicReference<>();
     private final AtomicInteger hookRequests = new AtomicInteger();
@@ -96,7 +95,6 @@ class HostedHookReplyLossFaultGatesIT {
     private String node;
     private String hookDigest;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private int boots;
     private HttpServer model;
@@ -169,10 +167,11 @@ class HostedHookReplyLossFaultGatesIT {
     }
 
     private void boot(String timeoutMs, String holdMs, String signalMode) throws Exception {
-        boot(timeoutMs, holdMs, signalMode, null);
+        boot(timeoutMs, holdMs, signalMode, null, "PreToolUse");
     }
 
-    private void boot(String timeoutMs, String holdMs, String signalMode, String httpUrl) throws Exception {
+    private void boot(String timeoutMs, String holdMs, String signalMode, String httpUrl, String eventName)
+            throws Exception {
         assertThat(System.getProperty("mysql.url")).as("Hook fault gates require disposable MySQL 8.4")
                 .startsWith("jdbc:mysql:");
         node = System.getProperty("node.executable");
@@ -201,7 +200,7 @@ class HostedHookReplyLossFaultGatesIT {
                         quote(node) + " " + quote(program.toString()) + " hook " + quote(evidence.toString())
                                 + " " + quote(holdMs) + " " + quote(signalMode), "timeout", Integer.parseInt(timeoutMs))
                 : Map.of("type", "http", "url", httpUrl, "timeout", Integer.parseInt(timeoutMs));
-        Map<String, Object> hook = new java.util.LinkedHashMap<>(Map.of("hookId", "pre", "eventName", "PreToolUse",
+        Map<String, Object> hook = new java.util.LinkedHashMap<>(Map.of("hookId", "pre", "eventName", eventName,
                 "sequential", false, "failClosed", true, "async", false, "config", config));
         hook.put("onceKey", null);
         json.writeValue(temporary.resolve("hooks.json").toFile(), Map.of("version", 1, "catalogs", List.of(
@@ -214,8 +213,7 @@ class HostedHookReplyLossFaultGatesIT {
                 + "; process.argv[1]=" + json.writeValueAsString(cli.toString())
                 + "; await import(" + json.writeValueAsString(cli.toUri().toString()) + ");\n");
         port = reservePort();
-        harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
         model.setExecutor(modelExecutor);
@@ -232,15 +230,14 @@ class HostedHookReplyLossFaultGatesIT {
                         "--qwen.managed-agent.definition-tool-profiles=" + PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest=" + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
-                        "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                         "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                         "--qwen.managed-agent.runtime-broker.durable-local-process=true",
                         "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -289,14 +286,21 @@ class HostedHookReplyLossFaultGatesIT {
                 "input", List.of(Map.of("type", "input_text", "text", prompt))), prompt, 202).path("turn_id").asText();
     }
 
-    private HttpResponse<String> harnessStatus(String session, HarnessSessionRef attach) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                        + "/session/" + session + "/status"))
-                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + TOKEN)
-                .header("X-Qwen-Client-Id", attach.getHarnessClientId())
-                .header("X-Qwen-Harness-Protocol-Version", "1")
-                .header("X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()).GET().build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    private record PullReply(int statusCode, String body) {
+    }
+
+    private PullReply harnessStatus(String session, HarnessSessionRef attach) throws Exception {
+        var reply = HostedGateTestSupport.sendPullSessionRequest(spring, tenant, session, null,
+                "GET", "/session/" + session + "/status",
+                Map.of("X-Qwen-Client-Id", attach.getHarnessClientId(),
+                        "X-Qwen-Harness-Protocol-Version", "1",
+                        "X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()),
+                null, Duration.ofSeconds(10));
+        if (reply == null) {
+            return new PullReply(503, "");
+        }
+        return new PullReply(reply.status(),
+                reply.body() == null ? "" : new String(reply.body(), StandardCharsets.UTF_8));
     }
 
     private JsonNode hookExecution(String session) {
@@ -316,15 +320,15 @@ class HostedHookReplyLossFaultGatesIT {
         JsonNode ref = hookExecution(session).path("resultRef");
         assertThat(ref.isNull()).as("hook result ref").isFalse();
         String body = jdbc.queryForObject("SELECT CONVERT(inline_bytes USING utf8mb4) FROM ma_resource"
-                + " WHERE session_scope_key = ? AND resource_id = ? AND tenant_id = ? AND session_id = ?",
-                String.class, ManagedSessionStore.sessionScopeKey(tenant, session),
+                + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND tenant_id = ? AND session_id = ?",
+                String.class, tenant, session,
                 ref.path("resourceId").asText(), tenant, session);
         return json.readTree(body);
     }
 
     @Test
     @Timeout(300)
-    void fg13aStatusReplyLossStaysUnknownUntilTheNextPollOnMySql() throws Exception {
+    void fg13aStatusReplyLossIsReadAgainAndTheTurnGoesOnOnMySql() throws Exception {
         boot("60000", "1000", "hook-solo");
         proxy.arm(HostedSessionRelayForwardingProxy.Rule.drop(
                 (method, path, body) -> path.contains("/control") && body.contains("\"kind\":\"hook-status\""),
@@ -333,32 +337,48 @@ class HostedHookReplyLossFaultGatesIT {
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_STATUS_LOSS");
         waitFor(() -> assertThat(events("hook.call")).hasSize(1));
-        // The dropped poll answer cannot prove the end, so the gate records
-        // the honest unknown instead of guessing.
-        waitFor(() -> {
-            JsonNode execution = hookExecution(session);
-            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
-        });
-        assertThat(events("hook.call")).hasSize(1);
-        // A later poll of the same owner resolves the receipt the worker
-        // still holds, without a second physical call.
-        String executionId = hookExecution(session).path("hookExecutionId").asText();
-        HarnessSessionRef attach = attachment(spring.getBean(HarnessConnector.class), session);
-        assertThat(attach).as("Session attachment").isNotNull();
-        waitFor(() -> {
-            var status = hookStatus(session, executionId, attach);
-            assertThat(status.statusCode()).as("hook status: %s", status.body()).isEqualTo(200);
-            assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-        });
+        // The dropped poll answer proves nothing about the Hook, so the
+        // Harness asks again, and the Turn goes on with the receipt the
+        // worker holds.
         waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(hookResult(session).path("outcome").asText()).isEqualTo("success");
-        // The allow lands when the one-second hold ends, after the first
-        // unknown observation, so it is asserted only past the settlement.
-        waitFor(() -> assertThat(events("hook.allow")).hasSize(1));
+        waitFor(() -> assertThat(modelRequests.toString()).contains(PROOF));
+        assertThat(events("hook.allow")).hasSize(1);
         assertThat(events("hook.call")).hasSize(1);
         assertThat(Files.readString(temporary.resolve("proxy.log"))).contains("PROXY dropped hook-status-reply");
         assertThat(modelFailure.get()).isNull();
+    }
+
+    // Nothing but the coordinator's own recheck asks for the outcome here, and
+    // the Harness that reported the block stays the only one.
+    @Test
+    @Timeout(300)
+    void aTurnBlockedByARefusedHookStatusContinuesInTheSameHarnessOnMySql() throws Exception {
+        boot("60000", "1000", "hook-solo", null, "PostToolUse");
+        proxy.arm(HostedSessionRelayForwardingProxy.Rule.reject(
+                (method, path, body) -> path.contains("/control") && body.contains("\"kind\":\"hook-status\""),
+                409,
+                "{\"code\":\"runtime_broker_rejected\",\"error\":\"refused\"}",
+                "hook-status-refusal"));
+        JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
+        String session = createSession(definition.path("id").asText(), "initial");
+        String turn = submit(session, "FG13_STATUS_LOSS");
+        waitFor(() -> assertThat(turnColumn(turn, "error_code")).isEqualTo("hosted_harness_recovery_blocked"));
+        assertThat(modelRequests).hasSize(1);
+
+        waitFor(() -> assertThat(turnColumn(turn, "status")).isEqualTo("COMPLETED"));
+
+        assertThat(turnColumn(turn, "error_code")).isNull();
+        assertThat(events("hook.call")).as("physical calls").hasSize(1);
+        assertThat(modelRequests).hasSize(2);
+        assertThat(harness.isAlive()).isTrue();
+        assertThat(Files.readString(temporary.resolve("proxy.log"))).contains("PROXY rejected hook-status-refusal");
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private String turnColumn(String turn, String column) {
+        return jdbc.queryForObject("SELECT " + column + " FROM ma_turn WHERE tenant_id = ? AND turn_id = ?",
+                String.class, tenant, turn);
     }
 
     @Test
@@ -421,7 +441,7 @@ class HostedHookReplyLossFaultGatesIT {
     @Timeout(300)
     void fg13aHttpReplyLossStaysUnknownAndIsNeverResentOnMySql() throws Exception {
         String url = startHookEndpoint();
-        boot("60000", "1000", "hook-solo", url);
+        boot("60000", "1000", "hook-solo", url, "PreToolUse");
         JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_HTTP_LOSS");
@@ -458,24 +478,12 @@ class HostedHookReplyLossFaultGatesIT {
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_DENY_LOSS");
         waitFor(() -> assertThat(events("hook.call")).hasSize(1));
-        // The dropped settled reply leaves the honest unknown first.
-        waitFor(() -> {
-            JsonNode execution = hookExecution(session);
-            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
-        });
+        // The next poll finds the decision the dropped reply carried, and
+        // the Turn goes on with it.
+        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
+        waitFor(() -> assertThat(modelRequests.toString()).contains("call_FG13_DENY_LOSS"));
         assertThat(events("hook.deny")).hasSize(1);
         assertThat(events("hook.allow")).isEmpty();
-        // A later read of the same operation returns the same decision.
-        String executionId = hookExecution(session).path("hookExecutionId").asText();
-        HarnessSessionRef attach = attachment(spring.getBean(HarnessConnector.class), session);
-        assertThat(attach).as("Session attachment").isNotNull();
-        waitFor(() -> {
-            var status = hookStatus(session, executionId, attach);
-            assertThat(status.statusCode()).as("hook status: %s", status.body()).isEqualTo(200);
-            assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-        });
-        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(events("hook.call")).hasSize(1);
         JsonNode denied = hookResult(session);
         assertThat(denied.path("outcome").asText()).isEqualTo("success");
@@ -505,24 +513,12 @@ class HostedHookReplyLossFaultGatesIT {
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_FAILCLOSED_LOSS");
         waitFor(() -> assertThat(events("hook.call")).hasSize(1));
-        // The dropped settled reply leaves the honest unknown first.
-        waitFor(() -> {
-            JsonNode execution = hookExecution(session);
-            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
-        });
+        // The next poll finds the failure the dropped reply carried, and the
+        // Turn goes on with the wrapped block.
+        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
+        waitFor(() -> assertThat(modelRequests.toString()).contains("call_FG13_FAILCLOSED_LOSS"));
         assertThat(events("hook.fail")).hasSize(1);
         assertThat(events("hook.allow")).isEmpty();
-        // A later read of the same operation settles the wrapped failure.
-        String executionId = hookExecution(session).path("hookExecutionId").asText();
-        HarnessSessionRef attach = attachment(spring.getBean(HarnessConnector.class), session);
-        assertThat(attach).as("Session attachment").isNotNull();
-        waitFor(() -> {
-            var status = hookStatus(session, executionId, attach);
-            assertThat(status.statusCode()).as("hook status: %s", status.body()).isEqualTo(200);
-            assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-        });
-        waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(events("hook.call")).hasSize(1);
         JsonNode failed = hookResult(session);
         assertThat(failed.path("success").asBoolean()).isFalse();
@@ -802,46 +798,52 @@ class HostedHookReplyLossFaultGatesIT {
         StoreFaultGate.INSTANCE.clear();
     }
 
-    private HttpResponse<String> hookStatus(String session, String executionId, HarnessSessionRef attach) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                        + "/session/" + session + "/hooks/operations/" + executionId))
-                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + TOKEN)
-                .header("X-Qwen-Client-Id", attach.getHarnessClientId())
-                .header("X-Qwen-Harness-Protocol-Version", "1")
-                .header("X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()).GET().build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    private PullReply hookStatus(String session, String executionId, HarnessSessionRef attach) throws Exception {
+        var reply = HostedGateTestSupport.sendPullSessionRequest(spring, tenant, session, null,
+                "GET", "/session/" + session + "/hooks/operations/" + executionId,
+                Map.of("X-Qwen-Client-Id", attach.getHarnessClientId(),
+                        "X-Qwen-Harness-Protocol-Version", "1",
+                        "X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()),
+                null, Duration.ofSeconds(10));
+        if (reply == null) {
+            return new PullReply(503, "");
+        }
+        return new PullReply(reply.status(),
+                reply.body() == null ? "" : new String(reply.body(), StandardCharsets.UTF_8));
     }
 
     private void startHarness() throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home-" + ++boots));
         Path config = Files.createDirectory(home.resolve(".qwen"));
+        Path healthFile = home.resolve("runtime").resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         json.writeValue(config.resolve("settings.json").toFile(), Map.of("security", Map.of("auth", Map.of("selectedType", "openai")),
                 "telemetry", Map.of("enabled", false), "model", Map.of("name", "hook-fault-fixture"),
                 "modelProviders", Map.of("openai", List.of(Map.of("id", "hook-fault-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl)))));
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(), "serve", "--profile", "hosted-harness",
-                "--http-bridge", "--hostname", "127.0.0.1", "--port", Integer.toString(harnessPort), "--require-auth",
+                "--http-bridge", "--require-auth",
                 "--no-web", "--workspace", temporary.resolve("decoy").toString(), "--managed-runtime-broker-url",
                 proxy.baseUrl(), "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile()).redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log").toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
-        env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(), "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+        env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(),
+                "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fixture-only", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s", temporary.resolve("harness-" + boots + ".log")).isTrue();
-            assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort + "/capabilities"))
-                    .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN).build(),
-                    HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {
@@ -924,17 +926,7 @@ class HostedHookReplyLossFaultGatesIT {
     }
 
     private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private JsonNode api(String method, String path, Object body, String key, int... expected) throws Exception {

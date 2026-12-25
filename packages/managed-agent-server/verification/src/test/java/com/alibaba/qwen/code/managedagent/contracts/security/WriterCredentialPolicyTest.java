@@ -93,6 +93,31 @@ class WriterCredentialPolicyTest {
                 "session", null)).isInstanceOf(ManagedAgentException.class);
     }
 
+    @Test
+    void bodyTokensAreDerivedPerPurposeWithAKeyAndRandomWithout() {
+        var policy = policy(KEY);
+        String claim = policy.sideQueryClaim("tenant", "query", "pod-a", "boot-a", 1);
+        assertThat(claim).matches("[A-Za-z0-9_-]{43}")
+                .isEqualTo(policy(KEY).sideQueryClaim("tenant", "query", "pod-a", "boot-a", 1))
+                .isNotEqualTo(policy.sideQueryClaim("other", "query", "pod-a", "boot-a", 1))
+                .isNotEqualTo(policy.sideQueryClaim("tenant", "query", "pod-b", "boot-a", 1))
+                .isNotEqualTo(policy.sideQueryClaim("tenant", "query", "pod-a", "boot-a", 2))
+                .isNotEqualTo(policy(KEY.toUpperCase()).sideQueryClaim("tenant", "query", "pod-a", "boot-a", 1));
+        String files = policy.clientFilesToken("tenant", "session", "local-files", "nonce");
+        assertThat(files).isEqualTo(policy.clientFilesToken("tenant", "session", "local-files", "nonce"))
+                .isNotEqualTo(policy.clientFilesToken("tenant", "session", "local-files", "other-nonce"))
+                .isNotEqualTo(policy.clientFilesToken("tenant", "other", "local-files", "nonce"));
+        // The purpose prefix keeps one kind of token from standing in for the other on the same inputs.
+        assertThat(policy.sideQueryClaim("a", "b", "c", "d", 1))
+                .isNotEqualTo(policy.clientFilesToken("a", "b", "c", "d\u00001"));
+
+        var unbound = WriterCredentialPolicy.unbound();
+        assertThat(unbound.sideQueryClaim("tenant", "query", "pod-a", "boot-a", 1)).matches("[A-Za-z0-9_-]{43}")
+                .isNotEqualTo(unbound.sideQueryClaim("tenant", "query", "pod-a", "boot-a", 1));
+        assertThat(unbound.clientFilesToken("tenant", "session", "local-files", "nonce"))
+                .isNotEqualTo(unbound.clientFilesToken("tenant", "session", "local-files", "nonce"));
+    }
+
     private static WriterCredentialPolicy policy(String key) {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getSessionStore().setBindingKey(key);

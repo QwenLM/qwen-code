@@ -109,7 +109,7 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
     // from the facts batch.
     boolean maySubmitWorkspaceTurn(SessionRecord session,
             Map<String, ManagedWorkspaceRegistry.ReadableGrant> grants,
-            java.util.Set<String> executable, SessionWorktreeStore.Descriptor worktree) {
+            Set<String> executable, SessionWorktreeStore.Descriptor worktree) {
         if (!maySubmitShape(session, worktree)) {
             return false;
         }
@@ -199,6 +199,19 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
         }
         SessionRecord session = store.requireSession(tenantId, sessionId);
         requireSubmitterRole(session, actorId);
+        return session;
+    }
+
+    public SessionRecord authorizeUserMessageRead(String tenantId, String actorId, String sessionId) {
+        if (actorId == null || actorId.isBlank()) {
+            throw new ManagedAgentException(401, "actor_required", "An authenticated actor is required.");
+        }
+        SessionRecord session = requireVisibleSession(tenantId, sessionId);
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
+        if (session.workspace() != null
+                && !workspaces.canRead(session.tenantId(), actorId, session.workspace().getWorkspaceId())) {
+            throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
+        }
         return session;
     }
 

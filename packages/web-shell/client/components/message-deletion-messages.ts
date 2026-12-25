@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { plural, ruPlural } from '../utils/plural.js';
+import { arPlural, plural, ruPlural } from '../utils/plural.js';
 
 export const MESSAGE_DELETION_MESSAGES_EN: Record<
   string,
@@ -38,6 +38,39 @@ export const MESSAGE_DELETION_MESSAGES_EN: Record<
     'This message cannot be safely matched to its saved history. Please reload and try again.',
   'messageDelete.reloadFailed':
     'Messages were deleted, but history could not be reloaded. Reload the session to refresh the remaining messages.',
+};
+export const MESSAGE_DELETION_MESSAGES_JA: Record<
+  string,
+  string | ((vars?: Record<string, string | number>) => string)
+> = {
+  'messageDelete.commandFailed': 'コマンドが失敗しました。',
+  'messageDelete.entry': 'メッセージを削除',
+  'messageDelete.selected': (vars) =>
+    `${`${vars?.['count'] ?? 0} グループ`} 選択中`,
+  'messageDelete.delete': '選択項目を削除',
+  'messageDelete.confirm': '完全に削除',
+  'messageDelete.confirmTitle': (vars) =>
+    `削除 ${`${vars?.['count'] ?? 0} メッセージグループ`}?`,
+  'messageDelete.confirmDescription':
+    '選択した元のメッセージを履歴から完全に削除します。既存の要約、コマンドの実行結果、プロジェクトファイルは保持されます。すでに要約に含まれている情報は、今後の返信に影響する可能性があります。',
+  'messageDelete.selectGroup': 'メッセージグループを選択',
+  'messageDelete.processing': '処理中…',
+  'messageDelete.failed':
+    'メッセージを削除できません。再読み込みしてもう一度お試しください。',
+  'messageDelete.unsupported':
+    'このセッションでは保存されたメッセージの削除はサポートされていません。',
+  'messageDelete.conflict':
+    'セッション履歴が変更されました。削除する前にメッセージを選択し直してください。',
+  'messageDelete.reopenRequired':
+    'メッセージは削除されました。別のメッセージを送信する前に、このセッションを開き直してください。',
+  'messageDelete.busy':
+    'セッションはターンを処理中です。完了してから再試行してください。',
+  'messageDelete.invalidHistory':
+    'この履歴には、選択したメッセージを安全に削除するために必要な信頼できる識別情報がありません。',
+  'messageDelete.unavailable':
+    'このメッセージを保存された履歴と安全に照合できません。再読み込みしてもう一度お試しください。',
+  'messageDelete.reloadFailed':
+    'メッセージは削除されましたが、履歴を再読み込みできませんでした。セッションを再読み込みして、残りのメッセージを更新してください。',
 };
 
 export const MESSAGE_DELETION_MESSAGES_ZH: Record<
@@ -100,4 +133,39 @@ export const MESSAGE_DELETION_MESSAGES_RU: Record<
     'Это сообщение нельзя безопасно сопоставить с сохранённой историей. Перезагрузите и попробуйте снова.',
   'messageDelete.reloadFailed':
     'Сообщения удалены, но историю не удалось перезагрузить. Перезагрузите сессию, чтобы обновить оставшиеся сообщения.',
+};
+
+export const MESSAGE_DELETION_MESSAGES_AR: Record<
+  string,
+  string | ((vars?: Record<string, string | number>) => string)
+> = {
+  'messageDelete.commandFailed': 'فشل تنفيذ الأمر.',
+  'messageDelete.entry': 'حذف الرسائل',
+  'messageDelete.selected': (vars) => {
+    const c = vars?.['count'] ?? 0;
+    return `تم تحديد ${arPlural(c, '0 مجموعات', 'مجموعة واحدة', 'مجموعتين', `${c} مجموعات`, `${c} مجموعة`, `${c} مجموعة`)}`;
+  },
+  'messageDelete.delete': 'حذف المحدد',
+  'messageDelete.confirm': 'حذف نهائي',
+  'messageDelete.confirmTitle': (vars) => {
+    const c = vars?.['count'] ?? 0;
+    return `حذف ${arPlural(c, '0 مجموعات رسائل', 'مجموعة رسائل واحدة', 'مجموعتي رسائل', `${c} مجموعات رسائل`, `${c} مجموعة رسائل`, `${c} مجموعة رسائل`)}؟`;
+  },
+  'messageDelete.confirmDescription':
+    'يحذف هذا الإجراء الرسائل الأصلية المحددة نهائياً من السجل. وتبقى الملخصات الحالية وتأثيرات الأوامر وملفات المشروع كما هي. قد تستمر المعلومات المضمنة بالفعل في أي ملخص في التأثير على الردود المستقبلية.',
+  'messageDelete.selectGroup': 'تحديد مجموعة الرسائل',
+  'messageDelete.processing': 'جارٍ المعالجة…',
+  'messageDelete.failed':
+    'تعذر حذف الرسائل. يُرجى إعادة التحميل والمحاولة مجدداً.',
+  'messageDelete.unsupported': 'حذف الرسائل المحفوظة غير مدعوم لهذه الجلسة.',
+  'messageDelete.conflict': 'تغيّر سجل الجلسة. أعد تحديد الرسائل قبل الحذف.',
+  'messageDelete.reopenRequired':
+    'تم حذف الرسائل. أعد فتح هذه الجلسة قبل إرسال رسالة أخرى.',
+  'messageDelete.busy': 'تعالج الجلسة دوراً حالياً. حاول مرة أخرى عند انتهائه.',
+  'messageDelete.invalidHistory':
+    'يفتقر هذا السجل إلى معرّفات موثوقة لازمة لحذف الرسائل المحددة بأمان.',
+  'messageDelete.unavailable':
+    'تعذرت مطابقة هذه الرسالة بأمان مع سجلها المحفوظ. يُرجى إعادة التحميل والمحاولة مجدداً.',
+  'messageDelete.reloadFailed':
+    'تم حذف الرسائل، ولكن تعذر إعادة تحميل السجل. أعد تحميل الجلسة لتحديث الرسائل المتبقية.',
 };

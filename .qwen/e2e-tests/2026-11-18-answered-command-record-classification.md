@@ -54,11 +54,11 @@ do not establish live remote-store or broker behavior.
    lists, the zero model-request count and fixture/process cleanup.
 
 Run the committed HTTP regression and adjacent command-funnel suites from the
-CLI package as well:
+Serve package as well:
 
 ```bash
-cd packages/cli
-npx --no-install vitest run src/serve/hosted-harness-command-operations.test.ts src/serve/hosted-session-command-session.test.ts
+cd packages/serve
+npx --no-install vitest run src/hosted-harness-command-operations.test.ts src/hosted-session-command-session.test.ts
 ```
 
 Those suites cover the malformed-input, invalid-record, storage-failure,

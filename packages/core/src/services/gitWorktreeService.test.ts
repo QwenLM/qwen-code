@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import type * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import {
   GitWorktreeService,
   WorktreeDirtyCarryConflictError,
@@ -98,6 +99,25 @@ const rawCalls = (...prefix: string[]) =>
       Array.isArray(call[0]) && prefix.every((arg, i) => call[0][i] === arg),
   );
 
+function holdGitCommand(...prefix: string[]) {
+  let markStarted = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  git.raw.mockImplementation(async (args: string[]) => {
+    if (prefix.every((arg, index) => args[index] === arg)) {
+      markStarted();
+      await held;
+    }
+    return '';
+  });
+  return { started, release };
+}
+
 describe('GitWorktreeService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -161,6 +181,55 @@ describe('GitWorktreeService', () => {
     await expect(service.isGitRepository()).resolves.toBe(true);
     expect(git.checkIsRepo).toHaveBeenNthCalledWith(1, 'is-repo-root');
     expect(git.checkIsRepo).toHaveBeenNthCalledWith(2);
+  });
+
+  it('cancels a pending branch check before preparing or creating the worktree', async () => {
+    const { started, release } = holdGitCommand('for-each-ref');
+    const service = new GitWorktreeService('/repo');
+    const controller = new AbortController();
+    const creation = service.createUserWorktree('feature', 'main', {
+      signal: controller.signal,
+    });
+
+    try {
+      await started;
+      const reason = 'send-now';
+      controller.abort(reason);
+      await expect(
+        Promise.race([creation, setImmediate('pending')]),
+      ).rejects.toBe(reason);
+
+      release();
+      await setImmediate();
+      expect(hoistedMockFsMkdir).not.toHaveBeenCalled();
+      expect(rawCalls('worktree', 'add')).toHaveLength(0);
+    } finally {
+      release();
+    }
+  });
+
+  it('finishes worktree setup once Git has started the creation', async () => {
+    hoistedMockFsReadFile.mockResolvedValue('/.qwen/worktrees/\n');
+    const { started, release } = holdGitCommand('worktree', 'add');
+    const service = new GitWorktreeService('/repo');
+    const controller = new AbortController();
+    const creation = service.createUserWorktree('feature', 'main', {
+      signal: controller.signal,
+    });
+
+    try {
+      await started;
+      controller.abort('send-now');
+      await expect(
+        Promise.race([creation, setImmediate('pending')]),
+      ).resolves.toBe('pending');
+    } finally {
+      release();
+    }
+    await expect(creation).resolves.toMatchObject({
+      success: true,
+      worktree: { branch: 'worktree-feature' },
+    });
   });
 
   it('initializeRepository should initialize a new repo on main', async () => {
@@ -294,6 +363,82 @@ describe('GitWorktreeService', () => {
       force: true,
     });
     expect(git.raw).toHaveBeenNthCalledWith(2, ['worktree', 'prune']);
+  });
+
+  it('does not enter the removal fallback when cancelled before Git starts', async () => {
+    const service = new GitWorktreeService('/repo');
+    const reason = 'send-now';
+
+    await expect(
+      service.removeWorktree('/w/a', AbortSignal.abort(reason)),
+    ).rejects.toBe(reason);
+    expect(rawCalls('worktree', 'remove')).toHaveLength(0);
+    expect(hoistedMockFsRm).not.toHaveBeenCalled();
+  });
+
+  it('cancels while checkout registration is being verified', async () => {
+    const service = new GitWorktreeService('/repo');
+    let release = () => {};
+    const checkout = new Promise<{ branch: string; headCommit: string }>(
+      (resolve) => {
+        release = () =>
+          resolve({ branch: 'worktree-feature', headCommit: 'a' });
+      },
+    );
+    const inspect = vi
+      .spyOn(service, 'getRegisteredWorktreeBranch')
+      .mockReturnValue(checkout);
+    const controller = new AbortController();
+    const removal = service.removeUserWorktree('feature', {
+      signal: controller.signal,
+    });
+
+    try {
+      await vi.waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+      const reason = 'send-now';
+      controller.abort(reason);
+      await expect(
+        Promise.race([removal, setImmediate('pending')]),
+      ).rejects.toBe(reason);
+
+      release();
+      await setImmediate();
+      expect(rawCalls('worktree', 'remove')).toHaveLength(0);
+      expect(hoistedMockFsRm).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it('finishes branch cleanup when cancelled after Git removal starts', async () => {
+    const service = new GitWorktreeService('/repo');
+    vi.spyOn(service, 'getRegisteredWorktreeBranch').mockResolvedValue({
+      branch: 'worktree-feature',
+      headCommit: 'a',
+    });
+    vi.spyOn(service, 'localBranchExists').mockResolvedValue(true);
+    const { started, release } = holdGitCommand('worktree', 'remove');
+    const controller = new AbortController();
+    const removal = service.removeUserWorktree('feature', {
+      deleteBranch: true,
+      branchOwned: true,
+      signal: controller.signal,
+    });
+
+    try {
+      await started;
+      controller.abort('send-now');
+      await expect(
+        Promise.race([removal, setImmediate('pending')]),
+      ).resolves.toBe('pending');
+    } finally {
+      release();
+    }
+    await expect(removal).resolves.toMatchObject({
+      success: true,
+      deletedBranch: 'worktree-feature',
+    });
+    expect(git.branch).toHaveBeenCalledWith(['-d', 'worktree-feature']);
   });
 
   it('cleanupSession should remove branches from listed worktrees', async () => {
@@ -674,6 +819,58 @@ describe('GitWorktreeService', () => {
 
       await expect(service.getRepoTopLevel()).resolves.toBe('/srv/proj\r');
     });
+
+    it('coalesces repeated repository top-level probes in one service instance', async () => {
+      git.raw.mockResolvedValue('/repo\n');
+      const service = new GitWorktreeService('/repo');
+
+      await Promise.all([service.getRepoTopLevel(), service.getRepoTopLevel()]);
+      await service.getRepoTopLevel();
+
+      expect(rawCalls('rev-parse', '--show-toplevel')).toHaveLength(1);
+    });
+  });
+
+  it('resolves repository layout with one combined rev-parse and reuses it across creations', async () => {
+    git.raw.mockImplementation(async (args: string[]) => {
+      if (
+        args[0] === 'rev-parse' &&
+        args[1] === '--absolute-git-dir' &&
+        args[2] === '--git-common-dir'
+      ) {
+        return '/repo/.git\n/repo/.git\n.git/info/exclude\n.git/index\n';
+      }
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') {
+        return '/repo\n';
+      }
+      if (args[0] === 'config') return '/repo/.husky\n';
+      return '';
+    });
+    const service = new GitWorktreeService('/repo');
+
+    await expect(
+      service.createUserWorktree('first', 'main', { detached: true }),
+    ).resolves.toMatchObject({ success: true });
+    await expect(
+      service.createUserWorktree('second', 'main', { detached: true }),
+    ).resolves.toMatchObject({ success: true });
+
+    expect(rawCalls('rev-parse', '--absolute-git-dir')).toHaveLength(1);
+    expect(
+      git.raw.mock.calls.filter(
+        (call) =>
+          JSON.stringify(call[0]) ===
+          JSON.stringify(['rev-parse', '--git-common-dir']),
+      ),
+    ).toHaveLength(0);
+    expect(
+      git.raw.mock.calls.filter(
+        (call) =>
+          JSON.stringify(call[0]) ===
+          JSON.stringify(['rev-parse', '--git-path', 'info/exclude']),
+      ),
+    ).toHaveLength(0);
+    expect(rawCalls('rev-parse', '--show-toplevel')).toHaveLength(1);
   });
 
   describe('validateUserWorktreeSlug', () => {

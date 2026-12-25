@@ -269,6 +269,8 @@ export interface BackgroundActivity {
   description: string;
   /** Emission timestamp (ms). */
   at: number;
+  /** Present for a timeout notice that should disappear when the call settles. */
+  pendingToolCallId?: string;
 }
 
 /**
@@ -608,6 +610,7 @@ export class BackgroundTaskRegistry {
   private statusChangeCallback?: BackgroundStatusChangeCallback;
   private activityChangeCallback?: BackgroundActivityChangeCallback;
   private approvalChangeCallback?: BackgroundApprovalChangeCallback;
+  private inlineApprovalCallback?: (event: AgentApprovalRequestEvent) => void;
 
   constructor(options: BackgroundTaskRegistryOptions = {}) {
     const configured =
@@ -948,6 +951,7 @@ export class BackgroundTaskRegistry {
     entry.recentActivities = [];
     entry.pendingApprovals = [];
     entry.persistedCancellationStatus = undefined;
+    entry.todoWorkChainId = todoWorkChainContext.getStore();
 
     return this.register(entry);
   }
@@ -1245,6 +1249,18 @@ export class BackgroundTaskRegistry {
     this.emitActivityChange(entry);
   }
 
+  clearPendingToolActivity(agentId: string, callId: string): void {
+    const entry = this.agents.get(agentId);
+    const activities = entry?.recentActivities;
+    if (!entry || !activities) return;
+    const next = activities.filter(
+      (activity) => activity.pendingToolCallId !== callId,
+    );
+    if (next.length === activities.length) return;
+    entry.recentActivities = next;
+    this.emitActivityChange(entry);
+  }
+
   /**
    * Park a tool call awaiting user approval ("permission bubbling").
    * Returns a discriminated result — mirroring the workflow registry's
@@ -1485,6 +1501,7 @@ export class BackgroundTaskRegistry {
         },
       ];
       this.emitApprovalChange(entry);
+      this.inlineApprovalCallback?.(event);
     };
     const onSettled = (event: AgentApprovalResolvedEvent) =>
       this.clearInlineApproval(agentId, event.callId);
@@ -1995,6 +2012,16 @@ export class BackgroundTaskRegistry {
     this.approvalChangeCallback = cb;
   }
 
+  /**
+   * Receives each approval that a foreground agent waits for, at any depth,
+   * once. For sessions that have a host to ask instead of an inline prompt.
+   */
+  setInlineApprovalCallback(
+    cb: ((event: AgentApprovalRequestEvent) => void) | undefined,
+  ): void {
+    this.inlineApprovalCallback = cb;
+  }
+
   abortAll(options: BackgroundTaskCancelOptions = {}): void {
     const cancelOptions: BackgroundTaskCancelOptions = {
       persistedStatus: 'running',
@@ -2133,6 +2160,11 @@ export class BackgroundTaskRegistry {
   }
 
   private emitStatusChange(entry?: AgentTask): void {
+    if (entry && entry.status !== 'running' && entry.recentActivities) {
+      entry.recentActivities = entry.recentActivities.filter(
+        (activity) => activity.pendingToolCallId === undefined,
+      );
+    }
     this.pruneTerminalEntries();
     if (!this.statusChangeCallback) return;
     try {

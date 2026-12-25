@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -71,14 +70,25 @@ import static org.awaitility.Awaitility.await;
 // the first configuration's same-id retry to release it before the second.
 // Its R1-1 cell refuses the owner release after `drained` and replaces
 // Spring, and with it the embedded Broker, before the retry.
+// Its idle and pre-drained Spring-restart cells restart Spring/Broker while
+// the Session is idle or while a release is still `releasing` before
+// `drained`, proving the original owner generation survives and completes
+// without minting a replacement.
+// Its post-drained Harness-kill cell SIGKILLs the Harness after `drained`
+// is committed and the first owner release is refused, proving the
+// replacement Harness sends only the owner release.
 // Its stopped-worker cell kills the durable worker after `drained` and
 // requires the close to retire the binding through the coordinator's
 // stop-proof recovery and the persisted drain receipt.
+// Its parking cells suspend an idle Session with MCP parking enabled: the
+// reopen reuses the original connection, idle reclamation closes it for a
+// replacement, and a killed worker stays recovery-required.
 class HostedMcpRestartFaultGatesIT {
     private static final String PROFILE = "hosted-workspace-mcp/1";
     // Per-case evidence letter: FG12c keeps its directory, FG12d's release
     // cell lands under its own so the two letters' artefacts never mix.
     private String caseLetter;
+    private String parkingIdle;
     private static final Map<String, String> CASE_LETTERS = Map.ofEntries(
             Map.entry("harnessKillDuringConfigureResolvesThroughStatusOnMySql",
                     "fg12c"),
@@ -90,8 +100,14 @@ class HostedMcpRestartFaultGatesIT {
                     "fg12c"),
             Map.entry("stdioKillDuringRequestSettlesOutcomeUnknownOnMySql",
                     "fg12c"),
+            Map.entry("springRestartWhileIdleKeepsOriginalOwnerAndServes"
+                    + "OperationsOnMySql", "fg12c"),
+            Map.entry("springRestartDuringReleaseBeforeDrainedCompletesOnce"
+                    + "OnMySql", "fg12c"),
             Map.entry("detachRefusedWhileToolResultUnknownOnMySql", "fg12d"),
             Map.entry("harnessKillDuringReleaseResumesTheOriginalReleaseOnMySql",
+                    "fg12d"),
+            Map.entry("harnessKillAfterDrainedResumesOwnerReleaseOnceOnMySql",
                     "fg12d"),
             Map.entry("firstReleaseRefusedBeforeForwardingResumesUnderTheSameId",
                     "fg12d"),
@@ -102,13 +118,24 @@ class HostedMcpRestartFaultGatesIT {
             Map.entry("ownerReleaseRefusedThenSpringRestartReleasesTheHolderOnMySql",
                     "fg12d"),
             Map.entry("closeWithStoppedWorkerReleasesThroughTheStopProofOnMySql",
-                    "fg12d"));
+                    "fg12d"),
+            Map.entry("parkedSessionReopensOnItsOriginalConnectionOnMySql",
+                    "parking"),
+            Map.entry("idleReclamationClosesAParkedConnectionForAReplacementOnMySql",
+                    "parking"),
+            Map.entry("workerKillWhileParkedNeverMintsAFreshOwnerOnMySql",
+                    "parking"));
+    // The idle duration each parking cell runs with; the others never park.
+    private static final Map<String, String> PARKING_IDLE = Map.of(
+            "parkedSessionReopensOnItsOriginalConnectionOnMySql", "10m",
+            "idleReclamationClosesAParkedConnectionForAReplacementOnMySql", "1s",
+            "workerKillWhileParkedNeverMintsAFreshOwnerOnMySql", "10m");
     private static final String TOKEN = "extension-process-fixture-token";
     private static final String CAPABILITY = "sha256:" + "a".repeat(64);
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();
-    private final String tenant = "mcp-restart-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final List<ProxyCall> proxyCalls = new CopyOnWriteArrayList<>();
     private final java.util.concurrent.atomic.AtomicInteger proxySequence =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -174,6 +201,7 @@ class HostedMcpRestartFaultGatesIT {
         String methodName = info.getTestMethod()
                 .map(method -> method.getName()).orElse("");
         caseLetter = CASE_LETTERS.get(methodName);
+        parkingIdle = PARKING_IDLE.get(methodName);
         boolean twoServers = "firstReleaseRefusedWithTwoServersReleasesBothOnMySql"
                 .equals(methodName);
         assertThat(System.getProperty("mysql.url"))
@@ -623,6 +651,104 @@ class HostedMcpRestartFaultGatesIT {
         assertThat(fixtureEvents("mcp.start"))
                 .as("no fresh Runtime generation starts a second server")
                 .hasSize(1);
+    }
+
+    @Test
+    @Timeout(600)
+    void parkedSessionReopensOnItsOriginalConnectionOnMySql() throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        awaitSealed(session);
+        assertThat(fixtureEvents("mcp.exit"))
+                .as("suspension keeps the stdio server running").isEmpty();
+        assertThat(controls("mcp-release")).isEmpty();
+        assertThat(storageHolders(session))
+                .as("the parked owner keeps its storage membership").isEqualTo(1);
+
+        SessionRef reopened = load(session, null, 0);
+        assertThat(promptRaw(reopened, "PARKING_REOPEN").statusCode()).isEqualTo(202);
+        awaitSealed(session);
+        assertThat(controls("mcp-discover")).isNotEmpty();
+        assertThat(controls("mcp-configure"))
+                .as("the reopen reuses the parked connection").isEmpty();
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(configurations(session.id())).singleElement()
+                .satisfies(row -> assertThat(row.path("releaseState").asText())
+                        .isEqualTo("active"));
+    }
+
+    @Test
+    @Timeout(600)
+    void idleReclamationClosesAParkedConnectionForAReplacementOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        waitFor(() -> assertThat(fixtureEvents("mcp.exit"))
+                .as("idle reclamation closes the stdio server").hasSize(1));
+        waitFor(() -> assertThat(storageHolders(session))
+                .as("reclamation hands the storage membership back").isZero());
+        assertThat(controls("mcp-release"))
+                .as("the Broker reclaimed it, not a Harness drain").isEmpty();
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("reclamation leaves the journal row for the next load")
+                .isEqualTo("active");
+        assertThat(runtimeState(session)).anySatisfy(row -> assertThat(
+                row.get("session_state")).isEqualTo("READY"));
+        String parked = configuration(session.id()).path("configurationId").asText();
+
+        SessionRef reopened = load(session, null, 0);
+        assertThat(promptRaw(reopened, "PARKING_REPLACE").statusCode()).isEqualTo(202);
+        waitFor(() -> assertThat(fixtureEvents("mcp.start"))
+                .as("the reopen replaces the reclaimed connection").hasSize(2));
+        waitFor(() -> {
+            List<JsonNode> rows = configurations(session.id());
+            assertThat(rows).filteredOn(row -> parked.equals(
+                    row.path("configurationId").asText())).singleElement()
+                    .satisfies(row -> assertThat(row.path("releaseState").asText())
+                            .isEqualTo("released"));
+            assertThat(rows).filteredOn(row -> "active".equals(
+                    row.path("releaseState").asText())).hasSize(1);
+        });
+    }
+
+    @Test
+    @Timeout(600)
+    void workerKillWhileParkedNeverMintsAFreshOwnerOnMySql() throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode identity = configuration(session.id()).path("run").path("runtime");
+        awaitSealed(session);
+        assertThat(fixtureEvents("mcp.exit"))
+                .as("the owner is parked when its worker dies").isEmpty();
+        kill(awaitWorkerPid());
+        waitFor(() -> assertThat(fixtureEvents("mcp.exit")).hasSize(1));
+
+        SessionRef reopened = load(session, null, 0);
+        int wireBefore = wireSequence.get();
+        HttpResponse<String> recovery = promptRaw(reopened, "PARKING_WORKER_LOST");
+        assertThat(recovery.statusCode()).isIn(202, 409, 503);
+        if (recovery.statusCode() == 202) {
+            waitFor(() -> assertThat(wire.stream()
+                    .filter(entry -> ((Number) entry.get("seq")).intValue() > wireBefore)
+                    .anyMatch(this::deadAcquireRefused))
+                    .as("the dead generation refuses the recovery acquire").isTrue());
+        }
+        assertThat(configuration(session.id()).path("run").path("runtime"))
+                .as("the parked row keeps the original generation").isEqualTo(identity);
+        assertThat(fixtureEvents("mcp.start"))
+                .as("no fresh Runtime generation starts a second server").hasSize(1);
+    }
+
+    private void awaitSealed(SessionRef session) {
+        waitFor(() -> {
+            assertThat(jdbc.queryForObject("SELECT state FROM ma_session_head"
+                    + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
+                    session.id())).isEqualTo("SEALED");
+            assertThat(Files.readString(temporary.resolve("harness.log")))
+                    .as("the suspension gate clears only after teardown finishes")
+                    .contains("qwen serve: Hosted Session " + session.id()
+                            + " suspended idle.");
+        });
     }
 
     @Test
@@ -1385,6 +1511,339 @@ class HostedMcpRestartFaultGatesIT {
                 .hasSize(1);
     }
 
+    // FG12c (issue #15750): Spring and its embedded Broker restart while an
+    // active MCP Session is idle. The durable worker and stdio server stay
+    // alive across the restart; a subsequent operation runs on the original
+    // binding and generation without reconfiguring or starting a second
+    // server, and a lifecycle v2 close releases the owner once.
+    @Test
+    @Timeout(600)
+    void springRestartWhileIdleKeepsOriginalOwnerAndServesOperationsOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        assertThat(before.path("releaseState").asText()).isEqualTo("active");
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        restartSpring();
+        assertThat(runtimeState(session))
+                .as("restarting Spring while idle changes no Runtime rows")
+                .isEqualTo(runtimeBefore);
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .isEqualTo("active");
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        String operationId = uuid();
+        JsonNode answer = privateRequest("POST", "/session/" + session.id()
+                + "/mcp/operations", Map.of("operationId", operationId,
+                        "serverId", "fixture", "request", Map.of("kind",
+                                "resource_read", "uri", "ext://proof")),
+                session, 202);
+        assertThat(answer.path("state").asText()).isEqualTo("settled");
+        assertThat(answer.at("/response/contents/0/text").asText())
+                .isEqualTo("EXT_RESOURCE_1");
+        assertThat(operations(session.id())).hasSize(1);
+        assertThat(operations(session.id()).getLast().at("/run/state").asText())
+                .isEqualTo("settled");
+        assertThat(operations(session.id()).getLast().path("run")
+                .path("runtime"))
+                .as("the operation runs on the original generation")
+                .isEqualTo(identity);
+        assertThat(runtimeState(session))
+                .as("the restarted Broker adopts the original binding")
+                .isEqualTo(runtimeBefore);
+        assertThat(controls("mcp-configure")).isEmpty();
+        assertThat(controls("mcp-invoke")).hasSize(1);
+        assertThat(effects("resource_read")).containsExactly("ext://proof");
+        assertThat(fixtureEvents("mcp.start"))
+                .as("no second stdio server starts after the idle restart")
+                .hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+        driveLifecycle(session, closeId, claimGeneration, "settle_resources");
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(storageHolders(session)).isZero();
+        assertThat(runtimeState(session)).extracting(
+                row -> row.get("session_state")).containsExactly("RELEASED");
+        assertThat(runtimeState(session))
+                .as("close retires the original binding and generation")
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+    }
+
+    // FG12c (issue #15750): Spring and its embedded Broker restart during a
+    // lifecycle v2 release before `drained` is committed. The first
+    // `mcp-release` is refused before forwarding so `releaseState` commits
+    // `releasing`; after the Spring restart the retry resolves and completes
+    // the original `${configurationId}:release` on the original generation,
+    // exits the stdio server once, and clears the storage holder.
+    @Test
+    @Timeout(600)
+    void springRestartDuringReleaseBeforeDrainedCompletesOnceOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        String configurationId = before.path("configurationId").asText();
+        String releaseId = configurationId + ":release";
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+
+        refuseNextControl("mcp-release");
+        HttpResponse<String> refused = rawLifecycle(session, closeId,
+                claimGeneration, "settle_resources");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(503);
+        assertThat(json.readTree(refused.body()).path("code").asText())
+                .isEqualTo("workspace_lifecycle_resources_unsettled");
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("release must stay before drained when mcp-release fails")
+                .isEqualTo("releasing");
+        assertThat(controls("mcp-release")).singleElement().satisfies(call -> {
+            assertThat(call.operationId()).isEqualTo(releaseId);
+            assertThat(call.status()).isEqualTo(503);
+        });
+        assertThat(ownerReleaseCalls()).isEmpty();
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        restartSpring();
+        int restartSeq = proxySequence.get();
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("restarting Spring leaves the configuration releasing")
+                .isEqualTo("releasing");
+        assertThat(runtimeState(session)).isEqualTo(runtimeBefore);
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(fixtureEvents("mcp.exit")).isEmpty();
+
+        HttpResponse<String> settled = null;
+        for (int attempt = 0; attempt < 30 && settled == null; attempt++) {
+            HttpResponse<String> response = rawLifecycle(session, closeId,
+                    claimGeneration, "settle_resources");
+            if (response.statusCode() == 200) {
+                settled = response;
+                break;
+            }
+            String code = json.readTree(response.body()).path("code")
+                    .asText();
+            assertThat(code).as("settle: %s", response.body())
+                    .isIn("workspace_lifecycle_resources_unsettled",
+                            "hosted_turn_active");
+            Thread.sleep(1_000);
+        }
+        assertThat(settled)
+                .as("release settles after the pre-drained Spring restart")
+                .isNotNull();
+
+        List<ProxyCall> releases = controls("mcp-release");
+        assertThat(releases).hasSize(2);
+        assertThat(releases)
+                .allMatch(call -> releaseId.equals(call.operationId()));
+        assertThat(releases).extracting(ProxyCall::status)
+                .containsExactly(503, 200);
+        List<ProxyCall> afterRestart = proxyCalls.stream()
+                .filter(call -> call.seq() > restartSeq).toList();
+        ProxyCall retriedRelease = releases.getLast();
+        assertThat(afterRestart)
+                .as("retrying a releasing row checks status before resending")
+                .anySatisfy(call -> {
+                    assertThat(call.kind()).isEqualTo("mcp-status");
+                    assertThat(call.operationId()).isEqualTo(releaseId);
+                    assertThat(call.seq()).isLessThan(retriedRelease.seq());
+                });
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(200);
+        assertThat(controls("mcp-configure")).isEmpty();
+        assertThat(controls("mcp-invoke")).isEmpty();
+        JsonNode released = configuration(session.id());
+        assertThat(released.path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(released.path("run").path("runtime"))
+                .as("the retried release keeps the original generation")
+                .isEqualTo(identity);
+        assertThat(storageHolders(session)).isZero();
+        assertThat(runtimeState(session))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("session_state")).isEqualTo("RELEASED");
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+        ProcessHandle.of(fixturePid()).ifPresent(handle -> {
+            try {
+                handle.onExit().get(10, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                // The fixture records mcp.exit just before it exits.
+            }
+        });
+        assertThat(ProcessHandle.of(fixturePid()).map(
+                ProcessHandle::isAlive).orElse(false))
+                .as("the released stdio server is gone")
+                .isFalse();
+    }
+
+    // FG12c/d (issue #15750): SIGKILL the Harness after `drained` is committed
+    // and the first owner release is refused, while Spring and its embedded
+    // Broker stay up. The replacement Harness loads under the same lifecycle
+    // close claim and sends only the owner release: no acquire, no MCP
+    // control, and no second release dispatch.
+    @Test
+    @Timeout(600)
+    void harnessKillAfterDrainedResumesOwnerReleaseOnceOnMySql()
+            throws Exception {
+        SessionRef session = createSession();
+        baseline(session);
+        JsonNode before = configuration(session.id());
+        JsonNode identity = before.path("run").path("runtime");
+        assertThat(identity.isObject()).isTrue();
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id ="
+                + " ? AND session_id = ?", PROFILE, tenant, session.id());
+        OperationRecord close = admitClose(session);
+        String closeId = close.operationId();
+        long claimGeneration = close.claimGeneration();
+        driveLifecycle(session, closeId, claimGeneration, "effects");
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE"
+                + " tenant_id = ? AND harness_session_id = ? AND"
+                + " operation_id = ?", tenant, session.id(), closeId);
+        driveLifecycle(session, closeId, claimGeneration,
+                "prepare_resources");
+
+        refuseNextOwnerRelease();
+        HttpResponse<String> refused = rawLifecycle(session, closeId,
+                claimGeneration, "settle_resources");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(503);
+        assertThat(json.readTree(refused.body()).path("code").asText())
+                .isEqualTo("workspace_lifecycle_resources_unsettled");
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(503);
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("the drain receipt is committed before the owner release")
+                .isEqualTo("drained");
+        assertThat(storageHolders(session)).isEqualTo(1);
+        List<Map<String, Object>> runtimeBefore = runtimeState(session);
+        assertThat(runtimeBefore).extracting(row -> row.get("session_state"))
+                .containsExactly("READY");
+        assertThat(controls("mcp-release")).hasSize(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+
+        killHarness();
+        int killSeq = proxySequence.get();
+        assertThat(configuration(session.id()).path("releaseState").asText())
+                .as("killing the Harness leaves the record drained")
+                .isEqualTo("drained");
+        assertThat(storageHolders(session)).isEqualTo(1);
+        assertThat(runtimeState(session)).isEqualTo(runtimeBefore);
+
+        SessionRef reloaded = reload(session, closeId, claimGeneration);
+        HttpResponse<String> settled = null;
+        for (int attempt = 0; attempt < 30 && settled == null; attempt++) {
+            HttpResponse<String> response = rawLifecycle(reloaded, closeId,
+                    claimGeneration, "settle_resources");
+            if (response.statusCode() == 200) {
+                settled = response;
+                break;
+            }
+            String code = json.readTree(response.body()).path("code")
+                    .asText();
+            assertThat(code).as("settle: %s", response.body())
+                    .isIn("workspace_lifecycle_resources_unsettled",
+                            "hosted_turn_active");
+            Thread.sleep(1_000);
+        }
+        assertThat(settled)
+                .as("the replacement Harness finishes the owner release")
+                .isNotNull();
+
+        assertThat(proxyCalls.stream()
+                .filter(call -> call.seq() > killSeq).toList())
+                .as("after the kill the replacement sends only the owner"
+                        + " release: no acquire and no MCP control")
+                .singleElement()
+                .satisfies(call -> {
+                    assertThat(call.path()).endsWith(":release");
+                    assertThat(call.kind()).isNull();
+                    assertThat(call.status()).isEqualTo(200);
+                });
+        assertThat(ownerReleaseCalls()).extracting(ProxyCall::status)
+                .containsExactly(503, 200);
+        assertThat(storageHolders(session)).isZero();
+        JsonNode released = configuration(session.id());
+        assertThat(released.path("releaseState").asText())
+                .isEqualTo("released");
+        assertThat(released.path("run").path("runtime"))
+                .as("the replacement keeps the original generation")
+                .isEqualTo(identity);
+        assertThat(runtimeState(session))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.get("session_state")).isEqualTo("RELEASED");
+                    assertThat(row.get("binding_id"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_id"));
+                    assertThat(row.get("binding_generation"))
+                            .isEqualTo(runtimeBefore.getFirst()
+                                    .get("binding_generation"));
+                });
+        assertThat(controls("mcp-configure")).isEmpty();
+        assertThat(controls("mcp-invoke")).isEmpty();
+        assertThat(controls("mcp-release"))
+                .as("the release was dispatched once, before the kill")
+                .hasSize(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(fixtureEvents("mcp.exit")).hasSize(1);
+    }
+
     private void refuseNextOwnerRelease() {
         ownerReleaseRefuseArmed.set(true);
     }
@@ -1409,7 +1868,7 @@ class HostedMcpRestartFaultGatesIT {
                 + " AND s.runtime_generation = b.runtime_generation"
                 + " WHERE s.tenant_id = ? AND b.tenant_id = ? AND"
                 + " s.harness_session_id = ? AND"
-                + " s.execution_storage_key IS NOT NULL", Integer.class,
+                + " s.execution_storage_id IS NOT NULL", Integer.class,
                 tenant, tenant, session.id());
     }
 
@@ -1502,12 +1961,11 @@ class HostedMcpRestartFaultGatesIT {
     }
 
     private JsonNode published(String session, JsonNode ref) {
-        String scope = ManagedSessionStore.sessionScopeKey(tenant, session);
         String body = jdbc.queryForObject(
                 "SELECT CONVERT(inline_bytes USING utf8mb4) FROM ma_resource"
-                        + " WHERE session_scope_key = ? AND resource_id = ?"
+                        + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
                         + " AND tenant_id = ? AND session_id = ?",
-                String.class, scope, ref.path("resourceId").asText(), tenant,
+                String.class, tenant, session, ref.path("resourceId").asText(), tenant,
                 session);
         assertThat(body).as("published response body").isNotBlank();
         try {
@@ -1764,6 +2222,11 @@ class HostedMcpRestartFaultGatesIT {
     private SessionRef reload(SessionRef session, String lifecycleOperation,
             long claimGeneration) throws Exception {
         startHarness();
+        return load(session, lifecycleOperation, claimGeneration);
+    }
+
+    private SessionRef load(SessionRef session, String lifecycleOperation,
+            long claimGeneration) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sessionScope", "thread");
         body.put("toolProfile", PROFILE);
@@ -1860,7 +2323,7 @@ class HostedMcpRestartFaultGatesIT {
     private void startSpring() {
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(
                 ManagedAgentServerApplication.class)
-                .run("--server.address=127.0.0.1", "--server.port=" + port,
+                .run(withParking("--server.address=127.0.0.1", "--server.port=" + port,
                         "--spring.datasource.url="
                                 + System.getProperty("mysql.url"),
                         "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
@@ -1880,8 +2343,6 @@ class HostedMcpRestartFaultGatesIT {
                         "--qwen.managed-agent.harness.capability-digest="
                                 + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
-                        "--qwen.managed-agent.runtime-broker.port="
-                                + brokerPort,
                         "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                         "--qwen.managed-agent.runtime-broker.durable-local-process=true",
                         "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -1900,7 +2361,7 @@ class HostedMcpRestartFaultGatesIT {
                                 + tenant,
                         "--qwen.managed-agent.runtime-broker.workspace-mounts[0].storage-id=storage",
                         "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root="
-                                + workspace.getParent());
+                                + workspace.getParent()));
         jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
         store = spring.getBean(ManagedAgentStore.class);
         // The storage registration and the Workspace rows are durable, so a
@@ -1923,6 +2384,17 @@ class HostedMcpRestartFaultGatesIT {
                 + " workspace_id, actor_id, role) VALUES (?, 'workspace',"
                 + " ?, 'OPERATOR')", tenant,
                 "actor".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String[] withParking(String... arguments) {
+        if (parkingIdle == null) {
+            return arguments;
+        }
+        List<String> all = new java.util.ArrayList<>(List.of(arguments));
+        all.add("--qwen.managed-agent.runtime-broker.mcp-parking.enabled=true");
+        all.add("--qwen.managed-agent.runtime-broker.mcp-parking.idle-duration=" + parkingIdle);
+        all.add("--qwen.managed-agent.runtime-broker.mcp-parking.scan-delay=200ms");
+        return all.toArray(String[]::new);
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {
@@ -2163,6 +2635,9 @@ class HostedMcpRestartFaultGatesIT {
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_HOSTED_LIFECYCLE_V2_PROFILES", PROFILE,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        if (parkingIdle != null) {
+            env.put("QWEN_E2E_IDLE_SUSPEND_MS", "3000");
+        }
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH",
                 "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
                 "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
@@ -2294,6 +2769,6 @@ class HostedMcpRestartFaultGatesIT {
     private void probePorts() {
         port = reservePort();
         harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
     }
 }

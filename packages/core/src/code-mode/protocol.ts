@@ -22,12 +22,15 @@ export interface CodeModeContentItem {
 
 export interface ExecuteMessage {
   type: 'execute';
+  persistent?: boolean;
   source: string;
   tools: Array<{
     name: string;
     jsName: string;
     description: string;
     deferred: boolean;
+    signature: string;
+    parametersJsonSchema: unknown;
   }>;
   timeoutMs: number;
   maxOutputChars: number;
@@ -53,8 +56,14 @@ export interface ToolCallMessage {
   args: Record<string, unknown>;
 }
 
+export interface ToolCallBatchMessage {
+  type: 'tool_call_batch';
+  calls: Array<Omit<ToolCallMessage, 'type'>>;
+}
+
 export interface CompleteMessage {
   type: 'complete';
+  bindingNames?: string;
   output: string;
   value?: unknown;
   content?: CodeModeContentItem[];
@@ -62,12 +71,18 @@ export interface CompleteMessage {
 
 export interface ErrorMessage {
   type: 'error';
+  bindingNames?: string;
+  reset?: boolean;
   error: string;
   output?: string;
   content?: CodeModeContentItem[];
 }
 
-export type HostMessage = ToolCallMessage | CompleteMessage | ErrorMessage;
+export type HostMessage =
+  | ToolCallMessage
+  | ToolCallBatchMessage
+  | CompleteMessage
+  | ErrorMessage;
 
 function hasBoundedImageContent(message: ParentMessage | HostMessage): boolean {
   if (message.type !== 'tool_result') return false;
@@ -102,16 +117,47 @@ function hasBoundedImageContent(message: ParentMessage | HostMessage): boolean {
 }
 
 function maxFrameBytes(message: ParentMessage | HostMessage): number {
-  if (message.type === 'complete' || message.type === 'error') {
+  // Large tool catalogs share the absolute frame cap; model source retains its own limit.
+  if (
+    message.type === 'execute' &&
+    typeof message.source === 'string' &&
+    message.source.length <= CODE_MODE_MAX_SOURCE_CHARS &&
+    Array.isArray(message.tools)
+  ) {
+    return CODE_MODE_MAX_FRAME_BYTES;
+  }
+  if (
+    message.type === 'complete' ||
+    message.type === 'error' ||
+    message.type === 'tool_call_batch'
+  ) {
     return CODE_MODE_MAX_FRAME_BYTES;
   }
   if (hasBoundedImageContent(message)) return CODE_MODE_MAX_FRAME_BYTES;
   return CODE_MODE_MAX_CONTROL_FRAME_BYTES;
 }
 
+function exceedsFrameLimit(
+  message: ParentMessage | HostMessage,
+  byteLength: number,
+): boolean {
+  if (message.type === 'tool_call_batch') {
+    return (
+      byteLength > CODE_MODE_MAX_FRAME_BYTES ||
+      !Array.isArray(message.calls) ||
+      message.calls.some(
+        (call) =>
+          Buffer.byteLength(JSON.stringify({ type: 'tool_call', ...call })) >
+          CODE_MODE_MAX_CONTROL_FRAME_BYTES,
+      )
+    );
+  }
+  return byteLength > maxFrameBytes(message);
+}
+
 export function encodeFrame(message: ParentMessage | HostMessage): Buffer {
   const body = Buffer.from(JSON.stringify(message));
-  if (body.byteLength > maxFrameBytes(message)) {
+  if (exceedsFrameLimit(message, body.byteLength)) {
     throw new Error('Code mode protocol frame exceeds the size limit.');
   }
   const frame = Buffer.allocUnsafe(body.byteLength + 4);
@@ -135,7 +181,7 @@ export class FrameDecoder<T> {
       const body = this.buffer.subarray(4, length + 4);
       this.buffer = this.buffer.subarray(length + 4);
       const message = JSON.parse(body.toString('utf8')) as T;
-      if (length > maxFrameBytes(message as ParentMessage | HostMessage)) {
+      if (exceedsFrameLimit(message as ParentMessage | HostMessage, length)) {
         throw new Error('Code mode protocol frame exceeds the size limit.');
       }
       messages.push(message);

@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -180,7 +180,7 @@ for (const target of ['draft', 'session'] as const) {
   });
 }
 
-test('hides the empty no-workspace group while keeping New session available @smoke', async ({
+test('hides the empty no-workspace group while keeping New session available', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -219,7 +219,7 @@ function standaloneCreates(
 }
 
 for (const entry of ['composer', 'sidebar'] as const) {
-  test(`lists a new standalone session before its first turn finishes from the ${entry} @smoke`, async ({
+  test(`lists a new standalone session before its first turn finishes from the ${entry}`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario({
@@ -268,8 +268,11 @@ for (const entry of ['composer', 'sidebar'] as const) {
       (request) => request.path === `/session/${sessionId}/prompt`,
     );
     await expect(
-      page.getByRole('button', { name: 'esc to cancel' }),
+      page.locator('[data-web-shell-composer-submit]'),
     ).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toHaveAccessibleName('esc to cancel');
     await expect(
       group.locator('[data-web-shell-session-title]', {
         hasText: 'Standalone 2',
@@ -371,9 +374,10 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
     daemon,
     (request) => request.path === `/session/${sessionId}/prompt`,
   );
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'esc to cancel' }),
-  ).toBeVisible();
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   expect(
     daemon.requests.filter(
       (request) =>
@@ -382,7 +386,7 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
   ).toHaveLength(standaloneReadsBeforeCreate);
 });
 
-test('keeps workspace navigation reachable inside a standalone chat @smoke', async ({
+test('keeps workspace navigation reachable inside a standalone chat', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -410,7 +414,10 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   await workspaceRow.hover();
   await workspaceRow
     .locator('..')
-    .getByRole('button', { name: 'New session', exact: true })
+    .getByRole('button', {
+      name: `New session: ${WORKSPACE_CWD.split('/').at(-1)}`,
+      exact: true,
+    })
     .click();
 
   await fillComposer(page, 'Back to the workspace');
@@ -423,7 +430,7 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   expect(requestBody(create)['cwd']).toBe(WORKSPACE_CWD);
 });
 
-test('hides the standalone entry point without the capability @smoke', async ({
+test('hides the standalone entry point without the capability', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -449,7 +456,7 @@ test('hides the standalone entry point without the capability @smoke', async ({
 });
 
 for (const isArchived of [false, true]) {
-  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried @smoke`, async ({
+  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario({
@@ -531,9 +538,13 @@ for (const isArchived of [false, true]) {
   });
 }
 
-test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
+test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently', async ({
   page,
 }, testInfo) => {
+  // Four full app boots against the Vite dev server (initial load plus three
+  // reloads) can exceed the default 60s timeout on a loaded CI host even when
+  // every assertion passes.
+  test.setTimeout(120_000);
   const sessionId = '33333333-3333-4333-8333-333333333333';
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -571,11 +582,13 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await expect(row).toBeVisible();
 
   await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toHaveCount(0);
   await projects.click();
+  await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
@@ -585,11 +598,11 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
   const searchDialog = page.getByRole('dialog', {
-    name: 'Search sessions',
+    name: 'Command palette',
     exact: true,
   });
   await searchDialog
-    .getByRole('textbox', { name: 'Search sessions', exact: true })
+    .getByRole('textbox', { name: 'Command palette', exact: true })
     .fill('Independent');
   const searchResult = searchDialog
     .getByRole('option')
@@ -613,7 +626,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   );
 });
 
-test('no-workspace category matches peer header geometry and expansion affordances @smoke', async ({
+test('no-workspace category matches peer header geometry and expansion affordances', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -693,7 +706,7 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('standalone Recents keeps lifecycle actions on exact standalone routes @smoke', async ({
+test('standalone Recents keeps lifecycle actions on exact standalone routes', async ({
   page,
 }, testInfo) => {
   const currentSessionId = '11111111-1111-4111-8111-111111111111';
@@ -747,7 +760,6 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes @smo
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page
     .getByRole('navigation', { name: 'Settings' })

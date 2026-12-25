@@ -108,21 +108,21 @@ public final class ToolExecutionRecord {
             Instant dispatchLeaseUntil, long dispatchGeneration, long version,
             Instant settledAt, Instant abandonedAt, String lossEvidenceId,
             Long authorizedDispatchGeneration, Long authorizedBindingVersion) {
-        this.executionCallId = BrokerValues.requireId(executionCallId,
+        this.executionCallId = BrokerValues.requireChildRunId(executionCallId,
                 "executionCallId");
         this.idempotencyKey = BrokerValues.requireId(idempotencyKey,
                 "idempotencyKey");
-        this.bindingId = BrokerValues.requireId(bindingId, "bindingId");
+        this.bindingId = BrokerValues.requireBindingId(bindingId, "bindingId");
         if (runtimeGeneration <= 0) {
             throw new IllegalArgumentException(
                     "runtimeGeneration must be positive");
         }
-        this.harnessSessionId = BrokerValues.requireId(harnessSessionId,
+        this.harnessSessionId = BrokerValues.requireHarnessSessionId(harnessSessionId,
                 "harnessSessionId");
-        this.runtimeSessionId = BrokerValues.requireId(runtimeSessionId,
+        this.runtimeSessionId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
         this.turnId = BrokerValues.requireId(turnId, "turnId");
-        this.toolCallId = BrokerValues.requireId(toolCallId, "toolCallId");
+        this.toolCallId = BrokerValues.requireToolCallId(toolCallId, "toolCallId");
         this.requestDigest = BrokerValues.requireId(requestDigest,
                 "requestDigest");
         if (reference == null || state == null) {
@@ -349,6 +349,22 @@ public final class ToolExecutionRecord {
                 authorizedDispatchGeneration, authorizedBindingVersion);
     }
 
+    /**
+     * Gives up an unknown outcome on evidence of the same Runtime generation: the process that ran the call and
+     * everything it started are gone, and the current process refuses the call.
+     */
+    public ToolExecutionRecord abandonFenced(String evidenceId, Instant time) {
+        if (state != State.UNKNOWN) {
+            throw new IllegalArgumentException("Only an UNKNOWN execution can be abandoned on a fence");
+        }
+        return new ToolExecutionRecord(executionCallId, idempotencyKey,
+                bindingId, runtimeGeneration, harnessSessionId, runtimeSessionId,
+                turnId, toolCallId, requestDigest, reference, State.ABANDONED,
+                null, null, lastSequence, cancelRequested, dispatchOwner,
+                dispatchLeaseUntil, dispatchGeneration, version, null,
+                time, evidenceId, authorizedDispatchGeneration, authorizedBindingVersion);
+    }
+
     public boolean isSettled() {
         return state == State.SETTLED;
     }
@@ -412,19 +428,20 @@ public final class ToolExecutionRecord {
                 dispatchGeneration, version, completionTime);
     }
 
-    public ToolExecutionRecord withMeasurements(Map<String, Object> metadata) {
+    public ToolExecutionRecord withMeasurements(RuntimeToolMeasurements.Metadata metadata) {
         if (!isSettled() || !RuntimeToolMeasurements.selected(reference) || result == null) {
             throw new IllegalStateException(
                     "Only a measured settled execution accepts observations");
         }
         if (result.containsKey(RuntimeToolMeasurements.FIELD)) {
-            if (!BrokerValues.sameJsonMap(RuntimeToolMeasurements.metadata(result), metadata)) {
+            if (!BrokerValues.sameJsonMap(RuntimeToolMeasurements.metadata(result).wireValue(),
+                    metadata.wireValue())) {
                 throw new IllegalArgumentException("Measured result metadata conflicts");
             }
             return this;
         }
-        Map<String, Object> enriched = new java.util.LinkedHashMap<>(result);
-        enriched.put(RuntimeToolMeasurements.FIELD, metadata);
+        Map<String, Object> enriched = new LinkedHashMap<>(result);
+        enriched.put(RuntimeToolMeasurements.FIELD, metadata.wireValue());
         return withResult(enriched, lastSequence, settledAt);
     }
 

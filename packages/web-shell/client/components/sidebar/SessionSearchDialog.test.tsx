@@ -13,6 +13,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { isEditableTarget } from '../../utils/dom';
 import { DialogShell } from '../dialogs/DialogShell';
+import { clearPaletteStore } from './command-palette-frecency';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useSessionSearch } from './use-session-search';
 
@@ -64,6 +65,7 @@ async function key(key: string, options: KeyboardEventInit = {}) {
     dispatched = new KeyboardEvent('keydown', {
       key,
       bubbles: true,
+      composed: true,
       cancelable: true,
       ...options,
     });
@@ -104,6 +106,9 @@ beforeEach(() => {
     loading: false,
     failed: false,
     retry: vi.fn(),
+    progress: undefined,
+    stopped: false,
+    stop: vi.fn(),
   };
   vi.mocked(useSessionSearch).mockImplementation(() => search);
   props = {
@@ -129,6 +134,7 @@ afterEach(async () => {
   container.remove();
   portal.remove();
   trigger.remove();
+  clearPaletteStore();
   vi.clearAllMocks();
 });
 
@@ -201,6 +207,159 @@ it('closes with Escape and restores focus to the search trigger', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+it('does not write session selections into command frecency', async () => {
+  await render({ commandPalette: { commands: [] } });
+  const sessionRow = portal.querySelector<HTMLElement>('[role="option"]')!;
+  await act(async () => sessionRow.click());
+  expect(props.onSelect).toHaveBeenCalledOnce();
+  const raw = window.localStorage.getItem(
+    'qwen-web-shell:command-palette-frecency:v1',
+  );
+  expect(raw ?? '').not.toContain('session:');
+});
+
+it('does not restore the trigger when a palette command takes over focus', async () => {
+  const onRunCommand = vi.fn();
+  await render({
+    commandPalette: {
+      commands: [
+        {
+          name: 'theme',
+          description: 'Switch the theme',
+          argumentHint: 'light|dark',
+        },
+      ],
+      onRunCommand,
+    },
+  });
+  await type('/theme');
+  await key('Enter');
+  expect(onRunCommand).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'theme' }),
+    'insert',
+  );
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+it('does not restore the trigger after opening a setting target', async () => {
+  const onOpenSettingTarget = vi.fn();
+  const fontSizeSetting = {
+    key: 'ui.fontSize',
+    category: 'UI',
+    type: 'number',
+    label: 'Font size',
+    description: 'Base font size',
+    default: 14,
+    values: { effective: 14 },
+    requiresRestart: false,
+    writableScopes: ['workspace', 'user'],
+  } as unknown as NonNullable<
+    NonNullable<Props['commandPalette']>['workspaceSettings']
+  >[number];
+  await render({
+    commandPalette: {
+      workspaceSettings: [fontSizeSetting],
+      settingsAvailable: true,
+      workspaceSettingsWritable: true,
+      onOpenSettingTarget,
+    },
+  });
+  await type('Font size');
+  const row = portal.querySelector<HTMLElement>(
+    '[data-palette-item-id="setting:ui.fontSize"]',
+  );
+  expect(row).not.toBeNull();
+  await act(async () => row!.click());
+  expect(onOpenSettingTarget).toHaveBeenCalledOnce();
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+it('returns focus to the search input after keyboard-activating a filter tab', async () => {
+  const onRunCommand = vi.fn();
+  const originalScroll = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  try {
+    await render({
+      commandPalette: {
+        commands: [
+          { name: 'agents', description: 'List agents', autoSubmit: true },
+          {
+            name: 'theme',
+            description: 'Switch the theme',
+            argumentHint: 'light|dark',
+          },
+        ],
+        onRunCommand,
+      },
+    });
+    await type('/');
+    scrolled.length = 0;
+    const tab = portal.querySelector<HTMLButtonElement>(
+      '[data-palette-filter="commands"]',
+    )!;
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+    await act(async () => tab.click());
+    expect(document.activeElement).toBe(input());
+    const activeAfterFilter = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeAfterFilter).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(activeAfterFilter);
+    await key('ArrowDown');
+    const activeAfterArrow = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeAfterArrow?.getAttribute('data-palette-item-id')).toBe(
+      'command:theme',
+    );
+    expect(scrolled.at(-1)).toBe(activeAfterArrow);
+    await key('Enter');
+    expect(onRunCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'theme' }),
+      'insert',
+    );
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+  }
+});
+
+it('keeps clamped selection sticky across list shrink and regrow', async () => {
+  await render();
+  await key('ArrowDown');
+  const activeIndex = () =>
+    Array.from(portal.querySelectorAll('[role="option"]')).findIndex(
+      (el) => el.getAttribute('aria-selected') === 'true',
+    );
+  expect(activeIndex()).toBe(1);
+
+  search = { ...search, entries: [search.entries[0]] };
+  await render();
+  expect(activeIndex()).toBe(0);
+
+  search = {
+    ...search,
+    entries: [
+      search.entries[0],
+      {
+        session: { sessionId: 'same', displayName: 'Second chat' },
+        workspaceCwd: '/b',
+      },
+    ],
+  };
+  await render();
+  expect(activeIndex()).toBe(0);
+});
+
 it('carries the markers that keep the mobile drawer from swallowing gestures', async () => {
   await render();
   const panel = portal.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -241,6 +400,98 @@ it.each([
   },
 );
 
+it('marks the primary workspace current when the selected workspace is omitted and switches with undefined', async () => {
+  const onSelectWorkspace = vi.fn();
+  props.workspaces = [
+    { cwd: '/repo-a', displayName: 'Repo A', primary: true },
+    { cwd: '/repo-b', displayName: 'Repo B', primary: false },
+  ];
+  await render({
+    commandPalette: { onSelectWorkspace },
+  });
+  await type('Repo');
+  const primary = portal.querySelector<HTMLElement>(
+    '[data-palette-item-id="action:switch-workspace:/repo-a"]',
+  );
+  const secondary = portal.querySelector<HTMLElement>(
+    '[data-palette-item-id="action:switch-workspace:/repo-b"]',
+  );
+  expect(primary?.textContent).toContain('Current workspace');
+  expect(secondary?.textContent).not.toContain('Current workspace');
+  await act(async () => primary!.click());
+  expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith(undefined);
+});
+
+it('marks no workspace current when workspace context is explicitly absent', async () => {
+  props.workspaces = [
+    { cwd: '/repo-a', displayName: 'Repo A', primary: true },
+    { cwd: '/repo-b', displayName: 'Repo B', primary: false },
+  ];
+  await render({
+    commandPalette: {
+      onSelectWorkspace: vi.fn(),
+      selectedWorkspaceCwd: null,
+    },
+  });
+  await type('Repo');
+  const rows = portal.querySelectorAll(
+    '[data-palette-item-id^="action:switch-workspace:"]',
+  );
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.textContent).not.toContain('Current workspace');
+  }
+});
+
+it('keeps the pinned item selected when pinning reorders the list', async () => {
+  const actionMocks: Record<string, ReturnType<typeof vi.fn>> = {
+    'action:open-skills': vi.fn(),
+    'action:open-scheduled-tasks': vi.fn(),
+    'action:open-event-inbox': vi.fn(),
+    'action:open-token-usage': vi.fn(),
+  };
+  await render({
+    commandPalette: {
+      onNewSession: vi.fn(() => true),
+      onOpenSkills: actionMocks['action:open-skills'],
+      onOpenScheduledTasks: actionMocks['action:open-scheduled-tasks'],
+      onOpenEventInbox: actionMocks['action:open-event-inbox'],
+      onOpenTokenUsage: actionMocks['action:open-token-usage'],
+    },
+  });
+  const rows = () =>
+    Array.from(portal.querySelectorAll<HTMLElement>('[role="option"]'));
+  const target = rows()[2];
+  const targetId = target.getAttribute('data-palette-item-id')!;
+  const targetAction = actionMocks[targetId];
+  expect(targetAction).toBeDefined();
+  await act(async () => {
+    const event = new MouseEvent('pointermove', { bubbles: true });
+    Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+    target.dispatchEvent(event);
+  });
+  expect(target.getAttribute('aria-selected')).toBe('true');
+
+  const pin = target.querySelector<HTMLButtonElement>('[data-palette-pin]')!;
+  await act(async () => {
+    const event = new MouseEvent('pointermove', { bubbles: true });
+    Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+    pin.dispatchEvent(event);
+  });
+  await act(async () => pin.click());
+  expect(
+    portal
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.getAttribute('data-palette-item-id'),
+  ).toBe(targetId);
+
+  await key('Enter');
+  expect(targetAction).toHaveBeenCalledOnce();
+  for (const [id, mock] of Object.entries(actionMocks)) {
+    if (id !== targetId) expect(mock).not.toHaveBeenCalled();
+  }
+});
+
 it('resets the highlight to the first result when the query changes', async () => {
   await render();
   await key('ArrowDown');
@@ -253,6 +504,26 @@ it('resets the highlight to the first result when the query changes', async () =
   rows = Array.from(portal.querySelectorAll<HTMLElement>('[role="option"]'));
   expect(rows[0].getAttribute('aria-selected')).toBe('true');
   expect(rows[1].getAttribute('aria-selected')).toBe('false');
+});
+
+it('re-scrolls the active option after a query change keeps index 0', async () => {
+  const original = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  try {
+    await render();
+    scrolled.length = 0;
+    await type('chat');
+    const active = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(active).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(active);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
 });
 
 it('suppresses the resting row hover tint while navigating by keyboard', async () => {
@@ -349,6 +620,7 @@ it('shows loading before the empty result and lets users retry partial failures'
   const retry = Array.from(portal.querySelectorAll('button')).find(
     (button) => button.textContent === 'Try again',
   )!;
+  expect(retry.closest('[role="listbox"]')).toBeNull();
   await act(async () => retry.click());
   expect(search.retry).toHaveBeenCalledOnce();
   expect(props.onClose).not.toHaveBeenCalled();
@@ -376,4 +648,211 @@ it('forwards queries to custom content without taking over its selection', async
   expect(input().hasAttribute('aria-activedescendant')).toBe(false);
   await key('Enter');
   expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+it('marks the desktop keyboard-shortcut footer for touch hiding via CSS', async () => {
+  await render();
+  const shortcuts = portal.querySelector<HTMLElement>(
+    '[data-web-shell-search-shortcuts]',
+  );
+  expect(shortcuts).not.toBeNull();
+  expect(shortcuts?.className).toContain('searchDialogKeyboardHints');
+});
+
+it('keeps the progress row visible after hits arrive and offers Stop', async () => {
+  search = {
+    ...search,
+    loading: true,
+    progress: {
+      stage: 'content',
+      completedWorkspaces: 1,
+      totalWorkspaces: 3,
+      activeWorkspace: '/b',
+      scannedFiles: 40,
+      totalFiles: 200,
+      timedOutWorkspaces: [],
+      truncatedWorkspaces: [],
+    },
+  };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  const status = portal.querySelector(
+    '[role="region"][aria-label="Searching conversations"]',
+  )!;
+  expect(status.textContent).toContain('Searching conversations');
+  expect(status.textContent).toContain('1/3 workspaces');
+  expect(status.textContent).toContain('Beta');
+  expect(status.textContent).toContain('40/200 files');
+  // Hits are already on screen; the row must not disappear with the spinner.
+  expect(portal.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+  const stop = [...status.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Stop',
+  )!;
+  await act(async () => stop.click());
+  expect(search.stop).toHaveBeenCalledOnce();
+});
+
+it('shows a partial-result notice with retry when a workspace timed out, and hides the 200-file notice when uncapped', async () => {
+  search = {
+    ...search,
+    progress: {
+      stage: 'content',
+      completedWorkspaces: 2,
+      totalWorkspaces: 2,
+      timedOutWorkspaces: ['/b'],
+      truncatedWorkspaces: [],
+    },
+  };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).toContain(
+    'Some workspaces timed out, so their results are partial.',
+  );
+  expect(portal.textContent).not.toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+});
+
+it('shows the 200-file cap notice only when at least one workspace was truncated', async () => {
+  const progress = {
+    stage: 'content' as const,
+    completedWorkspaces: 2,
+    totalWorkspaces: 2,
+    timedOutWorkspaces: [],
+    truncatedWorkspaces: ['/a'],
+  };
+  search = { ...search, progress };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+
+  // Same query, cap no longer reported: the notice must key on the truncation
+  // list alone, not on the query being non-empty.
+  search = { ...search, progress: { ...progress, truncatedWorkspaces: [] } };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).not.toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+});
+
+it('switches the workspace scope and forwards it to the hook', async () => {
+  await render({ client: fakeClient });
+  const group = portal.querySelector('[role="group"]')!;
+  expect(group.closest('[role="listbox"]')).toBeNull();
+  const buttons = [...group.querySelectorAll('button')];
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    'All workspaces',
+    'Current workspace',
+  ]);
+  expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
+  buttons[1]!.focus();
+  expect(document.activeElement).toBe(buttons[1]);
+  await act(async () => buttons[1]!.click());
+  expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(input());
+  expect(vi.mocked(useSessionSearch).mock.lastCall?.[0].scope).toBe('current');
+});
+
+it('re-scrolls the active option after a scope change keeps index 0', async () => {
+  const original = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  try {
+    await render({ client: fakeClient });
+    scrolled.length = 0;
+    const group = portal.querySelector('[role="group"]')!;
+    const buttons = [...group.querySelectorAll('button')];
+    buttons[1]!.focus();
+    await act(async () => buttons[1]!.click());
+    const active = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(active).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(active);
+
+    scrolled.length = 0;
+    buttons[1]!.focus();
+    await act(async () => buttons[1]!.click());
+    const activeAfterReselect = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeAfterReselect).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(activeAfterReselect);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
+it('scrolls the active option inside a shadow-root portal', async () => {
+  const originalScroll = Element.prototype.scrollIntoView;
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+    scrolled.push(this);
+  });
+  const oldPortal = portal;
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const shadowPortal = document.createElement('div');
+  shadow.append(shadowPortal);
+  document.body.append(host);
+  portal = shadowPortal;
+  try {
+    await render({
+      commandPalette: {
+        commands: [
+          { name: 'agents', description: 'List agents', autoSubmit: true },
+          { name: 'theme', description: 'Switch the theme' },
+        ],
+      },
+    });
+    scrolled.length = 0;
+    await key('ArrowDown');
+    const active = shadowPortal.querySelector<HTMLElement>(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(active).not.toBeNull();
+    expect(document.getElementById(active!.id)).toBeNull();
+    expect(scrolled.at(-1)).toBe(active);
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+    portal = oldPortal;
+    host.remove();
+  }
+});
+
+it('resolves the streaming capability from capabilityFeatures and respects an explicit override', async () => {
+  await render({
+    client: fakeClient,
+    capabilityFeatures: ['session_search_stream'],
+  });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(true);
+
+  await render({ client: fakeClient, capabilityFeatures: ['session_archive'] });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+
+  await render({ client: fakeClient });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+
+  await render({
+    client: fakeClient,
+    capabilityFeatures: ['session_search_stream'],
+    streamingSupported: false,
+  });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
 });

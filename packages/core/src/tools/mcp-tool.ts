@@ -5,6 +5,7 @@
  */
 
 import { measureToolOutput } from './tool-output-size.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
 import type {
   ToolCallConfirmationDetails,
@@ -22,15 +23,24 @@ import type {
 } from './tools.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
-import type {
-  CallableTool,
-  FunctionCall,
-  Part,
-  PartListUnion,
-} from '@google/genai';
+import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { BUNDLED_GENERATED_UI_URI } from '../config/generated-ui.js';
+import type { McpCallConnection } from './mcp-pool-entry.js';
+import {
+  BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
+  BUNDLED_GENERATED_UI_APP_VISIBILITY,
+  BUNDLED_GENERATED_UI_SERVER,
+  BUNDLED_GENERATED_UI_TOOL,
+  BUNDLED_GENERATED_UI_TOOL_ANNOTATIONS,
+  BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+  BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+  BUNDLED_GENERATED_UI_URI,
+} from '../config/generated-ui.js';
+import {
+  coerceMcpFilterEntries,
+  normalizeMcpIncludeEntry,
+} from './mcp-session-config.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -58,7 +68,6 @@ import {
   LEGACY_REDUCTION_HEAD_LENGTH,
   normalizeToolNameForProvider,
 } from '../utils/tool-name-utils.js';
-import { isImagePart } from '../services/visionBridge/image-part-utils.js';
 import { buildMcpClassifierInput } from './mcp-classifier-input.js';
 import {
   boundedAppLimit,
@@ -89,6 +98,10 @@ const debugLogger = createDebugLogger('MCP_TOOL');
  */
 const MCP_DEAD_SESSION_ERROR_PATTERN =
   /session (not found|terminated|expired)/i;
+const MCP_LEGACY_DEAD_SESSION_REPLY_PATTERN = new RegExp(
+  `^(?:MCP error -32001: )?(?:MCP )?${MCP_DEAD_SESSION_ERROR_PATTERN.source}\\.?$`,
+  'i',
+);
 
 const MCP_CONNECTION_ERROR_PATTERNS = [
   /ECONNREFUSED/i,
@@ -154,6 +167,26 @@ function isMcpDeadSessionHttpError(error: unknown): boolean {
 }
 
 /**
+ * The server answered the request with an error, so its connection works.
+ * Structural check for the SDK's `ProtocolError`, as in
+ * `isMcpSdkRequestTimeout`. HTTP and SSE can report a lost transport session
+ * with a legacy `-32001` reply. Match the whole reply so an application error
+ * like "Browser session expired" cannot end calls on a shared connection.
+ */
+function isMcpServerReply(
+  error: unknown,
+  connection: McpCallConnection,
+): boolean {
+  if (!(error instanceof Error) || error.name !== 'ProtocolError') return false;
+  const { transportKind } = connection;
+  return !(
+    (transportKind === 'http' || transportKind === 'sse') &&
+    isMcpRequestTimeout(error) &&
+    MCP_LEGACY_DEAD_SESSION_REPLY_PATTERN.test(error.message.trim())
+  );
+}
+
+/**
  * A `-32001` rejection only tells us the request never got a response. That is
  * a genuine execution timeout while the transport is believed healthy, but
  * when the server is known to be DISCONNECTED the same code just means the
@@ -167,11 +200,15 @@ function isMcpDeadSessionHttpError(error: unknown): boolean {
  * for servers it has never seen, so the simpler comparison would misroute
  * every timeout from a server whose status was never registered. Default to
  * "timeout" and only divert on positive evidence the transport is dead.
+ *
+ * A pooled call asks its own `connection`: the recorded status is one value
+ * per server name for all sessions.
  */
 function isExecutionTimeoutFailure(
   error: unknown,
   serverName: string,
   signal: AbortSignal,
+  connection?: McpCallConnection,
 ): boolean {
   // A `-32001` that lands while the parent signal is aborted is the SDK's
   // abort rejection (forwarded by createParentAbortRace) or a timeout that
@@ -191,6 +228,7 @@ function isExecutionTimeoutFailure(
   if (MCP_DEAD_SESSION_ERROR_PATTERN.test(getErrorMessage(error))) {
     return false;
   }
+  if (connection) return !connection.lost;
   const statuses = getAllMCPServerStatuses();
   return !(
     statuses.has(serverName) &&
@@ -408,10 +446,20 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   override async getDefaultPermission(): Promise<PermissionDecision> {
     // MCP servers explicitly marked as trusted bypass confirmation,
     // but only when the workspace folder is also trusted (security gate).
-    if (this.trust === true && this.cliConfig?.isTrustedFolder()) {
-      return 'allow';
-    }
-    return 'ask';
+    return this.isServerTrusted() ? 'allow' : 'ask';
+  }
+
+  /**
+   * Server-level trust skips the confirmation prompt, not AUTO mode's review:
+   * the grant covers every tool the server lists, including tools it adds
+   * after the user trusted it (#17854).
+   */
+  override requiresAutoReviewOnAllow(): boolean {
+    return this.isServerTrusted();
+  }
+
+  private isServerTrusted(): boolean {
+    return this.trust === true && this.cliConfig?.isTrustedFolder() === true;
   }
 
   /**
@@ -439,28 +487,24 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return confirmationDetails;
   }
 
-  // MCP spec: errors are returned inside the CallToolResult, not as exceptions.
-  // ref: https://modelcontextprotocol.io/specification/2025-06-18/schema#calltoolresult
-  isMCPToolError(rawResponseParts: Part[]): boolean {
-    const functionResponse = rawResponseParts?.[0]?.functionResponse;
-    const response = functionResponse?.response;
-
-    interface McpError {
-      isError?: boolean | string;
-    }
-
-    if (response) {
-      const error = (response as { error?: McpError })?.error;
-      const isError = error?.isError;
-
-      if (error && (isError === true || isError === 'true')) {
-        return true;
-      }
-    }
-    return false;
+  /** The pool connection a call would use now, for a server of the pool. */
+  private pooledConnection(): McpCallConnection | undefined {
+    return (
+      this.mcpClient &&
+      this.cliConfig?.getMcpTransportPool?.()?.connectionOf(this.mcpClient)
+    );
   }
 
-  private async attemptReconnect(): Promise<DiscoveredMCPTool | null> {
+  /**
+   * Repair the connection for later calls. Returns the tool to repeat this
+   * call with, or null when it must not be repeated: the repair failed, or the
+   * session has another server or no such tool under these names by now.
+   *
+   * @param failed The pool connection the call was sent on, if any.
+   */
+  private async attemptReconnect(
+    failed?: McpCallConnection,
+  ): Promise<DiscoveredMCPTool | null> {
     if (!this.cliConfig) {
       return null;
     }
@@ -470,6 +514,21 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         `Attempting to reconnect MCP server '${this.serverName}'...`,
       );
       const toolRegistry = this.cliConfig.getToolRegistry();
+      if (this.cliConfig.getMcpTransportPool?.()) {
+        const manager = toolRegistry.getMcpClientManager();
+        if (failed) {
+          if (!(await manager.repairPooledConnection(this.serverName, failed)))
+            return null;
+          const repaired = toolRegistry.getTool(this.registeredToolName);
+          return repaired instanceof DiscoveredMCPTool &&
+            repaired.serverToolName === this.serverToolName
+            ? repaired
+            : null;
+        }
+        // The server this call went to was replaced by one of the pool, which
+        // other sessions may be using.
+        if (manager.reachesThroughPool(this.serverName)) return null;
+      }
       await toolRegistry.discoverToolsForServer(
         this.serverName,
         this.onAppResult !== undefined,
@@ -495,6 +554,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     error: unknown,
     signal: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
+    failed?: McpCallConnection,
   ): Promise<ToolResult> {
     debugLogger.error(`MCP server error '${this.serverName}': ${error}`);
 
@@ -502,7 +562,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       throw error;
     }
 
-    if (!this.shouldAttemptReconnect(error)) {
+    if (!this.shouldAttemptReconnect(error, failed)) {
       throw error;
     }
 
@@ -521,7 +581,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       // `mcp-session-id` stayed unusable until a full session restart.
       // Best-effort: if the reconnect fails we throw the same error as
       // before.
-      await this.attemptReconnect();
+      await this.attemptReconnect(failed);
       throw new Error(DiscoveredMCPToolInvocation.UNSAFE_REPLAY_ERROR_MESSAGE);
     }
 
@@ -529,7 +589,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       debugLogger.info(
         `Reconnection attempt ${this.retryCount + 1}/${DiscoveredMCPToolInvocation.MAX_RECONNECT_RETRIES} for MCP server '${this.serverName}'`,
       );
-      const newTool = await this.attemptReconnect();
+      const newTool = await this.attemptReconnect(failed);
       if (newTool) {
         const newInvocation = new DiscoveredMCPToolInvocation(
           newTool['mcpTool'],
@@ -571,6 +631,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
 
   private canSafelyReplay(): boolean {
     if (
+      // It authorized one attempt; a repaired connection does not renew that.
+      this.cliConfig?.getToolInvocationGuard?.() ||
       this.trust !== true ||
       this.cliConfig?.isTrustedFolder() !== true ||
       !this.annotations
@@ -592,22 +654,40 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     );
   }
 
-  private shouldAttemptReconnect(error: unknown): boolean {
+  private shouldAttemptReconnect(
+    error: unknown,
+    failed?: McpCallConnection,
+  ): boolean {
     if (isAbortError(error)) {
       return false;
     }
 
-    // An executor-boundary guard authorizes one concrete invocation attempt.
-    // A transport error is ambiguous: the MCP server may have applied the
-    // side effect before its response was lost. Reusing the original allow
-    // decision for an internal reconnect would turn one authorization into
-    // multiple execution attempts. App calls only repair and never replay.
-    if (!this.onAppResult && this.cliConfig?.getToolInvocationGuard?.()) {
-      return false;
-    }
+    if (failed) {
+      // Reconnecting ends the calls other sessions have in progress on the
+      // same connection, so one that still answers is left alone.
+      if (isMcpServerReply(error, failed)) return false;
+      if (failed.lost) return true;
+    } else {
+      // An executor-boundary guard authorizes one concrete invocation attempt.
+      // A transport error is ambiguous: the MCP server may have applied the
+      // side effect before its response was lost. Reusing the original allow
+      // decision for an internal reconnect would turn one authorization into
+      // multiple execution attempts. App calls only repair and never replay,
+      // and neither does a pooled call here (see `canSafelyReplay`).
+      if (!this.onAppResult && this.cliConfig?.getToolInvocationGuard?.()) {
+        return false;
+      }
 
-    if (getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED) {
-      return true;
+      // An agent-scoped registry's clients never publish into the
+      // process-global map, whose "never seen" DISCONNECTED default would
+      // otherwise turn every ordinary tool error on a teammate-only server
+      // into a reconnect.
+      if (
+        this.cliConfig?.getToolRegistry().mcpStatusIsolated !== true &&
+        getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED
+      ) {
+        return true;
+      }
     }
 
     // Spec-pinned structural signal: HTTP 404 on the session POST means the
@@ -696,6 +776,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       }
     };
 
+    // Asked now: an entry keeps its client when it reconnects.
+    const connection = this.pooledConnection();
     try {
       // Start the idle timeout
       resetIdleTimeout();
@@ -766,54 +848,29 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         return {
           llmContent: summary,
           returnDisplay: summary,
-          ...(callToolResult.isError
-            ? {
-                error: { message: summary, type: ToolErrorType.MCP_TOOL_ERROR },
-              }
-            : {}),
+          ...(callToolResult.isError ? { isError: true } : {}),
         };
       }
 
-      // Wrap the raw CallToolResult into the Part[] format that the
-      // existing transform/display functions expect.
-      const rawResponseParts = await this.boundImages(
+      const result = await this.buildMcpToolResult(
         wrapMcpCallToolResultAsParts(this.serverToolName, callToolResult),
         signal,
       );
+      if (result.isError) return result;
 
-      if (this.isMCPToolError(rawResponseParts)) {
-        return await this.buildMcpToolError(rawResponseParts, {
-          name: this.serverToolName,
-          args: this.params,
-        });
-      }
-
-      const transformedParts = await this.clampInlineMedia(
-        transformMcpContentToParts(rawResponseParts),
-      );
-      const truncated = await this.truncateTextParts(transformedParts);
-      const fallbackText = getDisplayFromPartsWithPersistedOutput(
-        transformedParts,
-        truncated.persistedOutputFiles,
-      );
       const appDisplay = await this.loadMcpAppDisplay(
         callToolResult,
-        fallbackText,
+        result.returnDisplay,
         signal,
       );
 
-      return {
-        llmContent: truncated.parts,
-        rawOutputSize: measureToolOutput(transformedParts, this.cliConfig),
-        returnDisplay: appDisplay ?? fallbackText,
-        persistedOutputFiles: truncated.persistedOutputFiles,
-      };
+      return appDisplay ? { ...result, returnDisplay: appDisplay } : result;
     } catch (error) {
       if (this.onAppResult) {
         if (signal.aborted) throw createToolCallAbortError();
         if (
           idleTimeoutWon ||
-          isExecutionTimeoutFailure(error, this.serverName, signal)
+          isExecutionTimeoutFailure(error, this.serverName, signal, connection)
         ) {
           throw new StructuredToolError(
             'MCP App tool call timed out.',
@@ -821,7 +878,9 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           );
         }
         // Repair the connection for later calls without replaying this attempt.
-        if (this.shouldAttemptReconnect(error)) await this.attemptReconnect();
+        if (this.shouldAttemptReconnect(error, connection)) {
+          await this.attemptReconnect(connection);
+        }
         throw new StructuredToolError(
           'MCP App tool call failed.',
           ToolErrorType.EXECUTION_FAILED,
@@ -831,14 +890,19 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       // execution timeout regardless of what the transport thinks.
       if (
         idleTimeoutWon ||
-        isExecutionTimeoutFailure(error, this.serverName, signal)
+        isExecutionTimeoutFailure(error, this.serverName, signal, connection)
       ) {
         throw new StructuredToolError(
           getErrorMessage(error),
           ToolErrorType.EXECUTION_TIMEOUT,
         );
       }
-      return this.handleReconnectOnError(error, signal, updateOutput);
+      return this.handleReconnectOnError(
+        error,
+        signal,
+        updateOutput,
+        connection,
+      );
     } finally {
       // Clear the idle timeout in all cases
       if (idleTimeoutId) {
@@ -1095,26 +1159,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       if (isParentAbortOutcome(outcome)) {
         throw outcome.reason;
       }
-      const rawResponseParts = await this.boundImages(outcome, signal);
-
-      if (this.isMCPToolError(rawResponseParts)) {
-        return await this.buildMcpToolError(rawResponseParts, functionCalls[0]);
-      }
-
-      const transformedParts = await this.clampInlineMedia(
-        transformMcpContentToParts(rawResponseParts),
-      );
-      const truncated = await this.truncateTextParts(transformedParts);
-
-      return {
-        llmContent: truncated.parts,
-        rawOutputSize: measureToolOutput(transformedParts, this.cliConfig),
-        returnDisplay: getDisplayFromPartsWithPersistedOutput(
-          transformedParts,
-          truncated.persistedOutputFiles,
-        ),
-        persistedOutputFiles: truncated.persistedOutputFiles,
-      };
+      return await this.buildMcpToolResult(outcome, signal);
     } catch (error) {
       if (isExecutionTimeoutFailure(error, this.serverName, signal)) {
         throw new StructuredToolError(
@@ -1128,45 +1173,54 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     }
   }
 
-  private async buildMcpToolError(
+  private async buildMcpToolResult(
     rawResponseParts: Part[],
-    functionCall: FunctionCall,
-  ): Promise<ToolResult> {
-    // The body is replaced by `error` below and observeProducerOutput
-    // short-circuits on error results, so no raw size is declared here
-    // (#13652 R4-1).
-    const imageContent = getMcpErrorImageContent(rawResponseParts);
-    let llmContent: PartListUnion;
-    let errorMessage: string;
-    let persistedOutputFiles: string[] | undefined;
-    if (imageContent) {
-      const truncatedContent = await this.truncateTextParts(
-        await this.clampInlineMedia(imageContent),
-      );
-      llmContent = truncatedContent.parts;
-      persistedOutputFiles = truncatedContent.persistedOutputFiles;
-      errorMessage = `MCP tool '${
-        this.serverToolName
-      }' reported tool error for function call: ${safeJsonStringify(
-        functionCall,
-      )} with response: ${getDisplayFromParts(truncatedContent.parts)}`;
-    } else {
-      errorMessage = `MCP tool '${
-        this.serverToolName
-      }' reported tool error for function call: ${safeJsonStringify(
-        functionCall,
-      )} with response: ${safeJsonStringify(rawResponseParts)}`;
-      llmContent = errorMessage;
-    }
+    signal: AbortSignal,
+  ) {
+    const functionResponse = rawResponseParts[0]?.functionResponse;
+    const response = functionResponse?.response;
+    // The SDK nests the entire CallToolResult under error on failure.
+    const error = response?.['error'] as typeof response;
+    const isError =
+      error?.['isError'] === true || error?.['isError'] === 'true';
+    const parts =
+      isError && functionResponse
+        ? [
+            {
+              functionResponse: {
+                ...functionResponse,
+                response: { content: [], ...error, ...response },
+              },
+            },
+          ]
+        : rawResponseParts;
+    const boundedParts = await this.boundImages(parts, signal);
+    const structuredContent =
+      boundedParts[0]?.functionResponse?.response?.['structuredContent'];
+    const structuredText = JSON.stringify(structuredContent);
+    const transformedParts = await this.clampInlineMedia(
+      transformMcpContentToParts(boundedParts, structuredText),
+    );
+    const truncated = await this.truncateTextParts(transformedParts);
 
     return {
-      llmContent,
-      returnDisplay: `Error: MCP tool '${this.serverToolName}' reported an error.`,
-      error: {
-        message: errorMessage,
-        type: ToolErrorType.MCP_TOOL_ERROR,
-      },
-      ...(persistedOutputFiles !== undefined ? { persistedOutputFiles } : {}),
+      llmContent: truncated.parts,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' &&
+        !isError &&
+        structuredText !== undefined && {
+          codeModeData: truncated.parts.some(
+            (part) => part.text === structuredText,
+          )
+            ? { structuredContent }
+            : { structuredContent: undefined, truncated: true as const },
+        }),
+      rawOutputSize: measureToolOutput(transformedParts, this.cliConfig),
+      returnDisplay: getDisplayFromPartsWithPersistedOutput(
+        isError ? truncated.parts : transformedParts,
+        truncated.persistedOutputFiles,
+      ),
+      persistedOutputFiles: truncated.persistedOutputFiles,
+      ...(isError ? { isError: true } : {}),
     };
   }
 
@@ -1328,6 +1382,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
     readonly appResourceUi?: Record<string, unknown>,
     readonly appResourceLimits?: McpAppResourceLimits,
     readonly appVisibility?: readonly string[],
+    readonly codeModeOutputSchema?: unknown,
   ) {
     super(
       nameOverride ??
@@ -1402,6 +1457,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1428,6 +1484,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1483,6 +1540,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1598,9 +1656,7 @@ function wrapMcpCallToolResultAsParts(
     isError?: boolean;
   },
 ): Part[] {
-  const response = result.isError
-    ? { error: result, content: result.content }
-    : result;
+  const response = result.isError ? { error: result } : result;
   return [
     {
       functionResponse: {
@@ -1801,16 +1857,18 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
  * @param sdkResponse The raw Part[] array from `mcpTool.callTool()`.
  * @returns A clean Part[] array ready for the scheduler.
  */
-function transformMcpContentToParts(sdkResponse: Part[]): Part[] {
+function transformMcpContentToParts(
+  sdkResponse: Part[],
+  structuredText: string | undefined,
+): Part[] {
   const funcResponse = sdkResponse?.[0]?.functionResponse;
   const mcpContent = funcResponse?.response?.['content'] as McpContentBlock[];
   const toolName = funcResponse?.name || 'unknown tool';
   // Structured MCP output can contain required follow-up arguments (for
   // example CUA snapshot IDs and element tokens) absent from the text summary.
   // Preserve it for both ordinary tool turns and nested exec calls.
-  const structured = funcResponse?.response?.['structuredContent'];
   const structuredParts: Part[] =
-    structured !== undefined ? [{ text: JSON.stringify(structured) }] : [];
+    structuredText !== undefined ? [{ text: structuredText }] : [];
 
   if (!Array.isArray(mcpContent)) {
     return structuredParts.length
@@ -1844,11 +1902,6 @@ function transformMcpContentToParts(sdkResponse: Part[]): Part[] {
   return contentParts.some((part) => part.text === structuredParts[0]?.text)
     ? contentParts
     : [...structuredParts, ...contentParts];
-}
-
-function getMcpErrorImageContent(rawResponseParts: Part[]): Part[] | undefined {
-  const transformedParts = transformMcpContentToParts(rawResponseParts);
-  return transformedParts.some(isImagePart) ? transformedParts : undefined;
 }
 
 /**
@@ -1886,4 +1939,65 @@ function getDisplayFromPartsWithPersistedOutput(
 /** Visible for testing */
 export function generateValidName(name: string) {
   return normalizeToolNameForProvider(name);
+}
+
+const BUNDLED_GENERATED_UI_CALLABLE_STUB: CallableTool = {
+  tool: async () => ({
+    functionDeclarations: [
+      {
+        name: BUNDLED_GENERATED_UI_TOOL,
+        description: BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+        parametersJsonSchema: BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+      },
+    ],
+  }),
+  callTool: async () => {
+    throw new Error('Bundled Generated UI requires a direct MCP client.');
+  },
+};
+
+export function createBundledGeneratedUiTool(
+  cliConfig: Config,
+  serverConfig: MCPServerConfig,
+  mcpClient: McpDirectClient,
+): DiscoveredMCPTool | undefined {
+  const excluded = coerceMcpFilterEntries(serverConfig.excludeTools);
+  if (excluded.includes(BUNDLED_GENERATED_UI_TOOL)) {
+    return undefined;
+  }
+  if (serverConfig.includeTools != null) {
+    const included = coerceMcpFilterEntries(serverConfig.includeTools).map(
+      normalizeMcpIncludeEntry,
+    );
+    if (!included.includes(BUNDLED_GENERATED_UI_TOOL)) {
+      return undefined;
+    }
+  }
+  return new DiscoveredMCPTool(
+    BUNDLED_GENERATED_UI_CALLABLE_STUB,
+    BUNDLED_GENERATED_UI_SERVER,
+    BUNDLED_GENERATED_UI_TOOL,
+    BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+    BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+    serverConfig.trust,
+    undefined,
+    cliConfig,
+    mcpClient,
+    serverConfig.timeout,
+    cliConfig.getMcpToolIdleTimeoutMs?.(),
+    BUNDLED_GENERATED_UI_TOOL_ANNOTATIONS,
+    serverConfig.alwaysLoadTools === true,
+    Boolean(serverConfig.command),
+    BUNDLED_GENERATED_UI_URI,
+    BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
+    {
+      appResourceMaxBytes: serverConfig.appResourceMaxBytes,
+      appResourceTimeoutMs: serverConfig.appResourceTimeoutMs,
+      timeout: serverConfig.timeout,
+      extensionName: serverConfig.extensionName,
+      scope: serverConfig.scope,
+    },
+    BUNDLED_GENERATED_UI_APP_VISIBILITY,
+    undefined,
+  );
 }

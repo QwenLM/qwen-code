@@ -1421,6 +1421,19 @@ describe('WorkflowRunRegistry', () => {
     });
   });
 
+  it('refreshes live status only for log events that request it', () => {
+    const { r, entry } = registered('wf_timeout_log');
+    const statusChange = vi.fn();
+    r.setStatusChangeCallback(statusChange);
+    r.onLogAppended(entry.runId, 'ordinary log', 1_000);
+    expect(statusChange).not.toHaveBeenCalled();
+
+    r.onLogAppended(entry.runId, 'Tool timed out', 1_001, true);
+    expect(statusChange).toHaveBeenCalledOnce();
+    expect(entry.recentLogs).toEqual(['ordinary log', 'Tool timed out']);
+    expect(entry.status).toBe('running');
+  });
+
   it('onLogAppended after a cancel transition still reaches both projections', () => {
     const { r, entry } = registered('wf_late_cancel_log');
     r.onLogAppended(entry.runId, 'early line', 1_000);
@@ -2447,6 +2460,32 @@ describe('WorkflowRunRegistry', () => {
       expect(r.hasRunningEntries()).toBe(false);
     },
   );
+
+  it('counts only background workflows for background-task summaries', () => {
+    const foreground = new WorkflowRunRegistry();
+    foreground.register(reg('wf_fg'));
+    expect(foreground.hasRunningEntries()).toBe(true);
+    expect(foreground.hasRunningBackgroundEntries()).toBe(false);
+    foreground.reserveStart('wf_fg_start', () => new AbortController());
+    expect(foreground.hasRunningBackgroundEntries()).toBe(false);
+
+    const r = new WorkflowRunRegistry();
+    r.register(reg('wf_bg', { isBackgrounded: true }));
+    r.register(reg('wf_paused', { isBackgrounded: true, status: 'paused' }));
+    expect(r.hasRunningBackgroundEntries()).toBe(true);
+    r.onDispatchStateChange('wf_bg', 'pausing');
+    expect(r.hasRunningBackgroundEntries()).toBe(true);
+    r.complete('wf_bg', null, 1_000);
+    expect(r.hasRunningBackgroundEntries()).toBe(false);
+
+    const starting = new WorkflowRunRegistry();
+    starting.reserveStart('wf_bg_start', () => new AbortController(), {
+      background: true,
+    });
+    expect(starting.hasRunningBackgroundEntries()).toBe(true);
+    starting.reserveStart('wf_fg_start', () => new AbortController());
+    expect(starting.listStartingBackgroundRunIds()).toEqual(['wf_bg_start']);
+  });
 
   // R12 (doudouOUC): a paused run has drained its dispatches and suspended its
   // watchdog; counting it would let a forgotten run block /clear and session

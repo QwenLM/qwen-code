@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { GoalSnapshotV2, GoalStatus } from '@qwen-code/sdk/daemon';
-import { Pause, Pencil, Play, Target, Trash2 } from 'lucide-react';
+import { GitBranch, Pause, Pencil, Play, Target, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatRuntime } from '../utils/formatRuntime';
 import { formatContextTokens } from '../utils/formatTokenCount';
@@ -25,6 +25,18 @@ export function goalStatusTone(
   return 'attention';
 }
 
+/**
+ * Whether a Goal is still a navigation aid: an absent or completed goal is
+ * hidden, matching the Goals listings' `complete` filter. The strip, the
+ * sidebar's reservation/marker decision and the marker's own guard all read
+ * this one predicate so the three surfaces cannot drift apart.
+ */
+export function hasVisibleGoal<T extends { status: GoalStatus }>(
+  goal: T | null | undefined,
+): goal is T {
+  return goal != null && goal.status !== 'complete';
+}
+
 export interface GoalStatusStripProps {
   snapshot: GoalSnapshotV2;
   busy?: boolean;
@@ -35,6 +47,8 @@ export interface GoalStatusStripProps {
   /** Open the Goals page listing every goal. Absent on surfaces where that
    * page is unavailable — the affordance then does not render. */
   onOpenGoals?: () => void;
+  /** Open the right-hand Stage Progress panel when experimental.goalStages is enabled. */
+  onOpenStages?: () => void;
 }
 
 export function getGoalActiveTimeMs(
@@ -105,6 +119,7 @@ export function GoalStatusStrip({
   onResume,
   onClear,
   onOpenGoals,
+  onOpenStages,
 }: GoalStatusStripProps) {
   const { t } = useI18n();
   const goal = snapshot.goal;
@@ -116,7 +131,7 @@ export function GoalStatusStrip({
     return () => window.clearInterval(id);
   }, [goal?.status]);
 
-  if (!goal || goal.status === 'complete') return null;
+  if (!hasVisibleGoal(goal)) return null;
 
   const canPause = goal.status === 'active';
   const canResume = canResumeGoal(goal);
@@ -171,6 +186,18 @@ export function GoalStatusStrip({
         ) : null}
       </div>
       <div className={styles.actions}>
+        {onOpenStages && (
+          <button
+            type="button"
+            className={`${styles.action} ${styles.goalsAction}`}
+            onClick={onOpenStages}
+            title={t('workflow.goal.openStages')}
+            aria-label={t('workflow.goal.openStages')}
+            data-testid="goal-open-stages"
+          >
+            <GitBranch size={16} aria-hidden="true" />
+          </button>
+        )}
         {onOpenGoals && (
           <button
             type="button"

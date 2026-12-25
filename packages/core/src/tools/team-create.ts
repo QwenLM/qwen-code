@@ -8,6 +8,7 @@
  * team_create tool — creates a new agent team.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolInvocation, ToolResult, TeamResultDisplay } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -177,13 +178,18 @@ class TeamCreateInvocation extends BaseToolInvocation<
       type: 'team_result',
       teamName,
       action: 'created',
+      createdAt: teamFile.createdAt,
     };
     const llmContent =
       `Team "${teamName}" created.` +
       (this.params.description
         ? ` Description: ${this.params.description}`
         : '');
-    return { llmContent, returnDisplay: display };
+    return {
+      ...codeModeFields(() => ({ team_name: teamName })),
+      llmContent,
+      returnDisplay: display,
+    };
   }
 }
 
@@ -191,6 +197,8 @@ export class TeamCreateTool extends BaseDeclarativeTool<
   TeamCreateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'team_name?: string; truncated?: boolean';
   static readonly Name = ToolNames.TEAM_CREATE;
 
   constructor(private config: Config) {

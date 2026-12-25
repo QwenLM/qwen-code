@@ -1,9 +1,10 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import { submitLocalCommand } from './visuals/harness';
 
 const EDITOR = '[data-web-shell-composer-editor] .cm-content';
 const paragraph = Array.from(
@@ -13,17 +14,19 @@ const paragraph = Array.from(
 ).join(' ');
 const history = [`Older prompt: ${paragraph}`, `Newest prompt: ${paragraph}`];
 
-async function openSession(page: Page, baseURL: string) {
+async function installHistoryDaemon(page: Page, baseURL: string) {
   await page.addInitScript((entries) => {
     localStorage.setItem('qwen-web-shell-history', JSON.stringify(entries));
   }, history);
-  const scenario = createWebShellDaemonScenario();
-  const daemon = await installMockDaemon(page, scenario, { baseURL });
-  await page.goto(`/session/${scenario.sessionId}`);
-  await daemon.sse.waitForConnection(scenario.sessionId);
-  await daemon.sendEvent(
-    replayCompleteEvent({ sessionId: scenario.sessionId }),
-  );
+  return installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+}
+
+async function openSession(page: Page, baseURL: string) {
+  const daemon = await installHistoryDaemon(page, baseURL);
+  const { sessionId } = daemon.scenario;
+  await page.goto(`/session/${sessionId}`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId }));
   const editor = page.locator(EDITOR);
   await expect(editor).toBeEditable();
   return editor;
@@ -71,7 +74,7 @@ for (const [name, draft] of [
   ['explicit multiline draft with wrapped lines', `${paragraph}\n${paragraph}`],
 ]) {
   for (const key of ['ArrowUp', 'ArrowDown']) {
-    test(`${key} moves within a wrapped ${name} without recalling history @smoke`, async ({
+    test(`${key} moves within a wrapped ${name} without recalling history`, async ({
       page,
       baseURL,
     }) => {
@@ -127,7 +130,7 @@ test('snaps to the edge before history and restores a wrapped draft after browsi
   expect(await caretOffset(editor)).toBe(paragraph.length);
 });
 
-test('a short single row still enters history immediately @smoke', async ({
+test('a short single row still enters history immediately', async ({
   page,
   baseURL,
 }) => {
@@ -137,6 +140,131 @@ test('a short single row still enters history immediately @smoke', async ({
   await expect(editor).toHaveText(history[1]!);
   await editor.press('ArrowDown');
   await expect(editor).toHaveText('short draft');
+});
+
+test('settings can turn off arrow-key prompt history across reloads', async ({
+  page,
+  baseURL,
+}) => {
+  const editor = await openSession(page, baseURL!);
+  const toggle = page.getByRole('switch', {
+    name: 'Recall history with arrow keys',
+    exact: true,
+  });
+  const openUiSettings = async () => {
+    await page
+      .getByRole('button', { name: 'Settings', exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole('navigation', { name: 'Settings' })
+      .getByRole('button', { name: /^UI/ })
+      .click();
+  };
+  const back = page.getByTestId('panel-back');
+
+  await editor.fill('short draft');
+  await editor.press('ArrowUp');
+  await expectText(editor, history[1]!);
+  await editor.press('ArrowUp');
+  await expectText(editor, history[0]!);
+
+  await openUiSettings();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await back.click();
+
+  await expectText(editor, 'short draft');
+  await editor.press('ArrowUp');
+  await expect(editor).toHaveText('short draft');
+  await editor.press('ArrowDown');
+  await expect(editor).toHaveText('short draft');
+
+  await editor.fill(paragraph);
+  await expectWrapped(editor);
+  await editor.press('ArrowUp');
+  expect(await caretOffset(editor)).toBeLessThan(paragraph.length);
+  await expectText(editor, paragraph);
+
+  await editor.press('Control+r');
+  const search = page.locator('[data-web-shell-composer-history-search]');
+  await search.fill('Older prompt:');
+  await search.press('Tab');
+  await expectText(editor, history[0]!);
+
+  await page.reload();
+  await editor.fill('short draft');
+  await editor.press('ArrowUp');
+  await expect(editor).toHaveText('short draft');
+  await openUiSettings();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await back.click();
+
+  await editor.press('ArrowUp');
+  await expectText(editor, history[1]!);
+  await editor.press('ArrowDown');
+  await expect(editor).toHaveText('short draft');
+});
+
+test('host can disable arrow-key history without changing the saved preference', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const daemon = await installHistoryDaemon(page, baseURL!);
+  const { sessionId } = daemon.scenario;
+  const editor = page.locator(EDITOR);
+  const openHost = async (disableArrowKeyHistory: boolean) => {
+    const params = new URLSearchParams({
+      sessionId,
+      disableArrowKeyHistory: String(disableArrowKeyHistory),
+    });
+    await page.goto(`/e2e/settings-harness.html?${params}`);
+    await daemon.sse.waitForConnection(sessionId);
+    await daemon.sendEvent(replayCompleteEvent({ sessionId }));
+    await expect(editor).toBeEditable();
+  };
+  const openUiSettings = async () => {
+    await submitLocalCommand(page, '/settings');
+    await page
+      .getByRole('navigation', { name: 'Settings' })
+      .getByRole('button', { name: /^UI/ })
+      .click();
+  };
+  const toggle = page.getByRole('switch', {
+    name: 'Recall history with arrow keys',
+    exact: true,
+  });
+
+  await openHost(false);
+  await openUiSettings();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+
+  await openHost(true);
+  await openUiSettings();
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeDisabled();
+  await expect(
+    page.getByText('The host app has turned off arrow-key history recall.'),
+  ).toBeVisible();
+  await page.getByTestId('panel-back').click();
+  await editor.fill('short draft');
+  await editor.press('ArrowUp');
+  await expect(editor).toHaveText('short draft');
+  await editor.press('ArrowDown');
+  await expect(editor).toHaveText('short draft');
+
+  await openHost(false);
+  await editor.fill('short draft');
+  await editor.press('ArrowUp');
+  await expect(editor).toHaveText('/settings');
 });
 
 for (const [name, draft, wrapped] of [
@@ -149,7 +277,7 @@ for (const [name, draft, wrapped] of [
     true,
   ],
 ] as const) {
-  test(`a ${name} draft reaches history and is restored @smoke`, async ({
+  test(`a ${name} draft reaches history and is restored`, async ({
     page,
     baseURL,
   }) => {
@@ -174,7 +302,7 @@ for (const [name, draft, wrapped] of [
 }
 
 for (const key of ['ArrowUp', 'ArrowDown']) {
-  test(`${key} moves inside an edited recalled entry instead of paging history @smoke`, async ({
+  test(`${key} moves inside an edited recalled entry instead of paging history`, async ({
     page,
     baseURL,
   }) => {
@@ -198,7 +326,7 @@ for (const key of ['ArrowUp', 'ArrowDown']) {
   });
 }
 
-test('active selections preserve both drafts and recalled history @smoke', async ({
+test('active selections preserve both drafts and recalled history', async ({
   page,
   baseURL,
 }) => {
@@ -220,7 +348,7 @@ for (const [recall, paged] of [
   ['search', true],
   ['panel', true],
 ] as const) {
-  test(`a ${recall} recall keeps wrapped text while arrows move inside it (paged: ${paged}) @smoke`, async ({
+  test(`a ${recall} recall keeps wrapped text while arrows move inside it (paged: ${paged})`, async ({
     page,
     baseURL,
   }) => {

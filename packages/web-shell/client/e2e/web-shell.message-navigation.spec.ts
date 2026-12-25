@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import { setupConversationSearch } from './utils/conversationSearchScenario';
 
 for (const theme of ['light', 'dark']) {
@@ -22,7 +22,7 @@ for (const theme of ['light', 'dark']) {
       );
       await expect(
         page.getByRole('button', {
-          name: /Search this conversation|搜索当前会话/,
+          name: /Search & outline|搜索与目录|Search this conversation|搜索当前会话/,
           exact: true,
         }),
       ).toHaveCount(0);
@@ -69,10 +69,7 @@ for (const theme of ['light', 'dark']) {
   }
 }
 
-test('does not navigate behind a covering panel @smoke', async ({
-  page,
-  baseURL,
-}) => {
+test('does not navigate behind a covering panel', async ({ page, baseURL }) => {
   await setupConversationSearch(page, baseURL, {
     history: true,
     externalNavigation: true,
@@ -99,7 +96,7 @@ test('does not navigate behind a covering panel @smoke', async ({
   expect(result).toEqual({ status: 'not_ready' });
 });
 
-test('closes conversation search when a host panel covers chat @smoke', async ({
+test('closes conversation search when a host panel covers chat', async ({
   page,
   baseURL,
 }) => {
@@ -109,10 +106,10 @@ test('closes conversation search when a host panel covers chat @smoke', async ({
     timeline: true,
   });
   await page
-    .getByRole('button', { name: 'Search this conversation', exact: true })
+    .getByRole('button', { name: 'Search & outline', exact: true })
     .click();
   const dialog = page.getByRole('dialog', {
-    name: 'Search this conversation',
+    name: 'Search & outline',
     exact: true,
   });
   await dialog.getByRole('combobox').fill('UNIQUE-NEEDLE');
