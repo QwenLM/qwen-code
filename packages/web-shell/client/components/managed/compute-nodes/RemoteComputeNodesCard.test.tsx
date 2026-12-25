@@ -421,6 +421,9 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
           expiresAt: Date.now() + 900_000,
         });
       }
+      if (path === '/v1/personal-workers/pairings/pair-200/node') {
+        return jsonResponse({ node: null });
+      }
       return jsonResponse({}, 404);
     });
 
@@ -671,6 +674,145 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(
       portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
     ).toBeNull();
+  });
+
+  it('keeps retry working after expiry when the last pairing query fails transiently', async () => {
+    vi.useFakeTimers();
+    let pairingChecks = 0;
+    let tokenCalls = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens')) {
+        tokenCalls += 1;
+        return jsonResponse({
+          pairingId: 'pair-expiry',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      }
+      if (path.endsWith('/pairings/pair-expiry/node')) {
+        pairingChecks += 1;
+        if (pairingChecks === 1) return jsonResponse({ node: null });
+        if (pairingChecks === 2) return jsonResponse({}, 503);
+        return jsonResponse({
+          node: makeNode({
+            nodeId: 'new-online',
+            status: 'ACTIVE',
+            online: true,
+            onlineState: 'ONLINE',
+            allowedRoots: ['/srv/new'],
+          }),
+        });
+      }
+      return jsonResponse({ workspaces: [] });
+    });
+    await renderWithShell(
+      <RemoteComputeNodesCard
+        request={request}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => findButtonByText(container, 'Pair device')!.click());
+    await act(async () =>
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/requested',
+      ),
+    );
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(portalRoot.textContent).toContain(
+      'Cannot check registration. Retry or close',
+    );
+    expect(findButtonByText(portalRoot, 'Retry')).toBeDefined();
+    expect(
+      portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
+    ).toBeNull();
+    await act(async () => {
+      findButtonByText(portalRoot, 'Retry')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+    expect(findButtonByText(portalRoot, 'Copy command')).toBeUndefined();
+    expect(tokenCalls).toBe(1);
+  });
+
+  it('times out a hung pairing status query and allows retry to continue polling', async () => {
+    vi.useFakeTimers();
+    let pairingChecks = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens')) {
+        return jsonResponse({
+          pairingId: 'pair-hang',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      if (path.endsWith('/pairings/pair-hang/node')) {
+        pairingChecks += 1;
+        if (pairingChecks <= 2) {
+          return jsonResponse({
+            node: makeNode({
+              nodeId: 'new-hang',
+              online: false,
+              onlineState: 'OFFLINE',
+            }),
+          });
+        }
+        if (pairingChecks === 3) return new Promise<Response>(() => {});
+        return jsonResponse({
+          node: makeNode({
+            nodeId: 'new-hang',
+            status: 'ACTIVE',
+            online: true,
+            onlineState: 'ONLINE',
+            allowedRoots: ['/srv/new'],
+          }),
+        });
+      }
+      return jsonResponse({ workspaces: [] });
+    });
+    await renderWithShell(
+      <RemoteComputeNodesCard
+        request={request}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => findButtonByText(container, 'Pair device')!.click());
+    await act(async () =>
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/requested',
+      ),
+    );
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(pairingChecks).toBe(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000);
+    });
+    expect(pairingChecks).toBe(3);
+    expect(portalRoot.textContent).toContain('Cannot check registration.');
+    expect(findButtonByText(portalRoot, 'Retry')).toBeDefined();
+    await act(async () => {
+      findButtonByText(portalRoot, 'Retry')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(pairingChecks).toBe(4);
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
   });
 
   it('probes a remote directory and materializes an external workspace from the node action', async () => {

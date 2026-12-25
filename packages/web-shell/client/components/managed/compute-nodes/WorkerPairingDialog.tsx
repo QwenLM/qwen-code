@@ -30,11 +30,15 @@ import {
 import {
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
+  isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
   type WorkerGatewayClient,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
+
+const PAIRING_STATUS_POLL_INTERVAL_MS = 2_500;
+const PAIRING_STATUS_REQUEST_TIMEOUT_MS = 10_000;
 
 function validGateway(value: string) {
   try {
@@ -74,6 +78,7 @@ export const WorkerPairingDialog = React.forwardRef<
   const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
   const [root, setRoot] = useState('');
   const [checkFailed, setCheckFailed] = useState(false);
+  const [pairingInvalid, setPairingInvalid] = useState(false);
   const [registered, setRegistered] = useState(false);
 
   const [userCodeInput, setUserCodeInput] = useState('');
@@ -95,7 +100,7 @@ export const WorkerPairingDialog = React.forwardRef<
   const [tokenCopied, flashTokenCopied] = useCopiedFlash();
   const [cmdCopied, flashCmdCopied] = useCopiedFlash();
   const enrollmentExpired =
-    enrollment !== null && nowMs >= enrollment.expiresAt;
+    enrollment !== null && (nowMs >= enrollment.expiresAt || pairingInvalid);
 
   useEffect(() => {
     if (!open) return;
@@ -108,13 +113,40 @@ export const WorkerPairingDialog = React.forwardRef<
   }, [open, enrollment, enrollmentExpired]);
 
   useEffect(() => {
-    if (!open || !enrollment || checkFailed || !onConnected) return;
+    if (!open || !enrollment || checkFailed || pairingInvalid || !onConnected) {
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
     const poll = async () => {
+      const requestController = new AbortController();
+      let rejectAborted: ((reason?: unknown) => void) | undefined;
+      const abortedPromise = new Promise<never>((_, reject) => {
+        rejectAborted = reject;
+      });
+      const abortRequest = () => {
+        requestController.abort();
+        rejectAborted?.(new Error('Worker pairing status request aborted'));
+      };
+      if (signal.aborted) {
+        abortRequest();
+      } else {
+        signal.addEventListener('abort', abortRequest, { once: true });
+      }
+      let timeoutId: number | undefined;
       try {
-        const node = await client.getPairingNode(enrollment.pairingId, signal);
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(() => {
+            requestController.abort();
+            reject(new Error('Worker pairing status request timed out'));
+          }, PAIRING_STATUS_REQUEST_TIMEOUT_MS);
+        });
+        const node = await Promise.race([
+          client.getPairingNode(enrollment.pairingId, requestController.signal),
+          timeoutPromise,
+          abortedPromise,
+        ]);
         if (signal.aborted || (!node && enrollmentExpired)) return;
         if (
           node?.online &&
@@ -126,9 +158,23 @@ export const WorkerPairingDialog = React.forwardRef<
           return;
         }
         if (node) setRegistered(true);
-        timer = window.setTimeout(() => void poll(), 2500);
-      } catch {
-        if (!signal.aborted) setCheckFailed(true);
+        timer = window.setTimeout(
+          () => void poll(),
+          PAIRING_STATUS_POLL_INTERVAL_MS,
+        );
+      } catch (error) {
+        if (signal.aborted) return;
+        if (
+          isWorkerGatewayClientError(error) &&
+          (error.status === 404 || error.status === 410)
+        ) {
+          setPairingInvalid(true);
+          return;
+        }
+        setCheckFailed(true);
+      } finally {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+        signal.removeEventListener('abort', abortRequest);
       }
     };
     void poll();
@@ -136,7 +182,15 @@ export const WorkerPairingDialog = React.forwardRef<
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [open, enrollment, enrollmentExpired, checkFailed, client, onConnected]);
+  }, [
+    open,
+    enrollment,
+    enrollmentExpired,
+    checkFailed,
+    pairingInvalid,
+    client,
+    onConnected,
+  ]);
 
   const handleCopy = useCallback(async (text: string, onFlash: () => void) => {
     try {
@@ -197,6 +251,7 @@ export const WorkerPairingDialog = React.forwardRef<
       return;
     }
     setCheckFailed(false);
+    setPairingInvalid(false);
     setRegistered(false);
     setEnrollBusy(true);
     setEnrollError(null);
@@ -475,10 +530,10 @@ export const WorkerPairingDialog = React.forwardRef<
                   </>
                 )}
                 <p role="status" className="text-sm">
-                  {enrollmentExpired && !registered
-                    ? copy.pairingExpired
-                    : checkFailed
-                      ? copy.checkFailed
+                  {checkFailed
+                    ? copy.checkFailed
+                    : enrollmentExpired && !registered
+                      ? copy.pairingExpired
                       : registered
                         ? copy.waitingForConnection
                         : copy.waitingForWorker}
@@ -492,7 +547,7 @@ export const WorkerPairingDialog = React.forwardRef<
                   >
                     {copy.editSettings}
                   </Button>
-                  {checkFailed && (!enrollmentExpired || registered) && (
+                  {checkFailed && (
                     <Button
                       type="button"
                       size="sm"
