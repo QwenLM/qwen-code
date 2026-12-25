@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { ShellTool } from './shell.js';
@@ -291,5 +292,31 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     registry.abortAll();
     await waitFor(() => readStatus(statusPath)['status'] === 'cancelled');
     expect(typeof readStatus(statusPath)['endTime']).toBe('string');
+  });
+
+  it('keeps subagent background shells on status-file guidance', async () => {
+    registry.setNotificationCallback(vi.fn());
+    await runWithAgentContext('general-purpose-child', async () => {
+      const result = await shellTool
+        .build({
+          command: `node -e "setTimeout(() => {}, 1500)"`,
+          is_background: true,
+        })
+        .execute(new AbortController().signal);
+      const text = String(result.llmContent);
+      const id = extractPath(text, 'id');
+      expect(text).toContain('Do not sleep or poll');
+      expect(text).toContain('Check the status file when needed');
+      expect(text).not.toMatch(/<task-notification>|task_stop/);
+      expect(readStatus(extractPath(text, 'status file'))['ownerAgentId']).toBe(
+        'general-purpose-child',
+      );
+      expect(
+        shellTool.validateToolParams({
+          command: `sleep 5 # intentional-sleep: wait for ${id}`,
+          is_background: false,
+        }),
+      ).toBeNull();
+    });
   });
 });

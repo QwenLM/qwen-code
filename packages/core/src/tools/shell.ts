@@ -12,8 +12,15 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
-import { goalTurnContext } from '../goals/goal-turn-context.js';
+import {
+  getCurrentAgentId,
+  isTopLevelSession,
+} from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import {
+  runningShellGuidance,
+  statusFileGuidance,
+} from './shell-background-guidance.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -146,35 +153,6 @@ function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
     : DEFAULT_SHELL_OUTPUT_THRESHOLD;
-}
-
-/**
- * Model-facing liveness guidance shared verbatim by both background
- * launch paths (`executeBackground` and the foreground→background
- * promote), so the two copies cannot drift (#7626).
- * Web Shell strips these lines and runningShellGuidance from task output.
- * Keep GUIDANCE_PATTERNS in backgroundShellMeta.ts in sync when rewording.
- */
-function statusFileGuidance(config: Config, statusPath: string): string {
-  return [
-    `status file: ${statusPath}`,
-    'The status file reports running|completed|failed|cancelled. Do NOT infer liveness from the output file: programs often block-buffer stdout, so an empty file is normal (for live output, use `python -u` or `stdbuf -oL`).',
-    config.isInteractive()
-      ? 'To inspect: /tasks or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter).'
-      : 'To inspect: read the output file after completion or on request.',
-  ].join('\n');
-}
-
-function runningShellGuidance(config: Config, id: string): string {
-  const stop = `To stop the now-background process: \`task_stop({ task_id: '${id}' })\`.`;
-  if (!config.getBackgroundShellRegistry().hasNotificationCallback) {
-    return `Do not sleep or poll for ${id}. Check the status file when needed.\n${stop}`;
-  }
-  const next =
-    goalTurnContext.getStore() && config.isInteractive()
-      ? `If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${id}" and a reason. A plain reply triggers another Goal turn. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.`
-      : 'If you have no independent work left, tell the user what is running and end your turn.';
-  return `A <task-notification> for ${id} will arrive automatically on exit. Do not sleep or poll.\n${next}\n${stop}`;
 }
 
 /**
@@ -2574,11 +2552,13 @@ function detectBlockedSleepPatternDetails(
           ' for longer waits.',
       };
     }
-    const registry = config?.getBackgroundShellRegistry();
-    const runningShellId = reason
-      .split(/[^\w-]+/)
-      .find((id) => registry?.get(id)?.status === 'running');
-    if (runningShellId) return { description, isStandalone, runningShellId };
+    if (isTopLevelSession()) {
+      const registry = config?.getBackgroundShellRegistry();
+      const runningShellId = reason
+        .split(/[^\w-]+/)
+        .find((id) => registry?.get(id)?.status === 'running');
+      if (runningShellId) return { description, isStandalone, runningShellId };
+    }
     debugLogger.debug('intentional sleep allowed', {
       durationSeconds: secs,
       reason,
@@ -5020,6 +5000,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
+    const ownerAgentId = getCurrentAgentId();
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5031,6 +5012,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...(ownerAgentId ? { ownerAgentId } : {}),
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5379,6 +5361,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     });
 
     const startTime = Date.now();
+    const ownerAgentId = getCurrentAgentId();
     const registration: ShellTaskRegistration = {
       shellId,
       command: processedCommand,
@@ -5386,6 +5369,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...(ownerAgentId ? { ownerAgentId } : {}),
       cwd,
       status: 'running',
       startTime,

@@ -302,7 +302,14 @@ import {
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
-import { reportInterruptedShells } from './session/interrupted-shells.js';
+import {
+  collectInterruptedShells,
+  type InterruptedShellNotice,
+} from './session/interrupted-shells.js';
+import {
+  appendReplayUpdatesWithinLimits,
+  restoreBackgroundAgentsOnResume,
+} from './acp-agent-load-replay.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
@@ -1350,36 +1357,6 @@ function assertLoadResponseFitsFrame(
   if (frameBytes > limit) {
     throw new HistoryReplayLimitError(sessionId, 'bytes', frameBytes, limit);
   }
-}
-
-/**
- * Append the Goal updates a load publishes after its replayed page, unless
- * that would take the page over the limits it was cut to. Returns whether
- * they were appended: a page already at a limit ships without them rather
- * than failing the load, and the caller delivers them another way.
- */
-function appendGoalUpdatesWithinLimits(
-  sessionId: string,
-  envelope: BridgeLoadReplayEnvelope,
-  goalUpdates: readonly SessionUpdate[],
-  maxBytes: number = LOAD_REPLAY_MAX_BYTES,
-): boolean {
-  if (goalUpdates.length === 0) return true;
-  const withGoal = {
-    ...envelope,
-    updates: [...envelope.updates, ...goalUpdates],
-  };
-  try {
-    validateLoadReplayEnvelope(sessionId, withGoal, maxBytes);
-  } catch (error) {
-    if (!(error instanceof HistoryReplayLimitError)) throw error;
-    debugLogger.debug(
-      `Kept ${goalUpdates.length} Goal update(s) off a full replay page: ${error.message}`,
-    );
-    return false;
-  }
-  envelope.updates = withGoal.updates;
-  return true;
 }
 
 function replayGoalBootstrap(
@@ -6783,7 +6760,7 @@ class QwenAgent implements Agent {
             degradeReplayEnvelopeAppHtml(envelope, maxReplayBytes);
             validateLoadReplayEnvelope(sessionId, envelope, maxReplayBytes);
             // The card is presentation: a full page simply goes without it.
-            appendGoalUpdatesWithinLimits(
+            appendReplayUpdatesWithinLimits(
               sessionId,
               envelope,
               renderGoalUpdates(),
@@ -6917,6 +6894,8 @@ class QwenAgent implements Agent {
       let recoveredGoalPublicationKey: string | undefined;
       let suppressedRecoveredGoalId: string | undefined;
       let streamGoalUpdates: SessionUpdate[] = [];
+      let interruptedShellNotices: InterruptedShellNotice[] = [];
+      let interruptedShellNoticesInReplay = false;
       let response: LoadSessionResponse | undefined;
       const buildResponse = () =>
         profiler.timeSync('response_build', () => {
@@ -7061,7 +7040,7 @@ class QwenAgent implements Agent {
                   v: LOAD_REPLAY_VERSION,
                   updates: [],
                 };
-                const appended = appendGoalUpdatesWithinLimits(
+                const appended = appendReplayUpdatesWithinLimits(
                   sessionId,
                   replayEnvelope,
                   rendered.updates,
@@ -7073,6 +7052,20 @@ class QwenAgent implements Agent {
                 // sends it. The publication key is primed either way, so
                 // the subscription does not publish the same state twice.
                 if (!appended) streamGoalUpdates = rendered.updates;
+              }
+              interruptedShellNotices = await collectInterruptedShells(config);
+              if (interruptedShellNotices.length > 0) {
+                replayEnvelope ??= {
+                  v: LOAD_REPLAY_VERSION,
+                  updates: [],
+                };
+                interruptedShellNoticesInReplay =
+                  appendReplayUpdatesWithinLimits(
+                    sessionId,
+                    replayEnvelope,
+                    interruptedShellNotices.map((notice) => notice.update),
+                    maxReplayBytes,
+                  );
               }
               if (replayEnvelope) {
                 const staged = await buildLoadReplayMetaWithStaging(
@@ -7157,9 +7150,15 @@ class QwenAgent implements Agent {
                 if (!provisionalStandalone && !suppressWorktreeContextRestore) {
                   await this.#restoreWorktreeOnResume(config, createdSession);
                 }
-                await this.#restoreBackgroundAgentsOnResume(
+                await restoreBackgroundAgentsOnResume(
                   config,
                   createdSession,
+                  bulkReplay
+                    ? {
+                        interruptedShells: interruptedShellNotices,
+                        deliveredInReplay: interruptedShellNoticesInReplay,
+                      }
+                    : undefined,
                 );
               });
             },
@@ -7462,10 +7461,7 @@ class QwenAgent implements Agent {
                 if (!provisionalStandalone && !suppressWorktreeContextRestore) {
                   await this.#restoreWorktreeOnResume(config, createdSession);
                 }
-                await this.#restoreBackgroundAgentsOnResume(
-                  config,
-                  createdSession,
-                );
+                await restoreBackgroundAgentsOnResume(config, createdSession);
               });
             },
           }),
@@ -7539,16 +7535,6 @@ class QwenAgent implements Agent {
     } catch (error) {
       debugLogger.warn(`ACP worktree restore failed: ${error}`);
     }
-  }
-
-  async #restoreBackgroundAgentsOnResume(
-    config: Config,
-    session: Session,
-  ): Promise<void> {
-    await reportInterruptedShells(config, session);
-    await config.loadPausedBackgroundAgents(config.getSessionId());
-    session.pendingRecoveredAgentsNotice =
-      config.consumePendingRecoveredAgentsNotice();
   }
 
   async unstable_deleteSession(

@@ -7,25 +7,47 @@
 import { lstat, opendir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  getAgentMetaPath,
+  readAgentMeta,
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { readEvictedShellTaskFromDisk } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { Session } from './Session.js';
 
 const logger = createDebugLogger('ACP_SHELL_RESTORE');
 const SHELL_TOOL_NAME = 'run_shell_command';
+const AGENT_TOOL_NAME = 'agent';
+const TOOL_CALL_TOOL_NAME = 'tool_call';
+
+function isAgentFunctionCall(functionCall: {
+  name?: unknown;
+  args?: unknown;
+  arguments?: unknown;
+}): boolean {
+  if (functionCall.name === AGENT_TOOL_NAME) return true;
+  if (functionCall.name !== TOOL_CALL_TOOL_NAME) return false;
+  const raw = functionCall.args ?? functionCall.arguments;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  return (raw as { name?: unknown }).name === AGENT_TOOL_NAME;
+}
 
 function launchedShellIdFromDisplay(display: unknown): string | undefined {
   let text: string | undefined;
   if (typeof display === 'string') {
     text = display;
-  } else if (
-    display &&
-    typeof display === 'object' &&
-    'text' in display &&
-    typeof (display as { text?: unknown }).text === 'string'
-  ) {
-    text = (display as { text: string }).text;
+  } else if (display && typeof display === 'object') {
+    if ((display as { type?: unknown }).type === 'shell_result') {
+      return undefined;
+    }
+    if (
+      'text' in display &&
+      typeof (display as { text?: unknown }).text === 'string'
+    ) {
+      text = (display as { text: string }).text;
+    }
   }
   if (!text) return undefined;
   const trimmed = text.trim();
@@ -49,14 +71,55 @@ function launchedShellId(output: string): string | undefined {
   return promoted?.[1] ?? promoted?.[2];
 }
 
-export async function reportInterruptedShells(
+function resolveAgentParentCallId(
   config: Config,
-  session: Session,
-): Promise<void> {
-  if (config.getSessionExecutionEngine?.() === 'managed') return;
+  ownerAgentId: string,
+  cache: Map<string, string | undefined>,
+): string | undefined {
+  if (cache.has(ownerAgentId)) return cache.get(ownerAgentId);
+  const projectDir = config.storage.getProjectDir();
+  const sessionId = config.getSessionId();
+  let current: string | undefined = ownerAgentId;
+  let parentCallId: string | undefined;
+  const visited = new Set<string>();
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const meta = readAgentMeta(
+      getAgentMetaPath(projectDir, sessionId, current),
+    );
+    if (
+      !meta ||
+      meta.agentId !== current ||
+      meta.parentSessionId !== sessionId
+    ) {
+      break;
+    }
+    if (meta.parentAgentId === null) {
+      if (typeof meta.toolUseId === 'string' && meta.toolUseId) {
+        parentCallId = meta.toolUseId;
+      }
+      break;
+    }
+    if (typeof meta.parentAgentId !== 'string' || !meta.parentAgentId) break;
+    current = meta.parentAgentId;
+  }
+  cache.set(ownerAgentId, parentCallId);
+  return parentCallId;
+}
+
+export interface InterruptedShellNotice {
+  displayText: string;
+  update: SessionUpdate;
+}
+
+export async function collectInterruptedShells(
+  config: Config,
+): Promise<InterruptedShellNotice[]> {
+  const notices: InterruptedShellNotice[] = [];
+  if (config.getSessionExecutionEngine?.() === 'managed') return notices;
   try {
     const recorder = config.getChatRecordingService();
-    if (!recorder) return;
+    if (!recorder) return notices;
     const root = join(config.storage.getProjectTempDir(), 'background-shells');
     const dir = join(root, config.getSessionId());
     if (
@@ -64,11 +127,13 @@ export async function reportInterruptedShells(
       !(await lstat(root)).isDirectory() ||
       !(await lstat(dir)).isDirectory()
     )
-      return;
+      return notices;
     let recorded: Set<string> | undefined;
     let launchReceipts: Map<string, Set<string>> | undefined;
     let resultCallIds: Set<string> | undefined;
     let calledShellIds: Set<string> | undefined;
+    let calledAgentIds: Set<string> | undefined;
+    let parentCallIds: Map<string, string | undefined> | undefined;
     for await (const file of await opendir(dir)) {
       const id = /^shell-(bg_[0-9a-f]{8})\.status$/.exec(file.name)?.[1];
       if (!id || !file.isFile()) continue;
@@ -81,6 +146,8 @@ export async function reportInterruptedShells(
         launchReceipts = new Map();
         resultCallIds = new Set();
         calledShellIds = new Set();
+        calledAgentIds = new Set();
+        parentCallIds = new Map();
         const addReceipt = (taskId: string, callIds: string[]) => {
           const calls = launchReceipts!.get(taskId) ?? new Set<string>();
           for (const callId of callIds) calls.add(callId);
@@ -130,11 +197,14 @@ export async function reportInterruptedShells(
           } else if (record.type === 'assistant') {
             for (const part of record.message?.parts ?? []) {
               const callId = part.functionCall?.id;
-              if (
-                typeof callId === 'string' &&
-                part.functionCall?.name === SHELL_TOOL_NAME
-              ) {
+              if (typeof callId !== 'string') continue;
+              if (part.functionCall?.name === SHELL_TOOL_NAME) {
                 calledShellIds.add(callId);
+              } else if (
+                part.functionCall &&
+                isAgentFunctionCall(part.functionCall)
+              ) {
+                calledAgentIds.add(callId);
               }
             }
           }
@@ -159,6 +229,16 @@ export async function reportInterruptedShells(
       ) {
         anchored = calledShellIds?.has(entry.toolUseId) ?? false;
       }
+      if (!anchored && entry.ownerAgentId) {
+        const parentCallId = resolveAgentParentCallId(
+          config,
+          entry.ownerAgentId,
+          parentCallIds!,
+        );
+        anchored =
+          parentCallId !== undefined &&
+          (calledAgentIds?.has(parentCallId) ?? false);
+      }
       if (!anchored) continue;
       const reason =
         entry.interruptedBy === 'daemon_shutdown'
@@ -173,18 +253,35 @@ export async function reportInterruptedShells(
         displayOnly: true as const,
       };
       recorder.recordBackgroundTaskCompleted({ displayText, backgroundTask });
-      await session.sendUpdate({
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: displayText },
-        _meta: {
-          source: 'background_task_completed',
-          [META_KEYS.discreteMessage]: true,
-          backgroundTask,
+      notices.push({
+        displayText,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: displayText },
+          _meta: {
+            source: 'background_task_completed',
+            [META_KEYS.discreteMessage]: true,
+            backgroundTask,
+          },
         },
       });
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
       logger.debug('Could not restore shell interruptions', error);
+  }
+  return notices;
+}
+
+export async function reportInterruptedShells(
+  config: Config,
+  session: Session,
+): Promise<void> {
+  for (const notice of await collectInterruptedShells(config)) {
+    try {
+      await session.sendUpdate(notice.update);
+    } catch (error) {
+      logger.debug('Could not deliver shell interruption', error);
+    }
   }
 }

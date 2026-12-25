@@ -439,4 +439,108 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShells(mockConfig, session);
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
+
+  it('ignores foreground shell_result stdout shaped like a launch receipt', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_qwen_1',
+    });
+    for (const text of [
+      'Background shell bg_aaaa0001 started (pid 42).',
+      'Promoted to background: bg_aaaa0001',
+    ]) {
+      recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+        {
+          type: 'assistant',
+          message: {
+            parts: [
+              {
+                functionCall: {
+                  id: 'call_qwen_1',
+                  name: 'run_shell_command',
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'tool_result',
+          toolCallResult: {
+            callId: 'call_qwen_1',
+            resultDisplay: { type: 'shell_result', version: 1, text },
+          },
+          message: {
+            parts: [
+              {
+                functionResponse: {
+                  id: 'call_qwen_1',
+                  name: 'run_shell_command',
+                  response: { output: text },
+                },
+              },
+            ],
+          },
+        },
+      ]);
+      await reportInterruptedShells(mockConfig, session);
+    }
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('reports a delegated shell once while its agent call stays active', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    const subagentDir = join(temp, 'subagents', mockConfig.getSessionId());
+    await mkdir(subagentDir, { recursive: true });
+    await writeFile(
+      join(subagentDir, `agent-${ownerAgentId}.meta.json`),
+      JSON.stringify({
+        agentId: ownerAgentId,
+        agentType: 'general-purpose',
+        parentSessionId: mockConfig.getSessionId(),
+        parentAgentId: null,
+        toolUseId: 'call_agent',
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    mockConfig.storage.getProjectDir = () => temp;
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+    });
+    const activeChain = [
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ];
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce(activeChain);
+    await reportInterruptedShells(mockConfig, session);
+    const payload = recorder.recordBackgroundTaskCompleted.mock.calls[0]?.[0];
+    expect(payload?.backgroundTask).toMatchObject({
+      taskId: 'bg_aaaa0001',
+      status: 'cancelled',
+      displayOnly: true,
+    });
+
+    recorder.recordBackgroundTaskCompleted.mockClear();
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      ...activeChain,
+      { subtype: 'background_task_completed', systemPayload: payload },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
 });

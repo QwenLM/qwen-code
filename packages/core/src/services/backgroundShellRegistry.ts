@@ -224,6 +224,8 @@ export interface ShellTask extends TaskBase {
   outputPath: string;
   /** Tool call ID that launched or promoted this background shell. */
   toolUseId?: string;
+  /** Subagent that launched or promoted this shell; absent for the main session. */
+  ownerAgentId?: string;
 }
 
 /**
@@ -275,6 +277,7 @@ export interface PersistedShellTaskSidecar {
   signal?: string | number;
   error?: string;
   toolUseId?: string;
+  ownerAgentId?: string;
   outputFile: string;
 }
 
@@ -437,6 +440,9 @@ export function readEvictedShellTaskFromDisk(
         : {}),
       ...(typeof parsed['toolUseId'] === 'string' && parsed['toolUseId']
         ? { toolUseId: parsed['toolUseId'] }
+        : {}),
+      ...(typeof parsed['ownerAgentId'] === 'string' && parsed['ownerAgentId']
+        ? { ownerAgentId: parsed['ownerAgentId'] }
         : {}),
       outputFile,
     };
@@ -717,6 +723,8 @@ export class BackgroundShellRegistry {
       );
     }
     if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
+    if (entry.ownerAgentId !== undefined)
+      payload['ownerAgentId'] = entry.ownerAgentId;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();
