@@ -21,6 +21,7 @@ import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
+  isChartEligible,
   selectionRevision,
   selectionTag,
   type TableSelection,
@@ -156,36 +157,34 @@ export function TableSelectionAction({
       ) : (
         button
       )}
-      {selection.source !== 'XLSX' &&
-        (selection.filtered ||
-          (selection.rowCount > 1 && selection.columns.length > 1)) && (
-          <TableChartAction
-            key={JSON.stringify([
-              scope,
-              selection.source,
-              file?.path ?? selection.path,
-              file?.version ?? selection.version,
-              inlineMessageRow ?? selection.messageRow,
-              selection.filtered,
-              selection.previewTruncated,
-              selection.search,
-              selection.sort,
-              selection.filters,
-              selection.rowCount,
-              selection.columns,
-              selection.dataRevision ??
-                selectionRevision([
-                  selection.sourceRow,
-                  selection.heading,
-                  selection.value,
-                ]),
-            ])}
-            analysis={onAdded ? undefined : target.analysis}
-            resolveSelection={resolveSelection}
-            isCurrent={target.isCurrent}
-            onAdd={add}
-          />
-        )}
+      {selection.source !== 'XLSX' && isChartEligible(selection) && (
+        <TableChartAction
+          key={JSON.stringify([
+            scope,
+            selection.source,
+            file?.path ?? selection.path,
+            file?.version ?? selection.version,
+            inlineMessageRow ?? selection.messageRow,
+            selection.filtered,
+            selection.previewTruncated,
+            selection.search,
+            selection.sort,
+            selection.filters,
+            selection.rowCount,
+            selection.columns,
+            selection.dataRevision ??
+              selectionRevision([
+                selection.sourceRow,
+                selection.heading,
+                selection.value,
+              ]),
+          ])}
+          analysis={onAdded ? undefined : target.analysis}
+          resolveSelection={resolveSelection}
+          isCurrent={target.isCurrent}
+          onAdd={add}
+        />
+      )}
       {blocked && (
         <span role="status" className="text-xs text-muted-foreground">
           {messages.blocked}

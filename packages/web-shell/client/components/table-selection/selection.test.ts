@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
 import { selectionMessages } from './messages';
-import { selectionTag, type TableSelection } from './selection';
+import {
+  isChartEligible,
+  selectionTag,
+  type TableSelection,
+} from './selection';
 import { markdownSelection } from './markdown';
 import {
   delimitedSelection,
@@ -153,6 +157,24 @@ function data(selection: TableSelection) {
 }
 
 describe('table selection snapshot', () => {
+  it('shares chart eligibility rules across Markdown producers and actions', () => {
+    expect(
+      isChartEligible({ rowCount: 0, columns: [0, 1], filtered: true }),
+    ).toBe(false);
+    expect(
+      isChartEligible({ rowCount: 1, columns: [0, 1], filtered: false }),
+    ).toBe(false);
+    expect(
+      isChartEligible({ rowCount: 2, columns: [0], filtered: false }),
+    ).toBe(false);
+    expect(
+      isChartEligible({ rowCount: 2, columns: [0, 1], filtered: false }),
+    ).toBe(true);
+    expect(isChartEligible({ rowCount: 1, columns: [0], filtered: true })).toBe(
+      true,
+    );
+  });
+
   it('maps sorted rows to the original Markdown body and skips hidden columns and filter lists', () => {
     const rows = [
       row('X', 'hidden', '1'),
