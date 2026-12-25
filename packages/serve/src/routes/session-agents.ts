@@ -169,6 +169,10 @@ export function registerSessionAgentRoutes(
   ): SessionAgentOrchestrator => {
     const workspaceCwd = runtime.workspaceCwd;
     const workspaceId = runtime.workspaceId;
+    const standalone =
+      runtime.provenance === 'live-conversation'
+        ? deps.standaloneSessionService?.()
+        : undefined;
     const orchestrator = ensureSessionAgentOrchestrator({
       workspaceCwd,
       bridge: runtime.bridge,
@@ -182,20 +186,13 @@ export function registerSessionAgentRoutes(
         if (!base) return undefined;
         return `${base.replace(/\/+$/, '')}${sessionSendPath(workspaceId, sessionId, agentId)}`;
       },
-      restoreSession: async (sessionId) => {
-        // The Conversations runtime owns the standalone chat sessions; it
-        // restores one the way create-sub-session.ts restores a parent (the
-        // attached client is left to the idle reaper).
-        const standalone =
-          runtime.provenance === 'live-conversation'
-            ? deps.standaloneSessionService?.()
-            : undefined;
-        if (standalone) {
-          await standalone.resume(sessionId);
-          return;
-        }
-        await runtime.bridge.resumeSession({ sessionId, workspaceCwd });
-      },
+      ...(standalone
+        ? {
+            restoreSession: async (sessionId: string) => {
+              await standalone.resume(sessionId);
+            },
+          }
+        : {}),
     });
     owners.set(workspaceCwd, {
       bridge: runtime.bridge,

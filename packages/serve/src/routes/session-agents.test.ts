@@ -191,6 +191,7 @@ describe('session agent routes', () => {
     const options = ensureOrchestrator.mock.calls.at(-1)![0] as {
       sessionSendUrl(sessionId: string, agentId: string): string;
     };
+    expect(options).not.toHaveProperty('restoreSession');
     expect(options.sessionSendUrl(SESSION, 'ag_1')).toBe(
       `http://127.0.0.1:4170${sessionSendPath('ws', SESSION, 'ag_1')}`,
     );

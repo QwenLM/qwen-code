@@ -867,9 +867,18 @@ export class SessionAgentOrchestrator {
     this.restoreSession =
       options.restoreSession ??
       (async (sessionId) => {
+        const { readStoredParentForRestore } = await import(
+          '../server/session-archive.js'
+        );
+        const worktreeRoot = this.getWorktreeRoot?.();
+        const service = new SessionService(this.workspaceCwd, {
+          ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+        });
         await this.bridge.resumeSession({
           sessionId,
           workspaceCwd: this.workspaceCwd,
+          backgroundClient: true,
+          ...(await readStoredParentForRestore(service, sessionId)),
         });
       });
     this.loadDefinition = options.loadDefinition ?? defaultLoadDefinition;

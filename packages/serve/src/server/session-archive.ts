@@ -1202,6 +1202,27 @@ export async function resolveSessionIdForRestore(
   }
 }
 
+export async function readStoredParentForRestore(
+  service: SessionService,
+  sessionId: string,
+) {
+  const storedId = await resolveSessionIdForRestore(service, sessionId);
+  if (storedId === undefined) return undefined;
+  const metadata = await service.readCreationMetadataIfReadable(
+    storedId,
+    'active',
+  );
+  if (!metadata) return undefined;
+  return {
+    ...(metadata.parentSessionId !== undefined
+      ? { parentSessionId: metadata.parentSessionId }
+      : {}),
+    ...(metadata.personInitiated
+      ? { personInitiated: metadata.personInitiated }
+      : {}),
+  };
+}
+
 export async function assertSessionRestorable(
   workspaceCwd: string,
   sessionId: string,

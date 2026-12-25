@@ -147,6 +147,7 @@ import {
 } from './daemon-links.js';
 import type { StandaloneSessionService } from './conversations/standalone-session-service.js';
 import {
+  readStoredParentForRestore,
   resolveSessionIdForRestore,
   type SessionArchiveCoordinator,
 } from './server/session-archive.js';
@@ -2031,31 +2032,13 @@ export function createSubSessionLauncher(
     }
   };
 
-  const getWorkspaceSessionService = async () => {
+  const readStoredParent = async (sessionId: string) => {
     const worktreeRoot = await getWorktreeRoot?.();
-    return new SessionService(boundWorkspace, {
+    const service = new SessionService(boundWorkspace, {
       runtimeBaseDir,
       ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     });
-  };
-
-  const readStoredParent = async (sessionId: string) => {
-    const service = await getWorkspaceSessionService();
-    const storedId = await resolveSessionIdForRestore(service, sessionId);
-    if (storedId === undefined) return undefined;
-    const metadata = await service.readCreationMetadataIfReadable(
-      storedId,
-      'active',
-    );
-    if (!metadata) return undefined;
-    return {
-      ...(metadata.parentSessionId !== undefined
-        ? { parentSessionId: metadata.parentSessionId }
-        : {}),
-      ...(metadata.personInitiated
-        ? { personInitiated: metadata.personInitiated }
-        : {}),
-    };
+    return readStoredParentForRestore(service, sessionId);
   };
 
   /**
