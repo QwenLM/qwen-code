@@ -477,6 +477,28 @@ function assertNodeMatchesNvmrc() {
   }
 }
 
+// "Missing" means ENOENT — nothing else. Every other stat failure on a cache
+// entry (a directory the build user cannot traverse, a path through a regular
+// file, a link loop) is reported with its own code: the instruction to
+// repopulate the cache would send the user after a cache that may be present
+// and correct.
+function offlineCacheEntryIsMissing(entryPath) {
+  try {
+    fs.statSync(entryPath);
+    return false;
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return true;
+    }
+    throw new Error(
+      `QWEN_DESKTOP_OFFLINE=1 and the cache entry ${entryPath} cannot be ` +
+        `inspected: ${error.code}. Make it readable to this user (or point ` +
+        'QWEN_DESKTOP_NODE_CACHE_DIR at a readable cache) before building ' +
+        'offline.',
+    );
+  }
+}
+
 // The offline cache preconditions of the Node stage. The gate runs this
 // before the build stage (a sandboxed build must not pay for npm when the
 // cache cannot serve it); installNodeRuntime runs it again at its point of
@@ -489,14 +511,14 @@ function assertNodeMatchesNvmrc() {
 function assertOfflineNodeCache(desktopTarget, { verifyContent = true } = {}) {
   const { archiveName, cacheDir, cachedArchivePath, cachedChecksumsPath } =
     nodeCacheExpectations(desktopTarget);
-  if (!fs.existsSync(cachedChecksumsPath)) {
+  if (offlineCacheEntryIsMissing(cachedChecksumsPath)) {
     throw new Error(missingOfflineChecksumsError(cachedChecksumsPath));
   }
   const checksums = fs.readFileSync(cachedChecksumsPath, 'utf8');
   if (!checksumsListArchive(checksums, archiveName)) {
     throw new Error(foreignOfflineListError(archiveName, cacheDir));
   }
-  if (!fs.existsSync(cachedArchivePath)) {
+  if (offlineCacheEntryIsMissing(cachedArchivePath)) {
     throw new Error(missingOfflineArchiveError(archiveName, cacheDir));
   }
   // An unreadable archive is not a checksum mismatch: the read error
@@ -552,10 +574,6 @@ async function installNodeRuntime(destination, desktopTarget) {
       await download(`${downloadRoot}/SHASUMS256.txt`, checksumsPath);
       checksums = fs.readFileSync(checksumsPath, 'utf8');
     }
-    // Capture this before copyValidCachedArchive: it deletes a cached
-    // archive that fails checksum validation, and the offline error below
-    // distinguishes "missing" from "cached but invalid".
-    const archiveWasCached = fs.existsSync(cachedArchivePath);
     // A checksum list that does not name this archive would make
     // copyValidCachedArchive delete a perfectly good archive (its catch
     // cannot tell a corrupt archive from a mismatched list). Fail before the
@@ -589,7 +607,12 @@ async function installNodeRuntime(destination, desktopTarget) {
         persistIntoCache(cacheDir, checksumsPath, cachedChecksumsPath);
       }
     } else if (offlineMode) {
-      if (archiveWasCached) {
+      // copyValidCachedArchive's own verdict decides: 'invalid-kept' means an
+      // archive was there and failed validation (offline keeps it), every
+      // other state means none was there. A second existence check at this
+      // point could disagree with it — an archive that vanished in between
+      // would then be reported as kept.
+      if (cacheState === 'invalid-kept') {
         throw new Error(corruptOfflineArchiveError(archiveName, cacheDir));
       }
       throw new Error(missingOfflineArchiveError(archiveName, cacheDir));

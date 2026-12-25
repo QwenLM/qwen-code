@@ -1759,7 +1759,10 @@ function testRuntimeTargetMappings() {
   // the first one.
   for (const [marker, what] of [
     ['const target = desktopTarget();', 'the target lookup'],
-    ['QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate'],
+    // The gate's call, not its definition: the function reads the variable
+    // too, and a marker that matches the definition would stay green when
+    // the call itself moves below the build stage.
+    ['assertOfflinePtyTarballs(target);', 'the PTY-tarball gate'],
     ['assertNodeMatchesNvmrc();', 'the .nvmrc check'],
     ['assertOfflineNodeCache(target);', 'the Node-cache gate'],
     ['npm_execpath is unavailable', 'the npm_execpath refusal'],
@@ -1784,7 +1787,7 @@ function testRuntimeTargetMappings() {
     'the offline cache precondition must precede the build stage',
   );
   assert.ok(
-    positionOf('QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate') <
+    positionOf('assertOfflinePtyTarballs(target);', 'the PTY-tarball gate') <
       buildStage,
     'the offline PTY-tarball gate must precede the build stage',
   );
@@ -1796,7 +1799,7 @@ function testRuntimeTargetMappings() {
     'the .nvmrc check and the Node-cache precondition must precede the build stage',
   );
   assert.ok(
-    positionOf('QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate') <
+    positionOf('assertOfflinePtyTarballs(target);', 'the PTY-tarball gate') <
       stagingRootCreation &&
       positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') <
         stagingRootCreation,
@@ -2505,6 +2508,14 @@ globalThis.fetch = async (url) => {
     archiveName,
     sourceRoot,
   });
+  // The sibling leaves the fixture as it arrived: the remaining arms rely on
+  // the pins they were built with, not on a manifest a missing-pin arm wrote.
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(path.join(sourceRoot, 'package.json'), 'utf8'))
+      .optionalDependencies,
+    nodePtyPins,
+    'the sandboxed-build contract must restore the fixture pins',
+  );
 
   // QWEN_DESKTOP_SKIP_BUILD=1 reusing an npm-prepared dist/ (where split tools
   // moved out of dist/vendor/ into dist-native/<target>/vendor/) must restore

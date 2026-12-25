@@ -487,6 +487,50 @@ export function testOfflineRuntimePreparation(fixture) {
     );
     assertNoStagingLeft('an unreadable archive must not reach any staging');
   }
+  // A cache the build user cannot inspect is not a missing cache: a cache
+  // directory without search permission, or a cache "directory" that is a
+  // regular file, is reported with its own error code — not with the
+  // instruction to repopulate a cache that may be present and correct.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(cacheDir, 0o000);
+    try {
+      const offlineUninspectable = spawnSync(
+        process.execPath,
+        [testScript],
+        offlineArgs(),
+      );
+      assert.equal(offlineUninspectable.status, 1, offlineUninspectable.stderr);
+      assert.match(
+        offlineUninspectable.stderr,
+        /cache entry .*SHASUMS256\.txt cannot be inspected: EACCES/,
+      );
+      assert.doesNotMatch(
+        offlineUninspectable.stderr,
+        /is missing/,
+        'an uninspectable cache must not be reported as missing',
+      );
+    } finally {
+      fs.chmodSync(cacheDir, 0o700);
+    }
+  }
+  const cacheAsFile = path.join(directory, 'cache-is-a-file');
+  fs.writeFileSync(cacheAsFile, 'not a directory');
+  const cacheAsFileEnv = { ...offlineArgs().env };
+  cacheAsFileEnv.QWEN_DESKTOP_NODE_CACHE_DIR = cacheAsFile;
+  const offlineCacheAsFile = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: cacheAsFileEnv,
+  });
+  assert.equal(offlineCacheAsFile.status, 1, offlineCacheAsFile.stderr);
+  assert.match(
+    offlineCacheAsFile.stderr,
+    /cache entry .*SHASUMS256\.txt cannot be inspected: (ENOTDIR|ENOENT)/,
+  );
+  assert.doesNotMatch(
+    offlineCacheAsFile.stderr,
+    /is missing/,
+    'a cache path through a regular file must not be reported as missing',
+  );
 
   // Foreign checksum list: the good archive must survive the failure.
   fs.copyFileSync(archivePath, cachedArchivePath);
@@ -1332,11 +1376,14 @@ export function testOfflineRuntimePreparation(fixture) {
     false,
     'the offline degrade arm must stage no PTY packages',
   );
+  // The fixture leaves as it arrived: the missing-pin arms above wrote
+  // synthetic manifests, and the remaining arms of testRuntimePreparation
+  // expect the pins they were built with.
   fs.writeFileSync(
     path.join(sourceRoot, 'package.json'),
     JSON.stringify({
       version: '0.0.0-test',
-      optionalDependencies: { '@lydell/node-pty': '1.2.0-beta.10' },
+      optionalDependencies: nodePtyPins,
     }),
   );
 
