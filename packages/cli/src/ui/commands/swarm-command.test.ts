@@ -25,24 +25,36 @@ import type { CommandContext } from './types.js';
 function makeContext(
   overrides: {
     swarmEnabled?: boolean;
+    liveSetting?: boolean;
     executionMode?: 'interactive' | 'non_interactive' | 'acp';
     manager?: Record<string, unknown> | null;
     skill?: { name: string; body: string; filePath: string } | null;
   } = {},
 ): CommandContext {
+  let enabled = overrides.swarmEnabled ?? true;
   const config = {
-    isSwarmEnabled: vi.fn(() => overrides.swarmEnabled ?? true),
+    isSwarmEnabled: vi.fn(() => enabled),
+    setSwarmEnabled: vi.fn((next: boolean) => {
+      enabled = next;
+    }),
     getSessionId: vi.fn(() => 'sess-1'),
     getSwarmManager: vi.fn(() => overrides.manager ?? null),
     getSkillManager: vi.fn(() => ({
       loadSkill: vi.fn(async () => overrides.skill ?? null),
     })),
   };
+  const settings =
+    overrides.liveSetting !== undefined
+      ? {
+          reloadScopesFromDiskAtomically: vi.fn(() => true),
+          merged: { experimental: { swarm: overrides.liveSetting } },
+        }
+      : {};
   return {
     executionMode: overrides.executionMode ?? 'interactive',
     services: {
       config: config as unknown as CommandContext['services']['config'],
-      settings: {} as CommandContext['services']['settings'],
+      settings: settings as unknown as CommandContext['services']['settings'],
       logger: null,
     },
     ui: {} as CommandContext['ui'],
@@ -72,6 +84,17 @@ describe('swarmCommand', () => {
       'experimental.swarm',
     );
     expect(mockSwarmActivation.activate).not.toHaveBeenCalled();
+
+    // Toggling experimental.swarm on in settings takes effect in the current session without restart.
+    mockSwarmActivation.activate.mockResolvedValueOnce({
+      activated: true,
+      manager: {},
+      toolsRegistered: ['swarm'],
+    });
+    const liveCtx = makeContext({ swarmEnabled: false, liveSetting: true });
+    const liveRes = await swarmCommand.action!(liveCtx, 'hot enable');
+    expect(liveRes).toMatchObject({ type: 'submit_prompt' });
+    expect(mockSwarmActivation.activate).toHaveBeenCalledTimes(1);
   });
 
   it('handles start, status, board, and stop subcommands', async () => {
