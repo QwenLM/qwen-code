@@ -548,6 +548,8 @@ describe('useManagedSession', () => {
       capabilities: bound(1, 'preparing').capabilities,
       planModeSupported: false,
     });
+    expect(latest!.summaryRequestSeq).toBe(2);
+    expect(latest!.getLatestSummaryRequestSeq()).toBe(3);
     await act(async () => {
       await latest!.refreshSummary();
       await latest!.refreshSummary();

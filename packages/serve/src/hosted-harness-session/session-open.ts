@@ -409,7 +409,19 @@ export function registerHostedSessionOpenRoutes({
         ? { recoveryRequired: true }
         : {}),
       ...(recovery
-        ? { _meta: { 'qwen.daemon.managedRuntimeRecovery': recovery } }
+        ? {
+            _meta: {
+              'qwen.daemon.managedRuntimeRecovery': {
+                ...recovery,
+                // The control plane keeps published text up to here (#22430).
+                savedReplySequence: session.managed.authority.findLastEvent(
+                  (event) =>
+                    event.kind === 'message.committed' &&
+                    event.payload['role'] === 'assistant',
+                )?.sequence,
+              },
+            },
+          }
         : {}),
     });
   };
@@ -1458,6 +1470,9 @@ export function registerHostedSessionOpenRoutes({
       const recheck = await recheckBlockedTurn(resident);
       if (sessions.get(sessionId) !== resident)
         return error(res, 404, 'hosted_session_not_found');
+      // Another recheck began to rebuild the Session meanwhile.
+      if (openings.inFlight.has(sessionId))
+        return error(res, 409, 'hosted_session_already_attached');
       if (recheck === 'blocked') {
         if (stopMessages) resident.messagesStopped = true;
         refusedAdoptions.delete(sessionId);
@@ -4077,7 +4092,10 @@ export function registerHostedSessionOpenRoutes({
   };
 }
 
-/** What the journal holds of a Turn. A repeated model request adds nothing. */
+/**
+ * What the journal holds of a Turn. A repeated model request adds nothing.
+ * Every Hook counts, because an unknown one blocks the whole Session.
+ */
 async function turnProgress(
   { managed }: HostedSession,
   promptId: string,

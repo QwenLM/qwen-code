@@ -59,6 +59,8 @@ function adaptDaemonDashboard(
     heatmap: dashboard.heatmap,
     heatmapDays: dashboard.heatmapDays,
     hourly: dashboard.hourly,
+    errors: dashboard.errors,
+    quotaWindows: dashboard.quotaWindows,
   };
 }
 
