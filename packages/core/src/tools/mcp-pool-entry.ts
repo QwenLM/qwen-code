@@ -202,7 +202,7 @@ interface SweepResult {
  */
 export class PoolEntry {
   catalogFailure?: { error: unknown };
-  /** What calls are sent on now; replaced when a restart has connected. */
+  /** What calls are sent on now; replaced as soon as a restart connects. */
   connection = new McpCallConnection(this);
   private localStatus: MCPServerStatus = MCPServerStatus.CONNECTING;
   private state: PoolEntryState = 'spawning';
@@ -563,7 +563,7 @@ export class PoolEntry {
   }
 
   get restarting(): boolean {
-    return this.restartInFlight !== undefined;
+    return this.restartInProgress;
   }
 
   private retired = false;
@@ -1128,6 +1128,7 @@ export class PoolEntry {
       snap = await runWithTimeout(
         (async () => {
           await this.client.connect();
+          this.connection = new McpCallConnection(this);
           // pool
           // restart path opts out of applyConfigFilters; per-session
           // SessionMcpView is the authoritative filter (mirrors the
@@ -1245,7 +1246,6 @@ export class PoolEntry {
           `Snapshot discarded; new transport swept.`,
       );
     }
-    this.connection = new McpCallConnection(this);
     this.toolsSnapshot = snap.tools;
     this.promptsSnapshot = snap.prompts;
     // Only overwrite the resource snapshot when the re-read returned

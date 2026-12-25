@@ -25,6 +25,7 @@ const processes: Array<{ alive: boolean; target: string }> = [];
 const callTool = vi.fn();
 /** Called with the command, URL path or `sdk` a client connects to. */
 const connect = vi.fn();
+const listTools = vi.fn();
 let notifyToolsChanged: () => void;
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
@@ -51,9 +52,12 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
       },
       getServerCapabilities: () => ({ tools: {}, prompts: {} }),
       getInstructions: vi.fn(),
-      listTools: async () => ({
-        tools: [{ name: 'ping', annotations: { readOnlyHint: true } }],
-      }),
+      listTools: async () => {
+        await listTools();
+        return {
+          tools: [{ name: 'ping', annotations: { readOnlyHint: true } }],
+        };
+      },
       request: async ({ method }: { method: string }) =>
         method === 'resources/list'
           ? { resources: [{ uri: 'doc://1', name: 'doc' }] }
@@ -142,6 +146,7 @@ describe('a failed call of a pooled MCP tool', () => {
   beforeEach(() => {
     processes.length = 0;
     connect.mockReset();
+    listTools.mockReset();
     callTool.mockReset();
     callTool.mockResolvedValue({ content: [{ type: 'text', text: 'pong' }] });
     vi.mocked(GenAiLib.mcpToTool).mockImplementation(
@@ -240,6 +245,92 @@ describe('a failed call of a pooled MCP tool', () => {
     expect(processes).toHaveLength(2);
     expect(processes[1].alive).toBe(true);
   });
+
+  it('leaves the connection alone that a restart opened before the call failed', async () => {
+    const a = await openSession(pool, 'a');
+    const b = await openSession(pool, 'b');
+    const late = holdCall();
+    const failing = a.run();
+    await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
+    await pool.restartByName('srv');
+    const held = holdCall();
+    const busy = b.run();
+
+    late.fail(new Error('Connection closed'));
+    await expect(failing).rejects.toThrow(notReplayed);
+
+    held.finish();
+    expect((await busy).llmContent).toEqual([{ text: 'held' }]);
+    expect(processes.map((p) => p.alive)).toEqual([false, true]);
+  });
+
+  it('repairs a connection that is lost before the restart that opened it is over', async () => {
+    const a = await openSession(pool, 'a');
+    let listed: () => void = () => {};
+    listTools.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (listed = resolve)),
+    );
+    const restarting = pool.restartByName('srv');
+    await vi.waitFor(() => expect(processes).toHaveLength(2));
+    await vi.waitFor(() => expect(listTools).toHaveBeenCalledTimes(2));
+    const lost = holdCall();
+    const failing = a.run();
+    await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
+    listed();
+    processes[1].alive = false;
+    lost.fail(new Error('Connection closed'));
+
+    await expect(failing).rejects.toThrow(notReplayed);
+    await restarting;
+
+    expect(processes.map((p) => p.alive)).toEqual([false, false, true]);
+    expect((await a.run()).llmContent).toEqual(pong);
+  });
+
+  it.each(['replaced', 'excluded', 'disabled'])(
+    'follows the session when its server is %s during the reconnect',
+    async (change) => {
+      const a = await openSession(pool, 'a', { trust: true });
+      const b = await openSession(pool, 'b');
+      let connected: () => void = () => {};
+      connect.mockImplementationOnce(
+        () => new Promise<void>((resolve) => (connected = resolve)),
+      );
+      callTool.mockImplementationOnce(async () => {
+        processes[0].alive = false;
+        throw new Error('Connection closed');
+      });
+      const failing = a.run();
+      failing.catch(() => {});
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+
+      if (change === 'replaced') {
+        await a.manager.addRuntimeMcpServer('srv', stdio('new'), 'client');
+      } else if (change === 'excluded') {
+        a.config.setMcpServers({
+          srv: {
+            command: 'node',
+            trust: true,
+            excludeTools: ['ping'],
+          } as never,
+        });
+      } else {
+        await a.registry.disableMcpServer('srv');
+      }
+      connected();
+      await expect(failing).rejects.toThrow('Connection closed');
+
+      // The other session shares the repaired connection.
+      expect(callTool).toHaveBeenCalledOnce();
+      expect((await b.run()).llmContent).toEqual(pong);
+      if (change === 'replaced') {
+        expect((await a.run()).llmContent).toEqual(pong);
+        expect(callTool.mock.lastCall?.at(-1)).toBe('node new');
+      } else {
+        expect(a.tool()).toBeUndefined();
+      }
+    },
+  );
 
   it('repairs the connection used after waiting for confirmation', async () => {
     const a = await openSession(pool, 'a');
@@ -421,10 +512,12 @@ describe('a failed call of a pooled MCP tool', () => {
     connect.mockRejectedValueOnce(new Error('still starting'));
     await pool.restartByName('srv');
     expect(a.tool()).toBeUndefined();
+    a.config.setMcpServers({ srv: stdio(), other: stdio('other') });
 
     await expect(a.run(outdated)).rejects.toThrow(notReplayed);
 
-    expect(processes).toHaveLength(2);
+    // Only the server of the call: the others are for a discovery pass.
+    expect(processes.map((p) => p.target)).toEqual(['node', 'node']);
     await expect(a.run()).resolves.toBeDefined();
   });
 
@@ -520,9 +613,13 @@ describe('a failed call of a pooled MCP tool', () => {
   );
 
   it('does not touch the server that replaced one hosted by the client', async () => {
-    const a = await openSession(pool, 'a');
+    const a = await openSession(pool, 'a', { trust: true });
     const b = await openSession(pool, 'b');
-    await a.manager.addRuntimeMcpServer('srv', sdk, 'client');
+    await a.manager.addRuntimeMcpServer(
+      'srv',
+      { ...sdk, trust: true } as MCPServerConfig,
+      'client',
+    );
     const pending = a.tool().build({});
     await a.manager.removeRuntimeMcpServer('srv', 'client');
     await a.manager.discoverAllMcpToolsIncremental(a.config);
@@ -535,6 +632,8 @@ describe('a failed call of a pooled MCP tool', () => {
       pending.execute(new AbortController().signal),
     ).rejects.toThrow();
 
+    // Not repeated there either: the call was meant for the other server.
+    expect(callTool).toHaveBeenCalledOnce();
     held.finish();
     expect((await busy).llmContent).toEqual([{ text: 'held' }]);
     expect(processes.filter((p) => p.target === 'node')).toEqual(shared);

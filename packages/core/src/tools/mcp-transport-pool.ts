@@ -473,7 +473,9 @@ export class McpTransportPool {
     const [result] = await this.restartByName(entry.serverName, {
       entryIndex: entry.entryIndex,
     });
-    return result?.restarted === true;
+    if (!result?.restarted) return false;
+    // The restart joined may be the one that opened `failed`.
+    return entry.connection !== failed || this.reconnect(failed);
   }
 
   // the pool-level

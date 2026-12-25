@@ -27,7 +27,6 @@ import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
-import type { ConnectionId } from './mcp-pool-events.js';
 import {
   BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
   BUNDLED_GENERATED_UI_APP_VISIBILITY,
@@ -518,8 +517,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
             return null;
           const repaired = toolRegistry.getTool(this.registeredToolName);
           return repaired instanceof DiscoveredMCPTool &&
-            repaired.serverToolName === this.serverToolName &&
-            repaired.pooledTransportId === failed.transportId
+            repaired.serverToolName === this.serverToolName
             ? repaired
             : null;
         }
@@ -1539,15 +1537,6 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceLimits,
       this.appVisibility,
       this.codeModeOutputSchema,
-    );
-  }
-
-  /** What the pool connects to for this tool, if its server is of the pool. */
-  get pooledTransportId(): ConnectionId | undefined {
-    return (
-      this.mcpClient &&
-      this.cliConfig?.getMcpTransportPool?.()?.connectionOf(this.mcpClient)
-        ?.transportId
     );
   }
 
