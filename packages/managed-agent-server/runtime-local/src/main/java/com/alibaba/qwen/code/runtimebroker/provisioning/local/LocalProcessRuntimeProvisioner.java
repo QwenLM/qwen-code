@@ -198,8 +198,11 @@ public final class LocalProcessRuntimeProvisioner
         }
 
         void refuse() {
-            result.completeExceptionally(capacity("Managed Runtime provisioner is at capacity or closed.",
-                    new RejectedExecutionException("Local Runtime startup expired or closed")));
+            // Completing a stage runs dependent callbacks inline, including Broker JDBC work.
+            // Keep that work off both the expiry timer and the queue-draining close thread.
+            Thread.ofVirtual().name("runtime-startup-refusal").start(() -> result.completeExceptionally(
+                    capacity("Managed Runtime provisioner is at capacity or closed.",
+                            new RejectedExecutionException("Local Runtime startup expired or closed"))));
         }
     }
 

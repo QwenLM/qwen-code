@@ -98,6 +98,32 @@ class LocalProcessExecutorTest {
         }
     }
 
+    @Test
+    void slowRefusalHandlerDoesNotDelayOtherQueuedTimeouts() throws Exception {
+        try (var provider = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory,
+                new HttpRuntimeTransport());
+                var blocked = new Saturation(pool(provider, "executor"), 16, false)) {
+            var first = provider.provision(request());
+            var second = provider.provision(request());
+            var release = new CountDownLatch(1);
+            var entered = new CountDownLatch(1);
+            try {
+                first.whenComplete((lease, error) -> {
+                    entered.countDown();
+                    try {
+                        release.await(15, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                assertCapacityFailure(second);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
     private static void assertProvisionOperationsRejected(LocalProcessRuntimeProvisioner provider,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         for (var stage : List.of(provider.provision(request), provider.provision(request, seed),
