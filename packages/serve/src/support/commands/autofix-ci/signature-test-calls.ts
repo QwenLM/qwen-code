@@ -389,13 +389,27 @@ function looksLikeFunctionBrace(
   masked: string,
   braceIndex: number,
   parentKind: string,
+  lastFunctionPos: number,
 ): boolean {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
   if (/=>\s*$/.test(before)) return true;
-  if (/(?:^|[^\w$.#])function\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) {
+  // A long signature moves the `function` keyword out of the narrow window;
+  // reuse the tracked keyword position instead of widening the slice.
+  let fnBefore = before;
+  if (
+    !/\bfunction\b/.test(before) &&
+    lastFunctionPos >= 0 &&
+    braceIndex - lastFunctionPos <= 4096
+  ) {
+    fnBefore = masked.slice(lastFunctionPos, braceIndex);
+  }
+  if (/(?:^|[^\w$.#])function\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(fnBefore)) {
     return true;
   }
-  if (/\bfunction\b/.test(before) && isFunctionHeadWithTypedParams(before)) {
+  if (
+    /\bfunction\b/.test(fnBefore) &&
+    isFunctionHeadWithTypedParams(fnBefore)
+  ) {
     return true;
   }
   if (/\bstatic\s*$/.test(before)) return true;
@@ -498,6 +512,7 @@ export function prepareSourceLines(
   }> = [];
   let line = 1;
   let lastClassPos = -1;
+  let lastFunctionPos = -1;
   for (let i = 0; i < masked.length; i++) {
     const ch = masked[i]!;
     if (
@@ -507,6 +522,14 @@ export function prepareSourceLines(
       !/[\w$]/.test(masked[i + 5] ?? ' ')
     ) {
       lastClassPos = i;
+    }
+    if (
+      ch === 'f' &&
+      masked.startsWith('function', i) &&
+      !/[\w$.#]/.test(masked[i - 1] ?? ' ') &&
+      !/[\w$]/.test(masked[i + 8] ?? ' ')
+    ) {
+      lastFunctionPos = i;
     }
     if (ch === '\n') {
       line++;
@@ -520,6 +543,7 @@ export function prepareSourceLines(
           masked,
           i,
           stack[stack.length - 1]!.kind,
+          lastFunctionPos,
         ),
         kind: frameKindBeforeBrace(
           masked,
