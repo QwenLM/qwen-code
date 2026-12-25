@@ -7051,6 +7051,7 @@ class QwenAgent implements Agent {
                 sessionId,
                 replayEnvelope,
                 maxReplayBytes,
+                shouldHideInheritedHistory(params),
               );
               replayEnvelope = recoveredShells.replayEnvelope;
               interruptedShellLiveNotices = recoveredShells.liveNotices;

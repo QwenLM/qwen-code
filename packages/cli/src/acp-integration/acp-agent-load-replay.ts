@@ -16,6 +16,10 @@ import type {
   Config,
   SessionRestoreProjection,
 } from '@qwen-code/qwen-code-core';
+import {
+  SessionTranscriptPageTooLargeError,
+  SessionTranscriptTooLargeError,
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   collectHistoryReplayUpdates,
@@ -41,16 +45,15 @@ const debugLogger = createDebugLogger('ACP_AGENT');
 export const LOAD_RESPONSE_FRAME_MARGIN_BYTES = 4 * 1024;
 export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES =
   DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes - LOAD_RESPONSE_FRAME_MARGIN_BYTES;
-const RECENT_RESUME_REPLAY_LIMIT = 200;
-const RESUME_REPLAY_UPDATE_MARGIN = 8;
-const RESUME_REPLAY_BYTE_MARGIN = 16 * 1024;
-const RESUME_RECORD_REPLAY_BYTE_MARGIN = 1024;
-const RESUME_RESPONSE_FRAME_HEADROOM = 2 * 1024 * 1024;
+const RECENT_REPLAY_LIMIT = 200;
+const REPLAY_BYTE_MARGIN = 16 * 1024;
+const RECORD_REPLAY_BYTE_MARGIN = 1024;
+const RESPONSE_FRAME_HEADROOM = 2 * 1024 * 1024;
 
 function responseHeadroomForProjection(
   projection: SessionRestoreProjection,
 ): number {
-  let headroom = RESUME_RESPONSE_FRAME_HEADROOM;
+  let headroom = RESPONSE_FRAME_HEADROOM;
   const artifact = projection.runtime?.artifactSnapshot;
   if (artifact !== undefined) {
     try {
@@ -128,6 +131,7 @@ export async function appendRecoveredShellsToReplay(
   sessionId: string,
   replayEnvelope: BridgeLoadReplayEnvelope | undefined,
   maxReplayBytes: number,
+  hideInheritedHistory = false,
 ): Promise<{
   replayEnvelope: BridgeLoadReplayEnvelope | undefined;
   liveNotices: InterruptedShellNotice[];
@@ -136,16 +140,22 @@ export async function appendRecoveredShellsToReplay(
   if (notices.length === 0) {
     return { replayEnvelope, liveNotices: [] };
   }
+  // A small visible page can hide a full, still loadable transcript.
+  const liveOnly =
+    replayEnvelope?.hasMore || replayEnvelope?.partial || hideInheritedHistory
+      ? await liveOnlyShellIds(config, sessionId, notices)
+      : new Set<string>();
   let envelope = replayEnvelope;
   const liveNotices: InterruptedShellNotice[] = [];
   for (const notice of notices) {
     const target = envelope ?? { v: LOAD_REPLAY_VERSION, updates: [] };
     if (
+      !liveOnly.has(notice.taskId) &&
       appendReplayUpdatesWithinLimits(
         sessionId,
         target,
         [notice.update],
-        maxReplayBytes,
+        maxReplayBytes - notices.length * RECORD_REPLAY_BYTE_MARGIN,
       )
     ) {
       envelope = target;
@@ -169,7 +179,7 @@ async function buildReplayEnvelopeForSelection(
     | { kind: 'recent'; limit: number; hideInheritedHistory: boolean },
   maxReplayBytes: number,
 ): Promise<
-  { envelope: BridgeLoadReplayEnvelope; responseHeadroom: number } | undefined
+  { envelope: BridgeLoadReplayEnvelope; maxBytes: number } | undefined
 > {
   try {
     const projection = await config
@@ -206,9 +216,27 @@ async function buildReplayEnvelopeForSelection(
     validateLoadReplayEnvelope(sessionId, envelope, maxReplayBytes);
     return {
       envelope,
-      responseHeadroom: responseHeadroomForProjection(projection),
+      maxBytes: maxReplayBytes - responseHeadroomForProjection(projection),
     };
   } catch (error) {
+    if (
+      selection.kind === 'all' &&
+      (error instanceof HistoryReplayLimitError ||
+        error instanceof SessionTranscriptPageTooLargeError ||
+        error instanceof SessionTranscriptTooLargeError)
+    ) {
+      // Only fall back if the full history already exceeded a limit.
+      return buildReplayEnvelopeForSelection(
+        config,
+        sessionId,
+        {
+          kind: 'recent',
+          limit: RECENT_REPLAY_LIMIT,
+          hideInheritedHistory: false,
+        },
+        LOAD_REPLAY_MAX_BYTES,
+      );
+    }
     debugLogger.debug(
       `Could not size replay for recovered shells: ${
         error instanceof Error ? error.message : String(error)
@@ -218,78 +246,36 @@ async function buildReplayEnvelopeForSelection(
   }
 }
 
-async function buildReplayCapacityEnvelope(
+async function liveOnlyShellIds(
   config: Config,
   sessionId: string,
-): Promise<
-  { envelope: BridgeLoadReplayEnvelope; maxBytes: number } | undefined
-> {
-  const full = await buildReplayEnvelopeForSelection(
+  notices: InterruptedShellNotice[],
+): Promise<Set<string>> {
+  const liveOnly = new Set<string>();
+  if (notices.length === 0) return liveOnly;
+  const capacity = await buildReplayEnvelopeForSelection(
     config,
     sessionId,
     { kind: 'all', hideInheritedHistory: false },
     UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
   );
-  if (full) {
-    return {
-      envelope: full.envelope,
-      maxBytes: UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES - full.responseHeadroom,
-    };
-  }
-  const recent = await buildReplayEnvelopeForSelection(
-    config,
-    sessionId,
-    {
-      kind: 'recent',
-      limit: RECENT_RESUME_REPLAY_LIMIT,
-      hideInheritedHistory: false,
-    },
-    LOAD_REPLAY_MAX_BYTES,
-  );
-  return recent
-    ? {
-        envelope: recent.envelope,
-        maxBytes: LOAD_REPLAY_MAX_BYTES - recent.responseHeadroom,
-      }
-    : undefined;
-}
-
-async function stageResumedShellNotices(
-  config: Config,
-  sessionId: string,
-): Promise<{
-  liveNotices: InterruptedShellNotice[];
-  markReported: Set<string>;
-}> {
-  const notices = await collectInterruptedShells(config);
-  const markReported = new Set<string>();
-  if (notices.length === 0) return { liveNotices: [], markReported };
-  const capacity = await buildReplayCapacityEnvelope(config, sessionId);
-  if (!capacity) {
-    for (const notice of notices) markReported.add(notice.taskId);
-    return { liveNotices: notices, markReported };
-  }
+  if (!capacity) return new Set(notices.map((notice) => notice.taskId));
   const { envelope, maxBytes } = capacity;
   const byteMargin =
-    RESUME_REPLAY_BYTE_MARGIN +
-    notices.length * RESUME_RECORD_REPLAY_BYTE_MARGIN;
+    REPLAY_BYTE_MARGIN + notices.length * RECORD_REPLAY_BYTE_MARGIN;
   for (const notice of notices) {
     if (
-      envelope.updates.length + 1 + RESUME_REPLAY_UPDATE_MARGIN <=
-        LOAD_REPLAY_MAX_UPDATES &&
-      appendReplayUpdatesWithinLimits(
+      !appendReplayUpdatesWithinLimits(
         sessionId,
         envelope,
         [notice.update],
         maxBytes - byteMargin,
       )
     ) {
-      recordInterruptedShellNotice(config, notice);
-    } else {
-      markReported.add(notice.taskId);
+      liveOnly.add(notice.taskId);
     }
   }
-  return { liveNotices: notices, markReported };
+  return liveOnly;
 }
 
 async function deliverLiveShellNotices(
@@ -328,17 +314,18 @@ export async function restoreBackgroundAgentsOnResume(
       true,
     );
   } else {
-    const resumed = await stageResumedShellNotices(
+    const notices = await collectInterruptedShells(config);
+    const liveOnly = await liveOnlyShellIds(
       config,
       config.getSessionId(),
+      notices,
     );
-    await deliverLiveShellNotices(
-      config,
-      session,
-      resumed.liveNotices,
-      false,
-      resumed.markReported,
-    );
+    for (const notice of notices) {
+      if (!liveOnly.has(notice.taskId)) {
+        recordInterruptedShellNotice(config, notice);
+      }
+    }
+    await deliverLiveShellNotices(config, session, notices, false, liveOnly);
   }
   await config.loadPausedBackgroundAgents(config.getSessionId());
   session.pendingRecoveredAgentsNotice =

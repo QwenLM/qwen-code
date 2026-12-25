@@ -504,6 +504,101 @@ describe('interrupted shell bridging and ownership', () => {
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
+  it.each(['notification', 'cron'])(
+    'checks the delegating record in a %s turn without a user prompt id',
+    async (subtype) => {
+      const ownerPromptId =
+        mockConfig.getSessionId() + '########' + subtype + '123';
+      const owner = {
+        ownerAgentId: 'general-purpose-call_agent',
+        ownerCallId: 'call_agent',
+        ownerPromptId,
+        toolUseId: 'call_shell',
+      };
+      await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+        ...owner,
+        ownerRecordUuid: 'active',
+      });
+      await seed('bg_aaaa0002', 'cancelled', 'daemon_shutdown', {
+        ...owner,
+        ownerRecordUuid: 'rewound',
+      });
+      await seed('bg_aaaa0003', 'cancelled', 'daemon_shutdown', owner);
+      if (subtype === 'notification') {
+        await seed('bg_aaaa0004', 'cancelled', 'daemon_shutdown', {
+          ...owner,
+          ownerRecordUuid: 'active',
+          ownerPromptId: 'other-turn',
+        });
+      }
+      recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+        { type: 'user', promptId: 'prior-turn' },
+        { type: 'user', subtype, deliveredTurn: subtype === 'notification' },
+        {
+          type: 'assistant',
+          uuid: 'active',
+          ...(subtype === 'notification'
+            ? { backgroundTurn: { turnId: ownerPromptId } }
+            : {}),
+          message: {
+            parts: [
+              { functionCall: { id: 'call_agent', name: 'agent', args: {} } },
+            ],
+          },
+        },
+      ]);
+      const notices = await collectInterruptedShells(mockConfig);
+      expect(notices.map((notice) => notice.taskId)).toEqual(
+        subtype === 'notification'
+          ? ['bg_aaaa0001', 'bg_aaaa0003']
+          : ['bg_aaaa0001'],
+      );
+    },
+  );
+
+  it('checks the original delegation even when a later turn reuses both call ids', async () => {
+    const owner = {
+      ownerAgentId: 'general-purpose-agent_0',
+      ownerCallId: 'agent_0',
+      ownerPromptId: 'first',
+      toolUseId: 'shell_0',
+    };
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      ...owner,
+      ownerRecordUuid: 'original',
+    });
+    await seed('bg_aaaa0002', 'cancelled', 'daemon_shutdown', {
+      ...owner,
+      ownerRecordUuid: 'removed',
+    });
+    const delegation = {
+      functionCall: { id: 'agent_0', name: 'agent', args: {} },
+    };
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      { type: 'user', promptId: 'first' },
+      { type: 'assistant', uuid: 'original', message: { parts: [delegation] } },
+      { type: 'user', promptId: 'next' },
+      {
+        type: 'assistant',
+        uuid: 'later',
+        message: {
+          parts: [
+            delegation,
+            {
+              functionCall: {
+                id: 'shell_0',
+                name: 'run_shell_command',
+                args: { is_background: true },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const notices = await collectInterruptedShells(mockConfig);
+    expect(notices.map((notice) => notice.taskId)).toEqual(['bg_aaaa0001']);
+  });
+
   it('ignores a delegated shell from another branch with the same ids', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {

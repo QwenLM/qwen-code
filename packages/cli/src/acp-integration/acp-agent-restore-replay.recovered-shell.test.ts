@@ -24,8 +24,14 @@ import {
 } from './acp-agent-load-replay.js';
 
 describe('cold load replay with recovered shells', () => {
-  it('carries a recovered shell interruption in the first bulk replay', async () => {
-    const messages = [{ role: 'user', parts: [{ text: 'hi' }] }];
+  async function setupInterruptedShell(recordCount = 1, inherited = 0) {
+    const messages = Array.from({ length: recordCount }, (_, i) => ({
+      type: 'user',
+      uuid: String(i),
+      ...(i < inherited ? { forkedFrom: 'parent' } : {}),
+      role: 'user',
+      parts: [{ text: 'hi' }],
+    }));
     const temp = await mkdtemp(join(tmpdir(), 'shell-replay-load-'));
     const dir = join(temp, 'background-shells', 'persisted-1');
     await mkdir(dir, { recursive: true });
@@ -77,6 +83,12 @@ describe('cold load replay with recovered shells', () => {
       getProjectTempDir: () => temp,
       getProjectDir: () => temp,
     });
+    return { temp, dir, innerConfig, recordBackgroundTaskCompleted };
+  }
+
+  it('carries a recovered shell interruption in the first bulk replay', async () => {
+    const { temp, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell();
     const { agent, agentPromise } = await spawnAgent();
     try {
       const response = (await agent.loadSession({
@@ -113,58 +125,8 @@ describe('cold load replay with recovered shells', () => {
   });
 
   it('keeps a full replay loadable and delivers the notice live', async () => {
-    const messages = [{ role: 'user', parts: [{ text: 'hi' }] }];
-    const temp = await mkdtemp(join(tmpdir(), 'shell-replay-full-'));
-    const dir = join(temp, 'background-shells', 'persisted-1');
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, 'shell-bg_aaaa0001.status'),
-      JSON.stringify({
-        id: 'bg_aaaa0001',
-        status: 'cancelled',
-        interruptedBy: 'daemon_shutdown',
-        command: 'sleep 30',
-        cwd: temp,
-        startTime: 100,
-        endTime: 200,
-        toolUseId: 'call-launch',
-      }),
-    );
-    const innerConfig = bindRestoreMocks({
-      sessionExists: true,
-      resumedConversation: { messages },
-    });
-    const recordBackgroundTaskCompleted = vi.fn();
-    const originalRecorder = innerConfig.getChatRecordingService();
-    Object.assign(innerConfig, {
-      getChatRecordingService: vi.fn().mockReturnValue({
-        ...originalRecorder,
-        readActiveTranscriptChain: vi.fn(async () => [
-          {
-            type: 'tool_result',
-            toolCallResult: { callId: 'call-launch' },
-            message: {
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-launch',
-                    name: 'run_shell_command',
-                    response: {
-                      output: 'Background shell started.\nid: bg_aaaa0001',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        ]),
-        recordBackgroundTaskCompleted,
-      }),
-    });
-    Object.assign(innerConfig.storage, {
-      getProjectTempDir: () => temp,
-      getProjectDir: () => temp,
-    });
+    const { temp, dir, innerConfig, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell();
     mockHistoryReplay.mockImplementation(
       async (context: { sendUpdate: (update: unknown) => Promise<void> }) => {
         for (let i = 0; i < 10000; i++) {
@@ -215,6 +177,95 @@ describe('cold load replay with recovered shells', () => {
           >[0],
         ),
       ).resolves.toEqual([]);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { count: 9999, inherited: 0, persist: true },
+    { count: 10000, inherited: 0, persist: false },
+    { count: 10001, inherited: 0, persist: true },
+    { count: 10000, inherited: 9800, persist: false },
+  ])(
+    'checks all $count updates before recording a notice ($inherited inherited)',
+    async ({ count, inherited, persist }) => {
+      const { temp, dir, recordBackgroundTaskCompleted } =
+        await setupInterruptedShell(count, inherited);
+      mockHistoryReplay.mockImplementation(
+        async (
+          context: { sendUpdate: (update: unknown) => Promise<void> },
+          records: unknown[],
+        ) => {
+          for (let i = 0; i < records.length; i++) {
+            await context.sendUpdate({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'chunk' },
+            });
+          }
+        },
+      );
+      const { agent, agentPromise } = await spawnAgent();
+      try {
+        const response = (await agent.loadSession({
+          cwd: '/tmp',
+          sessionId: 'persisted-1',
+          mcpServers: [],
+          _meta: {
+            'qwen.session.loadReplayMode': 'bulk',
+            ...(inherited
+              ? { 'qwen.session.loadReplayHideInherited': true }
+              : { 'qwen.session.loadReplayPageSize': 200 }),
+          },
+        })) as { _meta?: Record<string, { updates: unknown[] }> };
+        const updates = response._meta?.['qwen.session.loadReplay']?.updates;
+        const marker = join(dir, 'shell-bg_aaaa0001.reported');
+        if (!persist) {
+          expect(recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+          expect(updates).toHaveLength(200);
+          expect(lastSessionMock?.sendUpdate).toHaveBeenCalledOnce();
+          await expect(readFile(marker, 'utf8')).resolves.toContain('1');
+        } else {
+          expect(recordBackgroundTaskCompleted).toHaveBeenCalledOnce();
+          expect(updates).toHaveLength(201);
+          expect(lastSessionMock?.sendUpdate).not.toHaveBeenCalled();
+          await expect(readFile(marker, 'utf8')).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+        }
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+        await rm(temp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('avoids a transcript write when full history cannot be measured', async () => {
+    const { temp, dir, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell(3);
+    mockHistoryReplay
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(new Error('replay unavailable'));
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.loadSession({
+        cwd: '/tmp',
+        sessionId: 'persisted-1',
+        mcpServers: [],
+        _meta: {
+          'qwen.session.loadReplayMode': 'bulk',
+          'qwen.session.loadReplayPageSize': 1,
+        },
+      });
+      expect(mockHistoryReplay).toHaveBeenCalledTimes(2);
+      expect(recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+      expect(lastSessionMock?.sendUpdate).toHaveBeenCalledOnce();
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).resolves.toContain('1');
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -321,58 +372,8 @@ describe('cold load replay with recovered shells', () => {
   });
 
   it('keeps a full resume from overflowing the next cold load', async () => {
-    const messages = [{ role: 'user', parts: [{ text: 'hi' }] }];
-    const temp = await mkdtemp(join(tmpdir(), 'shell-resume-full-'));
-    const dir = join(temp, 'background-shells', 'persisted-1');
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, 'shell-bg_aaaa0001.status'),
-      JSON.stringify({
-        id: 'bg_aaaa0001',
-        status: 'cancelled',
-        interruptedBy: 'daemon_shutdown',
-        command: 'sleep 30',
-        cwd: temp,
-        startTime: 100,
-        endTime: 200,
-        toolUseId: 'call-launch',
-      }),
-    );
-    const innerConfig = bindRestoreMocks({
-      sessionExists: true,
-      resumedConversation: { messages },
-    });
-    const recordBackgroundTaskCompleted = vi.fn();
-    const originalRecorder = innerConfig.getChatRecordingService();
-    Object.assign(innerConfig, {
-      getChatRecordingService: vi.fn().mockReturnValue({
-        ...originalRecorder,
-        readActiveTranscriptChain: vi.fn(async () => [
-          {
-            type: 'tool_result',
-            toolCallResult: { callId: 'call-launch' },
-            message: {
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-launch',
-                    name: 'run_shell_command',
-                    response: {
-                      output: 'Background shell started.\nid: bg_aaaa0001',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        ]),
-        recordBackgroundTaskCompleted,
-      }),
-    });
-    Object.assign(innerConfig.storage, {
-      getProjectTempDir: () => temp,
-      getProjectDir: () => temp,
-    });
+    const { temp, dir, innerConfig, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell();
     mockHistoryReplay.mockImplementationOnce(
       async (context: { sendUpdate: (update: unknown) => Promise<void> }) => {
         for (let i = 0; i < 10000; i++) {
@@ -406,58 +407,8 @@ describe('cold load replay with recovered shells', () => {
   });
 
   it('records a resumed shell interruption when the replay page has room', async () => {
-    const messages = [{ role: 'user', parts: [{ text: 'hi' }] }];
-    const temp = await mkdtemp(join(tmpdir(), 'shell-resume-room-'));
-    const dir = join(temp, 'background-shells', 'persisted-1');
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, 'shell-bg_aaaa0001.status'),
-      JSON.stringify({
-        id: 'bg_aaaa0001',
-        status: 'cancelled',
-        interruptedBy: 'daemon_shutdown',
-        command: 'sleep 30',
-        cwd: temp,
-        startTime: 100,
-        endTime: 200,
-        toolUseId: 'call-launch',
-      }),
-    );
-    const innerConfig = bindRestoreMocks({
-      sessionExists: true,
-      resumedConversation: { messages },
-    });
-    const recordBackgroundTaskCompleted = vi.fn();
-    const originalRecorder = innerConfig.getChatRecordingService();
-    Object.assign(innerConfig, {
-      getChatRecordingService: vi.fn().mockReturnValue({
-        ...originalRecorder,
-        readActiveTranscriptChain: vi.fn(async () => [
-          {
-            type: 'tool_result',
-            toolCallResult: { callId: 'call-launch' },
-            message: {
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-launch',
-                    name: 'run_shell_command',
-                    response: {
-                      output: 'Background shell started.\nid: bg_aaaa0001',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        ]),
-        recordBackgroundTaskCompleted,
-      }),
-    });
-    Object.assign(innerConfig.storage, {
-      getProjectTempDir: () => temp,
-      getProjectDir: () => temp,
-    });
+    const { temp, dir, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell();
     mockHistoryReplay.mockImplementationOnce(async () => {});
     const { agent, agentPromise } = await spawnAgent();
     try {
@@ -475,58 +426,8 @@ describe('cold load replay with recovered shells', () => {
   });
 
   it('records a resumed notice through a recent replay page when the full chain overflows', async () => {
-    const messages = [{ role: 'user', parts: [{ text: 'hi' }] }];
-    const temp = await mkdtemp(join(tmpdir(), 'shell-resume-recent-'));
-    const dir = join(temp, 'background-shells', 'persisted-1');
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, 'shell-bg_aaaa0001.status'),
-      JSON.stringify({
-        id: 'bg_aaaa0001',
-        status: 'cancelled',
-        interruptedBy: 'daemon_shutdown',
-        command: 'sleep 30',
-        cwd: temp,
-        startTime: 100,
-        endTime: 200,
-        toolUseId: 'call-launch',
-      }),
-    );
-    const innerConfig = bindRestoreMocks({
-      sessionExists: true,
-      resumedConversation: { messages },
-    });
-    const recordBackgroundTaskCompleted = vi.fn();
-    const originalRecorder = innerConfig.getChatRecordingService();
-    Object.assign(innerConfig, {
-      getChatRecordingService: vi.fn().mockReturnValue({
-        ...originalRecorder,
-        readActiveTranscriptChain: vi.fn(async () => [
-          {
-            type: 'tool_result',
-            toolCallResult: { callId: 'call-launch' },
-            message: {
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-launch',
-                    name: 'run_shell_command',
-                    response: {
-                      output: 'Background shell started.\nid: bg_aaaa0001',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        ]),
-        recordBackgroundTaskCompleted,
-      }),
-    });
-    Object.assign(innerConfig.storage, {
-      getProjectTempDir: () => temp,
-      getProjectDir: () => temp,
-    });
+    const { temp, dir, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell();
     mockHistoryReplay
       .mockImplementationOnce(
         async (context: { sendUpdate: (update: unknown) => Promise<void> }) => {

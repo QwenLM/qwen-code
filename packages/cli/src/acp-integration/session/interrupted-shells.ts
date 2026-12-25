@@ -205,8 +205,10 @@ export async function collectInterruptedShells(
     let resultCallIds: Set<string> | undefined;
     let calledShellIds: Set<string> | undefined;
     let toolCallIsShell: Map<string, boolean> | undefined;
-    let calledAgentIds: Map<string, string | undefined> | undefined;
-    let calledAgentRecordUuids: Map<string, string | undefined> | undefined;
+    const delegations = new Map<
+      string,
+      Array<{ uuid: string; promptId: string | undefined }>
+    >();
     for (const name of statusNames) {
       const id = SHELL_STATUS_PATTERN.exec(name)![1]!;
       if (reported.has(id)) continue;
@@ -220,8 +222,6 @@ export async function collectInterruptedShells(
         resultCallIds = new Set();
         calledShellIds = new Set();
         toolCallIsShell = new Map();
-        calledAgentIds = new Map();
-        calledAgentRecordUuids = new Map();
         const addReceipt = (taskId: string, callIds: string[]) => {
           const calls = launchReceipts!.get(taskId) ?? new Set<string>();
           for (const callId of callIds) calls.add(callId);
@@ -298,9 +298,9 @@ export async function collectInterruptedShells(
             }
           } else if (record.type === 'assistant') {
             const promptId =
-              typeof record.promptId === 'string'
-                ? record.promptId
-                : activePromptId;
+              record.promptId ??
+              record.backgroundTurn?.turnId ??
+              activePromptId;
             for (const part of record.message?.parts ?? []) {
               const functionCall = part.functionCall;
               const callId = functionCall?.id;
@@ -313,10 +313,9 @@ export async function collectInterruptedShells(
                 callsToolNamed(functionCall, AGENT_TOOL_NAME) ||
                 callsToolNamed(functionCall, WORKFLOW_TOOL_NAME)
               ) {
-                calledAgentIds.set(callId, promptId);
-                if (typeof record.uuid === 'string') {
-                  calledAgentRecordUuids.set(callId, record.uuid);
-                }
+                const calls = delegations.get(callId) ?? [];
+                calls.push({ uuid: record.uuid, promptId });
+                delegations.set(callId, calls);
               }
               if (
                 normalizedToolName(functionCall?.name) === TOOL_CALL_TOOL_NAME
@@ -335,28 +334,29 @@ export async function collectInterruptedShells(
       // remains on disk; do not resurrect an unrelated interrupted task.
       const receiptCalls = launchReceipts?.get(id);
       let anchored = false;
-      if (receiptCalls) {
+      if (entry.ownerAgentId) {
+        // Inner shell call ids belong to the subagent. Only its root
+        // delegation can identify the launch in the main transcript.
+        const calls = entry.ownerCallId
+          ? delegations.get(entry.ownerCallId)
+          : undefined;
+        const owner = entry.ownerRecordUuid
+          ? calls?.find((call) => call.uuid === entry.ownerRecordUuid)
+          : calls?.at(-1);
+        // Cron records omit the turn id. Require the exact assistant
+        // record in that case, and keep legacy sidecars turn-bound.
+        anchored =
+          owner !== undefined &&
+          (owner.promptId !== undefined
+            ? owner.promptId === entry.ownerPromptId
+            : entry.ownerRecordUuid !== undefined);
+      } else if (receiptCalls) {
         anchored =
           !entry.toolUseId ||
           receiptCalls.size === 0 ||
           receiptCalls.has(entry.toolUseId);
-      }
-      if (
-        !anchored &&
-        receiptCalls === undefined &&
-        entry.toolUseId &&
-        !resultCallIds?.has(entry.toolUseId)
-      ) {
+      } else if (entry.toolUseId && !resultCallIds?.has(entry.toolUseId)) {
         anchored = calledShellIds?.has(entry.toolUseId) ?? false;
-      }
-      if (!anchored && entry.ownerAgentId) {
-        anchored =
-          entry.ownerCallId !== undefined &&
-          entry.ownerPromptId !== undefined &&
-          calledAgentIds?.get(entry.ownerCallId) === entry.ownerPromptId &&
-          (entry.ownerRecordUuid === undefined ||
-            calledAgentRecordUuids?.get(entry.ownerCallId) ===
-              entry.ownerRecordUuid);
       }
       if (!anchored) continue;
       const reason =
