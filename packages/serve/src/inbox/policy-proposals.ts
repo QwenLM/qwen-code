@@ -402,11 +402,12 @@ function collectWorkspaceCandidates(
     .sort((a, b) => cmp(a.id, b.id));
   const baseExistingIds = new Set(existingPolicyIds);
   const excludedFps = new Set<string>();
+  const knownTightenTargets = new Set(lockedTightenIds);
   // Final revalidation drops must not influence earlier tightening choices.
   for (let pass = 0; pass < 16; pass++) {
     const out: CandidateEntry[] = [];
     const passExistingIds = new Set(baseExistingIds);
-    const tightenLocked = new Set(lockedTightenIds);
+    const tightenLocked = new Set(knownTightenTargets);
     const plannedSettings: InboxAgentSettings = {
       ...settings,
       policies: structuredClone([...plannedPolicies]),
@@ -474,8 +475,10 @@ function collectWorkspaceCandidates(
             !dismissedFps.has(proposalFingerprint(tightenDraft))
           ) {
             planPolicyUpdate(tightenDraft.draftPolicy);
-            if (tightenDraft.targetPolicyId)
+            if (tightenDraft.targetPolicyId) {
               tightenLocked.add(tightenDraft.targetPolicyId);
+              knownTightenTargets.add(tightenDraft.targetPolicyId);
+            }
           }
           emitted = true;
         }

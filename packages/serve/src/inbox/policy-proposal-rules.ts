@@ -740,11 +740,22 @@ export function buildTightenCandidate(
         currentSettings: settings,
         isWorkspaceVisible,
         targetPolicy: policy,
+        episodes,
       });
+      const tightenSettings: InboxAgentSettings = {
+        ...plannedSettings,
+        policies: plannedSettings.policies.some(
+          (planned) => planned.id === policy.id,
+        )
+          ? plannedSettings.policies.map((planned) =>
+              planned.id === policy.id ? policy : planned,
+            )
+          : [...plannedSettings.policies, policy],
+      };
       if (
         !candidatePolicyActionsAreEffective(
           'tighten_policy',
-          plannedSettings,
+          tightenSettings,
           g.workspaceId,
           draftPolicy,
           policy,

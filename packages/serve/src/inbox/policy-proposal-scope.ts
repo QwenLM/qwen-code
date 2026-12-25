@@ -365,7 +365,8 @@ function episodeActionApplicable(
         episode.proposedAction === 'resume_session' &&
         (episode.sessionOwnership === 'developer' ||
           episode.sessionOwnership === 'agent_private') &&
-        (episode.selectedTargetKind === 'existing_developer' ||
+        (episode.selectedTargetKind === undefined ||
+          episode.selectedTargetKind === 'existing_developer' ||
           episode.selectedTargetKind === 'agent_private') &&
         (episode.eventKind !== 'pr_attention' || actionablePr)
       );
@@ -462,6 +463,8 @@ export function candidatePolicyActionsAreEffective(
   );
   let anyApplicable = false;
   const staticSettings = episodes !== undefined ? settings : undefined;
+  const staticallyApplicableActions = new Set<InboxAgentAction>();
+  const staticallyApplicablePlaybooks = new Set<InboxAgentPlaybook>();
   const scopesOk = relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
     if (kind === 'tighten_policy') {
@@ -510,11 +513,49 @@ export function candidatePolicyActionsAreEffective(
       )
     )
       anyApplicable = true;
+    for (const action of requiredActions) {
+      if (
+        access.actions.has(action) &&
+        scopeActionStaticallyApplicable(action, access, scope, staticSettings)
+      )
+        staticallyApplicableActions.add(action);
+    }
+    if (
+      requiredPlaybooks.length > 0 &&
+      access.actions.has('dispatch_playbook')
+    ) {
+      for (const playbook of requiredPlaybooks) {
+        if (
+          access.playbooks.has(playbook) &&
+          playbookAppliesToScope(playbook, scope) &&
+          scopeActionStaticallyApplicable(
+            'dispatch_playbook',
+            access,
+            scope,
+            staticSettings,
+          )
+        )
+          staticallyApplicablePlaybooks.add(playbook);
+      }
+    }
     return true;
   });
   if (!scopesOk) return false;
-  if (kind !== 'tighten_policy' && candidate.enabled && !anyApplicable)
-    return false;
+  if (kind !== 'tighten_policy' && candidate.enabled) {
+    if (!anyApplicable) return false;
+    if (
+      !requiredActions.every((action) =>
+        staticallyApplicableActions.has(action),
+      )
+    )
+      return false;
+    if (
+      !requiredPlaybooks.every((playbook) =>
+        staticallyApplicablePlaybooks.has(playbook),
+      )
+    )
+      return false;
+  }
   if (!episodes || episodes.length === 0) return true;
   if (kind === 'tighten_policy') {
     return episodes.every((episode) => {
@@ -541,8 +582,16 @@ export function candidatePolicyActionsAreEffective(
   let anyEpisodeUsable = false;
   const requiredUsableActions = new Set<InboxAgentAction>();
   const requiredUsablePlaybooks = new Set<InboxAgentPlaybook>();
+  const addedSignals =
+    kind === 'update_policy' && targetPolicy && candidate.prSignals
+      ? candidate.prSignals.filter(
+          (signal) => !(targetPolicy.prSignals ?? []).includes(signal),
+        )
+      : [];
+  const usableAddedSignals = new Set<InboxAgentPrSignal>();
   for (const episode of episodes) {
     if (episode.workspaceId !== workspaceId) continue;
+    if (!isReplayActionableEpisode(episode)) continue;
     const scope = episodeScope(episode);
     if (!matchesScope(candidate, workspaceId, scope)) continue;
     const before = episodeHasUsableAction(
@@ -558,7 +607,13 @@ export function candidatePolicyActionsAreEffective(
       episode,
     );
     if (before && !after) return false;
-    if (after) anyEpisodeUsable = true;
+    if (after) {
+      anyEpisodeUsable = true;
+      if (episode.eventKind === 'pr_attention')
+        for (const signal of addedSignals)
+          if (episode.prSignals.includes(signal))
+            usableAddedSignals.add(signal);
+    }
     const accessAfter = scopeAccess(
       settings,
       candidatePolicies,
@@ -598,6 +653,8 @@ export function candidatePolicyActionsAreEffective(
       requiredUsablePlaybooks.has(playbook),
     )
   )
+    return false;
+  if (addedSignals.some((signal) => !usableAddedSignals.has(signal)))
     return false;
   return anyEpisodeUsable;
 }
