@@ -256,6 +256,8 @@ describe.skipIf(process.platform === 'win32')(
       const waitForGroupExit = vi.fn(async () => 'denied' as const);
       const doubled = {
         addGroup: ledger.addGroup.bind(ledger),
+        beginStart: ledger.beginStart.bind(ledger),
+        endStart: ledger.endStart.bind(ledger),
         outstandingGroups: ledger.outstandingGroups.bind(ledger),
         waitForGroupExit,
         killOutstanding: ledger.killOutstanding.bind(ledger),
@@ -306,6 +308,8 @@ describe.skipIf(process.platform === 'win32')(
           events.push('record-fail');
           throw new Error('ledger disk full');
         },
+        beginStart: ledger.beginStart.bind(ledger),
+        endStart: ledger.endStart.bind(ledger),
         outstandingGroups: ledger.outstandingGroups.bind(ledger),
         waitForGroupExit: (pgid: number, budgetMs: number) => {
           events.push('kill-started');
@@ -349,6 +353,8 @@ describe.skipIf(process.platform === 'win32')(
         addGroup: () => {
           throw new Error('ledger disk full');
         },
+        beginStart: ledger.beginStart.bind(ledger),
+        endStart: ledger.endStart.bind(ledger),
         outstandingGroups: ledger.outstandingGroups.bind(ledger),
         waitForGroupExit: (pgid: number, budgetMs: number) => {
           seen.push(pgid);
@@ -424,6 +430,8 @@ describe.skipIf(process.platform === 'win32')(
       });
       const doubled = {
         addGroup: ledger.addGroup.bind(ledger),
+        beginStart: ledger.beginStart.bind(ledger),
+        endStart: ledger.endStart.bind(ledger),
         outstandingGroups: ledger.outstandingGroups.bind(ledger),
         waitForGroupExit,
         killOutstanding: ledger.killOutstanding.bind(ledger),
@@ -839,6 +847,8 @@ describe.skipIf(process.platform === 'win32')(
       const complete = vi.fn(() => true);
       const doubled = {
         addGroup: ledger.addGroup.bind(ledger),
+        beginStart: ledger.beginStart.bind(ledger),
+        endStart: ledger.endStart.bind(ledger),
         outstandingGroups: ledger.outstandingGroups.bind(ledger),
         waitForGroupExit: ledger.waitForGroupExit.bind(ledger),
         killOutstanding: vi.fn(async () => [survivor]),
@@ -859,6 +869,8 @@ describe.skipIf(process.platform === 'win32')(
       // turns into a shutdown rejection.
       const doubled = {
         addGroup: ledger.addGroup.bind(ledger),
+        beginStart: ledger.beginStart.bind(ledger),
+        endStart: ledger.endStart.bind(ledger),
         outstandingGroups: ledger.outstandingGroups.bind(ledger),
         waitForGroupExit: ledger.waitForGroupExit.bind(ledger),
         killOutstanding: vi.fn(async () => {
