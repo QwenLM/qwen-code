@@ -60,7 +60,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 带 `resetAt` 的窗口仅在 `Date.parse(resetAt) > nowMs` 且 `resetAt - observedAt <= 31 天` 时视为活跃；超过 31 天的未来 `resetAt` 在解析阶段即被拒绝，已过去的 `resetAt` 视为过期（活跃过滤时剔除）；
   - 不带 `resetAt` 的观测在 `observedAt` 后 24 小时内有效。
 - 排序规则：严重程度降序（`exhausted` > `critical` > `throttled` > `warning` > `normal`），其次按 `resetAt` 升序，再次按 `observedAt` 降序。
-- 同一窗口 ID 的信号会先合并再去重冷却窗口，保留更高严重级别与明确的 `resetAt`，不再丢弃较早信号给出的重置时间。正文中明确写出的 `5-hour`/`5h` 与 `7-day`/`7d` 配额与统一响应头共用模型级 `5h`/`7d` ID（订阅级 `weekly` 保持独立），Anthropic 与 `x-ratelimit` 两组响应头产生的重复利用率桶也全部进入同一合并逻辑。
+- 同一窗口 ID 的信号会先合并再去重冷却窗口，保留更高严重级别、更高利用率（传入窗口胜出时同时采用其 remaining/limit）与较晚的明确 `resetAt`，不再丢弃较早信号给出的重置时间。正文中明确写出的 `5-hour`/`5h` 与 `7-day`/`7d` 配额与统一响应头共用模型级 `5h`/`7d` ID（订阅级 `weekly` 保持独立），Anthropic 与 `x-ratelimit` 两组响应头产生的重复利用率桶也全部进入同一合并逻辑。
 - `Retry-After` 冷却提取独立于利用率桶窗口：正常利用率桶（如 20%、5 秒重置）不会屏蔽 429 的 `Retry-After: 120` 冷却窗口；仅当合并后的最终 `throttled`/`exhausted` 窗口（额度桶、订阅配额或配额错误文案）的 `resetAt >= retryAfterResetAt` 时才去重。
 
 ### 3. Dashboard 聚合与路由（`usage-dashboard-service.ts`、`usage-dashboard-errors.ts` & `usage-stats.ts`）
@@ -74,6 +74,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 范围之内的账本行按真实 `localDate` 计入；范围之外的账本行仍参与运行匹配，使跨午夜单次运行不双计，同时同一会话早期运行的失败不会被后续运行的账本行抹掉；
   - 仅未匹配的旧记录盈余（`unit.count - unit.matched`）归入该运行结束日的 `unknown`（在 `byReason` 中可见）；
   - 总请求、按日与按模型分母用对账后的失败总数替换请求总数中已包含的旧记录错误数，确保 `errorRate` 始终落在 `[0, 1]`；
+  - `summary.requests` 与 `errors.totalRequests` 保持一致；小时聚合器用该值减去 `errors.totalFailed` 作为 token 账本的请求基准，避免仅存在账本失败时把完整的小时数据误标为 partial；
   - 概览 `summary.requests` 返回与 `errors.totalRequests` 相同的对账后请求总数，避免两个视图不一致（如仅有错误账本时请求数不小于失败数）。
 - `GET /usage/dashboard` 将 `entry.sources.errorRecords` 与 `entry.sources.quotaWindows` 放入 `buildUsageDashboard` 的 options bag，并在返回响应前按 `Date.now()` 再次过滤缓存中的 `quotaWindows`，确保 SWR 缓存命中时不会返回已过期的冷却窗口。
 

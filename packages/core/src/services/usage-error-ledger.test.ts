@@ -303,7 +303,7 @@ describe('usage-error-ledger', () => {
       durationMs: 120,
       promptId: 'p-log',
       authType: 'qwen-oauth',
-      errorMessage: 'rate limit',
+      errorMessage: 'secret logApiError message should never persist',
       statusCode: 429,
       failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
     });
@@ -320,6 +320,10 @@ describe('usage-error-ledger', () => {
 
       const afterDisabled = await loadApiErrorLedgerSince(today, now);
       expect(afterDisabled).toHaveLength(0);
+      const disabledFiles = await fs
+        .readdir(path.join(tempRoot, 'usage'))
+        .catch(() => []);
+      expect(disabledFiles).toEqual([]);
 
       const enabledConfig = {
         getSessionId: () => 'sess-enabled',
@@ -334,7 +338,73 @@ describe('usage-error-ledger', () => {
         const loaded = await loadApiErrorLedgerSince(today, now);
         expect(loaded).toHaveLength(1);
         expect(loaded[0]?.executionId).toBe('log-api-error-exec');
+        expect(loaded[0]?.sessionId).toBe('sess-enabled');
       });
+      const ledgerPath = getApiErrorLedgerFilePath(today.slice(0, 7));
+      expect(ledgerPath).toBe(
+        path.join(tempRoot, 'usage', `api-errors-${today.slice(0, 7)}.jsonl`),
+      );
+      const raw = await fs.readFile(ledgerPath, 'utf-8');
+      expect(raw).not.toContain('secret logApiError message');
+    });
+  });
+
+  it('enumerates months across a year boundary when loading ledger records', async () => {
+    const now = new Date(2026, 0, 10, 12, 0, 0);
+    const makeEvent = (executionId: string) =>
+      new ApiErrorEvent({
+        executionId,
+        model: 'm1',
+        durationMs: 100,
+        promptId: 'p',
+        authType: 'openai',
+        errorMessage: 'boom',
+        failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+      });
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      await recordApiErrorFromEvent(
+        makeConfig('s1'),
+        makeEvent('exec-dec'),
+        undefined,
+        new Date(2025, 11, 25, 10, 0, 0),
+      );
+      await recordApiErrorFromEvent(
+        makeConfig('s1'),
+        makeEvent('exec-jan'),
+        undefined,
+        new Date(2026, 0, 5, 10, 0, 0),
+      );
+      const loaded = await loadApiErrorLedgerSince('2025-12-20', now);
+      expect(loaded.map((r) => r.executionId).sort()).toEqual([
+        'exec-dec',
+        'exec-jan',
+      ]);
+    });
+  });
+
+  it('returns no records for malformed or future sinceLocalDate values', async () => {
+    const now = new Date(2026, 6, 15, 12, 0, 0);
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      await recordApiErrorFromEvent(
+        makeConfig('s1'),
+        new ApiErrorEvent({
+          executionId: 'exec-jul',
+          model: 'm1',
+          durationMs: 100,
+          promptId: 'p',
+          authType: 'openai',
+          errorMessage: 'boom',
+          failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+        }),
+        undefined,
+        new Date(2026, 6, 15, 10, 0, 0),
+      );
+      for (const since of ['2026-07-1', '2026-02-30', 'not-a-date']) {
+        await expect(loadApiErrorLedgerSince(since, now)).resolves.toEqual([]);
+      }
+      await expect(loadApiErrorLedgerSince('2026-07-16', now)).resolves.toEqual(
+        [],
+      );
     });
   });
 });

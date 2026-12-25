@@ -195,6 +195,10 @@ describe('UsageDashboardTab errors view & quota windows', () => {
         .querySelector('[role="tabpanel"]')
         ?.getAttribute('aria-labelledby'),
     ).toBe('usage-view-tab-overview');
+    const tablist = container!.querySelector('[role="tablist"]');
+    const overviewPanel = container!.querySelector('[role="tabpanel"]');
+    expect(tablist).not.toBeNull();
+    expect(overviewPanel!.contains(tablist!)).toBe(false);
     // No quota signals -> quota section stays completely hidden.
     expect(
       container!.querySelector('[data-testid="usage-quota-windows"]'),
@@ -226,6 +230,48 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     expect(
       container!.querySelector('svg[aria-label="Daily failures"]'),
     ).not.toBeNull();
+    expect(
+      container!
+        .querySelector('[role="tabpanel"]')!
+        .contains(container!.querySelector('[role="tablist"]')!),
+    ).toBe(false);
+  });
+
+  it('hides the view tabs in the error state and restores them after a successful reload', () => {
+    const dashboard = makeDashboard({
+      errors: {
+        totalRequests: 42,
+        totalFailed: 0,
+        errorRate: 0,
+        byReason: [],
+        daily: [
+          { date: '2026-07-14', failed: 0, requests: 20, errorRate: 0 },
+          { date: '2026-07-15', failed: 0, requests: 22, errorRate: 0 },
+        ],
+        byModel: [],
+      },
+    });
+    mockState = { dashboard, loading: false, error: null, reload };
+    renderTab();
+    expect(container!.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    expect(container!.querySelector('[role="tabpanel"]')).not.toBeNull();
+
+    mockState = {
+      dashboard,
+      loading: false,
+      error: new Error('refresh failed'),
+      reload,
+    };
+    renderTab();
+    expect(container!.querySelectorAll('[role="tab"]')).toHaveLength(0);
+    expect(container!.querySelector('[role="tablist"]')).toBeNull();
+    expect(container!.querySelector('[role="tabpanel"]')).toBeNull();
+    expect(container!.textContent).toContain('refresh failed');
+
+    mockState = { dashboard, loading: false, error: null, reload };
+    renderTab();
+    expect(container!.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    expect(container!.querySelector('[role="tabpanel"]')).not.toBeNull();
   });
 
   it('supports WAI-ARIA tab keyboard navigation with Arrow/Home/End', () => {
@@ -418,9 +464,48 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     expect(formatQuotaCountdown('2026-07-15T14:05:00.000Z', base, en)).toBe(
       '2h 5m',
     );
+    expect(formatQuotaCountdown('2026-07-15T14:00:00.000Z', base, en)).toBe(
+      '2h',
+    );
     expect(formatQuotaCountdown('2026-07-17T15:00:00.000Z', base, en)).toBe(
       '2d 3h',
     );
+    expect(formatQuotaCountdown('2026-07-18T12:00:00.000Z', base, en)).toBe(
+      '3d',
+    );
+  });
+
+  it('hides quota windows reset beyond the 31-day client cap and keeps a 30-day control', () => {
+    vi.useFakeTimers();
+    const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
+    vi.setSystemTime(baseMs);
+    const makeWindow = (id: string, days: number): DaemonUsageQuotaWindow => ({
+      id,
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+      window: '5h',
+      utilization: 0.8,
+      status: 'warning',
+      resetAt: new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString(),
+      observedAt: new Date(baseMs).toISOString(),
+      source: 'ratelimit_headers',
+    });
+    const renderWindows = (windows: DaemonUsageQuotaWindow[]) => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <UsageQuotaWindows windows={windows} />
+          </I18nProvider>,
+        );
+      });
+    };
+    const section = () =>
+      container!.querySelector('[data-testid="usage-quota-windows"]');
+
+    renderWindows([makeWindow('over-cap', 36)]);
+    expect(section()).toBeNull();
+    renderWindows([makeWindow('within-cap', 30)]);
+    expect(section()).not.toBeNull();
   });
 
   it('localizes quota countdown units per language', () => {
@@ -567,6 +652,8 @@ describe('UsageDashboardTab errors view & quota windows', () => {
       const axis = container!.querySelector('[data-chart-time-axis]');
       expect(axis).not.toBeNull();
       expect(axis!.textContent).toContain('7d');
+      expect(axis!.textContent).toContain('Mar 7');
+      expect(axis!.textContent).toContain('Mar 14');
     } finally {
       if (prevTz === undefined) delete process.env.TZ;
       else process.env.TZ = prevTz;
@@ -678,6 +765,8 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     renderTab();
     expect(container!.querySelector('[role="tab"]')).toBeNull();
     expect(container!.querySelector('#usage-view-tab-errors')).toBeNull();
+    expect(container!.querySelector('[role="tabpanel"]')).toBeNull();
+    expect(container!.querySelector('[aria-labelledby]')).toBeNull();
     expect(
       container!.querySelector('[data-testid="usage-errors-empty"]'),
     ).toBeNull();

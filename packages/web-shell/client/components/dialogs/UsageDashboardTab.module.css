@@ -5,6 +5,12 @@
   padding: 4px 2px;
 }
 
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
 /* Summary-period toggle (Today / 7D / 30D) */
 .toolbar {
   display: flex;

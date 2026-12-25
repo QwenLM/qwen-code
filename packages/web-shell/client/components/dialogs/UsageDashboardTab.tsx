@@ -466,14 +466,17 @@ export function UsageDashboardTab() {
   const earliest = today && shiftDay(today, -365);
   const failedCount = dashboard?.errors?.totalFailed ?? 0;
   const errorsSupported = dashboard?.errors !== undefined;
+  const showViewTabs = errorsSupported && !error;
   const activeView: UsageView =
     view === 'errors' && errorsSupported ? 'errors' : 'overview';
-  const panelProps = {
-    role: 'tabpanel' as const,
-    id: VIEW_PANEL_IDS[activeView],
-    'aria-labelledby': VIEW_TAB_IDS[activeView],
-    tabIndex: 0,
-  };
+  const panelProps = showViewTabs
+    ? {
+        role: 'tabpanel' as const,
+        id: VIEW_PANEL_IDS[activeView],
+        'aria-labelledby': VIEW_TAB_IDS[activeView],
+        tabIndex: 0,
+      }
+    : {};
 
   function selectDay(day: string) {
     setDate(day);
@@ -482,7 +485,7 @@ export function UsageDashboardTab() {
 
   const periodToggle = (
     <div className={styles.toolbar} ref={toolbar}>
-      {errorsSupported && (
+      {showViewTabs && (
         <div
           className={`${styles.segmented} ${styles.viewTabs}`}
           role="tablist"
@@ -600,7 +603,7 @@ export function UsageDashboardTab() {
 
   if (!dashboard || error) {
     return (
-      <div className={styles.usage} {...panelProps}>
+      <div className={styles.usage}>
         {periodToggle}
         {loading ? (
           <div className={styles.state}>
@@ -724,192 +727,200 @@ export function UsageDashboardTab() {
       </>
     );
     return (
-      <div className={styles.usage} {...panelProps} aria-busy={loading}>
+      <div className={styles.usage} aria-busy={loading}>
         {periodToggle}
-        <UsageErrorsView
-          errors={dashboard.errors}
-          quotaWindows={dashboard.quotaWindows}
-          totalRequestsFallback={summary.requests}
-          rangeLabel={errorsRangeLabel}
-          onRefresh={() => void reload()}
-          loading={loading}
-        />
+        <div className={styles.panel} {...panelProps}>
+          <UsageErrorsView
+            errors={dashboard.errors}
+            quotaWindows={dashboard.quotaWindows}
+            totalRequestsFallback={summary.requests}
+            rangeLabel={errorsRangeLabel}
+            onRefresh={() => void reload()}
+            loading={loading}
+          />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className={styles.usage} {...panelProps} aria-busy={loading}>
+    <div className={styles.usage} aria-busy={loading}>
       {periodToggle}
-      {showInlineProgress && (
-        <UsageLoadingProgress
-          progress={progress}
-          elapsedSec={elapsedSec}
-          fallbackLabel={t('daemon.usage.loading')}
-          labels={labels}
-          compact
-        />
-      )}
+      <div className={styles.panel} {...panelProps}>
+        {showInlineProgress && (
+          <UsageLoadingProgress
+            progress={progress}
+            elapsedSec={elapsedSec}
+            fallbackLabel={t('daemon.usage.loading')}
+            labels={labels}
+            compact
+          />
+        )}
 
-      <header className={styles.hero}>
-        <div className={styles.heroMain}>
-          {/* Label the window the numbers actually cover (server echo), so it
+        <header className={styles.hero}>
+          <div className={styles.heroMain}>
+            {/* Label the window the numbers actually cover (server echo), so it
               stays consistent with the totals during an in-flight switch. */}
-          <div className={styles.heroLabel}>
-            {dashboard.date ?? t(HERO_LABEL_KEY[dashboard.range])}
-            {daily.length > 1 && (
-              <span dir="ltr">
-                {' '}
-                · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
-              </span>
-            )}
+            <div className={styles.heroLabel}>
+              {dashboard.date ?? t(HERO_LABEL_KEY[dashboard.range])}
+              {daily.length > 1 && (
+                <span dir="ltr">
+                  {' '}
+                  · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
+                </span>
+              )}
+            </div>
+            <div className={styles.heroNumber}>
+              {formatMegaTokens(summary.totalTokens)}
+            </div>
+            <div className={styles.heroSub}>
+              {t('daemon.usage.tokensConsumed')}
+            </div>
           </div>
-          <div className={styles.heroNumber}>
-            {formatMegaTokens(summary.totalTokens)}
-          </div>
-          <div className={styles.heroSub}>
-            {t('daemon.usage.tokensConsumed')}
-          </div>
+          <button
+            type="button"
+            className={styles.refresh}
+            onClick={() => void reload()}
+            disabled={loading}
+          >
+            {t('daemon.refresh')}
+          </button>
+        </header>
+
+        <UsageQuotaWindows windows={dashboard.quotaWindows} />
+
+        <div className={styles.stats}>
+          <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
+          <Stat label={t('daemon.usage.requests')} value={summary.requests} />
+          <Stat label={t('daemon.usage.tools')} value={summary.toolCalls} />
+          <Stat label={t('daemon.usage.changes')} value={changes} />
         </div>
-        <button
-          type="button"
-          className={styles.refresh}
-          onClick={() => void reload()}
-          disabled={loading}
-        >
-          {t('daemon.refresh')}
-        </button>
-      </header>
 
-      <UsageQuotaWindows windows={dashboard.quotaWindows} />
-
-      <div className={styles.stats}>
-        <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
-        <Stat label={t('daemon.usage.requests')} value={summary.requests} />
-        <Stat label={t('daemon.usage.tools')} value={summary.toolCalls} />
-        <Stat label={t('daemon.usage.changes')} value={changes} />
-      </div>
-
-      <section className={styles.section}>
-        <h4 className={styles.sectionTitle}>
-          {t('daemon.usage.breakdownTitle')}
-        </h4>
-        <div className={styles.breakdown}>
-          <Metric
-            accent="input"
-            value={formatMegaTokens(summary.inputTokens)}
-            label={t('daemon.usage.inputTokens')}
-            hint={t('daemon.usage.inputHint')}
-          />
-          <Metric
-            accent="output"
-            value={formatMegaTokens(summary.outputTokens)}
-            label={t('daemon.usage.outputTokens')}
-            hint={t('daemon.usage.outputHint')}
-          />
-          <Metric
-            accent="cache"
-            value={formatCacheReadRate(summary.cacheReadRate)}
-            label={t('daemon.usage.cacheRead')}
-            hint={`${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`}
-          />
-        </div>
-      </section>
-
-      {dashboard.range === 'today' && dashboard.hourly && (
-        <HourlyUsage key={dashboard.hourly.date} hourly={dashboard.hourly} />
-      )}
-
-      {!dashboard.date && timeline}
-
-      {models.length > 0 && (
         <section className={styles.section}>
           <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.modelShareTitle')}
+            {t('daemon.usage.breakdownTitle')}
           </h4>
-          <div className={styles.sectionSub}>
-            {t('daemon.usage.modelShareSub')}
-          </div>
-          <div className={styles.modelList}>
-            {models.map((m, i) => (
-              <ModelRow
-                key={m.model}
-                rank={i + 1}
-                model={m}
-                color={RANK_COLORS[i % RANK_COLORS.length]!}
-              />
-            ))}
+          <div className={styles.breakdown}>
+            <Metric
+              accent="input"
+              value={formatMegaTokens(summary.inputTokens)}
+              label={t('daemon.usage.inputTokens')}
+              hint={t('daemon.usage.inputHint')}
+            />
+            <Metric
+              accent="output"
+              value={formatMegaTokens(summary.outputTokens)}
+              label={t('daemon.usage.outputTokens')}
+              hint={t('daemon.usage.outputHint')}
+            />
+            <Metric
+              accent="cache"
+              value={formatCacheReadRate(summary.cacheReadRate)}
+              label={t('daemon.usage.cacheRead')}
+              hint={`${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`}
+            />
           </div>
         </section>
-      )}
 
-      {skills.length > 0 && (
-        <section className={styles.section}>
-          <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.skillTitle')}
-          </h4>
-          <div className={styles.sectionSub}>{t('daemon.usage.skillSub')}</div>
-          <table className={styles.skillTable}>
-            <thead>
-              <tr>
-                <th>{t('daemon.usage.skillName')}</th>
-                <th className={styles.right}>{t('daemon.usage.skillCount')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {skills.map((s) => (
-                <tr key={s.name}>
-                  <td>{s.name}</td>
-                  <td className={styles.right}>{s.count.toLocaleString()}</td>
-                </tr>
+        {dashboard.range === 'today' && dashboard.hourly && (
+          <HourlyUsage key={dashboard.hourly.date} hourly={dashboard.hourly} />
+        )}
+
+        {!dashboard.date && timeline}
+
+        {models.length > 0 && (
+          <section className={styles.section}>
+            <h4 className={styles.sectionTitle}>
+              {rangeWord} {t('daemon.usage.modelShareTitle')}
+            </h4>
+            <div className={styles.sectionSub}>
+              {t('daemon.usage.modelShareSub')}
+            </div>
+            <div className={styles.modelList}>
+              {models.map((m, i) => (
+                <ModelRow
+                  key={m.model}
+                  rank={i + 1}
+                  model={m}
+                  color={RANK_COLORS[i % RANK_COLORS.length]!}
+                />
               ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+            </div>
+          </section>
+        )}
 
-      {dashboard.date && timeline}
+        {skills.length > 0 && (
+          <section className={styles.section}>
+            <h4 className={styles.sectionTitle}>
+              {rangeWord} {t('daemon.usage.skillTitle')}
+            </h4>
+            <div className={styles.sectionSub}>
+              {t('daemon.usage.skillSub')}
+            </div>
+            <table className={styles.skillTable}>
+              <thead>
+                <tr>
+                  <th>{t('daemon.usage.skillName')}</th>
+                  <th className={styles.right}>
+                    {t('daemon.usage.skillCount')}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {skills.map((s) => (
+                  <tr key={s.name}>
+                    <td>{s.name}</td>
+                    <td className={styles.right}>{s.count.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
 
-      {daily.length > 1 && (
-        <section className={styles.section}>
-          <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.dailyTokensTitle')}
-          </h4>
-          <div className={styles.sectionSub}>
-            {t('daemon.usage.dailyTokensSub')}
-          </div>
-          <SvgLineChart
-            series={[
-              {
-                label: t('daemon.usage.tokensConsumed'),
-                values: daily.map((d) => d.tokens),
-                color: 'var(--agent-blue-400)',
-              },
-            ]}
-            timestamps={daily.map((d) => dayMs(d.date))}
-            format={formatMegaTokens}
-            formatTime={(ms) => shortDayMs(ms, language)}
-            ariaLabel={t('daemon.usage.dailyTokensTitle')}
-            peakLabel={t('daemon.charts.peak')}
-          />
-        </section>
-      )}
+        {dashboard.date && timeline}
 
-      {daily.length > 1 && (
-        <section className={styles.section}>
-          <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.dailySessionsTitle')}
-          </h4>
-          <div className={styles.sectionSub}>
-            {t('daemon.usage.dailySessionsSub')}
-          </div>
-          <MiniBars
-            points={daily.map((d) => ({ label: d.date, value: d.sessions }))}
-            format={(n) => n.toLocaleString()}
-            locale={language}
-          />
-        </section>
-      )}
+        {daily.length > 1 && (
+          <section className={styles.section}>
+            <h4 className={styles.sectionTitle}>
+              {rangeWord} {t('daemon.usage.dailyTokensTitle')}
+            </h4>
+            <div className={styles.sectionSub}>
+              {t('daemon.usage.dailyTokensSub')}
+            </div>
+            <SvgLineChart
+              series={[
+                {
+                  label: t('daemon.usage.tokensConsumed'),
+                  values: daily.map((d) => d.tokens),
+                  color: 'var(--agent-blue-400)',
+                },
+              ]}
+              timestamps={daily.map((d) => dayMs(d.date))}
+              format={formatMegaTokens}
+              formatTime={(ms) => shortDayMs(ms, language)}
+              ariaLabel={t('daemon.usage.dailyTokensTitle')}
+              peakLabel={t('daemon.charts.peak')}
+            />
+          </section>
+        )}
+
+        {daily.length > 1 && (
+          <section className={styles.section}>
+            <h4 className={styles.sectionTitle}>
+              {rangeWord} {t('daemon.usage.dailySessionsTitle')}
+            </h4>
+            <div className={styles.sectionSub}>
+              {t('daemon.usage.dailySessionsSub')}
+            </div>
+            <MiniBars
+              points={daily.map((d) => ({ label: d.date, value: d.sessions }))}
+              format={(n) => n.toLocaleString()}
+              locale={language}
+            />
+          </section>
+        )}
+      </div>
     </div>
   );
 }

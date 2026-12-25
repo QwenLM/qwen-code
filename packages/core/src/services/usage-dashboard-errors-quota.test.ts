@@ -29,6 +29,7 @@ import {
   buildUsageDashboard,
   loadUsageDashboard,
   loadUsageDashboardSources,
+  loadUsageHourly,
 } from './usage-dashboard-service.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
@@ -421,7 +422,179 @@ describe('usage-dashboard errors and quota windows', () => {
     expect(day23.summary.requests).toBe(1);
   });
 
-  it('keeps errorRate <= 1 when live ledger errors precede session record flush', () => {
+  it('picks the containing run among multiple same-session candidates', () => {
+    const now = new Date(2026, 11, 24, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-pick',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 9, 55, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 10, 5, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-pick',
+        runScoped: true,
+        startTime: new Date(2026, 11, 23, 9, 55, 0).getTime(),
+        timestamp: new Date(2026, 11, 23, 10, 5, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'pick-dec-23',
+        sessionId: 'sess-pick',
+        timestamp: new Date(2026, 11, 23, 10, 0, 0).toISOString(),
+        localDate: '2026-12-23',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(2);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-22')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-23')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.byReason.find((reason) => reason.reason === 'unknown')
+        ?.count,
+    ).toBe(1);
+  });
+
+  it('prefers the shorter containing run when multiple run windows overlap', () => {
+    const now = new Date(2026, 11, 24, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-overlap',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 10, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 23, 10, 0, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-overlap',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 9, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 11, 0, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'overlap-dec-22',
+        sessionId: 'sess-overlap',
+        timestamp: new Date(2026, 11, 22, 10, 30, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(2);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-22')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-23')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.byReason.find((reason) => reason.reason === 'unknown')
+        ?.count,
+    ).toBe(1);
+  });
+
+  it('does not match a ledger row to a run when both execution IDs differ', () => {
+    const now = new Date(2026, 6, 15, 18, 0, 0);
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-mismatch',
+        runScoped: true,
+        startTime: new Date(2026, 6, 15, 10, 0, 0).getTime(),
+        timestamp: new Date(2026, 6, 15, 11, 0, 0).getTime(),
+        requestExecutionIds: ['exec-a'],
+        models: {
+          'qwen3-coder': {
+            requests: 1,
+            errors: 1,
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 150,
+          },
+        },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'other-exec',
+        executionId: 'exec-b',
+        sessionId: 'sess-mismatch',
+        timestamp: new Date(2026, 6, 15, 10, 30, 0).toISOString(),
+        localDate: '2026-07-15',
+        localMonth: '2026-07',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const dashboard = buildUsageDashboard(
+      records,
+      { range: 'today', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(dashboard.errors!.totalFailed).toBe(2);
+    expect(dashboard.summary.requests).toBe(dashboard.errors!.totalRequests);
+    expect(dashboard.summary.requests).toBe(2);
+    expect(
+      dashboard.errors!.byReason.find((r) => r.reason === 'rate_limited')
+        ?.share,
+    ).toBe(0.5);
+    expect(
+      dashboard.errors!.byReason.find((r) => r.reason === 'unknown')?.share,
+    ).toBe(0.5);
+  });
+
+  it('keeps errorRate <= 1 when live ledger errors precede session record flush', async () => {
     const now = new Date(2026, 6, 15, 18, 0, 0);
     const errorRecords: ApiErrorLedgerRecord[] = [
       makeErrorRecord({
@@ -456,6 +629,11 @@ describe('usage-dashboard errors and quota windows', () => {
       requests: 2,
       errorRate: 1,
     });
+    const hourly = await loadUsageHourly(
+      { records: [], ledgerDaily: new Map(), errorRecords },
+      dashboard,
+    );
+    expect(hourly.partial).toBe(false);
   });
 
   it('filters expired quota windows and omits quotaWindows when none are active', () => {

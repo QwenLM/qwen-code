@@ -75,9 +75,6 @@ export interface QuotaHeaderContext {
   provider: string;
   model?: string;
   observedAt?: Date;
-  fallbackStatus?: UsageQuotaWindowStatus;
-  /** Already-known windows that may cover a Retry-After cooldown. */
-  existingWindows?: readonly UsageQuotaWindow[];
 }
 
 export interface QuotaErrorContext {
@@ -395,6 +392,19 @@ function hasCoveringThrottleWindow(
   });
 }
 
+function pickLaterResetAt(
+  existingResetAt?: string,
+  incomingResetAt?: string,
+): string | undefined {
+  if (!existingResetAt) return incomingResetAt;
+  if (!incomingResetAt) return existingResetAt;
+  const existingMs = Date.parse(existingResetAt);
+  const incomingMs = Date.parse(incomingResetAt);
+  if (!Number.isFinite(existingMs)) return incomingResetAt;
+  if (!Number.isFinite(incomingMs)) return existingResetAt;
+  return incomingMs > existingMs ? incomingResetAt : existingResetAt;
+}
+
 function mergeQuotaWindowById(
   windows: readonly UsageQuotaWindow[],
 ): UsageQuotaWindow[] {
@@ -405,33 +415,31 @@ function mergeQuotaWindowById(
       merged.set(window.id, window);
       continue;
     }
+    const incomingWinsSeverity =
+      STATUS_SEVERITY[window.status] > STATUS_SEVERITY[existing.status];
+    const status = incomingWinsSeverity ? window.status : existing.status;
+    const useIncomingFields =
+      window.utilization !== undefined &&
+      (existing.utilization === undefined ||
+        window.utilization > existing.utilization);
+    const primary = useIncomingFields ? window : existing;
+    const resetAt = pickLaterResetAt(existing.resetAt, window.resetAt);
+    const label = existing.label ?? window.label;
+    const tier = existing.tier ?? window.tier;
     merged.set(window.id, {
-      ...existing,
-      status:
-        STATUS_SEVERITY[window.status] > STATUS_SEVERITY[existing.status]
-          ? window.status
-          : existing.status,
-      ...(existing.resetAt || !window.resetAt
-        ? {}
-        : { resetAt: window.resetAt }),
-      ...(existing.utilization === undefined && window.utilization !== undefined
-        ? { utilization: window.utilization }
+      ...primary,
+      status,
+      ...(resetAt ? { resetAt } : {}),
+      ...(primary.utilization !== undefined
+        ? { utilization: primary.utilization }
         : {}),
-      ...(existing.remaining === undefined && window.remaining !== undefined
-        ? { remaining: window.remaining }
+      ...(primary.remaining !== undefined
+        ? { remaining: primary.remaining }
         : {}),
-      ...(existing.limit === undefined && window.limit !== undefined
-        ? { limit: window.limit }
-        : {}),
-      ...(existing.unit === undefined && window.unit !== undefined
-        ? { unit: window.unit }
-        : {}),
-      ...(existing.tier === undefined && window.tier !== undefined
-        ? { tier: window.tier }
-        : {}),
-      ...(existing.label === undefined && window.label !== undefined
-        ? { label: window.label }
-        : {}),
+      ...(primary.limit !== undefined ? { limit: primary.limit } : {}),
+      ...(primary.unit !== undefined ? { unit: primary.unit } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(tier !== undefined ? { tier } : {}),
     });
   }
   return [...merged.values()];
@@ -585,27 +593,9 @@ export function extractQuotaWindowSignalsFromHeaders(
   const observedAtMs = observedAt.getTime();
   const observedAtIso = observedAt.toISOString();
   const headers = normalizeHeaders(rawHeaders);
-  const windows = mergeQuotaWindowById(
-    extractHeaderWindows(
-      headers,
-      provider,
-      model,
-      observedAtMs,
-      observedAtIso,
-      ctx.fallbackStatus,
-    ),
+  return mergeQuotaWindowById(
+    extractHeaderWindows(headers, provider, model, observedAtMs, observedAtIso),
   );
-  const cooldown = extractRetryAfterCooldownWindow(
-    headers,
-    provider,
-    model,
-    observedAtMs,
-    observedAtIso,
-    ctx.fallbackStatus,
-    ctx.existingWindows ? [...ctx.existingWindows, ...windows] : windows,
-  );
-  if (cooldown) windows.push(cooldown);
-  return windows;
 }
 
 function getHeadersFromError(error: unknown): HeadersLike | undefined {

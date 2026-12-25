@@ -228,12 +228,15 @@ export async function aggregateHourly(
     };
   });
   const { summary } = dashboard;
+  const failureCount = dashboard.errors?.totalFailed ?? 0;
+  const summaryRequestsExcludingFailures = summary.requests - failureCount;
   for (const key of counters) {
-    if (hours.reduce((sum, h) => sum + h[key], 0) !== summary[key])
-      partial = true;
+    const expected =
+      key === 'requests' ? summaryRequestsExcludingFailures : summary[key];
+    if (hours.reduce((sum, h) => sum + h[key], 0) !== expected) partial = true;
   }
   if (
-    expectedRequests !== summary.requests ||
+    expectedRequests !== summaryRequestsExcludingFailures ||
     sessions.size !== summary.sessions ||
     dashboard.models.some(
       ({ model, totalTokens }) => (modelTotals.get(model) ?? 0) !== totalTokens,
