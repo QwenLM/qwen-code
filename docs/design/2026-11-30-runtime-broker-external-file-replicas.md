@@ -42,6 +42,19 @@ then is recorded as cancelled and never started. A request already in flight is
 still awaited, because it may have started the Hook. A lost reply is still
 ambiguous and is never answered by a second dispatch.
 
+A Turn waits longer for its own Hooks. A Broker lost during a recovery keeps its
+claim until the 30-second claim lease lapses. The 30-second budget ends its
+repeats five seconds earlier, so the Hook was recorded as unknown and the Turn
+stayed blocked until a user cancelled it. The Turn therefore repeats the
+dispatch, the status reads, and the cancellation of its Hooks for up to 180
+seconds: one claim lease, one recovery up to its 120-second deadline, and one
+more request. A single request still times out after 30 seconds, and the dispatch
+grant is valid for 300. A dispatch refused for the whole time is recorded as
+unknown without a status read, because the Worker never received it. Status reads
+outside a waiting Hook, such as those of a drain, keep the 30-second budget.
+Cancelling a Hook that already runs can take as long as the recovery, because the
+cancellation has to reach the same Worker.
+
 ## Verification
 
 Force acquire and file-history bind onto separate Broker replicas sharing one
@@ -51,8 +64,11 @@ Worker with one execution receipt and that foreign, released, or unverified
 Sessions cannot reach it. Hold a recovery claim while a Hook arrives on the
 same replica and on another one: neither reaches the Worker, and each runs once
 when it is repeated after the recovery. Cancel a Hook between two repeats: it
-never reaches the Worker. In the Hangzhou acceptance run, verify
-exact file bytes, the original Turn's terminal event, and Session cleanup.
+never reaches the Worker. Lose a Broker during a recovery and let a Hook
+dispatch, a status read, and a cancellation each meet its claim: the Hook runs
+once, and the Turn continues when the claim lapses. In the Hangzhou acceptance
+run, verify exact file bytes, the original Turn's terminal event, and Session
+cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes
 
@@ -141,3 +157,45 @@ between the two reads: take the claim, attest the Worker again, release the
 claim, and leave a lapsed claim behind. The original Session must stay held each
 time, and a `hook-status` must reach the Worker. A drain request, a change to
 DRAINING, a replaced drain claim, and another endpoint must still be refused.
+
+## Revision 4: Handing over a recovery at shutdown
+
+### Failure
+
+A Broker that recovers a binding holds a 30-second claim and renews it. Closing
+the Broker stopped the renewal and dropped a waiting retry, but did not release
+the claim. Until the claim lapsed, every other replica refused requests for that
+binding with `runtime_reconcile_in_progress`, although nobody was recovering it.
+
+### Decision
+
+While a recovery only observes and attests the original Worker, its Broker may
+give up the claim at any point. The Broker keeps a list of these claims and
+releases them in `close()`, after its schedulers stop and while the database is
+still open. The release also fences the old operation: a Worker reply that
+arrives later can no longer write to the binding.
+
+This covers a recovery started by a warm-up or an acquire, and the lookup that a
+cold request makes, including a Hook. A claim stays in place when its operation
+may be creating, changing, or stopping a Worker: first provisioning, drain, the
+cleanup of a lost Worker, and maintenance recovery. Another replica must still
+wait for those claims to lapse.
+
+`close()` stops at the first release that fails, so an unreachable database
+cannot delay the shutdown once for every claim. The remaining claims lapse.
+
+### Limits
+
+- A Broker that crashes or is killed still leaves its claims for up to 30
+  seconds.
+- A recovery that starts while its Broker is closing may leave its claim too.
+- The server first waits up to 30 seconds for open requests. A recovery keeps its
+  claim during that time, because it can still finish.
+
+### Verification
+
+On H2 and MySQL, close a Broker while it attests a Worker, once for a warm-up and
+once for a Hook. A Hook on another replica must then run at once, and the late
+Worker reply must not change the binding. On H2, close a Broker while its
+recovery waits for the next retry: the claim must be free. Close it during first
+provisioning and during the cleanup of a lost Worker: the claim must remain.
