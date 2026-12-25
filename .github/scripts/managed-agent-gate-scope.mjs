@@ -50,7 +50,7 @@ const FULL_SCOPE = Object.freeze({
 // cli, serve, acp-*, build manifests, or scripts fails closed below.
 const NON_JAVA_IGNORED_IN_MIXED_PR = [
   /^docs\//,
-  /^packages\/(web-shell|vscode-ide-companion|desktop|mobile-shell|sdk-typescript|sdk-python)\//,
+  /^packages\/(web-shell|vscode-ide-companion|desktop|mobile-shell|sdk-python)\//,
 ];
 
 // Strictly isolated scopes whose code has zero dependency on RocketMQ
@@ -158,6 +158,10 @@ export function managedAgentFullScope(paths, { rosterPath } = {}) {
       typeof entry === 'string' && entry.length > 0 && !entry.endsWith('.md'),
   );
   if (relevant.length === 0)
+    return { ...FULL_SCOPE, hostedShards: [...ALL_HOSTED_SHARDS] };
+
+  // A directory-prefix allowlist below would otherwise accept a POM inside it.
+  if (relevant.some((file) => /(?:^|\/)pom\.xml$/.test(file)))
     return { ...FULL_SCOPE, hostedShards: [...ALL_HOSTED_SHARDS] };
 
   let eventTransport = false;

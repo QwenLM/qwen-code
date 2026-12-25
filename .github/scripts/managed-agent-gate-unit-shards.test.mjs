@@ -146,6 +146,18 @@ test('verify checks shard completeness, rejects missing, unexpected, or failed r
     assert.equal(failed.ok, false);
     assert.deepEqual(failed.failed, [shard1[0]]);
 
+    // Errored test case fails closed.
+    writeReport(shard1[0], '<testcase name="bad"><error/></testcase>');
+    const errored = verifyUnitShardReports(join(dir, 'verification'), 1, 2);
+    assert.equal(errored.ok, false);
+    assert.deepEqual(errored.failed, [shard1[0]]);
+
+    // A report carrying zero test cases counts as not run.
+    writeReport(shard1[0], '');
+    const empty = verifyUnitShardReports(join(dir, 'verification'), 1, 2);
+    assert.equal(empty.ok, false);
+    assert.deepEqual(empty.missing, [shard1[0]]);
+
     // Missing class fails closed.
     rmSync(join(reports, `TEST-${shard1[0]}.xml`));
     const missing = verifyUnitShardReports(join(dir, 'verification'), 1, 2);
