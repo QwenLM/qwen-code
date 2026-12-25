@@ -1165,6 +1165,8 @@ export class McpTransportPool {
         );
       }
       entry.markActive(snap.tools, snap.prompts, snap.resources);
+      // Status listeners run inside `markActive` and may give the server up.
+      if (wait.signal.aborted) throw acquireAborted(serverName);
       settled();
       return this.lease(entry, sessionId, view);
     } catch (err) {
