@@ -281,9 +281,7 @@ export function classifyMechanicalPrFile(
     base.endsWith('.min.css') ||
     base.endsWith('.js.map') ||
     base.endsWith('.css.map') ||
-    base.endsWith('.d.ts.map') ||
-    segments.includes('generated') ||
-    segments.includes('dist')
+    base.endsWith('.d.ts.map')
   ) {
     return 'generated';
   }
@@ -763,7 +761,7 @@ export function normalizePrReviewGuide(
     const direct = exactMap.get(normalized);
     if (direct) return direct;
     const stripped = stripLeadingDiffPrefix(normalized);
-    return strippedMap.get(stripped) ?? undefined;
+    return exactMap.get(stripped) ?? strippedMap.get(stripped) ?? undefined;
   };
 
   const seenPaths = new Set<string>();

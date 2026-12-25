@@ -105,6 +105,20 @@ describe('classifyMechanicalPrFile', () => {
       }),
     ).toBeUndefined();
   });
+
+  it('requires a file-level generated signal instead of folding generated or dist directories', () => {
+    const classify = (path: string) =>
+      classifyMechanicalPrFile({
+        path,
+        status: 'modified',
+        additions: 10,
+        deletions: 2,
+      });
+    expect(classify('dist/index.js')).toBeUndefined();
+    expect(classify('src/generated/schema.ts')).toBeUndefined();
+    expect(classify('dist/index.min.js')).toBe('generated');
+    expect(classify('dist/index.js.map')).toBe('generated');
+  });
 });
 
 describe('truncateUtf8Bytes', () => {
@@ -146,6 +160,26 @@ describe('buildPrReviewGuidePrompt', () => {
     expect(prompt).toContain('[mechanical:lockfile]');
     // Mechanical file patches are never included in Diff Excerpts.
     expect(prompt).not.toContain('### pnpm-lock.yaml');
+  });
+
+  it('clamps maxPromptBytes to the 4096-byte floor and keeps the prompt bounded', () => {
+    const prompt = buildPrReviewGuidePrompt(
+      makeInput(
+        [
+          {
+            path: 'packages/core/src/huge.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 0,
+            patch: `@@ -1 +1 @@\n+${'代码'.repeat(2000)}`,
+          },
+        ],
+        { body: '说明'.repeat(900) },
+      ),
+      { maxPromptBytes: 1024 },
+    );
+    expect(Buffer.byteLength(prompt, 'utf8')).toBeGreaterThan(1_024);
+    expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThanOrEqual(4_096);
   });
 });
 
@@ -542,6 +576,37 @@ describe('normalizePrReviewGuide', () => {
     expect(
       buildPrReviewGuidePrompt(makeInput([], { title: 'T\u0085A' })),
     ).toContain('PR: #42 — T A');
+  });
+
+  it('resolves a diff-prefixed model path to an authoritative top-level a/ or b/ path', () => {
+    const files: PrReviewGuideInputFile[] = [
+      {
+        path: 'a/config.ts',
+        status: 'modified',
+        additions: 3,
+        deletions: 1,
+      },
+    ];
+    const guide = normalizePrReviewGuide(
+      JSON.stringify({
+        summary: 'Top-level directory',
+        stops: [
+          {
+            id: 'cfg',
+            title: 'Config',
+            summary: 'Config change',
+            files: ['b/a/config.ts'],
+          },
+        ],
+        mechanicalFiles: [],
+      }),
+      makeInput(files),
+    );
+    expect(guide?.stops[0]).toMatchObject({ id: 'cfg', title: 'Config' });
+    expect(guide?.stops[0]?.files.map((file) => file.path)).toEqual([
+      'a/config.ts',
+    ]);
+    expect(guide?.mechanicalFiles).toEqual([]);
   });
 
   it('returns null for unparseable or structurally empty model output', () => {
