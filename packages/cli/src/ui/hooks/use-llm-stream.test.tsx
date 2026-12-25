@@ -486,6 +486,8 @@ describe('useLlmStream', () => {
       getApprovalMode: () => ApprovalMode.DEFAULT,
       getTeamManager: vi.fn(() => null),
       onTeamManagerChange: vi.fn(),
+      getSwarmManager: vi.fn(() => null),
+      onSwarmManagerChange: vi.fn(),
       getUsageStatisticsEnabled: () => true,
       getDebugMode: () => false,
       addHistory: vi.fn(),
