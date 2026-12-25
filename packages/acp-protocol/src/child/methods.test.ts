@@ -134,6 +134,7 @@ const CHILD_TO_DAEMON_REQUESTS = [
   'qwen/control/live/speak-to-user',
   'qwen/control/live/task-tool',
   'qwen/control/query-sub-sessions',
+  'qwen/control/resolve-session-access',
   'qwen/control/resolve-sub-session-workspace',
   'qwen/control/scheduled-task/create-current',
   'qwen/control/session-reference',
