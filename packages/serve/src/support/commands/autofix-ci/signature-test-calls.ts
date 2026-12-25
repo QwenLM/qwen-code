@@ -342,7 +342,7 @@ function maskForBraceScan(source: string): string {
 
 function flattenTypeBraces(text: string): string {
   let out = text;
-  for (let n = 0; n < 16; n++) {
+  for (;;) {
     const next = out.replace(/\{[^{}]*\}/g, '()');
     if (next === out) break;
     out = next;
@@ -521,7 +521,10 @@ export function prepareSourceLines(
       !/[\w$]/.test(masked[i - 1] ?? ' ') &&
       !/[\w$]/.test(masked[i + 5] ?? ' ')
     ) {
-      lastClassPos = i;
+      let j = i + 5;
+      while (j < masked.length && /\s/.test(masked[j]!)) j++;
+      // A `class:` property name inside a type constraint is not a keyword.
+      if (j < masked.length && /[\w$<{]/.test(masked[j]!)) lastClassPos = i;
     }
     if (
       ch === 'f' &&
@@ -529,7 +532,11 @@ export function prepareSourceLines(
       !/[\w$.#]/.test(masked[i - 1] ?? ' ') &&
       !/[\w$]/.test(masked[i + 8] ?? ' ')
     ) {
-      lastFunctionPos = i;
+      let j = i + 8;
+      while (j < masked.length && /\s/.test(masked[j]!)) j++;
+      if (j < masked.length && /[\w$(*]/.test(masked[j]!)) {
+        lastFunctionPos = i;
+      }
     }
     if (ch === '\n') {
       line++;
