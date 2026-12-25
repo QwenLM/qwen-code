@@ -296,11 +296,23 @@ natural-language. Examples:
 
 **"Auto mode classifier unavailable"**
 
-The classifier API didn't respond. Possible causes:
+The classifier API didn't respond or returned an invalid response. Possible
+causes:
 
 - Network issue between you and the model endpoint.
 - The configured fast model is no longer available — check `/model --fast`.
 - The transcript is too long and exceeds the fast-model context window.
+- A self-hosted or custom-aliased thinking model spent Stage 1's 256-token
+  output budget on reasoning instead of returning the structured decision. On
+  OpenAI-compatible routes, thinking opt-out is inferred from the model ID;
+  when the server exposes the model under a custom alias, declare
+  `capabilities.reasoning` on the provider entry (for example
+  `"capabilities": { "reasoning": { "profile": "qwen-chat-template" } }` for
+  Qwen3.x on vLLM/SGLang) so side queries can disable thinking while leaving
+  main-agent reasoning unchanged. See
+  [Qwen3.x served under a custom model name](../configuration/model-providers.md#qwen3x-served-under-a-custom-model-name)
+  and
+  [Override reasoning capabilities](../configuration/model-providers.md#override-reasoning-capabilities).
 
 While diagnosing, switch back to Default Mode: `/approval-mode default`.
 

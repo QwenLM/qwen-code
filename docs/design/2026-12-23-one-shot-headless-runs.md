@@ -49,7 +49,8 @@ What changes for a one-shot run without a mode and without rules:
 | Tools of an MCP server marked as trusted                             | classifier decides | runs     |
 | Tools of other MCP servers, `web_fetch`, `web_search`, `cron_create` | classifier decides | declined |
 | Starting an in-process subagent, loading a text-only skill           | classifier decides | runs     |
-| Starting a subagent with an external executor                        | classifier decides | declined |
+| Starting a subagent with an external executor, MCP servers or hooks  | classifier decides | declined |
+| Starting a subagent in a new or different Git worktree               | classifier decides | declined |
 | Loading a skill with hooks or `allowedTools`                         | classifier decides | declined |
 | A skill named in the prompt (`qwen -p "/name"`)                      | loads              | loads    |
 
@@ -90,12 +91,12 @@ An untrusted folder and safe mode keep hiding both tools, because Git settings i
 
 These rules apply to one-shot runs only.
 
-- **Subagents.** Only in-process subagents whose tool calls Qwen checks individually can start without approval. They inherit the run's mode even when a rule allows `Agent`. The mode named in the definition and today's switch from Ask Permissions to Auto-Edit no longer apply. Today a `web_fetch` that the run may not call goes through one level down.
+- **Subagents.** Only in-process subagents whose tool calls Qwen checks individually can start without approval. A definition with its own MCP servers or hooks starts programs, so it needs approval too. Creating or switching to a Git worktree during launch also needs approval. They inherit the run's mode even when a rule allows `Agent`. The mode named in the definition and today's switch from Ask Permissions to Auto-Edit no longer apply. Today a `web_fetch` that the run may not call goes through one level down.
 - **External executors.** Keep the usual `Agent` approval decision before starting an external process or sending it a task. The process handles its own tool calls, and Qwen cannot check them individually. It gets the run's mode, whatever its definition names. Today a more permissive mode in the definition wins in a trusted folder, so a repository's agent that names `yolo` gives `codex` full access once its launch is approved. With the run's mode `codex` can only read in Ask Permissions, Plan and Auto.
 - **Skills.** Loading a skill needs no approval if it has neither hooks nor `allowedTools`. It is then only text and at most a choice of model. A name that resolves to a custom command or an MCP prompt instead of a skill still needs approval.
 - **Auto-Edit** approves file edits only. Today it also approves every other call whose prompt is purely informational: `read_file` outside the workspace, web fetches and searches, skills with `allowedTools`, scheduled tasks. Those calls now need a rule, as in Ask Permissions. Interactive sessions and stream-JSON input keep today's Auto-Edit.
 
-In Auto the classifier still reviews the launch of an external executor. For in-process subagents and text-only skills it reviews subsequent calls that need approval and skips the launch.
+In Auto the classifier still reviews the launches that need approval. For other subagents and text-only skills it reviews subsequent calls that need approval and skips the launch.
 
 ### Auto, when it was chosen
 
@@ -268,7 +269,7 @@ Each item is one pull request.
 4. Print every reply in text output unless `--json-schema` is set.
 5. Wait for background Shell commands.
 6. Ask the `PermissionRequest` hook in one-shot runs, except in Auto.
-7. In one-shot runs, let in-process subagents inherit the run's mode and start without approval. Keep launch approval for external executors and give them the run's mode, allow text-only skills and limit Auto-Edit to file edits.
+7. In one-shot runs, let in-process subagents inherit the run's mode and start without approval. Keep launch approval for external executors, definitions with MCP servers or hooks, and launches that create or switch to a Git worktree. Give executors the run's mode, allow text-only skills and limit Auto-Edit to file edits.
 8. Start one-shot runs in Ask Permissions and show Shell in them.
 9. In one-shot runs in Auto, allow file edits, send outside reads and writes to the classifier, judge every call on its own, and ask the `PermissionRequest` hook.
 10. Show Monitor, also in YOLO, and wait for it.

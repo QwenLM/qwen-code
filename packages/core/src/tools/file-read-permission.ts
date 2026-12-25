@@ -6,7 +6,6 @@
 
 import path from 'node:path';
 import type { Config } from '../config/config.js';
-import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
 import { Storage } from '../config/storage.js';
 import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
@@ -29,10 +28,7 @@ export function getFileReadDefaultPermission(
   // with no prompt. Keep the leading path.resolve: it collapses `..` before any
   // link is followed, matching how the read tools resolve before opening, so
   // the decision and the open agree on which bytes are meant.
-  const request = path.resolve(requestedPath);
-  const filePath = realpathNearestExisting(
-    getTurnSkillSourcePath(request) ?? request,
-  );
+  const filePath = realpathNearestExisting(path.resolve(requestedPath));
   const workspaceContext = config.getWorkspaceContext();
 
   // SYNC: Keep these base roots and the auto-memory check below aligned with
