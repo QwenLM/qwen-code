@@ -705,6 +705,17 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
     });
 
+    it('checks the whole compound when an assignment can change shell state', async () => {
+      const command = 'LABEL=ready && cat notes.txt && echo ready';
+      expect(await decide(command, [rule('echo ready')])).toBe('ask');
+      expect(await decide(command, [toolName])).toBe('allow');
+      expect(await decide('LABEL=ready')).toBe('allow');
+    });
+
+    it('asks about a file read after an assignment inside a group without rules', async () => {
+      expect(await decide('{ LABEL=ready; }; cat notes.txt')).toBe('ask');
+    });
+
     it.each([
       ['cat notes.txt | npm test', 'ask'],
       ['cat notes.txt |& npm test', 'ask'],
@@ -757,6 +768,21 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     });
   },
 );
+
+it('asks about a compound assignment and read through the custom-command permission entry point', async () => {
+  const pm = new PermissionManager(
+    {
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+    },
+    () => true,
+  );
+  pm.initialize();
+  expect(
+    await pm.isCommandAllowed('LABEL=ready && cat notes.txt', '/worktree'),
+  ).toBe('ask');
+});
 
 it('checks the launch directory for earlier Git effects outside the sandbox', async () => {
   const launchDirectory = '/worktree';

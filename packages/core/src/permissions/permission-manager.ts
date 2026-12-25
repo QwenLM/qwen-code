@@ -37,6 +37,7 @@ import {
   getCommandName,
   isKnownExternalBashCommand,
   parseShellCommand,
+  SHELL_ASSIGNMENT_TYPES,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
@@ -183,13 +184,17 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   return splitCompoundCommand(command);
 }
 
-async function mayChangeDirectory(command: string): Promise<boolean> {
+async function mayChangeShellContext(command: string): Promise<boolean> {
   try {
     const tree = await parseShellCommand(command);
     try {
       return (
         tree.rootNode.hasError ||
-        collectDescendants(tree.rootNode, new Set(['command'])).some((node) => {
+        collectDescendants(
+          tree.rootNode,
+          new Set(['command', ...SHELL_ASSIGNMENT_TYPES]),
+        ).some((node) => {
+          if (SHELL_ASSIGNMENT_TYPES.has(node.type)) return true;
           const name = getCommandName(node);
           return name === 'cd' || name === 'pushd' || name === 'popd';
         })
@@ -869,7 +874,7 @@ export class PermissionManager {
     };
 
     let mostRestrictive: ResolvedDecision = 'allow';
-    let changesDirectory: boolean | undefined =
+    let changesShellContext: boolean | undefined =
       subCommands.some((command) =>
         /^\s*(?:cd|pushd|popd)(?:\s|$)/.test(command),
       ) || undefined;
@@ -920,7 +925,7 @@ export class PermissionManager {
 
       // Resolve 'default' to actual permission using AST analysis
       // (same logic as ShellToolInvocation.getDefaultPermission).
-      // Memoize the full-command AST parse when `changesDirectory` is true, and
+      // Memoize the full-command check when steps can change shell context, and
       // skip further AST calls once `mostRestrictive` is already `'ask'` since
       // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
       let decision: ResolvedDecision;
@@ -928,7 +933,7 @@ export class PermissionManager {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
         } else if (
-          (changesDirectory ??= await mayChangeDirectory(ctx.command!))
+          (changesShellContext ??= await mayChangeShellContext(ctx.command!))
         ) {
           fullCommandDefaultDecision ??= await resolveDefault(
             ctx.command!,

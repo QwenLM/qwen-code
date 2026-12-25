@@ -673,6 +673,10 @@ type SyntaxNode = Parser.SyntaxNode;
 export const SHELL_EXPANSION_TYPES = new Set(
   'simple_expansion expansion arithmetic_expansion'.split(' '),
 );
+export const SHELL_ASSIGNMENT_TYPES = new Set([
+  'variable_assignment',
+  'variable_assignments',
+]);
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
 /** Collect all descendant nodes of given types. */
@@ -1292,7 +1296,7 @@ export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
         .map((child) => evaluateStatementSafety(child)),
       evaluateRedirectionSafety(node),
     );
-  if (/^variable_assignments?$/.test(node.type))
+  if (SHELL_ASSIGNMENT_TYPES.has(node.type))
     return mergeSafety(
       node.parent?.namedChildCount === 1 ? 'read-only' : 'unknown',
       evaluateSubstitutions(node),

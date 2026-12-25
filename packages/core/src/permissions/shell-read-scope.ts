@@ -23,6 +23,7 @@ import {
   hasUnreadQuoting,
   isShellCommandReadOnlyASTInDirectory,
   parseShellCommand,
+  SHELL_ASSIGNMENT_TYPES,
   SHELL_EXPANSION_TYPES,
 } from '../utils/shellAstParser.js';
 
@@ -530,6 +531,18 @@ async function namesOnlyReadablePaths(
     const expansions = collectDescendants(rootNode, SHELL_EXPANSION_TYPES);
     if (expansions.some(({ text }) => text !== '$?')) return false;
 
+    const operations = collectDescendants(
+      rootNode,
+      new Set(['command', 'file_redirect']),
+    );
+    // File arguments can depend on environment changes made inside the shell.
+    if (
+      operations.length > 0 &&
+      collectDescendants(rootNode, SHELL_ASSIGNMENT_TYPES).length > 0
+    ) {
+      return false;
+    }
+
     const windows = isWindows();
     const windowsBash = windows && shell === 'bash';
     let inheritedPwd = shell === 'bash' ? process.env['PWD'] : undefined;
@@ -558,10 +571,7 @@ async function namesOnlyReadablePaths(
     };
     const currentDirectory = { value: '.', wildcard: false };
 
-    for (const node of collectDescendants(
-      rootNode,
-      new Set(['command', 'file_redirect']),
-    )) {
+    for (const node of operations) {
       const isCommand = node.type === 'command';
       const name = isCommand ? (getCommandName(node) ?? '') : '';
       const wordNodes = isCommand
