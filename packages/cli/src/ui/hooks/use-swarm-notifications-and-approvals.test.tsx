@@ -13,6 +13,7 @@ import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import {
   getLeader,
   unregisterLeader,
+  type ForwardedApproval,
 } from '@qwen-code/qwen-code-core/agents/team/leaderPermissionBridge.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
@@ -95,13 +96,13 @@ describe('useSwarmApprovals', () => {
       onSwarmManagerChange: vi.fn(),
     } as unknown as Config;
 
-    let latestApproval: ReturnType<
-      typeof useSwarmApprovals
-    >['currentApproval'] = null;
+    const latestApprovalRef: { current: ForwardedApproval | null } = {
+      current: null,
+    };
 
     function Harness() {
       const { currentApproval } = useSwarmApprovals(config);
-      latestApproval = currentApproval;
+      latestApprovalRef.current = currentApproval;
       return (
         <Text>{currentApproval ? currentApproval.details.title : 'none'}</Text>
       );
@@ -133,11 +134,11 @@ describe('useSwarmApprovals', () => {
     });
 
     expect(lastFrame()).toBe('[writer-1] Run shell command');
-    expect(latestApproval?.teammateName).toBe('writer-1');
-    expect(latestApproval?.teammateColor).toBe('cyan');
+    expect(latestApprovalRef.current?.teammateName).toBe('writer-1');
+    expect(latestApprovalRef.current?.teammateColor).toBe('cyan');
 
     await act(async () => {
-      await latestApproval!.details.onConfirm(
+      await latestApprovalRef.current!.details.onConfirm(
         ToolConfirmationOutcome.ProceedOnce,
       );
     });
