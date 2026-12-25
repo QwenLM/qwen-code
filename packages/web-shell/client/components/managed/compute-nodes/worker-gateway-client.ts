@@ -182,6 +182,10 @@ export interface WorkerGatewayClient {
     includeRevoked?: boolean;
     signal?: AbortSignal;
   }): Promise<ListNodesResult>;
+  getPairingNode(
+    pairingId: string,
+    signal: AbortSignal,
+  ): Promise<WorkerGatewayNode | null>;
   getNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   renameNode(
     nodeId: string,
@@ -475,15 +479,38 @@ export function formatCountdownMmSs(expiresAt: number, now: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+const WINDOWS_ROOT_PATTERN = /^(?:[a-z]:[\\/]|\\\\)/i;
+
+export function hasWindowsEnrollShellSpecials(
+  root: string,
+  server?: string,
+): boolean {
+  if (!WINDOWS_ROOT_PATTERN.test(root)) return false;
+  const special = /["$%`]/;
+  return special.test(root) || (server !== undefined && special.test(server));
+}
+
 export function buildWorkerEnrollCommand(
   enrollmentToken: string,
-  gatewayOrigin?: string,
+  gatewayOrigin: string,
+  root: string,
 ): string {
-  const cleanOrigin = normalizeBaseUrl(gatewayOrigin);
-  if (cleanOrigin) {
-    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --root <path> --start`;
+  const quote = (arg: string) =>
+    /^[a-zA-Z0-9_./:@-]+$/.test(arg)
+      ? arg
+      : `'${arg.replaceAll("'", `'"'"'`)}'`;
+  if (WINDOWS_ROOT_PATTERN.test(root)) {
+    if (hasWindowsEnrollShellSpecials(root, gatewayOrigin)) {
+      throw new Error(
+        'Windows enrollment arguments cannot contain quotes, $, % or backtick characters',
+      );
+    }
+    const quoteWindows = (arg: string) =>
+      `"${arg.replace(/\\+$/, (m) => m.repeat(2)).replaceAll('"', '\\"')}"`;
+    const serverArg = quoteWindows(normalizeBaseUrl(gatewayOrigin));
+    return `qwen worker connect --server ${serverArg} --token ${quote(enrollmentToken)} --root ${quoteWindows(root)} --start`;
   }
-  return `qwen worker connect --token ${enrollmentToken} --root <path> --start`;
+  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${quote(root)} --start`;
 }
 
 export function createWorkerGatewayClient(
@@ -642,6 +669,16 @@ export function createWorkerGatewayClient(
           .filter((item) => typeof item['nodeId'] === 'string')
           .map(normalizeWorkerNode),
       };
+    },
+
+    async getPairingNode(pairingId, signal) {
+      const payload = await requestJson<unknown>(
+        `${API_BASE_PATH}/pairings/${encodeURIComponent(pairingId)}/node`,
+        { method: 'GET', signal },
+      );
+      return isRecord(payload) && payload['node'] === null
+        ? null
+        : unwrapNodePayload(payload);
     },
 
     async getNode(nodeId, signal) {

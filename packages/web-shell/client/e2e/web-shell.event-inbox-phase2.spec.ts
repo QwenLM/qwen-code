@@ -204,6 +204,7 @@ for (const vp of viewports) {
       agreementRate: 0.83,
       contradictionCount: 1,
       replaySummary: {
+        id: sampleReplayReport.id,
         corpusDigest: sampleReplayReport.corpusDigest,
         sampleCount: sampleReplayReport.sampleCount,
         matchedCount: sampleReplayReport.matchedCount,
@@ -420,7 +421,13 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
       '409',
     );
-    expect(decideBodies).toEqual([{ settingsRevision: 1, choice: 'accept' }]);
+    expect(decideBodies).toEqual([
+      {
+        settingsRevision: 1,
+        choice: 'accept',
+        expectedReplayId: 'rep-1',
+      },
+    ]);
 
     // Second Accept uses refreshed revision 2 and succeeds -> Rollback works
     await proposalCard
@@ -429,7 +436,11 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
       'Proposal accepted',
     );
-    expect(decideBodies[1]).toEqual({ settingsRevision: 2, choice: 'accept' });
+    expect(decideBodies[1]).toEqual({
+      settingsRevision: 2,
+      choice: 'accept',
+      expectedReplayId: 'rep-1',
+    });
 
     await agent.getByLabel('Proposal status').selectOption('accepted');
     await expect(proposalCard).toBeVisible();
