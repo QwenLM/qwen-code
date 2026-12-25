@@ -5,6 +5,7 @@
  */
 
 import * as path from 'node:path';
+import { BranchWhilePromptActiveError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSpawnRequest,
@@ -84,6 +85,48 @@ export async function resolveWorktreeCreateAllowedRoots(
     );
   }
   return allowedRoots;
+}
+
+export function assertSessionBranchIdle(
+  bridge: Pick<AcpSessionBridge, 'getSessionSummary'>,
+  sessionId: string,
+): void {
+  const summary = bridge.getSessionSummary(sessionId);
+  if (
+    summary.hasActivePrompt ||
+    summary.hasActiveSideRequest === true ||
+    (summary.pendingPromptCount ?? 0) > 0
+  ) {
+    throw new BranchWhilePromptActiveError(sessionId);
+  }
+}
+
+export function armBranchFence(
+  bridge: Pick<
+    AcpSessionBridge,
+    'getSessionSummary' | 'setSessionResetPending' | 'clearSessionResetPending'
+  >,
+  sessionId: string,
+): () => void {
+  const setResetPending = bridge.setSessionResetPending;
+  const clearResetPending = bridge.clearSessionResetPending;
+  if (setResetPending === undefined || clearResetPending === undefined) {
+    throw new Error('Bridge does not support branch serialization');
+  }
+  setResetPending.call(bridge, sessionId);
+  let cleared = false;
+  const clear = () => {
+    if (cleared) return;
+    cleared = true;
+    clearResetPending.call(bridge, sessionId);
+  };
+  try {
+    assertSessionBranchIdle(bridge, sessionId);
+  } catch (error) {
+    clear();
+    throw error;
+  }
+  return clear;
 }
 
 export function getWorktreeInitialCwdRejectionKind(

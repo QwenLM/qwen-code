@@ -44,10 +44,16 @@ const materializeLazyWorktreeMock = vi.hoisted(() => vi.fn());
 const hasDeferredLazyPathMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(true),
 );
-vi.mock('@qwen-code/qwen-code-core/services/lazy-worktree.js', () => ({
-  materializeLazyWorktree: materializeLazyWorktreeMock,
-  hasDeferredLazyPath: hasDeferredLazyPathMock,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/services/lazy-worktree.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/lazy-worktree.js')
+    >()),
+    materializeLazyWorktree: materializeLazyWorktreeMock,
+    hasDeferredLazyPath: hasDeferredLazyPathMock,
+  }),
+);
 
 describe('QwenAgent MCP SSE/HTTP support', () => {
   it('publishes a session with Generated UI disabled before pending MCP discovery settles', async () => {

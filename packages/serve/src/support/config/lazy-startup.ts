@@ -16,6 +16,8 @@ import {
 import type { HookSettingsForConfig } from '@qwen-code/settings/config/hook-settings.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 
+const EXTENSION_EMPTINESS_RETRY_DELAYS_MS = [20, 50, 100, 200] as const;
+
 export async function needsExtensionCheckout(
   extensionsDir: string,
   storeDir: string,
@@ -23,11 +25,22 @@ export async function needsExtensionCheckout(
   const { ExtensionStore } = await import(
     '@qwen-code/qwen-code-core/extension/extension-store.js'
   );
-  const { status } = await new ExtensionStore({
-    extensionsDir,
-    storeDir,
-  }).inspectEmptiness();
-  return status !== 'empty';
+  const store = new ExtensionStore({ extensionsDir, storeDir });
+  for (let attempt = 0; ; attempt++) {
+    const { status } = await store.inspectEmptiness();
+    if (status !== 'unknown') return status !== 'empty';
+    const delay = EXTENSION_EMPTINESS_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) return true;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
+export function hasContextFileNameSetting(fileName: unknown): boolean {
+  if (typeof fileName === 'string') return fileName.trim().length > 0;
+  return (
+    Array.isArray(fileName) &&
+    fileName.some((name) => typeof name === 'string' && name.trim().length > 0)
+  );
 }
 
 export function needsStartupHooks({

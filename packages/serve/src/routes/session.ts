@@ -4329,9 +4329,7 @@ export function registerSessionRoutes(
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           await runtime.waitForBranchWorktreeRecovery?.();
           runtime.generationGuard?.assertOpen();
-          if (runtime.bridge.getSessionSummary(sessionId).hasActivePrompt) {
-            throw new BranchWhilePromptActiveError(sessionId);
-          }
+          wtInit.assertSessionBranchIdle(runtime.bridge, sessionId);
           const snapshot =
             runtime.bridge.getSessionExecutionSnapshot(sessionId);
           const base = await resolveBranchWorktreeBaseCheckout({
@@ -4379,6 +4377,7 @@ export function registerSessionRoutes(
               let worktreeCreated = false;
               let markerCreated = false;
               let mutationDispatched = false;
+              let clearBarrier: (() => void) | undefined;
               let published: BridgePersistedBranchedSession | undefined;
               let restored: BridgeBranchedSession | undefined;
               const worktreeService = new GitWorktreeService(base.repoTop, {
@@ -4543,6 +4542,7 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
+                clearBarrier = wtInit.armBranchFence(runtime.bridge, sessionId);
                 await materializeLazyWorktree(base.checkoutCwd);
                 journal = await createBranchWorktreeJournal({
                   journalPath,
@@ -4680,6 +4680,7 @@ export function registerSessionRoutes(
                 );
                 runtime.generationGuard?.assertOpen();
                 mutationDispatched = true;
+                clearBarrier?.();
                 published = (await runtime.bridge.branchSession(
                   sessionId,
                   {
@@ -4852,6 +4853,7 @@ export function registerSessionRoutes(
                 }
                 return;
               } finally {
+                clearBarrier?.();
                 reservation?.release();
               }
             },

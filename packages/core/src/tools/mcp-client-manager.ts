@@ -34,6 +34,7 @@ import {
 } from './mcp-tool.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { isLazyWorktree } from '../services/lazy-worktree-paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
@@ -3376,6 +3377,14 @@ export class McpClientManager {
         name,
         'config must specify at least one of: command, url, httpUrl, tcp',
       );
+    }
+
+    const workingDir = this.cliConfig.getWorkingDir?.();
+    if (workingDir && (await isLazyWorktree(workingDir))) {
+      const { materializeLazyWorktree } = await import(
+        '../services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
     }
 
     // An existing first-party binding masks pending approval on the merged view.

@@ -48,6 +48,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   scheduledTaskPending: true,
   clientCount: true,
   hasActivePrompt: true,
+  hasActiveSideRequest: true,
   pendingPromptCount: true,
   activeWorkState: true,
   backgroundTurn: true,

@@ -67,6 +67,7 @@ import {
 } from './text-cursor.js';
 import {
   canonicalizeWorkspaces,
+  findExistingAncestor,
   hasSuspiciousPathPattern,
   resolveWithinWorkspace,
   type Intent,
@@ -88,13 +89,96 @@ import { PathMutexRegistry } from './path-mutex-registry.js';
 const GLOB_RESOLVE_CONCURRENCY = 32;
 const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
+const LAZY_INPUT_MAX_SYMLINK_HOPS = 40;
+
+async function canonicalizeLazyInputPath(
+  absolute: string,
+): Promise<string | undefined> {
+  try {
+    return await fsp.realpath(absolute);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+  }
+  let cursor = absolute;
+  const visited = new Set<string>();
+  for (let hop = 0; hop < LAZY_INPUT_MAX_SYMLINK_HOPS; hop++) {
+    let linkStat: Awaited<ReturnType<typeof fsp.lstat>>;
+    try {
+      linkStat = await fsp.lstat(cursor);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+      break;
+    }
+    if (!linkStat.isSymbolicLink()) {
+      return await fsp.realpath(cursor).catch(() => undefined);
+    }
+    if (visited.has(cursor)) return undefined;
+    visited.add(cursor);
+    let target: string;
+    try {
+      target = await fsp.readlink(cursor);
+    } catch {
+      return undefined;
+    }
+    cursor = path.isAbsolute(target)
+      ? target
+      : path.resolve(path.dirname(cursor), target);
+  }
+  if (visited.size >= LAZY_INPUT_MAX_SYMLINK_HOPS) return undefined;
+  try {
+    const { ancestor, tail } = await findExistingAncestor(cursor);
+    const ancestorReal = await fsp.realpath(ancestor);
+    return tail ? path.join(ancestorReal, tail) : ancestorReal;
+  } catch {
+    return undefined;
+  }
+}
+
+async function collectLazyRoots(
+  candidates: readonly string[],
+  workspaces: readonly string[],
+): Promise<Set<string>> {
+  const roots = new Set<string>();
+  for (const candidate of candidates) {
+    let workspace: string | undefined;
+    for (const root of workspaces) {
+      if (
+        isWithinRoot(candidate, root) &&
+        (workspace === undefined || root.length > workspace.length)
+      )
+        workspace = root;
+    }
+    if (!workspace) continue;
+    const lazyRoot = findLazyWorktreeRoot(candidate);
+    if (lazyRoot && isWithinRoot(lazyRoot, workspace)) roots.add(lazyRoot);
+    if (await isLazyWorktree(workspace)) roots.add(workspace);
+  }
+  return roots;
+}
+
+async function materializeLazyRoots(
+  roots: ReadonlySet<string>,
+  generationGuard?: Pick<WorkspaceGenerationGuard, 'assertOpen'>,
+): Promise<boolean> {
+  let materialized = false;
+  for (const root of roots) {
+    if (!(await isLazyWorktree(root))) continue;
+    await materializeLazyWorktree(root);
+    materialized = true;
+  }
+  if (roots.size > 0) generationGuard?.assertOpen();
+  return materialized;
+}
+
 async function materializeLazyWorktreeInput(
   input: string,
   primaryWorkspace: string,
   workspaces: readonly string[],
   trusted: boolean,
   generationGuard?: Pick<WorkspaceGenerationGuard, 'assertOpen'>,
-): Promise<void> {
+): Promise<boolean> {
   if (
     !trusted ||
     typeof input !== 'string' ||
@@ -102,28 +186,13 @@ async function materializeLazyWorktreeInput(
     input.includes('\0') ||
     hasSuspiciousPathPattern(input)
   )
-    return;
+    return false;
   const absolute = path.resolve(primaryWorkspace, input);
-  let workspace: string | undefined;
-  for (const candidate of workspaces) {
-    if (
-      isWithinRoot(absolute, candidate) &&
-      (workspace === undefined || candidate.length > workspace.length)
-    )
-      workspace = candidate;
-  }
-  if (!workspace) return;
-  const [dir, trees, slug] = path.relative(workspace, absolute).split(path.sep);
-  let materialized = false;
-  if (dir === '.qwen' && trees === 'worktrees' && slug) {
-    await materializeLazyWorktree(path.join(workspace, dir, trees, slug));
-    materialized = true;
-  }
-  if (await isLazyWorktree(workspace)) {
-    await materializeLazyWorktree(workspace);
-    materialized = true;
-  }
-  if (materialized) generationGuard?.assertOpen();
+  const candidates = [absolute];
+  const canonical = await canonicalizeLazyInputPath(absolute);
+  if (canonical && canonical !== absolute) candidates.push(canonical);
+  const roots = await collectLazyRoots(candidates, workspaces);
+  return materializeLazyRoots(roots, generationGuard);
 }
 
 async function preverifyGlobFixedPrefixAncestors(
@@ -927,14 +996,22 @@ function assertNoNestedWorkspaces(workspaces: readonly string[]): void {
 class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
   constructor(private readonly deps: ImplDeps) {}
 
-  private async materializeLazyInput(input: string): Promise<void> {
-    await materializeLazyWorktreeInput(
+  private async materializeLazyInput(input: string): Promise<boolean> {
+    return materializeLazyWorktreeInput(
       input,
       this.deps.primaryWorkspace,
       this.deps.workspaces.map((workspace) => workspace.path),
       this.deps.trusted,
       this.deps.generationGuard,
     );
+  }
+
+  private async materializeLazyCanonical(p: string): Promise<boolean> {
+    if (!this.deps.trusted) return false;
+    const workspace = this.workspaceForPath(p);
+    if (!workspace) return false;
+    const roots = await collectLazyRoots([p], [workspace.path]);
+    return materializeLazyRoots(roots, this.deps.generationGuard);
   }
 
   private workspaceForPath(p: string): WorkspaceRoot | undefined {
@@ -962,12 +1039,25 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
   async resolve(input: string, intent: Intent): Promise<ResolvedPath> {
     try {
       this.deps.generationGuard?.assertOpen();
-      await this.materializeLazyInput(input);
-      const resolved = await resolveWithinWorkspace(
-        input,
-        this.deps.workspaces.map((workspace) => workspace.path),
-        intent,
+      const workspaces = this.deps.workspaces.map(
+        (workspace) => workspace.path,
       );
+      let resolved: ResolvedPath;
+      try {
+        resolved = await resolveWithinWorkspace(input, workspaces, intent);
+      } catch (err) {
+        if (
+          !(
+            err instanceof FsError &&
+            err.kind === 'path_not_found' &&
+            (await this.materializeLazyInput(input))
+          )
+        ) {
+          throw err;
+        }
+        resolved = await resolveWithinWorkspace(input, workspaces, intent);
+      }
+      await this.materializeLazyCanonical(resolved);
       if (
         this.deps.scoped &&
         (path.isAbsolute(input) ||
@@ -1282,15 +1372,16 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         );
       }
       const searchRoots: Array<{ cwd: string; workspace: WorkspaceRoot }> = [];
-      if (opts.cwd !== undefined) {
-        await this.materializeLazyInput(opts.cwd as string);
-      }
       const patternParts = pattern
         .split('/')
         .filter((part) => part !== '' && part !== '.');
+      const cwdMissing = (cause: unknown) =>
+        new FsError('path_not_found', `glob cwd does not exist: ${opts.cwd}`, {
+          cause,
+        });
       if (opts.cwd === undefined) {
         for (const workspace of this.deps.workspaces) {
-          await this.materializeLazyInput(workspace.path);
+          await this.materializeLazyCanonical(workspace.path);
           searchRoots.push({ cwd: workspace.path, workspace });
         }
       } else {
@@ -1308,16 +1399,21 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             cwdReal = await fsp.realpath(path.resolve(cwd));
           } catch (err) {
             const code = (err as NodeJS.ErrnoException)?.code;
-            if (code === 'ENOENT') {
-              throw new FsError(
-                'path_not_found',
-                `glob cwd does not exist: ${cwd}`,
-                { cause: err },
-              );
+            if (code !== 'ENOENT') throw err;
+            if (!(await this.materializeLazyInput(cwd))) {
+              throw cwdMissing(err);
             }
-            throw err;
+            try {
+              cwdReal = await fsp.realpath(path.resolve(cwd));
+            } catch (retryErr) {
+              if ((retryErr as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                throw cwdMissing(retryErr);
+              }
+              throw retryErr;
+            }
           }
         }
+        await this.materializeLazyCanonical(cwdReal);
         const workspace = this.workspaceForPath(cwdReal);
         if (!workspace) {
           throw new FsError(

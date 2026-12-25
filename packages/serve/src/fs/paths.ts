@@ -255,7 +255,7 @@ function findContainingWorkspace(
  * portion (resolving any symlink in the parent chain) before
  * boundary-checking the eventual write target.
  */
-async function findExistingAncestor(
+export async function findExistingAncestor(
   absolute: string,
 ): Promise<{ ancestor: string; tail: string }> {
   let current = absolute;

@@ -128,6 +128,20 @@ export async function readGitHubPullRequestTemplate(
   if (await isLazyWorktree(realRoot)) {
     for (const candidate of GITHUB_PR_TEMPLATE_CANDIDATES) {
       try {
+        const listing = await runGit(realRoot, [
+          ...NO_EXEC_CONFIG,
+          'ls-tree',
+          '-z',
+          'HEAD',
+          '--',
+          candidate,
+        ]);
+        const entry = listing.split('\0')[0];
+        if (!entry) continue;
+        const [mode, type] = entry.split('\t')[0]!.split(' ');
+        if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+          continue;
+        }
         const blob = await runGit(
           realRoot,
           [...NO_EXEC_CONFIG, 'show', `HEAD:${candidate}`],

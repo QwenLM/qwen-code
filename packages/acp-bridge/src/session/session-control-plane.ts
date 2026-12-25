@@ -13279,7 +13279,8 @@ export function createSessionControlPlane(
         !isSideTask &&
         (entry.pendingPromptCount > 0 ||
           entry.promptActive ||
-          !!entry.backgroundTurn)
+          !!entry.backgroundTurn ||
+          entry.sideRequestCount > 0)
       ) {
         throw new BranchWhilePromptActiveError(sessionId);
       }
@@ -13298,7 +13299,12 @@ export function createSessionControlPlane(
                 'The session is closing',
               );
             }
-            if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
+            if (
+              (entry.promptActive ||
+                entry.backgroundTurn ||
+                entry.sideRequestCount > 0) &&
+              !isSideTask
+            ) {
               throw new BranchWhilePromptActiveError(sessionId);
             }
             assertFreshSessionsAvailable(ci.harness.executionEngine);

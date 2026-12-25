@@ -310,7 +310,10 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
-import { findLazyWorktreeRoot } from '../services/lazy-worktree-paths.js';
+import {
+  findLazyWorktreeRoot,
+  isLazyWorktree,
+} from '../services/lazy-worktree-paths.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -9686,6 +9689,12 @@ export class Config {
   async reinitializeMcpServers(
     servers: Record<string, MCPServerConfig> | undefined,
   ): Promise<void> {
+    if (this.initialized && (await isLazyWorktree(this.getWorkingDir()))) {
+      const { materializeLazyWorktree } = await import(
+        '../services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(this.getWorkingDir());
+    }
     this.debugLogger.debug(
       `[mcp-hot-reload] reinitializeMcpServers: servers=[${Object.keys(
         servers ?? {},

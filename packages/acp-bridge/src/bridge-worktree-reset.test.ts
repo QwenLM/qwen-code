@@ -16,6 +16,7 @@ import {
   type ChannelHandle,
 } from './internal/testUtils.js';
 import {
+  BranchWhilePromptActiveError,
   SessionNotFoundError,
   SessionResetPendingError,
 } from './bridgeErrors.js';
@@ -574,6 +575,67 @@ describe('worktree reset session transfer', () => {
         expect(
           bridge.getSessionSummary(session.sessionId).hasActiveSideRequest,
         ).toBeUndefined();
+      } finally {
+        execute.mockRestore();
+        await bridge.shutdown();
+      }
+    });
+
+    it('rejects a branch while a shell side request is active', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        sessionShellCommandEnabled: true,
+        channelFactory: async () => handle.channel,
+      });
+      let resolveResult!: (value: {
+        rawOutput: Buffer;
+        output: string;
+        exitCode: number;
+        signal: null;
+        error: null;
+        aborted: boolean;
+        pid: number;
+        executionMethod: 'none';
+      }) => void;
+      const result = new Promise<Parameters<typeof resolveResult>[0]>(
+        (resolve) => {
+          resolveResult = resolve;
+        },
+      );
+      const execute = vi
+        .spyOn(ShellExecutionService, 'execute')
+        .mockResolvedValue({ pid: 123, result });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const context = { clientId: session.clientId };
+        const shell = bridge.executeShellCommand(
+          session.sessionId,
+          'sleep 1',
+          undefined,
+          context,
+        );
+        await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+        await expect(
+          bridge.branchSession(
+            session.sessionId,
+            { atRecordId: '11111111-1111-4111-8111-111111111111' },
+            context,
+          ),
+        ).rejects.toBeInstanceOf(BranchWhilePromptActiveError);
+        expect(
+          handle.agent.extMethodCalls.map((call) => call.method),
+        ).not.toContain(SERVE_CONTROL_EXT_METHODS.sessionBranch);
+        resolveResult({
+          rawOutput: Buffer.from('ok'),
+          output: 'ok',
+          exitCode: 0,
+          signal: null,
+          error: null,
+          aborted: false,
+          pid: 123,
+          executionMethod: 'none',
+        });
+        await expect(shell).resolves.toMatchObject({ exitCode: 0 });
       } finally {
         execute.mockRestore();
         await bridge.shutdown();

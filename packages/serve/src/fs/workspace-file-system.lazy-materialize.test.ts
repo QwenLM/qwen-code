@@ -214,5 +214,41 @@ describe.runIf(process.platform === 'linux')(
       ).rejects.toThrow();
       expect(await isLazyWorktree(h.worktree)).toBe(true);
     });
+
+    it('materializes a lazy worktree reached through a directory symlink alias', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await fsp.symlink(h.worktreeRel, path.join(h.workspace, 'alias'));
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.resolve('alias/README.md', 'read')).toBe(
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('readme');
+    });
+
+    it('materializes a deferred file reached through a dangling symlink alias', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await fsp.symlink(
+        path.join(h.worktreeRel, 'README.md'),
+        path.join(h.workspace, 'alias.md'),
+      );
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.resolve('alias.md', 'write')).toBe(
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+    });
   },
 );

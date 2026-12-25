@@ -3340,6 +3340,8 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     setSessionWorktree(sessionId, worktree) {
       setSessionWorktreeCalls.push({ sessionId, worktree });
     },
+    setSessionResetPending: () => true,
+    clearSessionResetPending: () => {},
     fireDeferredRestoreAskUserQuestionPrompt(sessionId, clientId) {
       fireDeferredRestoreAskUserQuestionPromptCalls.push({
         sessionId,

@@ -371,4 +371,44 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
     expect(await readGitHubPullRequestTemplate(worktree)).toBe('## Committed');
   });
+
+  it('skips a committed symlink template in a lazy worktree HEAD fallback', async () => {
+    const repo = mkTmp();
+    childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
+    childProcess.execFileSync(
+      'git',
+      ['config', 'user.email', 'test@example.invalid'],
+      { cwd: repo },
+    );
+    childProcess.execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repo,
+    });
+    childProcess.execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+      cwd: repo,
+    });
+    fs.mkdirSync(path.join(repo, '.github'));
+    fs.writeFileSync(path.join(repo, 'target.md'), '## Link target\n');
+    fs.symlinkSync(
+      '../target.md',
+      path.join(repo, '.github', 'pull_request_template.md'),
+    );
+    childProcess.execFileSync('git', ['add', '.'], { cwd: repo });
+    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'lazy');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    childProcess.execFileSync(
+      'git',
+      ['worktree', 'add', '-q', '--detach', worktree, 'HEAD'],
+      { cwd: repo },
+    );
+    fs.mkdirSync(path.join(repo, '.git', 'worktrees', 'lazy'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
+      'pending',
+    );
+    fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
+    expect(await readGitHubPullRequestTemplate(worktree)).toBeNull();
+  });
 });

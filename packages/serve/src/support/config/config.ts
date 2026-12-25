@@ -72,6 +72,7 @@ import {
   needsStartupHooks,
   needsMcpCheckout,
   needsExtensionCheckout,
+  hasContextFileNameSetting,
 } from './lazy-startup.js';
 import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -1556,7 +1557,7 @@ export async function loadCliConfig(
     if (workingDir === cwd) reasons.push('standalone-workspace');
     if (lspEnabled) reasons.push('lsp');
     if (
-      settings.context?.fileName ||
+      hasContextFileNameSetting(settings.context?.fileName) ||
       (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
       settings.context?.includeDirectories?.length ||
       argv.includeDirectories?.length

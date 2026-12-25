@@ -1175,6 +1175,7 @@ export function registerSessionWorktreeOwnershipRoutes(
             storageSessionId,
           );
           const releaseOwnership = await acquireWorktreeOwnershipOp(realTarget);
+          let branchBarrierArmed = false;
           try {
             // Re-read under the lock: a concurrent reset may have moved
             // ownership or branched the checkout since the pre-read.
@@ -1218,6 +1219,25 @@ export function registerSessionWorktreeOwnershipRoutes(
               });
               return;
             }
+            if (
+              runtime.bridge.setSessionResetPending === undefined ||
+              runtime.bridge.clearSessionResetPending === undefined
+            ) {
+              throw new Error(
+                'Bridge does not support worktree branch serialization',
+              );
+            }
+            runtime.bridge.setSessionResetPending(storageSessionId);
+            branchBarrierArmed = true;
+            const fencedSummary =
+              runtime.bridge.getSessionSummary(storageSessionId);
+            if (
+              fencedSummary.hasActivePrompt ||
+              fencedSummary.hasActiveSideRequest === true ||
+              (fencedSummary.pendingPromptCount ?? 0) > 0
+            ) {
+              throw new BranchWhilePromptActiveError(storageSessionId);
+            }
             assertRuntimeGenerationOpen?.();
             await wtService.createWorktreeBranch(realTarget, name);
             await writeWorktreeSession(sidecarPath, {
@@ -1244,6 +1264,9 @@ export function registerSessionWorktreeOwnershipRoutes(
               worktree: branchedWorktree,
             });
           } finally {
+            if (branchBarrierArmed) {
+              runtime.bridge.clearSessionResetPending?.(storageSessionId);
+            }
             releaseOwnership();
           }
         }),

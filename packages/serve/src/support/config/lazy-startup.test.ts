@@ -7,10 +7,12 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
+  hasContextFileNameSetting,
   needsExtensionCheckout,
   needsMcpCheckout,
   needsStartupHooks,
@@ -40,9 +42,56 @@ describe('extension checkout dependencies', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('retries a transient unknown store read before requiring checkout', async () => {
+    const spy = vi
+      .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
+      .mockResolvedValueOnce({
+        status: 'unknown',
+        reason: 'the extension store changed while it was read',
+      })
+      .mockResolvedValueOnce({ status: 'empty' });
+    try {
+      expect(
+        await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
+      ).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('requires checkout when the store stays unknown', async () => {
+    const spy = vi
+      .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
+      .mockResolvedValue({
+        status: 'unknown',
+        reason: 'the extension store state is corrupt',
+      });
+    try {
+      expect(
+        await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
+      ).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(5);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('startup dependencies', () => {
+  it.each([
+    ['', false],
+    ['   ', false],
+    ['AGENTS.md', true],
+    [[], false],
+    [['', '  '], false],
+    [['', 'AGENTS.md'], true],
+    [undefined, false],
+    [42, false],
+  ])('detects context.fileName %j -> %s', (value, expected) => {
+    expect(hasContextFileNameSetting(value)).toBe(expected);
+  });
   it('defers empty groups and tool events without interpreting commands', () => {
     expect(
       needsStartupHooks({
