@@ -92,6 +92,8 @@ import type {
   DaemonSessionGoalStagesResponse,
   DaemonSessionTeamQuery,
   DaemonSessionTeamResponse,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1747,6 +1749,10 @@ export class DaemonSessionClient {
 
   team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
     return this.client.sessionTeam(this.sessionId, query, this.clientId);
+  }
+
+  swarm(query?: DaemonSessionSwarmQuery): Promise<DaemonSessionSwarmResponse> {
+    return this.client.sessionSwarm(this.sessionId, query, this.clientId);
   }
 
   acknowledgeGoalStage(

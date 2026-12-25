@@ -410,6 +410,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'GET /session/:id/team',
   },
   {
+    method: 'GET',
+    path: '/session/:id/swarm',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/swarm',
+  },
+  {
     method: 'POST',
     path: '/session/:id/goal-stages/ack',
     attribution: 'handler_resolved',
