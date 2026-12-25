@@ -22,6 +22,12 @@ final class AgentTurnHandOff {
     // A pull holder keeps its Turn instead and receives the cancel through its poll.
     static final String HARNESS_HELD_CANCEL = "(status = 'CANCELLING' AND " + HARNESS_HELD
             + " AND NOT " + PULL_HELD + ")";
+    // A block belongs to the Harness that reported it, so a successor's recovery admission drops it. MySQL assigns
+    // from left to right: the message is decided before the code changes.
+    static final String CLEAR_HARNESS_BLOCK = " error_message = CASE WHEN error_code = '"
+            + AgentStateStore.HARNESS_RECOVERY_BLOCKED + "' THEN NULL ELSE error_message END,"
+            + " error_code = CASE WHEN error_code = '" + AgentStateStore.HARNESS_RECOVERY_BLOCKED
+            + "' THEN NULL ELSE error_code END,";
     private final AgentTurnExecution turnExecution;
     private final AgentStoreRows storeRows;
     private final JdbcTemplate jdbc;

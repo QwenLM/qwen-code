@@ -15,6 +15,8 @@ import {
   type ChannelDaemonWorkerHandle,
 } from './support/commands/channel/daemon-worker.js';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { updateCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
@@ -64,18 +66,24 @@ it('delivers authorized results through the generic webhook worker to a real rec
     contentType?: string;
     body: string;
   }> = [];
+  let receiverError: number | 'disconnect' | undefined;
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
+      const body = Buffer.concat(chunks);
       requests.push({
         method: request.method,
         url: request.url,
         authorization: request.headers.authorization,
         contentType: request.headers['content-type'],
-        body: Buffer.concat(chunks).toString('utf8'),
+        body: body.toString('utf8'),
       });
-      response.writeHead(204);
+      if (receiverError === 'disconnect') {
+        request.socket.destroy();
+        return;
+      }
+      response.writeHead(receiverError ?? (body.length > 4_096 ? 413 : 204));
       response.end();
     });
   });
@@ -141,6 +149,9 @@ it('delivers authorized results through the generic webhook worker to a real rec
       workspace,
       () => manager as ChannelWorkerManager,
       authorizations,
+      undefined,
+      undefined,
+      qwenHome,
     );
     const target = {
       channelName: 'reports',
@@ -210,6 +221,73 @@ it('delivers authorized results through the generic webhook worker to a real rec
         body: JSON.stringify({ version: 1, text }),
       })),
     );
+
+    await Storage.runWithResolvedRuntimeBaseDir(qwenHome, () =>
+      updateCronTasks(workspace, () => [
+        {
+          id: scheduled.taskId,
+          sessionId: scheduled.sessionId,
+          cron: '* * * * *',
+          prompt: 'Generate a report',
+          recurring: true,
+          createdAt: 1,
+          lastFiredAt: null,
+          delivery: { kind: 'channel', target },
+        },
+      ]),
+    );
+    const report = 'Verified 13 rows.'.padEnd(600, 'r');
+    const firstProgress = 'p'.repeat(3_700) + '\n\n';
+    const secondProgress = 'q'.repeat(100) + '\n\n';
+    const combined = firstProgress + secondProgress + report;
+    const send = async (firedAt: number, status?: number | 'disconnect') => {
+      const fire = {
+        ...scheduled,
+        firedAt,
+        deliveryId: `daily-report:${firedAt}`,
+      };
+      receiverError = undefined;
+      await expect(
+        handler({ ...fire, stage: 'interim', text: 'Waiting' }),
+      ).resolves.toEqual({ status: 'delivered' });
+      receiverError = status;
+      const firstFinalRequest = requests.length;
+      const result = await handler({
+        ...fire,
+        deliveryId: `${fire.deliveryId}:final`,
+        stage: 'final',
+        text: combined,
+        replyStarts: [
+          firstProgress.length,
+          firstProgress.length + secondProgress.length,
+        ],
+      });
+      return {
+        result,
+        payloads: requests
+          .slice(firstFinalRequest)
+          .map(({ body }) => JSON.parse(body)),
+      };
+    };
+
+    const combinedPayload = { version: 1, text: combined };
+    const reportPayload = { version: 1, text: report };
+    await expect(send(200)).resolves.toEqual({
+      result: { status: 'delivered' },
+      payloads: [combinedPayload, reportPayload],
+    });
+    await expect(send(300, 413)).resolves.toMatchObject({
+      result: { status: 'failed' },
+      payloads: [combinedPayload, reportPayload],
+    });
+    await expect(send(400, 503)).resolves.toMatchObject({
+      result: { status: 'failed' },
+      payloads: [combinedPayload],
+    });
+    await expect(send(500, 'disconnect')).resolves.toMatchObject({
+      result: { status: 'failed' },
+      payloads: [combinedPayload],
+    });
   } finally {
     try {
       await worker?.close();
