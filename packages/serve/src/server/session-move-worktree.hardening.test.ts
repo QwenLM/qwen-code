@@ -20,20 +20,17 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  GitWorktreeService,
-  createWorktreeSessionMarkerExclusive,
-} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { moveDaemonSession } from './session-archive.js';
+
 import {
   SESSION_ID,
+  createWorktree,
   git,
   initRepo,
-  makeIdleBridge,
-  writeSessionTranscript,
+  runMove,
+  seedWorktreeSession,
 } from './session-move-worktree.test-support.js';
 
 function gitWithInheritedEnv(cwd: string, args: string[]): string {
@@ -49,49 +46,6 @@ function gitWithInheritedEnv(cwd: string, args: string[]): string {
       GIT_TERMINAL_PROMPT: '0',
     },
   }).trim();
-}
-
-async function createWorktree(
-  repo: string,
-  slug: string,
-  baseCommit: string,
-  detached = false,
-) {
-  const service = new GitWorktreeService(repo);
-  const created = await service.createUserWorktree(slug, baseCommit, {
-    detached,
-  });
-  expect(created.success).toBe(true);
-  const worktree = created.worktree!;
-  await createWorktreeSessionMarkerExclusive(worktree.path, SESSION_ID);
-  return worktree;
-}
-
-async function seedSession(
-  params: {
-    workspaceDir: string;
-    sessionId?: string;
-    slug: string;
-    worktreePath: string;
-    worktreeBranch: string;
-    baseCommit: string;
-  },
-  runtimeBaseDir: string,
-) {
-  const sessionId = params.sessionId ?? SESSION_ID;
-  const source = new SessionService(params.workspaceDir, { runtimeBaseDir });
-  writeSessionTranscript(source, sessionId, params.worktreePath);
-  await writeWorktreeSession(source.getWorktreeSessionPath(sessionId), {
-    slug: params.slug,
-    worktreePath: params.worktreePath,
-    worktreeBranch: params.worktreeBranch,
-    originalCwd: params.workspaceDir,
-    workspaceCwd: params.workspaceDir,
-    originalBranch: 'main',
-    originalHeadCommit: params.baseCommit,
-    worktreeBase: params.baseCommit,
-  });
-  return source;
 }
 
 describe('session-move-worktree hardening', () => {
@@ -136,25 +90,17 @@ describe('session-move-worktree hardening', () => {
         '\r\n',
       );
       await createWorktreeSessionMarkerExclusive(srcWt, SESSION_ID);
-      const source = await seedSession(
-        {
-          workspaceDir: repoA,
-          slug,
-          worktreePath: srcWt,
-          worktreeBranch: branch,
-          baseCommit,
-        },
+      const source = await seedWorktreeSession(
+        repoA,
+        srcWt,
+        branch,
+        baseCommit,
         runtimeBaseDir,
+        { slug },
       );
       const target = new SessionService(repoB, { runtimeBaseDir });
 
-      const result = await moveDaemonSession({
-        sessionIds: [SESSION_ID],
-        source,
-        target,
-        bridge: makeIdleBridge(),
-        assertCanMutate: () => {},
-      });
+      const result = await runMove(source, target);
 
       expect(result.worktreeOutcome).toBe('migrated');
       expect(existsSync(result.worktree!.path)).toBe(true);
@@ -176,25 +122,17 @@ describe('session-move-worktree hardening', () => {
     const worktree = await createWorktree(repoA, 'dotdot-wt', baseCommit);
     mkdirSync(path.join(worktree.path, '..cache'));
     writeFileSync(path.join(worktree.path, '..cache', 'state.json'), 'state\n');
-    const source = await seedSession(
-      {
-        workspaceDir: repoA,
-        slug: 'dotdot-wt',
-        worktreePath: worktree.path,
-        worktreeBranch: worktree.branch,
-        baseCommit,
-      },
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
       runtimeBaseDir,
+      { slug: 'dotdot-wt' },
     );
     const target = new SessionService(repoB, { runtimeBaseDir });
 
-    const result = await moveDaemonSession({
-      sessionIds: [SESSION_ID],
-      source,
-      target,
-      bridge: makeIdleBridge(),
-      assertCanMutate: () => {},
-    });
+    const result = await runMove(source, target);
 
     expect(result.worktreeOutcome).toBe('migrated');
     expect(
@@ -234,25 +172,17 @@ describe('session-move-worktree hardening', () => {
     const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
     const worktree = await createWorktree(repoA, 'diff-driver-wt', baseCommit);
     writeFileSync(path.join(worktree.path, 'note.txt'), 'edited\n');
-    const source = await seedSession(
-      {
-        workspaceDir: repoA,
-        slug: 'diff-driver-wt',
-        worktreePath: worktree.path,
-        worktreeBranch: worktree.branch,
-        baseCommit,
-      },
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
       runtimeBaseDir,
+      { slug: 'diff-driver-wt' },
     );
     const target = new SessionService(repoB, { runtimeBaseDir });
 
-    const result = await moveDaemonSession({
-      sessionIds: [SESSION_ID],
-      source,
-      target,
-      bridge: makeIdleBridge(),
-      assertCanMutate: () => {},
-    });
+    const result = await runMove(source, target);
 
     expect(result.worktreeOutcome).toBe('migrated');
     expect(existsSync(externalSentinel)).toBe(false);
@@ -278,27 +208,17 @@ describe('session-move-worktree hardening', () => {
     );
     const linkPath = path.join(worktree.path, '.env');
     symlinkSync('../secrets/prod.env', linkPath);
-    const source = await seedSession(
-      {
-        workspaceDir: repoA,
-        slug: 'ignored-symlink-wt',
-        worktreePath: worktree.path,
-        worktreeBranch: worktree.branch,
-        baseCommit,
-      },
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
       runtimeBaseDir,
+      { slug: 'ignored-symlink-wt' },
     );
     const target = new SessionService(sibling, { runtimeBaseDir });
 
-    await expect(
-      moveDaemonSession({
-        sessionIds: [SESSION_ID],
-        source,
-        target,
-        bridge: makeIdleBridge(),
-        assertCanMutate: () => {},
-      }),
-    ).rejects.toSatisfy(
+    await expect(runMove(source, target)).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof SessionMoveError && err.reason === 'worktree_conflict',
     );
@@ -329,27 +249,17 @@ describe('session-move-worktree hardening', () => {
     writeFileSync(path.join(worktree.path, '.qwen', 'tmp', 'scratch'), 'x\n');
     const linkPath = path.join(worktree.path, '.qwen', 'link');
     symlinkSync('../secret.txt', linkPath);
-    const source = await seedSession(
-      {
-        workspaceDir: repoA,
-        slug: 'collapsed-symlink-wt',
-        worktreePath: worktree.path,
-        worktreeBranch: worktree.branch,
-        baseCommit,
-      },
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
       runtimeBaseDir,
+      { slug: 'collapsed-symlink-wt' },
     );
     const target = new SessionService(sibling, { runtimeBaseDir });
 
-    await expect(
-      moveDaemonSession({
-        sessionIds: [SESSION_ID],
-        source,
-        target,
-        bridge: makeIdleBridge(),
-        assertCanMutate: () => {},
-      }),
-    ).rejects.toSatisfy(
+    await expect(runMove(source, target)).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof SessionMoveError && err.reason === 'worktree_conflict',
     );
@@ -380,27 +290,17 @@ describe('session-move-worktree hardening', () => {
     rmSync(path.join(worktree.path, 'foo'));
     mkdirSync(path.join(worktree.path, 'foo'));
     writeFileSync(path.join(worktree.path, 'foo', 'secret.env'), 'SECRET=1\n');
-    const source = await seedSession(
-      {
-        workspaceDir: repoA,
-        slug: 'deleted-to-dir-wt',
-        worktreePath: worktree.path,
-        worktreeBranch: worktree.branch,
-        baseCommit,
-      },
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
       runtimeBaseDir,
+      { slug: 'deleted-to-dir-wt' },
     );
     const target = new SessionService(sibling, { runtimeBaseDir });
 
-    await expect(
-      moveDaemonSession({
-        sessionIds: [SESSION_ID],
-        source,
-        target,
-        bridge: makeIdleBridge(),
-        assertCanMutate: () => {},
-      }),
-    ).rejects.toSatisfy(
+    await expect(runMove(source, target)).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof SessionMoveError && err.reason === 'worktree_conflict',
     );
@@ -424,25 +324,17 @@ describe('session-move-worktree hardening', () => {
     git(repoB, ['commit', '-m', 'target branch commit']);
     const targetBranchHead = git(repoB, ['rev-parse', 'HEAD']);
     git(repoB, ['branch', worktree.branch, 'HEAD']);
-    const source = await seedSession(
-      {
-        workspaceDir: repoA,
-        slug: 'collide-wt',
-        worktreePath: worktree.path,
-        worktreeBranch: worktree.branch,
-        baseCommit,
-      },
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
       runtimeBaseDir,
+      { slug: 'collide-wt' },
     );
     const target = new SessionService(repoB, { runtimeBaseDir });
 
-    const result = await moveDaemonSession({
-      sessionIds: [SESSION_ID],
-      source,
-      target,
-      bridge: makeIdleBridge(),
-      assertCanMutate: () => {},
-    });
+    const result = await runMove(source, target);
 
     expect(result.worktreeOutcome).toBe('migrated');
     expect(result.worktree?.branch).toBe('');
@@ -474,27 +366,17 @@ describe('session-move-worktree hardening', () => {
     const previousGlobal = process.env['GIT_CONFIG_GLOBAL'];
     process.env['GIT_CONFIG_GLOBAL'] = configPath;
     try {
-      const source = await seedSession(
-        {
-          workspaceDir: repoA,
-          slug: 'global-ignored-wt',
-          worktreePath: worktree.path,
-          worktreeBranch: worktree.branch,
-          baseCommit,
-        },
+      const source = await seedWorktreeSession(
+        repoA,
+        worktree.path,
+        worktree.branch,
+        baseCommit,
         runtimeBaseDir,
+        { slug: 'global-ignored-wt' },
       );
       const target = new SessionService(sibling, { runtimeBaseDir });
 
-      await expect(
-        moveDaemonSession({
-          sessionIds: [SESSION_ID],
-          source,
-          target,
-          bridge: makeIdleBridge(),
-          assertCanMutate: () => {},
-        }),
-      ).rejects.toSatisfy(
+      await expect(runMove(source, target)).rejects.toSatisfy(
         (err: unknown) =>
           err instanceof SessionMoveError && err.reason === 'worktree_conflict',
       );

@@ -7,10 +7,17 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { vi } from 'vitest';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { vi, expect } from 'vitest';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  GitWorktreeService,
+  createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { cloneEnvironment } from '../workspace-git-clone.js';
+import { moveDaemonSession } from './session-archive.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 export const SESSION_ID = '550e8400-e29b-41d4-a716-446655440777';
 
@@ -85,6 +92,67 @@ export function writeSessionTranscript(
     `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
   );
   return filePath;
+}
+
+export async function createWorktree(
+  repo: string,
+  slug: string,
+  baseCommit: string,
+  detached = false,
+) {
+  const service = new GitWorktreeService(repo);
+  const created = await service.createUserWorktree(slug, baseCommit, {
+    detached,
+  });
+  expect(created.success).toBe(true);
+  const worktree = created.worktree!;
+  await createWorktreeSessionMarkerExclusive(worktree.path, SESSION_ID);
+  return worktree;
+}
+
+export async function seedWorktreeSession(
+  workspaceDir: string,
+  worktreePath: string,
+  worktreeBranch: string,
+  baseCommit: string,
+  runtimeBaseDir: string,
+  options?: { slug?: string; sessionId?: string },
+): Promise<SessionService> {
+  const sessionId = options?.sessionId ?? SESSION_ID;
+  const source = new SessionService(workspaceDir, { runtimeBaseDir });
+  writeSessionTranscript(source, sessionId, worktreePath);
+  await writeWorktreeSession(source.getWorktreeSessionPath(sessionId), {
+    slug: options?.slug ?? path.basename(worktreePath),
+    worktreePath,
+    worktreeBranch,
+    originalCwd: workspaceDir,
+    workspaceCwd: workspaceDir,
+    originalBranch: 'main',
+    originalHeadCommit: baseCommit,
+    worktreeBase: baseCommit,
+  });
+  return source;
+}
+
+export function runMove(
+  source: SessionService,
+  target: SessionService,
+  options?: {
+    protectedWorkspaceCwds?: readonly string[];
+    sourceRuntime?: WorkspaceRuntime;
+  },
+) {
+  return moveDaemonSession({
+    sessionIds: [SESSION_ID],
+    source,
+    target,
+    bridge: makeIdleBridge(),
+    assertCanMutate: () => {},
+    ...(options?.protectedWorkspaceCwds
+      ? { protectedWorkspaceCwds: options.protectedWorkspaceCwds }
+      : {}),
+    ...(options?.sourceRuntime ? { sourceRuntime: options.sourceRuntime } : {}),
+  });
 }
 
 export function makeIdleBridge() {
