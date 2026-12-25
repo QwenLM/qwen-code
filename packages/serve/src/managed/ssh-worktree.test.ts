@@ -13,6 +13,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
 import { pinHostMachineId } from '../managed-runtime-bootstrap.test-helper.js';
 
+const githubMocks = vi.hoisted(() => ({
+  fetchPullRequestByReference: vi.fn(),
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchPullRequestByReference: githubMocks.fetchPullRequestByReference,
+  }),
+);
+
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -205,6 +219,25 @@ describe('managed-ssh-worktree', () => {
       files: { protocolVersion: 1, operation: 'read', path: 'README.md' },
     });
     expect((fileRead['files'] as { text: string }).text).toBe('edited-in-1\n');
+    githubMocks.fetchPullRequestByReference.mockResolvedValue({
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/org/repo/pull/42',
+      state: 'open',
+    });
+    const githubProbe = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'probe',
+      cwdRelative: plans[0]!.cwdRelative,
+      sessionFileScope: validScope,
+      github: {
+        protocolVersion: 1,
+        operation: 'resolve',
+        ref: 'https://github.com/org/repo/pull/42',
+        auth: { mode: 'token', token: 'ghp_test' },
+      },
+    });
+    expect((githubProbe['github'] as { kind: string }).kind).toBe('ok');
     await expect(
       executeSshBootstrap({
         ...baseRequest,

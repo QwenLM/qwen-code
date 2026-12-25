@@ -239,6 +239,53 @@ function isPathWithin(target: string, boundaryReal: string): boolean {
   return target === boundaryReal || target.startsWith(boundaryReal + path.sep);
 }
 
+const GIT_METADATA_MAX_BYTES = 8 * 1024;
+
+function readBoundedMetadataFile(filePath: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(
+      filePath,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+    const before = fs.fstatSync(fd, { bigint: true });
+    if (!before.isFile() || before.size > BigInt(GIT_METADATA_MAX_BYTES)) {
+      return undefined;
+    }
+    const buffer = Buffer.alloc(Number(before.size) + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const read = fs.readSync(fd, buffer, size, buffer.length - size, size);
+      if (read <= 0) break;
+      size += read;
+    }
+    const after = fs.fstatSync(fd, { bigint: true });
+    if (
+      size > GIT_METADATA_MAX_BYTES ||
+      BigInt(size) !== before.size ||
+      after.size !== before.size ||
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      after.mtimeNs !== before.mtimeNs ||
+      after.ctimeNs !== before.ctimeNs
+    ) {
+      return undefined;
+    }
+    const text = buffer.subarray(0, size).toString('utf8');
+    return text.includes('\0') ? undefined : text;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort descriptor cleanup after a rejected read.
+      }
+    }
+  }
+}
+
 function readSinglePathFile(content: string): string | undefined {
   let value = content;
   if (value.endsWith('\r\n')) {
@@ -246,7 +293,12 @@ function readSinglePathFile(content: string): string | undefined {
   } else if (value.endsWith('\n')) {
     value = value.slice(0, -1);
   }
-  if (!value || value.includes('\n') || value.includes('\r')) {
+  if (
+    !value ||
+    value.includes('\n') ||
+    value.includes('\r') ||
+    value.includes('\0')
+  ) {
     return undefined;
   }
   return value;
@@ -270,8 +322,11 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
   if (!isPathWithin(dotGitReal, boundaryReal)) {
     return false;
   }
-  if (fs.statSync(dotGitReal).isFile()) {
-    const content = fs.readFileSync(dotGitReal, 'utf8');
+  if (fs.lstatSync(dotGitReal).isFile()) {
+    const content = readBoundedMetadataFile(dotGitReal);
+    if (content === undefined) {
+      return false;
+    }
     const gitDirTarget = readGitPointerFile(content, 'gitdir: ');
     if (gitDirTarget === undefined) {
       return false;
@@ -283,9 +338,11 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
     }
     const commonDirFile = path.join(gitDirReal, 'commondir');
     if (fs.existsSync(commonDirFile)) {
-      const commonRel = readSinglePathFile(
-        fs.readFileSync(commonDirFile, 'utf8'),
-      );
+      const commonContent = readBoundedMetadataFile(commonDirFile);
+      if (commonContent === undefined) {
+        return false;
+      }
+      const commonRel = readSinglePathFile(commonContent);
       if (commonRel === undefined) {
         return false;
       }

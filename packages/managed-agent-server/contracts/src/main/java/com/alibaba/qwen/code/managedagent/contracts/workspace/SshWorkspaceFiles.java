@@ -13,6 +13,9 @@ public interface SshWorkspaceFiles {
     default Map<String, Object> github(ContextBinding binding, Map<String, Object> github) {
         throw new UnsupportedOperationException("SSH Workspace GitHub access is unavailable.");
     }
+    default Map<String, Object> github(ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github) {
+        return github(binding, github);
+    }
     FileTarget freezeFiles(ContextBinding binding);
     default FileTarget freezeFiles(ContextBinding binding, Map<String, Object> sessionFileScope) {
         return freezeFiles(binding);

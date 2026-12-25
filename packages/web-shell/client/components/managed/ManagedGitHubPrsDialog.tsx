@@ -73,20 +73,28 @@ export function ManagedGitHubPrsDialog({
   const [hostInput, setHostInput] = useState('');
   const [savingCred, setSavingCred] = useState(false);
   const [credError, setCredError] = useState<string | undefined>();
+  const [statusError, setStatusError] = useState<string | undefined>();
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const loadStatus = useCallback(async () => {
+    setStatusError(undefined);
     try {
       const next = await githubPrs.getCredentialStatus(workspaceId, {
         clientId,
       });
       setStatus(next);
+      setStatusError(undefined);
       setHostInput(next.host ?? '');
       if (!next.configured) {
         setShowTokenForm(true);
       }
-    } catch {
-      // Leave status null so the PR list surface still reports any error directly.
+    } catch (err) {
+      setStatus(null);
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to load GitHub credentials',
+      );
     }
   }, [clientId, githubPrs, workspaceId]);
 
@@ -224,9 +232,25 @@ export function ManagedGitHubPrsDialog({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
           <div className="flex items-center gap-2 text-muted-foreground">
             <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>{sourceLabel(status, zh)}</span>
+            {statusError ? (
+              <span className="text-destructive" role="alert">
+                {statusError}
+              </span>
+            ) : (
+              <span>{sourceLabel(status, zh)}</span>
+            )}
           </div>
           <div className="flex items-center gap-2">
+            {statusError && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadStatus()}
+              >
+                {zh ? '重试' : 'Retry'}
+              </Button>
+            )}
             {status?.source === 'workspace' && (
               <Button
                 type="button"
@@ -295,7 +319,7 @@ export function ManagedGitHubPrsDialog({
               <Button
                 type="button"
                 size="sm"
-                disabled={savingCred || !tokenInput.trim()}
+                disabled={savingCred || !tokenInput.trim() || status === null}
                 onClick={() => void handleSaveToken()}
               >
                 {savingCred

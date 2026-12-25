@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -38,6 +39,10 @@ export interface UseManagedGitHubPrsOptions {
   t: (key: string, vars?: Record<string, string | number>) => string;
   setSessions: Dispatch<SetStateAction<ManagedAgentSessionSummary[]>>;
   setListRevision: Dispatch<SetStateAction<number>>;
+  applyOpenSessionPrs?: (
+    sessionId: string,
+    prs: NonNullable<ManagedAgentSessionSummary['prs']>,
+  ) => void;
 }
 
 export function useManagedGitHubPrs({
@@ -47,6 +52,7 @@ export function useManagedGitHubPrs({
   t,
   setSessions,
   setListRevision,
+  applyOpenSessionPrs,
 }: UseManagedGitHubPrsOptions) {
   const [githubPrsWorkspace, setGithubPrsWorkspace] =
     useState<ManagedGitHubPrsWorkspace>();
@@ -57,10 +63,14 @@ export function useManagedGitHubPrs({
     null,
   );
   const [bindPrError, setBindPrError] = useState<string | undefined>();
+  const requestToken = useRef(0);
   useEffect(() => {
+    requestToken.current += 1;
     setGithubPrsWorkspace(undefined);
     setBindPrTarget(undefined);
     setBindPrError(undefined);
+    setBindPrBusy(false);
+    setUnbindingPrNumber(null);
   }, [provider]);
 
   const applySessionPrs = useCallback(
@@ -80,38 +90,48 @@ export function useManagedGitHubPrs({
           ? { ...prev, prs: nextPrs.length > 0 ? nextPrs : undefined }
           : prev,
       );
+      applyOpenSessionPrs?.(targetSessionId, nextPrs);
       setListRevision((current) => current + 1);
     },
-    [setListRevision, setSessions],
+    [applyOpenSessionPrs, setListRevision, setSessions],
   );
 
   const handleBindSessionPr = useCallback(
     async (pr: BindSessionPrPayload | { ref: string }) => {
       if (!bindPrTarget || !provider.githubPrs) return;
+      const target = bindPrTarget;
+      const token = requestToken.current + 1;
+      requestToken.current = token;
       setBindPrBusy(true);
       setBindPrError(undefined);
       try {
         const res = await provider.githubPrs.bindSessionPr(
           'ref' in pr
-            ? { sessionId: bindPrTarget.sessionId, ref: pr.ref }
+            ? { sessionId: target.sessionId, ref: pr.ref }
             : {
-                sessionId: bindPrTarget.sessionId,
+                sessionId: target.sessionId,
                 number: pr.number,
                 url: pr.url,
                 ...(pr.state ? { state: pr.state } : {}),
               },
           { clientId },
         );
-        applySessionPrs(bindPrTarget.sessionId, res.prs);
-        setBindPrTarget(undefined);
+        applySessionPrs(target.sessionId, res.prs);
+        if (requestToken.current === token) {
+          setBindPrTarget(undefined);
+        }
       } catch (err) {
-        setBindPrError(
-          err instanceof Error
-            ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
-            : t('sessionsOverview.bindPrFailed'),
-        );
+        if (requestToken.current === token) {
+          setBindPrError(
+            err instanceof Error
+              ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
+              : t('sessionsOverview.bindPrFailed'),
+          );
+        }
       } finally {
-        setBindPrBusy(false);
+        if (requestToken.current === token) {
+          setBindPrBusy(false);
+        }
       }
     },
     [applySessionPrs, bindPrTarget, clientId, provider.githubPrs, t],
@@ -120,26 +140,33 @@ export function useManagedGitHubPrs({
   const handleUnbindSessionPr = useCallback(
     async (pr: UnbindSessionPrPayload) => {
       if (!bindPrTarget || !provider.githubPrs) return;
+      const target = bindPrTarget;
+      const token = requestToken.current + 1;
+      requestToken.current = token;
       setUnbindingPrNumber(pr.number);
       setBindPrError(undefined);
       try {
         const res = await provider.githubPrs.unbindSessionPr(
           {
-            sessionId: bindPrTarget.sessionId,
+            sessionId: target.sessionId,
             number: pr.number,
             ...(pr.url ? { url: pr.url } : {}),
           },
           { clientId },
         );
-        applySessionPrs(bindPrTarget.sessionId, res.prs);
+        applySessionPrs(target.sessionId, res.prs);
       } catch (err) {
-        setBindPrError(
-          err instanceof Error
-            ? `${t('sessionsOverview.unbindPrFailed')}: ${err.message}`
-            : t('sessionsOverview.unbindPrFailed'),
-        );
+        if (requestToken.current === token) {
+          setBindPrError(
+            err instanceof Error
+              ? `${t('sessionsOverview.unbindPrFailed')}: ${err.message}`
+              : t('sessionsOverview.unbindPrFailed'),
+          );
+        }
       } finally {
-        setUnbindingPrNumber(null);
+        if (requestToken.current === token) {
+          setUnbindingPrNumber(null);
+        }
       }
     },
     [applySessionPrs, bindPrTarget, clientId, provider.githubPrs, t],
@@ -166,7 +193,10 @@ export function useManagedGitHubPrs({
       if (!interactive || !provider.githubPrs) return {};
       return {
         onBindPr: () => {
+          requestToken.current += 1;
           setBindPrError(undefined);
+          setBindPrBusy(false);
+          setUnbindingPrNumber(null);
           setBindPrTarget(session);
         },
         onRefreshPrs:
@@ -200,8 +230,11 @@ export function useManagedGitHubPrs({
     unbind: handleUnbindSessionPr,
     closeWorkspace: () => setGithubPrsWorkspace(undefined),
     closeBind: () => {
+      requestToken.current += 1;
       setBindPrTarget(undefined);
       setBindPrError(undefined);
+      setBindPrBusy(false);
+      setUnbindingPrNumber(null);
     },
   };
 }

@@ -204,6 +204,17 @@ export function useManagedSession(
     summaryRef.current = summary;
     setState((state) => ({ ...state, summary }));
   }, []);
+  const applyPrs = useCallback(
+    (id: string, prs: NonNullable<ManagedAgentSessionSummary['prs']>) => {
+      if (selectedSession.current !== id) return;
+      const current = summaryRef.current;
+      if (current?.sessionId !== id) return;
+      const summary = { ...current, prs };
+      summaryRef.current = summary;
+      setState((state) => ({ ...state, summary }));
+    },
+    [],
+  );
   const retainSummary = useCallback(
     (read: { summary: ManagedAgentSessionSummary; generation: number }) => {
       const incoming = read.summary;
@@ -1263,5 +1274,6 @@ export function useManagedSession(
     reload,
     refreshSummary,
     applyTitle,
+    applyPrs,
   };
 }

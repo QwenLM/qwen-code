@@ -397,7 +397,6 @@ export function BindSessionPrDialog({
 
     if (canResolve) {
       setResolving(true);
-      let fallbackToList = false;
       try {
         const resolved = await adapter.resolvePullRequest!(String(number));
         if (!aliveRef.current) return;
@@ -438,7 +437,6 @@ export function BindSessionPrDialog({
         if (!aliveRef.current) return;
         if (isUnsupportedResolveError(err)) {
           resolveUnsupportedRef.current = true;
-          fallbackToList = true;
         } else {
           setLocalError(
             daemonErrorCode(err) === 'github_cli_unavailable'
@@ -450,7 +448,7 @@ export function BindSessionPrDialog({
           return;
         }
       } finally {
-        if (aliveRef.current && !fallbackToList) setResolving(false);
+        if (aliveRef.current) setResolving(false);
       }
     }
 

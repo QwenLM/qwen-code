@@ -5,7 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -512,6 +512,60 @@ describe('managed-workspace-github repository selection', () => {
       expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
     } finally {
       await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an oversized .git pointer without readFileSync', async () => {
+    await fs.rm(path.join(rootDir, '.git'), { recursive: true, force: true });
+    await fs.writeFile(
+      path.join(rootDir, '.git'),
+      `gitdir: ${'a'.repeat(9 * 1024)}`,
+    );
+    const readSpy = vi.spyOn(fsSync, 'readFileSync');
+    try {
+      const result = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(result['kind']).toBe('not_a_repo');
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+      expect(readSpy).not.toHaveBeenCalled();
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('rejects an oversized commondir without readFileSync', async () => {
+    await fs.rm(path.join(rootDir, '.git'), { recursive: true, force: true });
+    await fs.mkdir(path.join(rootDir, '.gitdir'), { recursive: true });
+    await fs.writeFile(path.join(rootDir, '.git'), 'gitdir: .gitdir\n');
+    await fs.writeFile(
+      path.join(rootDir, '.gitdir', 'commondir'),
+      `../${'a'.repeat(9 * 1024)}`,
+    );
+    const readSpy = vi.spyOn(fsSync, 'readFileSync');
+    try {
+      const result = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(result['kind']).toBe('not_a_repo');
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+      expect(readSpy).not.toHaveBeenCalled();
+    } finally {
+      readSpy.mockRestore();
     }
   });
 });

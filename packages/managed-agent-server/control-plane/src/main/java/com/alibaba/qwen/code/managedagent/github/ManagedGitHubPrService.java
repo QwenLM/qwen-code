@@ -299,6 +299,10 @@ public class ManagedGitHubPrService {
             throw new ManagedAgentException(503, "session_store_unavailable",
                     "Internal session store is not available.");
         }
+        if (isBlank(workspaceId) || isBlank(writerId) || writerGeneration < 1) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "workspaceId, writerId, and writerGeneration are required.");
+        }
         AuthorizeLifecycleRequest authRequest =
                 new AuthorizeLifecycleRequest(workspaceId, writerId, writerGeneration);
         List<WebShellSessionPr> additions = new ArrayList<>();

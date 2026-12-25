@@ -384,6 +384,86 @@ describe('Managed shared GitHub PR UI', () => {
     );
   });
 
+  it('surfaces credential status load failure, blocks save, and retries', async () => {
+    const getCredentialStatus = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('status unavailable'))
+      .mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: false,
+        source: 'none',
+        host: null,
+        localGhFallbackEnabled: false,
+      });
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [],
+      }),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus,
+      setCredential: vi.fn(),
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'status unavailable',
+    );
+    const buttonByText = (label: string) =>
+      Array.from(portal.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent === label,
+      );
+    await act(async () => {
+      buttonByText('Configure token')!.click();
+    });
+    const tokenInput = portal.querySelector<HTMLInputElement>(
+      'input[aria-label="GitHub token"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    await act(async () => {
+      setter?.call(tokenInput, 'ghp_new');
+      tokenInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(buttonByText('Save')?.disabled).toBe(true);
+
+    await act(async () => {
+      buttonByText('Retry')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getCredentialStatus).toHaveBeenCalledTimes(2);
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
+    expect(portal.textContent).toContain('No GitHub token configured');
+  });
+
   it('enriches Managed PRs with activity from sessions in the current workspace', async () => {
     const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
       bindSessionPr: vi.fn(),

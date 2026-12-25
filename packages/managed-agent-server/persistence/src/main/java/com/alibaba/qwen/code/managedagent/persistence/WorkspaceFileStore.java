@@ -268,7 +268,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         try {
             Map<String, Object> result;
             if ("SSH_LOCAL".equals(before.kind())) {
-                result = ssh.github(before.binding(), github);
+                result = ssh.github(before.binding(), before.sessionFileScope(), github);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
                 result = localGitHub(root, before.binding(), before.sessionFileScope(), github);

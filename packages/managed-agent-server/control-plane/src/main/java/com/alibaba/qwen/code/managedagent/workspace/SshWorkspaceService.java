@@ -198,6 +198,11 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
 
     @Override
     public Map<String, Object> github(ContextBinding binding, Map<String, Object> github) {
+        return github(binding, null, github);
+    }
+
+    @Override
+    public Map<String, Object> github(ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("SSH GitHub access must run outside SQL transactions");
         }
@@ -214,6 +219,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("cwdRelative", binding.getCwdRelative());
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
         request.put("github", github);
         var result = connections().bootstrap(node, request);
         if (!storage.registration().get("qwenVersion").equals(result.get("qwenVersion"))) {

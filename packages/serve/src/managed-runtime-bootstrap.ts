@@ -980,8 +980,6 @@ export async function executeSshBootstrap(
       if (identity) await verifySshStorage(identity, marker);
       const expected = identity ?? object(request['localRootIdentity']);
       try {
-        if (request['sessionFileScope'] !== undefined && identity)
-          refuse('Session file scopes require local storage.');
         const sessionScope = sessionWorkspaceFileScope(
           request['sessionFileScope'],
           request['cwdRelative'],

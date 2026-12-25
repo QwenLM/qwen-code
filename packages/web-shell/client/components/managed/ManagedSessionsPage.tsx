@@ -1116,6 +1116,7 @@ function ManagedSessionsContent({
     t,
     setSessions,
     setListRevision,
+    applyOpenSessionPrs: detail.applyPrs,
   });
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
