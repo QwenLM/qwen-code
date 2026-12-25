@@ -4413,6 +4413,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
   'changeOverview.emptyUncommitted':
     'بعد تعديل ملف في مساحة العمل، حدّث القائمة لرؤية التغييرات غير الملتزم بها.',
+  'changes.scopeTurn': 'الدور',
+  'changes.unifiedDescription':
+    'عرض فروق الدور والتغييرات غير المثبّتة وطلبات السحب.',
   'sessionsOverview.loadFailed': 'فشل تحميل الجلسات',
   'sessionsOverview.loading': 'جارٍ تحميل الجلسات…',
   'sessionsOverview.noData': 'لا توجد جلسات مطابقة',

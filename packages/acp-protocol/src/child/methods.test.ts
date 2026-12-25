@@ -104,6 +104,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/status/session/supported_commands',
   'qwen/status/session/task_runtime',
   'qwen/status/session/tasks',
+  'qwen/status/session/team',
   'qwen/status/session/transcript',
   'qwen/status/session/turn_index',
   'qwen/status/workspace/extensions',
