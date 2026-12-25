@@ -762,6 +762,10 @@ it('matches persisted and environment main model ids literally, including prefix
     apiKey: 'sk-openai',
     endpoint: 'https://gateway.example/v1/chat/completions',
   });
+  await writeFile(
+    settings,
+    JSON.stringify({ security: { auth: { selectedType: 'openai' } } }),
+  );
   expect(
     await usage.usageModel(join(root, 'secondary'), {
       ...env,
@@ -782,6 +786,17 @@ it('matches persisted and environment main model ids literally, including prefix
     }),
   ).toMatchObject({
     model: 'openai:gpt-4o',
+    protocol: 'openai',
+    endpoint: 'https://gateway.example/v1/chat/completions',
+  });
+  expect(
+    await write({
+      modelProviders: { openai: [prefixedProvider] },
+      fastModel: 'openai:anthropic:claude-sonnet-4-5',
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  ).toMatchObject({
+    model: 'anthropic:claude-sonnet-4-5',
     protocol: 'openai',
     endpoint: 'https://gateway.example/v1/chat/completions',
   });
