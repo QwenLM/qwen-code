@@ -499,6 +499,9 @@ function cancelledResult(): ManagedHookResult {
   };
 }
 
+/** `refused` marks an unknown outcome whose control never reached the Worker. */
+type HookLookup = ManagedHookOperationView & { readonly refused?: boolean };
+
 function executionUnavailable(response: ManagedHookOperationView): boolean {
   return (
     response.state === 'settled' &&
@@ -1863,7 +1866,16 @@ export class HostedHookSession {
       return cancelledResult();
     };
     const perform = async (): Promise<ManagedHookResult> => {
-      let response: ManagedHookOperationView;
+      let response: HookLookup;
+      let cancelled = false;
+      // A due cancel cuts the repeats of a refused status read short.
+      const observe = () =>
+        this.lookup(
+          record,
+          false,
+          HOOK_CLAIM_WAIT_MS,
+          cancelled ? undefined : executionSignal,
+        );
       if (record.run.execution === 'intent') {
         if (
           executionSignal.aborted ||
@@ -2016,20 +2028,25 @@ export class HostedHookSession {
             // The Worker cannot know a Hook that was refused to the last.
             response = refused
               ? { operationId: id, state: 'outcome_unknown' }
-              : await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
+              : await observe();
           }
         }
-      } else response = await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
+      } else response = await observe();
       if (response.state === 'running') admit!();
       const deadline = Date.now() + 660_000;
-      let cancelled = false;
-      while (response.state === 'running' && Date.now() < deadline) {
+      while (
+        (response.state === 'running' ||
+          (response.refused && executionSignal.aborted && !cancelled)) &&
+        Date.now() < deadline
+      ) {
         if (executionSignal.aborted && !cancelled) {
-          cancelled = true;
           response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
+          if (response.state === 'settled' || response.refused) break;
+          // An unanswered cancel may never have arrived, so it is due again.
+          cancelled = response.state === 'running';
         }
         await delay(100);
-        response = await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
+        response = await observe();
       }
       if (executionUnavailable(response)) {
         await this.commit('hook_execution', id, {
@@ -2189,7 +2206,8 @@ export class HostedHookSession {
     record: HookExecution,
     cancel = false,
     budgetMs?: number,
-  ): Promise<ManagedHookOperationView> {
+    retrySignal?: AbortSignal,
+  ): Promise<HookLookup> {
     // Only a Prompt Hook has no Runtime. It ran inside the Harness that wrote
     // this record; once another one owns the Session, its result can never be
     // saved, so a cancellation may settle it.
@@ -2221,7 +2239,7 @@ export class HostedHookSession {
     };
     try {
       try {
-        return await broker.hookControl(operation, budgetMs);
+        return await broker.hookControl(operation, budgetMs, retrySignal);
       } catch (cause) {
         if (
           !(cause instanceof HostedWorkspaceBrokerRejection) ||
@@ -2229,10 +2247,14 @@ export class HostedHookSession {
         )
           throw cause;
         broker = await this.executionBroker(record, true);
-        return await broker.hookControl(operation, budgetMs);
+        return await broker.hookControl(operation, budgetMs, retrySignal);
       }
-    } catch {
-      return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
+    } catch (cause) {
+      return {
+        operationId: record.hookExecutionId,
+        state: 'outcome_unknown',
+        refused: isBrokerContention(cause),
+      };
     }
   }
 
