@@ -560,14 +560,30 @@ export function createInboxCaseStore(deps: Dependencies) {
     },
     list({
       state,
+      workspaceId,
       cursor,
       limit = 25,
-    }: { state?: State; cursor?: string; limit?: number } = {}) {
+      order = 'insertion',
+    }: {
+      state?: State;
+      workspaceId?: string;
+      cursor?: string;
+      limit?: number;
+      order?: 'insertion' | 'recent';
+    } = {}) {
       const visible = [...rows.values()].filter(
         (r) =>
           (!state || r.case.state === state) &&
+          (workspaceId === undefined || r.case.workspaceId === workspaceId) &&
           deps.visible(r.case.workspaceId),
       );
+      if (order === 'recent') {
+        visible.sort(
+          (a, b) =>
+            b.case.updatedAt - a.case.updatedAt ||
+            (a.case.id < b.case.id ? -1 : a.case.id > b.case.id ? 1 : 0),
+        );
+      }
       const start = cursor
         ? visible.findIndex((r) => r.case.id === cursor) + 1
         : 0;
