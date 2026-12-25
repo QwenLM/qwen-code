@@ -99,7 +99,7 @@ The manager states what it wants and never applies an attempt's result itself:
 6. A failing older add no longer removes the configuration, tools, status or slot of a newer add (#22208). Two identical concurrent adds open one connection instead of two.
 7. Restarting a server that is still connecting reports `restarted: false` with the reason "the server is still connecting" instead of starting a second connection.
 8. Disabling takes effect at once: a request that arrives while the old connection still closes sees the server as disabled.
-9. Reading a resource of a pooled server whose connection was lost reports "pool entry disconnected; retry after discovery" and keeps the binding; in pool mode a configured server is never connected a second time outside the pool by a resource read.
+9. Reading a resource of a pooled server whose connection is down for a moment (during a restart) reports "pool entry disconnected; retry after discovery" and keeps the session's connection; on `main` the read dropped it. When the session has no connection to a configured pool server, the read connects through the pool; on `main` it opened a private connection that the pool and the limit did not know.
 10. After a refused server gets its slot, it is no longer listed as refused.
 
 ## Validation
