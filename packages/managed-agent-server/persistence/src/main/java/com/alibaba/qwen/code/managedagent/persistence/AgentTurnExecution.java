@@ -167,14 +167,14 @@ final class AgentTurnExecution {
                         + " version = version + 1 WHERE tenant_id = ? AND session_id = ?"
                         + " AND turn_id = ? AND (retry_after IS NULL OR retry_after > " + ManagedSchemaTime.SQL_NOW + ")"
                         + " AND (status = 'CANCELLING' OR status IN ('ACCEPTED', 'RUNNING')"
-                        + " AND error_code = ?)",
+                        + " AND error_code IN (?, ?))",
                 now, tenantId, sessionId, turnId,
-                AgentStateStore.RUNTIME_RECOVERY_BLOCKED) == 1
+                AgentStateStore.RUNTIME_RECOVERY_BLOCKED, AgentStateStore.HARNESS_RECOVERY_BLOCKED) == 1
                 || jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND (status = 'CANCELLING'"
-                        + " OR status IN ('ACCEPTED', 'RUNNING') AND error_code = ?)",
+                        + " OR status IN ('ACCEPTED', 'RUNNING') AND error_code IN (?, ?))",
                         Long.class, tenantId, sessionId, turnId,
-                        AgentStateStore.RUNTIME_RECOVERY_BLOCKED) == 1;
+                        AgentStateStore.RUNTIME_RECOVERY_BLOCKED, AgentStateStore.HARNESS_RECOVERY_BLOCKED) == 1;
     }
 
     boolean parkTurnForRuntimeRecovery(String tenantId,
@@ -598,7 +598,7 @@ final class AgentTurnExecution {
         // round 8, R8-3).
         // A Harness that pushes its events has no renewal timer, so the
         // write that records a push also renews its lease.
-        return jdbc.update("UPDATE ma_turn SET"
+        return jdbc.update("UPDATE ma_turn SET" + AgentTurnHandOff.CLEAR_HARNESS_BLOCK
                         + " harness_event_epoch = ?,"
                         + " harness_last_event_id = ?, harness_last_delta_id = ?,"
                         + " consecutive_failures = 0,"
