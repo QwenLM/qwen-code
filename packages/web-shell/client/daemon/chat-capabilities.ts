@@ -163,6 +163,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_github_pr_decision: [],
   workspace_github_pr_actions: [],
   workspace_github_pr_discussion: [],
+  workspace_github_pr_discussion_actions: [],
   workspace_github_pr_file_diff: [],
   workspace_github_pr_viewed_files: [],
   workspace_git_log_exclude_refs: [],
