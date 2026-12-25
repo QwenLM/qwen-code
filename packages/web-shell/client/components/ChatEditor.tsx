@@ -5254,6 +5254,7 @@ export const ChatEditor = memo(
                 <ComposerReplyQuotes
                   quotes={replyQuotes}
                   isMobile={isMobile}
+                  disabled={disabled}
                   onLocate={onLocateReplyQuote}
                   onRemove={(i) => {
                     core.removeReplyQuote?.(i);

@@ -345,4 +345,21 @@ describe('reply-quote codec and expansion', () => {
     expect(parsed.quotes[0]?.recordId).toBe('r-\uFFFD');
     expect(parsed.body).toBe('follow up');
   });
+
+  it('rejects message IDs whose shortest encoded quote link exceeds the href bound', () => {
+    const boundary = createReplyQuote({
+      messageId: '中'.repeat(225),
+      text: 'quoted body',
+    })!;
+    expect(boundary).not.toBeNull();
+    const href = encodeReplyQuoteHref(boundary);
+    expect(href).toHaveLength(2041);
+    expect(parseReplyQuoteHref(href)?.messageId).toBe(boundary.messageId);
+
+    const tooLong = createReplyQuote({
+      messageId: '中'.repeat(226),
+      text: 'quoted body',
+    });
+    expect(tooLong).toBeNull();
+  });
 });

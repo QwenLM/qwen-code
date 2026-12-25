@@ -3,6 +3,7 @@ import {
   encodeManagedInput,
   isManagedInput,
   restoreManagedAttachments,
+  restoreManagedDraftQuotes,
   restoreManagedDraftTags,
   restoreManagedDraftText,
 } from './managed-input';
@@ -127,7 +128,57 @@ describe('Managed composer input snapshots', () => {
 
     const missing = createEditor({ getText: vi.fn(() => '') });
     restoreManagedDraftText(missing, 'expanded quote prompt', '@report.bin');
-    expect(missing.setText).toHaveBeenCalledWith('expanded quote prompt');
+    expect(missing.setText).toHaveBeenCalledWith('@report.bin');
+  });
+
+  it('restores the draft body without tag prefixes when quote decoding is supported', () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-touch-pending',
+      text: 'Quoted excerpt',
+    })!;
+    const expanded = expandPromptWithReplyQuotes([quote], '@a.ts\n\nExplain');
+    const editor = createEditor({
+      getText: vi.fn(() => '@a.ts\n\nExplain'),
+      getReplyQuotes: vi.fn(() => [quote]),
+      replaceReplyQuotes: vi.fn(),
+    });
+    expect(restoreManagedDraftText(editor, expanded, 'Explain')).toBe(true);
+    expect(editor.setText).toHaveBeenCalledWith('Explain');
+  });
+
+  it('replaces pending request quotes exactly, including an empty list', () => {
+    const editor = createEditor({ replaceReplyQuotes: vi.fn() });
+    restoreManagedDraftQuotes(editor, []);
+    expect(editor.replaceReplyQuotes).toHaveBeenCalledWith([]);
+  });
+
+  it('restores only direct file attachments and ignores tag-generated snapshots', () => {
+    const editor = createEditor({
+      getFiles: vi.fn(() => []),
+      getImages: vi.fn(() => []),
+    });
+    restoreManagedAttachments(
+      editor,
+      [
+        { type: 'input_text', text: 'Explain' },
+        {
+          type: 'input_file',
+          name: 'a.ts',
+          mime_type: 'text/plain',
+          text: 'a',
+        },
+        {
+          type: 'input_file',
+          name: 'reference-1-a.ts',
+          mime_type: 'text/plain',
+          text: 'tagged',
+        },
+      ],
+      1,
+    );
+    expect(editor.restoreFiles).toHaveBeenCalledWith([
+      { name: 'a.ts', media_type: 'text/plain', text: 'a' },
+    ]);
   });
 
   it('restores missing quote chips without replacing an intact managed draft', () => {
@@ -171,6 +222,25 @@ describe('Managed composer input snapshots', () => {
     );
     expect(editor.addTags).toHaveBeenCalledWith([topTag]);
     expect(editor.restoreInlineTags).toHaveBeenCalledWith([inlineTag]);
+  });
+
+  it('restores inline tags at their recorded placements instead of guessing text positions', () => {
+    const editor = createEditor({
+      restoreInlineTags: vi.fn(),
+      restoreInlineTagPlacements: vi.fn(),
+    });
+    const placement = {
+      start: 22,
+      end: 28,
+      tag: {
+        id: 'file:@a.ts',
+        value: 'a.ts',
+        serialized: '@a.ts',
+      },
+    };
+    restoreManagedDraftTags(editor, [], [placement.tag], [placement]);
+    expect(editor.restoreInlineTagPlacements).toHaveBeenCalledWith([placement]);
+    expect(editor.restoreInlineTags).not.toHaveBeenCalled();
   });
 
   it.each([

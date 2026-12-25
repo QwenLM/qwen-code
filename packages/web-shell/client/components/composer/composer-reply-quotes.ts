@@ -94,6 +94,19 @@ export function saveReplyQuoteDraft(
   }
 }
 
+export function migrateReplyQuoteDraft(
+  previousKey: string | undefined,
+  nextKey: string | undefined,
+  currentQuotes?: readonly ReplyQuote[],
+): void {
+  if (!nextKey || previousKey === nextKey) return;
+  const quotes =
+    currentQuotes ??
+    (previousKey ? loadReplyQuoteDraft(previousKey) : EMPTY_QUOTES);
+  saveReplyQuoteDraft(nextKey, quotes);
+  if (previousKey) saveReplyQuoteDraft(previousKey, EMPTY_QUOTES);
+}
+
 export interface BuildSubmittedPromptOptions {
   text: string;
   tags: readonly WebShellComposerTag[];
@@ -357,9 +370,10 @@ export function useComposerReplyQuotes({
 
   const removeReplyQuote = useCallback(
     (index: number) => {
+      if (disabledRef.current) return;
       setReplyQuotes((current) => current.filter((_, i) => i !== index));
     },
-    [setReplyQuotes],
+    [disabledRef, setReplyQuotes],
   );
 
   const restoreReplyQuotes = useCallback(

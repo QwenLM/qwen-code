@@ -190,6 +190,13 @@ export function createReplyQuote(input: ReplyQuoteInput): ReplyQuote | null {
   );
   const recordId = normalizeId(input.recordId);
 
+  if (
+    REPLY_QUOTE_HREF_PREFIX.length + encodeQuoteUriComponent(messageId).length >
+    MAX_REPLY_QUOTE_HREF_LENGTH
+  ) {
+    return null;
+  }
+
   return {
     messageId,
     text,

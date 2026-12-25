@@ -80,7 +80,6 @@ import {
   getSlashCommandCompletionResult,
   type SkillInfo,
   type SlashArgumentCompleter,
-  type SlashCommandCompletionResult,
 } from '../completions/slashCompletion';
 import {
   DEFAULT_COMMAND_CATEGORY_ORDER,
@@ -124,15 +123,13 @@ import { getShadowAwareActiveElement, isEditableTarget } from '../utils/dom';
 import {
   caretGraphemeColumn,
   discardMirror,
-  logicalLineStarts,
-  lineContentEnd,
-  visualLineStartsAround,
-  nextGraphemeBoundary,
-  offsetAtGraphemeColumn,
   lineIndexAt,
+  visualLineStartsAround,
   revealCaret,
   readTouchLayout,
 } from '../utils/touchCaret';
+import { computeCaretTarget } from './composer-caret-target';
+export { computeCaretTarget } from './composer-caret-target';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import type { ReplyQuote } from '../utils/reply-quote';
 import {
@@ -144,7 +141,15 @@ import {
   replaceInlineTagPlacements,
   serializeComposerTag,
 } from './composer-prompt-format';
-import { planInlineTagRestore } from './composer-inline-tag-restore';
+import {
+  planInlineTagPlacementRestore,
+  planInlineTagRestore,
+} from './composer-inline-tag-restore';
+import {
+  clearParkedHistoryQuotes,
+  parkHistoryQuotes,
+  restoreParkedHistoryQuotes,
+} from './composer-history-parking';
 export {
   buildComposerPrompt,
   buildComposerPromptWithInlineTagPlacements,
@@ -810,12 +815,15 @@ export interface EditorHandle extends WebShellComposerApi {
   ): void;
   addReplyQuote?(quote: ReplyQuote): void;
   restoreReplyQuotes?(quotes: readonly ReplyQuote[]): void;
+  replaceReplyQuotes?(quotes: readonly ReplyQuote[]): void;
   getReplyQuotes?(): readonly ReplyQuote[];
   getImages?(): readonly PromptImage[];
   getFiles?(): readonly PromptFile[];
   getTags?(): readonly WebShellComposerTag[];
   getInlineTags?(): readonly WebShellComposerTag[];
+  getInlineTagPlacements?(): readonly InlineTagPlacement[];
   restoreInlineTags?(tags: readonly WebShellComposerTag[]): void;
+  restoreInlineTagPlacements?(placements: readonly InlineTagPlacement[]): void;
 }
 
 // ---- Compartments (shared) ----
@@ -834,38 +842,6 @@ function getFollowupRemainder(
   if (!completion || text.length === 0) return null;
   const remainder = completion.slice(text.length);
   return remainder.length > 0 ? remainder : null;
-}
-
-/**
- * Line-aware caret target for the touch editing-row direction keys. Right
- * steps a whole grapheme (never inside a surrogate pair); Up/Down move between
- * the given displayed lines (visual wrap included when measured), holding the
- * preferred grapheme column across a vertical run and clamping it to shorter
- * lines; leaving the first/last line clamps to the document start/end, matching
- * native textarea behavior.
- */
-export function computeCaretTarget(
-  text: string,
-  start: number,
-  end: number,
-  direction: 'up' | 'down' | 'right',
-  lineStarts: number[] = logicalLineStarts(text),
-  preferredColumn?: number,
-  selectionDirection?: HTMLTextAreaElement['selectionDirection'],
-): number {
-  if (direction === 'right') {
-    return start === end ? nextGraphemeBoundary(text, end) : end;
-  }
-  const caret = selectionDirection === 'backward' ? start : end;
-  const index = lineIndexAt(lineStarts, caret);
-  const column =
-    preferredColumn ?? caretGraphemeColumn(text, caret, lineStarts);
-  const target = index + (direction === 'up' ? -1 : 1);
-  if (target < 0) return 0;
-  if (target >= lineStarts.length) return text.length;
-  const targetStart = lineStarts[target];
-  const targetEnd = lineContentEnd(text, lineStarts, target);
-  return offsetAtGraphemeColumn(text, targetStart, targetEnd, column);
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(
@@ -1347,91 +1323,12 @@ export interface SearchState {
   ) => void;
 }
 
-export interface SlashMenuState extends SlashCommandCompletionResult {
-  selectedIndex: number;
-}
-
-function shallowEqualSlashMenu(
-  current: SlashMenuState | null,
-  next: SlashMenuState | null,
-): boolean {
-  if (current === next) return true;
-  if (!current || !next) return false;
-  const keys = Object.keys(current) as Array<keyof SlashMenuState>;
-  return (
-    keys.length === Object.keys(next).length &&
-    keys.every((key) => {
-      if (key !== 'items') return Object.is(current[key], next[key]);
-      return (
-        current.items.length === next.items.length &&
-        current.items.every((item, index) => {
-          const nextItem = next.items[index];
-          if (!nextItem) return false;
-          const itemKeys = Object.keys(item) as Array<keyof typeof item>;
-          return (
-            itemKeys.length === Object.keys(nextItem).length &&
-            itemKeys.every((itemKey) =>
-              Object.is(item[itemKey], nextItem[itemKey]),
-            )
-          );
-        })
-      );
-    })
-  );
-}
-
-type MultilineHistoryBoundary = 'editor' | 'handled' | 'history';
-
-// Arrow paging needs both the browse flag (cleared on edits) and an armed index.
-function handleMultilineHistoryBoundary(
-  view: EditorView,
-  direction: 'up' | 'down',
-  isPagingHistory: boolean,
-): MultilineHistoryBoundary {
-  const doc = view.state.doc;
-  const selection = view.state.selection.main;
-  if (!selection.empty) return 'editor';
-  if (isPagingHistory && doc.lines === 1) return 'history';
-
-  const head = selection.head;
-  const caret = view.coordsAtPos(head, selection.assoc < 0 ? -1 : 1);
-  // Bidi visual sides may lie inside the logical line; compare vertical rows.
-  const sharesRowWith = (edge: number) => {
-    if (!caret) return doc.lineAt(head).number === doc.lineAt(edge).number;
-    const bounds = view.coordsAtPos(edge);
-    return (
-      bounds !== null && caret.top < bounds.bottom && bounds.top < caret.bottom
-    );
-  };
-  const onFirstRow = sharesRowWith(0);
-  const onLastRow = sharesRowWith(doc.length);
-  if (doc.lines === 1 && onFirstRow && onLastRow) return 'history';
-
-  // Let CodeMirror move between visual rows, including soft wraps. Once the
-  // cursor is on the edge row, one more arrow key snaps to the true edge;
-  // the next press can browse prompt history instead of feeling stuck.
-  if (direction === 'up') {
-    if (!onFirstRow) return 'editor';
-    if (head > 0) {
-      view.dispatch({
-        selection: { anchor: 0 },
-        scrollIntoView: true,
-      });
-      return 'handled';
-    }
-    return 'history';
-  }
-
-  if (!onLastRow) return 'editor';
-  if (head < doc.length) {
-    view.dispatch({
-      selection: { anchor: doc.length },
-      scrollIntoView: true,
-    });
-    return 'handled';
-  }
-  return 'history';
-}
+import {
+  handleMultilineHistoryBoundary,
+  shallowEqualSlashMenu,
+  type SlashMenuState,
+} from './composer-editor-helpers';
+export type { SlashMenuState } from './composer-editor-helpers';
 
 /**
  * Editor backend for touch devices: instead of a CodeMirror EditorView, the
@@ -2968,6 +2865,7 @@ export function useComposerCore(
   );
   const [hasInlineTags, setHasInlineTags] = useState(false);
   const hasInlineTagsRef = useRef(false);
+  const historyParkedQuotesRef = useRef<ReplyQuote[] | null>(null);
   const historyDraftComposerTagsRef = useRef<
     Record<DaemonInputHistoryKind, WebShellComposerTag[] | null>
   >({ prompt: null, shell: null });
@@ -3071,6 +2969,7 @@ export function useComposerCore(
           ? shellHistoryActionsRef.current
           : historyActionsRef.current;
       history.reset();
+      clearParkedHistoryQuotes(historyParkedQuotesRef);
       historyDraftComposerTagsRef.current[kind] = null;
       onDraftReplacedRef.current?.();
       if (!view) {
@@ -4560,6 +4459,7 @@ export function useComposerCore(
         recordSlashHistory();
       }
       if (preserveDraft) return;
+      clearParkedHistoryQuotes(historyParkedQuotesRef);
       historyDraftComposerTagsRef.current[isShellMode ? 'shell' : 'prompt'] =
         null;
       if (!isComposerUnchanged()) return;
@@ -4949,7 +4849,14 @@ export function useComposerCore(
             if (!isBrowsingHistory) saveCurrentDraftRef.current();
             const prev = history.navigateUp(current);
             if (prev === null) return true;
-            if (!isBrowsingHistory) restoreDeferredDraftReferences();
+            if (!isBrowsingHistory) {
+              parkHistoryQuotes(
+                historyParkedQuotesRef,
+                true,
+                qRef.current.getReplyQuotes,
+              );
+              restoreDeferredDraftReferences();
+            }
             rememberHistoryDraftTags();
             historyBrowseActiveRef.current = true;
             onDraftReplacedRef.current?.();
@@ -4969,9 +4876,16 @@ export function useComposerCore(
               shellModeRef.current ? 'shell' : 'prompt',
             );
           }
-          const prev = history.navigateUp(qRef.current.encodeHistory(current));
+          const prev = history.navigateUp(current);
           if (prev === null) return false;
-          if (!isBrowsingHistory) restoreDeferredDraftReferences();
+          if (!isBrowsingHistory) {
+            parkHistoryQuotes(
+              historyParkedQuotesRef,
+              false,
+              qRef.current.getReplyQuotes,
+            );
+            restoreDeferredDraftReferences();
+          }
           rememberHistoryDraftTags();
           historyBrowseActiveRef.current = true;
           onDraftReplacedRef.current?.();
@@ -5035,9 +4949,16 @@ export function useComposerCore(
           const returningToPromptDraft = !history.isNavigating();
           historyBrowseActiveRef.current = !returningToPromptDraft;
           onDraftReplacedRef.current?.();
-          restoreHistoryEntry(view, next);
           if (returningToPromptDraft) {
+            restoreParkedHistoryQuotes(
+              historyParkedQuotesRef,
+              false,
+              qRef.current.replaceReplyQuotes,
+            );
+            restorePromptHistoryEntry(view, next);
             restoreHistoryDraftTags();
+          } else {
+            restoreHistoryEntry(view, next);
           }
           return true;
         },
@@ -5512,6 +5433,7 @@ export function useComposerCore(
       historyActionsRef.current.reset();
       shellHistoryActionsRef.current.reset();
       historyBrowseActiveRef.current = false;
+      clearParkedHistoryQuotes(historyParkedQuotesRef);
       historyDraftComposerTagsRef.current = { prompt: null, shell: null };
       searchDraftRef.current = '';
       setSearchMode(false);
@@ -5547,6 +5469,10 @@ export function useComposerCore(
             inlineTags: [],
             tags: [],
           };
+        composerReplyQuotes.migrateReplyQuoteDraft(
+          assignment.storageKey,
+          composerDraftStorageKey,
+        );
         restoreDraftAttachments(composerDraftStorageKey, pendingDraft, true);
         if (composerDraftStorageKey)
           enqueueDraftAttachments(composerDraftStorageKey, previousAttachments);
@@ -5572,6 +5498,11 @@ export function useComposerCore(
         composerDraftStorageKey,
         view ? view.state.doc.toString() : mobileTextRef.current,
         previousReferences,
+      );
+      composerReplyQuotes.migrateReplyQuoteDraft(
+        assignment.storageKey,
+        composerDraftStorageKey,
+        qRef.current.getReplyQuotes(),
       );
       // The draft just materialized into a session: move its attachments with
       // the text and drop the draft-scoped record.
@@ -5612,6 +5543,13 @@ export function useComposerCore(
       draftStorageChanged && composerDraftStorageKey !== undefined
         ? findComposerDraftSession(composerDraftStorageKey)?.attachments
         : undefined;
+    const targetHasStoredReplyQuotes =
+      draftStorageChanged &&
+      composerDraftStorageKey !== undefined &&
+      ((findComposerDraftSession(composerDraftStorageKey)?.content.replyQuotes
+        ?.length ?? 0) > 0 ||
+        composerReplyQuotes.loadReplyQuoteDraft(composerDraftStorageKey)
+          .length > 0);
     const targetHasStoredDraft = Boolean(
       (storedReferenceDraft &&
         (storedReferenceDraft.text.length > 0 ||
@@ -5619,10 +5557,12 @@ export function useComposerCore(
           storedReferenceDraft.tags.length > 0)) ||
         (targetSharedAttachments &&
           (targetSharedAttachments.images.length > 0 ||
-            targetSharedAttachments.files.length > 0)),
+            targetSharedAttachments.files.length > 0)) ||
+        targetHasStoredReplyQuotes,
     );
     const currentHasDraft =
       currentText.length > 0 ||
+      quoteState.replyQuotesRef.current.length > 0 ||
       previousAttachments.images.length > 0 ||
       previousAttachments.files.length > 0;
     const transferDraftToTarget =
@@ -5673,7 +5613,8 @@ export function useComposerCore(
       storageScopeKey !== undefined;
     const adoptUnscopedInMemoryDraft =
       resolvingUnscopedDraft &&
-      (unscopedDraftEditedRef.current || storedDraft === null);
+      (unscopedDraftEditedRef.current ||
+        (storedDraft === null && !targetHasStoredDraft));
     unscopedDraftEditedRef.current = false;
     const carryCurrentDraft =
       adoptUnscopedInMemoryDraft || transferDraftToTarget;
@@ -5748,6 +5689,7 @@ export function useComposerCore(
     isTouchComposer,
     resetImageIngestion,
     sessionId,
+    quoteState.replyQuotesRef,
     setComposerTags,
     setShellMode,
     setMobileText,
@@ -5787,11 +5729,15 @@ export function useComposerCore(
     const draft = endNavigation();
     if (draft === null) return;
     historyBrowseActiveRef.current = false;
-    const restoredDraft = qRef.current.decodeHistory(draft);
+    restoreParkedHistoryQuotes(
+      historyParkedQuotesRef,
+      false,
+      qRef.current.replaceReplyQuotes,
+    );
     if (view) {
-      restorePromptHistoryEntry(view, restoredDraft);
+      restorePromptHistoryEntry(view, draft);
     } else {
-      setMobileText(restoredDraft);
+      setMobileText(draft);
     }
     restoreHistoryDraftTags();
   }, [
@@ -6399,8 +6345,15 @@ export function useComposerCore(
                 shellModeRef.current ? 'shell' : 'prompt',
               );
             }
-            const prev = history.navigateUp(qRef.current.encodeHistory(text));
+            const prev = history.navigateUp(text);
             if (prev !== null) {
+              if (!isBrowsingHistory) {
+                parkHistoryQuotes(
+                  historyParkedQuotesRef,
+                  shellModeRef.current,
+                  qRef.current.getReplyQuotes,
+                );
+              }
               rememberHistoryDraftTags();
               historyBrowseActiveRef.current = true;
               applyMobileHistoryEntry(qRef.current.decodeHistory(prev));
@@ -6412,7 +6365,16 @@ export function useComposerCore(
           if (next !== null) {
             const returningToDraft = !history.isNavigating();
             historyBrowseActiveRef.current = !returningToDraft;
-            applyMobileHistoryEntry(qRef.current.decodeHistory(next));
+            if (returningToDraft) {
+              restoreParkedHistoryQuotes(
+                historyParkedQuotesRef,
+                shellModeRef.current,
+                qRef.current.replaceReplyQuotes,
+              );
+              applyMobileHistoryEntry(next);
+            } else {
+              applyMobileHistoryEntry(qRef.current.decodeHistory(next));
+            }
             if (returningToDraft) {
               restoreHistoryDraftTags();
             }
@@ -6544,11 +6506,11 @@ export function useComposerCore(
         shellModeRef.current = false;
         setShellMode(false);
       }
+      historyBrowseActiveRef.current = false;
       const text = qRef.current.prepareRestore(rawText, !shellModeRef.current);
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
-        historyBrowseActiveRef.current = false;
         dismissedMobileSlashVersionRef.current = null;
         const nextText = options?.prepend
           ? `${text}${mobileTextRef.current}`
@@ -6761,6 +6723,31 @@ export function useComposerCore(
     [resolveComposerTagIcon],
   );
 
+  const restoreInlineTagPlacements = useCallback(
+    (placements: readonly InlineTagPlacement[]) => {
+      const view = viewRef.current;
+      if (!view || placements.length === 0) return;
+      const ranges = planInlineTagPlacementRestore(
+        view.state.doc.toString(),
+        getInlineComposerTagPlacements(view),
+        placements,
+        getComposerTagSerialized,
+      );
+      if (ranges.length > 0) {
+        view.dispatch({
+          effects: ranges.map(({ from, to, tag }) =>
+            addInlineTagEffect.of({
+              from,
+              to,
+              tag: resolveComposerTagIcon(tag),
+            }),
+          ),
+        });
+      }
+    },
+    [resolveComposerTagIcon],
+  );
+
   const removeTopTag = useCallback(
     (id: string) => {
       setComposerTags((current) => {
@@ -6939,7 +6926,14 @@ export function useComposerCore(
           ? view.state.doc === doc
           : mobileTextVersionRef.current === textVersion)
       ) {
-        submit(input);
+        if (input.forceSlash || input.preserveDraft) {
+          submit({
+            ...(input.forceSlash ? { forceSlash: true } : {}),
+            ...(input.preserveDraft ? { preserveDraft: true } : {}),
+          });
+        } else {
+          submitTextRef.current(view);
+        }
       }
     };
 
@@ -7489,6 +7483,7 @@ export function useComposerCore(
           historyBrowseActiveRef.current ||
           searchModeRef.current ||
           attachmentWorkPending() ||
+          quoteState.replyQuotesRef.current.length > 0 ||
           pastedImagesRef.current.length ||
           pastedFilesRef.current.length
         )
@@ -7509,6 +7504,7 @@ export function useComposerCore(
       addTags,
       addReplyQuote: quoteState.addReplyQuote,
       restoreReplyQuotes: quoteState.restoreReplyQuotes,
+      replaceReplyQuotes: quoteState.replaceReplyQuotes,
       getReplyQuotes: quoteState.getReplyQuotes,
       getTags: () => composerTagsRef.current,
       getInlineTags: () =>
@@ -7517,7 +7513,10 @@ export function useComposerCore(
               ({ tag }) => tag,
             )
           : [],
+      getInlineTagPlacements: () =>
+        viewRef.current ? getInlineComposerTagPlacements(viewRef.current) : [],
       restoreInlineTags,
+      restoreInlineTagPlacements,
       removeTag: removeTopTag,
       insertText,
       retryLast,
@@ -7547,11 +7546,14 @@ export function useComposerCore(
     insertText,
     quoteState.addReplyQuote,
     quoteState.restoreReplyQuotes,
+    quoteState.replaceReplyQuotes,
     quoteState.getReplyQuotes,
+    quoteState.replyQuotesRef,
     removeTopTag,
     restoreImages,
     restoreFiles,
     restoreInlineTags,
+    restoreInlineTagPlacements,
     restoreInputAnnotations,
     retainDraftDuringSessionCreation,
     retryLast,

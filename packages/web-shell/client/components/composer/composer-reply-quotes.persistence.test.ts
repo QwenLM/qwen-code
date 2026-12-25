@@ -29,4 +29,29 @@ describe('reply quote draft persistence', () => {
     expect(cleared.loadReplyQuoteDraft(storageKey)).toEqual([]);
     expect(localStorage.getItem(`${storageKey}:reply-quotes`)).toBeNull();
   });
+
+  it('migrates stored or explicit current quotes and clears the source key', async () => {
+    const fromKey = 'qwen-web-shell-pending-task-draft:migrate-source';
+    const storedTarget = 'qwen-web-shell-session-draft:migrate-a';
+    const explicitTarget = 'qwen-web-shell-session-draft:migrate-b';
+    const storedQuote = createReplyQuote({
+      messageId: 'assistant-migrate-stored',
+      text: 'Stored quote',
+    })!;
+    const currentQuote = createReplyQuote({
+      messageId: 'assistant-migrate-current',
+      text: 'Current quote',
+    })!;
+    const mod = await import('./composer-reply-quotes');
+
+    mod.saveReplyQuoteDraft(fromKey, [storedQuote]);
+    mod.migrateReplyQuoteDraft(fromKey, storedTarget);
+    expect(mod.loadReplyQuoteDraft(storedTarget)).toEqual([storedQuote]);
+    expect(mod.loadReplyQuoteDraft(fromKey)).toEqual([]);
+
+    mod.saveReplyQuoteDraft(fromKey, [storedQuote]);
+    mod.migrateReplyQuoteDraft(fromKey, explicitTarget, [currentQuote]);
+    expect(mod.loadReplyQuoteDraft(explicitTarget)).toEqual([currentQuote]);
+    expect(mod.loadReplyQuoteDraft(fromKey)).toEqual([]);
+  });
 });

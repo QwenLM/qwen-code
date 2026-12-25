@@ -7,6 +7,38 @@ export interface InlineTagRestoreRange {
   tag: WebShellComposerTag;
 }
 
+function placementKey(from: number, to: number, tag: WebShellComposerTag) {
+  return `${from}:${to}:${tag.id}`;
+}
+
+export function planInlineTagPlacementRestore(
+  text: string,
+  placements: readonly InlineTagPlacement[],
+  targetPlacements: readonly InlineTagPlacement[],
+  serialize: (tag: WebShellComposerTag) => string,
+): InlineTagRestoreRange[] {
+  const existing = new Set(
+    placements.map(({ start, end, tag }) => placementKey(start, end, tag)),
+  );
+  const ranges: InlineTagRestoreRange[] = [];
+  for (const placement of targetPlacements) {
+    const { start, end, tag } = placement;
+    if (
+      start < 0 ||
+      end <= start ||
+      end > text.length ||
+      existing.has(placementKey(start, end, tag))
+    ) {
+      continue;
+    }
+    const serialized = serialize(tag);
+    if (!serialized || text.slice(start, end) !== serialized) continue;
+    existing.add(placementKey(start, end, tag));
+    ranges.push({ from: start, to: end, tag });
+  }
+  return ranges;
+}
+
 export function planInlineTagRestore(
   text: string,
   placements: readonly InlineTagPlacement[],
@@ -14,19 +46,18 @@ export function planInlineTagRestore(
   serialize: (tag: WebShellComposerTag) => string,
 ): InlineTagRestoreRange[] {
   const existing = new Set(
-    placements.map(({ start, end, tag }) => `${start}:${end}:${tag.id}`),
+    placements.map(({ start, end, tag }) => placementKey(start, end, tag)),
   );
   const ranges: InlineTagRestoreRange[] = [];
-  let searchFrom = 0;
   for (const tag of tags) {
     const serialized = serialize(tag);
     if (!serialized) continue;
-    let from = text.indexOf(serialized, searchFrom);
-    if (from < 0) from = text.indexOf(serialized);
+    const from = text.indexOf(serialized);
     if (from < 0) continue;
+    const second = text.indexOf(serialized, from + serialized.length);
+    if (second >= 0) continue;
     const to = from + serialized.length;
-    searchFrom = to;
-    const key = `${from}:${to}:${tag.id}`;
+    const key = placementKey(from, to, tag);
     if (existing.has(key)) continue;
     existing.add(key);
     ranges.push({ from, to, tag });

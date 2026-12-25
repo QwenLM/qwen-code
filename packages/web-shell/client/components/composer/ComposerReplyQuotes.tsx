@@ -15,6 +15,7 @@ import styles from './ComposerReplyQuotes.module.css';
 interface ComposerReplyQuotesProps {
   quotes: readonly ReplyQuote[];
   isMobile?: boolean;
+  disabled?: boolean;
   onLocate?: (quote: ReplyQuote) => void;
   onRemove?: (index: number) => void;
 }
@@ -22,6 +23,7 @@ interface ComposerReplyQuotesProps {
 export function ComposerReplyQuotes({
   quotes,
   isMobile = false,
+  disabled = false,
   onLocate,
   onRemove,
 }: ComposerReplyQuotesProps) {
@@ -60,6 +62,7 @@ export function ComposerReplyQuotes({
             <button
               type="button"
               className={styles.replyQuoteRemove}
+              disabled={disabled}
               onClick={() => onRemove?.(index)}
               aria-label={t('replyQuote.remove')}
             >

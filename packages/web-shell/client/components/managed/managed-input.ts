@@ -5,7 +5,9 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import {
   isSameReplyQuote,
   parseReplyQuotesFromMessage,
+  type ReplyQuote,
 } from '../../utils/reply-quote';
+import type { InlineTagPlacement } from '../../utils/composerTag';
 
 const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const TEXT_EXTENSIONS = new Set([
@@ -216,45 +218,66 @@ export function restoreManagedDraftText(
   draftText: string,
 ): boolean {
   if (!editor) return false;
+  const supportsQuoteDraft =
+    typeof editor.replaceReplyQuotes === 'function' ||
+    typeof editor.restoreReplyQuotes === 'function';
+  const parsed = parseReplyQuotesFromMessage(rawText);
+  const needsLegacyQuoteText = !supportsQuoteDraft && parsed.quotes.length > 0;
   if (editor.getText() === draftText) {
-    const parsed = parseReplyQuotesFromMessage(rawText);
-    if (parsed.quotes.length > 0) {
+    if (needsLegacyQuoteText) {
+      editor.setText(rawText);
+      return true;
+    }
+    if (supportsQuoteDraft && parsed.quotes.length > 0) {
       const currentQuotes = editor.getReplyQuotes?.() ?? [];
       const missingQuotes = parsed.quotes.filter(
         (quote) =>
           !currentQuotes.some((existing) => isSameReplyQuote(existing, quote)),
       );
       if (missingQuotes.length > 0) {
-        if (editor.restoreReplyQuotes) {
-          editor.restoreReplyQuotes(missingQuotes);
-        } else {
-          editor.setText(rawText);
-          return true;
-        }
+        editor.restoreReplyQuotes?.(missingQuotes);
       }
     }
     return false;
   }
-  editor.setText(rawText);
+  editor.setText(needsLegacyQuoteText ? rawText : draftText);
   return true;
+}
+
+export function restoreManagedDraftQuotes(
+  editor: EditorHandle | null,
+  quotes: readonly ReplyQuote[],
+): void {
+  if (!editor) return;
+  if (editor.replaceReplyQuotes) {
+    editor.replaceReplyQuotes(quotes);
+    return;
+  }
+  if (quotes.length > 0) editor.restoreReplyQuotes?.(quotes);
 }
 
 export function restoreManagedDraftTags(
   editor: EditorHandle | null,
   draftTags?: readonly WebShellComposerTag[],
   draftInlineTags?: readonly WebShellComposerTag[],
+  draftInlineTagPlacements?: readonly InlineTagPlacement[],
 ): void {
   if (!editor) return;
   const existing = new Set((editor.getTags?.() ?? []).map((tag) => tag.id));
   const missingTopTags =
     draftTags?.filter((tag) => !existing.has(tag.id)) ?? [];
   if (missingTopTags.length > 0) editor.addTags(missingTopTags);
-  if (draftInlineTags?.length) editor.restoreInlineTags?.(draftInlineTags);
+  if (draftInlineTagPlacements?.length && editor.restoreInlineTagPlacements) {
+    editor.restoreInlineTagPlacements(draftInlineTagPlacements);
+  } else if (draftInlineTags?.length) {
+    editor.restoreInlineTags?.(draftInlineTags);
+  }
 }
 
 export function restoreManagedAttachments(
   editor: EditorHandle | null,
   input?: readonly ManagedInputBlock[],
+  directFileCount?: number,
 ): void {
   const images = input
     ? input.flatMap((block) =>
@@ -271,19 +294,21 @@ export function restoreManagedAttachments(
           : [],
       )
     : [];
-  const files = input
-    ? input.flatMap((block) =>
-        block.type === 'input_file'
-          ? [
-              {
-                name: block.name,
-                media_type: block.mime_type,
-                text: block.text,
-              },
-            ]
-          : [],
+  const fileBlocks = input
+    ? input.filter(
+        (block): block is Extract<ManagedInputBlock, { type: 'input_file' }> =>
+          block.type === 'input_file',
       )
     : [];
+  const directFiles =
+    directFileCount === undefined
+      ? fileBlocks
+      : fileBlocks.slice(0, Math.max(0, directFileCount));
+  const files = directFiles.map((block) => ({
+    name: block.name,
+    media_type: block.mime_type,
+    text: block.text,
+  }));
   if (!editor || (images.length === 0 && files.length === 0)) return;
   const hasExistingImages = editor.getImages
     ? editor.getImages().length > 0

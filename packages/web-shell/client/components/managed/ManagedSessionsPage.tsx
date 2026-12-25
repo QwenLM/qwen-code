@@ -39,7 +39,6 @@ import { ManagedConversationSearch } from './ManagedConversationSearch';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
 import { useWebShellCustomization } from '../../customization';
-import type { WebShellComposerTag } from '../../customization';
 import { ChatContextHeader } from '../ChatContextHeader';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
 import type {
@@ -190,8 +189,8 @@ import { ManagedLocalFilesControl } from '../ManagedLocalFilesControl';
 import type { PromptImage, PromptFile } from '../../adapters/promptTypes';
 import {
   encodeManagedInput,
-  isManagedInput,
   restoreManagedAttachments,
+  restoreManagedDraftQuotes,
   restoreManagedDraftTags,
   restoreManagedDraftText,
 } from './managed-input';
@@ -199,6 +198,11 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import {
+  readPending,
+  type PendingElsewhereAction,
+  type PendingPrompt,
+} from './managed-pending-prompt';
 import {
   appendOptimisticManagedMessage,
   createOptimisticManagedMessage,
@@ -248,22 +252,6 @@ function stabilizeTurnArtifacts(
   return stabilized;
 }
 
-interface PendingPrompt {
-  idempotencyKey: string;
-  text: string;
-  draftText?: string;
-  draftTags?: readonly WebShellComposerTag[];
-  draftInlineTags?: readonly WebShellComposerTag[];
-  queued?: boolean;
-  sessionId?: string;
-  // Captured at submit time: the owner can be absent from the filtered or
-  // paginated session page, so the page cannot re-derive it.
-  workspaceId?: string;
-  input?: ManagedInputBlock[];
-}
-
-type PendingElsewhereAction = 'retry' | 'discard';
-
 interface ManagedSessionListError {
   readonly httpError?: JavaManagedAgentHttpError;
 }
@@ -285,51 +273,6 @@ function mergeManagedSessionCatalog(
     if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
   }
   return [...merged.values()];
-}
-
-function readPending(
-  key: string,
-  restored?: unknown,
-): PendingPrompt | undefined {
-  try {
-    const value: unknown =
-      restored ?? JSON.parse(sessionStorage.getItem(key) ?? 'null');
-    if (typeof value !== 'object' || value === null) return undefined;
-    const pending = value as Record<string, unknown>;
-    if (
-      typeof pending['idempotencyKey'] !== 'string' ||
-      typeof pending['text'] !== 'string' ||
-      (pending['queued'] !== undefined &&
-        typeof pending['queued'] !== 'boolean') ||
-      (pending['input'] !== undefined && !isManagedInput(pending['input']))
-    )
-      return undefined;
-    if (
-      pending['sessionId'] !== undefined &&
-      typeof pending['sessionId'] !== 'string'
-    )
-      return undefined;
-    if (
-      pending['draftText'] !== undefined &&
-      typeof pending['draftText'] !== 'string'
-    )
-      return undefined;
-    if (
-      pending['workspaceId'] !== undefined &&
-      typeof pending['workspaceId'] !== 'string'
-    )
-      return undefined;
-    if (
-      (pending['draftTags'] !== undefined &&
-        !Array.isArray(pending['draftTags'])) ||
-      (pending['draftInlineTags'] !== undefined &&
-        !Array.isArray(pending['draftInlineTags']))
-    )
-      return undefined;
-    return value as PendingPrompt;
-  } catch {
-    return undefined;
-  }
 }
 
 async function persistPending(
@@ -2382,6 +2325,29 @@ function ManagedSessionsContent({
     }
   }
 
+  function restorePendingDraft(current: PendingPrompt) {
+    const draftText =
+      current.draftText ?? parseReplyQuotesFromMessage(current.text).body;
+    setText(draftText);
+    const editor = composerRef.current;
+    restoreManagedDraftText(editor, current.text, draftText);
+    restoreManagedDraftQuotes(
+      editor,
+      current.draftQuotes ?? parseReplyQuotesFromMessage(current.text).quotes,
+    );
+    restoreManagedDraftTags(
+      editor,
+      current.draftTags,
+      current.draftInlineTags,
+      current.draftInlineTagPlacements,
+    );
+    restoreManagedAttachments(
+      editor,
+      current.input,
+      current.draftDirectFileCount,
+    );
+  }
+
   async function submit(
     submittedText = text,
     commit?: ComposerSubmitCommit,
@@ -2516,6 +2482,11 @@ function ManagedSessionsContent({
       (metadata?.draftText !== undefined &&
         (metadata.draftText === text ||
           metadata.draftText === currentComposerText));
+    const draftInlineTagPlacements = [
+      ...(composerRef.current?.getInlineTagPlacements?.() ?? []),
+    ];
+    const draftQuotes = [...(composerRef.current?.getReplyQuotes?.() ?? [])];
+    const draftDirectFileCount = files?.length ?? 0;
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2556,7 +2527,10 @@ function ManagedSessionsContent({
         setBusy(false);
       }
       if (abort.signal.aborted || selection.current !== sessionId) return;
-      const draftInlineTags = composerRef.current?.getInlineTags?.() ?? [];
+      const draftInlineTags =
+        draftInlineTagPlacements.length > 0
+          ? draftInlineTagPlacements.map(({ tag }) => tag)
+          : (composerRef.current?.getInlineTags?.() ?? []);
       attempt = {
         idempotencyKey: managedRequestId(),
         queued:
@@ -2566,12 +2540,17 @@ function ManagedSessionsContent({
             !!userMessages.snapshot?.messages.length ||
             !!userMessages.snapshot?.paused),
         text: submittedText,
-        draftText: composerRef.current?.getText(),
+        draftText: currentComposerText,
+        draftQuotes,
+        draftDirectFileCount,
         ...(metadata?.draftTags?.length
           ? { draftTags: [...metadata.draftTags] }
           : {}),
         ...(draftInlineTags.length > 0
           ? { draftInlineTags: [...draftInlineTags] }
+          : {}),
+        ...(draftInlineTagPlacements.length > 0
+          ? { draftInlineTagPlacements }
           : {}),
         sessionId,
         workspaceId: summary?.workspace?.workspaceId,
@@ -2737,17 +2716,7 @@ function ManagedSessionsContent({
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
         if (selection.current === selectedAtSubmit && submittedFromComposer) {
-          const draftText =
-            attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body;
-          setText(draftText);
-          const editor = composerRef.current;
-          restoreManagedDraftText(editor, attempt.text, draftText);
-          restoreManagedDraftTags(
-            editor,
-            attempt.draftTags,
-            attempt.draftInlineTags,
-          );
-          restoreManagedAttachments(editor, attempt.input);
+          restorePendingDraft(attempt);
         }
       }
       if (selection.current === selectedAtSubmit) {
@@ -3009,13 +2978,7 @@ function ManagedSessionsContent({
     pendingRef.current = undefined;
     setPending(undefined);
     setOptimisticMessage(undefined);
-    const draftText =
-      current.draftText ?? parseReplyQuotesFromMessage(current.text).body;
-    setText(draftText);
-    const editor = composerRef.current;
-    restoreManagedDraftText(editor, current.text, draftText);
-    restoreManagedDraftTags(editor, current.draftTags, current.draftInlineTags);
-    restoreManagedAttachments(editor, current.input);
+    restorePendingDraft(current);
     composerCommit.current = undefined;
     setError(undefined);
     // A create that committed server-side before an unconfirmed failure is

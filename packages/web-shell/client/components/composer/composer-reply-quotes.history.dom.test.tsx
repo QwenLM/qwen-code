@@ -495,4 +495,186 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       localStorage.removeItem(`${draftKey}:reply-quotes`);
     }
   });
+
+  it.each([false, true])(
+    'preserves leading blank lines and parked quotes across history navigation (touch=%s)',
+    (touch) => {
+      const promptKey = getPromptHistoryStorageKey();
+      localStorage.removeItem(promptKey);
+      localStorage.setItem(promptKey, JSON.stringify(['History entry']));
+      const sessionId = `sess-leading-blank-${touch ? 'touch' : 'desktop'}`;
+      const quote = createReplyQuote({
+        messageId: 'assistant-leading-blank',
+        text: 'Leading blank quote',
+      })!;
+      const h = mountCore({
+        touch,
+        sessionId,
+        arrowKeyHistoryEnabled: true,
+      });
+      const press = (direction: 'up' | 'down') => {
+        if (touch) {
+          act(() => h.getLatest().pressEditingKey(direction));
+          return;
+        }
+        const key = direction === 'up' ? 'ArrowUp' : 'ArrowDown';
+        act(() => {
+          h.container
+            .querySelector('.cm-content')
+            ?.dispatchEvent(
+              new KeyboardEvent('keydown', { key, code: key, bubbles: true }),
+            );
+        });
+      };
+      try {
+        act(() => {
+          h.getLatest().handle.addReplyQuote?.(quote);
+          h.getLatest().handle.setText('\n  \nfoo');
+        });
+        if (!touch) {
+          act(() =>
+            h.getLatest().viewRef.current?.dispatch({
+              selection: { anchor: 0 },
+            }),
+          );
+        } else {
+          h.container.querySelector('textarea')?.setSelectionRange(0, 0);
+        }
+        press('up');
+        expect(h.getLatest().handle.getText()).toBe('History entry');
+        expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
+        press('down');
+        expect(h.getLatest().handle.getText()).toBe('\n  \nfoo');
+        expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+      } finally {
+        localStorage.removeItem(promptKey);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'auto-submits decoded quote drafts and clears the consumed quotes (touch=%s)',
+    async (touch) => {
+      const sessionId = `sess-auto-quote-${touch ? 'touch' : 'desktop'}`;
+      const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
+      const quote = createReplyQuote({
+        messageId: 'assistant-auto-submit',
+        text: 'Auto-submit quote',
+      })!;
+      const expanded = expandPromptWithReplyQuotes([quote], 'First body');
+      const onSubmit = vi.fn(() => true);
+      const h = mountCore({
+        touch,
+        sessionId,
+        onSubmit,
+        composerInput: {
+          text: expanded,
+          clearAttachments: true,
+          submit: true,
+        },
+      });
+      try {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+        expect(onSubmit.mock.calls[0]![0]).toBe(expanded);
+        expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
+
+        act(() => h.getLatest().handle.setText('second request'));
+        act(() => h.getLatest().handle.submit());
+        expect(onSubmit).toHaveBeenCalledTimes(2);
+        expect(onSubmit.mock.calls[1]![0]).toBe('second request');
+      } finally {
+        localStorage.removeItem(draftKey);
+        localStorage.removeItem(`${draftKey}:reply-quotes`);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'rejects oversized auto-submitted quote prompts through the shared bound (touch=%s)',
+    async (touch) => {
+      const sessionId = `sess-auto-long-${touch ? 'touch' : 'desktop'}`;
+      const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
+      const quote = createReplyQuote({
+        messageId: 'assistant-auto-long',
+        text: 'q'.repeat(8000),
+      })!;
+      const base = expandPromptWithReplyQuotes([quote], '');
+      const full = expandPromptWithReplyQuotes(
+        [quote],
+        'x'.repeat(Math.max(1, 60001 - base.length + 5)),
+      );
+      expect(full.length).toBeGreaterThan(60000);
+      const onSubmit = vi.fn(() => true);
+      const onNotice = vi.fn();
+      const h = mountCore({
+        touch,
+        sessionId,
+        onSubmit,
+        onNotice,
+        composerInput: {
+          text: full,
+          clearAttachments: true,
+          submit: true,
+        },
+      });
+      try {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(onNotice.mock.calls[0]?.[0]).toBe('error');
+        act(() => h.getLatest().handle.submit());
+        expect(onSubmit).not.toHaveBeenCalled();
+      } finally {
+        localStorage.removeItem(draftKey);
+        localStorage.removeItem(`${draftKey}:reply-quotes`);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'does not offer continued-session input while quotes are attached (touch=%s)',
+    (touch) => {
+      const h = mountCore({
+        touch,
+        sessionId: `sess-continuation-${touch ? 'touch' : 'desktop'}`,
+      });
+      const quote = createReplyQuote({
+        messageId: 'assistant-continuation',
+        text: 'Continuation quote',
+      })!;
+      act(() => {
+        h.getLatest().handle.addReplyQuote?.(quote);
+        h.getLatest().handle.setText('Continue this work');
+      });
+      expect(h.getLatest().handle.hasAttachments()).toBe(true);
+      expect(h.getLatest().handle.getContinuationInput?.()).toBeUndefined();
+    },
+  );
+
+  it('ignores quote removal while the composer is disabled', () => {
+    const sessionId = 'sess-disabled-remove-quote';
+    const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
+    const quote = createReplyQuote({
+      messageId: 'assistant-disabled-remove',
+      text: 'Locked pending quote',
+    })!;
+    localStorage.setItem(`${draftKey}:reply-quotes`, JSON.stringify([quote]));
+    const h = mountCore({
+      touch: true,
+      sessionId,
+      disabled: true,
+    });
+    try {
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+      act(() => h.getLatest().handle.removeReplyQuote?.(0));
+      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    } finally {
+      localStorage.removeItem(draftKey);
+      localStorage.removeItem(`${draftKey}:reply-quotes`);
+    }
+  });
 });
