@@ -18,6 +18,10 @@ import {
   spawnAgent,
 } from './__tests__/acp-restore-fixture.js';
 import { collectInterruptedShells } from './session/interrupted-shells.js';
+import {
+  appendRecoveredShellsToReplay,
+  restoreBackgroundAgentsOnResume,
+} from './acp-agent-load-replay.js';
 
 describe('cold load replay with recovered shells', () => {
   it('carries a recovered shell interruption in the first bulk replay', async () => {
@@ -214,6 +218,104 @@ describe('cold load replay with recovered shells', () => {
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an overflow notice retryable until live delivery succeeds', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'shell-replay-retry-'));
+    const dir = join(temp, 'background-shells', 'persisted-1');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'shell-bg_aaaa0001.status'),
+      JSON.stringify({
+        id: 'bg_aaaa0001',
+        status: 'cancelled',
+        interruptedBy: 'daemon_shutdown',
+        command: 'sleep 30',
+        cwd: temp,
+        startTime: 100,
+        endTime: 200,
+        toolUseId: 'call-launch',
+      }),
+    );
+    const recordBackgroundTaskCompleted = vi.fn();
+    const innerConfig = {
+      getSessionId: () => 'persisted-1',
+      getSessionExecutionEngine: () => 'standalone',
+      storage: {
+        getProjectTempDir: () => temp,
+        getProjectDir: () => temp,
+      },
+      getChatRecordingService: () => ({
+        recordBackgroundTaskCompleted,
+        readActiveTranscriptChain: async () => [
+          {
+            type: 'tool_result',
+            toolCallResult: { callId: 'call-launch' },
+            message: {
+              parts: [
+                {
+                  functionResponse: {
+                    id: 'call-launch',
+                    name: 'run_shell_command',
+                    response: {
+                      output: 'Background shell started.\nid: bg_aaaa0001',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      loadPausedBackgroundAgents: async () => [],
+      consumePendingRecoveredAgentsNotice: () => undefined,
+    } as unknown as Parameters<typeof appendRecoveredShellsToReplay>[0];
+    const sessionArg = (
+      sendUpdate: () => Promise<void>,
+    ): Parameters<typeof restoreBackgroundAgentsOnResume>[1] =>
+      ({ sendUpdate }) as unknown as Parameters<
+        typeof restoreBackgroundAgentsOnResume
+      >[1];
+    const collect = () =>
+      collectInterruptedShells(
+        innerConfig as Parameters<typeof collectInterruptedShells>[0],
+      );
+    try {
+      const staged = await appendRecoveredShellsToReplay(
+        innerConfig,
+        'persisted-1',
+        undefined,
+        1,
+      );
+      expect(staged.liveNotices).toHaveLength(1);
+      expect(recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+
+      await restoreBackgroundAgentsOnResume(
+        innerConfig,
+        sessionArg(async () => {
+          throw new Error('channel closed');
+        }),
+        { liveNotices: staged.liveNotices },
+      );
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(collect()).resolves.toHaveLength(1);
+
+      const sendUpdate = vi.fn(async () => {});
+      await restoreBackgroundAgentsOnResume(
+        innerConfig,
+        sessionArg(sendUpdate),
+        { liveNotices: staged.liveNotices },
+      );
+      expect(sendUpdate).toHaveBeenCalledOnce();
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).resolves.toContain('1');
+      await expect(collect()).resolves.toEqual([]);
+    } finally {
       await rm(temp, { recursive: true, force: true });
     }
   });

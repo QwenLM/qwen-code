@@ -85,7 +85,6 @@ export async function appendRecoveredShellsToReplay(
       envelope = target;
       recordInterruptedShellNotice(config, notice);
     } else {
-      await markInterruptedShellReported(config, notice.taskId);
       liveNotices.push(notice);
     }
   }
@@ -105,6 +104,7 @@ export async function restoreBackgroundAgentsOnResume(
     for (const notice of recoveredShells.liveNotices) {
       try {
         await session.sendUpdate(notice.update);
+        await markInterruptedShellReported(config, notice.taskId);
       } catch (error) {
         debugLogger.debug(
           `Failed to publish recovered shell interruption: ${

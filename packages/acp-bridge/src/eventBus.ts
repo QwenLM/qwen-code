@@ -831,7 +831,11 @@ export class EventBus {
    */
   retainedEventsForReseed(): Array<Omit<BridgeEvent, 'id' | 'v'>> {
     return this.ring.map(({ event }) => {
-      const { id: _id, v: _v, ...rest } = event;
+      const {
+        id: _id,
+        v: _v,
+        ...rest
+      } = this.restoreLatestCommandSnapshot(event);
       return rest;
     });
   }

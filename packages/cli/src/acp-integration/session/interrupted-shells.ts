@@ -21,16 +21,22 @@ const SHELL_STATUS_PATTERN = /^shell-(bg_[0-9a-f]{8})\.status$/;
 const SHELL_REPORTED_PATTERN = /^shell-(bg_[0-9a-f]{8})\.reported$/;
 const SHELL_ID_PATTERN = /^bg_[0-9a-f]{8}$/;
 
-function isAgentFunctionCall(functionCall: {
-  name?: unknown;
-  args?: unknown;
-  arguments?: unknown;
-}): boolean {
-  if (functionCall.name === AGENT_TOOL_NAME) return true;
+function callsToolNamed(
+  functionCall:
+    | {
+        name?: unknown;
+        args?: unknown;
+        arguments?: unknown;
+      }
+    | undefined,
+  toolName: string,
+): boolean {
+  if (!functionCall) return false;
+  if (functionCall.name === toolName) return true;
   if (functionCall.name !== TOOL_CALL_TOOL_NAME) return false;
   const raw = functionCall.args ?? functionCall.arguments;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  return (raw as { name?: unknown }).name === AGENT_TOOL_NAME;
+  return (raw as { name?: unknown }).name === toolName;
 }
 
 function launchedShellIdFromDisplay(display: unknown): string | undefined {
@@ -170,8 +176,9 @@ export async function collectInterruptedShells(
         };
         let activePromptId: string | undefined;
         for (const record of await recorder.readActiveTranscriptChain()) {
-          if (record.type === 'user' && typeof record.promptId === 'string') {
-            activePromptId = record.promptId;
+          if (record.type === 'user') {
+            activePromptId =
+              typeof record.promptId === 'string' ? record.promptId : undefined;
           }
           if (
             record.subtype === 'background_task_completed' ||
@@ -203,7 +210,11 @@ export async function collectInterruptedShells(
                 ...(typeof resultCallId === 'string' ? [resultCallId] : []),
               ];
               for (const callId of partCallIds) resultCallIds.add(callId);
-              if (response.name !== SHELL_TOOL_NAME) continue;
+              if (
+                response.name !== SHELL_TOOL_NAME &&
+                response.name !== TOOL_CALL_TOOL_NAME
+              )
+                continue;
               const output = (
                 response.response as { output?: unknown } | undefined
               )?.output;
@@ -221,12 +232,9 @@ export async function collectInterruptedShells(
             for (const part of record.message?.parts ?? []) {
               const callId = part.functionCall?.id;
               if (typeof callId !== 'string') continue;
-              if (part.functionCall?.name === SHELL_TOOL_NAME) {
+              if (callsToolNamed(part.functionCall, SHELL_TOOL_NAME)) {
                 calledShellIds.add(callId);
-              } else if (
-                part.functionCall &&
-                isAgentFunctionCall(part.functionCall)
-              ) {
+              } else if (callsToolNamed(part.functionCall, AGENT_TOOL_NAME)) {
                 calledAgentIds.set(callId, promptId);
               }
             }

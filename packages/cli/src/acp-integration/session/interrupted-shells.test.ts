@@ -570,4 +570,57 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShells(mockConfig, session);
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
+
+  it('anchors tool_call-bridged shell launches by outer call id', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_outer_receipt',
+    });
+    await seed('bg_aaaa0002', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_outer_pending',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_outer_pending',
+                name: 'tool_call',
+                args: {
+                  name: 'run_shell_command',
+                  arguments: { command: 'sleep 60', is_background: true },
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_outer_receipt' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_outer_receipt',
+                name: 'tool_call',
+                response: {
+                  output:
+                    'Background shell started.\nid: bg_aaaa0001\npid: 123',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    const reportedIds = recorder.recordBackgroundTaskCompleted.mock.calls.map(
+      ([payload]) =>
+        (payload as { backgroundTask?: { taskId: string } }).backgroundTask
+          ?.taskId,
+    );
+    expect(reportedIds.sort()).toEqual(['bg_aaaa0001', 'bg_aaaa0002']);
+  });
 });
