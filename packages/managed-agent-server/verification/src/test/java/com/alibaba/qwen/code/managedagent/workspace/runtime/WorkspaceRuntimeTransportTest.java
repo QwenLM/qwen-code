@@ -24,7 +24,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.MAP;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
@@ -376,7 +382,7 @@ class WorkspaceRuntimeTransportTest {
         assertThat(events).containsExactly("verify", "claim", "install", "activate", "verify", "assertHeld");
         events.clear();
         fixture.transport().reclaimMount(fixture.lease(), fixture.session()).toCompletableFuture().join();
-        assertThat(events).containsExactly("verify", "claim", "assertHeld");
+        assertThat(events).containsExactly("verify", "claim", "install", "activate", "assertHeld");
         verify(fixture.resolver(), never()).verifyInstallable(any(), any());
     }
 
@@ -460,6 +466,10 @@ class WorkspaceRuntimeTransportTest {
         var lifecycleSession = new RuntimeSession(fixture.session().getHarnessSessionId(),
                 fixture.session().getRuntimeSessionId(), fixture.session().getTurnKind(), scopeWithAuthority);
         when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+        when(fixture.http().installContext(any(), any(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(Map.of()));
+        when(fixture.http().activateWorkspace(any(), any(), any(), org.mockito.ArgumentMatchers.eq(true)))
+                .thenReturn(CompletableFuture.completedFuture(null));
 
         fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
 
@@ -477,6 +487,15 @@ class WorkspaceRuntimeTransportTest {
         verify(fixture.ownership()).claim(any(),
                 org.mockito.ArgumentMatchers.argThat(record -> authority.equals(record.getSession().getScope().getLifecycleAuthority())),
                 same(fixture.runtime()), same(fixture.bindings()));
+        verify(fixture.http(), org.mockito.Mockito.times(2)).activateWorkspace(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(true));
+
+        when(fixture.bindings().findById(any())).thenReturn(fixture.runtime().withDrainRequested(true, Instant.now()));
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+        fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
+        assertThat(verified.get()).isEqualTo(3);
+        verify(fixture.http(), org.mockito.Mockito.times(2)).activateWorkspace(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(true));
     }
 
     @Test
@@ -744,6 +763,96 @@ class WorkspaceRuntimeTransportTest {
         verify(external.ownership()).releaseStopped(any(), releaseCaptor.capture(), same(draining),
                 same(external.bindings()));
         assertThat(releaseCaptor.getValue().getSession().getScope().getLifecycleAuthority()).isEqualTo(authority);
+    }
+
+    @Test
+    void externalCallThatProvablyNeverStartedSettlesAsNotStarted() throws Exception {
+        var restarted = new RuntimeBrokerException(409, "managed_context_unavailable", "refused", false);
+        var down = requestFailure(new ConnectException("refused"));
+        var connectTimeout = requestFailure(new HttpConnectTimeoutException("connect"));
+        for (var entry : Map.of(restarted, "managed_context_unavailable", down, "managed_runtime_unreachable",
+                connectTimeout, "managed_runtime_unreachable").entrySet()) {
+            var fixture = failingFixture(externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                    ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), entry.getKey());
+
+            var file = fixture.transport().execute(fixture.lease(), fixture.session(), READ).toCompletableFuture().join();
+            assertThat(file).containsEntry("executionStatus", "not_started").doesNotContainKey("capture");
+            assertThat(file.get("error")).asInstanceOf(MAP).containsEntry("type", entry.getValue());
+
+            var shell = fixture.transport().executeV3(fixture.lease(), fixture.session(), READ, Map.of(), Map.of())
+                    .toCompletableFuture().join();
+            assertThat(shell).containsEntry("state", "settled").extractingByKey("result").asInstanceOf(MAP)
+                    .containsEntry("executionStatus", "not_started").containsEntry("capture", null)
+                    .extractingByKey("error").asInstanceOf(MAP).containsEntry("type", entry.getValue());
+        }
+    }
+
+    @Test
+    void everyOtherExternalFailureAndEveryOtherProviderKeepsAnUnknownOutcome() throws Exception {
+        var restarted = new RuntimeBrokerException(409, "managed_context_unavailable", "refused", false);
+        for (var failure : List.of(requestFailure(new HttpTimeoutException("request")),
+                requestFailure(new IOException("Connection reset")),
+                new RuntimeBrokerException(409, "managed_runtime_identity_conflict", "conflict", false))) {
+            assertUnknown(externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                    ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), failure);
+        }
+        assertUnknown(sshAcquisitionFixture(), restarted);
+        assertUnknown(sshAcquisitionFixture(), requestFailure(new ConnectException("refused")));
+    }
+
+    @Test
+    void anUnreachableExternalWorkerIsNamedForFileHistoryOnly() throws Exception {
+        Map<String, Object> prepare = Map.of("kind", "raw-file-history", "action", "prepare", "promptId", "prompt-1",
+                "paths", List.of("README.md"));
+        for (String digest : List.of(WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST)) {
+            var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null), digest, "session");
+            assertThat(controlFailure(fixture, prepare, new ConnectException("refused"))).isEqualTo("managed_runtime_unreachable");
+            assertThat(controlFailure(fixture, prepare, new IOException("reset"))).isEqualTo("managed_runtime_unavailable");
+        }
+        assertThat(controlFailure(sshAcquisitionFixture(), prepare, new ConnectException("refused")))
+                .isEqualTo("managed_runtime_unavailable");
+    }
+
+    @Test
+    void aRefusedConnectionOfTheRealTransportReachesTheClassification() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null));
+        var transport = new WorkspaceRuntimeTransport(new HttpRuntimeTransport(), fixture.resolver(), fixture.ownership(),
+                fixture.bindings(), fixture.sessions(), runtime -> CompletableFuture.completedFuture(null));
+        assertThat(transport.execute(fixture.lease(), fixture.session(), READ).toCompletableFuture().join().get("error"))
+                .asInstanceOf(MAP).containsEntry("type", "managed_runtime_unreachable");
+    }
+
+    private static final Map<String, Object> READ = Map.of("sessionId", "runtime-session-a", "promptId", "prompt-1",
+            "callId", "call-1", "argsDigest", "sha256:" + "a".repeat(64), "toolName", "read_file",
+            "input", Map.of("file_path", "README.md"));
+
+    private static RuntimeBrokerException requestFailure(IOException cause) {
+        return new RuntimeBrokerException(503, "managed_runtime_unavailable", "Managed Runtime request failed.", true, cause);
+    }
+
+    private static Fixture failingFixture(Fixture fixture, RuntimeBrokerException failure) {
+        when(fixture.http().execute(any(), any(), any())).thenReturn(CompletableFuture.failedFuture(failure));
+        when(fixture.http().executeV3(any(), any(), any(), any(), any())).thenReturn(CompletableFuture.failedFuture(failure));
+        return fixture;
+    }
+
+    private static void assertUnknown(Fixture fixture, RuntimeBrokerException failure) {
+        failingFixture(fixture, failure);
+        assertThat(fixture.transport().execute(fixture.lease(), fixture.session(), READ).toCompletableFuture())
+                .completesExceptionallyWithin(Duration.ofSeconds(1)).withThrowableThat().havingRootCause().isSameAs(root(failure));
+        assertThat(fixture.transport().executeV3(fixture.lease(), fixture.session(), READ, Map.of(), Map.of()).toCompletableFuture())
+                .completesExceptionallyWithin(Duration.ofSeconds(1)).withThrowableThat().havingRootCause().isSameAs(root(failure));
+    }
+
+    private static Throwable root(RuntimeBrokerException failure) {
+        return failure.getCause() == null ? failure : failure.getCause();
+    }
+
+    private static String controlFailure(Fixture fixture, Map<String, Object> operation, IOException cause) {
+        when(fixture.http().control(any(), any(), any())).thenReturn(CompletableFuture.failedFuture(requestFailure(cause)));
+        return ((RuntimeBrokerException) fixture.transport().control(fixture.lease(), fixture.session(), operation)
+                .toCompletableFuture().exceptionNow()).getCode();
     }
 
     private static Fixture externalFixture(java.util.function.Function<RuntimeBindingRecord,

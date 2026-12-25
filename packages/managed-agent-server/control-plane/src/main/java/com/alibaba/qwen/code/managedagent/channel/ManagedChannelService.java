@@ -400,14 +400,19 @@ public class ManagedChannelService {
 
     public ResendResponse resend(String tenantId, String channelId,
             String deliveryId) {
+        return resend(tenantId, channelId, deliveryId, null);
+    }
+
+    public ResendResponse resend(String tenantId, String channelId,
+            String deliveryId, String idempotencyKey) {
         requireInstance(tenantId, channelId);
         ChannelClaim claim = requireClaim(tenantId, channelId, deliveryId);
         return deliverSpan("resend", tenantId, channelId, deliveryId,
                 claim.sessionId()).link(claim.traceContext())
-                .call(span -> resend(claim));
+                .call(span -> resend(claim, idempotencyKey));
     }
 
-    private ResendResponse resend(ChannelClaim claim) {
+    private ResendResponse resend(ChannelClaim claim, String idempotencyKey) {
         String tenantId = claim.tenantId();
         String channelId = claim.channelId();
         String deliveryId = claim.deliveryId();
@@ -415,6 +420,9 @@ public class ManagedChannelService {
         body.put("operationId", UUID.randomUUID().toString());
         body.put("kind", "resend_delivery");
         body.put("deliveryId", deliveryId);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            body.put("resendKey", idempotencyKey);
+        }
         Map<String, Object> result;
         try {
             result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
@@ -539,9 +547,8 @@ public class ManagedChannelService {
         if (!enabled) {
             return;
         }
-        long before = clock.get() - claimLease.toMillis();
-        for (ChannelClaim claim : instances.findExpiredClaims(before,
-                RECONCILE_LIMIT)) {
+        for (ChannelClaim claim : instances.findExpiredClaims(
+                claimLease.toMillis(), RECONCILE_LIMIT)) {
             try {
                 deliverSpan("reconcile", claim.tenantId(), claim.channelId(),
                         claim.deliveryId(), claim.sessionId()).root()

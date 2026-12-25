@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
+import java.sql.SQLTransactionRollbackException;
 
 /** Tenant-wide lock rows in {@code ma_tenant_guard}: one row per tenant and guard domain. */
 public final class TenantGuards {
@@ -19,6 +21,12 @@ public final class TenantGuards {
                     + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id";
 
     private TenantGuards() {
+    }
+
+    static boolean isContention(SQLException error) {
+        // Some drivers report lock wait timeout and deadlock only by MySQL error code.
+        return error instanceof SQLTimeoutException || error instanceof SQLTransactionRollbackException
+                || error.getErrorCode() == 1205 || error.getErrorCode() == 1213;
     }
 
     public static void lockPlacement(Connection connection, String tenantId, int timeoutSeconds)

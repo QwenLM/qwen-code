@@ -10,6 +10,8 @@ import {
   measureToolOutput,
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
+import type { ChannelSample } from '../telemetry/model-channel.js';
+import * as chatChannel from './llm-chat-channel.js';
 import { usageHistory } from '../telemetry/usage-history.js';
 import { recordChatCompressionFanout } from './chat-compression-record.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
@@ -60,7 +62,6 @@ import {
   wrapActiveSamplingStream,
 } from './turn-timing-tracker.js';
 import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
-import { abortableProviderStream } from './abortable-provider-stream.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
@@ -247,6 +248,7 @@ import {
   isFlushedToolCallPark,
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
+  isRetryableUpstreamModelOutputError,
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
@@ -654,13 +656,14 @@ export interface LlmPreparedRequest {
   promptTokensForClamp: number;
   allowPersistentRetry?: boolean;
 }
-export type LlmPreparedRequestCallback = ((
+/**
+ * `prepared` borrows the live conversation. Read or serialize it before the
+ * callback settles; do not mutate or retain it.
+ */
+export type LlmPreparedRequestCallback = (
   prepared: LlmPreparedRequest,
   captureUnsupported?: boolean,
-) => Promise<void>) & {
-  /** Over-budget requests are borrowed views and must not be retained. */
-  maxSnapshotBytes?: number;
-};
+) => Promise<void>;
 
 export class LlmRequestPreparationError extends Error {
   constructor(cause: unknown) {
@@ -714,6 +717,7 @@ export function llmPreparedProviderPin(
 }
 
 export interface LlmChatSendOptions {
+  onChannelSample?: (sample: ChannelSample) => void;
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
@@ -2878,6 +2882,16 @@ export class LlmChat {
 
   /** Reads the active (or last-requested) route's prompt count without mutating chat or telemetry state. */
   peekLastPromptTokenCount(useLastRoute = false): number {
+    return this.peekRouteTokenCounts(useLastRoute)?.promptTokenCount ?? 0;
+  }
+
+  // 后台估算下一次请求时不能切换计数所属的路由，否则会覆盖本轮临时模型的用量和全局遥测。
+  peekNextPromptTokenCount(): number {
+    const counts = this.peekRouteTokenCounts(false);
+    return counts ? counts.promptTokenCount + counts.outputTokenCount : 0;
+  }
+
+  private peekRouteTokenCounts(useLastRoute: boolean) {
     if (
       (this.lastPromptTokenCount === 0 &&
         this.tokenCountsByRouteKey.size === 0) ||
@@ -2885,13 +2899,18 @@ export class LlmChat {
         Boolean(this.config.getAutoMemoryContext?.()),
       )
     ) {
-      return 0;
+      return undefined;
     }
-    if (useLastRoute) return this.lastPromptTokenCount;
-    const routeKey = this.currentRouteKey();
-    return routeKey === this.tokenCountsRouteKey
-      ? this.lastPromptTokenCount
-      : (this.tokenCountsByRouteKey.get(routeKey)?.promptTokenCount ?? 0);
+    if (!useLastRoute) {
+      const routeKey = this.currentRouteKey();
+      if (routeKey !== this.tokenCountsRouteKey) {
+        return this.tokenCountsByRouteKey.get(routeKey);
+      }
+    }
+    return {
+      promptTokenCount: this.lastPromptTokenCount,
+      outputTokenCount: this.lastOutputTokenCount,
+    };
   }
 
   /** Previous model-response tokens used by the next prompt estimate. */
@@ -3580,6 +3599,7 @@ export class LlmChat {
     promptId: string,
     signal: AbortSignal,
     onPreparedRequest?: LlmPreparedRequestCallback,
+    onChannelSample?: LlmChatSendOptions['onChannelSample'],
   ): Promise<AsyncGenerator<StreamEvent>> {
     signal.throwIfAborted();
     if (hasImagePayloadReferences(prepared.history))
@@ -3602,6 +3622,7 @@ export class LlmChat {
         // A prepared resume continues the live session turn, so it belongs to
         // the ledger's turn boundary like the interactive path.
         isSessionTurn: true,
+        ...(onChannelSample ? { onChannelSample } : {}),
       },
     );
   }
@@ -3910,7 +3931,9 @@ export class LlmChat {
                 )
               : [];
           return estimatePromptTokens(
-            this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true),
+            this.lastPromptTokenCount > 0
+              ? []
+              : extractCuratedHistory(this.curatedBaseHistory()),
             withReplNotice(
               [visiblePendingContent],
               compressionInfo?.compressionStatus ===
@@ -4695,6 +4718,10 @@ export class LlmChat {
           allowPersistentRetry:
             options?.preparedRequest?.allowPersistentRetry === true,
           preparedRequestPresent: options?.preparedRequest !== undefined,
+          buildChannelSnapshot: chatChannel.createChannelSnapshotBuilder(
+            self.config,
+            options?.onChannelSample,
+          ),
           defaults: RATE_LIMIT_RETRY_OPTIONS,
         });
         const refreshRetryRoute = (): RefreshedRetryRoute | undefined =>
@@ -4864,6 +4891,7 @@ export class LlmChat {
                   answerOnly,
                   onRetryProgress,
                   refreshRetryRoute,
+                  options?.onChannelSample,
                   stalledError,
                   getOuterRateLimitInnerMaxAttempts(
                     rateLimitRetryCount,
@@ -5130,7 +5158,9 @@ export class LlmChat {
             // verdict it had before this branch existed.
             const isContinuableStreamCut =
               isRetryableStreamTransportError(classification) ||
-              (isRetryableStatuslessUpstreamError(classification) &&
+              ((isRetryableStatuslessUpstreamError(classification) ||
+                (streamEstablished &&
+                  isRetryableUpstreamModelOutputError(classification))) &&
                 !contextOverflow.isExceeded &&
                 !requestPayloadOverflow.isTooLarge &&
                 !repetitiveToolCalls.isRepetitiveToolCalls);
@@ -5861,6 +5891,7 @@ export class LlmChat {
                 false,
                 undefined,
                 refreshRetryRoute,
+                options?.onChannelSample,
               );
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
@@ -6578,6 +6609,7 @@ export class LlmChat {
     singleAttempt = false,
     onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
     refreshRetryRoute?: () => RefreshedRetryRoute | undefined,
+    onChannelSample?: LlmChatSendOptions['onChannelSample'],
     stalledError?: StalledToolError,
     maxInnerAttempts?: number,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
@@ -6604,6 +6636,12 @@ export class LlmChat {
       active.request.config?.systemInstruction,
     );
     const fixedInputVersion = this.toolBudgetFixedInputVersion;
+    const channelTracker = chatChannel.createChatChannelTracker({
+      config: this.config,
+      route: active,
+      onChannelSample,
+      abortSignal: params.config?.abortSignal,
+    });
     if (onPreparedRequest) {
       const initialConfig = active.config;
       const {
@@ -6624,13 +6662,8 @@ export class LlmChat {
           promptTokensForClamp,
           allowPersistentRetry: overrides?.allowPersistentRetry ?? !overrides,
         };
-        const overBudget =
-          onPreparedRequest.maxSnapshotBytes !== undefined &&
-          (onPreparedRequest.maxSnapshotBytes <= 0 ||
-            Buffer.byteLength(JSON.stringify(prepared)) >
-              onPreparedRequest.maxSnapshotBytes);
         await onPreparedRequest(
-          overBudget ? prepared : structuredClone(prepared),
+          prepared,
           !!stalledError ||
             continuationInFlight ||
             transportContinuationPrefix !== undefined ||
@@ -6709,7 +6742,11 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      return active.generator.generateContentStream(active.request, prompt_id);
+      return chatChannel.observeChatChannelDispatch(
+        this.config.getSessionId(),
+        channelTracker.current,
+        () => active.generator.generateContentStream(active.request, prompt_id),
+      );
     };
     const authType = active.authType;
     const extraRetryErrorCodes = active.retryErrorCodes;
@@ -6758,11 +6795,11 @@ export class LlmChat {
         },
       });
 
-      const streamResponse = await abortableProviderStream(
+      const streamResponse = await channelTracker.awaitProviderStream(
         pendingStream,
         params.config?.abortSignal,
       );
-      return this.processStreamResponse(
+      const processedStream = this.processStreamResponse(
         active.model,
         rejectDegradedPlaceholderResponse(streamResponse),
         active.routeKey,
@@ -6776,6 +6813,10 @@ export class LlmChat {
           extraRetryErrorCodes: active.retryErrorCodes,
         },
         stalledError,
+      );
+      return chatChannel.trackProcessedStreamChannel(
+        processedStream,
+        channelTracker.current,
       );
     });
   }
@@ -6942,6 +6983,15 @@ export class LlmChat {
    */
   peekLastHistoryEntry(): Content | undefined {
     return this.history.at(-1);
+  }
+
+  /**
+   * Returns the raw history itself for read-only scans on hot per-send paths.
+   * Callers must finish with it synchronously: they must not mutate it, or
+   * keep it across an await.
+   */
+  peekHistory(): readonly Content[] {
+    return this.history;
   }
 
   /**

@@ -2,7 +2,7 @@
 
 [English](2026-12-20-mcp-events.md) | [简体中文](2026-12-20-mcp-events.zh-CN.md)
 
-Status: proposal. Tracking issue: #21139 (step P2).
+Status: implemented in #21630, behind `experimental.mcpEvents` (off by default), in the interactive TUI only. Tracking issue: #21139 (step P2).
 
 ## Problem
 
@@ -55,6 +55,8 @@ A new setting, `experimental.mcpEvents` (boolean, default `false`, requires a re
 
 `McpClient` passes an `EventsClientExtension` to the SDK client it creates, and exposes it. Other callers of the client factory (`qwen mcp list`, the exported connect helper) pass nothing. No webhook is configured, so the SDK chooses between push and poll.
 
+A server may offer nothing but events. Discovery otherwise treats a server without tools, prompts and resources as failed. While Events are active, a server that advertises the extension stays connected with nothing registered. This holds only when all three listings came back empty: a listing that failed also looks empty, so a server whose listing fails still counts as failed. Where Events are not active, such a server has nothing to offer and still counts as failed.
+
 Qwen Code writes no Events protocol code: listing, delivery, retries, duplicates and cursors are the SDK's.
 
 ### 3. Subscriptions
@@ -64,7 +66,7 @@ A session-level module, `packages/core/src/mcp/events/event-subscriptions.ts`, o
 - **Reading from the SDK.** One loop per subscription takes events from the SDK and puts them in the unread buffer. The buffer holds at most 200 events or 256 KiB. When it is full, the loop stops taking events until the model reads. The SDK then holds up to 1,000 more and resumes from the cursor, so a type with a cursor loses nothing.
 - **Gaps.** When the SDK reports a gap, the next notice and the next read say that events may have been missed and that the model can check the current state with the server's tools.
 - **Closed connection.** When the loop ends with `CONNECTION_CLOSED`, the subscription waits. When the server is connected again, it subscribes again with the kept cursor, on the server's current client. It ends when the server is removed or disabled, or when the server reconnects without Events.
-- **Other endings.** A refusal by the server, an authorization failure, the server ending the stream, the deadline, a stop, or the notice limit ends the subscription with one final notice that names the reason.
+- **Other endings.** A refusal by the server, an authorization failure, the server ending the stream, the deadline, a stop, or the notice limit ends the subscription with one final notice that names the reason. Unread events stay readable after the subscription ends, except after a stop by the user or the model, a switch to YOLO, or when the server is removed, disabled or changed.
 - **Limits.** At most 8 subscriptions per session. An optional deadline (`timeout_ms`, at most 24 hours). A subscription stops after 100 notices.
 - **Mode change.** When the approval mode changes to YOLO, every subscription stops with a final notice.
 - **Session end.** Subscriptions are cancelled with the registry's other tasks.
@@ -85,13 +87,13 @@ A notice contains the description given at subscription time and the number of u
 
 ### 5. Tools
 
-| Tool                  | Kind         | What it does                                                                                                                                                                                               |
-| --------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mcp_events`          | read-only    | `action: "list"` (optional `server`): event types with name, description, arguments schema, payload schema (shortened) and delivery modes. `action: "read"`: unread events of all subscriptions.           |
-| `subscribe_mcp_event` | side effects | Arguments: `server`, `event`, `arguments`, `description`, optional `timeout_ms`. Asks the user, subscribes, and returns the task id. The server validates the arguments; its refusal is the tool's result. |
+| Tool                  | Kind         | What it does                                                                                                                                                                                                                                    |
+| --------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp_events`          | read-only    | `action: "list"` (optional `server`): event types with name, description, arguments schema, payload schema and delivery modes, each shortened, after a line that marks them as untrusted. `action: "read"`: unread events of all subscriptions. |
+| `subscribe_mcp_event` | side effects | Arguments: `server`, `event`, `arguments`, `description`, optional `timeout_ms`. Asks the user, subscribes, and returns the task id. The server validates the arguments; its refusal is the tool's result.                                      |
 
-- **`read`.** Returns up to 50 events or 32 KiB of event data per call, grouped by subscription. Each page counts the external-data warning, boundaries and unread count toward the tool's character and line limits. Each event occupies one JSON line. If a single event cannot fit on an empty page, successive reads return marked parts of its JSON and the event stays unread until the last part is delivered.
-- **`list` on other servers.** A server without Events is listed as not supporting it, with a hint: a stdio or `httpUrl` server may need `versionNegotiation: "auto"`.
+- **`read`.** Returns up to 50 events or 32 KiB of event data per call, grouped by subscription. Each read advances the starting position by one task in the shared monitor registry. Ordinary monitors and retained finished tasks count, so two consecutive reads can start with events from the same subscription. Each page counts the external-data warning, boundaries and unread count toward the tool's character and line limits. Each event occupies one JSON line. If a single event cannot fit on an empty page, successive reads return marked parts of its JSON and the event stays unread until the last part is delivered.
+- **`list`.** Names accepted by `subscribe_mcp_event` are returned in full. A server without Events is listed as not supporting it, with a hint: a stdio or `httpUrl` server may need `versionNegotiation: "auto"`.
 - **Stop.** `task_stop` with the task id.
 - **Cancelling.** If the user cancels the tool call while `subscribe()` waits, the tool returns at once and cancels the subscription when the SDK later returns it.
 - **Registration.** Both tools are registered only when Events are active (section 1) and not for subagents.

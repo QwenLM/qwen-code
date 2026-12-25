@@ -26,8 +26,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.SQLTimeoutException;
-import java.sql.SQLTransactionRollbackException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -73,10 +71,7 @@ public final class JdbcExternalWorkspaceOwnership {
         try {
             JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant, placementTimeoutSeconds);
         } catch (SQLException contention) {
-            // Some drivers report lock wait timeout and deadlock only by MySQL error code.
-            if (placementTimeoutSeconds == 0 || !(contention instanceof SQLTimeoutException
-                    || contention instanceof SQLTransactionRollbackException
-                    || contention.getErrorCode() == 1205 || contention.getErrorCode() == 1213)) {
+            if (placementTimeoutSeconds == 0 || !TenantGuards.isContention(contention)) {
                 throw contention;
             }
             throw new RuntimeBrokerException(503, "tenant_guard_contended",
@@ -222,11 +217,10 @@ public final class JdbcExternalWorkspaceOwnership {
                 || !Objects.equals(current.getProvisionSeed(), original.getProvisionSeed())
                 || !Objects.equals(current.getResourceHandle(), original.getResourceHandle())
                 || !current.hasSameLease(original.getLease())
-                || current.getAttestationGeneration() != original.getAttestationGeneration()
                 || current.getState() != original.getState() || current.isDrainRequested() != original.isDrainRequested()
-                || !Objects.equals(current.getOperationOwner(), original.getOperationOwner())
-                || current.getOperationGeneration() != original.getOperationGeneration()
-                || current.getOperationOwner() != null && !current.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection))
+                // Only a drain acts under the claim. Before one, another Broker may take the claim and attest
+                // the same Worker again between the caller's read and this lock (#22358).
+                || current.isDrainRequested() && !sameLiveClaim(connection, current, original)
                 || acquiring && (current.getState() != RuntimeBindingRecord.State.READY || current.isDrainRequested())
                 || !acquiring && current.getState() != RuntimeBindingRecord.State.READY
                         && current.getState() != RuntimeBindingRecord.State.DRAINING
@@ -235,6 +229,15 @@ public final class JdbcExternalWorkspaceOwnership {
             throw unavailable();
         }
         return current;
+    }
+
+    private static boolean sameLiveClaim(Connection connection, RuntimeBindingRecord current,
+            RuntimeBindingRecord original) throws SQLException {
+        return current.getAttestationGeneration() == original.getAttestationGeneration()
+                && Objects.equals(current.getOperationOwner(), original.getOperationOwner())
+                && current.getOperationGeneration() == original.getOperationGeneration()
+                && (current.getOperationOwner() == null
+                        || current.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection)));
     }
 
     public static ContextBinding savedContext(Connection connection,

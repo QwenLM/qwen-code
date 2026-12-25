@@ -5,7 +5,6 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.core.RowMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -83,20 +82,50 @@ final class MessagePageCandidates {
     }
 
     /** The selected rows, which the projection must hold no later than {@code covered}. */
-    static List<ItemRecord> rows(JdbcTemplate jdbc, RowMapper<ItemRecord> mapper, String tenantId,
-            String sessionId, List<AgentMessageProjection.MessageSize> selected, long covered) {
+    static List<ItemRecord> rows(JdbcTemplate jdbc, AgentStoreRows storeRows, AgentMessageProjection projection,
+            String tenantId, String sessionId, List<AgentMessageProjection.MessageSize> selected, long covered) {
         List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
         selected.forEach(item -> arguments.add(item.id()));
-        // Bodies are fetched only after the metadata-only lookahead has selected a bounded page.
-        List<ItemRecord> rows = List.copyOf(jdbc.query(
+        // Close the ma_message ResultSet before resolving any referenced external body.
+        List<RawMessageRow> rawRows = jdbc.query(
                 "SELECT " + ManagedSchemaProjection.MESSAGE.columns() + " FROM ma_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND item_id IN (" + AgentStoreRows.placeholders(selected.size())
-                        + ") ORDER BY first_sequence ASC, item_id ASC", mapper, arguments.toArray()));
-        if (rows.size() != selected.size() || rows.stream().anyMatch(item -> item.lastSequence() > covered)) {
+                        + ") ORDER BY first_sequence ASC, item_id ASC",
+                (result, row) -> new RawMessageRow(
+                        result.getString("tenant_id"),
+                        result.getString("session_id"),
+                        result.getString("item_id"),
+                        result.getString("turn_id"),
+                        result.getString("item_type"),
+                        result.getString("item_role"),
+                        result.getString("item_status"),
+                        storeRows.readMap(result.getString("attributes_json")),
+                        result.getLong("first_sequence"),
+                        result.getLong("last_sequence"),
+                        result.getLong("gmt_create"),
+                        result.getLong("gmt_modified"),
+                        result.getLong("revision"),
+                        result.getString("parts_json"),
+                        result.getString("body_resource_ref")),
+                arguments.toArray());
+        if (rawRows.size() != selected.size() || rawRows.stream().anyMatch(item -> item.lastSequence() > covered)) {
             throw new IllegalStateException("Message projection differs from its progress.");
         }
-        return rows;
+        List<ItemRecord> rows = new ArrayList<>(rawRows.size());
+        for (RawMessageRow raw : rawRows) {
+            rows.add(new ItemRecord(
+                    raw.tenantId(), raw.sessionId(), raw.itemId(), raw.turnId(), raw.itemType(),
+                    raw.itemRole(), raw.itemStatus(), raw.attributes(), raw.firstSequence(),
+                    raw.lastSequence(), raw.gmtCreate(), raw.gmtModified(), raw.revision(),
+                    projection.readParts(raw.partsJson(), raw.bodyResourceRef(), raw.tenantId(), raw.sessionId())));
+        }
+        return List.copyOf(rows);
     }
+
+    private record RawMessageRow(String tenantId, String sessionId, String itemId, String turnId,
+            String itemType, String itemRole, String itemStatus, Map<String, Object> attributes,
+            long firstSequence, long lastSequence, long gmtCreate, long gmtModified, long revision,
+            String partsJson, String bodyResourceRef) {}
 
     private record Candidate(String id, long sequence, String resourceRef, long inlineLength) {}
 
@@ -116,7 +145,8 @@ final class MessagePageCandidates {
             arguments.add(resourceId);
         }
         Map<String, Long> byResource = new HashMap<>();
-        jdbc.query("SELECT resource_id, COALESCE(OCTET_LENGTH(inline_bytes), 0) AS body_length FROM ma_resource"
+        jdbc.query("SELECT resource_id, CASE WHEN storage_kind = 'OSS_OBJECT' THEN byte_length"
+                        + " ELSE COALESCE(OCTET_LENGTH(inline_bytes), 0) END AS body_length FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id IN ("
                         + AgentStoreRows.placeholders(present.size()) + ")",
                 (RowCallbackHandler) row -> byResource.put(row.getString("resource_id"), row.getLong("body_length")),

@@ -146,6 +146,7 @@ type NonChatModelPurpose = Exclude<DaemonModelConfigurationPurpose, 'chat'>;
 const PURPOSE_BADGE_KEYS: Record<NonChatModelPurpose, string> = {
   fast: 'settings.models.badge.fast',
   vision: 'settings.models.badge.vision',
+  video: 'auth.purpose.video',
   image: 'settings.models.badge.image',
   voice: 'settings.models.badge.voice',
   realtime: 'settings.models.badge.realtime',
@@ -154,6 +155,7 @@ const PURPOSE_BADGE_KEYS: Record<NonChatModelPurpose, string> = {
 const PURPOSE_FULL_LABEL_KEYS: Record<NonChatModelPurpose, string> = {
   fast: 'settings.models.purpose.fast',
   vision: 'settings.models.purpose.vision',
+  video: 'auth.purpose.video',
   image: 'auth.purpose.image',
   voice: 'auth.purpose.voice',
   realtime: 'settings.models.purpose.realtime',
@@ -723,6 +725,7 @@ export function ModelManagementSection({
   const { t, language } = useI18n();
   const filterId = useId();
   const [filter, setFilter] = useState('');
+  const tableRef = useRef<HTMLDivElement>(null);
   const [refreshPending, setRefreshPending] = useState(false);
   const refreshTokenRef = useRef(0);
   const [pendingDelete, setPendingDelete] = useState<{
@@ -733,6 +736,9 @@ export function ModelManagementSection({
   const [openDialogTarget, setOpenDialogTarget] = useState<{
     rowKey: string;
     configKey?: string;
+    authType?: string;
+    modelId?: string;
+    scope?: 'user' | 'workspace';
   } | null>(null);
   const lastDialogEntryRef = useRef<ModelProviderEditDialogEntry | undefined>(
     undefined,
@@ -812,6 +818,10 @@ export function ModelManagementSection({
   const current = entries.find((entry) => entry.current);
   const query =
     normalizedExternalQuery || (showFilter ? filter.trim().toLowerCase() : '');
+  useEffect(() => {
+    if (tableRef.current) tableRef.current.scrollTop = 0;
+  }, [query, modifiedOnly]);
+
   const visible = query
     ? baseEntries.filter((entry) => matchesModelEntryQuery(entry, query))
     : baseEntries;
@@ -832,14 +842,32 @@ export function ModelManagementSection({
   })();
   const hasProviderError = normalizedWarnings.some((item) => item.isError);
 
-  const activeDialogEntry = openDialogTarget
-    ? entries.find(
+  const activeDialogEntry = (() => {
+    if (!openDialogTarget) return undefined;
+    const directMatch = entries.find(
+      (entry) =>
+        (openDialogTarget.configKey !== undefined &&
+          entry.configuration?.key === openDialogTarget.configKey) ||
+        entry.rowKey === openDialogTarget.rowKey,
+    );
+    if (directMatch) return directMatch;
+    if (
+      openDialogTarget.configKey !== undefined &&
+      openDialogTarget.authType &&
+      openDialogTarget.modelId
+    ) {
+      const logicalMatches = entries.filter(
         (entry) =>
-          (openDialogTarget.configKey !== undefined &&
-            entry.configuration?.key === openDialogTarget.configKey) ||
-          entry.rowKey === openDialogTarget.rowKey,
-      )
-    : undefined;
+          entry.configuration?.authType === openDialogTarget.authType &&
+          entry.configuration?.modelId === openDialogTarget.modelId &&
+          (!openDialogTarget.scope ||
+            !entry.configuration?.scope ||
+            entry.configuration.scope === openDialogTarget.scope),
+      );
+      if (logicalMatches.length === 1) return logicalMatches[0];
+    }
+    return undefined;
+  })();
   const dialogEntryPayload: ModelProviderEditDialogEntry | undefined =
     activeDialogEntry
       ? {
@@ -1056,6 +1084,7 @@ export function ModelManagementSection({
         {visible.length > 0 && (
           <div
             role="table"
+            ref={tableRef}
             aria-label={title}
             className={styles.table}
             data-defaults={showDefaults}
@@ -1095,6 +1124,9 @@ export function ModelManagementSection({
                   setOpenDialogTarget({
                     rowKey: entry.rowKey,
                     configKey: entry.configuration?.key,
+                    authType: entry.configuration?.authType,
+                    modelId: entry.configuration?.modelId,
+                    scope: entry.configuration?.scope,
                   })
                 }
                 onSelect={() =>

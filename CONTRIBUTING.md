@@ -51,6 +51,7 @@ If your PR introduces a user-facing change (e.g., a new command, a modified flag
 
 To help reviewers understand your change quickly and prioritize reviews, please attach a screenshot or short video to your PR showing the change in action.
 
+- **For user-visible Web Shell / TUI changes:** Include real runtime screenshots by default (prefer Before/After comparisons when changing existing behavior), and only substitute logs or a short recording when screenshots cannot be captured and you state why. Do not commit PR evidence images into the PR branch (or push asset branches upstream) — upload them directly in the GitHub PR editor or host them on an `assets` branch in your public fork (see [Submitting PRs](AGENTS.md#submitting-prs)).
 - **For bug fixes:** Show the before and after behavior.
 - **For new features:** Show the feature working end-to-end.
 - **For refactors or internal-only changes:** Simply note "N/A — no user-facing change" in the demo section.
@@ -167,7 +168,7 @@ Maintainers apply the following criteria when considering a new Tier 1 preset or
 
 **Lifecycle & Removal**: listed providers whose endpoints become unreachable, whose domains expire or change ownership, or whose documentation drifts without maintenance may be removed without notice to protect users from dead links and domain-takeover risks.
 
-**If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/cli/src/serve/envSnapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
+**If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/serve/src/env-snapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
 
 ## Development Setup and Workflow
 

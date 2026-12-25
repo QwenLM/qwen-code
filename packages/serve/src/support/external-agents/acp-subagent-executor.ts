@@ -46,6 +46,7 @@ import {
   type TrackedChildProcess,
 } from '@qwen-code/acp-bridge/processRegistry';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 const INIT_TIMEOUT_MS = 10_000;
 const debugLogger = createDebugLogger('EXTERNAL_AGENT');
@@ -1126,6 +1127,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
     // without this one action (see selectRejectOption). Falls back to
     // `cancelled` only when the peer offered no reject option to select.
     if (
+      params.toolCall._meta?.[META_KEYS.interactionKind] === 'user_question' ||
       name.replaceAll('_', '').toLowerCase() === 'askuserquestion' ||
       runtime.getShouldAvoidPermissionPrompts() ||
       (!runtime.isInteractive() &&

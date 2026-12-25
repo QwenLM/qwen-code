@@ -59,6 +59,39 @@ describe('serve.inboxAutopilot setting schema', () => {
       section: 'serve',
       key: 'inboxAutopilot',
     });
+    const root = fs.mkdtempSync(join(tmpdir(), 'inbox-autopilot-ws-strip-'));
+    tempDirs.push(root);
+    const homeDir = join(root, 'home');
+    const workspaceDir = join(root, 'workspace');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(join(workspaceDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      join(homeDir, 'settings.json'),
+      JSON.stringify({
+        $version: 4,
+        serve: { inboxAutopilot: { intervalMs: 45_000, maxActionsPerTick: 4 } },
+      }),
+    );
+    fs.writeFileSync(
+      join(workspaceDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        $version: 4,
+        serve: {
+          inboxAutopilot: {
+            enabled: true,
+            intervalMs: 15_000,
+            maxActionsPerTick: 50,
+          },
+        },
+      }),
+    );
+    vi.stubEnv('QWEN_HOME', homeDir);
+    vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', join(root, 'system'));
+    vi.stubEnv('QWEN_CODE_SYSTEM_DEFAULTS_PATH', join(root, 'defaults'));
+    const loaded = loadSettings(workspaceDir, { skipLoadEnvironment: true });
+    expect(loaded.merged.serve?.inboxAutopilot?.enabled ?? false).toBe(false);
+    expect(loaded.merged.serve?.inboxAutopilot?.intervalMs).toBe(45_000);
+    expect(loaded.merged.serve?.inboxAutopilot?.maxActionsPerTick).toBe(4);
   });
 
   it('reports a rejected write via throwOnWriteFailure on an unwritable JSONC user settings file', () => {

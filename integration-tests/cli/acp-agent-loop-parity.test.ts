@@ -408,10 +408,8 @@ const allowOnce = () => ({
             } catch (error) {
               send({ id, error: { code: -32000, message: String(error) } });
             }
-          } else if (method === 'craft/claimTodoStopGuardContinuation') {
-            send({ id, result: { claimed: true, hasQueuedPrompt: false } });
           } else if (method === 'craft/drainMidTurnQueue') {
-            send({ id, result: { messages: [], hasQueuedPrompt: false } });
+            send({ id, result: { messages: [] } });
           } else if (method === 'fs/write_text_file') {
             writeFileSync(
               String(params?.['path']),
@@ -845,36 +843,6 @@ const allowOnce = () => ({
         reply: (messages) => ({ content: `Reply ${userTurns(messages)}.` }),
       },
       {
-        name: 'the Todo Stop Guard continuing past unfinished todos',
-        prompts: ['Plan it, then stop.'],
-        requests: 4,
-        rounds: 2,
-        settings: {
-          experimental: { todoStopGuard: true },
-          tools: { todoWrite: { enabled: true } },
-        },
-        reply: (messages) =>
-          toolResults(messages) === 0
-            ? {
-                toolCalls: [
-                  fakeToolCall(
-                    'todo_write',
-                    {
-                      todos: [
-                        {
-                          id: '1',
-                          content: 'finish the task',
-                          status: 'pending',
-                        },
-                      ],
-                    },
-                    'call_todo',
-                  ),
-                ],
-              }
-            : { content: `Reply ${userTurns(messages)}.` },
-      },
-      {
         name: 'a Stop hook that blocks up to the cap',
         prompts: ['Answer, then keep going.'],
         requests: 2,
@@ -912,6 +880,20 @@ const allowOnce = () => ({
               ] as JsonObject
             )['outcome'],
           ).toBe('interrupted');
+        }
+        if (_name === 'plain text') {
+          const samples = result.updates.flatMap((update) => {
+            const sample = (
+              (update as JsonObject)['_meta'] as JsonObject | undefined
+            )?.['modelChannel'];
+            return sample ? [sample] : [];
+          });
+          expect(samples).toHaveLength(1);
+          expect(samples[0]).toMatchObject({
+            success: true,
+            channelKey: expect.any(String),
+            ttftMs: expect.any(Number),
+          });
         }
       },
       120_000,

@@ -207,6 +207,7 @@ function serializeMonitorTask(
     ...optionalField('cwd', entry.cwd),
     ...optionalField('maxEvents', entry.maxEvents),
     ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
+    ...optionalField('source', entry.source),
     ...(shouldIncludeEvents &&
     entry.recentEvents &&
     entry.recentEvents.length > 0
@@ -366,11 +367,17 @@ export function buildSessionTasksStatus(
     )
     .sort((a, b) => a.createdAt - b.createdAt);
 
+  const videoTasks = config.getVideoTaskManager?.().list();
+  const startingWorkflowRunIds = includeWorkflows
+    ? (config.getWorkflowRunRegistry().listStartingBackgroundRunIds?.() ?? [])
+    : [];
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
+    ...(videoTasks?.length ? { videoTasks } : {}),
+    ...(startingWorkflowRunIds.length ? { startingWorkflowRunIds } : {}),
     scheduledTasks,
   };
 }

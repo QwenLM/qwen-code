@@ -749,9 +749,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,349
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,787, separate).
 // Re-track with the same 713 / 1,713 margins.
-// Merging main 96308df2d3e6 (through #21058) with this PR's localized
-// PR-watch health labels and unified autofix-pr round flow measures 2,174,220
-// injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
+// Merging main 5c7c700e9e30 (through #21299) measures 2,175,971 injected JS
+// bytes on Node 22.23.4 (component CSS 2,017,159, separate); this PR's shell
+// composer copy is interactive-only and absent from the transcript metafile.
 // Re-track with the same 713 / 1,713 margins.
 // Merging main bc54c81867f8 (through #21359, including #20950 model route
 // health, #20983 workspace-scoped settings models, #19900 daemon startup
@@ -936,7 +936,31 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,181,182 injected JS bytes on Node 26.12.1 (component CSS
 // 2,021,944), +688 over the 2,180,494 row above. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_182;
+// Merging main b54f1def0d9b (including #21734 desktop turn headers and #21239
+// live shell group hints; main alone measures 2,181,167 injected JS bytes,
+// component CSS 2,024,776) with PR #21756's virtual-scroll transition and
+// offscreen row/table measurement hooks measures 2,183,547 injected JS bytes
+// on Node 22.23.4 (+2,380 over main; third-party inputs unchanged). Re-track
+// with the same 713 / 1,713 margins.
+// Compact MCP summaries and EN/ZH-CN copy (#21771) merged with 3e38189d6985
+// measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
+// CSS bytes). Keep the existing 713 / 1,713 margins.
+// Merging main f6af194a4619 (#21619 aux model control plane, #22007 turn
+// header tooltip, plus earlier #21783/#21939/#21860) onto the 3e38189d6985 row
+// measures 2,197,587 injected JS bytes on Node 26.12.1 (component CSS
+// 2,031,580). Re-track with the same 713 / 1,713 margins.
+// Chat noise modes (MessageList noise projection with transcript-stubbed filter
+// hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
+// Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
+// margins.
+// Mid-turn chart collapse exemption (#22330) merged with main 920db07830b6
+// measures 2,184,185 injected JS bytes on Node 24.24.0 (component CSS
+// 2,045,300); main alone measures 2,183,888, so the exemption adds 297. Its
+// fence scanner is guarded out of the transcript entry: the exported document
+// renders with renderMode="document", where charts are disabled and neither
+// collapse nor chat-noise filtering runs, so the scanner could never fire.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_185;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

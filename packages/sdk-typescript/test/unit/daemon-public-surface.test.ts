@@ -10,6 +10,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -1417,6 +1418,14 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
   >();
+  expectTypeOf<DaemonSessionPrActivity['changesRequestedBy']>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadAuthors']
+  >().toEqualTypeOf<
+    DaemonSessionPrUnresolvedReviewThreadAuthor[] | undefined
+  >();
 });
 
 it('exports model route health types from the published root entry', () => {
@@ -1457,4 +1466,24 @@ it('exports workspace PR discussion contracts from the root and daemon entries',
   expectTypeOf<Public.DaemonWorkspacePrDiscussionOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrDiscussionOptions>();
   expectTypeOf<Public.DaemonWorkspacePrCreateCommentRequest>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentRequest>();
   expectTypeOf<Public.DaemonWorkspacePrCreateCommentResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentResult>();
+});
+
+it('exports workspace PR file diff contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY).toBe(
+    'workspace_github_pr_file_diff',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY).toBe(
+    'workspace_github_pr_file_diff',
+  );
+  expect(Public.fetchWorkspaceGitHubPrFileDiff).toBe(
+    DaemonPublic.fetchWorkspaceGitHubPrFileDiff,
+  );
+  expect(Public.isDaemonGitHubPrFileDiffResponse).toBe(
+    DaemonPublic.isDaemonGitHubPrFileDiffResponse,
+  );
+  expectTypeOf<Public.DaemonGitHubPrFileStatus>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileStatus>();
+  expectTypeOf<Public.DaemonGitHubPrFileNoPatchReason>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileNoPatchReason>();
+  expectTypeOf<Public.DaemonGitHubPrFileDiff>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiff>();
+  expectTypeOf<Public.DaemonGitHubPrFileDiffResponse>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiffResponse>();
+  expectTypeOf<Public.DaemonWorkspacePrFileDiffOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrFileDiffOptions>();
 });

@@ -28,8 +28,10 @@ vi.mock('./index.js', () => ({
       de: 'German',
       ja: 'Japanese',
       ko: 'Korean',
+      'ko-kr': 'Korean',
       fr: 'French',
       es: 'Spanish',
+      'es-es': 'Spanish',
       ar: 'Arabic',
       'ar-sa': 'Arabic',
     };
@@ -126,6 +128,16 @@ describe('languageUtils', () => {
 
     it('should convert "ja" to "Japanese"', () => {
       expect(normalizeOutputLanguage('ja')).toBe('Japanese');
+    });
+
+    it('should convert "ko" and "ko-KR" to "Korean"', () => {
+      expect(normalizeOutputLanguage('ko')).toBe('Korean');
+      expect(normalizeOutputLanguage('ko-KR')).toBe('Korean');
+    });
+
+    it('should convert "es" and "es-ES" to "Spanish"', () => {
+      expect(normalizeOutputLanguage('es')).toBe('Spanish');
+      expect(normalizeOutputLanguage('es-ES')).toBe('Spanish');
     });
 
     it('should convert "ar" and "ar-SA" to "Arabic"', () => {
@@ -658,7 +670,7 @@ Always use formal tone.
       vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
     });
 
-    it('writes to config-bound path when available', () => {
+    it('preserves the bound project rule when updating the user preference', () => {
       const config = {
         getOutputLanguageFilePath: vi
           .fn()
@@ -669,7 +681,7 @@ Always use formal tone.
       writeOutputLanguageAndRegisterPath('Chinese', config);
 
       expect(fs.writeFileSync).toHaveBeenCalledWith(
-        '/proj/.qwen/output-language.md',
+        path.join('/mock/home/.qwen', 'output-language.md'),
         expect.stringContaining('Chinese'),
         'utf-8',
       );

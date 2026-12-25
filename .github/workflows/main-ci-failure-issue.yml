@@ -30,6 +30,8 @@ on:
       - 'SDK Python'
       - 'Qwen Code CI'
       - 'Desktop Checks'
+      - 'Qwen Live Host CI'
+      - 'pnpm Worktree Smoke'
       - 'tui-parity'
     types: ['completed']
     # PR approval runs can finish after merge and still need a failure report.
@@ -57,7 +59,7 @@ jobs:
       ((github.event.workflow_run.head_branch == 'main' &&
       (github.event.workflow_run.event == 'push' ||
       (github.event.workflow_run.event == 'schedule' &&
-      contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]'), github.event.workflow.name)))) ||
+      contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification","Qwen Live Host CI","pnpm Worktree Smoke"]'), github.event.workflow.name)))) ||
       (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow.name == 'SDK Java') ||
       (github.event.workflow.name == 'Managed Agent gate' &&
       github.event.workflow_run.conclusion == 'failure' &&
@@ -262,6 +264,7 @@ jobs:
           set -euo pipefail
           pr_number=''
           file_issue=false
+          lookup_error=false
           # An allow-list, not "main and not a PR event": an event admitted
           # to the job later defaults to the PR lookup, never to filing a
           # main-regression issue for an unmerged head.
@@ -279,6 +282,7 @@ jobs:
             # then latest 100 updated open PRs for an unindexed open fork PR).
             pr='{}'
             if [[ -n "${HEAD_SHA}" ]]; then
+              raw=''
               # shellcheck disable=SC2016
               if raw="$(
                 gh api graphql \
@@ -286,24 +290,35 @@ jobs:
                   -f query='query($q: String!) { search(query: $q, type: ISSUE, first: 50) { nodes { ... on PullRequest { number state mergedAt headRefOid baseRefName baseRepository { nameWithOwner } } } } }'
               )" && matched="$(
                 jq -c --arg sha "${HEAD_SHA}" --arg repo "${REPO}" \
-                  '(.data?.search?.nodes // []) | if type == "array" then map(select(type == "object" and .headRefOid == $sha and .baseRepository?.nameWithOwner == $repo and .baseRefName == "main" and (.state != "CLOSED" or .mergedAt != null)) | {number, merged_at: .mergedAt}) | .[0] // {} else {} end' <<< "${raw}"
+                  'if type == "object" and ((.errors // []) | length) == 0 and (.data?.search?.nodes | type) == "array" then .data.search.nodes | map(select(type == "object" and .headRefOid == $sha and .baseRepository?.nameWithOwner == $repo and .baseRefName == "main" and (.state != "CLOSED" or .mergedAt != null)) | {number, merged_at: .mergedAt}) | .[0] // {} else error("invalid graphql response") end' <<< "${raw}"
               )" && [[ -n "${matched}" ]]; then
                 pr="${matched}"
+              else
+                lookup_error=true
               fi
               pr_number="$(jq -r '.number // empty' <<< "${pr}")"
               if [[ -z "${pr_number}" ]]; then
                 for endpoint in \
                   "repos/${REPO}/commits/${HEAD_SHA}/pulls?per_page=100" \
                   "repos/${REPO}/pulls?state=open&sort=updated&direction=desc&per_page=100"; do
-                  if raw="$(gh api --method GET "${endpoint}")" && matched="$(
-                    jq -c --arg sha "${HEAD_SHA}" --arg repo "${REPO}" \
-                      'if type == "array" then map(select(type == "object" and .head?.sha == $sha and .base?.repo?.full_name == $repo and .base?.ref == "main" and (.state != "closed" or .merged_at != null)) | {number, merged_at}) | .[0] // {} else {} end' <<< "${raw}"
-                  )" && [[ -n "${matched}" ]]; then
-                    pr="${matched}"
-                    pr_number="$(jq -r '.number // empty' <<< "${pr}")"
-                    if [[ -n "${pr_number}" ]]; then
-                      break
+                  raw=''
+                  if raw="$(gh api --method GET "${endpoint}")"; then
+                    if matched="$(
+                      jq -c --arg sha "${HEAD_SHA}" --arg repo "${REPO}" \
+                        'if type == "array" then map(select(type == "object" and .head?.sha == $sha and .base?.repo?.full_name == $repo and .base?.ref == "main" and (.state != "closed" or .merged_at != null)) | {number, merged_at}) | .[0] // {} else error("expected array") end' <<< "${raw}"
+                    )" && [[ -n "${matched}" ]]; then
+                      pr="${matched}"
+                      pr_number="$(jq -r '.number // empty' <<< "${pr}")"
+                      if [[ -n "${pr_number}" ]]; then
+                        break
+                      fi
+                    else
+                      lookup_error=true
                     fi
+                  elif [[ "${endpoint}" == *'/commits/'*'/pulls?'* ]] && jq -e 'type == "object" and ((.message // "") | startswith("No commit found for SHA"))' <<< "${raw}" >/dev/null 2>&1; then
+                    :
+                  else
+                    lookup_error=true
                   fi
                 done
               fi
@@ -324,11 +339,15 @@ jobs:
               fi
             fi
           fi
-          if [[ -z "${pr_number}" && "${file_issue}" != 'true' ]]; then
-            echo "::warning::The admitted ${EVENT_NAME} run on ${HEAD_BRANCH} resolved to no PR and no issue; nothing will be reported."
-          fi
           echo "pr_number=${pr_number}" >> "${GITHUB_OUTPUT}"
           echo "file_issue=${file_issue}" >> "${GITHUB_OUTPUT}"
+          if [[ -z "${pr_number}" && "${file_issue}" != 'true' ]]; then
+            if [[ "${lookup_error}" == 'true' ]]; then
+              echo "::error::Could not resolve the PR destination for the admitted ${EVENT_NAME} run on ${HEAD_BRANCH}; nothing will be reported."
+              exit 1
+            fi
+            echo "::warning::The admitted ${EVENT_NAME} run on ${HEAD_BRANCH} resolved to no PR and no issue; nothing will be reported."
+          fi
 
       - name: 'Download failed job logs'
         id: 'download'

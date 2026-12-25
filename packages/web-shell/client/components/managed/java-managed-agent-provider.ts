@@ -138,6 +138,7 @@ export function createJavaManagedAgentProvider(
     request: {
       agentId: string;
       modelId?: string;
+      reasoningEffort?: import('./managed-agent-provider').ManagedReasoningEffort;
       memoryStoreId?: string;
       workspaceId: string;
       cwdRelative: string;
@@ -163,6 +164,9 @@ export function createJavaManagedAgentProvider(
           ? {}
           : { worktree: request.worktree }),
         ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
+        ...(request.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: request.reasoningEffort }),
         ...(request.memoryStoreId === undefined
           ? {}
           : { memoryStoreId: request.memoryStoreId }),
@@ -200,6 +204,29 @@ export function createJavaManagedAgentProvider(
   }
   let contentSearchUnsupported = false;
   return {
+    status: {
+      getSummary: (query, request) =>
+        client.getStatusSummary(query, request.signal),
+      queryUsage: (query, request) =>
+        client.queryStatusUsage(query, request.signal),
+      queryPerformance: (query, request) =>
+        client.queryStatusPerformance(query, request.signal),
+      querySessions: (query, request) =>
+        client.queryStatusSessions(query, request.signal),
+      queryIncidents: (query, request) =>
+        client.queryStatusIncidents(query, request.signal),
+      retryChannelDeliveries: (request, command) =>
+        client.retryStatusChannelDeliveries(
+          {
+            channelId: request.channelId,
+            ...(request.deliveryIds === undefined
+              ? {}
+              : { deliveryIds: request.deliveryIds }),
+            idempotencyKey: command.idempotencyKey,
+          },
+          command.signal,
+        ),
+    },
     sideQueries: {
       context: (sessionId, options) =>
         client.sideQueryContext(sessionId, options.signal),
@@ -738,6 +765,24 @@ export function createJavaManagedAgentProvider(
         };
       },
     },
+    modelHealth: {
+      async query(request, options) {
+        const snapshot = await client.queryModelHealth(
+          request,
+          options?.signal,
+        );
+        if (
+          snapshot.v !== 1 ||
+          typeof snapshot.generatedAt !== 'number' ||
+          typeof snapshot.windowMs !== 'number' ||
+          typeof snapshot.activeSessionWindowMs !== 'number' ||
+          !Array.isArray(snapshot.routes)
+        ) {
+          throw new Error('Invalid Managed model health snapshot');
+        }
+        return snapshot;
+      },
+    },
     modelChange: {
       async queryOptions(sessionId, request) {
         const result = await client.getSessionModels(sessionId, request.signal);
@@ -745,12 +790,21 @@ export function createJavaManagedAgentProvider(
         if (
           !selection ||
           typeof result.supported !== 'boolean' ||
+          (result.reasoningEffortSupported !== undefined &&
+            typeof result.reasoningEffortSupported !== 'boolean') ||
           !Array.isArray(result.models) ||
           result.models.some(
             (item) =>
               !modelId(item.modelId) ||
               typeof item.label !== 'string' ||
-              !item.label.trim(),
+              !item.label.trim() ||
+              (item.reasoningEfforts !== undefined &&
+                (!Array.isArray(item.reasoningEfforts) ||
+                  item.reasoningEfforts.some(
+                    (effort) => !reasoningEffort(effort),
+                  ) ||
+                  new Set(item.reasoningEfforts).size !==
+                    item.reasoningEfforts.length)),
           ) ||
           new Set(result.models.map((item) => item.modelId)).size !==
             result.models.length
@@ -758,10 +812,14 @@ export function createJavaManagedAgentProvider(
           throw new Error('Invalid Session model options');
         return {
           supported: result.supported,
+          ...(result.reasoningEffortSupported !== undefined
+            ? { reasoningEffortSupported: result.reasoningEffortSupported }
+            : {}),
           modelSelection: selection,
-          models: result.models.map(({ modelId, label }) => ({
+          models: result.models.map(({ modelId, label, reasoningEfforts }) => ({
             modelId,
             label,
+            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
           })),
         };
       },
@@ -780,6 +838,7 @@ export function createJavaManagedAgentProvider(
           result.sessionId !== sessionId ||
           !selection ||
           selection.modelId !== request.modelId ||
+          selection.reasoningEffort !== request.reasoningEffort ||
           selection.revision <= request.expectedRevision ||
           typeof result.replayed !== 'boolean'
         )
@@ -1051,6 +1110,7 @@ export function createJavaManagedAgentProvider(
               {
                 agentId,
                 modelId,
+                reasoningEffort,
                 memoryStoreId,
                 workspaceId,
                 cwdRelative,
@@ -1066,6 +1126,7 @@ export function createJavaManagedAgentProvider(
                 {
                   agentId,
                   modelId,
+                  reasoningEffort,
                   memoryStoreId,
                   workspaceId,
                   cwdRelative,
@@ -1119,27 +1180,68 @@ export function createJavaManagedAgentProvider(
     },
     async searchSessions(request) {
       const fallbackToTitleList = async () => {
-        const page = await client.listSessions(
-          {
-            limit: request.limit,
-            archiveState: request.archiveState,
-            titleQuery: request.query,
-          },
-          request.signal,
-        );
-        const filtered = request.unassignedOnly
-          ? page.data.filter((row) => !row.workspace?.workspaceId)
-          : request.workspaceId
-            ? page.data.filter(
-                (row) => row.workspace?.workspaceId === request.workspaceId,
-              )
-            : page.data;
+        const limit = request.limit ?? 20;
+        const scoped = Boolean(request.unassignedOnly || request.workspaceId);
+        const maxPages = scoped ? 5 : 1;
+        const matchesScope = (row: JavaAgentSession) =>
+          request.unassignedOnly
+            ? !row.workspace?.workspaceId
+            : request.workspaceId
+              ? row.workspace?.workspaceId === request.workspaceId
+              : true;
+
+        const filtered: JavaAgentSession[] = [];
+        const seenIds = new Set<string>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        let pagesFetched = 0;
+        let hasMoreUnscanned = false;
+
+        while (pagesFetched < maxPages) {
+          const page = await client.listSessions(
+            {
+              cursor,
+              limit,
+              archiveState: request.archiveState,
+              titleQuery: request.query,
+            },
+            request.signal,
+          );
+          pagesFetched += 1;
+          let overflowedLimit = false;
+          for (const row of page.data) {
+            if (!matchesScope(row) || seenIds.has(row.sessionId)) continue;
+            if (filtered.length >= limit) {
+              overflowedLimit = true;
+              break;
+            }
+            seenIds.add(row.sessionId);
+            filtered.push(row);
+          }
+          const nextCursor = page.nextCursor ?? undefined;
+          if (overflowedLimit) {
+            hasMoreUnscanned = true;
+            break;
+          }
+          if (!nextCursor) {
+            hasMoreUnscanned = false;
+            break;
+          }
+          if (seenCursors.has(nextCursor) || filtered.length >= limit) {
+            hasMoreUnscanned = true;
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+          hasMoreUnscanned = true;
+        }
+
         return {
           hits: filtered.map((row) => ({
             session: toSessionSummary(row),
             match: { field: 'title' as const },
           })),
-          truncated: Boolean(page.nextCursor),
+          truncated: hasMoreUnscanned,
         };
       };
       if (contentSearchUnsupported) return fallbackToTitleList();
@@ -1461,6 +1563,20 @@ function modelId(value: unknown): value is string {
   );
 }
 
+const REASONING_EFFORTS = new Set<string>([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+function reasoningEffort(
+  value: unknown,
+): value is 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
+  return typeof value === 'string' && REASONING_EFFORTS.has(value);
+}
+
 function modelSelection(value: unknown): ManagedModelSelection | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const data = value as Record<string, unknown>;
@@ -1468,12 +1584,18 @@ function modelSelection(value: unknown): ManagedModelSelection | undefined {
     !Number.isSafeInteger(data['revision']) ||
     Number(data['revision']) < 0 ||
     (data['modelId'] !== undefined && !modelId(data['modelId'])) ||
-    (Number(data['revision']) > 0 && data['modelId'] === undefined)
+    (Number(data['revision']) > 0 && data['modelId'] === undefined) ||
+    (data['reasoningEffort'] !== undefined &&
+      (!reasoningEffort(data['reasoningEffort']) ||
+        data['modelId'] === undefined))
   )
     return undefined;
   return {
     revision: Number(data['revision']),
     ...(modelId(data['modelId']) ? { modelId: data['modelId'] } : {}),
+    ...(reasoningEffort(data['reasoningEffort'])
+      ? { reasoningEffort: data['reasoningEffort'] }
+      : {}),
   };
 }
 
