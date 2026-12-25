@@ -652,6 +652,8 @@ export interface CapabilitiesEnvelope {
   shell?: 'bash' | 'powershell' | 'cmd';
   /** Process-wide live-state polling interval in milliseconds; older daemons omit it. */
   sessionLiveStatePollIntervalMs?: number;
+  /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
+  sessionCloseRequireIdle?: true;
   mode: ServeMode;
   features: string[];
   /**

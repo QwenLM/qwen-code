@@ -245,11 +245,10 @@ independently via `server.replicas` and `harness.replicas`.
   60-second leases lapse. The first reply of a Turn is not requested again if
   the Session has Hooks or MCP servers. With MCP servers alone the Turn ends
   with the partial reply and the stop reason `harness_interruption`. With Hooks
-  it stops as `recovery_blocked` and the Session takes no further messages:
-  cancelling the Turn is accepted but does not finish yet. Raise the setting if
-  Turns often run longer than 45 seconds. Stopping Pods then keep their memory
-  for longer, and a node drain or an autoscaler may still enforce a shorter
-  limit of its own.
+  it stops as `recovery_blocked` and the Session takes no further messages
+  until the Turn is cancelled. Raise the setting if Turns often run longer than
+  45 seconds. Stopping Pods then keep their memory for longer, and a node drain
+  or an autoscaler may still enforce a shorter limit of its own.
 - **Internal CA rotation**: server Pods hot-reload `tls.crt`/`tls.key` in place
   via Spring Boot's SSL bundle file watcher (`reload-on-update=true`). Because
   Node.js reads `NODE_EXTRA_CA_CERTS` at process start, rotating the internal CA

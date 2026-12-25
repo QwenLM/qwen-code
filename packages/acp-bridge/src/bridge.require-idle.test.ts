@@ -50,3 +50,32 @@ it.each(['unsupported', 'unknown', 'active', 'late hold'] as const)(
     }
   },
 );
+
+it('treats a reported running monitor hold as active for idle-only close', async () => {
+  const handle = makeChannel({
+    initializeImpl: () => activeWorkInitializeResponse(),
+    extMethodImpl: async (method) =>
+      method === SERVE_CONTROL_EXT_METHODS.sessionClose
+        ? { closed: false, holds: [] }
+        : {},
+  });
+  const bridge = makeBridge({ channelFactory: async () => handle.channel });
+  try {
+    const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId,
+        holds: [{ category: 'monitor', id: 'mon-running' }],
+      },
+    ]);
+    await expect(
+      bridge.closeSession(sessionId, undefined, { requireIdle: true }),
+    ).rejects.toMatchObject({
+      name: 'SessionBusyError',
+      message: expect.stringContaining('(state: active)'),
+    });
+    expect(bridge.sessionCount).toBe(1);
+  } finally {
+    await bridge.shutdown();
+  }
+});
