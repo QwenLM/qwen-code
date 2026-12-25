@@ -1,6 +1,9 @@
 server:
   image: ''
   replicas: 1
+  # Let a Turn that waits for an approval or an answer leave its Harness Pod
+  # until the user responds; see the README.
+  actionParking: false
   resources:
     requests:
       cpu: '250m'

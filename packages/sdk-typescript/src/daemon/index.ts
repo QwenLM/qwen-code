@@ -1361,8 +1361,10 @@ export {
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
 } from './capabilities.js';
 export {
@@ -1424,19 +1426,35 @@ export {
   type DaemonWorkspacePrSelectorOptions,
 } from './workspace-pr-decision.js';
 export {
+  DAEMON_GITHUB_PR_REACTION_CONTENTS,
   isDaemonGitHubPrDiscussionResponse,
   isDaemonWorkspacePrCreateCommentResult,
+  isDaemonWorkspacePrReactionResult,
+  isDaemonWorkspacePrReviewThreadReplyResult,
+  isDaemonWorkspacePrReviewThreadResolutionResult,
   type DaemonGitHubPrDiscussion,
   type DaemonGitHubPrDiscussionComment,
   type DaemonGitHubPrDiscussionResponse,
+  type DaemonGitHubPrReactionContent,
+  type DaemonGitHubPrReactionGroup,
   type DaemonGitHubPrReviewThread,
   type DaemonGitHubPrReviewThreadComment,
   type DaemonWorkspacePrCreateCommentRequest,
   type DaemonWorkspacePrCreateCommentResult,
+  type DaemonWorkspacePrReactionAction,
+  type DaemonWorkspacePrReactionRequest,
+  type DaemonWorkspacePrReactionResult,
+  type DaemonWorkspacePrReviewThreadReplyRequest,
+  type DaemonWorkspacePrReviewThreadReplyResult,
+  type DaemonWorkspacePrReviewThreadResolutionRequest,
+  type DaemonWorkspacePrReviewThreadResolutionResult,
 } from './workspace-pr-discussion-types.js';
 export {
   createWorkspaceGitHubPrComment,
   fetchWorkspaceGitHubPrDiscussion,
+  replyToWorkspaceGitHubPrReviewThread,
+  setWorkspaceGitHubPrReaction,
+  setWorkspaceGitHubPrReviewThreadResolution,
   type DaemonWorkspacePrDiscussionOptions,
 } from './workspace-pr-discussion.js';
 export {
@@ -1450,6 +1468,25 @@ export {
   fetchWorkspaceGitHubPrFileDiff,
   type DaemonWorkspacePrFileDiffOptions,
 } from './workspace-pr-file-diff.js';
+export {
+  isDaemonGitHubPrReviewGuide,
+  isDaemonGitHubPrReviewGuideResponse,
+  type DaemonGitHubPrReviewGuide,
+  type DaemonGitHubPrReviewGuideFileRef,
+  type DaemonGitHubPrReviewGuideFileStatus,
+  type DaemonGitHubPrReviewGuideLookClosely,
+  type DaemonGitHubPrReviewGuideLookCloselyKind,
+  type DaemonGitHubPrReviewGuideMechanicalFile,
+  type DaemonGitHubPrReviewGuideResponse,
+  type DaemonGitHubPrReviewGuideStatus,
+  type DaemonGitHubPrReviewGuideStop,
+} from './workspace-pr-review-guide-types.js';
+export {
+  fetchWorkspaceGitHubPrReviewGuide,
+  generateWorkspaceGitHubPrReviewGuide,
+  type DaemonWorkspacePrReviewGuideFetchOptions,
+  type DaemonWorkspacePrReviewGuideGenerateOptions,
+} from './workspace-pr-review-guide.js';
 export {
   isDaemonWorkspacePrFileViewedResult,
   setWorkspaceGitHubPrFileViewed,
