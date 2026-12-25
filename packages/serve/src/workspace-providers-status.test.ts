@@ -218,6 +218,37 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     },
   );
 
+  it('does not restore a model default after an unsupported selection was dropped', async () => {
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'alias', reasoningEffort: 'max' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'alias',
+            baseUrl: 'https://example.test/v1',
+            capabilities: {
+              reasoning: {
+                thinking: true,
+                disableField: 'enable_thinking',
+                efforts: ['low', 'high'],
+                defaultEffort: 'high',
+              },
+            },
+          },
+        ],
+      },
+    });
+    const row = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_API_KEY: 'test' },
+    ).find((row) => row.isCurrent);
+    expect(row?.resolveReasoning(undefined, 'max')).toEqual({ enabled: true });
+    expect(row?.resolveReasoning(undefined, undefined)?.effort).toBe('high');
+  });
+
   it('filters preference rows to the enforced authentication type', async () => {
     await writeUserSettings({
       $version: 4,
@@ -557,6 +588,11 @@ describe('createWorkspaceProvidersStatusProvider', () => {
             name: 'Anthropic',
             baseUrl: 'https://api.deepseek.com/anthropic',
           },
+          {
+            id: 'deepseek-v4-pro',
+            name: 'NativeAnthropic',
+            baseUrl: 'https://api.anthropic.com',
+          },
         ],
       },
     });
@@ -594,7 +630,79 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     ]);
     expect(
       models.find((model) => model.name === 'Anthropic')?.configOptions,
+    ).toMatchObject([
+      {
+        currentValue: 'low',
+        options: [
+          { value: 'none' },
+          { value: 'low' },
+          { value: 'high' },
+          { value: 'max' },
+        ],
+      },
+    ]);
+    expect(
+      models.find((model) => model.name === 'NativeAnthropic')?.configOptions,
     ).toBeUndefined();
+  });
+
+  it('projects DeepSeek controls for vendor-prefixed Anthropic proxies without leaking xhigh', async () => {
+    const provider = createWorkspaceProvidersStatusProvider({ env: {} });
+    const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
+    const prefKey = getModelPreferenceKey(
+      'anthropic',
+      'DeepSeek/deepseek-v4.1-flash',
+      idealab,
+    );
+    const writeRoute = (preferences?: Record<string, unknown>) =>
+      writeUserSettings({
+        security: { auth: { selectedType: 'anthropic' } },
+        model: {
+          name: 'DeepSeek/deepseek-v4.1-flash',
+          baseUrl: idealab,
+          reasoningEffort: 'xhigh',
+          ...(preferences ? { preferences } : {}),
+        },
+        modelProviders: {
+          anthropic: [
+            {
+              id: 'DeepSeek/deepseek-v4.1-flash',
+              name: '[IdeaLab] DeepSeek/deepseek-v4.1-flash',
+              baseUrl: idealab,
+            },
+          ],
+        },
+      });
+    const findOption = async () =>
+      (await provider(workspace, false)).providers
+        .flatMap((entry) => entry.models)
+        .find(
+          (entry) => entry.name === '[IdeaLab] DeepSeek/deepseek-v4.1-flash',
+        )?.configOptions;
+
+    await writeRoute();
+    expect(await findOption()).toMatchObject([
+      {
+        id: 'reasoning_effort',
+        currentValue: 'high',
+        options: [
+          { value: 'none' },
+          { value: 'low' },
+          { value: 'high' },
+          { value: 'max' },
+        ],
+      },
+    ]);
+
+    await writeRoute({ [prefKey]: { reasoning: { effort: 'max' } } });
+    expect(await findOption()).toMatchObject([
+      { id: 'reasoning_effort', currentValue: 'max' },
+    ]);
+
+    await writeRoute({ [prefKey]: { reasoning: { enabled: false } } });
+    expect(await findOption()).toMatchObject([
+      { id: 'reasoning_effort', currentValue: 'none' },
+    ]);
   });
 
   it('projects tiered Qwen controls for duplicate model routes', async () => {

@@ -84,6 +84,7 @@ import {
   type HostedRuntimeOwnership,
   liftRecoveryBlock,
   releaseIsSatisfied,
+  sessionReloadStableOwnerIds,
 } from './runtime-ownership.js';
 import {
   describeManagedError,
@@ -532,6 +533,10 @@ export function registerHostedTakeoverRoutes({
                 clientFiles: session.clientFiles,
                 skills: session.skills,
                 skillGrants: await refreshHostedSkillGrants(session),
+                restorePackages: async () =>
+                  session.extensions?.restoreRuntime(() =>
+                    session.hooks?.workerRestarted(),
+                  ),
                 extensionConfig: session.extensionBundle
                   ? {
                       revision: session.extensionBundle.configRevision,
@@ -1131,10 +1136,11 @@ export function registerHostedTakeoverRoutes({
     if (session.mcpClosing) return error(res, 409, 'hosted_session_closing');
     if (session.mcpBusy || session.mcpRecovering)
       return error(res, 409, 'hosted_mcp_operation_active');
-    if (session.hooks) return error(res, 409, 'hosted_hook_recovery_required');
     const request = recoveryRequest(req);
     if (!request) return error(res, 400, 'invalid_managed_runtime_recovery');
     const { promptId, checkpointId, activationId } = request;
+    if (session.hooks && session.recoveryCancelPromptId !== promptId)
+      return error(res, 409, 'hosted_hook_recovery_required');
     if (session.blocked && session.recoveryCancelPromptId !== promptId) {
       // A retry-inviting refusal: keep an adopted lease owed with the
       // still-READY identity — the next takeover re-acquires it
@@ -1492,7 +1498,11 @@ export function registerHostedTakeoverRoutes({
         const handedBack =
           releaseBroker === undefined ||
           (session.mcp &&
-            releaseBroker.runtimeSessionId !== hostedRuntimeSessionId(promptId))
+            releaseBroker.runtimeSessionId !==
+              hostedRuntimeSessionId(promptId)) ||
+          sessionReloadStableOwnerIds(session).has(
+            releaseBroker.runtimeSessionId,
+          )
             ? false
             : await releaseBroker.release().then(
                 () => true,

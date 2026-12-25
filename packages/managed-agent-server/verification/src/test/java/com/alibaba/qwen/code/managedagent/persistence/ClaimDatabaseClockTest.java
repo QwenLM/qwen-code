@@ -1,11 +1,17 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository.ChannelDelivery;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.PendingChild;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -15,6 +21,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 // Java instances whose clocks disagree by ten minutes share one database. The time a caller passes
 // only stamps rows: who holds a claim, and when a retry is due, follow the database clock.
@@ -161,6 +168,77 @@ class ClaimDatabaseClockTest {
         jdbc.update("UPDATE ma_schedule SET lease_until = lease_until - ?", LEASE + 1);
         assertThat(store.findArmed(10)).hasSize(1);
         assertThat(store.claim("tenant", "schedule", "b", LEASE, behind)).isGreaterThan(fence);
+    }
+
+    // The next two stores take no time from their caller, so here the database clock is the one that is off.
+    @ParameterizedTest
+    @ValueSource(longs = {-600, 600})
+    void sessionWorktreeClaimsFollowTheDatabaseClock(long skewSeconds) throws Exception {
+        shiftDatabaseClock(skewSeconds);
+        localStorage();
+        var plan = new Plan("tenant", "workspace", 1, "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1,
+                "/root", "root", ".", ".", ".git", "common", null, "commit", "worktree", "worktree", "worktree", "branch");
+        jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
+                + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'session', 'workspace', 'storage', 'physical', 'worktree', 'actor', 'PREPARING', 1,"
+                + " ?, 'worktree', 0, 0)", new ObjectMapper().writeValueAsString(plan));
+        new WorkspaceOperations(jdbc, "tenant").create(WorkspaceOperations.Kind.SESSION_WORKTREE, "worktree",
+                WorkspaceOperations.values("session_id", "session", "state", "PREPARING", "phase", "PREPARING",
+                        "delivery_state", "PENDING"));
+        var store = new JdbcSessionWorktreeStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc),
+                mock(WorkspaceStorageGuard.class));
+
+        assertThat(store.due()).hasSize(1);
+        var held = store.claim(store.due().getFirst(), "a", LEASE);
+        assertThat(claimLeft()).isBetween(LEASE - 5_000, LEASE);
+        assertThat(store.due()).isEmpty();
+        assertThat(store.claim(held, "b", LEASE)).isNull();
+
+        elapse("ma_operation", LEASE - 10_000);
+        assertThat(store.renew(held, "a", LEASE)).isTrue();
+        assertThat(claimLeft()).isBetween(LEASE - 5_000, LEASE);
+        elapse("ma_operation", LEASE + 1);
+        assertThat(store.renew(held, "a", LEASE)).isFalse();
+        assertThat(store.due()).hasSize(1);
+        var taken = store.claim(held, "b", LEASE);
+        assertThat(taken).isNotNull();
+
+        store.retry(taken, "b", "busy");
+        assertThat(store.due()).isEmpty();
+        elapse("ma_operation", 1_000);
+        assertThat(store.due()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-600, 600})
+    void channelClaimsExpireByTheDatabaseClock(long skewSeconds) {
+        shiftDatabaseClock(skewSeconds);
+        new JdbcChannelDeliveryRepository(jdbc).findOrCreate(
+                new ChannelDelivery("tenant", "channel", "delivery", "segment", 0, "planned", null, 0, 0, 1));
+        var store = new JdbcChannelInstanceStore(jdbc);
+
+        store.claim("tenant", "channel", "delivery", "session");
+        assertThat(store.findExpiredClaims(LEASE, 10)).isEmpty();
+        jdbc.update("UPDATE ma_delivery SET claimed_at = claimed_at - ?", LEASE + 1);
+        assertThat(store.findExpiredClaims(LEASE, 10)).hasSize(1);
+        store.touchClaim("tenant", "channel", "delivery");
+        assertThat(store.findExpiredClaims(LEASE, 10)).isEmpty();
+    }
+
+    private void shiftDatabaseClock(long seconds) {
+        jdbc.execute("SET BUILTIN_ALIAS_OVERRIDE TRUE");
+        // Derive seconds from H2's statement timestamp (cast to scale 6 like CURRENT_TIMESTAMP(6))
+        // so SQL_NOW cannot tear across a whole-second boundary against System.currentTimeMillis().
+        jdbc.execute("CREATE ALIAS UNIX_TIMESTAMP AS 'long now(java.sql.Connection conn) {"
+                + " org.h2.jdbc.JdbcConnection h2 = (org.h2.jdbc.JdbcConnection) conn;"
+                + " org.h2.value.Value ts = h2.currentTimestamp().castTo("
+                + "org.h2.value.TypeInfo.getTypeInfo(org.h2.value.Value.TIMESTAMP_TZ, 0L, 6, null), h2);"
+                + " return org.h2.util.JSR310Utils.valueToInstant(ts, h2).getEpochSecond() + "
+                + seconds + "; }'");
+    }
+
+    private long claimLeft() {
+        return jdbc.queryForObject("SELECT claim_until - (" + ManagedSchemaTime.SQL_NOW + ") FROM ma_operation", Long.class);
     }
 
     // Ages every deadline as if that much database time had passed.

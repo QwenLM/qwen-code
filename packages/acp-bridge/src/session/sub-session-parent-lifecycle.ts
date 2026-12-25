@@ -15,6 +15,7 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
+import { requestChild } from '../channel/request-child.js';
 import { WORKSPACE_SEND_SOURCE_TYPE } from './session-source.js';
 
 export const MAX_CLOSED_PARENT_SESSIONS = 1024;
@@ -214,18 +215,20 @@ export async function persistSubSessionParentLink(
     try {
       const parentResult = await args.raceLongLived(
         args.withTimeout(
-          args.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionParent, {
-            sessionId: args.sessionId,
-            parentSessionId: args.parentSessionId,
-          }),
+          requestChild(
+            args.connection,
+            SERVE_CONTROL_EXT_METHODS.sessionParent,
+            {
+              sessionId: args.sessionId,
+              parentSessionId: args.parentSessionId,
+            },
+          ),
           remaining,
           'sessionParent',
         ),
         args.transportClosedReject,
       );
-      persisted =
-        (parentResult as { persisted?: boolean } | undefined)?.persisted ===
-        true;
+      persisted = parentResult?.persisted === true;
       break;
     } catch (err) {
       lastParentErr = err instanceof Error ? err.message : String(err);

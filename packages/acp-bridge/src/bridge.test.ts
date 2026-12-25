@@ -119,8 +119,6 @@ import {
   MID_TURN_QUEUE_DRAIN_METHOD,
   PROMPT_CANCEL_METHOD,
   PROMPT_CANCEL_REASON_META_KEY,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   ACTIVE_WORK_CLOSE_RETRY_BASE_MS,
   ACTIVE_WORK_CLOSE_RETRY_CEILING_MS,
   activeWorkCloseRetryDelayMs,
@@ -3206,6 +3204,17 @@ describe('createAcpSessionBridge', () => {
         },
       });
 
+      const output = {
+        language: 'zh',
+        syncOutputLanguage: true,
+        scope: 'workspace',
+        outputOnly: true,
+      } as const;
+      await bridge.setUserLanguage(output);
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.userLanguage,
+        params: output,
+      });
       await bridge.shutdown();
     });
   });
@@ -18058,104 +18067,7 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
-    it('clears the Guard wait owner when a queued prompt is promoted', async () => {
-      let resolveFirst!: () => void;
-      const firstDone = new Promise<void>((resolve) => {
-        resolveFirst = resolve;
-      });
-      let resolveSecond!: () => void;
-      const secondDone = new Promise<void>((resolve) => {
-        resolveSecond = resolve;
-      });
-      const handle = makeChannel({
-        promptImpl: async (req: PromptRequest) => {
-          const text = (req.prompt[0] as { text?: string }).text;
-          if (text === 'first') await firstDone;
-          if (text === 'second') await secondDone;
-          return { stopReason: 'end_turn' } as PromptResponse;
-        },
-      });
-      const bridge = makeBridge({
-        channelFactory: async () => handle.channel,
-      });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-
-      const first = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'first' }],
-        },
-        undefined,
-        { promptId: 'promotion-owner' },
-      );
-      const second = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'second' }],
-        },
-        undefined,
-        { promptId: 'promoted-prompt' },
-      );
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toMatchObject([
-          { promptId: 'promotion-owner', state: 'running' },
-          { promptId: 'promoted-prompt', state: 'queued' },
-        ]);
-      });
-      await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          {
-            sessionId: session.sessionId,
-            promptId: 'promotion-owner',
-          },
-        ),
-      ).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
-
-      resolveFirst();
-      await first;
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toMatchObject([
-          { promptId: 'promoted-prompt', state: 'running' },
-        ]);
-      });
-
-      const third = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'third' }],
-        },
-        undefined,
-        { promptId: 'removed-after-promotion' },
-      );
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(2);
-      });
-      expect(
-        bridge.removePendingPrompt(
-          session.sessionId,
-          'removed-after-promotion',
-        ),
-      ).toEqual({ removed: true });
-      expect(
-        handle.agent.extMethodCalls.some(
-          (call) => call.method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-        ),
-      ).toBe(false);
-
-      resolveSecond();
-      await second;
-      await expect(third).rejects.toBeDefined();
-      await bridge.shutdown();
-    });
-
-    it('publishes a terminal and releases the Guard when queued dispatch expires', async () => {
+    it('publishes a terminal when queued dispatch expires', async () => {
       let releaseFirst!: () => void;
       const firstDone = new Promise<void>((resolve) => {
         releaseFirst = resolve;
@@ -18187,15 +18099,6 @@ describe('createAcpSessionBridge', () => {
         undefined,
         { promptId: 'queued', dispatchSignal: dispatch.signal },
       );
-      const claim = () =>
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          { sessionId, promptId: 'running' },
-        );
-      await expect(claim()).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
 
       const timeout = new DOMException('Dispatch timed out', 'TimeoutError');
       dispatch.abort(timeout);
@@ -18208,16 +18111,6 @@ describe('createAcpSessionBridge', () => {
         state: 'error',
         error: { message: timeout.message },
       });
-      await vi.waitFor(() => {
-        expect(handle.agent.extMethodCalls).toContainEqual({
-          method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-          params: { sessionId, promptId: 'running' },
-        });
-      });
-      await expect(claim()).resolves.toEqual({
-        claimed: true,
-        hasQueuedPrompt: false,
-      });
       releaseFirst();
       await expect(first).resolves.toEqual({ stopReason: 'end_turn' });
       await expect(second).rejects.toBe(timeout);
@@ -18226,7 +18119,7 @@ describe('createAcpSessionBridge', () => {
     });
 
     it.each(['dispatch guard', 'ACP rejection'] as const)(
-      'releases the Guard wait owner when a promoted prompt fails at %s',
+      'settles a promoted prompt that fails at %s',
       async (failure) => {
         let releaseFirst!: () => void;
         const firstDone = new Promise<void>((resolve) => {
@@ -18275,23 +18168,13 @@ describe('createAcpSessionBridge', () => {
           },
         );
         void second.catch(() => {});
-        await expect(
-          handle.agentConnection.extMethod(
-            TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-            { sessionId, promptId: 'running' },
-          ),
-        ).resolves.toEqual({ claimed: false, hasQueuedPrompt: true });
 
         releaseFirst();
         await first;
         await expect(second).rejects.toThrow(refusal);
         await vi.waitFor(() => {
-          expect(handle.agent.extMethodCalls).toContainEqual({
-            method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-            params: { sessionId, promptId: 'running' },
-          });
+          expect(bridge.getPendingPrompts(sessionId)).toEqual([]);
         });
-        expect(bridge.getPendingPrompts(sessionId)).toEqual([]);
         expect(handle.agent.promptCalls).toHaveLength(
           failure === 'dispatch guard' ? 1 : 2,
         );
@@ -18310,12 +18193,6 @@ describe('createAcpSessionBridge', () => {
             await firstDone;
           }
           return { stopReason: 'end_turn' } as PromptResponse;
-        },
-        extMethodImpl: async (method) => {
-          if (method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD) {
-            throw new Error('release failed');
-          }
-          return {};
         },
       });
       const bridge = makeBridge({
@@ -18355,52 +18232,10 @@ describe('createAcpSessionBridge', () => {
       const queuedId = pending[1]?.promptId;
       expect(queuedId).toBe('prompt-removed');
 
-      await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          {
-            sessionId: session.sessionId,
-            promptId: 'prompt-running',
-          },
-        ),
-      ).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
-      await expect(
-        handle.agentConnection.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
-          sessionId: session.sessionId,
-          todoStopGuardWatchQueuedPrompt: true,
-        }),
-      ).resolves.toMatchObject({ hasQueuedPrompt: true });
-
-      const stderrSpy = vi
-        .spyOn(process.stderr, 'write')
-        .mockImplementation(() => true);
-      try {
-        const result = bridge.removePendingPrompt(session.sessionId, queuedId!);
-        expect(result.removed).toBe(true);
-        expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
-        expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(1);
-        await vi.waitFor(() => {
-          expect(handle.agent.extMethodCalls).toContainEqual({
-            method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-            params: {
-              sessionId: session.sessionId,
-              promptId: 'prompt-running',
-            },
-          });
-        });
-        await vi.waitFor(() => {
-          expect(stderrSpy).toHaveBeenCalledWith(
-            expect.stringContaining(
-              'Todo Stop Guard queued-prompt release failed',
-            ),
-          );
-        });
-      } finally {
-        stderrSpy.mockRestore();
-      }
+      const result = bridge.removePendingPrompt(session.sessionId, queuedId!);
+      expect(result.removed).toBe(true);
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
+      expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(1);
 
       const again = bridge.removePendingPrompt(
         session.sessionId,
@@ -20305,22 +20140,12 @@ describe('createAcpSessionBridge', () => {
     });
 
     it('publishes a deadline turn_error, unlocks the FIFO, and clears active state when the agent wedges (DAEMON-003)', async () => {
-      let markFollowupStarted!: () => void;
-      const followupStarted = new Promise<void>((resolve) => {
-        markFollowupStarted = resolve;
-      });
-      let releaseFollowup!: () => void;
-      const followupGate = new Promise<void>((resolve) => {
-        releaseFollowup = resolve;
-      });
       const handle = makeChannel({
         promptImpl: async (request) => {
           const text = (request.prompt[0] as { text?: string }).text;
           if (text === 'wedge') {
             return new Promise<PromptResponse>(() => {});
           }
-          markFollowupStarted();
-          await followupGate;
           return { stopReason: 'end_turn' };
         },
         cancelImpl: () => new Promise<void>(() => {}),
@@ -20359,27 +20184,17 @@ describe('createAcpSessionBridge', () => {
         expect(handle.agent.cancelCalls.length).toBeGreaterThan(0);
       });
       // FIFO released: a follow-up prompt dispatches and completes.
-      const followup = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'after the wedge' }],
-        },
-        undefined,
-        { promptId: 'prompt-after' },
-      );
-      await followupStarted;
       await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
+        bridge.sendPrompt(
+          session.sessionId,
           {
             sessionId: session.sessionId,
-            promptId: 'prompt-wedged',
+            prompt: [{ type: 'text', text: 'after the wedge' }],
           },
+          undefined,
+          { promptId: 'prompt-after' },
         ),
-      ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-      releaseFollowup();
-      await expect(followup).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toEqual({ stopReason: 'end_turn' });
       expect(terminalsFor(events, 'prompt-wedged')).toHaveLength(1);
       await vi.waitFor(() => {
         expect(terminalsFor(events, 'prompt-after')).toHaveLength(1);

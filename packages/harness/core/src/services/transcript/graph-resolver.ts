@@ -205,28 +205,6 @@ export function resolveTranscriptChain(
   );
 }
 
-/**
- * Resolves the complete historical chain for the active branch.
- *
- * Runtime traversal restarts at a Compact Boundary. Historical traversal
- * follows its `logicalParentUuid` to the pre-compact ancestor. Both views
- * otherwise share leaf selection and compatibility repair behavior.
- */
-export function resolveHistoricalTranscriptChain(
-  graph: TranscriptGraphView,
-  leafUuid?: string | null,
-  policy: LeafSelectionPolicy = DEFAULT_RESUME_LEAF_POLICY,
-): ResolvedTranscriptChain {
-  return drainTranscriptSteps(
-    resolveTranscriptChainWithParentModeSteps(
-      graph,
-      leafUuid,
-      policy,
-      'historical',
-    ),
-  );
-}
-
 function* resolveTranscriptChainWithParentModeSteps(
   graph: TranscriptGraphView,
   leafUuid: string | null | undefined,
@@ -632,23 +610,6 @@ function compareByTimestampThenFileOrder(
   return (
     (orderByUuid.get(left.uuid) ?? Number.MAX_SAFE_INTEGER) -
     (orderByUuid.get(right.uuid) ?? Number.MAX_SAFE_INTEGER)
-  );
-}
-
-export function selectDefaultLeaf(
-  graph: TranscriptGraphView,
-  policy: LeafSelectionPolicy = DEFAULT_RESUME_LEAF_POLICY,
-): ConversationTranscriptMessage | undefined {
-  return drainTranscriptSteps(selectDefaultLeafSteps(graph, policy));
-}
-
-export function recoverGroupedAssistantMessages(
-  graph: TranscriptGraphView,
-  chain: readonly TranscriptMessage[],
-  initiallySeen?: ReadonlySet<string>,
-): readonly TranscriptMessage[] {
-  return drainTranscriptSteps(
-    recoverGroupedAssistantMessagesSteps(graph, chain, initiallySeen),
   );
 }
 

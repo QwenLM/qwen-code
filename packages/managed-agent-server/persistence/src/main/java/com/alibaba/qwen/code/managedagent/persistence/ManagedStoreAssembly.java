@@ -29,6 +29,7 @@ import java.util.Locale;
  * An ordinary immutable object — Spring wiring stays on the facade.
  */
 final class ManagedStoreAssembly {
+    private final JdbcTemplate jdbc;
     private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
@@ -56,6 +57,7 @@ final class ManagedStoreAssembly {
             ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics,
             PlatformTransactionManager transactionManager, ToolPublicationObjectStore objects) {
+        this.jdbc = jdbc;
         String approvalMode =
                 properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
         String agentRevision = properties.getAgentRevision();
@@ -167,5 +169,9 @@ final class ManagedStoreAssembly {
 
     AgentExecutionOperations executionOperations() {
         return executionOperations;
+    }
+
+    JdbcTemplate jdbc() {
+        return jdbc;
     }
 }
