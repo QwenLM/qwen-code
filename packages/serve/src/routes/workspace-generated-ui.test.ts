@@ -10,6 +10,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import {
   baseOpts,
   createServeApp,
+  deferred,
   fakeBridge,
   makeWorkspaceRuntimeForTest,
   request,
@@ -802,7 +803,41 @@ it('matches persisted and environment main model ids literally, including prefix
   });
 });
 
-it('resolves default provider endpoints and default credential variables', async () => {
+it.each([
+  { model: { name: 42 } },
+  { model: { name: 'gpt-4o', baseUrl: 5 } },
+  { fastModel: 42, model: { name: 'gpt-4o' } },
+  {
+    security: { auth: { selectedType: 'unknown' } },
+    modelProviders: { openai: [{ id: 'gpt-4o' }] },
+    fastModel: 'openai:gpt-4o',
+  },
+  { security: { auth: { apiKey: 42 } } },
+  { security: { auth: { baseUrl: 42 } } },
+])('returns 409 for malformed model settings %j', async (config) => {
+  await writeFile(settings, JSON.stringify(config));
+  const { app, path } = setup({}, undefined, {
+    generatedUiModelEnv: {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'test-only',
+      OPENAI_MODEL: 'gpt-4o',
+      OPENAI_BASE_URL: 'https://gateway.example/v1',
+    },
+  });
+  const generate = vi
+    .spyOn(usage, 'generateUsageView')
+    .mockResolvedValue({ content: [] });
+  const response = await request(app)
+    .post(path.replace('/runtime?', '/usage?'))
+    .set('Host', '127.0.0.1:4170')
+    .set('Authorization', 'Bearer test-token')
+    .send(analysis);
+  expect(response.status).toBe(409);
+  expect(response.body.code).toBe('usage_model_unconfigured');
+  expect(generate).not.toHaveBeenCalled();
+});
+
+it('uses the default OpenAI endpoint for a default-pinned fast model', async () => {
   const { app, path } = setup();
   await writeFile(
     settings,
@@ -830,7 +865,7 @@ it('resolves default provider endpoints and default credential variables', async
   );
 });
 
-it('resolves default endpoints and applies environment base URL overrides for a fastModel', async () => {
+it('resolves OpenAI defaults and the environment gateway for an unpinned model', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -861,7 +896,7 @@ it('resolves default endpoints and applies environment base URL overrides for a 
   });
 });
 
-it('refuses endpoint pins that disagree with environment or configured base URLs', async () => {
+it('rejects an environment gateway that conflicts with the fast model pin', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -876,7 +911,9 @@ it('refuses endpoint pins that disagree with environment or configured base URLs
       OPENAI_BASE_URL: 'https://gateway.example/v1',
     }),
   ).toBeUndefined();
+});
 
+it('rejects an environment gateway that conflicts with the chat model pin', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -893,7 +930,7 @@ it('refuses endpoint pins that disagree with environment or configured base URLs
   ).toBeUndefined();
 });
 
-it('matches a bare fastModel to the single unpinned duplicate provider and rejects ambiguous base URLs', async () => {
+it('prefers a unique default route over same-id explicit endpoints', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -914,7 +951,9 @@ it('matches a bare fastModel to the single unpinned duplicate provider and rejec
   ).toMatchObject({
     endpoint: 'https://api.openai.com/v1/chat/completions',
   });
+});
 
+it('rejects ambiguous same-id endpoints without a default', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -935,7 +974,7 @@ it('matches a bare fastModel to the single unpinned duplicate provider and rejec
   ).toBeUndefined();
 });
 
-it('refuses ambiguous cross-provider fastModel ids', async () => {
+it('rejects a bare fast model shared by multiple protocols', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -960,7 +999,7 @@ it('refuses ambiguous cross-provider fastModel ids', async () => {
   ).toBeUndefined();
 });
 
-it('keeps a pinned fastModel on its default endpoint and configured credential', async () => {
+it('does not substitute an explicit endpoint for a missing default route', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -982,7 +1021,9 @@ it('keeps a pinned fastModel on its default endpoint and configured credential',
       LOCAL_USAGE_TEST: 'test-only',
     }),
   ).toBeUndefined();
+});
 
+it('selects only the default provider for an empty endpoint pin', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1006,7 +1047,7 @@ it('keeps a pinned fastModel on its default endpoint and configured credential',
   });
 });
 
-it('resolves default Gemini and Anthropic endpoints with provider base URL overrides', async () => {
+it('supports the default Gemini endpoint and environment gateway', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1038,7 +1079,9 @@ it('resolves default Gemini and Anthropic endpoints with provider base URL overr
     endpoint:
       'https://gemini-gateway.example/v1beta/models/gemini-2.5-pro:generateContent',
   });
+});
 
+it('uses the default Anthropic endpoint', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1062,7 +1105,7 @@ it('resolves default Gemini and Anthropic endpoints with provider base URL overr
   });
 });
 
-it('treats blank environment overrides as absent beside settings env credentials', async () => {
+it('ignores empty environment values when merging settings.env', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1085,32 +1128,7 @@ it('treats blank environment overrides as absent beside settings env credentials
   });
 });
 
-it('matches environment credentials case-insensitively on win32', async () => {
-  await writeFile(
-    settings,
-    JSON.stringify({
-      modelProviders: { openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }] },
-      model: { name: 'gpt-4o' },
-    }),
-  );
-  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  Object.defineProperty(process, 'platform', { value: 'win32' });
-  try {
-    expect(
-      usage.usageModel(join(root, 'secondary'), {
-        QWEN_HOME: root,
-        Openai_Api_Key: 'case-insensitive-key',
-      }),
-    ).toMatchObject({
-      endpoint: 'https://api.openai.com/v1/chat/completions',
-      apiKey: 'case-insensitive-key',
-    });
-  } finally {
-    Object.defineProperty(process, 'platform', descriptor);
-  }
-});
-
-it('uses security.auth baseUrl and apiKey settings for the selected provider', async () => {
+it('uses a matching auth base URL with provider credentials', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1132,7 +1150,9 @@ it('uses security.auth baseUrl and apiKey settings for the selected provider', a
     endpoint: 'https://gateway.corp/v1/chat/completions',
     apiKey: 'test-only',
   });
+});
 
+it('uses the selected auth settings key for the default model', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1151,7 +1171,7 @@ it('uses security.auth baseUrl and apiKey settings for the selected provider', a
   });
 });
 
-it('never falls back to ambient credentials for a provider with a missing declared envKey', async () => {
+it('does not replace a missing explicit envKey with a protocol key', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1175,7 +1195,7 @@ it('never falls back to ambient credentials for a provider with a missing declar
   ).toBeUndefined();
 });
 
-it('resolves persisted model names without a fastModel pin', async () => {
+it('uses the configured provider envKey at the default OpenAI endpoint', async () => {
   await writeFile(
     settings,
     JSON.stringify({
@@ -1196,61 +1216,32 @@ it('resolves persisted model names without a fastModel pin', async () => {
   });
 });
 
-it('fails closed without throwing on non-string persisted model fields', async () => {
-  await writeFile(settings, JSON.stringify({ model: { name: 42 } }));
-  expect(
-    usage.usageModel(join(root, 'secondary'), { QWEN_HOME: root }),
-  ).toBeUndefined();
+it('resolves case-insensitive environment overrides on Windows', async () => {
   await writeFile(
     settings,
     JSON.stringify({
+      env: { OPENAI_API_KEY: 'settings-env-key' },
       modelProviders: {
-        openai: [{ id: 'gpt-4o', envKey: 'LOCAL_USAGE_TEST' }],
+        openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }],
       },
-      model: { name: 'gpt-4o', baseUrl: 5 },
-    }),
-  );
-  expect(
-    usage.usageModel(join(root, 'secondary'), {
-      QWEN_HOME: root,
-      LOCAL_USAGE_TEST: 'test-only',
-    }),
-  ).toBeUndefined();
-});
-
-it('ignores an out-of-enum security.auth.selectedType and falls back to the environment', async () => {
-  await writeFile(
-    settings,
-    JSON.stringify({
-      modelProviders: { openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }] },
       model: { name: 'gpt-4o' },
-      security: { auth: { selectedType: 'not-an-auth-type' } },
     }),
   );
-  expect(
-    usage.usageModel(join(root, 'secondary'), {
-      QWEN_HOME: root,
-      OPENAI_API_KEY: 'env-key',
-    }),
-  ).toMatchObject({
-    protocol: 'openai',
-    endpoint: 'https://api.openai.com/v1/chat/completions',
-    apiKey: 'env-key',
-  });
-  await writeFile(
-    settings,
-    JSON.stringify({
-      modelProviders: { openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }] },
-      model: { name: 'gpt-4o' },
-      security: { auth: { selectedType: 'openai' } },
-    }),
-  );
-  expect(
-    usage.usageModel(join(root, 'secondary'), {
-      QWEN_HOME: root,
-      OPENAI_API_KEY: 'env-key',
-    }),
-  ).toMatchObject({ protocol: 'openai', apiKey: 'env-key' });
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    expect(
+      usage.usageModel(join(root, 'secondary'), {
+        QWEN_HOME: root,
+        Openai_Api_Key: 'case-insensitive-key',
+      }),
+    ).toMatchObject({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey: 'case-insensitive-key',
+    });
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor);
+  }
 });
 
 it('expands a home-relative QWEN_HOME for the runtime gate and extension scan', async () => {
@@ -1265,10 +1256,8 @@ it('expands a home-relative QWEN_HOME for the runtime gate and extension scan', 
     join(qwenHome, 'extensions', 'plain', 'qwen-extension.json'),
     JSON.stringify({ name: 'plain', version: '1.0.0' }),
   );
-  const previousHome = process.env['HOME'];
-  const previousUserProfile = process.env['USERPROFILE'];
-  process.env['HOME'] = fakeHome;
-  process.env['USERPROFILE'] = fakeHome;
+  vi.stubEnv('HOME', fakeHome);
+  vi.stubEnv('USERPROFILE', fakeHome);
   try {
     const setupWithHome = () =>
       setup({
@@ -1289,10 +1278,7 @@ it('expands a home-relative QWEN_HOME for the runtime gate and extension scan', 
     );
     await setupWithHome().expect(403);
   } finally {
-    if (previousHome === undefined) delete process.env['HOME'];
-    else process.env['HOME'] = previousHome;
-    if (previousUserProfile === undefined) delete process.env['USERPROFILE'];
-    else process.env['USERPROFILE'] = previousUserProfile;
+    vi.unstubAllEnvs();
   }
 });
 
@@ -1603,6 +1589,7 @@ it('pushes revoked over SSE on policy change or generation close and frees SSE o
   const eventsPath = path.replace('/runtime?', '/events?');
   const base = `http://127.0.0.1:${port}`;
   const beforeSse = getSseOccupancy().total;
+  // These events must be pushed even when the periodic fallback never runs.
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   try {
     await request(app)
@@ -1674,7 +1661,6 @@ it('pushes revoked over SSE on policy change or generation close and frees SSE o
       guard.close();
     }, mixedCase);
     expect(guardText).toContain('event: revoked');
-    vi.useRealTimers();
     await vi.waitFor(() => expect(getSseOccupancy().total).toBe(beforeSse));
   } finally {
     vi.useRealTimers();
@@ -1717,7 +1703,7 @@ it('uses the operator model environment for dotenv-backed credentials', async ()
   );
 });
 
-it('rechecks policy during SSE watch for settings changed outside daemon routes', async () => {
+it('shares the out-of-band policy check across streams and heartbeats until revoked', async () => {
   await writeFile(settings, '{}');
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -1728,34 +1714,50 @@ it('rechecks policy during SSE watch for settings changed outside daemon routes'
   const base = `http://127.0.0.1:${port}`;
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   try {
-    const response = await fetch(`${base}${eventsPath}`, {
-      headers: {
-        Authorization: 'Bearer test-token',
-        Accept: 'text/event-stream',
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let text = '';
-    while (!text.includes('event: ready')) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      text += decoder.decode(chunk.value, { stream: true });
+    const open = async () => {
+      const response = await fetch(`${base}${eventsPath}`, {
+        headers: {
+          Authorization: 'Bearer test-token',
+          Accept: 'text/event-stream',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      return async () => {
+        while (!buffer.includes('\n\n')) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error('Stream closed before next event');
+          buffer += decoder.decode(chunk.value, { stream: true });
+        }
+        const end = buffer.indexOf('\n\n') + 2;
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end);
+        return frame;
+      };
+    };
+    const a = await open();
+    const b = await open();
+    expect(await a()).toContain('event: ready');
+    expect(await b()).toContain('event: ready');
+    for (let i = 0; i < 2; i++) {
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(await a()).toBe(': keepalive\n\n');
+      expect(await b()).toBe(': keepalive\n\n');
     }
-    expect(text).toContain('event: ready');
+    const check = vi.spyOn(assets, 'isGeneratedUiSettingEnabled');
     await writeFile(
       settings,
       JSON.stringify({ experimental: { generatedUi: false } }),
     );
-    await vi.advanceTimersByTimeAsync(15_000);
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    expect(text).toContain('event: revoked');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await a()).toContain('event: revoked');
+    expect(await b()).toContain('event: revoked');
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(check).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
     server.closeAllConnections();
@@ -1763,49 +1765,45 @@ it('rechecks policy during SSE watch for settings changed outside daemon routes'
   }
 });
 
-it('heartbeats an idle SSE watch and keeps it open across ticks', async () => {
-  await writeFile(settings, '{}');
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  const { app, path } = setup({}, port);
-  server.on('request', app);
-  const eventsPath = path.replace('/runtime?', '/events?');
-  const base = `http://127.0.0.1:${port}`;
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+it('times out a stalled provider after 55 seconds and frees the workspace slot', async () => {
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [provider] },
+      fastModel: 'openai:usage',
+    }),
+  );
+  const { app, path } = setup();
+  const started = deferred<AbortSignal>();
+  vi.spyOn(usage, 'generateUsageView')
+    .mockImplementationOnce(async (_route, _input, signal) => {
+      started.resolve(signal);
+      // Even a transport that ignores abort must not hold the workspace slot.
+      return new Promise<never>(() => {});
+    })
+    .mockResolvedValue({ content: [] });
+  const post = () =>
+    request(app)
+      .post(path.replace('/runtime?', '/usage?'))
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', 'Bearer test-token')
+      .send(analysis);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const response = await fetch(`${base}${eventsPath}`, {
-      headers: {
-        Authorization: 'Bearer test-token',
-        Accept: 'text/event-stream',
-      },
-      signal: AbortSignal.timeout(8000),
+    const pending = post().then((response) => response);
+    const signal = await started.promise;
+    await vi.advanceTimersByTimeAsync(54_999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(await pending).toMatchObject({
+      status: 504,
+      body: { code: 'usage_model_timeout' },
     });
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let text = '';
-    while (!text.includes('event: ready')) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    expect(text).toContain('event: ready');
-    for (let tick = 0; tick < 2; tick += 1) {
-      const next = reader.read();
-      await vi.advanceTimersByTimeAsync(25_000);
-      const chunk = await next;
-      expect(chunk.done).toBe(false);
-      expect(decoder.decode(chunk.value, { stream: true })).toContain(
-        ': keepalive',
-      );
-    }
-    await reader.cancel();
   } finally {
     vi.useRealTimers();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+  await post().expect(200);
 });
 
 it('skips a completed POST whose client left before lazy dispatch', async () => {
@@ -1844,19 +1842,13 @@ it('does not revive a first analysis when policy is disabled and enabled before 
   await writeFile(settings, JSON.stringify(config));
   const notify = (app.locals as { invalidateServeFeaturesCache: () => void })
     .invalidateServeFeaturesCache;
+  const started = deferred<AbortSignal>();
+  const completion = deferred<{ content: [] }>();
   const generate = vi
     .spyOn(usage, 'generateUsageView')
-    .mockImplementationOnce(async (_route, _input, signal) => {
-      notify();
-      expect(signal.aborted).toBe(false);
-      await writeFile(
-        settings,
-        JSON.stringify({ ...config, experimental: { generatedUi: false } }),
-      );
-      notify();
-      await writeFile(settings, JSON.stringify(config));
-      notify();
-      return { content: [] };
+    .mockImplementationOnce((_route, _input, signal) => {
+      started.resolve(signal);
+      return completion.promise;
     })
     .mockResolvedValue({ content: [] });
   const post = () =>
@@ -1865,9 +1857,24 @@ it('does not revive a first analysis when policy is disabled and enabled before 
       .set('Host', '127.0.0.1:4170')
       .set('Authorization', 'Bearer test-token')
       .send(analysis);
-  const denied = await post().expect(403);
+  const first = post().then((response) => response);
+  const signal = await started.promise;
+  notify();
+  expect(signal.aborted).toBe(false);
+  await writeFile(
+    settings,
+    JSON.stringify({ ...config, experimental: { generatedUi: false } }),
+  );
+  notify();
+  // The POST can now finish before the model does. Restore policy explicitly
+  // before completing the old generation and starting a new request.
+  await writeFile(settings, JSON.stringify(config));
+  notify();
+  completion.resolve({ content: [] });
+  const denied = await first;
+  expect(denied.status).toBe(403);
   expect(denied.body.code).toBe('generated_ui_unavailable');
-  expect(generate.mock.calls[0][2].aborted).toBe(true);
+  expect(signal.aborted).toBe(true);
   await post().expect(200);
   expect(generate).toHaveBeenCalledTimes(2);
 });
@@ -1890,7 +1897,6 @@ it('cancels an in-flight first analysis when settings are revoked outside daemon
         if (signal.aborted) resolve();
         else signal.addEventListener('abort', () => resolve(), { once: true });
       });
-      await writeFile(settings, JSON.stringify(config));
       return { content: [] };
     });
   const denied = await request(app)
@@ -1968,52 +1974,6 @@ it('rejects simultaneous analysis and drops the in-flight result if policy is re
   expect((await first).status).toBe(403);
   await post().expect(403);
   expect(generate).toHaveBeenCalledOnce();
-});
-
-it('times out a hung analysis, releases the busy slot and serves the next request', async () => {
-  const { app, path } = setup();
-  await writeFile(
-    settings,
-    JSON.stringify({
-      modelProviders: { openai: [provider] },
-      fastModel: 'openai:usage',
-    }),
-  );
-  let started!: () => void;
-  const generating = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const generate = vi
-    .spyOn(usage, 'generateUsageView')
-    .mockImplementationOnce((_route, _input, signal) => {
-      started();
-      return new Promise((resolve) => {
-        signal.addEventListener('abort', () => resolve(undefined), {
-          once: true,
-        });
-      });
-    })
-    .mockResolvedValueOnce({ content: [] });
-  const post = () =>
-    request(app)
-      .post(path.replace('/runtime?', '/usage?'))
-      .set('Host', '127.0.0.1:4170')
-      .set('Authorization', 'Bearer test-token')
-      .send(analysis);
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    const first = post().then((response) => response);
-    await generating;
-    await post().expect(429);
-    await vi.advanceTimersByTimeAsync(55_000);
-    const timedOut = await first;
-    expect(timedOut.status).toBe(504);
-    expect(timedOut.body).toEqual({ code: 'usage_model_timeout' });
-    await post().expect(200);
-    expect(generate).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 it('keeps the existing SSH boundary ahead of local resource access', async () => {

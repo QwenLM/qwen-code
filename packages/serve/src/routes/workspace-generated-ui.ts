@@ -50,6 +50,7 @@ import { loadProjectMcpServers } from '../support/config/mcpJson.js';
 import { normalizeDisabledToolList } from '../support/config/normalizeDisabledTools.js';
 import {
   getActiveWorkspaceRuntime,
+  type WorkspaceGenerationGuard,
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -59,10 +60,7 @@ import {
 } from '../workspace-route-runtime.js';
 
 const POLICY_HEARTBEAT_MS = 25_000;
-// Push subscriptions handle routine revocation; this is only the fallback for
-// changes made outside daemon routes, so keep its filesystem work off the hot path.
-const POLICY_RECHECK_MS = 15_000;
-const REQUEST_POLICY_RECHECK_MS = 1_000;
+const POLICY_RECHECK_MS = 1_000;
 const extensionManagers = new WeakMap<
   WorkspaceRuntime,
   {
@@ -343,6 +341,49 @@ export function registerWorkspaceGeneratedUi(
   const primary = createPrimaryRuntimeCredentialGate(runtimeToken);
   const busy = new Set<string>();
   const activeStreams = new Set<() => void>();
+  // Only share the periodic filesystem scan. Explicit authorization checks
+  // and change notifications must always observe the latest settings.
+  const polls = new Map<
+    WorkspaceGenerationGuard,
+    {
+      timer: NodeJS.Timeout;
+      listeners: Set<() => void>;
+    }
+  >();
+  function watchExternalChanges(
+    guard: WorkspaceGenerationGuard,
+    check: () => Promise<boolean>,
+    revoke: () => void,
+  ) {
+    let poll = polls.get(guard);
+    if (!poll) {
+      const listeners = new Set<() => void>();
+      let checking = false;
+      const timer = setInterval(async () => {
+        if (checking) return;
+        checking = true;
+        const watching = [...listeners];
+        const ok = await check().catch(() => false);
+        checking = false;
+        if (!ok) {
+          for (const notify of watching) {
+            if (listeners.has(notify)) notify();
+          }
+        }
+      }, POLICY_RECHECK_MS);
+      timer.unref();
+      poll = { timer, listeners };
+      polls.set(guard, poll);
+    }
+    poll.listeners.add(revoke);
+    return () => {
+      poll.listeners.delete(revoke);
+      if (!poll.listeners.size) {
+        clearInterval(poll.timer);
+        polls.delete(guard);
+      }
+    };
+  }
   serveAppLifecycle?.addAppDrain(async () => {
     for (const closeStream of [...activeStreams]) {
       closeStream();
@@ -365,6 +406,7 @@ export function registerWorkspaceGeneratedUi(
     const guard = entry.current?.guard;
     const workspaceGeneration = guard?.id;
     if (
+      !guard ||
       !workspaceGeneration ||
       req.query['workspaceGeneration'] !== workspaceGeneration
     ) {
@@ -545,9 +587,7 @@ export function registerWorkspaceGeneratedUi(
           cleanup();
           return;
         }
-        const recheckTimer = setInterval(scheduleRecheck, POLICY_RECHECK_MS);
-        recheckTimer.unref();
-        cleanups.push(() => clearInterval(recheckTimer));
+        cleanups.push(watchExternalChanges(guard, policyAllows, sendRevoked));
         const heartbeat = setInterval(() => {
           if (closed || res.writableEnded || res.destroyed) {
             cleanup();
@@ -595,13 +635,12 @@ export function registerWorkspaceGeneratedUi(
       };
       const unsubscribe = subscribePolicyChange?.(checkPolicy);
       const releaseGuard = guard?.onClose?.(revoke);
-      let policyTimer: NodeJS.Timeout | undefined;
+      let stopWatching: (() => void) | undefined;
       let timer: NodeJS.Timeout | undefined;
       let busyAdded = false;
       try {
         if (!(await authorized())) return;
-        if (res.destroyed || res.writableEnded || controller.signal.aborted)
-          return;
+        if (res.destroyed || res.writableEnded) return;
         if (revoked) {
           res.status(403).json({ code: 'generated_ui_unavailable' });
           return;
@@ -622,14 +661,23 @@ export function registerWorkspaceGeneratedUi(
         }
         busy.add(workspaceId);
         busyAdded = true;
-        policyTimer = setInterval(checkPolicy, REQUEST_POLICY_RECHECK_MS);
-        policyTimer.unref();
+        stopWatching = watchExternalChanges(guard, policyAllows, revoke);
+        // A provider can ignore cancellation. Release the workspace slot even
+        // if its promise never settles after timeout, revocation or disconnect.
+        const stopped = new Promise<undefined>((resolve) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => resolve(undefined),
+            {
+              once: true,
+            },
+          );
+        });
         timer = setTimeout(cancel, 55_000);
-        const result = await generateUsageView(
-          route,
-          input.data,
-          controller.signal,
-        );
+        const result = await Promise.race([
+          generateUsageView(route, input.data, controller.signal),
+          stopped,
+        ]);
         if (res.destroyed || !(await authorized())) return;
         if (controller.signal.aborted)
           res.status(504).json({ code: 'usage_model_timeout' });
@@ -637,9 +685,12 @@ export function registerWorkspaceGeneratedUi(
         else res.json(result);
       } catch (error) {
         if (res.destroyed || !(await authorized())) return;
+        if (controller.signal.aborted) {
+          res.status(504).json({ code: 'usage_model_timeout' });
+          return;
+        }
         let status = 422;
-        if (controller.signal.aborted) status = 504;
-        else if (error instanceof CompletionError) {
+        if (error instanceof CompletionError) {
           if (error.code === 'rateLimited') status = 429;
           else if (error.code === 'timeout') status = 504;
           else if (error.code === 'unavailable')
@@ -647,7 +698,7 @@ export function registerWorkspaceGeneratedUi(
         }
         res.status(status).json({ code: 'usage_analysis_failed' });
       } finally {
-        if (policyTimer) clearInterval(policyTimer);
+        stopWatching?.();
         if (timer) clearTimeout(timer);
         unsubscribe?.();
         releaseGuard?.();

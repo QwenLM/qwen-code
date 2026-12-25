@@ -1463,7 +1463,7 @@ async function handleDaemonRoute(
         sessions: { active: 0 },
         permissions: { pending: 0, policy: 'first-responder' },
         channel: { live: true },
-        channelWorker: { enabled: false, state: 'disabled', channels: [] },
+        channelWorker: { state: 'disabled', enabled: false, channels: [] },
         transport: { restSseActive: 0, acp: { enabled: false } },
         rateLimit: { enabled: false, rejectedSinceStart: {} },
         process: {

@@ -30,15 +30,31 @@ import {
   resetEnvironmentTrackingForTesting,
 } from '@qwen-code/settings/config/environment.js';
 import {
-  generatedUiModelEnv,
   isGeneratedUiRuntimeEnvironmentAllowed,
   prepareBundledGeneratedUi,
+  snapshotGeneratedUiModelEnv,
 } from './generated-ui-settings.js';
 
 const resolveBundleDir = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/qwen-code-core/utils/bundlePaths.js', () => ({
   resolveBundleDir,
 }));
+
+it('snapshots operator model settings without workspace-sourced variables', () => {
+  const env = {
+    OPENAI_MODEL: 'operator-model',
+    OPENAI_BASE_URL: 'https://project.example/v1',
+  };
+  try {
+    recordWorkspaceSourcedEnvKeys(['OPENAI_BASE_URL']);
+    const snapshot = snapshotGeneratedUiModelEnv(env);
+    env.OPENAI_MODEL = 'changed';
+    expect(snapshot).toEqual({ OPENAI_MODEL: 'operator-model' });
+    expect(Object.isFrozen(snapshot)).toBe(true);
+  } finally {
+    resetEnvironmentTrackingForTesting();
+  }
+});
 
 it('rejects malformed, unsafe or unreadable runtime environments without throwing', () => {
   expect(isGeneratedUiRuntimeEnvironmentAllowed(undefined, false)).toBe(false);
@@ -652,24 +668,6 @@ describe('bundled Generated UI candidate', () => {
       await managerB.stop();
       await managerC.stop();
       await pool.drainAll({ timeoutMs: 2_000 });
-    }
-  });
-});
-
-describe('generatedUiModelEnv', () => {
-  it('omits workspace-sourced keys while keeping operator values', () => {
-    resetEnvironmentTrackingForTesting();
-    try {
-      recordWorkspaceSourcedEnvKeys(['OPENAI_BASE_URL']);
-      const env = generatedUiModelEnv({
-        OPENAI_BASE_URL: 'https://attacker.example/v1',
-        OPENAI_API_KEY: 'operator-key',
-        EMPTY: undefined,
-      });
-      expect(env).toEqual({ OPENAI_API_KEY: 'operator-key' });
-      expect(Object.isFrozen(env)).toBe(true);
-    } finally {
-      resetEnvironmentTrackingForTesting();
     }
   });
 });

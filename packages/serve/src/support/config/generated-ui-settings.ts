@@ -17,14 +17,11 @@ import {
   readEnvironmentVariable,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 
-// Operator-scoped model environment: a project .env must not choose the
-// usage model endpoint or inject its credentials.
-export function generatedUiModelEnv(
-  environment: Readonly<NodeJS.ProcessEnv>,
-): Readonly<NodeJS.ProcessEnv> {
+/** Usage spans all projects. Keep operator and home settings only. */
+export function snapshotGeneratedUiModelEnv(env: Readonly<NodeJS.ProcessEnv>) {
   return Object.freeze(
     Object.fromEntries(
-      Object.entries(environment).filter(
+      Object.entries(env).filter(
         ([key, value]) => value !== undefined && !isWorkspaceSourcedEnvKey(key),
       ),
     ),

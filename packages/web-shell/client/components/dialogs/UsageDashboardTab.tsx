@@ -133,8 +133,7 @@ export function UsageDashboardTab({
         host={analysisHost}
         refreshing={loading}
         range={range}
-        date={estimateDate}
-        dateKey={date}
+        selectedDate={date}
       />
     </ErrorBoundary>
   );

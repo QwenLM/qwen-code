@@ -3,8 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { installGeneratedUiPolicyStream } from './utils/generatedUiPolicyStream';
-import { startGeneratedUiSandbox } from './utils/generatedUiSandbox';
+import {
+  installGeneratedUiPolicyStream,
+  revokeGeneratedUiPolicy,
+  startGeneratedUiSandbox,
+} from './utils/generatedUiSandbox';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -52,12 +55,12 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       baseURL: String(testInfo.project.use.baseURL),
     });
     await page.route('**/usage/dashboard*', (route) => {
-      const range =
-        new URL(route.request().url()).searchParams.get('range') ?? 'today';
+      const params = new URL(route.request().url()).searchParams;
       const nowIso = new Date().toISOString();
       return route.fulfill({
         json: {
-          range,
+          range: params.get('range') ?? 'today',
+          ...(params.get('date') === 'yesterday' ? { date: '2026-12-22' } : {}),
           generatedAt: nowIso,
           serverTime: nowIso,
           summary,
@@ -108,7 +111,7 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       '**/workspaces/project/generated-ui/usage?workspaceGeneration=current',
       (route) => {
         requests.push(route.request().postDataJSON());
-        return requests.length === 1 || requests.length === 3
+        return requests.length === 1
           ? route.fulfill({
               json: sandbox.createShowResult({
                 title: 'Team expansion',
@@ -202,6 +205,11 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(view.locator('#total')).toHaveText('14M tokens');
     await expect(view.locator('#total')).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath('usage-mobile.png') });
+    await revokeGeneratedUiPolicy(page);
+    await expect(tab.locator('iframe')).toHaveCount(0);
+    await expect(field).toHaveValue('');
+    await tab.getByRole('button', { name: 'Yesterday', exact: true }).click();
+    await expect(tab.locator('header')).toContainText('2026-12-22');
     await field.fill('Keep my draft across refresh');
     await page.route(
       '**/usage/dashboard?*',
@@ -221,9 +229,9 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(tab.locator('iframe')).toHaveCount(0);
     const retryRequest = page.waitForRequest('**/usage/dashboard?*');
     await retry.click();
-    expect(
-      new URL((await retryRequest).url()).searchParams.get('refresh'),
-    ).toBe('1');
+    const retryParams = new URL((await retryRequest).url()).searchParams;
+    expect(retryParams.get('refresh')).toBe('1');
+    expect(retryParams.get('date')).toBe('yesterday');
     await expect(field).toHaveValue('Keep my draft across refresh');
     const refreshed = page.waitForResponse('**/usage/dashboard?*');
     await tab
@@ -246,19 +254,6 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       path: testInfo.outputPath('usage-mobile-local.png'),
     });
     expect(requests).toHaveLength(2);
-    await tab.getByRole('button', { name: 'Custom analysis' }).click();
-    await field.fill('Draft cleared by revocation');
-    await tab.getByRole('button', { name: 'Generate', exact: true }).click();
-    await expect(view.locator('#total')).toHaveText('14M tokens');
-    await expect(tab.locator('iframe')).toHaveCount(1);
-    await page.evaluate(() => {
-      (
-        window as Window & { __revokeGeneratedUiPolicy?: () => void }
-      ).__revokeGeneratedUiPolicy?.();
-    });
-    await expect(tab.locator('iframe')).toHaveCount(0);
-    await expect(field).toHaveValue('');
-    expect(requests).toHaveLength(3);
   } finally {
     await sandbox.close();
   }

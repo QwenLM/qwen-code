@@ -3,8 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { installGeneratedUiPolicyStream } from './utils/generatedUiPolicyStream';
-import { startGeneratedUiSandbox } from './utils/generatedUiSandbox';
+import {
+  installGeneratedUiPolicyStream,
+  revokeGeneratedUiPolicy,
+  startGeneratedUiSandbox,
+} from './utils/generatedUiSandbox';
 import { expect, test } from './utils/test';
 
 let sandbox: Awaited<ReturnType<typeof startGeneratedUiSandbox>>;
@@ -133,11 +136,7 @@ test('a model outage preserves the native page and the last live calculation wit
   await expect.poll(() => page.workers().length).toBe(0);
   await analyze.click();
   await expect(answer).toHaveText('100 requests/s');
-  await page.evaluate(() => {
-    (
-      window as Window & { __revokeGeneratedUiPolicy?: () => void }
-    ).__revokeGeneratedUiPolicy?.();
-  });
+  await revokeGeneratedUiPolicy(page);
   await expect(frame).toHaveCount(0);
   await expect.poll(() => page.workers().length).toBe(0);
   await analyze.click();
