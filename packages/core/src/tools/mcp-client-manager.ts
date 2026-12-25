@@ -733,9 +733,7 @@ export class McpClientManager {
         `Restoring MCP server '${name}' after a failed add failed: ${redactMcpServerError(name, getErrorMessage(error))}`,
       );
       const config = this.getEffectiveMcpServers()[name];
-      if (config && !(error instanceof BudgetExhaustedError)) {
-        await this.reconnectIfDown(name, config, error);
-      }
+      if (config) await this.reconnectIfDown(name, config, error);
     });
   }
 

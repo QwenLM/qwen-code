@@ -456,6 +456,15 @@ describe('a session that waits for a server', () => {
       (s) => s.manager.addRuntimeMcpServer('srv', http('new'), 'client'),
       ['new_v0'],
     ],
+    [
+      'waits for another server',
+      async (s) => {
+        const slow = holdConnect('new');
+        void s.manager.addRuntimeMcpServer('srv', http('new'), 'client');
+        setTimeout(slow.open, 4 * DELAY);
+      },
+      ['new_v0'],
+    ],
   ])(
     'does not start to wait when it %s while a login is probed',
     async (_, end, tools) => {
@@ -479,8 +488,8 @@ describe('a session that waits for a server', () => {
       up('far');
       await later();
 
+      await eventually(() => expect(toolsOf(a)).toEqual(tools));
       expect(waits).not.toHaveBeenCalled();
-      expect(toolsOf(a)).toEqual(tools);
     },
   );
 

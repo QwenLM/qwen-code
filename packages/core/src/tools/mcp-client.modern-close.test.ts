@@ -7,7 +7,7 @@
 import type { JSONRPCMessage } from '@modelcontextprotocol/client';
 import type { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MCPServerConfig } from '../config/config.js';
+import type { Config, MCPServerConfig } from '../config/config.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { McpClient, MCPServerStatus } from './mcp-client.js';
@@ -20,6 +20,7 @@ import {
 import type { ToolRegistry } from './tool-registry.js';
 
 interface FakeStdioTransport {
+  terminateSession?: () => Promise<void>;
   onclose?: () => void;
   onerror?: (error: Error) => void;
   readonly stderr: PassThrough;
@@ -55,11 +56,13 @@ vi.mock('@modelcontextprotocol/client/stdio', async () => {
               ttlMs: 60_000,
               cacheScope: 'private',
             }
-          : {
-              protocolVersion: '2025-06-18',
-              capabilities: { tools: {} },
-              serverInfo: { name: 'fake-server', version: '1.0.0' },
-            };
+          : message.method === 'tools/list'
+            ? { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] }
+            : {
+                protocolVersion: '2025-06-18',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'fake-server', version: '1.0.0' },
+              };
       queueMicrotask(() =>
         this.onmessage?.({
           jsonrpc: '2.0',
@@ -237,6 +240,26 @@ describe('McpClient connection status on legacy connections', () => {
 
     expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
     expect(getMCPServerLastError(serverName)).toContain('Connection closed');
+  });
+
+  it('counts a server of the pool as connected once it is listed, unless it is being disconnected', async () => {
+    const config = { getToolRegistry: () => undefined } as unknown as Config;
+    const { client, transport } = await connect(LEGACY, undefined, true);
+    const listing = client.discoverAndReturn(config);
+    transport.onerror?.(new Error('not a message'));
+    expect((await listing).tools).toHaveLength(1);
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+
+    // Ending the session at the server comes before the close.
+    let ended!: () => void;
+    transport.terminateSession = () =>
+      new Promise((resolve) => (ended = resolve));
+    const relisting = client.discoverAndReturn(config);
+    const disconnecting = client.disconnect();
+    expect((await relisting).tools).toHaveLength(1);
+    expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    ended();
+    await disconnecting;
   });
 
   it('keeps the cause that a transport error gave before the close', async () => {
