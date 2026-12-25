@@ -329,25 +329,47 @@ export function isDerivedFromPrSuggestionFill(
       mentionsOther =
         mentionsOther || bareNumbers.some((n) => n !== recordNumber);
     }
-    // Replacing the PR target line itself with a different #N retargets the
-    // prompt, unlike an incidental "fixes issue #N" elsewhere in the text.
-    const targetLine = record.prompt
+    // Replacing the PR target line itself with a different PR number retargets
+    // the prompt. Positional lookup also catches whole-line and %url%-only
+    // replacements; incidental issue mentions never clear mentionsRecord.
+    const recordLines = record.prompt
       .split('\n')
-      .find((line) => line.includes(record.prUrl!));
-    const targetPrefix = targetLine
-      ? targetLine.slice(0, targetLine.indexOf(record.prUrl!)).trim()
+      .map((line) => line.trim())
+      .filter(Boolean);
+    let targetIdx = recordLines.findIndex((line) =>
+      line.includes(record.prUrl!),
+    );
+    if (targetIdx < 0) {
+      targetIdx = recordLines.findIndex((line) =>
+        line.includes(`#${recordNumber}`),
+      );
+    }
+    const recordTargetLine =
+      targetIdx >= 0 ? recordLines[targetIdx] : undefined;
+    const targetPrefix = recordTargetLine?.includes(record.prUrl!)
+      ? recordTargetLine
+          .slice(0, recordTargetLine.indexOf(record.prUrl!))
+          .trim()
       : '';
+    const subLines = submittedText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const candidates = new Set<string>();
+    if (targetIdx >= 0 && subLines[targetIdx]) {
+      candidates.add(subLines[targetIdx]);
+    }
     if (targetPrefix) {
-      for (const line of submittedText.split('\n')) {
-        if (!line.includes(targetPrefix) || mentionsPrUrl(line, record.prUrl!))
-          continue;
-        for (const m of line.matchAll(/#(\d+)|\bpull\/(\d+)/g)) {
-          if (Number(m[1] ?? m[2]) !== recordNumber) {
-            mentionsOther = true;
-            mentionsRecord = false;
-            break;
-          }
-        }
+      for (const line of subLines) {
+        if (line.includes(targetPrefix)) candidates.add(line);
+      }
+    }
+    for (const line of candidates) {
+      if (mentionsPrUrl(line, record.prUrl!)) continue;
+      const first = /#(\d+)|\bpull\/(\d+)/.exec(line);
+      if (first && Number(first[1] ?? first[2]) !== recordNumber) {
+        mentionsOther = true;
+        break;
       }
     }
     // The draft is about a different PR only when it references another PR

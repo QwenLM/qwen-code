@@ -363,6 +363,54 @@ describe('isDerivedFromPrSuggestionFill', () => {
         fixCiRecord,
       ),
     ).toBe(true);
+    // Replacing the entire target line with #99 (dropping the prefix) must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt
+          .split('\n')
+          .map((line) => (line.includes(PR_URL) ? '#99' : line))
+          .join('\n'),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+    // Custom template with %url% alone on its line and %pr% templates.
+    const urlOnlyRecord = {
+      ...fixCiRecord,
+      prompt: `Fix CI for repo\n${PR_URL}\nInvestigate failing checks and fix root cause\nPush changes after local verification passes`,
+    };
+    expect(
+      isDerivedFromPrSuggestionFill(
+        urlOnlyRecord.prompt
+          .split('\n')
+          .map((line) => (line.includes(PR_URL) ? '#999' : line))
+          .join('\n'),
+        urlOnlyRecord,
+      ),
+    ).toBe(false);
+    const prTokenRecord = {
+      ...fixCiRecord,
+      prompt: `Fix #42\nCheck current state and branch of the PR carefully\nInvestigate failing checks and fix root causes\nCommit and push after local verification passes`,
+    };
+    expect(
+      isDerivedFromPrSuggestionFill(
+        prTokenRecord.prompt.replace('#42', '#999'),
+        prTokenRecord,
+      ),
+    ).toBe(false);
+    // Same PR number with trailing issue mention on the target line still matches.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, '#42 (fixes #99)'),
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    // A second line sharing the target prefix never overrides a kept PR URL.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `${fixCiRecord.prompt}\nCheck the current state and head branch of #999`,
+        fixCiRecord,
+      ),
+    ).toBe(true);
     // Appending another PR to an intact prompt still handles the filled PR.
     expect(
       isDerivedFromPrSuggestionFill(
