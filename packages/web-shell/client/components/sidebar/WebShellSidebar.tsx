@@ -289,7 +289,10 @@ import {
 } from './workspaceExpansion';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
-import { SelectableSessionRow } from './SelectableSessionRow';
+import {
+  SelectableSessionRow,
+  treeRowFocusHandlers,
+} from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
 import { SessionRowMeta, hasMobileSecondaryMeta } from './SessionRowMeta';
 import { useSidebarSessionTitleSuggester } from './sessionTitleSuggestion';
@@ -7779,24 +7782,7 @@ export function WebShellSidebar({
               openRow();
             }
           }}
-          onFocus={
-            tree?.onRowFocus
-              ? (event) => tree.onRowFocus?.(event.currentTarget)
-              : undefined
-          }
-          onBlur={
-            tree?.onRowBlur
-              ? (event) => {
-                  const next = event.relatedTarget;
-                  if (
-                    !(next instanceof Node) ||
-                    !event.currentTarget.contains(next)
-                  ) {
-                    tree.onRowBlur?.();
-                  }
-                }
-              : undefined
-          }
+          {...treeRowFocusHandlers<HTMLDivElement>(tree)}
           status={
             liveStarting ? (
               <LoaderCircleIcon
@@ -8152,6 +8138,10 @@ export function WebShellSidebar({
         ? (session: DaemonSessionSummary) =>
             getIdentityForSession(session) === editingSessionIdentity
         : undefined;
+    const focusedSessionId =
+      sessionTree.focusedChildSessionId ??
+      sessionTree.focusedDisclosureParentId ??
+      undefined;
     const withLoadMore = workingFold.withLoadMore(buildSessionTreeRows);
     const renderFlatSessions = () => {
       const treeRows = sessionTree.buildRows(workingFold.filteredActive);
@@ -8160,10 +8150,7 @@ export function WebShellSidebar({
           rows: treeRows,
           baseRootLimit: projectSessionVisibleCount,
           activeSessionId: primaryActiveSessionId,
-          focusedSessionId:
-            sessionTree.focusedChildSessionId ??
-            sessionTree.focusedDisclosureParentId ??
-            undefined,
+          focusedSessionId,
           canLimit: true,
           isEditingSession: isEditingRow,
         });
@@ -8246,10 +8233,7 @@ export function WebShellSidebar({
           primaryGroupVisibleCounts.get(sectionId) ??
           SIDEBAR_SESSION_PREVIEW_LIMIT,
         activeSessionId: primaryActiveSessionId,
-        focusedSessionId:
-          sessionTree.focusedChildSessionId ??
-          sessionTree.focusedDisclosureParentId ??
-          undefined,
+        focusedSessionId,
         canLimit: true,
         isEditingSession: isEditingRow,
       });
