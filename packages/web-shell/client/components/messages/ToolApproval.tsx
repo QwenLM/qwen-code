@@ -331,13 +331,13 @@ export function ToolApproval({
       (option) => option.kind === 'allow_once',
     );
     const primary =
-      oneShotOptions.find(
-        (option) =>
-          option.id !== 'restore_previous' &&
-          option.id !== 'proceed_once_and_switch_to_default',
+      oneShotOptions.find((option) =>
+        offersSubSession
+          ? option.id !== 'execute_in_sub_session'
+          : option.id !== 'restore_previous' &&
+            option.id !== 'proceed_once_and_switch_to_default',
       ) ?? oneShotOptions[0];
     if (
-      offersSubSession ||
       rejectOptions.length > 1 ||
       allowOptions.length + rejectOptions.length !== displayOptions.length ||
       allowOptions.length === 0 ||
@@ -821,7 +821,7 @@ export function ToolApproval({
           optionRefs.current[index] = el;
         }}
         className={`${styles.option} ${
-          option.kind === 'allow_once' && option.id !== 'execute_in_sub_session'
+          option.kind === 'allow_once'
             ? styles.optionPrimary
             : styles.optionSecondary
         }`}
@@ -1038,7 +1038,7 @@ export function ToolApproval({
         )}
 
         <div
-          className={`${styles.options} ${offersSubSession ? styles.planOptions : ''}`}
+          className={styles.options}
           role={hasApprovalMenu ? 'group' : 'radiogroup'}
         >
           {directOptions.map((option, index) =>

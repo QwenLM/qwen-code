@@ -1190,25 +1190,34 @@ describe('ToolApproval accessibility', () => {
     expect(onConfirm).toHaveBeenCalledWith(req.id, 'restore_previous');
   });
 
-  it('shows both plan destinations directly with the same permission and keeps cancel selected', () => {
+  it('keeps running here primary and offers both plan destinations in the approval menu', () => {
     const req: PermissionRequest = {
       ...planRequest,
       options: [
-        { id: 'restore_previous', label: 'Here', kind: 'allow_once' },
         { id: 'execute_in_sub_session', label: 'Child', kind: 'allow_once' },
+        { id: 'restore_previous', label: 'Here', kind: 'allow_once' },
         { id: 'proceed_once', label: 'Manual', kind: 'allow_once' },
         { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
       ],
     };
-    render(undefined, req, undefined, 'en', undefined, 'yolo');
+    render(true, req, undefined, 'en', undefined, 'yolo');
     expect(optionLabels()).toEqual([
       'Continue planning',
       'Run in this session · Full Access',
+    ]);
+    expect(document.activeElement).toBe(optionButtons()[0]);
+    expect(optionButtons()[1].dataset.optionId).toBe('restore_previous');
+    const items = openApprovalMenu();
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Run in this session · Full Access',
       'Run in new sub-session (plan only) · Full Access',
     ]);
-    expect(optionButtons()[0].getAttribute('aria-checked')).toBe('true');
-    act(() => optionButtons()[2].click());
-    expect(onConfirm).toHaveBeenCalledWith(req.id, 'execute_in_sub_session');
+    expect(onConfirm).not.toHaveBeenCalled();
+    act(() => items[1].click());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+      req.id,
+      'execute_in_sub_session',
+    );
   });
 
   it('does not invent a plan approval option missing from the server request', () => {
