@@ -873,12 +873,18 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         slot.lastTurn = captureTurnFields(event, slot.lastTurn);
         slot.lastSessionId = captureSessionId(event) ?? slot.lastSessionId;
       } else {
-        entries.push({
+        // A new slot closes the parent's slots of another background turn, so
+        // a later chunk cannot rejoin a slot that sits before the parent's own
+        // chunks of a different turn.
+        const open = entries.filter(
+          (entry) => entry.backgroundTurnIdentity === backgroundTurnIdentity,
+        );
+        open.push({
           sourceRecordIds,
           backgroundTurnIdentity,
           index: this.slots.length,
         });
-        this.textSlotIndex[kind].set(parentToolCallId, entries);
+        this.textSlotIndex[kind].set(parentToolCallId, open);
         this.slots.push({
           kind,
           parentToolCallId,

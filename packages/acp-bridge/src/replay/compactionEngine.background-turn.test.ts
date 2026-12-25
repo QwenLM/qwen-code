@@ -210,16 +210,78 @@ describe('completed-turn replay of background-turn chunks', () => {
     },
   );
 
-  it("keeps arrival order when a hook lifecycle notice splits one parent's message stream", () => {
-    const replayed = replayCompletedTurn([
-      withBackgroundTurn(makeTextChunk(1, 'A'), backgroundTurn, 'tool-a'),
-      withMeta(makeTextChunk(2, 'B'), {
-        parentToolCallId: 'tool-a',
-        hookLifecycle: { executionId: 'hook', phase: 'started' },
-      }),
-      withBackgroundTurn(makeTextChunk(3, 'C'), backgroundTurn, 'tool-a'),
-    ]);
+  it.each([
+    [
+      'a hook lifecycle notice',
+      { hookLifecycle: { executionId: 'hook', phase: 'started' } },
+    ],
+    [
+      'a discrete message',
+      {
+        qwenDiscreteMessage: true,
+        source: 'todo_stop_guard',
+        attempt: 1,
+        maxAttempts: 2,
+      },
+    ],
+    [
+      'an execution lifecycle notice',
+      {
+        executionLifecycle: {
+          v: 1,
+          kind: 'request',
+          executionId: 'exec-1',
+          sessionId: 'session-1',
+          promptId: 'prompt-1',
+          model: 'fake',
+          startedAt: 1000,
+          phase: 'started',
+        },
+      },
+    ],
+  ])(
+    "keeps arrival order when %s splits one parent's message stream",
+    (_raw, meta) => {
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeTextChunk(1, 'A'), backgroundTurn, 'tool-a'),
+        withMeta(makeTextChunk(2, 'B'), {
+          parentToolCallId: 'tool-a',
+          ...meta,
+        }),
+        withBackgroundTurn(makeTextChunk(3, 'C'), backgroundTurn, 'tool-a'),
+      ]);
 
-    expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
-  });
+      expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
+    },
+  );
+
+  it.each(chunkKinds)(
+    "keeps arrival order when a parent's %s stream returns to an earlier descriptor",
+    (_kind, makeChunk) => {
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'A'), backgroundTurn, 'tool-a'),
+        withBackgroundTurn(
+          makeChunk(2, 'B'),
+          { ...backgroundTurn, taskId: 'task-b' },
+          'tool-a',
+        ),
+        withBackgroundTurn(makeChunk(3, 'C'), backgroundTurn, 'tool-a'),
+      ]);
+
+      expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
+    },
+  );
+
+  it.each(chunkKinds)(
+    'keeps arrival order when a plain %s chunk of the same parent sits between two of one background turn',
+    (_kind, makeChunk) => {
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'A'), backgroundTurn, 'tool-a'),
+        withMeta(makeChunk(2, 'B'), { parentToolCallId: 'tool-a' }),
+        withBackgroundTurn(makeChunk(3, 'C'), backgroundTurn, 'tool-a'),
+      ]);
+
+      expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
+    },
+  );
 });
