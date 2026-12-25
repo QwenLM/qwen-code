@@ -528,12 +528,25 @@ export async function runPersonalWorkerStreamSession(
       const frame = parsed as Record<string, unknown>;
       const type = typeof frame['type'] === 'string' ? frame['type'] : '';
       if (type === 'welcome') {
-        if (
-          !settled &&
-          !welcomed &&
-          frame['connectionId'] === options.connectionId &&
-          frame['nodeId'] === options.config.nodeId
-        ) {
+        if (!welcomed) {
+          if (
+            settled ||
+            frame['connectionId'] !== options.connectionId ||
+            frame['nodeId'] !== options.config.nodeId
+          ) {
+            options.onLog('Personal worker WSS welcome rejected');
+            try {
+              ws.terminate();
+            } catch {
+              // Ignore.
+            }
+            finish({
+              outcome: 'fallback',
+              reason: 'ws_welcome_invalid',
+              welcomed: false,
+            });
+            return;
+          }
           gatewayWelcomed = true;
           options.onGatewayAck?.();
         }

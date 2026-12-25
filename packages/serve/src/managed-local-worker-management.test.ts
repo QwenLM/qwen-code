@@ -128,15 +128,15 @@ it('projects the client fields for /probe-directory', async () => {
 const workspace = {
   tenantId: options.tenantId,
   actorId: options.actorId,
-  workspaceId: 'pw_workspace1',
+  workspaceId: 'pw_869c376614c66468',
   nodeId: 'pwn_1',
   canonicalRoot: '/project',
-  virtualMountRoot: '/mnt/pw_workspace1',
-  aliasPath: '/mnt/pw_workspace1',
+  virtualMountRoot: '/personal/pw_869c376614c66468',
+  aliasPath: '/personal/pw_869c376614c66468',
   providerId: 'worker-gateway',
-  physicalKey: 'physical-key',
+  physicalKey: 'pwk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   registrationRevision: 1,
-  storageRef: 'external:physical-key:1',
+  storageRef: 'external:pwk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1',
   displayName: 'demo',
   isolationClass: 'workspace',
   markerId: null,
@@ -278,9 +278,9 @@ it('fails closed when Java remains absent, fails, or returns an unexpected works
     expect(response.text).not.toContain(options.java.operatorToken);
     expect(response.text).not.toContain(options.java.signingKey);
   }
-  upstream.mockReset();
-  upstream.mockResolvedValueOnce(
-    Response.json({
+  for (const malformed of [
+    {
+      ...workspace,
       workspaceId: workspace.workspaceId,
       nodeId: workspace.nodeId,
       canonicalRoot: workspace.canonicalRoot,
@@ -290,10 +290,19 @@ it('fails closed when Java remains absent, fails, or returns an unexpected works
       registrationRevision: 1,
       displayName: workspace.displayName,
       isolationClass: 'invalid',
-    }),
-  );
-  await createWorkspace().expect(502);
-  expect(upstream).toHaveBeenCalledTimes(1);
+    },
+    { ...workspace, virtualMountRoot: '/etc/passwd', aliasPath: '/etc/passwd' },
+    { ...workspace, physicalKey: 'pwk_' + 'b'.repeat(48) },
+    { ...workspace, aliasPath: '/personal/other' },
+    { ...workspace, canonicalRoot: 'relative/path' },
+    { ...workspace, tenantId: 'other-tenant' },
+    { ...workspace, providerId: 'bad provider' },
+  ]) {
+    upstream.mockReset();
+    upstream.mockResolvedValueOnce(Response.json(malformed));
+    await createWorkspace().expect(502);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  }
   upstream.mockReset();
   upstream
     .mockResolvedValueOnce(Response.json(workspace))
@@ -319,6 +328,12 @@ it('supports only root https or exact loopback http gateway management origins',
       publicUrl: 'https://gateway.example/qwen',
     }),
   ).toThrow('Invalid worker gateway origin');
+  expect(() =>
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      java: { ...options.java, url: 'http://127.0.0.2:18881' },
+    }),
+  ).not.toThrow();
 });
 
 it('issues only the one-time enrollment credential to the primary caller', async () => {

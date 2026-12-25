@@ -102,6 +102,20 @@ it.each([true, false])(
   },
 );
 
+it('rejects a welcome whose connection or node identity does not match', async () => {
+  const { ws, welcome, close } = await gateway(true);
+  try {
+    ws.send(JSON.stringify({ ...welcome, connectionId: 'other-connection' }));
+    await once(ws, 'close');
+    await vi.waitFor(() =>
+      expect(events().some((message) => message.event === 'ack')).toBe(false),
+    );
+    expect(events()).toContainEqual(event('reconnecting'));
+  } finally {
+    await close();
+  }
+});
+
 it('requires a matching poll response and invalidates it on transport failure', async () => {
   const poll = vi
     .fn<typeof fetch>()

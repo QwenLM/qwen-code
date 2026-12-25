@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import express from 'express';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
 import { signedManagedHeaders } from './managed-local-signed-headers.js';
@@ -45,23 +45,30 @@ interface WorkerJavaOptions {
 }
 
 interface WorkerWorkspace {
+  tenantId?: string;
+  actorId?: string;
   workspaceId: string;
   nodeId: string;
   canonicalRoot: string;
   virtualMountRoot: string;
+  aliasPath: string;
   providerId: string;
   physicalKey: string;
   registrationRevision: number;
+  storageRef?: string;
   displayName: string;
   isolationClass: 'session' | 'workspace';
+  markerId?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 function validateLoopbackJavaUrl(value: string, label: string): string {
   if (!URL.canParse(value)) throw new Error(label);
   const url = new URL(value);
   if (
-    !isLoopbackWorkerGatewayHost(url.hostname) ||
-    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.protocol !== 'http:' ||
+    !isLoopbackAddress(url.hostname) ||
     url.username ||
     url.password ||
     url.search ||
@@ -73,23 +80,45 @@ function validateLoopbackJavaUrl(value: string, label: string): string {
   return url.origin;
 }
 
-function parseWorkerWorkspace(value: unknown): WorkerWorkspace {
+function parseWorkerWorkspace(
+  value: unknown,
+  tenantId: string,
+  actorId: string,
+): WorkerWorkspace {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid workspace response');
   }
   const record = value as Record<string, unknown>;
-  const text = (key: string, max = 1024): string => {
+  const text = (key: string, max = 1024, pattern?: RegExp): string => {
     const item = record[key];
-    if (typeof item !== 'string' || !item || item.length > max) {
+    if (
+      typeof item !== 'string' ||
+      !item ||
+      item.length > max ||
+      pattern?.test(item) === false
+    ) {
       throw new Error('Invalid workspace response');
     }
     return item;
   };
   const workspaceId = text('workspaceId', 128);
+  const physicalKey = text('physicalKey', 128, /^[A-Za-z0-9._-]+$/);
+  const virtualMountRoot = text('virtualMountRoot', 2048);
+  const aliasPath = text('aliasPath', 2048);
+  const canonicalRoot = text('canonicalRoot', 4096);
   const registrationRevision = record['registrationRevision'];
   const isolationClass = record['isolationClass'];
+  const derivedWorkspaceId = `pw_${createHash('sha256')
+    .update(`personal-worker-workspace/1\0${physicalKey}`)
+    .digest('hex')
+    .slice(0, 16)}`;
   if (
-    !/^\w[\w-]*$/.test(workspaceId) ||
+    !/^pw_[a-f0-9]{16}$/.test(workspaceId) ||
+    workspaceId !== derivedWorkspaceId ||
+    virtualMountRoot !== `/personal/${workspaceId}` ||
+    aliasPath !== virtualMountRoot ||
+    !/^(?:\/|[A-Za-z]:[\\/])/.test(canonicalRoot) ||
+    canonicalRoot.includes('\0') ||
     (isolationClass !== 'session' && isolationClass !== 'workspace') ||
     typeof registrationRevision !== 'number' ||
     !Number.isSafeInteger(registrationRevision) ||
@@ -97,17 +126,45 @@ function parseWorkerWorkspace(value: unknown): WorkerWorkspace {
   ) {
     throw new Error('Invalid workspace response');
   }
-  return {
+  const result: WorkerWorkspace = {
     workspaceId,
-    nodeId: text('nodeId', 128),
-    canonicalRoot: text('canonicalRoot'),
-    virtualMountRoot: text('virtualMountRoot'),
-    providerId: text('providerId', 128),
-    physicalKey: text('physicalKey'),
+    nodeId: text('nodeId', 128, /^[A-Za-z0-9._:-]+$/),
+    canonicalRoot,
+    virtualMountRoot,
+    aliasPath,
+    providerId: text('providerId', 128, /^[A-Za-z0-9._-]+$/),
+    physicalKey,
     registrationRevision,
-    displayName: text('displayName'),
+    displayName: text('displayName', 512),
     isolationClass,
   };
+  for (const key of ['tenantId', 'actorId'] as const) {
+    if (record[key] !== undefined) {
+      if (record[key] !== (key === 'tenantId' ? tenantId : actorId)) {
+        throw new Error('Invalid workspace response');
+      }
+      result[key] = record[key];
+    }
+  }
+  for (const key of ['storageRef', 'markerId'] as const) {
+    const item = record[key];
+    if (item === null && key === 'markerId') {
+      result.markerId = null;
+    } else if (typeof item === 'string' && item.length <= 512) {
+      result[key] = item;
+    } else if (item !== undefined) {
+      throw new Error('Invalid workspace response');
+    }
+  }
+  for (const key of ['createdAt', 'updatedAt'] as const) {
+    const item = record[key];
+    if (typeof item === 'number' && Number.isFinite(item)) {
+      result[key] = item;
+    } else if (item !== undefined) {
+      throw new Error('Invalid workspace response');
+    }
+  }
+  return result;
 }
 
 async function readBoundJson(response: Response): Promise<unknown> {
@@ -446,9 +503,9 @@ export function mountManagedLocalWorkerManagement(
         }
         const result = await gatewayJson(response, req.path, managementToken);
         if (req.method === 'POST' && req.path === '/workspaces') {
-          const workspace = parseWorkerWorkspace(result);
+          const workspace = parseWorkerWorkspace(result, tenantId, actorId);
           await confirmJavaWorkspace(java, workspace, tenantId, actorId);
-          res.json(result);
+          res.json(workspace);
           return;
         }
         res.json(result);
