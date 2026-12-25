@@ -80,7 +80,7 @@ The response body is ignored. Acceptance does not mean that a downstream
 notification has been read or delivered. Redirects are not followed.
 
 There are no custom payload templates, arbitrary headers, attachments, event
-metadata, HMAC signatures or automatic retries. Repeated manual submissions can
+metadata or HMAC signatures. Repeated manual submissions can
 produce duplicate messages; no exactly-once or idempotency guarantee is made.
 
 ## Destination and task delivery
@@ -153,10 +153,12 @@ shared delivery layer's **100,000 UTF-16-unit** text bound applies first and can
 shorten longer input before it reaches the adapter. The adapter rejects bodies
 over its byte limit and does not further truncate or split text.
 
-HTTP 408, 425, 429 and 5xx responses are reported as transient delivery failures;
-other non-2xx responses are permanent failures. Neither classification adds
-automatic retries. Timeouts and cancellation can leave remote acceptance
-unknown. Diagnostics omit the receiver URL, token, body and raw response text.
+If the receiver explicitly returns HTTP 413 for a scheduled final message that
+combines more than one reply, Qwen Code makes one further attempt with the last
+reply by itself. HTTP 408, 425, 429 and 5xx responses are reported as transient
+delivery failures. Other non-2xx responses are permanent failures. Timeouts
+and cancellation can leave remote acceptance unknown. Diagnostics omit the
+receiver URL, token, body and raw response text.
 
 ## Minimal local receiver
 

@@ -2752,6 +2752,18 @@ describe('environment sub-session catalog parity', () => {
   });
 });
 
+describe('background task workflow starting label', () => {
+  it('is translated in every shipped catalog', () => {
+    const en = getTranslator('en')('tasks.starting');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
+      const translated = getTranslator(language)('tasks.starting');
+      expect(translated).not.toBe(en);
+      expect(translated).not.toBe('');
+    }
+    expect(getTranslator('ar')('tasks.starting')).toBe('جارٍ البدء');
+  });
+});
+
 describe('Russian timeout and vision-bridge terminology consistency', () => {
   it('uses hyphenated тайм-аут and визуальный мост across the Russian catalog', () => {
     const ru = getTranslator('ru');
