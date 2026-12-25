@@ -50,6 +50,7 @@ async function cancellationFixture(
     | 'settled-not-started'
     | 'legacy-cancelled' = 'producer-lost',
   identity: { harnessSessionId?: string; bindingGeneration?: string } = {},
+  configuration: { definition?: object; installed?: boolean } = {},
 ) {
   root = await mkdtemp(path.join(tmpdir(), 'hosted-cancel-receipt-'));
   const key = {
@@ -78,7 +79,7 @@ async function cancellationFixture(
     create: {
       definitionRef: await resources.publish(
         'managed-definition',
-        Buffer.from('{}'),
+        Buffer.from(JSON.stringify(configuration.definition ?? {})),
       ),
       rootSnapshotRef: await resources.publish(
         'managed-root',
@@ -93,6 +94,21 @@ async function cancellationFixture(
     sessionKey: key,
     contentDigest: createHash('sha256').update(bytes).digest('hex'),
   });
+  if (configuration.installed) {
+    const content = {
+      kind: 'hosted-mcp-settings',
+      command: { expectedRevision: 0 },
+    };
+    await session.authority.commitDomainRecord(
+      command('installed', 'installed', Buffer.from(JSON.stringify(content))),
+      { domain: 'config_install', content },
+      { class: 'trusted_entry' },
+    );
+  }
+  const runtimeSessionId =
+    configuration.definition || configuration.installed
+      ? 'configured-owner'
+      : promptId;
   const input = {
     command: 'a foreground process cancelled by its owner',
     timeout: 540_000,
@@ -215,7 +231,23 @@ async function cancellationFixture(
   server = createServer((request, response) => {
     const url = new URL(request.url!, 'http://127.0.0.1');
     requests.push(`${request.method} ${url.pathname}`);
-    const route = `/internal/runtime-broker/v1/executions/${executionCallId}`;
+    const prefix = '/internal/runtime-broker/v1';
+    if (
+      url.pathname ===
+      `${prefix}/harness-sessions/${key.sessionId}/executions/${executionCallId}`
+    ) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          protocolVersion: 1,
+          harnessSessionId: key.sessionId,
+          executionCallId,
+          runtimeSessionId,
+        }),
+      );
+      return;
+    }
+    const route = `${prefix}/executions/${executionCallId}`;
     if (request.method === 'POST' && url.pathname === `${route}:cancel`) {
       cancelled = true;
     } else if (request.method !== 'GET' || url.pathname !== route) {
@@ -251,7 +283,7 @@ async function cancellationFixture(
       JSON.stringify({
         protocolVersion: 1,
         harnessSessionId: identity.harnessSessionId ?? key.sessionId,
-        runtimeSessionId: promptId,
+        runtimeSessionId,
         executionCallId,
         requestDigest,
         runtimeBindingId: 'binding-cancel',
@@ -309,6 +341,23 @@ async function cancellationFixture(
     settle: () => settleInterruptedTurnRuntime(settleInput),
   };
 }
+
+it.each([
+  ['Hooks', { definition: { hookCatalog: {} } }],
+  ['MCP servers', { definition: { mcpServers: [] } }],
+  ['a configuration installed later', { installed: true }],
+])(
+  'stops a Shell of a Session with %s in the Runtime Session the Broker names',
+  async (_name, configuration) => {
+    const f = await cancellationFixture('producer-lost', {}, configuration);
+    const result = await f.settle();
+    expect(result).toMatchObject({
+      kind: 'ready',
+      broker: { runtimeSessionId: 'configured-owner' },
+    });
+    expect(f.cancelled()).toBe(true);
+  },
+);
 
 it('records a durable Shell receipt when cancellation recovery settles a producer-lost execution', async () => {
   const f = await cancellationFixture();
