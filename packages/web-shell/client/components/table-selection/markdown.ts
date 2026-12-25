@@ -12,7 +12,7 @@ import type {
 } from '../messages/EnhancedMarkdownTable';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { SelectionRange } from '../messages/table-value-format';
-import type { TableSelection } from './selection';
+import { isChartEligible, type TableSelection } from './selection';
 
 const contentRevisions = new WeakMap<EnhancedTableData, string>();
 const rowIndexes = new WeakMap<
@@ -97,8 +97,7 @@ export function markdownSelection(
   const start = bounds?.minRow ?? 0;
   const filtered = !bounds;
   const rowCount = bounds ? bounds.maxRow - start + 1 : rows.length;
-  const chartEligible =
-    columns.length > 0 && (filtered || (rowCount > 1 && columns.length > 1));
+  const chartEligible = isChartEligible({ rowCount, columns, filtered });
   return {
     source: 'Markdown',
     filtered,

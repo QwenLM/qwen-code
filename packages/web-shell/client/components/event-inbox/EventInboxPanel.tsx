@@ -403,6 +403,26 @@ export function EventInboxPanel({
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
 
+  const resolveOpenSessionCwd = useCallback(
+    (workspaceId: string): string | undefined => {
+      if (!visibleWorkspaces) return undefined;
+      const target = visibleWorkspaces.find(
+        (entry) => entry.trusted && entry.id === workspaceId,
+      );
+      return target?.cwd;
+    },
+    [visibleWorkspaces],
+  );
+
+  const handleOpenCaseSession = useCallback(
+    (workspaceId: string, sessionId: string) => {
+      const targetCwd = resolveOpenSessionCwd(workspaceId);
+      if (!targetCwd) return;
+      onOpenSession(sessionId, targetCwd);
+    },
+    [onOpenSession, resolveOpenSessionCwd],
+  );
+
   const trustedWorkspaceCwds = useMemo(() => {
     const set = new Set<string>();
     if (!visibleWorkspaces) {
@@ -1395,6 +1415,8 @@ export function EventInboxPanel({
             onDismissBriefing={handleDismissBriefing}
             onRetryDecisions={handleRetryDecisions}
             onRefreshSessions={handleRefreshAll}
+            onOpenSession={handleOpenCaseSession}
+            resolveOpenSessionCwd={resolveOpenSessionCwd}
             onSelectedCaseChange={setSelectedCase}
             onViewContextChange={handleViewContextChange}
             onStatusChange={setSchedulerStatus}
