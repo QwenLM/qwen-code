@@ -732,7 +732,7 @@ function findUnquotedCookieHeaderEnd(
     if (
       i > start &&
       (ch === 'c' || ch === 'C' || ch === 's' || ch === 'S') &&
-      !/[A-Za-z0-9_]/.test(line[i - 1]!)
+      !/[A-Za-z0-9]/.test(line[i - 1]!)
     ) {
       nextCookieHeader.lastIndex = i;
       if (nextCookieHeader.test(line)) {
