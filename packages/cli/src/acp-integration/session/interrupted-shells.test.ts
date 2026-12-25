@@ -623,4 +623,98 @@ describe('interrupted shell restore', () => {
     );
     expect(reportedIds.sort()).toEqual(['bg_aaaa0001', 'bg_aaaa0002']);
   });
+
+  it('ignores tool_call-bridged non-shell receipts after rewind', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_rewound',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_rewound',
+                name: 'tool_call',
+                args: { name: 'read_file', arguments: { file_path: 'a.txt' } },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_rewound' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_rewound',
+                name: 'tool_call',
+                response: {
+                  output:
+                    'Background shell started.\nid: bg_aaaa0001\npid: 123',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('does not carry a prompt id into a prompt-less turn when call id is reused', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        subtype: 'cron',
+        message: { parts: [{ text: 'scheduled turn' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
 });

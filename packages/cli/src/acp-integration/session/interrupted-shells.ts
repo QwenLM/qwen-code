@@ -155,6 +155,7 @@ export async function collectInterruptedShells(
     let launchReceipts: Map<string, Set<string>> | undefined;
     let resultCallIds: Set<string> | undefined;
     let calledShellIds: Set<string> | undefined;
+    let nonShellToolCallIds: Set<string> | undefined;
     let calledAgentIds: Map<string, string | undefined> | undefined;
     for (const name of statusNames) {
       const id = SHELL_STATUS_PATTERN.exec(name)![1]!;
@@ -168,6 +169,7 @@ export async function collectInterruptedShells(
         launchReceipts = new Map();
         resultCallIds = new Set();
         calledShellIds = new Set();
+        nonShellToolCallIds = new Set();
         calledAgentIds = new Map();
         const addReceipt = (taskId: string, callIds: string[]) => {
           const calls = launchReceipts!.get(taskId) ?? new Set<string>();
@@ -210,9 +212,12 @@ export async function collectInterruptedShells(
                 ...(typeof resultCallId === 'string' ? [resultCallId] : []),
               ];
               for (const callId of partCallIds) resultCallIds.add(callId);
+              const bridgedNonShell =
+                response.name === TOOL_CALL_TOOL_NAME &&
+                partCallIds.some((callId) => nonShellToolCallIds?.has(callId));
               if (
                 response.name !== SHELL_TOOL_NAME &&
-                response.name !== TOOL_CALL_TOOL_NAME
+                (response.name !== TOOL_CALL_TOOL_NAME || bridgedNonShell)
               )
                 continue;
               const output = (
@@ -230,12 +235,18 @@ export async function collectInterruptedShells(
                 ? record.promptId
                 : activePromptId;
             for (const part of record.message?.parts ?? []) {
-              const callId = part.functionCall?.id;
+              const functionCall = part.functionCall;
+              const callId = functionCall?.id;
               if (typeof callId !== 'string') continue;
-              if (callsToolNamed(part.functionCall, SHELL_TOOL_NAME)) {
+              if (callsToolNamed(functionCall, SHELL_TOOL_NAME)) {
                 calledShellIds.add(callId);
-              } else if (callsToolNamed(part.functionCall, AGENT_TOOL_NAME)) {
-                calledAgentIds.set(callId, promptId);
+              } else {
+                if (callsToolNamed(functionCall, AGENT_TOOL_NAME)) {
+                  calledAgentIds.set(callId, promptId);
+                }
+                if (functionCall?.name === TOOL_CALL_TOOL_NAME) {
+                  nonShellToolCallIds?.add(callId);
+                }
               }
             }
           }
