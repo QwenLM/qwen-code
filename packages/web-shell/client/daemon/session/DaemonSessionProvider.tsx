@@ -65,6 +65,7 @@ import {
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -4530,42 +4531,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 invalidateGeneratedUi(activeSession, 'rewound');
                 clearSidechannelFollowupSuggestion(followupScope);
               }
-              if ((event.type as string) === 'swarm_updated') {
-                const payload =
-                  typeof event.data === 'object' && event.data !== null
-                    ? (event.data as Record<string, unknown>)
-                    : undefined;
-                const payloadSessionId =
-                  typeof payload?.['sessionId'] === 'string'
-                    ? payload['sessionId']
-                    : undefined;
-                if (
-                  !payloadSessionId ||
-                  payloadSessionId === activeSession.sessionId
-                ) {
-                  const swarmId =
-                    typeof payload?.['swarmId'] === 'string'
-                      ? payload['swarmId']
-                      : undefined;
-                  const head =
-                    typeof payload?.['head'] === 'number'
-                      ? payload['head']
-                      : undefined;
-                  const revision =
-                    typeof payload?.['revision'] === 'number'
-                      ? payload['revision']
-                      : undefined;
+              const swarmUpdated = parseSwarmUpdatedEvent(
+                event,
+                activeSession.sessionId,
+              );
+              if (swarmUpdated.matched) {
+                if (swarmUpdated.signal) {
                   setConnection((current) =>
                     sessionRef.current === activeSession
-                      ? {
-                          ...current,
-                          swarmUpdate: {
-                            ...(swarmId ? { swarmId } : {}),
-                            ...(head !== undefined ? { head } : {}),
-                            ...(revision !== undefined ? { revision } : {}),
-                            receivedAt: Date.now(),
-                          },
-                        }
+                      ? { ...current, swarmUpdate: swarmUpdated.signal }
                       : current,
                   );
                 }
