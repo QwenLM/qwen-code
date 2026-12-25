@@ -14,6 +14,12 @@ import {
   type NewSessionResponse,
 } from '@agentclientprotocol/sdk';
 import {
+  CHANNEL_LIVENESS_META_KEY,
+  EXTERNAL_TOOL_GUARD_READY_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REQUESTED_SESSION_ID_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
   CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -21,11 +27,7 @@ import {
 import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
 import { getSessionTranscriptPath } from '@qwen-code/core';
 import {
-  CHANNEL_LIVENESS_META_KEY,
   CHANNEL_LIVENESS_VERSION,
-  PRIVATE_PARENT_CAPABILITY_META_KEY,
-  REQUESTED_SESSION_ID_META_KEY,
-  TOOL_GUARD_READY_META_KEY,
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import { handleChannelPing } from './ext/channel-ping.js';
@@ -106,7 +108,7 @@ export class QwenAcpServer extends AcpServer {
       meta[CHANNEL_LIVENESS_META_KEY] = { v: CHANNEL_LIVENESS_VERSION };
     }
     if (this.options.toolGuardInstalled) {
-      meta[TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
+      meta[EXTERNAL_TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
     }
     return Object.keys(meta).length > 0
       ? { ...response, _meta: { ...response._meta, ...meta } }

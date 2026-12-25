@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedMcpSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -13,6 +15,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -22,10 +26,15 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -37,6 +46,7 @@ import static org.assertj.core.api.Assertions.*;
 class ManagedExtensionConfigurationAdmissionTest {
     @Autowired private JdbcManagedSessionStore store;
     @Autowired private AgentStateStore sessions;
+    @Autowired private JdbcManagedSessionSkills creation;
     @Qualifier("managedJdbcTemplate")
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
@@ -47,6 +57,7 @@ class ManagedExtensionConfigurationAdmissionTest {
     void enableOnlyTheStoreAdmissionBranch() {
         Object target = AopTestUtils.getUltimateTargetObject(sessions);
         com.alibaba.qwen.code.managedagent.VerificationFixtures.setAgentStoreField(target, "workspaceFilesEnabled", true);
+        com.alibaba.qwen.code.managedagent.VerificationFixtures.setAgentStoreField(target, "workspaceShellEnabled", true);
     }
 
     @Test
@@ -132,6 +143,143 @@ class ManagedExtensionConfigurationAdmissionTest {
         assertThatCode(() -> transaction(() -> sessions.requireExtensionManagement("tenant", "actor", sibling, UUID.randomUUID().toString(), true))).doesNotThrowAnyException();
         assertThatThrownBy(() -> transaction(() -> sessions.requireExtensionManagement("tenant", "actor", id, UUID.randomUUID().toString(), true)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("session_config_recovery_required"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"preparing", "prepared", "committed"})
+    void initialInstallAdmitsTheFirstTurnInEitherOrderAndThenSettles(String admitAt) throws Exception {
+        var install = new InitialInstall();
+        Admission admitted = null;
+        for (String phase : List.of("preparing", "prepared", "committed")) {
+            install.commit(phase);
+            if (phase.equals(admitAt)) {
+                admitted = install.admit("first");
+            }
+        }
+        assertThat(admitted.replayed()).isFalse();
+        assertThat(install.admit("first")).satisfies(replay -> assertThat(replay.replayed()).isTrue())
+                .extracting(Admission::turnId).isEqualTo(admitted.turnId());
+        assertRefused("session_config_recovery_required", () -> install.admit("second"));
+        install.commit("active");
+        assertRefused("turn_active", () -> install.admit("second"));
+        assertThat(ManagedMcpSettings.find(jdbc, "tenant", install.session).path("phase").asText()).isEqualTo("active");
+        assertThat(install.turns()).isEqualTo(1);
+    }
+
+    @Test
+    void onlyTheActivatingInitialInstallOfASessionWithoutTurnsAdmitsOne() throws Exception {
+        var recovering = new InitialInstall();
+        recovering.commit("preparing", "prepared", "committed", "recovery_required");
+        assertRefused("session_config_recovery_required", () -> recovering.admit("first"));
+        assertThat(recovering.turns()).isZero();
+
+        // Without its receipt the install is an operator apply; with it back, the two commands differ.
+        var changed = new InitialInstall();
+        String receipt = jdbc.queryForObject("SELECT result_json FROM ma_request_receipt WHERE session_id = ?", String.class, changed.session);
+        jdbc.update("UPDATE ma_request_receipt SET result_json = NULL WHERE session_id = ?", changed.session);
+        changed.command = new java.util.HashMap<>(changed.command);
+        changed.command.put("operationId", UUID.randomUUID().toString());
+        changed.commit("preparing", "prepared", "committed");
+        assertRefused("session_config_recovery_required", () -> changed.admit("first"));
+        jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE session_id = ?", receipt, changed.session);
+        assertThat(creation.initialSelection("tenant", changed.session)).isNotNull();
+        assertRefused("session_config_recovery_required", () -> changed.admit("first"));
+        assertThat(changed.turns()).isZero();
+
+        // Settling accepts one Turn row, so a second one must wait for the activation.
+        var cancelled = new InitialInstall();
+        cancelled.commit("preparing", "prepared");
+        cancelled.admit("first");
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLED' WHERE tenant_id = 'tenant' AND session_id = ?", cancelled.session);
+        cancelled.commit("committed");
+        assertRefused("session_config_recovery_required", () -> cancelled.admit("second"));
+        cancelled.commit("active");
+        assertThat(cancelled.admit("second").replayed()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTurnIsNotMarkedSubmittedBeforeTheInitialInstallSettles(boolean recovery) throws Exception {
+        var install = new InitialInstall();
+        install.commit("preparing", "prepared", "committed");
+        String turn = install.admit("first").turnId();
+        assertThat(sessions.claimTurn("tenant", install.session, turn, "owner", Duration.ofMinutes(1))).isPresent();
+        if (recovery) {
+            install.commit("recovery_required");
+        }
+        assertRefused("session_config_recovery_required",
+                () -> sessions.markSubmissionAttempted("tenant", install.session, turn, "owner"));
+        assertThat(sessions.findTurn("tenant", install.session, turn).orElseThrow().submissionAttempted()).isFalse();
+        install.commit("active");
+        sessions.markSubmissionAttempted("tenant", install.session, turn, "owner");
+        assertThat(sessions.findTurn("tenant", install.session, turn).orElseThrow().submissionAttempted()).isTrue();
+    }
+
+    @Test
+    void firstTurnAdmissionRacingTheActivationNeverRefusesEitherSide() throws Exception {
+        try (var threads = Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 8; round++) {
+                var install = new InitialInstall();
+                install.commit("preparing", "prepared", "committed");
+                var together = new CyclicBarrier(2);
+                var admission = threads.submit(() -> {
+                    together.await(10, TimeUnit.SECONDS);
+                    return install.admit("first");
+                });
+                var activation = threads.submit(() -> {
+                    together.await(10, TimeUnit.SECONDS);
+                    install.commit("active");
+                    return null;
+                });
+                assertThat(admission.get(30, TimeUnit.SECONDS).replayed()).isFalse();
+                activation.get(30, TimeUnit.SECONDS);
+                assertThat(ManagedMcpSettings.find(jdbc, "tenant", install.session).path("phase").asText()).isEqualTo("active");
+                assertThat(install.turns()).isEqualTo(1);
+            }
+        }
+    }
+
+    /** A Session created with pins, whose journal commits the install its creation receipt names. */
+    private final class InitialInstall {
+        private final String workspace = registerWorkspace();
+        private final String session = UUID.randomUUID().toString();
+        private final ExtensionRecordJournal journal = publicJournal(session, workspace);
+        private Map<String, Object> command;
+        private ObjectNode previous;
+
+        private InitialInstall() {
+            byte[] actor = "actor".getBytes(StandardCharsets.UTF_8);
+            jdbc.update("INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id,"
+                            + " idempotency_key, idempotency_digest, request_digest, actor_id, session_id, state, gmt_create, gmt_modified)"
+                            + " VALUES (?, 'SESSION_CREATE_ACTOR', 'tenant', 'ACTOR', ?, ?, ?, ?, 'digest', 'actor', ?, 'COMPLETED', 0, 0)",
+                    DigestUtils.sha256Hex(session), actor, actor, session, DigestUtils.sha256Hex(session), session);
+            creation.saveInitialSelection("tenant", session, List.of());
+            command = creation.initialSelection("tenant", session);
+        }
+
+        private void commit(String... phases) throws Exception {
+            for (String phase : phases) {
+                String fixture = Map.of("preparing", "nullable_preparing", "active", "active").getOrDefault(phase, "prepared");
+                ObjectNode body = phase(fixture, previous == null ? 1 : previous.path("revision").asLong() + 1, previous);
+                String operation = command.get("operationId").toString();
+                body.put("phase", phase).put("operationId", operation).put("phaseOperationId", operation)
+                        .set("command", json.valueToTree(command));
+                if ("recovery_required".equals(phase)) {
+                    body.putObject("error").put("code", "extension_recovery_required");
+                }
+                ManagedExtensionConfigurationAdmissionTest.this.commit(journal, session, workspace, body, "committed".equals(phase), false);
+                previous = body;
+            }
+        }
+
+        private Admission admit(String key) {
+            return transaction(() -> sessions.insertTurnCommand("tenant", "SUBMIT_TURN", session + ":" + key, "digest", session,
+                    List.of(Map.of("type", "input_text", "text", "hi")), "payload", "actor"));
+        }
+
+        private int turns() {
+            return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = 'tenant' AND session_id = ?", Integer.class, session);
+        }
     }
 
     @Test
@@ -248,6 +396,77 @@ class ManagedExtensionConfigurationAdmissionTest {
         assertThat(secondIds).doesNotHaveDuplicates();
     }
 
+    @Test
+    void laterOperationsRunToTheirEndOnceTheCreationSelectionSettled(
+            @Autowired com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills creation) throws Exception {
+        var pin = new com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin("package", 1, "b".repeat(64), null);
+        for (var pins : List.of(List.of(pin), List.<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin>of())) {
+            String workspace = registerWorkspace();
+            String id = UUID.randomUUID().toString();
+            var journal = publicJournal(id, workspace);
+            byte[] actor = "actor".getBytes(StandardCharsets.UTF_8);
+            jdbc.update("INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id,"
+                            + " idempotency_key, idempotency_digest, request_digest, actor_id, session_id, state, gmt_create, gmt_modified)"
+                            + " VALUES (?, 'SESSION_CREATE_ACTOR', 'tenant', 'ACTOR', ?, ?, ?, ?, 'digest', 'actor', ?, 'COMPLETED', 0, 0)",
+                    DigestUtils.sha256Hex(id), actor, actor, id, DigestUtils.sha256Hex(id), id);
+            creation.saveInitialSelection("tenant", id, pins);
+            ObjectNode initial = json.valueToTree(creation.initialSelection("tenant", id));
+            ObjectNode failing = laterCommand(initial);
+            ObjectNode applied = laterCommand(initial);
+            ObjectNode current = null;
+            for (String phase : List.of("preparing", "prepared", "committed", "recovery_required")) {
+                current = commitPhase(journal, id, workspace, phase, initial, current);
+                assertCannotStart(id, workspace, failing, current);
+            }
+            current = commitPhase(journal, id, workspace, "active", initial, current);
+            for (String phase : List.of("preparing", "failed")) {
+                current = commitPhase(journal, id, workspace, phase, failing, current);
+            }
+            for (String phase : List.of("preparing", "prepared", "committed")) {
+                current = commitPhase(journal, id, workspace, phase, applied, current);
+                assertCannotStart(id, workspace, laterCommand(initial), current);
+            }
+            commitPhase(journal, id, workspace, "active", applied, current);
+            JsonNode settled = ManagedMcpSettings.find(jdbc, "tenant", id);
+            assertThat(settled.path("command")).isEqualTo(applied);
+            assertThat(settled.path("phase").asText()).isEqualTo("active");
+            assertThat(settled.path("configRevision").asLong()).isEqualTo(2);
+        }
+    }
+
+    private static ObjectNode laterCommand(ObjectNode initial) {
+        return initial.deepCopy().put("operationId", UUID.randomUUID().toString()).put("expectedRevision", 1);
+    }
+
+    private void assertCannotStart(String id, String workspace, ObjectNode command, JsonNode current) throws Exception {
+        ObjectNode body = commandPhase("preparing", command, current);
+        assertThatThrownBy(() -> transaction(() -> {
+            sessions.requireConfigurationCommit("tenant", workspace, id, body);
+            return null;
+        })).isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_initialization_required"));
+    }
+
+    private ObjectNode commitPhase(ExtensionRecordJournal journal, String id, String workspace, String phase,
+            ObjectNode command, JsonNode previous) throws Exception {
+        ObjectNode body = commandPhase(phase, command, previous);
+        commit(journal, id, workspace, body, "committed".equals(phase), false);
+        return body;
+    }
+
+    private ObjectNode commandPhase(String phase, ObjectNode command, JsonNode previous) throws Exception {
+        boolean unprepared = List.of("preparing", "failed").contains(phase);
+        ObjectNode body = phase(unprepared ? "nullable_preparing" : "active".equals(phase) ? "active" : "prepared",
+                previous == null ? 1 : previous.path("revision").asLong() + 1, previous);
+        String operation = command.path("operationId").asText();
+        long expected = command.path("expectedRevision").asLong();
+        body.put("phase", phase).put("operationId", operation).put("phaseOperationId", operation)
+                .put("previousConfigRevision", expected).put("configRevision", expected + 1).set("command", command.deepCopy());
+        if (List.of("failed", "recovery_required").contains(phase)) {
+            body.putObject("error").put("code", "extension_recovery_required");
+        }
+        return body;
+    }
+
     private void commit(ExtensionRecordJournal journal, String id, String workspace, ObjectNode body,
             boolean binding, boolean mismatch) {
         commit(journal, id, workspace, body, binding, mismatch, resources());
@@ -265,7 +484,8 @@ class ManagedExtensionConfigurationAdmissionTest {
                             .put("eventId", "config-bound:" + body.path("revision").asLong()).put("kind", "config.bound").put("occurredAt", 1000);
                     event.putObject("sessionKey").put("tenantId", "tenant").put("workspaceId", workspace).put("sessionId", id);
                     ObjectNode payload = event.putObject("payload").put("revision", mismatch ? 99 : body.path("configRevision").asLong());
-                    payload.putNull("previousRevision").set("bundleRef", body.get("bundleRef"));
+                    payload.set("previousRevision", body.path("previousConfigRevision").asLong() == 0 ? null : body.get("previousConfigRevision"));
+                    payload.set("bundleRef", body.get("bundleRef"));
                     payload.set("rootSnapshotRef", body.get("rootSnapshotRef"));
                     int cut = records.indexOf('\n') + 1;
                     return records.substring(0, cut) + ExtensionRecordJournal.line(id, "managed_session_event_v1", event) + records.substring(cut);
@@ -322,6 +542,10 @@ class ManagedExtensionConfigurationAdmissionTest {
 
     private <T> T transaction(java.util.function.Supplier<T> work) { return new TransactionTemplate(transactionManager).execute(status -> work.get()); }
     private void assertBusy(org.assertj.core.api.ThrowableAssert.ThrowingCallable work) {
-        assertThatThrownBy(work).isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("session_context_busy"));
+        assertRefused("session_context_busy", work);
+    }
+
+    private void assertRefused(String code, org.assertj.core.api.ThrowableAssert.ThrowingCallable work) {
+        assertThatThrownBy(work).isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo(code));
     }
 }

@@ -245,6 +245,9 @@ const caseJournalEntrySchema = z.object({
         decisionId: opaqueId,
         action: z.string(),
         playbookId: z.string().optional(),
+        signals: z.array(z.string()).optional(),
+        policyIds: z.array(opaqueId).optional(),
+        title: z.string().optional(),
         receipt: z.object({ id: opaqueId }).optional(),
       }),
     )
@@ -770,14 +773,11 @@ function scanCaseJournal(
     const firstDecisionIndex = history.findIndex(
       (entry) => entry.decisionId === attributedDecisionId,
     );
-    if (
+    const feedbackContextOverwritten =
       firstDecisionIndex >= 0 &&
       history
         .slice(firstDecisionIndex)
-        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason))
-    ) {
-      continue;
-    }
+        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason));
     const decisionContext =
       currentDecision?.id === attributedDecisionId
         ? currentDecision
@@ -792,6 +792,7 @@ function scanCaseJournal(
 
     for (const fb of row.feedback) {
       if (
+        feedbackContextOverwritten ||
         fb.at < sinceMs ||
         fb.at > untilMs ||
         fb.decisionId !== attributedDecisionId
@@ -839,36 +840,69 @@ function scanCaseJournal(
       });
     }
 
-    if (!currentDecision) continue;
-    for (const hist of history) {
+    for (const [histIndex, hist] of history.entries()) {
       if (
         hist.at < sinceMs ||
         hist.at > untilMs ||
         hist.reason !== 'readonly_diagnosis_ready' ||
-        hist.decisionId !== currentDecision.id
+        !hist.decisionId
+      ) {
+        continue;
+      }
+      const firstHistDecisionIndex = history.findIndex(
+        (entry) => entry.decisionId === hist.decisionId,
+      );
+      if (
+        firstHistDecisionIndex >= 0 &&
+        history
+          .slice(firstHistDecisionIndex, histIndex + 1)
+          .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason))
       ) {
         continue;
       }
       const histIntent = intentsByDecision.get(hist.decisionId);
+      if (!histIntent?.receipt || histIntent.action !== 'dispatch_playbook')
+        continue;
       const histPlaybook = parseOptionalPlaybook(
-        histIntent?.playbookId ?? currentDecision.playbookId,
+        histIntent.playbookId ??
+          (decisionContext?.id === hist.decisionId
+            ? decisionContext.playbookId
+            : undefined),
       );
+      const contextOverwrittenAfter = history
+        .slice(histIndex + 1)
+        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason));
+      const ownContext =
+        hist.decisionId === attributedDecisionId && !contextOverwrittenAfter;
+      const histSignals = histIntent.signals
+        ? parsePrSignals(histIntent.signals)
+        : ownContext
+          ? prSignals
+          : [];
+      const histEventKind = deriveCaseEventKind(
+        row.case.correlationKey,
+        histSignals,
+      );
+      if (!histEventKind) continue;
       episodes.push({
         source: 'backfill',
         workspaceId: row.case.workspaceId,
         correlationKey: row.case.correlationKey,
-        eventKind,
-        prSignals,
+        eventKind: histEventKind,
+        prSignals: histSignals,
         sessionOwnership: 'agent_private',
         hadActiveWatch: false,
         proposedAction: 'dispatch_playbook',
         ...(histPlaybook ? { proposedPlaybook: histPlaybook } : {}),
-        policyIds: row.case.policyIds,
+        policyIds:
+          histIntent.policyIds ?? (ownContext ? row.case.policyIds : []),
         humanAction: 'none',
         outcome: 'readonly_diagnosis_ready',
         caseId: row.case.id,
-        decisionId: currentDecision.id,
-        summary,
+        decisionId: hist.decisionId,
+        summary: sanitizeInboxEpisodeSummary(
+          histIntent.title ?? (ownContext ? row.case.title : ''),
+        ),
         recordedAt: Math.floor(hist.at),
       });
     }

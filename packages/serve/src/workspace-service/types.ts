@@ -15,6 +15,7 @@
  */
 
 import type {
+  AcpSessionBridge,
   ServeWorkspaceMcpStatus,
   ServeWorkspaceSkillsStatus,
   ServeWorkspaceSkillsRefreshResult,
@@ -102,11 +103,8 @@ export type QueryWorkspaceStatusFn = <T>(
  * through the ACP child. Analogous to `QueryWorkspaceStatusFn` but
  * for state-changing operations (e.g. restart MCP server, toggle tool).
  */
-export type InvokeWorkspaceCommandFn = <T>(
-  method: string,
-  params?: Record<string, unknown>,
-  opts?: { timeoutMs?: number },
-) => Promise<T>;
+export type InvokeWorkspaceCommandFn =
+  AcpSessionBridge['invokeWorkspaceCommand'];
 
 export type RefreshExtensionsForAllSessionsFn = (
   sessionIds?: readonly string[],
