@@ -1105,7 +1105,12 @@ export async function rotateScheduledTaskWebhookRecordSecret(
   return withFileLock(filePath, async (assertOwned) => {
     const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
     if (previousRecords === null) {
-      if (await storeFileExists(filePath)) return undefined;
+      if (await storeFileExists(filePath)) {
+        throw new ScheduledTaskWebhookStoreError(
+          'webhook_store_unreadable',
+          `${WEBHOOKS_FILE_NAME} exists but could not be read; retry the operation.`,
+        );
+      }
       if (await webhookStoreWasInitialized(workspaceCwd)) {
         throw initializedWebhookStoreMissingError();
       }
@@ -1156,7 +1161,8 @@ export async function deleteScheduledTaskWebhookRecord(
     if (previousRecords === null) {
       if (
         options.throwOnIndeterminateMissing &&
-        (await webhookStoreWasInitialized(workspaceCwd))
+        ((await webhookStoreWasInitialized(workspaceCwd)) ||
+          (await storeFileExists(configPath)))
       ) {
         throw initializedWebhookStoreMissingError();
       }

@@ -27,13 +27,14 @@ import {
   getScheduledTaskWebhooksFilePath,
   loadScheduledTaskWebhooks,
   reconcileScheduledTaskWebhooks,
+  rotateScheduledTaskWebhookRecordSecret,
   upsertScheduledTaskWebhookRecord,
   withScheduledTaskWebhookTaskLock,
 } from './scheduled-task-webhooks.js';
+type FaultFn = (filePath: string) => NodeJS.ErrnoException | null;
 const readHook = vi.hoisted(() => ({
-  intercept: null as
-    | null
-    | ((filePath: string) => NodeJS.ErrnoException | null),
+  intercept: null as FaultFn | null,
+  open: null as FaultFn | null,
 }));
 const renameHook = vi.hoisted(() => ({
   intercept: null as
@@ -48,6 +49,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const injected = readHook.intercept?.(String(args[0]));
       if (injected) throw injected;
       return actual.readFile(...args);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const injected = readHook.open?.(String(args[0]));
+      if (injected) throw injected;
+      return actual.open(...args);
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       const injected = renameHook.intercept?.(String(args[0]), String(args[1]));
@@ -79,6 +85,7 @@ describe('scheduled task webhook cleanup races', () => {
   let deliveriesPath: string;
   beforeEach(async () => {
     readHook.intercept = null;
+    readHook.open = null;
     renameHook.intercept = null;
     scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-webhook-race-'));
     workspace = path.join(scratch, 'workspace');
@@ -89,6 +96,7 @@ describe('scheduled task webhook cleanup races', () => {
   });
   afterEach(async () => {
     readHook.intercept = null;
+    readHook.open = null;
     renameHook.intercept = null;
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
@@ -288,6 +296,44 @@ describe('scheduled task webhook cleanup races', () => {
         deliveryRecord(),
       ),
     ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
+  });
+  it('fails closed on double ENOENT for existing markerless config and delivery files', async () => {
+    await seedOwner('a', 'sess-a');
+    await seedOwner('b', 'sess-b');
+    await fsp.unlink(`${configPath}.initialized`).catch(() => {});
+    await fsp.unlink(`${deliveriesPath}.initialized`).catch(() => {});
+    const configBefore = await fsp.readFile(configPath, 'utf8');
+    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
+    readHook.intercept = (p) => (p === configPath ? enoent() : null);
+    readHook.open = (p) => (p === configPath ? enoent() : null);
+    const expectUnreadable = (p: Promise<unknown>) =>
+      expect(p).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
+    try {
+      await expectUnreadable(
+        rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a'),
+      );
+      await expectUnreadable(
+        deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a', {
+          throwOnIndeterminateMissing: true,
+        }),
+      );
+      await expectUnreadable(upsertRecord('c'));
+      readHook.intercept = (p) => (p === deliveriesPath ? enoent() : null);
+      readHook.open = (p) => (p === deliveriesPath ? enoent() : null);
+      await expectUnreadable(
+        appendScheduledTaskWebhookDelivery(
+          workspace,
+          'a',
+          'sess-a',
+          deliveryRecord(),
+        ),
+      );
+    } finally {
+      readHook.intercept = null;
+      readHook.open = null;
+    }
+    expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
+    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
   });
   it('holds a cross-process task transition lock file while the callback runs', async () => {
     const key = `${path.resolve(workspace)}\0task-1`;
