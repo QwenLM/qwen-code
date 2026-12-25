@@ -17,14 +17,14 @@ import {
   getAvailableCommands,
   handleSlashCommand,
 } from './nonInteractiveCliCommands.js';
-import {
-  createGoalRuntime,
-  type ChatRecord,
-  type Config,
-  type GoalJournal,
-  type GoalStateRecordPayloadV2,
-  uiTelemetryService,
+import type {
+  ChatRecord,
+  Config,
+  GoalJournal,
+  GoalStateRecordPayloadV2,
 } from '@qwen-code/qwen-code-core';
+import { createGoalRuntime } from '@qwen-code/qwen-code-core/goals/goal-runtime.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type { LoadedSettings } from './config/settings.js';
 import {
   CommandKind,
@@ -34,6 +34,7 @@ import {
   type SlashCommand,
 } from './ui/commands/types.js';
 import { filterCommandsForMode } from './services/commandUtils.js';
+import { MAX_STACKED_SKILLS } from './ui/commands/commands.js';
 import { goalCommand } from './ui/commands/goalCommand.js';
 import { BuiltinCommandLoader } from './services/BuiltinCommandLoader.js';
 import { BundledSkillLoader } from './services/BundledSkillLoader.js';
@@ -44,8 +45,7 @@ import { SkillCommandLoader } from './services/SkillCommandLoader.js';
 import type { ICommandLoader } from './services/types.js';
 
 const recordAutoSkillUsageMock = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
   recordAutoSkillUsage: recordAutoSkillUsageMock,
 }));
 
@@ -478,6 +478,33 @@ describe('handleSlashCommand', () => {
     expect(mockCommand.action).toHaveBeenCalledWith(
       expect.objectContaining({ abortSignal: abortController.signal }),
       'check this',
+    );
+  });
+
+  it('passes the abort signal to built-in compress commands', async () => {
+    const mockCommand = {
+      name: 'compress',
+      description: 'Compress context',
+      kind: CommandKind.BUILT_IN,
+      supportedModes: ['non_interactive', 'acp'] as const,
+      action: vi.fn().mockResolvedValue({
+        type: 'message',
+        messageType: 'info',
+        content: 'ok',
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
+
+    await handleSlashCommand(
+      '/compress',
+      abortController,
+      mockConfig,
+      mockSettings,
+    );
+
+    expect(mockCommand.action).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: abortController.signal }),
+      '',
     );
   });
 
@@ -1202,6 +1229,29 @@ describe('handleSlashCommand', () => {
     }
   });
 
+  it('does not report success when a void-returning command was aborted', async () => {
+    const mockCommand = {
+      name: 'compress',
+      description: 'Compress context',
+      kind: CommandKind.BUILT_IN,
+      supportedModes: ['non_interactive', 'acp'] as const,
+      action: vi.fn().mockImplementation(async () => {
+        abortController.abort();
+        return undefined;
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
+
+    await expect(
+      handleSlashCommand(
+        '/compress',
+        abortController,
+        mockConfig,
+        mockSettings,
+      ),
+    ).rejects.toThrow('Operation cancelled.');
+  });
+
   describe('disabled slash commands', () => {
     const mockDisabledCommand = {
       name: 'help',
@@ -1382,6 +1432,72 @@ describe('handleSlashCommand', () => {
         expect(texts).toContain('SKILL_BODY:feat-dev:feature workflow');
         expect(texts).toContain('SKILL_BODY:e2e-testing:e2e workflow');
         expect(texts).toContain('implement X');
+        expect(result.stackedSkillOverflow).toBeUndefined();
+      }
+    });
+
+    it('loads exactly MAX_STACKED_SKILLS and reports the overflow for six skills', async () => {
+      mockGetCommands.mockReturnValue([
+        createSkillCommand('feat-dev', 'feature workflow'),
+        createSkillCommand('e2e-testing', 'e2e workflow'),
+        createSkillCommand('bugfix', 'bugfix workflow'),
+        createSkillCommand('review', 'review workflow'),
+        createSkillCommand('simplify', 'simplify workflow'),
+        createSkillCommand('structured-debugging', 'debug workflow'),
+      ]);
+
+      const result = await handleSlashCommand(
+        '/feat-dev /e2e-testing /bugfix /review /simplify /structured-debugging do it',
+        abortController,
+        mockConfig,
+        mockSettings,
+      );
+
+      expect(result.type).toBe('submit_prompt');
+      if (result.type === 'submit_prompt') {
+        const texts = (result.content as Array<{ text: string }>).map(
+          (c) => c.text,
+        );
+        expect(
+          texts.filter((text) => text.startsWith('SKILL_BODY:')),
+        ).toHaveLength(MAX_STACKED_SKILLS);
+        // The 6th token is not loaded as a skill; it stays prompt text.
+        expect(texts).not.toContain(
+          'SKILL_BODY:structured-debugging:debug workflow',
+        );
+        expect(texts).toContain('/structured-debugging do it');
+        expect(result.stackedSkillOverflow).toBe(
+          'Only the first 5 skills were loaded. Additional /skill tokens were treated as prompt text.',
+        );
+      }
+    });
+
+    it('keeps exactly five stacked skills warning-free', async () => {
+      mockGetCommands.mockReturnValue([
+        createSkillCommand('feat-dev', 'feature workflow'),
+        createSkillCommand('e2e-testing', 'e2e workflow'),
+        createSkillCommand('bugfix', 'bugfix workflow'),
+        createSkillCommand('review', 'review workflow'),
+        createSkillCommand('simplify', 'simplify workflow'),
+      ]);
+
+      const result = await handleSlashCommand(
+        '/feat-dev /e2e-testing /bugfix /review /simplify do it',
+        abortController,
+        mockConfig,
+        mockSettings,
+      );
+
+      expect(result.type).toBe('submit_prompt');
+      if (result.type === 'submit_prompt') {
+        const texts = (result.content as Array<{ text: string }>).map(
+          (c) => c.text,
+        );
+        expect(
+          texts.filter((text) => text.startsWith('SKILL_BODY:')),
+        ).toHaveLength(MAX_STACKED_SKILLS);
+        expect(texts).toContain('do it');
+        expect(result.stackedSkillOverflow).toBeUndefined();
       }
     });
 

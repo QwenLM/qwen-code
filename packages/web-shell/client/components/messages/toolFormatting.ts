@@ -1,9 +1,9 @@
 import type { ACPToolCall } from '../../adapters/types.js';
+import { isActiveToolStatus } from '../../adapters/toolClassification.js';
 import { isAskUserQuestionToolName } from '../../constants/toolNames.js';
 
 export { isAskUserQuestionToolName } from '../../constants/toolNames.js';
-
-export { isActiveToolStatus } from '../../adapters/toolClassification.js';
+export { isActiveToolStatus };
 
 /**
  * Internal-tool-name → display-name lookup. This is a standalone copy of
@@ -41,12 +41,16 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   list_directory: 'ListFiles',
   lsp: 'Lsp',
   ask_user_question: 'AskUserQuestion',
+  ask_user_question_async: 'AskUserQuestionAsync',
+  wait_for_user_input: 'WaitForUserInput',
   cron_create: 'CronCreate',
   cron_list: 'CronList',
   cron_delete: 'CronDelete',
   autofix_pr: 'AutofixPr',
   loop_wakeup: 'LoopWakeup',
   create_sub_session: 'CreateSubSession',
+  list_sub_sessions: 'ListSubSessions',
+  wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
   send_message: 'SendMessage',
@@ -56,6 +60,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   tool_search: 'ToolSearch',
   tool_call: 'ToolCall',
   read_mcp_resource: 'ReadMcpResource',
+  mcp_events: 'McpEvents',
+  subscribe_mcp_event: 'SubscribeMcpEvent',
   enter_worktree: 'EnterWorktree',
   exit_worktree: 'ExitWorktree',
   enter_plan_mode: 'EnterPlanMode',
@@ -72,6 +78,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   record_source: 'RecordSource',
   report_findings: 'ReportFindings',
   web_search: 'WebSearch',
+  video_gen: 'VideoGen',
   image_gen: 'ImageGen',
   omni_downsample_image: 'DownsampleImage',
   omni_downscale_video: 'DownscaleVideo',
@@ -89,6 +96,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   omni_understand_video_segments: 'UnderstandVideoSegments',
   omni_recall_media_memory: 'RecallMediaMemory',
   display_image: 'DisplayImage',
+  prune_tool_result: 'PruneToolResult',
   bash: 'Shell',
   shell: 'Shell Command',
   read: 'ReadFile',
@@ -202,8 +210,125 @@ export function getQuestionAnswerResult(tool: ACPToolCall): {
 }
 
 export function truncateText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max) + '...';
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return chars.slice(0, max).join('') + '...';
+}
+
+/**
+ * Caps text that has already been control-character escaped. Escapes can grow
+ * a payload up to six characters per input character, so the cap has to be
+ * applied to the escaped form; a cut that lands inside a \uXXXX escape is
+ * backed off to the last complete escape so the rendered text never shows half
+ * an escape.
+ */
+export function capEscapedText(text: string, limit: number): string {
+  const escaped = sanitizeControlChars(truncateText(text, limit));
+  if (escaped.length <= limit) return escaped;
+  const head = escaped.slice(0, limit);
+  const partial = /\\u[0-9a-f]{0,3}$|\\$|[\uD800-\uDBFF]$/.exec(head);
+  return `${partial ? head.slice(0, partial.index) : head}...`;
+}
+
+/** Longest payload stretch a transcript card renders before "Show more". */
+export const MAX_TOOL_PAYLOAD_LENGTH = 4000;
+
+/** Ceiling after "Show more", matching the trajectory inspector. */
+export const EXPANDED_TOOL_PAYLOAD_LENGTH = 40_000;
+
+export function stringifyValue(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  const text = typeof value === 'string' ? value : safeJson(value);
+  return text.trim();
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Re-indents a canonical JSON object or array for display. The input must be
+ * exactly its compact JSON form or its two-space form; anything else — plain
+ * text, a primitive, a truncated document, JSON Lines, a mixed JSON/text log
+ * or non-canonical JSON — is returned as recorded so the caller can fall back
+ * to plain text. Formatting therefore never rewrites literals, duplicate
+ * keys, key order or string escapes.
+ *
+ * These rules are scoped to the transcript tool card. The sibling
+ * ToolCallDetail used by the turn-calls / trajectory panes still fences via a
+ * bare JSON.parse, so identical bytes can render differently per surface;
+ * lifting one shared Arguments/Result renderer is tracked as a follow-up
+ * rather than widened into this change.
+ */
+export function formatJsonPayload(
+  text: string,
+  maxFormattedLength = EXPANDED_TOOL_PAYLOAD_LENGTH,
+  maxInputLength = EXPANDED_TOOL_PAYLOAD_LENGTH,
+): {
+  text: string;
+  json: boolean;
+} {
+  // Pretty-printing can expand a compact payload well past the render cap, and
+  // parsing a multi-megabyte string is not worth it for output the card will
+  // never show in full.
+  if (text.length > maxInputLength) {
+    return { text, json: false };
+  }
+  const trimmed = text.trim();
+  if (!trimmed) return { text, json: false };
+
+  const document = formatJsonDocument(trimmed, maxFormattedLength);
+  if (document !== undefined) return { text: document, json: true };
+
+  return { text, json: false };
+}
+
+const MAX_JSON_FORMAT_DEPTH = 32;
+
+function formatJsonDocument(
+  text: string,
+  maxFormattedLength: number,
+): string | undefined {
+  if (!/^[[{]/.test(text)) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (value === null || typeof value !== 'object') return undefined;
+  if (exceedsJsonDepth(value, MAX_JSON_FORMAT_DEPTH)) return undefined;
+
+  // Compare against both canonical forms; only an exact match is safe to
+  // reformat, because anything else would rewrite recorded literals or keys.
+  const pretty = JSON.stringify(value, null, 2);
+  if (text === pretty) return text;
+
+  const compact = JSON.stringify(value);
+  if (text !== compact || pretty.length > maxFormattedLength) return undefined;
+  return pretty;
+}
+
+function exceedsJsonDepth(root: unknown, maxDepth: number): boolean {
+  const stack: Array<[unknown, number]> = [[root, 1]];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) break;
+    const [value, depth] = current;
+    if (depth > maxDepth) return true;
+    if (Array.isArray(value)) {
+      for (const entry of value) stack.push([entry, depth + 1]);
+    } else if (value !== null && typeof value === 'object') {
+      for (const entry of Object.values(value)) {
+        stack.push([entry, depth + 1]);
+      }
+    }
+  }
+  return false;
 }
 
 // The tool-header description is shown single-line (CSS-ellipsised) when the
@@ -214,6 +339,195 @@ export function truncateText(text: string, max: number): string {
 const MAX_DESCRIPTION_LENGTH = 2000;
 
 const GENERATED_UI_TOOL_NAME = 'mcp__generated-ui__generated_ui_show';
+
+export type McpToolPhase = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface McpToolSummary {
+  text: string;
+  phase: McpToolPhase;
+}
+
+const MCP_SERVER_TITLE_PATTERN =
+  /^([^()]+) \(([^()]+) MCP Server\)(?::\s*(?:\{[\s\S]*\}|\[[\s\S]*\])?)?$/;
+
+function matchesMcpIdentity(toolName: string, match: RegExpExecArray): boolean {
+  const rawName = `mcp__${match[2]}__${match[1]}`;
+  return (
+    toolName === rawName || toolName === normalizeToolNameForProvider(rawName)
+  );
+}
+
+const BROWSER_SERVER = /^(browser|chrome-devtools)$/i;
+
+const BROWSER_OPEN_ACTIONS = new Set([
+  'new_page',
+  'navigate_page',
+  'open_page',
+  'goto',
+]);
+
+const BROWSER_ACTION_KEYS: Record<string, string> = {
+  evaluate_script: 'toolSummary.browser.script',
+  execute_script: 'toolSummary.browser.script',
+  run_script: 'toolSummary.browser.script',
+  click: 'toolSummary.browser.click',
+  click_element: 'toolSummary.browser.click',
+  fill: 'toolSummary.browser.fill',
+  fill_form: 'toolSummary.browser.fill',
+  type_text: 'toolSummary.browser.fill',
+  take_screenshot: 'toolSummary.browser.screenshot',
+  screenshot: 'toolSummary.browser.screenshot',
+  take_snapshot: 'toolSummary.browser.snapshot',
+  snapshot: 'toolSummary.browser.snapshot',
+  wait_for: 'toolSummary.browser.wait',
+  close_page: 'toolSummary.browser.close',
+  list_pages: 'toolSummary.browser.listPages',
+  select_page: 'toolSummary.browser.selectPage',
+};
+
+export function parseMcpToolName(
+  toolName: string,
+): { server: string; tool: string } | null {
+  if (!toolName.startsWith('mcp__')) return null;
+  const rest = toolName.slice('mcp__'.length);
+  const sep = rest.indexOf('__');
+  if (sep <= 0) return null;
+  const server = rest.slice(0, sep);
+  const tool = rest.slice(sep + 2);
+  if (!tool) return null;
+  return { server, tool };
+}
+
+export function isBrowserMcpTool(toolName: string): boolean {
+  const parsed = parseMcpToolName(toolName);
+  return parsed !== null && BROWSER_SERVER.test(parsed.server);
+}
+
+export function isAutoGeneratedMcpTitle(
+  toolName: string,
+  title: string | undefined,
+): boolean {
+  if (toolName === GENERATED_UI_TOOL_NAME || !toolName.startsWith('mcp__')) {
+    return false;
+  }
+  const trimmed = title?.trim() ?? '';
+  if (!trimmed) return true;
+  if (trimmed === toolName) return true;
+  if (/^[[{]/.test(trimmed)) return true;
+  const match = MCP_SERVER_TITLE_PATTERN.exec(trimmed);
+  if (match) return matchesMcpIdentity(toolName, match);
+  if (trimmed.startsWith(toolName)) {
+    const suffix = trimmed.slice(toolName.length).replace(/^:\s*|\s+/, '');
+    if (!suffix || /^[[{]/.test(suffix)) return true;
+  }
+  return false;
+}
+
+function normalizeSingleLine(text: string): string {
+  const limit = 120;
+  const prefix = sanitizeControlChars(text.trimStart().slice(0, limit * 4));
+  return capEscapedText(prefix.replace(/\s+/g, ' ').trimEnd(), limit);
+}
+
+function extractUrlHostname(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+function extractStructuredPageTitle(tool: ACPToolCall): string {
+  const output = tool.rawOutput;
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    return '';
+  }
+  const record = output as Record<string, unknown>;
+  for (const key of ['pageTitle', 'title'] as const) {
+    const value = record[key];
+    if (typeof value === 'string') {
+      const normalized = normalizeSingleLine(value);
+      if (normalized) return normalized;
+    }
+  }
+  return '';
+}
+
+function extractServerAndToolLabel(
+  tool: ACPToolCall,
+  parsed: { server: string; tool: string },
+): string {
+  const match = MCP_SERVER_TITLE_PATTERN.exec(tool.title?.trim() ?? '');
+  if (match) {
+    return `${normalizeSingleLine(match[2])}.${normalizeSingleLine(match[1])}`;
+  }
+  return `${normalizeSingleLine(parsed.server)}.${normalizeSingleLine(parsed.tool)}`;
+}
+
+function getMcpToolPhase(tool: ACPToolCall): McpToolPhase {
+  if (tool.wasCancelled === true) return 'cancelled';
+  if (tool.status === 'failed') return 'failed';
+  if (isActiveToolStatus(tool.status)) return 'running';
+  return 'completed';
+}
+
+export function formatMcpToolSummary(
+  tool: ACPToolCall,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): McpToolSummary | null {
+  if (tool.toolName === GENERATED_UI_TOOL_NAME) return null;
+  const parsed = parseMcpToolName(tool.toolName);
+  if (!parsed) return null;
+  const phase = getMcpToolPhase(tool);
+
+  const { title, description } = tool.args ?? {};
+  const explicit =
+    (typeof title === 'string' && normalizeSingleLine(title)) ||
+    (typeof description === 'string' && normalizeSingleLine(description));
+  if (explicit) {
+    if (phase === 'failed') {
+      return {
+        text: t('toolSummary.explicitFailed', { action: explicit }),
+        phase,
+      };
+    }
+    if (phase === 'cancelled') {
+      return {
+        text: t('toolSummary.explicitCancelled', { action: explicit }),
+        phase,
+      };
+    }
+    return { text: explicit, phase };
+  }
+
+  if (BROWSER_SERVER.test(parsed.server)) {
+    const action = parsed.tool.toLowerCase();
+    if (BROWSER_OPEN_ACTIONS.has(action)) {
+      const target =
+        extractStructuredPageTitle(tool) ||
+        extractUrlHostname(getStringArg(tool.args, 'url'));
+      return {
+        text: t(
+          `toolSummary.browser.open.${phase}`,
+          target ? { target } : undefined,
+        ),
+        phase,
+      };
+    }
+    const browserKey = BROWSER_ACTION_KEYS[action];
+    if (Object.hasOwn(BROWSER_ACTION_KEYS, action)) {
+      return { text: t(`${browserKey}.${phase}`), phase };
+    }
+  }
+
+  if (!isAutoGeneratedMcpTitle(tool.toolName, tool.title)) return null;
+  const label = extractServerAndToolLabel(tool, parsed);
+  return { text: t(`toolSummary.mcp.${phase}`, { tool: label }), phase };
+}
 
 export function getToolDescription(
   tool: ACPToolCall,
@@ -232,8 +546,189 @@ export function getToolDescription(
   const fromTitle = getDescriptionFromTitle(tool, workspaceCwd);
   if (fromTitle) return truncateText(fromTitle, MAX_DESCRIPTION_LENGTH);
   const fromArgs = getDescriptionFromArgs(tool, workspaceCwd);
-  if (fromArgs) return truncateText(fromArgs, MAX_DESCRIPTION_LENGTH);
+  return truncateText(fromArgs.text, MAX_DESCRIPTION_LENGTH);
+}
+
+// The producer reports whether it emitted machine text, so a decorated
+// command (` [background]`, ` [timeout: …ms]`, ` [in …]`) stays isolated.
+// Shell rows render the summary variant, which omits the timeout suffix.
+export function isMachineToolDescription(
+  tool: ACPToolCall,
+  description: string,
+  workspaceCwd?: string,
+): boolean {
+  if (!description) return false;
+  if (tool.titleIsMachine !== undefined) return tool.titleIsMachine;
+  const explicit = tool.args?.description;
+  // ACP can use explicit prose as the title when an invocation cannot be
+  // built; it is not machine text even when it matches the machine framing.
+  if (
+    typeof explicit === 'string' &&
+    explicit.trim() &&
+    getDescriptionFromTitle(tool, workspaceCwd) ===
+      formatDescriptionPaths(explicit, workspaceCwd)
+  ) {
+    return false;
+  }
+  const produced = getDescriptionFromArgs(
+    tool,
+    workspaceCwd,
+    isShellToolName(tool.toolName) ? { includeTimeout: false } : {},
+  );
+  if (!produced.machine || !produced.text) return false;
+
+  // core resolves the parameter (makeRelative) and frames it per tool, so the
+  // daemon title carries a prefix and a resolved path this browser's formatter
+  // does not reproduce. Accept the payload under a producer framing only:
+  // prose that merely ends with the same path is not machine text.
+  // The producer always frames the title as `${displayName}: ${description}`.
+  const comparable =
+    stripToolTitlePrefix(tool.toolName, description.trim()) ?? description;
+  const shown = collapseDotSegments(comparable);
+  const matches = (candidate: string) => {
+    const text = truncateText(candidate, MAX_DESCRIPTION_LENGTH);
+    const target = collapseDotSegments(text);
+    return (
+      shown === target ||
+      comparable === truncateText(text, 120) ||
+      MACHINE_PATH_FRAMINGS.some((framing) => shown.endsWith(framing + target))
+    );
+  };
+  if (matches(produced.text)) return true;
+  // A legacy shell title carries core's decorations verbatim — the raw
+  // directory, ` [background]` and ` [timeout: …ms]` — while the browser
+  // rebuilds a friendly directory and drops the timeout from the summary.
+  if (
+    isShellToolName(tool.toolName) &&
+    tool.args?.command &&
+    matches(getDaemonShellDescription(tool))
+  ) {
+    return true;
+  }
+  const name = tool.toolName.toLowerCase();
+  const suffix =
+    name === 'read_file' || name === 'readfile' || name === 'read'
+      ? readFileTitleSuffix(tool.args)
+      : '';
+  const decorate = (path: string) => (suffix ? `${path} ${suffix}` : path);
+  const path = shortenReadFilePath(produced.text);
+  if (matches(decorate(produced.text)) || matches(decorate(path))) return true;
+  // core keeps an absolute path that sits outside the workspace; the browser
+  // display form basenames it, so the raw argument is the comparable text.
+  const rawPath = absoluteToolPath(tool.args);
+  if (rawPath && matches(decorate(rawPath))) return true;
+  // A Windows-relative daemon title keeps its native separators.
+  if (
+    String(tool.args?.file_path ?? '').includes('\\') &&
+    matches(decorate(path.replaceAll('/', '\\')))
+  ) {
+    return true;
+  }
+
+  // Legacy search titles have no provenance flag. Recognize the daemon's
+  // pattern and filter framing without reimplementing its path formatting.
+  const searchTitle = getDaemonSearchDescription(tool, workspaceCwd);
+  return searchTitle !== null && matches(searchTitle);
+}
+
+// core's write-file/edit framings for a resolved path. A legacy title is
+// machine text only under one of these, never under arbitrary prose.
+const MACHINE_PATH_FRAMINGS = ['Writing to ', 'Create ', 'No file changes to '];
+
+// Match only a decoration supported by the original arguments or by a
+// replayed file_read preview's 1-based inclusive range.
+function readFileTitleSuffix(args: ACPToolCall['args']): string {
+  const pages = getStringArg(args, 'pages');
+  if (pages) return `(pages ${pages})`;
+  const { offset, limit, range } = args ?? {};
+  if (typeof offset === 'number') {
+    return typeof limit === 'number'
+      ? `(lines ${offset + 1}-${offset + limit})`
+      : `(from line ${offset + 1})`;
+  }
+  if (typeof limit === 'number') return `(first ${limit} lines)`;
+  if (
+    Array.isArray(range) &&
+    range.length === 2 &&
+    range.every(Number.isInteger)
+  ) {
+    return `(lines ${range[0]}-${range[1]})`;
+  }
   return '';
+}
+
+// Mirror core's 80-character ReadFile path budget without importing Node
+// path utilities into the browser. Keep the first and as many trailing
+// segments as fit, or keep exactly 38 characters from each end.
+function shortenReadFilePath(path: string): string {
+  if (path.length <= 80) return path;
+  const first = path.indexOf('/');
+  const prefix = path.slice(0, first) + '/.../';
+  const last = path.indexOf(
+    '/',
+    Math.max(first + 1, path.length + prefix.length - 81),
+  );
+  return first >= 0 && last >= 0
+    ? prefix + path.slice(last + 1)
+    : `${path.slice(0, 38)}...${path.slice(-38)}`;
+}
+
+// core collapses dot segments before rendering a path; pathForDisplay only
+// normalizes separators, so the comparison collapses them on both sides.
+function collapseDotSegments(text: string): string {
+  const kept: string[] = [];
+  for (const segment of text.split('/')) {
+    if (segment === '.') continue;
+    if (segment === '..' && kept.length > 0) {
+      kept.pop();
+      continue;
+    }
+    kept.push(segment);
+  }
+  return kept.join('/');
+}
+
+// core interpolates the shell directory raw and keeps every decoration it
+// appends; the browser's own variant displays a friendly directory and omits
+// the timeout, so a legacy title needs the producer's framing to compare.
+function getDaemonShellDescription(tool: ACPToolCall): string {
+  const args = tool.args ?? {};
+  let description = String(args.command);
+  if (args.directory) description += ` [in ${String(args.directory)}]`;
+  if (args.is_background) description += ' [background]';
+  else if (args.timeout) description += ` [timeout: ${String(args.timeout)}ms]`;
+  return description;
+}
+
+function getDaemonSearchDescription(
+  tool: ACPToolCall,
+  workspaceCwd?: string,
+): string | null {
+  const name = tool.toolName.toLowerCase();
+  const grep = name === 'grep' || name === 'grep_search';
+  const args = tool.args;
+  if (!grep && (name !== 'glob' || !args?.path)) return null;
+  const pattern = args?.pattern ?? (grep ? args?.query : undefined);
+  if (typeof pattern !== 'string' || !pattern) return null;
+
+  const title = getDescriptionFromTitle(tool, workspaceCwd);
+  if (!title) return null;
+
+  const prefix = formatDescriptionPaths(`'${pattern}'`, workspaceCwd);
+  const filter =
+    grep && typeof args?.glob === 'string' && args.glob
+      ? ' ' + formatDescriptionPaths(`(filter: '${args.glob}')`, workspaceCwd)
+      : '';
+  // RipGrep can omit an unset path; the JS grep implementation uses ".".
+  if (!args?.path && title === prefix + filter) return title;
+  const pathPrefix = `${prefix} in `;
+  if (!title.startsWith(pathPrefix) || !title.endsWith(filter)) return null;
+
+  // core's formatDisplayPath renders the path (relative, home-elided or
+  // middle-compressed) and the browser cannot reproduce it. The verbatim
+  // pattern/filter and explicit-description guard identify the wire framing.
+  const path = title.slice(pathPrefix.length, title.length - filter.length);
+  return path ? title : null;
 }
 
 export function getToolSummaryDescription(
@@ -250,13 +745,23 @@ export function getToolSummaryDescription(
   const fromArgs = getDescriptionFromArgs(tool, workspaceCwd, {
     includeTimeout: false,
   });
-  if (fromArgs) return truncateText(fromArgs, MAX_DESCRIPTION_LENGTH);
-  return '';
+  return truncateText(fromArgs.text, MAX_DESCRIPTION_LENGTH);
 }
 
 export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   if (!isShellToolName(tool.toolName)) return '';
   return getStringArg(tool.args, 'description');
+}
+
+/**
+ * The exec tool's JavaScript source, kept verbatim: it is the call's whole
+ * payload, so newlines and indentation must survive (getStringArg would
+ * collapse them into a single-line label).
+ */
+export function getExecSource(tool: ACPToolCall): string | undefined {
+  if (tool.toolName.toLowerCase() !== 'exec') return undefined;
+  const source = tool.args?.['source'];
+  return typeof source === 'string' && source.length > 0 ? source : undefined;
 }
 
 export function extractText(tool: ACPToolCall): string | null {
@@ -382,12 +887,7 @@ export function getEmptyMcpToolTitleDescription(
   const match = /^(.+) \((.+) MCP Server\): \{\}$/.exec(trimmed);
   // Preserve prose or aliased names when the prefix cannot be confirmed.
   if (match === null) return undefined;
-  const rawName = `mcp__${match[2]}__${match[1]}`;
-  if (
-    toolName !== rawName &&
-    toolName !== normalizeToolNameForProvider(rawName)
-  )
-    return undefined;
+  if (!matchesMcpIdentity(toolName, match)) return undefined;
   return `${match[1]} (${match[2]} MCP Server)`;
 }
 
@@ -448,20 +948,22 @@ function getDescriptionFromTitle(
   }
   if (title === tool.toolName || title === displayName) return null;
 
-  const prefixes = [displayName, tool.toolName];
+  return formatDescriptionPaths(
+    stripToolTitlePrefix(tool.toolName, title) ?? title,
+    workspaceCwd,
+  );
+}
+
+function stripToolTitlePrefix(toolName: string, title: string): string | null {
+  const prefixes = [formatToolDisplayName(toolName), toolName];
   for (const prefix of prefixes) {
-    if (title.startsWith(prefix)) {
-      const suffix = title.slice(prefix.length);
-      if (/^(:\s*|\s+)/.test(suffix)) {
-        return formatDescriptionPaths(
-          suffix.replace(/^:\s*|\s+/, ''),
-          workspaceCwd,
-        );
-      }
+    if (!title.startsWith(prefix)) continue;
+    const suffix = title.slice(prefix.length);
+    if (/^(:\s*|\s+)/.test(suffix)) {
+      return suffix.replace(/^:\s*|\s+/, '');
     }
   }
-
-  return formatDescriptionPaths(title, workspaceCwd);
+  return null;
 }
 
 function parseGrepSummary(text: string): string | null {
@@ -474,7 +976,7 @@ function getDescriptionFromArgs(
   tool: ACPToolCall,
   workspaceCwd?: string,
   options: { includeTimeout?: boolean } = {},
-): string {
+): { text: string; machine: boolean } {
   const args = tool.args || {};
   const name = tool.toolName.toLowerCase();
   const includeTimeout = options.includeTimeout ?? true;
@@ -493,7 +995,10 @@ function getDescriptionFromArgs(
     if (argDescription) {
       description += ` (${argDescription})`;
     }
-    return truncateText(description, MAX_DESCRIPTION_LENGTH);
+    return {
+      text: truncateText(description, MAX_DESCRIPTION_LENGTH),
+      machine: !argDescription,
+    };
   }
   if (name === 'grep_search' || name === 'grep' || name === 'search') {
     const pattern = args.pattern ?? args.query;
@@ -505,7 +1010,7 @@ function getDescriptionFromArgs(
         description += ` in path './'`;
       }
       if (args.glob) description += ` (filter: '${String(args.glob)}')`;
-      return description;
+      return { text: description, machine: true };
     }
   }
   if (name === 'glob' && args.pattern) {
@@ -513,29 +1018,40 @@ function getDescriptionFromArgs(
     if (args.path) {
       description += ` in path '${String(args.path)}'`;
     }
-    return description;
+    return { text: description, machine: true };
   }
   if (args.file_path) {
     const description = getStringArg(args, 'description');
-    if (description) return description;
-    return pathForDisplay(String(args.file_path), workspaceCwd);
+    if (description) return { text: description, machine: false };
+    return {
+      text: pathForDisplay(String(args.file_path), workspaceCwd),
+      machine: true,
+    };
   }
   if (args.url) {
     const url = String(args.url);
     const prompt =
       typeof args.prompt === 'string' ? (args.prompt as string) : undefined;
     const desc = prompt ? `${url} — "${truncateText(prompt, 40)}"` : url;
-    return truncateText(desc, 80);
+    return { text: truncateText(desc, 80), machine: !prompt };
   }
-  if (args.path) return pathForDisplay(String(args.path), workspaceCwd);
+  if (args.path) {
+    return {
+      text: pathForDisplay(String(args.path), workspaceCwd),
+      machine: true,
+    };
+  }
   if (args.query) {
-    return truncateText(String(args.query), 60);
+    return { text: truncateText(String(args.query), 60), machine: false };
   }
   if (name === 'list_directory' || name === 'listfiles') {
     const candidate = args.path || args.directory || '';
-    return pathForDisplay(String(candidate), workspaceCwd);
+    return {
+      text: pathForDisplay(String(candidate), workspaceCwd),
+      machine: true,
+    };
   }
-  return getStringArg(args, 'description');
+  return { text: getStringArg(args, 'description'), machine: false };
 }
 
 function getStringArg(
@@ -630,6 +1146,15 @@ function isAbsoluteLikePath(filePath: string): boolean {
 function basename(filePath: string): string {
   const trimmed = filePath.replace(/\/+$/, '');
   return trimmed.split('/').pop() || filePath;
+}
+
+function absoluteToolPath(
+  args: ACPToolCall['args'] | undefined,
+): string | null {
+  const candidate = args?.file_path ?? args?.path;
+  if (typeof candidate !== 'string') return null;
+  const normalized = normalizeSeparators(candidate);
+  return isAbsoluteLikePath(normalized) ? normalized : null;
 }
 
 // ── Shared agent helpers (used by ParallelAgentsGroup & SubAgentPanel) ──

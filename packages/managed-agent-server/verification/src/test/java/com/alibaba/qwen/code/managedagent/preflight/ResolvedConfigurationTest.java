@@ -182,17 +182,15 @@ class ResolvedConfigurationTest {
         assertEquals("http://127.0.0.1:8080", defaults.get("serverUrl"));
         assertEquals("http://127.0.0.1:8080/actuator/health",
                 defaults.get("healthUrl"));
-        assertEquals("http://127.0.0.1:4170", defaults.get("harnessBaseUrl"));
 
         // The port in the launcher's file, where server.env cannot see it.
         Path config = write("config/application.yml", """
                 server:
                   port: 9090
-                qwen.managed-agent.harness.base-url: ' http://127.0.0.1:4171 '
+                qwen.managed-agent.harness.enabled: true
                 """);
         Map<String, String> file = resolve(additional(config));
         assertEquals("http://127.0.0.1:9090", file.get("serverUrl"));
-        assertEquals("http://127.0.0.1:4171", file.get("harnessBaseUrl"));
         assertEquals("http://127.0.0.1:9091",
                 resolve(Map.of("SERVER_PORT", "9091")).get("serverUrl"));
         assertEquals("http://127.0.0.1:9092",

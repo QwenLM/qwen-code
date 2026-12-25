@@ -11,11 +11,9 @@ import toml from '@iarna/toml';
 import { glob } from 'glob';
 import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  createDebugLogger,
-  EXTENSIONS_CONFIG_FILENAME,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { EXTENSIONS_CONFIG_FILENAME } from '@qwen-code/qwen-code-core/extension/variables.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { ICommandLoader } from './types.js';
 import { stripUtf8Bom } from '../config/execution-sandbox-settings.js';
 import {
@@ -41,8 +39,10 @@ const debugLogger = createDebugLogger('FILE_COMMAND_LOADER');
  */
 const TomlCommandDefSchema = z.object({
   prompt: z.string({
-    required_error: "The 'prompt' field is required.",
-    invalid_type_error: "The 'prompt' field must be a string.",
+    error: (issue) =>
+      issue.input === undefined
+        ? "The 'prompt' field is required."
+        : "The 'prompt' field must be a string.",
   }),
   description: z.string().optional(),
 });
@@ -210,7 +210,7 @@ export class FileCommandLoader implements ICommandLoader {
       const configPath = path.join(ext.path, EXTENSIONS_CONFIG_FILENAME);
       if (fsSync.existsSync(configPath)) {
         const configContent = fsSync.readFileSync(configPath, 'utf-8');
-        const config = JSON.parse(configContent);
+        const config = JSON.parse(stripUtf8Bom(configContent));
 
         if (config.commands) {
           const commandsArray = Array.isArray(config.commands)

@@ -4,7 +4,9 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CompressSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ConfirmExternalReattachRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ExternalReattachResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContextCompressionOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
@@ -17,9 +19,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.RecoveryRecheckRequest
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionEventRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionRecovery;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UpdateSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ContextCompressionService;
+import com.alibaba.qwen.code.managedagent.session.ExternalOwnerRecoveryService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.SessionMutationResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedEventStreamService;
@@ -30,6 +34,8 @@ import com.alibaba.qwen.code.managedagent.session.SessionRecoveryService;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import jakarta.validation.Valid;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -45,6 +51,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.concurrent.CompletionStage;
+
 @RestController
 @RequestMapping("/v1/agents/sessions")
 public class PublicAgentController {
@@ -55,8 +63,14 @@ public class PublicAgentController {
     private final ManagedTaskCancelService taskCancels;
     private final SessionRecoveryService recovery;
     private ContextCompressionService compressions;
+    private ExternalOwnerRecoveryService externalOwnerRecovery;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired(required = false)
+    void setExternalOwnerRecovery(ExternalOwnerRecoveryService externalOwnerRecovery) {
+        this.externalOwnerRecovery = externalOwnerRecovery;
+    }
+
+    @Autowired
     void setCompressions(ContextCompressionService compressions) {
         this.compressions = compressions;
     }
@@ -102,15 +116,21 @@ public class PublicAgentController {
         if (selection == null && worktree != null) {
             throw new ManagedAgentException(400, "unsupported_feature", "Session worktrees require a bound Workspace.");
         }
+        if (selection == null && request.toolProfile() != null) {
+            throw new ManagedAgentException(400, "invalid_tool_profile",
+                    "A requested tool profile requires a bound Workspace.");
+        }
         CommandAdmission admission = selection == null
-                ? service.createSession(tenant.tenantId(), tenant.actorId(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         idempotencyKey, request.agentId(),
                         request.agentRevision(), null, request.metadata(),
-                        request.input(), com.alibaba.qwen.code.managedagent.model.SessionModelConfig.parse(request.modelConfig()))
+                        request.input(), SessionModelConfig.parse(request.modelConfig()),
+                        request.memoryStoreId())
                 : service.createWorkspaceSession(tenant.tenantId(), tenant.requireActorId(), idempotencyKey,
                         request.agentId(), request.agentRevision(), null, request.metadata(), request.input(),
                         selection, null, null, request.skills(), null, request.extensionPins(), worktree,
-                        com.alibaba.qwen.code.managedagent.model.SessionModelConfig.parse(request.modelConfig()));
+                        SessionModelConfig.parse(request.modelConfig()),
+                        request.memoryStoreId(), request.toolProfile());
         PublicSession session = service.getPublicSession(tenant.tenantId(),
                 tenant.actorId(), admission.sessionId());
         return ResponseEntity.status(HttpStatus.ACCEPTED)
@@ -139,7 +159,7 @@ public class PublicAgentController {
     @GetMapping("/{sessionId}/recovery")
     public ResponseEntity<SessionRecovery> recovery(TenantContext tenant,
             @PathVariable String sessionId) {
-        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(recovery.query(tenant.tenantId(), tenant.actorId(), sessionId));
     }
 
@@ -149,6 +169,31 @@ public class PublicAgentController {
             @Valid @RequestBody RecoveryRecheckRequest request) {
         return ResponseEntity.accepted().body(recovery.recheck(tenant.tenantId(),
                 tenant.actorId(), sessionId, request.turnId()));
+    }
+
+    @PostMapping("/{sessionId}/recovery/confirm-reattach")
+    public ResponseEntity<ExternalReattachResult> confirmExternalReattach(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody(required = false) ConfirmExternalReattachRequest request) {
+        if (externalOwnerRecovery == null) {
+            throw new ManagedAgentException(409, "external_owner_recovery_unavailable",
+                    "Owner-confirmed external recovery is unavailable.");
+        }
+        ExternalReattachResult result = externalOwnerRecovery.confirmReattach(
+                tenant.tenantId(), tenant.actorId(), sessionId, idempotencyKey,
+                request == null ? null : request.reason());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("X-Qwen-Idempotent-Replay", Boolean.toString(result.replayed()))
+                .body(result);
+    }
+
+    @PostMapping("/{sessionId}/runtime/retry")
+    public CompletionStage<ResponseEntity<Void>> retryInitialWorkspaceRuntime(TenantContext tenant,
+            @PathVariable String sessionId) {
+        return service.retryInitialWorkspaceRuntime(tenant.tenantId(), tenant.requireActorId(), sessionId)
+                .thenApply(ignored -> ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
     }
 
     @PatchMapping("/{sessionId}")

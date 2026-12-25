@@ -156,6 +156,52 @@ class EventTransportBrokerGateStatisticsTest {
     }
 
     @Test
+    void isolatedOsStallsWithinOnePercentStayGreen() {
+        List<Long> on = new ArrayList<>(Collections.nCopies(SAMPLES, 20_000L));
+        List<Long> off = Collections.nCopies(SAMPLES, 20_000L);
+        int isolatedStalls = SAMPLES / 100;
+        for (int index = 0; index < isolatedStalls; index++) {
+            on.set(index, on.get(index) + 30_000_000L);
+        }
+
+        List<Long> growth = EventTransportBrokerGate.deltas(on, off, 0);
+
+        assertThat(isolatedStalls).isEqualTo(2);
+        assertThat(EventTransportBrokerGate.roundsOverBudget(growth, STALL_BUDGET))
+                .isEqualTo(isolatedStalls);
+        assertThat(EventTransportBrokerGate.growthWithinBudget(growth, BUDGET))
+                .as("up to one percent isolated OS preemption spikes stay within"
+                        + " the stall budget")
+                .isTrue();
+    }
+
+    @Test
+    void repeatedStallsBeyondOnePercentGoRed() {
+        // One over the 1% stall cap, well below the 10% frequency cap and with
+        // the median on the floor: only the stall budget can go red.
+        List<Long> on = new ArrayList<>(Collections.nCopies(SAMPLES, 20_000L));
+        List<Long> off = Collections.nCopies(SAMPLES, 20_000L);
+        int repeatedStalls = SAMPLES / 100 + 1;
+        for (int index = 0; index < repeatedStalls; index++) {
+            on.set(index, on.get(index) + 30_000_000L);
+        }
+
+        List<Long> growth = EventTransportBrokerGate.deltas(on, off, 0);
+
+        assertThat(EventTransportBrokerGate.median(growth))
+                .as("the median alone still passes")
+                .isLessThanOrEqualTo(BUDGET);
+        assertThat(EventTransportBrokerGate.roundsOverBudget(growth, BUDGET))
+                .isEqualTo(repeatedStalls);
+        assertThat(EventTransportBrokerGate.roundsOverBudget(growth, STALL_BUDGET))
+                .isEqualTo(repeatedStalls);
+        assertThat(EventTransportBrokerGate.growthWithinBudget(growth, BUDGET))
+                .as("more than one percent of rounds over 20 ms breaches the"
+                        + " stall budget")
+                .isFalse();
+    }
+
+    @Test
     void aRecurringMinorityBeyondTheStallBudgetGoesRed() {
         // Exactly at the frequency cap, so the count bound passes, and the
         // median stays on the floor: only the stall budget can go red.

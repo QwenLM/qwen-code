@@ -53,7 +53,13 @@ import type {
   TeammateIdentity,
   SwarmTask,
 } from './types.js';
-import { MAX_TEAMMATES, LEADER_NAME } from './types.js';
+import {
+  DEFAULT_SHUTDOWN_FORCE_TIMEOUT_MS,
+  DEFAULT_TEAMMATE_MAX_TIME_MINUTES,
+  DEFAULT_TEAMMATE_MAX_TURNS,
+  LEADER_NAME,
+  MAX_TEAMMATES,
+} from './types.js';
 import {
   formatAgentId,
   generateUniqueTeammateName,
@@ -80,8 +86,11 @@ import {
 import { buildTeammatePromptAddendum } from './promptAddendum.js';
 import { runWithTeammateIdentity } from './identity.js';
 import type { SubagentManager } from '../../subagents/subagent-manager.js';
-import type { SubagentModelRoute } from '../../subagents/types.js';
-import type { ToolConfig } from '../runtime/agent-types.js';
+import type {
+  SubagentConfig,
+  SubagentModelRoute,
+} from '../../subagents/types.js';
+import type { RunConfig, ToolConfig } from '../runtime/agent-types.js';
 import { runOutsideAgentContext } from '../runtime/agent-context.js';
 import { READ_ONLY_INSPECTION_TOOLS } from '../runtime/subagent-plan-tool-policy.js';
 import { ToolNames } from '../../tools/tool-names.js';
@@ -102,12 +111,22 @@ export interface BroadcastResult {
   failedRecipients: string[];
 }
 
+/** Live status and current activity for one teammate in memory. */
+export interface TeamMemberLiveState {
+  agentId: string;
+  status: AgentStatus;
+  currentActivity?: string;
+  lastActivityAt?: number;
+}
+
 /** Configuration for spawning a teammate. */
 export interface TeammateSpawnConfig {
   /** Human-readable name (will be sanitized). */
   name: string;
   /** Agent type (subagent definition name). */
   agentType?: string;
+  /** What `agentType` names, when the caller has loaded it. */
+  agentDefinition?: SubagentConfig | null;
   /** Model identifier override. */
   model?: string;
   /** Custom system prompt. */
@@ -301,8 +320,17 @@ export class TeamManager {
    */
   private readonly shutdownLedgers = new Map<string, ShutdownLedger>();
 
+  /** Per-teammate force-stop fallback timers armed by `requestShutdown`. */
+  private readonly shutdownForceTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+
   /** Per-agent last activity timestamp (updated on events). */
   private readonly lastActivityAt = new Map<string, number>();
+
+  /** Per-agent active tool/activity label while a tool call is in flight. */
+  private readonly currentActivities = new Map<string, string>();
 
   /** Per-agent teammate identity for re-entering AsyncLocalStorage. */
   private readonly agentIdentities = new Map<string, TeammateIdentity>();
@@ -322,16 +350,21 @@ export class TeamManager {
   /** Maximum number of teammates this team will accept. */
   private readonly maxTeammates: number;
 
+  /** Grace window (ms) before an unresponsive shutdown request force-stops the teammate. */
+  private readonly shutdownForceTimeoutMs: number;
+
   constructor(
     backend: Backend,
     teamFile: TeamFile,
     subagentManager?: SubagentManager | null,
-    options?: { maxTeammates?: number },
+    options?: { maxTeammates?: number; shutdownForceTimeoutMs?: number },
   ) {
     this.backend = backend;
     this.teamFile = teamFile;
     this.subagentManager = subagentManager ?? null;
     this.maxTeammates = options?.maxTeammates ?? MAX_TEAMMATES;
+    this.shutdownForceTimeoutMs =
+      options?.shutdownForceTimeoutMs ?? DEFAULT_SHUTDOWN_FORCE_TIMEOUT_MS;
 
     // Subscribe to task updates so we can auto-claim for
     // idle agents when new tasks appear.
@@ -473,6 +506,7 @@ export class TeamManager {
       this.pendingFinalReports.delete(agentId);
       this.explicitLeaderReports.delete(agentId);
       this.lastActivityAt.delete(agentId);
+      this.currentActivities.delete(agentId);
       this.agentIdentities.delete(agentId);
       if (eventBridgeAttached) {
         const cleanup = this.eventBridgeCleanups.get(agentId);
@@ -499,12 +533,14 @@ export class TeamManager {
       let subagentPrompt: string | undefined;
       let subagentModel: string | undefined;
       let subagentModelRoute: SubagentModelRoute | undefined;
-      let subagentRunConfig: Record<string, unknown> | undefined;
+      let subagentRunConfig: RunConfig | undefined;
       let toolConfig: ToolConfig | undefined;
+      let subagentMcpServers: Record<string, unknown> | undefined;
       if (config.agentType && this.subagentManager) {
-        const subagentConfig = await this.subagentManager.loadSubagent(
-          config.agentType,
-        );
+        const subagentConfig =
+          config.agentDefinition === undefined
+            ? await this.subagentManager.loadSubagent(config.agentType)
+            : config.agentDefinition;
         if (!subagentConfig) {
           throw new Error(`Subagent type "${config.agentType}" not found.`);
         }
@@ -512,8 +548,13 @@ export class TeamManager {
           await this.subagentManager.convertToRuntimeConfig(subagentConfig);
         subagentPrompt = runtimeCfg.promptConfig.systemPrompt;
         subagentModel = runtimeCfg.modelConfig.model;
-        subagentRunConfig = runtimeCfg.runConfig as Record<string, unknown>;
+        subagentRunConfig = runtimeCfg.runConfig;
         toolConfig = runtimeCfg.toolConfig;
+        subagentMcpServers =
+          subagentConfig.mcpServers &&
+          Object.keys(subagentConfig.mcpServers).length > 0
+            ? subagentConfig.mcpServers
+            : undefined;
         // Resolve the definition's model selector with the runtime context,
         // the same way the ordinary-subagent path does (#10071).
         // convertToRuntimeConfig is called without a context, so it keeps
@@ -569,6 +610,9 @@ export class TeamManager {
           tools: [...tools],
           executionAllowedTools: [...tools],
         };
+        // Enforced read-only teammates can only run the built-in inspection
+        // and coordination tools above, so do not start per-agent MCP servers.
+        subagentMcpServers = undefined;
       }
 
       // Build system prompt: subagent prompt (if any) or user prompt + team addendum.
@@ -610,13 +654,15 @@ export class TeamManager {
           teammateIdentity: identity,
           initialTask:
             config.prompt ??
-            (config.planModeRequired
-              ? 'You have joined the team in plan mode. Call task_list now to find pending tasks. Claim one with task_update(status: "in_progress"), investigate read-only, then call exit_plan_mode to submit your plan for leader approval before executing.'
-              : 'You have joined the team. Call task_list now to ' +
-                'find pending tasks. Claim one with task_update ' +
-                '(status: "in_progress"), do the work, report ' +
-                'via send_message(to: "leader"), then mark ' +
-                'completed with task_update.'),
+            (config.readOnly
+              ? 'You have joined the team as a read-only teammate. Wait for an assignment or message from the leader — do not poll task_list looking for work.'
+              : config.planModeRequired
+                ? 'You have joined the team in plan mode. Call task_list now to find pending tasks. Claim one with task_update(status: "in_progress"), investigate read-only, then call exit_plan_mode to submit your plan for leader approval before executing.'
+                : 'You have joined the team. Call task_list now to ' +
+                  'find pending tasks. Claim one with task_update ' +
+                  '(status: "in_progress"), do the work, report ' +
+                  'via send_message(to: "leader"), then mark ' +
+                  'completed with task_update.'),
           // The definition's resolved provider route (#10071). InProcess
           // backends build a dedicated per-agent ContentGenerator only
           // when authOverrides.authType is present; without this the
@@ -627,6 +673,7 @@ export class TeamManager {
           authOverrides: dedicatedRoute
             ? { authType: dedicatedRoute.authType }
             : undefined,
+          ...(subagentMcpServers ? { mcpServers: subagentMcpServers } : {}),
           runtimeConfig: {
             promptConfig: {
               systemPrompt,
@@ -636,6 +683,11 @@ export class TeamManager {
             },
             runConfig: {
               ...subagentRunConfig,
+              max_turns:
+                subagentRunConfig?.max_turns ?? DEFAULT_TEAMMATE_MAX_TURNS,
+              max_time_minutes:
+                subagentRunConfig?.max_time_minutes ??
+                DEFAULT_TEAMMATE_MAX_TIME_MINUTES,
             },
             toolConfig,
           },
@@ -975,11 +1027,50 @@ export class TeamManager {
       }
     }
 
-    // If agent is idle, flush immediately (shutdown has
-    // highest priority and will be picked up from mailbox).
+    // Deliver immediately when possible:
+    // - IDLE: flush from mailbox so shutdown wakes the agent with highest priority.
+    // - RUNNING (with mid-round injection): consume from mailbox and inject at the
+    //   next tool-round boundary so a busy/looping teammate sees it without waiting
+    //   for its entire reasoning loop to finish.
+    // In all non-terminal cases, arm a grace-period force-stop timer so a stuck or
+    // unresponsive teammate cannot ignore shutdown indefinitely.
     const agent = this.getAgentFromBackend(member.agentId);
-    if (agent && agent.getStatus() === AgentStatus.IDLE) {
-      await this.flushNextMessage(member.agentId, member.name);
+    if (agent && !isTerminalStatus(agent.getStatus())) {
+      if (agent.getStatus() === AgentStatus.IDLE) {
+        await this.flushNextMessage(member.agentId, member.name);
+      } else if (
+        agent.getStatus() === AgentStatus.RUNNING &&
+        agent.injectExternalMessage
+      ) {
+        try {
+          const shutdowns = await consumeUnread(
+            this.teamFile.name,
+            member.name,
+            'shutdown_request',
+          );
+          for (const shutdown of shutdowns) {
+            const delivered = agent.injectExternalMessage({
+              kind: 'notification',
+              text: shutdown.text,
+            });
+            if (!delivered && !isTerminalStatus(agent.getStatus())) {
+              this.enqueueWithIdentity(member.agentId, agent, shutdown.text);
+            }
+          }
+        } catch (err) {
+          // Leave the shutdown_request unread in the mailbox so the IDLE flush
+          // can still deliver it, and fall through to arm the force-stop timer.
+          debug.warn(
+            `shutdown[${member.name}]: mid-round delivery failed, will fall back to idle flush/force-stop: ${getErrorMessage(err)}`,
+          );
+        }
+      }
+      if (
+        this.hasShutdownWork(member.name) &&
+        !isTerminalStatus(agent.getStatus())
+      ) {
+        this.armShutdownForceTimer(member);
+      }
     }
   }
 
@@ -1588,6 +1679,30 @@ export class TeamManager {
     return this.teamEventEmitter;
   }
 
+  /**
+   * Snapshot live in-memory status and current activity for every teammate in
+   * the roster. Used by daemon status endpoints so UI panels can show live
+   * running/idle states without extra disk writes.
+   */
+  getLiveMemberStates(): ReadonlyMap<string, TeamMemberLiveState> {
+    const states = new Map<string, TeamMemberLiveState>();
+    for (const member of this.teamFile.members) {
+      const agent = this.getAgentFromBackend(member.agentId);
+      const status =
+        agent?.getStatus() ??
+        (member.isActive === false ? AgentStatus.IDLE : AgentStatus.RUNNING);
+      const currentActivity = this.currentActivities.get(member.agentId);
+      const lastActivityAt = this.lastActivityAt.get(member.agentId);
+      states.set(member.agentId, {
+        agentId: member.agentId,
+        status,
+        ...(currentActivity !== undefined ? { currentActivity } : {}),
+        ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
+      });
+    }
+    return states;
+  }
+
   /** Mark that a shutdown has been requested for `name` so the
    *  mailbox is checked on its next idle transition. Used by tests
    *  that inject the structured shutdown message directly without
@@ -1679,7 +1794,34 @@ export class TeamManager {
       ledger.responsesInFlight === 0
     ) {
       this.shutdownLedgers.delete(name);
+      this.clearShutdownForceTimer(name);
       debug.debug(`shutdown[${name}]: ledger drained and removed`);
+    }
+  }
+
+  private armShutdownForceTimer(member: TeamMember): void {
+    if (this.shutdownForceTimeoutMs <= 0) return;
+    if (this.shutdownForceTimers.has(member.name)) return;
+    const timer = setTimeout(() => {
+      this.shutdownForceTimers.delete(member.name);
+      if (!this.hasShutdownWork(member.name)) return;
+      const agent = this.getAgentFromBackend(member.agentId);
+      if (!agent || isTerminalStatus(agent.getStatus())) return;
+      debug.warn(
+        `shutdown[${member.name}]: no shutdown response after ` +
+          `${this.shutdownForceTimeoutMs}ms; force-stopping teammate.`,
+      );
+      this.backend.stopAgent(member.agentId);
+    }, this.shutdownForceTimeoutMs);
+    timer.unref?.();
+    this.shutdownForceTimers.set(member.name, timer);
+  }
+
+  private clearShutdownForceTimer(name: string): void {
+    const timer = this.shutdownForceTimers.get(name);
+    if (timer) {
+      clearTimeout(timer);
+      this.shutdownForceTimers.delete(name);
     }
   }
 
@@ -1736,6 +1878,10 @@ export class TeamManager {
 
   async cleanup(): Promise<void> {
     this.stopLeaderInboxPolling();
+    for (const timer of this.shutdownForceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.shutdownForceTimers.clear();
     this.rejectAllPlanApprovalRequests(
       new Error('Team was cleaned up before plan approval completed.'),
     );
@@ -1756,6 +1902,7 @@ export class TeamManager {
     this.pendingFinalReports.clear();
     this.explicitLeaderReports.clear();
     this.lastActivityAt.clear();
+    this.currentActivities.clear();
     this.agentIdentities.clear();
     this.teamEventEmitter.removeAllListeners();
 
@@ -1798,9 +1945,17 @@ export class TeamManager {
     const onStatusChange = (event: AgentStatusChangeEvent) => {
       recordActivity();
 
+      const rosterMember = findMemberByName(this.teamFile.members, agentName);
       if (event.newStatus === AgentStatus.RUNNING) {
+        if (rosterMember) rosterMember.isActive = true;
         this.pendingFinalReports.delete(agentId);
         this.explicitLeaderReports.delete(agentId);
+      } else if (
+        event.newStatus === AgentStatus.IDLE ||
+        isTerminalStatus(event.newStatus)
+      ) {
+        if (rosterMember) rosterMember.isActive = false;
+        this.currentActivities.delete(agentId);
       }
 
       this.teamEventEmitter.emit(TeamEventType.TEAMMATE_STATUS_CHANGE, {
@@ -1885,8 +2040,10 @@ export class TeamManager {
         this.pendingFinalReports.delete(agentId);
         this.explicitLeaderReports.delete(agentId);
         this.lastActivityAt.delete(agentId);
+        this.currentActivities.delete(agentId);
         this.agentIdentities.delete(agentId);
         this.shutdownLedgers.delete(agentName);
+        this.clearShutdownForceTimer(agentName);
         this.rejectPendingPlanApprovalsForTeammate(
           agentName,
           new Error(
@@ -1896,12 +2053,17 @@ export class TeamManager {
       }
     };
 
-    const onToolCall = (_event: AgentToolCallEvent) => {
+    const onToolCall = (event: AgentToolCallEvent) => {
       recordActivity();
+      const label = event.description?.trim() || event.name;
+      if (label) {
+        this.currentActivities.set(agentId, label);
+      }
     };
 
     const onToolResult = (_event: AgentToolResultEvent) => {
       recordActivity();
+      this.currentActivities.delete(agentId);
     };
 
     const onRoundText = (event: AgentRoundTextEvent) => {

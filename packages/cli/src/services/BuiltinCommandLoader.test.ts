@@ -76,7 +76,15 @@ vi.mock('../ui/commands/hooksCommand.js', async () => {
   };
 });
 
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  type Mock,
+} from 'vitest';
 import { BuiltinCommandLoader } from './BuiltinCommandLoader.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { CommandKind } from '../ui/commands/types.js';
@@ -126,6 +134,8 @@ describe('BuiltinCommandLoader', () => {
 
   const restoreCommandMock = restoreCommand as Mock;
 
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockConfig = {
@@ -144,7 +154,33 @@ describe('BuiltinCommandLoader', () => {
     });
   });
 
-  it('skips automatic IDE process detection in tool sandbox', async () => {
+  it.each([undefined, 'false', 'true'])(
+    'registers subscription account commands when DEV=%s',
+    async (dev) => {
+      vi.stubEnv('DEV', false);
+      if (dev === undefined) delete process.env['DEV'];
+      else process.env['DEV'] = dev;
+      const commands = await new BuiltinCommandLoader(mockConfig).loadCommands(
+        new AbortController().signal,
+      );
+      expect(commands.map((command) => command.name)).toEqual(
+        expect.arrayContaining(['upgrade', 'logout']),
+      );
+    },
+  );
+
+  it('registers /pr for interactive, headless and ACP sessions', async () => {
+    const commands = await new BuiltinCommandLoader(mockConfig).loadCommands(
+      new AbortController().signal,
+    );
+    const pr = commands.find((command) => command.name === 'pr');
+    expect(pr).toBeDefined();
+    expect(pr?.supportedModes).toEqual(
+      expect.arrayContaining(['interactive', 'non_interactive', 'acp']),
+    );
+  });
+
+  it('loads the IDE command with config in an interactive tool sandbox so IdeClient can skip ps probing', async () => {
     const { ideCommand } = await import('../ui/commands/ideCommand.js');
     mockConfig.getShellExecutionSandbox = vi
       .fn()
@@ -152,8 +188,8 @@ describe('BuiltinCommandLoader', () => {
     const commands = await new BuiltinCommandLoader(mockConfig).loadCommands(
       new AbortController().signal,
     );
-    expect(ideCommand).not.toHaveBeenCalled();
-    expect(commands.some((command) => command.name === 'ide')).toBe(false);
+    expect(ideCommand).toHaveBeenCalledWith(mockConfig);
+    expect(commands.some((command) => command.name === 'ide')).toBe(true);
   });
 
   it('does not probe local IDE processes for a non-interactive run', async () => {

@@ -33,8 +33,8 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
         if (!settings.getHarness().isWorkspaceFilesEnabled() || broker.getSsh().getNodes().isEmpty()) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
         }
-        if (!"session".equals(broker.getIsolationClass()) || broker.isSessionCreateWarm()) {
-            throw new IllegalStateException("SSH Runtime requires Session isolation without Session-create warm");
+        if (!"session".equals(broker.getIsolationClass())) {
+            throw new IllegalStateException("SSH Runtime requires Session isolation");
         }
         Set<String> nodeIds = new HashSet<>();
         for (var node : broker.getSsh().getNodes()) {
@@ -46,15 +46,11 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
                 throw new IllegalStateException("SSH node requires a pinned qwenVersion");
             }
         }
-        if (!broker.getResidentWorkspaces().isEmpty()) {
-            throw new IllegalStateException("Resident Workspace and SSH nodes require separate Broker configurations");
-        }
         if (primary && (!"session".equals(broker.getBoundSessionIsolationClass())
                 || !broker.getWorkspaceMounts().isEmpty() || StringUtils.isNotBlank(broker.getWorkspaceCreationRoot())
                 || broker.isLocalDirectoryImportEnabled() || broker.isTrustedLocalRebootRecovery()
                 || broker.isVerifiedWorkspaceRecoveryEnabled() || broker.isOperatorRecoveryEnabled()
-                || broker.isChildWorkspacesEnabled() || broker.isChildSnapshotsEnabled()
-                || broker.isSessionWorktreesEnabled())) {
+                || broker.isChildWorkspacesEnabled() || broker.isChildSnapshotsEnabled())) {
             throw new IllegalStateException("SSH-only Runtime requires Session isolation and no Local Workspace features");
         }
         if (settings.getManagedExtensions().isEnabled()) {

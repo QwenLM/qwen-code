@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { AuthType } from '../core/contentGenerator.js';
@@ -168,6 +169,7 @@ function passedBackend(config: Config) {
   const gate = evaluateWebSearchGate(config);
   expect(gate.ok).toBe(true);
   if (!gate.ok) throw new Error(gate.notice);
+  if (gate.backend.kind !== 'dashscope') throw new Error('Expected DashScope');
   return gate.backend;
 }
 
@@ -551,6 +553,49 @@ describe('evaluateWebSearchGate', () => {
       const gate = rejectedFor({ models: [dsModel({ baseUrl })] });
       expect(gate.notice).toContain('non-DashScope');
     }
+  });
+});
+
+describe('subscription web search gate', () => {
+  it.each([undefined, 'false', 'true'])(
+    'uses membership credentials without a separate search key when DEV=%s',
+    (dev) => {
+      vi.stubEnv('DEV', false);
+      if (dev === undefined) delete process.env['DEV'];
+      else process.env['DEV'] = dev;
+      expect(
+        evaluateWebSearchGate(
+          makeConfig({
+            settings: undefined,
+            primaryAuthType: AuthType.QWEN_SUBSCRIPTION,
+          }),
+        ),
+      ).toEqual({
+        ok: true,
+        backend: {
+          kind: 'qwen-subscription',
+          timeoutMs: DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+        },
+      });
+    },
+  );
+
+  it('respects explicit disabling and a separate DashScope search configuration', () => {
+    vi.stubEnv('DEV', false);
+    delete process.env['DEV'];
+    vi.stubEnv(TEST_ENV_KEY, 'sk-search');
+    expect(
+      rejectedFor({
+        settings: { enabled: false },
+        primaryAuthType: AuthType.QWEN_SUBSCRIPTION,
+      }).silent,
+    ).toBe(true);
+    expect(
+      passedFor({
+        settings: envSettings(),
+        primaryAuthType: AuthType.QWEN_SUBSCRIPTION,
+      }).kind,
+    ).toBe('dashscope');
   });
 });
 
@@ -1390,11 +1435,55 @@ describe('WebSearchTool execute', () => {
       },
       MESSAGE_ITEM,
     ]);
-    const { content } = await runSearch();
+    const { content, codeModeData } = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      () => runSearch(),
+    );
+    expect(codeModeData).toEqual({
+      fields: {
+        answer: 'The answer is 42.',
+        queries: ['test query'],
+        truncated: true,
+        sources: [
+          ...manyOpened.slice(0, 25).map((url) => ({ url, opened: true })),
+          ...SEARCH_ITEM.action.sources.map(({ url }) => ({
+            url,
+            opened: false,
+          })),
+        ],
+      },
+    });
     expect(content).toContain('Opened evidence pages');
     expect(content).toContain('https://example.com/opened/24');
     expect(content).not.toContain('https://example.com/opened/25');
     expect(content).toContain('5 more opened page(s) omitted');
+  });
+
+  it('exposes only complete URL and query rows before the hard body limit', async () => {
+    const hidden = 'https://hidden.example/last';
+    const sources = [
+      'https://first.example',
+      'https://long.example/' + 'a'.repeat(110_000),
+      hidden,
+    ].map((url) => ({ type: 'url', url }));
+    respond([
+      { ...SEARCH_ITEM, action: { ...SEARCH_ITEM.action, sources } },
+      MESSAGE_ITEM,
+    ]);
+    const { content, codeModeData } = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      () => runSearch(),
+    );
+    expect(content).toContain('result body truncated');
+    expect(content).not.toContain(hidden);
+    expect(codeModeData).toEqual({
+      fields: {
+        sources: [{ url: 'https://first.example', opened: false }],
+        queries: [],
+        answer: '',
+        truncated: true,
+      },
+    });
   });
 
   it('maps HTTP 429 to WEB_SEARCH_RATE_LIMITED', async () => {

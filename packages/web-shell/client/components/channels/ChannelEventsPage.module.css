@@ -5,6 +5,11 @@
   margin: -16px -20px 0;
 }
 
+.pageEmbedded {
+  min-height: 0;
+  margin: 0;
+}
+
 .pageHeader {
   display: flex;
   min-height: 46px;
@@ -147,7 +152,8 @@
   white-space: nowrap;
 }
 
-.outcome[data-outcome='failed'] {
+.outcome[data-outcome='failed'],
+.outcome[data-outcome='failed_ambiguous'] {
   color: var(--destructive);
 }
 
@@ -160,6 +166,20 @@
   color: var(--foreground);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.targetLink {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--agent-blue-500);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.targetLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .actor {
@@ -186,9 +206,41 @@
   color: var(--muted-foreground);
 }
 
+.sessionButton {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  color: var(--muted-foreground);
+}
+
+.sessionButton:hover {
+  color: var(--foreground);
+}
+
 .error {
   grid-column: 1 / -1;
   color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
+.copyError {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
+.copyFallbackValue {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--web-shell-text-2xs, 11px);
+  user-select: all;
   overflow-wrap: anywhere;
 }
 

@@ -32,7 +32,8 @@ vi.mock('../agents/forkedAgent.js', () => ({
   runForkedAgent: vi.fn(),
 }));
 
-vi.mock('./indexer.js', () => ({
+vi.mock('./indexer.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./indexer.js')>()),
   rebuildManagedAutoMemoryIndex: vi.fn(),
   rebuildUserAutoMemoryIndex: vi.fn(),
 }));
@@ -47,6 +48,7 @@ function createConfig(
   return {
     isManagedMemoryAvailable: vi.fn().mockReturnValue(managed),
     getProjectRoot: vi.fn().mockReturnValue(projectRoot),
+    getModelContextWindowSize: vi.fn().mockReturnValue(200_000),
     getUserMemory: vi.fn().mockReturnValue('QWEN/AGENTS guidance'),
     getMemoryAgentTimeoutMinutes: vi.fn().mockReturnValue(undefined),
     getMemoryAgentMaxTurns: vi.fn().mockReturnValue(undefined),
@@ -155,7 +157,10 @@ describe('remember memory helper', () => {
   // rebuilt; user `undefined`: unchecked.
   const expectRebuilt = (managed: boolean, user?: boolean) => {
     if (managed) {
-      expect(rebuildManagedAutoMemoryIndex).toHaveBeenCalledWith(projectRoot);
+      expect(rebuildManagedAutoMemoryIndex).toHaveBeenCalledWith(
+        projectRoot,
+        undefined,
+      );
     } else {
       expect(rebuildManagedAutoMemoryIndex).not.toHaveBeenCalled();
     }
@@ -357,6 +362,25 @@ describe('remember memory helper', () => {
         expect(systemPrompt).not.toContain('USER memory');
         expect(systemPrompt).not.toContain(getUserAutoMemoryRoot());
       }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'remembers a project topic without reading a symlinked index',
+    async () => {
+      const outside = path.join(tempDir, 'outside.md');
+      await fs.writeFile(outside, 'UNTRUSTED_PROJECT_INDEX');
+      await fs.mkdir(path.dirname(projMem('MEMORY.md')), { recursive: true });
+      await fs.symlink(outside, projMem('MEMORY.md'));
+      agentWrites([projMem('project', 'lesson.md')], 'Saved.');
+
+      await expect(runTargeted('project')).resolves.toMatchObject({
+        touchedScopes: ['project'],
+      });
+      expect(runForkedAgent).toHaveBeenCalledOnce();
+      expect(forkParams().systemPrompt).not.toContain(
+        'UNTRUSTED_PROJECT_INDEX',
+      );
     },
   );
 
@@ -767,6 +791,20 @@ describe('remember memory helper', () => {
     await expect(run('Remember me.')).rejects.toThrow('aborted');
   });
 
+  it('reports the mode tokens as wording rather than passing them through', async () => {
+    // The cases above feed free-form reasons, which pass through by
+    // design — none of them would fail if the conversion were reverted.
+    agentEnds('failed', 'MAX_TURNS');
+    await expect(run('Remember me.')).rejects.toThrow(
+      'Agent stopped: maximum turns reached.',
+    );
+
+    agentEnds('cancelled', 'CANCELLED');
+    await expect(run('Remember me.')).rejects.toThrow(
+      'Remember agent cancelled',
+    );
+  });
+
   it('remember agent always receives the full protocol even when all indexes are empty', async () => {
     agentWrites([projMem('user.md')], 'Saved.');
 
@@ -782,11 +820,96 @@ describe('remember memory helper', () => {
     expect(systemPrompt).toContain('## What NOT to save in memory');
     expect(systemPrompt).toContain('## When to access memories');
     expect(systemPrompt).toContain('## Before recommending from memory');
-    expect(systemPrompt).toContain('category:');
-    expect(systemPrompt).toContain('keywords:');
-    expect(systemPrompt).toContain('usage_scenarios:');
     // Condensed-only markers must NOT appear
     expect(systemPrompt).not.toContain('## Memory types');
     expect(systemPrompt).not.toContain('## Do not save');
+  });
+
+  it('denies direct writes to project and user MEMORY.md indexes', async () => {
+    const touched = projMem('note.md');
+    agentWrites([touched]);
+
+    await run('Remember me.');
+
+    for (const indexFile of [projMem('MEMORY.md'), userMem('MEMORY.md')]) {
+      for (const toolName of [ToolNames.WRITE_FILE, ToolNames.EDIT]) {
+        await expectDecision(toolName, indexFile, 'deny');
+        const pm = forkParams().config.getPermissionManager?.() as
+          | PermissionManager
+          | undefined;
+        expect(
+          pm?.findMatchingDenyRule({ toolName, filePath: indexFile }),
+        ).toContain('memory indexes are read-only');
+      }
+    }
+    await expectDecision(ToolNames.WRITE_FILE, touched, 'allow');
+  });
+
+  it('surfaces model, turn count, finishReason, failed tools, and sanitized finalText on remember_no_update', async () => {
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      model: 'qwen3.8-flash',
+      turns: 1,
+      finishReason: 'SAFETY',
+      failedToolCalls: [
+        {
+          name: ToolNames.WRITE_FILE,
+          error:
+            '\u001b[31mManagedAutoMemory(write_file: memory indexes are read-only)\u001b[0m',
+        },
+      ],
+      filesTouched: [projMem('MEMORY.md')],
+      filesWritten: [],
+      finalText: 'Request refused\n\tby gateway\u001b[33m policy\u001b[0m.',
+    } satisfies ForkedAgentResult);
+
+    let thrown: (Error & { code?: string }) | undefined;
+    try {
+      await run('Remember this.', 'project');
+    } catch (err) {
+      thrown = err as Error & { code?: string };
+    }
+
+    expect(thrown?.code).toBe('remember_no_update');
+    expect(thrown?.message).toContain(
+      'Remember agent did not update any memory',
+    );
+    expect(thrown?.message).toContain('model=qwen3.8-flash');
+    expect(thrown?.message).toContain('turns=1');
+    expect(thrown?.message).toContain('finishReason=SAFETY');
+    expect(thrown?.message).toContain(
+      'failedTools=[write_file: ManagedAutoMemory(write_file: memory indexes are read-only)]',
+    );
+    expect(thrown?.message).toContain(
+      'finalText="Request refused by gateway policy."',
+    );
+    expect(thrown?.message).not.toContain('\u001b[');
+  });
+
+  it('records indexOnlyWrite=true and truncates long finalText cleanly on remember_no_update', async () => {
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      model: 'qwen3.8-flash',
+      turns: 2,
+      finishReason: 'STOP',
+      filesTouched: [projMem('MEMORY.md')],
+      filesWritten: [projMem('MEMORY.md')],
+      finalText: 'x'.repeat(400),
+    } satisfies ForkedAgentResult);
+
+    let thrown: (Error & { code?: string }) | undefined;
+    try {
+      await run('Remember this.', 'project');
+    } catch (err) {
+      thrown = err as Error & { code?: string };
+    }
+
+    expect(thrown?.code).toBe('remember_no_update');
+    expect(thrown?.message).toContain('indexOnlyWrite=true');
+    expect(thrown?.message).toContain('model=qwen3.8-flash');
+    expect(thrown?.message).toContain('turns=2');
+    expect(thrown?.message).toContain('finishReason=STOP');
+    expect(thrown?.message).toContain(`${'x'.repeat(200)}…`);
+    expect(thrown?.message).not.toContain('x'.repeat(201));
   });
 });

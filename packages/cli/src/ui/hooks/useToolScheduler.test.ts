@@ -26,16 +26,16 @@ import type {
   AnyDeclarativeTool,
   AnyToolInvocation,
 } from '@qwen-code/qwen-code-core';
+import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
-  MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS,
-  ApprovalMode,
-  CoreToolScheduler,
-  getRuntimeContentGenerator,
-  MockTool,
-  ToolErrorType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/config-constants.js';
+import { CoreToolScheduler } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { ToolCallStatus } from '../types.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
@@ -48,32 +48,31 @@ const { debugLoggerErrors } = vi.hoisted(() => ({
   debugLoggerErrors: [] as string[],
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual('@qwen-code/qwen-code-core');
-  const realCreateDebugLogger = (
-    actual as {
-      createDebugLogger: (tag?: string) => { error: (...a: unknown[]) => void };
-    }
-  ).createDebugLogger;
-  return {
-    ...actual,
-    ToolRegistry: vi.fn(),
-    Config: vi.fn(),
-    // Delegates to the real logger and records `error` lines, so tests can
-    // assert a contained failure was reported. The real logger is a no-op
-    // without an active debug session, which would make it unobservable.
-    createDebugLogger: (tag?: string) => {
-      const real = realCreateDebugLogger(tag);
-      return {
-        ...real,
-        error: (...args: unknown[]) => {
-          debugLoggerErrors.push(args.map(String).join(' '));
-          real.error(...args);
-        },
-      };
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      // Delegates to the real logger and records `error` lines, so tests can
+      // assert a contained failure was reported. The real logger is a no-op
+      // without an active debug session, which would make it unobservable.
+      createDebugLogger: (tag?: string) => {
+        const real = actual.createDebugLogger(tag);
+        return {
+          ...real,
+          error: (...args: unknown[]) => {
+            debugLoggerErrors.push(args.map(String).join(' '));
+            real.error(...args);
+          },
+        };
+      },
+    };
+  },
+);
 
 const mockToolRegistry = {
   getTool: vi.fn(),
@@ -226,6 +225,111 @@ describe('useReactToolScheduler in YOLO Mode', () => {
       return item?.tools?.[0]?.confirmationDetails;
     });
     expect(confirmationCall).toBeUndefined();
+  });
+
+  it("hands a batch's completion to its own callback instead of onComplete", async () => {
+    mockToolRegistry.getTool.mockReturnValue(mockToolRequiresConfirmation);
+    (mockToolRequiresConfirmation.execute as Mock).mockResolvedValue({
+      llmContent: 'awaited output',
+      returnDisplay: 'awaited output',
+    } as ToolResult);
+    const onBatchComplete = vi.fn(async () => {});
+
+    const { result } = renderSchedulerInYoloMode();
+    const schedule = result.current[1];
+    const request: ToolCallRequestInfo = {
+      callId: 'awaitedCall',
+      name: 'mockToolRequiresConfirmation',
+      args: { data: 'any data' },
+    } as any;
+
+    act(() => {
+      schedule(
+        request,
+        new AbortController().signal,
+        undefined,
+        onBatchComplete,
+      );
+    });
+    for (let step = 0; step < 3; step++) {
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+    }
+
+    expect(onBatchComplete).toHaveBeenCalledWith([
+      expect.objectContaining({ status: 'success', request }),
+    ]);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    // A later batch without its own callback goes back to onComplete.
+    act(() => {
+      schedule(
+        { ...request, callId: 'laterCall' },
+        new AbortController().signal,
+      );
+    });
+    for (let step = 0; step < 3; step++) {
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+    }
+    expect(onBatchComplete).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledWith([
+      expect.objectContaining({
+        status: 'success',
+        request: expect.objectContaining({ callId: 'laterCall' }),
+      }),
+    ]);
+  });
+
+  it("releases a batch's callback when scheduling fails without completing it", async () => {
+    mockToolRegistry.getTool.mockReturnValue(mockTool);
+    (mockTool.execute as Mock).mockResolvedValue({
+      llmContent: 'later output',
+      returnDisplay: 'later output',
+    } as ToolResult);
+    const scheduleSpy = vi
+      .spyOn(CoreToolScheduler.prototype, 'schedule')
+      .mockRejectedValueOnce(new Error('already running'));
+    const onBatchComplete = vi.fn(async () => {});
+    const { result } = renderSchedulerInYoloMode();
+    const request = {
+      callId: 'reusedCall',
+      name: 'mockTool',
+      args: {},
+    } as ToolCallRequestInfo;
+
+    act(() => {
+      result.current[1](
+        request,
+        new AbortController().signal,
+        undefined,
+        onBatchComplete,
+      );
+    });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    // The caller stops waiting, with no calls.
+    expect(onBatchComplete).toHaveBeenCalledOnce();
+    expect(onBatchComplete).toHaveBeenCalledWith([]);
+    scheduleSpy.mockRestore();
+
+    // A later batch reusing the call id goes to onComplete, not the old one.
+    act(() => {
+      result.current[1](request, new AbortController().signal);
+    });
+    for (let step = 0; step < 3; step++) {
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+    }
+    expect(onBatchComplete).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledWith([
+      expect.objectContaining({ status: 'success', request }),
+    ]);
   });
 
   it('keeps shell heartbeats out of liveOutput while retaining display chunks', async () => {

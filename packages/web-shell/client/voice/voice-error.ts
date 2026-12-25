@@ -8,6 +8,7 @@ import type { getTranslator } from '../i18n';
 
 // Keep the transport vocabulary compatible with existing daemons.
 const ERROR_KEYS: Record<string, string> = {
+  'No voice detected. Please start speaking': 'voice.error.noVoiceDetected',
   'Cannot reach the service.': 'daemon.connection.unavailable',
   'No voice model is configured for this workspace.': 'voice.error.noModel',
   'Voice transcription failed. Please try again.': 'voice.error.transcription',
@@ -23,6 +24,8 @@ const ERROR_KEYS: Record<string, string> = {
     'voice.error.unsupportedBrowser',
   'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.':
     'voice.error.insecureContext',
+  'Recording interrupted. Check your microphone and retry.':
+    'voice.error.captureInterrupted',
   'Voice capture timed out while starting.': 'voice.error.startTimeout',
   'Voice capture buffer limit reached while starting.':
     'voice.error.bufferLimit',

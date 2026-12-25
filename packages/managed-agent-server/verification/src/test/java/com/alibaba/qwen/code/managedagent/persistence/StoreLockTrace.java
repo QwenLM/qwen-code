@@ -28,15 +28,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** Test-only observation; never issues a query or changes transaction configuration. */
 public final class StoreLockTrace extends DelegatingDataSource {
-    enum Phase { ATTEMPT, SUCCEEDED, FAILED, BEGIN, COMMIT, ROLLBACK, CLOSE }
+    public enum Phase { ATTEMPT, SUCCEEDED, FAILED, BEGIN, COMMIT, ROLLBACK, CLOSE }
 
-    record Event(Phase phase, long connection, long transaction, boolean autoCommit,
+    public record Event(Phase phase, long connection, long transaction, boolean autoCommit,
             String sql, Map<Integer, String> arguments) {
         boolean scope(String tenant, String session) {
             if (sql.startsWith("insert into ma_session (") || sql.startsWith("insert into ma_turn (")) {
                 return tenant.equals(arguments.get(1)) && session.equals(arguments.get(2));
             }
-            return identity("tenant_id", tenant) && identity("session_id", session);
+            return identity("tenant_id", tenant)
+                    && (identity("session_id", session) || identity("harness_session_id", session));
         }
 
         private boolean identity(String column, String identity) {
@@ -53,7 +54,7 @@ public final class StoreLockTrace extends DelegatingDataSource {
             return table(sql, "ma_session")
                     && (sql.startsWith("insert into ma_session ")
                             || sql.startsWith("update ma_session ")
-                            || sql.contains("for update") && !sql.contains("is_csi_guard = true"));
+                            || sql.contains("for update"));
         }
 
         boolean turn() {
@@ -61,14 +62,14 @@ public final class StoreLockTrace extends DelegatingDataSource {
         }
 
         boolean mappedHead() {
-            return head() && sql.startsWith("select tenant_id, workspace_id, session_id, storage_version,")
-                    && sql.contains("from ma_session_head where tenant_key = ? and harness_key = ?"
-                            + " and tenant_id = ? and session_id = ? and head_kind = 'managed_session'");
+            return head() && sql.startsWith("select tenant_id, workspace_id, session_id, has_activity_diagnostics,")
+                    && sql.contains("from ma_session_head where tenant_id = ? and harness_session_id = ?");
         }
 
         boolean head() {
             return table(sql, "ma_session_head") && sql.contains("for update")
-                    && sql.contains("head_kind = 'managed_session'");
+                    && (sql.contains("head_kind = 'managed_session'")
+                            || sql.endsWith("from ma_session_head where tenant_id = ? and harness_session_id = ? for update"));
         }
     }
 
@@ -83,17 +84,42 @@ public final class StoreLockTrace extends DelegatingDataSource {
         events.clear();
     }
 
-    synchronized List<Event> events() {
+    public synchronized List<Event> events() {
         return List.copyOf(events);
     }
 
-    List<Event> successful(String tenant, String session) {
+    public List<Event> successful(String tenant, String session) {
         return events().stream().filter(event -> event.phase() == Phase.SUCCEEDED
                 && event.scope(tenant, session)).toList();
     }
 
     public void assertSessionBeforeTurn(String tenant, String session) {
         assertOrder(events(), tenant, session, false);
+    }
+
+    public void assertPlacementBeforeSession(String tenant, String session) {
+        Set<String> placements = new HashSet<>();
+        int roots = 0;
+        for (Event event : events()) {
+            String transaction = event.connection() + ":" + event.transaction();
+            if (event.phase() == Phase.COMMIT || event.phase() == Phase.ROLLBACK || event.phase() == Phase.CLOSE) {
+                placements.removeIf(key -> key.startsWith(event.connection() + ":"));
+            }
+            if (event.phase() != Phase.SUCCEEDED || event.autoCommit()) {
+                continue;
+            }
+            if (event.sql().startsWith("select tenant_id from ma_tenant_guard ")
+                    && event.sql().contains("guard_domain = 'placement' for update")
+                    && tenant.equals(event.arguments().get(1))) {
+                placements.add(transaction);
+            }
+            if (event.scope(tenant, session) && event.root()) {
+                roots++;
+                assertThat(placements).as("placement precedes the Session root in the same transaction")
+                        .contains(transaction);
+            }
+        }
+        assertThat(roots).as("scenario actually locked its Session root").isPositive();
     }
 
     void assertRootBeforeHead(String tenant, String session) {

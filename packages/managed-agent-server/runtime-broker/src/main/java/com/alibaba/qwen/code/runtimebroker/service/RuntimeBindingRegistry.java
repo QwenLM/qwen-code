@@ -2,10 +2,12 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -15,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -32,6 +35,7 @@ final class RuntimeBindingRegistry {
     private final ConcurrentMap<String, LiveBinding> liveBindings = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<BindingContext>> bindingOperations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<SessionContext>> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> observationClaims = new ConcurrentHashMap<>();
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeProvisioner provisioner;
     private final RuntimeSessionRepository sessionRepository;
@@ -51,6 +55,104 @@ final class RuntimeBindingRegistry {
         this.brokerOwnerId = brokerOwnerId;
         this.operationLeaseDuration = operationLeaseDuration;
         this.clock = clock;
+    }
+
+    RuntimeBindingRecord findLatestBindingByHarnessSession(
+            String tenantId, String harnessSessionId, boolean readyOnly) {
+        String after = null;
+        RuntimeBindingRecord best = null;
+        for (;;) {
+            List<RuntimeBindingRecord> page = bindingRepository
+                    .findByHarnessSession(tenantId, harnessSessionId, after, 100);
+            if (page.isEmpty()) {
+                return best;
+            }
+            for (RuntimeBindingRecord candidate : page) {
+                if ((!readyOnly || candidate.getState() == RuntimeBindingRecord.State.READY)
+                        && (best == null || candidate.getBindingId().compareTo(best.getBindingId()) > 0)) {
+                    best = candidate;
+                }
+            }
+            if (page.size() < 100) {
+                return best;
+            }
+            after = page.get(page.size() - 1).getBindingId();
+        }
+    }
+
+    RuntimeBindingRecord findChildDispatchBinding(String tenantId, String child, String promptId,
+            boolean turnDispatched, boolean historical, boolean soleTurn) {
+        RuntimeSessionRecord member = sessionRepository.findHistorical(tenantId, child, promptId);
+        if (member == null) {
+            if (!soleTurn) {
+                return null;
+            }
+            // Older text-only children warmed a private binding without acquiring a member.
+            // A workspace binding is never indexed by child, and a replacement generation
+            // cannot identify the original dispatch even after its predecessor was collected.
+            var privateBindings = bindingRepository.findByHarnessSession(tenantId, child, null, 2);
+            if (privateBindings.size() != 1) {
+                return null;
+            }
+            var binding = privateBindings.getFirst();
+            return binding.getGeneration() == 1 && tenantId.equals(binding.getRequest().getScope().getTenantId())
+                    && "session".equals(binding.getRequest().getScope().getIsolationClass())
+                    && child.equals(binding.getRequest().getIsolationKey())
+                    && (historical
+                            ? binding.getState() != RuntimeBindingRecord.State.FAILED
+                                    && binding.getState() != RuntimeBindingRecord.State.PROVISIONING
+                                    && (binding.getLease() != null
+                                            || binding.getAttestationGeneration() > 0)
+                            : binding.getState() == RuntimeBindingRecord.State.READY)
+                    ? binding : null;
+        }
+        if (!turnDispatched || member.getState() == RuntimeSessionRecord.State.ACQUIRING
+                || member.getState() == RuntimeSessionRecord.State.FAILED) {
+            return null;
+        }
+        var binding = bindingRepository.findById(member.getBindingId());
+        var session = member.getSession();
+        if (binding == null || !member.getBindingId().equals(binding.getBindingId())
+                || binding.getGeneration() != member.getRuntimeGeneration()
+                || !session.getScope().equals(binding.getRequest().getScope())
+                || !tenantId.equals(session.getScope().getTenantId()) || !child.equals(session.getHarnessSessionId())
+                || !promptId.equals(session.getRuntimeSessionId()) || !"bootstrap".equals(session.getTurnKind())
+                || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        && !child.equals(binding.getRequest().getIsolationKey())) {
+            throw conflict("runtime_session_conflict", "Original child Turn Runtime identity differs");
+        }
+        return historical || binding.getState() == RuntimeBindingRecord.State.READY ? binding : null;
+    }
+
+    RuntimeBindingRecord recordedChildDispatchBinding(String tenant, String bindingId, long generation) {
+        var binding = bindingRepository.findById(bindingId);
+        if (binding == null || binding.getGeneration() != generation
+                || !tenant.equals(binding.getRequest().getScope().getTenantId())
+                || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
+            throw conflict("runtime_binding_changed", "Child dispatch Runtime is no longer identifiable");
+        }
+        return binding;
+    }
+
+    CompletionStage<RuntimeBindingRecord> selectedBinding(String harnessSessionId, String bindingId, long generation,
+            RuntimeLifecycleAuthority authority) {
+        return RuntimeBrokerSupport.resolveScope(sessionResolver, harnessSessionId, true, authority).thenApply(scope -> {
+            RuntimeBindingRecord binding = bindingRepository.findById(bindingId);
+            if (binding == null || !bindingId.equals(binding.getBindingId()) || binding.getGeneration() != generation
+                    || !RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId).equals(binding.getRequest())
+                    || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()) {
+                throw conflict("runtime_binding_changed", "The selected Runtime binding no longer admits this Session");
+            }
+            return binding;
+        });
+    }
+
+    String runtimeProvisionerKind(RuntimeSessionRecord record) {
+        RuntimeBindingRecord binding = bindingRepository.findById(record.getBindingId());
+        if (binding == null || binding.getGeneration() != record.getRuntimeGeneration()) {
+            throw conflict("workspace_close_identity_unverified", "Original Runtime binding is unavailable");
+        }
+        return binding.getRequest().getProvisionerKind();
     }
 
     CompletableFuture<BindingContext> bindingOperation(String bindingId) {
@@ -95,6 +197,16 @@ final class RuntimeBindingRegistry {
         liveBindings.remove(bindingId);
     }
 
+    void forgetBinding(RuntimeBindingRecord binding) {
+        if (binding == null) {
+            return;
+        }
+        liveBindings.remove(binding.getBindingId());
+        if (!binding.isActive()) {
+            provisioner.forgetPlacement(binding);
+        }
+    }
+
     void cancelPendingOperations() {
         bindingOperations.values().forEach(future -> future.cancel(false));
         sessions.values().forEach(future -> future.cancel(false));
@@ -124,9 +236,9 @@ final class RuntimeBindingRegistry {
 
     CompletionStage<SessionContext> requireSession(
             String harnessSessionId, String runtimeSessionId) {
-        String harnessId = BrokerValues.requireId(harnessSessionId,
+        String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId,
                 "harnessSessionId");
-        String runtimeId = BrokerValues.requireId(runtimeSessionId,
+        String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
         CompletableFuture<SessionContext> context = sessions.get(runtimeId);
         if (context == null) {
@@ -184,8 +296,30 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    /** Marks a claim whose operation only observes the Worker, so close() may free it at any point. */
+    void trackObservationClaim(RuntimeBindingRecord claimed) {
+        observationClaims.put(claimed.getBindingId(), claimed.getOperationGeneration());
+    }
+
+    /** The operation may change the Worker from here on, so close() must leave its claim to lapse. */
+    void untrackObservationClaim(String bindingId) {
+        observationClaims.remove(bindingId);
+    }
+
+    void releaseObservationClaims() {
+        for (var claim : observationClaims.entrySet()) {
+            try {
+                bindingRepository.releaseOperation(claim.getKey(), brokerOwnerId, claim.getValue());
+            } catch (RuntimeException ignored) {
+                // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+                return;
+            }
+        }
+    }
+
     void releaseOperationQuietly(String bindingId,
             long operationGeneration) {
+        observationClaims.remove(bindingId, operationGeneration);
         try {
             bindingRepository.releaseOperation(bindingId, brokerOwnerId,
                     operationGeneration);
@@ -225,7 +359,9 @@ final class RuntimeBindingRegistry {
     static final class SessionContext {
         // One guard for the state below and every context.lock() region at
         // the callers. Like them it must not pin a virtual-thread carrier
-        // when a repository call inside the guard blocks (JDK 21).
+        // when a repository call inside the guard blocks (JDK 21). Getters
+        // are called only inside a caller's lock() region; the writers also
+        // run from completion callbacks, so they take the guard themselves.
         private final ReentrantLock guard = new ReentrantLock();
         private final RuntimeSession session;
         private final RuntimeBindingRecord binding;
@@ -239,9 +375,6 @@ final class RuntimeBindingRegistry {
         // belong to whoever holds this, so a concurrent caller joins it
         // instead of sweeping against it and reading its own attempts busy.
         private CompletableFuture<Boolean> releaseAttempt;
-        // The latest acquire's mount claim: only that acquirer may hand the
-        // mount back (#13800).
-        private String mountClaim;
 
         SessionContext(RuntimeSession session, RuntimeBindingRecord binding,
                 RuntimeLease lease) {
@@ -271,12 +404,7 @@ final class RuntimeBindingRegistry {
         }
 
         Set<String> backgroundProcesses() {
-            lock();
-            try {
-                return backgroundProcesses;
-            } finally {
-                unlock();
-            }
+            return backgroundProcesses;
         }
 
         void beginControl() {
@@ -297,40 +425,12 @@ final class RuntimeBindingRegistry {
             }
         }
 
-        String mountClaim() {
-            lock();
-            try {
-                return mountClaim;
-            } finally {
-                unlock();
-            }
-        }
-
-        void mountClaim(String next) {
-            lock();
-            try {
-                mountClaim = next;
-            } finally {
-                unlock();
-            }
-        }
-
         boolean hasActiveControl() {
-            lock();
-            try {
-                return activeControls > 0;
-            } finally {
-                unlock();
-            }
+            return activeControls > 0;
         }
 
         CompletableFuture<Boolean> release() {
-            lock();
-            try {
-                return release;
-            } finally {
-                unlock();
-            }
+            return release;
         }
 
         void release(CompletableFuture<Boolean> next) {
@@ -342,13 +442,19 @@ final class RuntimeBindingRegistry {
             }
         }
 
-        CompletableFuture<Boolean> releaseAttempt() {
+        void clearRelease(CompletableFuture<Boolean> expected) {
             lock();
             try {
-                return releaseAttempt;
+                if (release == expected) {
+                    release = null;
+                }
             } finally {
                 unlock();
             }
+        }
+
+        CompletableFuture<Boolean> releaseAttempt() {
+            return releaseAttempt;
         }
 
         void releaseAttempt(CompletableFuture<Boolean> next) {
@@ -380,6 +486,9 @@ final class RuntimeBindingRegistry {
                     "Runtime Session was not found");
         }
         RuntimeBindingRecord parent = bindingRepository.findById(record.getBindingId());
+        if (parent != null && !parent.isActive()) {
+            forgetBinding(parent);
+        }
         if (parent == null || parent.getGeneration() != record.getRuntimeGeneration()
                 || parent.getState() != RuntimeBindingRecord.State.READY
                         && parent.getState() != RuntimeBindingRecord.State.DRAINING) {

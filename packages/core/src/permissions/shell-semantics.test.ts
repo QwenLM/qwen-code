@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import os from 'node:os';
 import {
   extractShellOperations,
   extractShellOperationsAcrossCommand,
@@ -35,16 +36,17 @@ const web = (domain: string): ShellOperation => ({
   virtualTool: 'web_fetch',
   domain,
 });
-/** A write whose path was resolved against a cwd the analysis cannot know. */
-const uncertainWrite = (
-  filePath: string,
-  pathMayDependOnCwd = true,
-): ShellOperation => ({
-  virtualTool: 'write_file',
-  filePath,
-  cwdUnknown: true,
-  pathMayDependOnCwd,
-});
+/** An op whose path was resolved against a cwd the analysis cannot know. */
+const uncertain =
+  (virtualTool: ShellOperation['virtualTool']) =>
+  (filePath: string, pathMayDependOnCwd = true): ShellOperation => ({
+    virtualTool,
+    filePath,
+    cwdUnknown: true,
+    pathMayDependOnCwd,
+  });
+const uncertainWrite = uncertain('write_file');
+const uncertainRead = uncertain('read_file');
 const ops = (command: string) => extractShellOperations(command, CWD);
 const across = (command: string) =>
   extractShellOperationsAcrossCommand(command, '/repo');
@@ -183,10 +185,100 @@ describe('extractShellOperations', () => {
       'date >> /var/log/app.log',
       [write('/var/log/app.log')],
     ],
+    // `>|` is the clobber override: the same write as `>`, spelled to defeat
+    // `noclobber`. Not reading it loses a write to a protected path.
+    [
+      'redirect >|: write_file',
+      'echo hello >| /tmp/out.txt',
+      [write('/tmp/out.txt')],
+    ],
+    [
+      'redirect >| without space: write_file',
+      'echo hello >|/tmp/out.txt',
+      [write('/tmp/out.txt')],
+    ],
+    [
+      'redirect 1>|: write_file',
+      'echo hello 1>| /tmp/out.txt',
+      [write('/tmp/out.txt')],
+    ],
+    [
+      'redirect 1>| without space: write_file',
+      'echo hello 1>|/tmp/out.txt',
+      [write('/tmp/out.txt')],
+    ],
+    [
+      'redirect 2>|: write_file',
+      'echo hi 2>| /tmp/err.txt',
+      [write('/tmp/err.txt')],
+    ],
+    [
+      'redirect 2>| without space: write_file',
+      'echo hi 2>|/tmp/err.txt',
+      [write('/tmp/err.txt')],
+    ],
+    [
+      'redirect >|: quoted target',
+      "echo hello >| '/tmp/my file.txt'",
+      [write('/tmp/my file.txt')],
+    ],
+    [
+      'redirect >|: network pseudo-device opens no file',
+      'echo hello >| /dev/tcp/example.com/80',
+      [],
+    ],
+    [
+      'redirect >|: a quoted operator stays a literal argument',
+      'echo "hi >| nope.txt"',
+      [],
+    ],
+    // A `|` inside the operator is a literal filename character, not a shell
+    // pipe: `>"|"file` writes a file called `|file`, and `>"|" out.txt` writes a
+    // file called `|`. Masking `|` along with `<>&` keeps the quoted forms on
+    // the plain `>` branch (base parity) instead of reading them as `>|` and
+    // dropping the leading `|` from the reported target.
+    [
+      'redirect: a quoted pipe in the target is part of the filename',
+      'echo \'{}\' >"|"file',
+      [write(`${CWD}/|file`)],
+    ],
+    [
+      'redirect: a quoted pipe standing alone names the file',
+      'echo hi >"|" out.txt',
+      [write(`${CWD}/|`)],
+    ],
+    [
+      'redirect: an escaped pipe in the target is part of the filename',
+      'echo hi >\\|file',
+      [write(`${CWD}/|file`)],
+    ],
+    [
+      'redirect: a quoted pipe plus .. cannot climb out of a denied path',
+      'echo \'{}\' >"|/../".qwen/settings.json',
+      [write(SETTINGS)],
+    ],
+    // The other spellings: a single-quoted `|` keeps `|x/` in the resolved
+    // path, and a quoted word ending in `>` must not turn the plain redirect
+    // that follows it into a clobber.
+    [
+      'redirect: a single-quoted pipe is part of the filename',
+      "echo '{}' >'|x/'.qwen/settings.json",
+      [write(`${CWD}/|x/.qwen/settings.json`)],
+    ],
+    [
+      'redirect: a quoted word before the redirect does not invent a clobber',
+      'echo hi \'>\'>"|/../".qwen/settings.json',
+      [write(SETTINGS)],
+    ],
     [
       'curl: extracts domain',
       'curl https://api.example.com/data',
       [web('api.example.com')],
+    ],
+    [
+      'curl: normalizes trailing root dot in FQDN domain',
+      'curl http://poc.test.:8765/data',
+      [web('poc.test')],
     ],
     [
       'wget: extracts domain',
@@ -207,6 +299,71 @@ describe('extractShellOperations', () => {
       'env cmd: transparent wrapper',
       'env cat /etc/hosts',
       [read('/etc/hosts')],
+    ],
+    [
+      'path-qualified cat: normalizes executable path',
+      '/usr/bin/cat /work/private/secret.txt',
+      [read('/work/private/secret.txt')],
+    ],
+    [
+      'path-qualified curl: normalizes executable path',
+      '/bin/curl http://poc.test/data',
+      [web('poc.test')],
+    ],
+    [
+      'path-qualified Windows curl.exe: normalizes executable path and .exe',
+      String.raw`C:\Windows\System32\curl.exe https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'double-quoted Windows curl.exe with spaces: preserves path separators through tokenization',
+      String.raw`"C:\Program Files\Git\usr\bin\curl.exe" https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'wrapper + unquoted Windows curl.exe: preserves path separators before wrapper recursion',
+      String.raw`env C:\Windows\System32\curl.exe https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'wrapper + double-quoted Windows curl.exe: preserves path separators before wrapper recursion',
+      String.raw`command -p -- "C:\Program Files\Git\usr\bin\curl.exe" https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'path-qualified prefix wrapper + inner path-qualified command',
+      '/usr/bin/sudo -u root /usr/bin/cat /etc/shadow',
+      [read('/etc/shadow')],
+    ],
+    [
+      'command builtin: transparent wrapper skips -p and --',
+      'command -p -- /usr/bin/cat /etc/passwd',
+      [read('/etc/passwd')],
+    ],
+    [
+      'command builtin: preserves quoted filenames containing spaces',
+      'command -p -- /usr/bin/cat "/work/private/my secret.txt"',
+      [read('/work/private/my secret.txt')],
+    ],
+    [
+      'command -v: lookup-only does not execute inner command',
+      'command -v cat',
+      [],
+    ],
+    [
+      'exec builtin: transparent wrapper skips -a arg0',
+      'exec -a fake /usr/bin/cat /etc/passwd',
+      [read('/etc/passwd')],
+    ],
+    [
+      'exec builtin: preserves single-quoted filenames containing spaces',
+      "exec -a fake /usr/bin/cat '/work/private/my secret.txt'",
+      [read('/work/private/my secret.txt')],
+    ],
+    [
+      'nested wrappers: preserve token boundaries for quoted paths with spaces',
+      'sudo -u root env FOO=1 command cat "dir with spaces/my secret.txt"',
+      [read('/home/user/project/dir with spaces/my secret.txt')],
     ],
     [
       'timeout cmd: transparent wrapper',
@@ -585,10 +742,44 @@ describe('extractShellOperations', () => {
   });
 
   // A quoted `>` is not a redirect, so `2">"&1` is not fd duplication; bash
-  // reads the unquoted `&` as "run in background", and the check keeps the
-  // literal write.
+  // reads the unquoted `&` as "run in background" and then runs `1`, so no
+  // file is written.
   it('2">"&1 is not fd duplication', () => {
-    expect(ops('printf X 2">"&1')).toContainEqual(write(`${CWD}/&1`));
+    expect(ops('printf X 2">"&1')).toEqual([]);
+  });
+
+  // A quoted or escaped `>` ends the word; an adjacent unquoted `>` is still
+  // a redirect: `echo x '>'>file` passes `>` to echo and writes `file`.
+  it.each<[command: string, file: string]>([
+    ["echo x '>'>.qwen/settings.json", '.qwen/settings.json'],
+    ['echo x \\>>out2.txt', 'out2.txt'],
+    ['echo x ">">out3.txt', 'out3.txt'],
+    ["echo x $'\\x3e'>out4.txt", 'out4.txt'],
+    ["echo x '&'>out5.txt", 'out5.txt'],
+    ['echo x "&">>out6.txt', 'out6.txt'],
+    ['echo x \\&>out7.txt', 'out7.txt'],
+    ["echo x $'\\x26'>out8.txt", 'out8.txt'],
+    ["echo x '>'&>out9.txt", 'out9.txt'],
+    ['echo x "&"&>out10.txt', 'out10.txt'],
+    // `|` belongs to the same set: a quoted or escaped pipe ends the word and
+    // the adjacent unquoted `>` is still a redirect. Without it bash wrote the
+    // file while the analysis reported nothing at all.
+    ['echo x "|">out11.txt', 'out11.txt'],
+    ["echo x '|'>out12.txt", 'out12.txt'],
+    ['echo x \\|>out13.txt', 'out13.txt'],
+    ['echo \'{}\' "|">.qwen/settings.json', '.qwen/settings.json'],
+  ])(
+    'a quoted operator before a real redirect keeps the write: %s',
+    (command, file) => {
+      expect(ops(command)).toEqual([write(`${CWD}/${file}`)]);
+    },
+  );
+
+  // A quoted word before a descriptor operation keeps its fd semantics.
+  it('keeps fd redirects after a quoted word', () => {
+    expect(ops("echo hi '>'>&1")).toEqual([]);
+    expect(ops("echo hi '>'>&-")).toEqual([]);
+    expect(ops("echo hi '>'>&out2.txt")).toEqual([write(`${CWD}/out2.txt`)]);
   });
 
   // A quoted or escaped `-` is part of the file name: `>&"-x"` writes `-x`.
@@ -774,6 +965,57 @@ describe('extractShellOperationsAcrossCommand', () => {
       'cd .qwen && cd ..',
       [],
     ],
+    // bash runs `echo … >| file` as ONE command. Splitting at the `|` of the
+    // clobber override handed the permission path two segments and neither
+    // carried the write, so a protected-path write went unseen.
+    [
+      'reports the clobber redirect as a write to a protected path',
+      "echo '{}' >| .qwen/settings.json",
+      [write(REPO_SETTINGS)],
+    ],
+    [
+      'reports the clobber redirect without a space before the target',
+      "echo '{}' >|.qwen/settings.json",
+      [write(REPO_SETTINGS)],
+    ],
+    [
+      'tracks literal `cd` before a clobber redirect',
+      "cd .qwen && echo '{}' >| settings.json",
+      [write(REPO_SETTINGS)],
+    ],
+    // A lone CR right after the clobber operator is the whole redirect target:
+    // bash writes a file named `\r`, so it must not be trimmed as a line
+    // ending. `1>|` and `2>|` name it exactly as `>|` does.
+    [
+      'reports the CR target behind `>|` as a write',
+      'cat >|\r\necho hi',
+      [write('/repo/\r')],
+    ],
+    [
+      'reports the CR target behind `1>|` as a write',
+      'cat 1>|\r\necho hi',
+      [write('/repo/\r')],
+    ],
+    [
+      'reports the CR target behind `2>|` as a write',
+      'cat 2>|\r\necho hi',
+      [write('/repo/\r')],
+    ],
+    [
+      'still splits the real pipe that follows a clobber redirect',
+      'echo hi >| out.txt | cat',
+      [write('/repo/out.txt')],
+    ],
+    [
+      'still splits the pipe after an escaped `>` (a literal argument)',
+      'echo hi \\>| cat',
+      [],
+    ],
+    [
+      'still splits the pipe after a quoted clobber operator',
+      "echo 'hi >| x' | cat",
+      [],
+    ],
   ])('%s', (_title, command, expected) => {
     expect(across(command)).toEqual(expected);
   });
@@ -804,6 +1046,13 @@ describe('extractShellOperationsAcrossCommand', () => {
       'cd "$QWEN_HOME" && echo hi 1>/tmp/out.txt',
       'cd "$QWEN_HOME" && echo hi >&/tmp/out.txt',
       'cd "$QWEN_HOME" && echo hi 1>&/tmp/out.txt',
+      // `>|` is the same write as `>`, so it must reach the same verdict: the
+      // bare `>` alternative matched first here and left `|/tmp/out.txt`
+      // behind, which is not shell-absolute, so this form alone came out
+      // `pathMayDependOnCwd: true`.
+      'cd "$QWEN_HOME" && echo hi >|/tmp/out.txt',
+      'cd "$QWEN_HOME" && echo hi 1>|/tmp/out.txt',
+      'cd "$QWEN_HOME" && echo hi 2>|/tmp/out.txt',
     ]) {
       expect(across(command)).toEqual([uncertainWrite('/tmp/out.txt', false)]);
     }
@@ -827,5 +1076,379 @@ describe('extractShellOperationsAcrossCommand', () => {
     // matter, only that the call returns without throwing or hanging.
     const deep = 'bash -lc "bash -lc \\"bash -lc \'bash -lc echo > x.txt\'\\""';
     expect(() => across(deep)).not.toThrow();
+  });
+
+  describe('transparent prefix wrappers around shell interpreters', () => {
+    it.each([
+      [
+        'command wrapping bash -c with file read',
+        "command bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'command -p -- wrapping path-qualified /bin/sh -lc compound script',
+        "command -p -- /bin/sh -lc 'curl https://poc.test/data && cat /etc/passwd'",
+        [web('poc.test'), read('/etc/passwd')],
+      ],
+      [
+        'exec -a wrapping /bin/bash -o pipefail -c -- with cd + redirect',
+        "exec -a fake /bin/bash -o pipefail -c -- 'cd .qwen && echo {} > settings.json'",
+        [write(REPO_SETTINGS)],
+      ],
+      [
+        'outer cd propagates cwd into command-wrapped bash -lc',
+        "cd .qwen && command bash -lc 'echo {} > settings.json'",
+        [write(REPO_SETTINGS)],
+      ],
+      [
+        'preserves outer redirects alongside inner interpreter ops',
+        "command bash -c 'cat /etc/passwd' > /tmp/out.txt",
+        [read('/etc/passwd'), write('/tmp/out.txt')],
+      ],
+      [
+        'nested sudo + env + command + zsh -c with quoted spaced path',
+        'sudo -u root env FOO=1 command /usr/bin/zsh -c \'cat "/work/private/my secret.txt"\'',
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'env operand-taking -u/--unset options before inline shell invocation',
+        "env -u PATH --unset HOME bash -c 'cat /work/private/secret.txt && curl https://poc.test/data'",
+        [read('/work/private/secret.txt'), web('poc.test')],
+      ],
+      [
+        'env attached -u operand ending in C does not consume the wrapped interpreter',
+        "env -uCC -iu PATH bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -C/--chdir updates effective cwd for wrapped shell interpreter',
+        "env -C /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env attached -C operand updates effective cwd without consuming the interpreter',
+        "env -iC/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string unwraps inline shell interpreter',
+        'env -S "bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with an operand-taking env option',
+        'env -S "-u FOO bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with an operand-free env option',
+        'env -S "-i bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with -C updates the effective cwd',
+        'env -S "-C /work/private bash -c \'cat secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env attached -S split-string leading with an env option',
+        'env -S"-u FOO bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -D updates the effective cwd for a wrapped interpreter',
+        "sudo -D /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo --chdir updates the effective cwd for a wrapped interpreter',
+        "sudo --chdir /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo attached --chdir= updates the effective cwd',
+        "sudo --chdir=/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo attached -DDIR updates the effective cwd',
+        "sudo -D/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -u operand combined with -D still updates the effective cwd',
+        'sudo -u root -D /work/private cat secret.txt',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -C is --close-from, not a chdir, so the cwd is unchanged',
+        "sudo -C 3 bash -c 'cat secret.txt'",
+        [read('/repo/secret.txt')],
+      ],
+      [
+        'preserves escaped spaces inside double-quoted wrapped inline scripts',
+        String.raw`command bash -c "cat /work/private/my\ secret.txt"`,
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'matches unwrapped bash -c escaped-space handling inside double quotes',
+        String.raw`bash -c "cat /work/private/my\ secret.txt"`,
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'nice -n operand does not consume the wrapped interpreter',
+        "nice -n 5 bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'stdbuf -o operand does not consume the wrapped interpreter',
+        "stdbuf -o L sh -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'ionice long and short operands do not consume the wrapped interpreter',
+        "ionice --class 3 -n 0 bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'doas -u operand does not consume the wrapped interpreter',
+        "doas -u root bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'wrapped shell options after -c are not mistaken for the inline script',
+        "command bash -c -x -v 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'wrapped interpreter -c followed only by options has no script',
+        'command bash -c -x',
+        [],
+      ],
+      [
+        'named options on either side of -c consume their own operands',
+        "command bash -o pipefail -c +o noclobber -o verbose -- 'ls /repo'",
+        [dir('/repo')],
+      ],
+      [
+        'command wrapping Windows cmd.exe /c with network fetch',
+        String.raw`command C:\Windows\System32\cmd.exe /c "curl https://poc.test/data"`,
+        [web('poc.test')],
+      ],
+      [
+        'command -v lookup-only does not unwrap shell interpreter payload',
+        "command -v bash -c 'cat /etc/passwd'",
+        [],
+      ],
+    ])('%s', (_title, command, expected) => {
+      expect(across(command)).toEqual(expected);
+    });
+
+    it('preserves cwdUnknown and absolute vs relative pathMayDependOnCwd through prefix + interpreter', () => {
+      expect(
+        across(
+          'cd "$QWEN_HOME" && command bash -c \'echo hi > /tmp/out.txt && echo hi > rel.txt\'',
+        ),
+      ).toEqual([
+        uncertainWrite('/tmp/out.txt', false),
+        uncertainWrite('/repo/rel.txt', true),
+      ]);
+    });
+
+    it('escalates relative ops under a dynamic wrapper chdir, not outer redirects', () => {
+      expect(across('env -C "$BASE" cat notes.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+      ]);
+      expect(across('sudo -D "$BASE" cat notes.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+      ]);
+      expect(across('env -C "$BASE" cat notes.txt > out.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+        write('/repo/out.txt'),
+      ]);
+      expect(across('env -C "$BASE" cat /work/notes.txt')).toEqual([
+        uncertainRead('/work/notes.txt', false),
+      ]);
+    });
+
+    it('stops gracefully on deeply nested prefix + interpreter chains', () => {
+      const deep =
+        'command bash -c "exec sh -c \\"command bash -c \'exec sh -c echo > x.txt\'\\""';
+      expect(() => across(deep)).not.toThrow();
+    });
+  });
+});
+
+describe('line continuations before a `$` construct', () => {
+  it('reads the ANSI-C word the continuation interrupts', () => {
+    // The shell removes `\`+newline before it lexes, so the ANSI-C opener it
+    // interrupts is the word bash runs; `$` + continuation + `'` is not a
+    // dangling `$` followed by an unrelated quoted word.
+    const literal = ops("mv /tmp/a $'/tmp/protected/x'");
+    expect(literal).not.toEqual([]);
+    expect(ops("mv /tmp/a $\\\n'/tmp/protected/x'")).toEqual(literal);
+  });
+});
+
+describe('ANSI-C words ending in a literal trailing \\c', () => {
+  it('keeps the redirect visible after the word', () => {
+    expect(
+      extractShellOperationsAcrossCommand("echo $'a\\c' > /etc/motd", '/repo'),
+    ).toEqual([write('/etc/motd')]);
+  });
+
+  it('keeps later operands visible after the word', () => {
+    const ops = extractShellOperationsAcrossCommand(
+      "cat $'x\\c' /etc/passwd",
+      '/tmp',
+    );
+    expect(ops.map((op) => op.filePath)).toContain('/etc/passwd');
+  });
+});
+
+// A multi-unit ANSI-C escape appends one `bare` entry per UTF-16 unit of its
+// decoded text, so positional syntax trimming stays aligned and the unquoted
+// `)` after an astral filename is dropped, not kept in the path.
+describe('ANSI-C astral escape keeps bare aligned with current', () => {
+  it('trims the closing paren after a multi-unit escape', () => {
+    expect(
+      extractShellOperationsAcrossCommand("(cat > $'\\U0001F600')", '/repo'),
+    ).toEqual([write('/repo/😀')]);
+  });
+
+  it('still trims after a single-unit escape', () => {
+    expect(
+      extractShellOperationsAcrossCommand("(cat > $'\\x41')", '/repo'),
+    ).toEqual([write('/repo/A')]);
+  });
+});
+
+// Invalid UTF-8 keeps one lone surrogate per byte: two different byte paths
+// must never collapse into the same string.
+describe('ANSI-C bytes that are not valid UTF-8', () => {
+  it.each<[command: string, path: string]>([
+    [String.raw`cat $'\xff'`, '/repo/\udcff'],
+    [String.raw`cat $'\xc3'`, '/repo/\udcc3'],
+    [String.raw`cat $'\uD800'`, '/repo/\udced\udca0\udc80'],
+    [String.raw`cat $'\U00110000'`, '/repo/\udcf4\udc90\udc80\udc80'],
+  ])('keeps one character per byte: %s', (command, path) => {
+    expect(extractShellOperationsAcrossCommand(command, '/repo')).toEqual([
+      read(path),
+    ]);
+  });
+});
+
+describe('ANSI-C wrapper payloads', () => {
+  it.each([
+    [String.raw`cat $'\xc3\xa9'`, [read('/repo/é')]],
+    [String.raw`cat $'\xc3'$'\xa9'`, [read('/repo/é')]],
+    [String.raw`cat $'a\c\\tb'`, [read('/repo/a\x1ctb')]],
+    [String.raw`cat $'\c?'`, [read('/repo/\x7f')]],
+    [String.raw`cat $'\x3e'/etc/passwd`, [read('/repo/>/etc/passwd')]],
+    ['echo hi ">"/tmp/x', []],
+    ["echo hi >'>'x/../settings.json", [write('/repo/settings.json')]],
+  ] as const)(
+    'keeps decoded bytes and operators distinct: %s',
+    (command, expected) => {
+      expect(across(command)).toEqual(expected);
+    },
+  );
+
+  it.each(["cd $''", "cd ''"])(
+    'keeps an empty cd argument uncertain: %s',
+    (command) => {
+      expect(across(`${command}; cat > settings.json`)).toEqual([
+        uncertainWrite('/repo/settings.json'),
+      ]);
+    },
+  );
+  it('keeps a redirect after a continuation-split PID visible', () => {
+    expect(across("cat $\\\n$'a\\' > /etc/motd")).toContainEqual(
+      write('/etc/motd'),
+    );
+  });
+
+  // The script word is the word the shell resolves: an ANSI-C, locale or
+  // continuation-split payload carries the operations that run, so the write
+  // inside it must reach the permission scan.
+  it.each([
+    ['an ANSI-C payload', "bash -c $'cat > /etc/motd'"],
+    ['a locale payload', 'sh -c $"cat > /etc/motd"'],
+    [
+      'a continuation-split payload',
+      String.raw`sh -c $\
+'cat > /etc/motd'`,
+    ],
+    [
+      'a terminator after a continuation',
+      String.raw`sh -c $\
+'--' 'cat > /etc/motd'`,
+    ],
+    ['a brace-expanded terminator', "sh -c {--,'cat > /etc/motd'}"],
+  ])('extracts the write inside %s', (_what, command) => {
+    expect(across(command)).toEqual([write('/etc/motd')]);
+  });
+
+  it('treats a decoded operator as data, not a redirect', () => {
+    // `$'\x3e'` decodes to `>` and is a `>` argument to `cat`: the read of
+    // the file named `>` plus the real write, not a phantom write to `>`.
+    expect(sorted(across(String.raw`cat $'\x3e' > /tmp/t`))).toEqual([
+      read('/repo/>'),
+      write('/tmp/t'),
+    ]);
+  });
+});
+
+describe('quoted and decoded tilde targets', () => {
+  // bash expands `~` only when it was typed unquoted. `cat > "~/x"` and
+  // `cat > $'\x7e/x'` both decode to `~/x` and write under a literal directory
+  // named `~`, so expanding them invented a path under $HOME that no rule can
+  // match (#16075 review, R2-8).
+  it.each([
+    ['a quoted tilde', 'cat > "~/x"'],
+    ['an empty quote before the tilde', 'cat > ""~/x'],
+    ['an empty quote in the tilde prefix', 'cat > ~""/x'],
+    ['a single-quoted tilde', "cat > '~/x'"],
+    ['a backslash-escaped tilde', String.raw`cat > \~/x`],
+  ])('does not expand %s in a redirect target', (_what, command) => {
+    expect(across(command)).toEqual([write('/repo/~/x')]);
+  });
+
+  it('does not expand a decoded tilde', () => {
+    expect(across(String.raw`cat > $'\x7e/x'`)).toEqual([write('/repo/~/x')]);
+  });
+
+  it('still expands an unquoted tilde', () => {
+    const home = os.homedir().replace(/\\/g, '/');
+    expect(across('cat > ~/x')).toEqual([write(`${home}/x`)]);
+  });
+
+  it('keeps a decoded cd target uncertain', () => {
+    // `cd $'\x7e'` is the literal `~` directory and may not exist at all, so
+    // the rest of the segment runs in a cwd the analysis cannot know.
+    expect(across(String.raw`cd $'\x7e' ; cat > settings.json`)).toEqual([
+      uncertainWrite('/repo/~/settings.json'),
+    ]);
+  });
+
+  it.each([String.raw`$'\x7e'/x`, '"~"/x', String.raw`\~/x`])(
+    'keeps a literal tilde prefix uncertain: %s',
+    (target) => {
+      expect(across(`cd ${target}; cat > settings.json`)).toEqual([
+        uncertainWrite('/repo/~/x/settings.json'),
+      ]);
+    },
+  );
+
+  it('keeps an empty quote in a cd tilde prefix uncertain', () => {
+    expect(across("cd ~''; cat > settings.json")).toEqual([
+      uncertainWrite('/repo/~/settings.json'),
+    ]);
+  });
+
+  it('keeps a quoted cd target uncertain', () => {
+    expect(across('cd "~/x" ; cat > y')).toEqual([
+      uncertainWrite('/repo/~/x/y'),
+    ]);
   });
 });

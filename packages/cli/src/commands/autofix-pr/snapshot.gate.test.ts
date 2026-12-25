@@ -37,6 +37,11 @@ import {
   type AutofixPrGateCursor,
   type AutofixPrState,
 } from './state.js';
+import type { RefusalCode } from './refusal.js';
+
+/** A refusal with its code: what the skill acts on. */
+const refused = (code: RefusalCode, message: RegExp) =>
+  expect.objectContaining({ code, message: expect.stringMatching(message) });
 
 const mockGh = vi.hoisted(() => vi.fn());
 const mocks = vi.hoisted(() => ({
@@ -46,14 +51,19 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: mockGh,
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
-vi.mock('./state.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./state.js')>()),
-  watchRoot: () => mocks.root,
-  resolveWatchRoot: () => mocks.root,
-}));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+    >()),
+    watchRoot: () => mocks.root,
+    resolveWatchRoot: () => mocks.root,
+  }),
+);
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));
@@ -1467,7 +1477,12 @@ describe('fetchPrData', () => {
     });
     expect(() =>
       fetchPrData({ owner: 'o', repo: 'r', prNumber: 7 }, strict),
-    ).toThrow(/asked GitHub about 1 bot comments .* run snapshot again/);
+    ).toThrow(
+      refused(
+        'partial',
+        /asked GitHub about 1 bot comments .* run snapshot again/,
+      ),
+    );
     roundNow.mockRestore();
     expect(JSON.parse(readFileSync(cachePath, 'utf8'))).toEqual({ A: null });
 
@@ -2253,6 +2268,27 @@ describe('runSnapshot --gate', () => {
         session: 'session-a',
         task: 'aaaaaaaaaaaa',
       });
+
+    it('coalesces new comments and a moved HEAD on the first fire after a fix', () => {
+      watchOf('o', 'r');
+      plantMarker();
+      own();
+      expect(mockGh).not.toHaveBeenCalled();
+      rmSync(paths().fixPath);
+      const latest = { ...withComments('I1', 'I2'), headRefOid: NEXT_HEAD };
+      respond(latest);
+      own();
+      expect(JSON.parse(mocks.stdout.mock.calls[0]![0])).toMatchObject({
+        events: expect.arrayContaining([
+          { type: 'head_moved_externally', sha: NEXT_HEAD },
+          expect.objectContaining({ id: 'I1' }),
+          expect.objectContaining({ id: 'I2' }),
+        ]),
+      });
+      respond(latest);
+      own();
+      expect(mocks.stdout).toHaveBeenCalledTimes(1);
+    });
 
     it("is another clone's when no watch here names this repository: the gate reads and prints", () => {
       // The marker's path names the PR number alone.

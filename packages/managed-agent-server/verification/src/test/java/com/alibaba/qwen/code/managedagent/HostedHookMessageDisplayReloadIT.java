@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -59,10 +60,11 @@ class HostedHookMessageDisplayReloadIT {
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();
-    private final String tenant = "hook-message-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure =
             new AtomicReference<>();
+    private final CountDownLatch holdReply = new CountDownLatch(1);
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
     private Path cli;
@@ -72,7 +74,6 @@ class HostedHookMessageDisplayReloadIT {
     private String node;
     private String hookDigest;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private int boots;
     private HttpServer model;
@@ -80,6 +81,7 @@ class HostedHookMessageDisplayReloadIT {
     private ServletWebServerApplicationContext spring;
     private JdbcTemplate jdbc;
     private Process harness;
+    private Process draining;
 
     @BeforeEach
     void boot() throws Exception {
@@ -165,18 +167,18 @@ class HostedHookMessageDisplayReloadIT {
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                                 + port,
+                        "--qwen.managed-agent.session-store.binding-key="
+                                + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
+                        "--qwen.managed-agent.dispatch.lease-duration=9s",
+                        "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                                + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest="
                                 + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
-                        "--qwen.managed-agent.runtime-broker.port="
-                                + brokerPort,
                         "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                         "--qwen.managed-agent.runtime-broker.durable-local-process=true",
                         "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -209,7 +211,7 @@ class HostedHookMessageDisplayReloadIT {
                 + " workspace_id, actor_id, role) VALUES (?, 'workspace', ?,"
                 + " 'OPERATOR')", tenant,
                 "actor".getBytes(StandardCharsets.UTF_8));
-        startHarness();
+        startHarness("harness-1");
     }
 
     @Test
@@ -239,6 +241,71 @@ class HostedHookMessageDisplayReloadIT {
                 .doesNotContain(SECRET);
         assertThat(modelRequests.getLast().toString()).contains("FG13F_TURN2");
         assertThat(modelFailure.get()).isNull();
+    }
+
+    // Drain: SIGTERM hands an idle Hook Session to the next Harness instead of
+    // holding the process until the 45 s drain limit.
+    @Test
+    @Timeout(300)
+    void sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql()
+            throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "drain");
+        String first = submit(session, "FG13F_TURN1");
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("COMPLETED"));
+        assertThat(events("hook.call")).hasSize(1);
+        assertThat(placement(session)).isEqualTo("ACTIVE");
+
+        draining = harness;
+        startHarness("harness-2");
+        draining.destroy();
+        assertThat(draining.waitFor(20, TimeUnit.SECONDS))
+                .as("the drained Harness exits before its drain limit")
+                .isTrue();
+        assertThat(placement(session)).isEqualTo("RELEASED");
+
+        String second = submit(session, "FG13F_TURN2");
+        waitFor(() -> assertThat(turnStatus(session, second))
+                .isEqualTo("COMPLETED"));
+        assertThat(events("hook.call")).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // A crash during the reply blocks the Turn, and only the user's cancel can
+    // free the Session. The result must reach the ledger as well.
+    @Test
+    @Timeout(300)
+    void cancelFreesAHookSessionOfALostHarnessOnMySql() throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "cancel");
+        String first = submit(session, "FG13F_HOLD");
+        waitFor(() -> assertThat(modelRequests).hasSize(1));
+
+        replaceHarness();
+        waitFor(() -> assertThat(jdbc.queryForObject(
+                "SELECT error_code FROM ma_turn WHERE tenant_id = ?"
+                        + " AND turn_id = ?", String.class, tenant, first))
+                .isEqualTo("hosted_harness_recovery_blocked"));
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", first),
+                "cancel", 202);
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("CANCELLED"));
+
+        String second = submit(session, "FG13F_TURN2");
+        waitFor(() -> assertThat(turnStatus(session, second))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private String placement(String session) {
+        return jdbc.queryForObject("SELECT harness_placement_state FROM"
+                + " ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session);
     }
 
     private String catalogDigest() {
@@ -301,6 +368,13 @@ class HostedHookMessageDisplayReloadIT {
                 }
             }
             assertThat(prompt).isNotBlank();
+            if ("FG13F_HOLD".equals(prompt)) {
+                exchange.getResponseHeaders().set("Content-Type",
+                        "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                holdReply.await();
+                return;
+            }
             if ("FG13F_TURN2".equals(prompt)) {
                 assertThat(request.toString())
                         .as("reloaded history").doesNotContain(SECRET);
@@ -336,11 +410,11 @@ class HostedHookMessageDisplayReloadIT {
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         assertThat(harness.exitValue()).isEqualTo(137);
-        startHarness();
+        startHarness("harness-1");
         assertThat(harness.pid()).isNotEqualTo(original);
     }
 
-    private void startHarness() throws Exception {
+    private void startHarness(String instance) throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home-" + ++boots));
         Path config = Files.createDirectory(home.resolve(".qwen"));
         String modelUrl = "http://127.0.0.1:"
@@ -352,44 +426,40 @@ class HostedHookMessageDisplayReloadIT {
                         "modelProviders", Map.of("openai", List.of(Map.of(
                                 "id", "hook-message-fixture", "envKey",
                                 "OPENAI_API_KEY", "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime")
+                .resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort, "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log")
-                        .toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
         env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME",
                 config.toString(), "QWEN_RUNTIME_DIR",
-                home.resolve("runtime").toString(), "OPENAI_API_KEY",
+                home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY",
                 "fixture-only", "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", instance);
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH",
                 "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
                 "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s",
-                    temporary.resolve("harness-" + boots + ".log")).isTrue();
-            HttpResponse<String> capabilities = http.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                            + harnessPort + "/capabilities"))
-                            .timeout(Duration.ofSeconds(2))
-                            .header("Authorization", "Bearer " + TOKEN)
-                            .build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(capabilities.statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private List<JsonNode> events(String kind) throws Exception {
@@ -443,11 +513,15 @@ class HostedHookMessageDisplayReloadIT {
     @AfterEach
     void stop() {
         saveEvidence();
+        holdReply.countDown();
         if (model != null) {
             model.stop(0);
         }
         if (modelExecutor != null) {
             modelExecutor.close();
+        }
+        if (draining != null) {
+            draining.destroyForcibly();
         }
         if (harness != null) {
             harness.destroyForcibly();
@@ -520,7 +594,6 @@ class HostedHookMessageDisplayReloadIT {
     // HostedGateTestSupport#bootWithFreshPorts).
     private void probePorts() {
         port = reservePort();
-        harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
     }
 }

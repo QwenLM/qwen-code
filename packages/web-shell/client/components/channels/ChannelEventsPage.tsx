@@ -4,11 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import {
   ActivityIcon,
   AlertCircleIcon,
   ArrowLeftIcon,
+  CheckIcon,
+  CopyIcon,
+  MessageSquareIcon,
   RefreshCwIcon,
 } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
@@ -17,9 +27,15 @@ import {
   useChannels,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
+import {
+  warnClipboardWriteFailure,
+  writeClipboardText,
+} from '../../utils/clipboard';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { workspaceLabel } from '../../utils/workspace';
+import { isSafeHref } from '../messages/Markdown';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -38,35 +54,69 @@ import {
   SelectValue,
 } from '../ui/select';
 import { Spinner } from '../ui/spinner';
+import { githubEventNumber, githubEventWebUrl } from './channel-platform';
 import styles from './ChannelEventsPage.module.css';
 
 interface ChannelEventsPageProps {
   onClose?: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
+  embedded?: boolean;
+  workspaceCwd?: string;
+  onWorkspaceCwdChange?: (cwd: string) => void;
+  initialChannel?: string;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
 type EventTypeFilter = (typeof EVENT_TYPES)[number] | 'all';
 const ALL_CHANNELS = '__all__';
 
-const KNOWN_OUTCOMES = new Set([
+/**
+ * Outcomes the page knows how to label. Anything else renders as its raw
+ * token, so a new adapter outcome degrades to an unreadable-but-safe row
+ * rather than a missing translation key. Exported for the catalog
+ * completeness test: every entry here needs an EN and a ZH label.
+ */
+export const KNOWN_OUTCOMES = new Set([
   'accepted',
   'skipped',
   'posted',
   'suppressed',
   'posting',
   'failed',
+  'failed_ambiguous',
   'ok',
+  'degraded',
   'running',
+  'delivered',
+  'retired',
   'reply_pending',
   'cancelled',
 ]);
 
+/**
+ * Recovery edges keep `degraded` on the wire (the outcome vocabulary is
+ * unchanged); labeling them "Degraded" would read as an ongoing failure, so
+ * the reason names the label instead. Module-level like KNOWN_OUTCOMES — it
+ * is a constant, not per-render state.
+ */
+const RECOVERY_REASONS = new Set([
+  'watch_reconcile_recovered',
+  'watch_budget_recovered',
+]);
+
+const SENDER_DENIED_REASONS = new Set(['sender_denied', 'group_sender_denied']);
+const COPY_FEEDBACK_MS = 1500;
+
 export function ChannelEventsPage({
   onClose,
   initialFocusRef,
+  embedded = false,
+  workspaceCwd: controlledWorkspaceCwd,
+  onWorkspaceCwdChange,
+  initialChannel,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
   const workspace = useWorkspace();
   const supportsChannelEvents =
     workspace.capabilities?.features.includes('channel_management') === true;
@@ -94,17 +144,72 @@ export function ChannelEventsPage({
     registeredWorkspaces[0];
   const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
     string | undefined
-  >();
+  >(() => controlledWorkspaceCwd);
+  const effectiveWorkspaceCwd = controlledWorkspaceCwd ?? selectedWorkspaceCwd;
   const activeWorkspace =
-    registeredWorkspaces.find((entry) => entry.cwd === selectedWorkspaceCwd) ??
+    registeredWorkspaces.find((entry) => entry.cwd === effectiveWorkspaceCwd) ??
     defaultWorkspace;
   const workspaceCwd = activeWorkspace?.cwd;
-  const [channel, setChannel] = useState<string>(ALL_CHANNELS);
+  const [channel, setChannel] = useState<string>(
+    () => initialChannel || ALL_CHANNELS,
+  );
   const [type, setType] = useState<EventTypeFilter>('all');
+  const [copyState, setCopyState] = useState<{
+    key: string;
+    status: 'copied' | 'failed';
+  } | null>(null);
+  const copyTokenRef = useRef(0);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
+  const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    copyTokenRef.current += 1;
+    window.clearTimeout(copyTimerRef.current);
+    setCopyState(null);
+  }, [workspaceCwd, channel, type]);
+
+  const handleCopyActor = useCallback(async (key: string, actor: string) => {
+    const token = ++copyTokenRef.current;
+    window.clearTimeout(copyTimerRef.current);
+    setCopyState(null);
+    try {
+      await writeClipboardText(actor);
+      if (!mountedRef.current || copyTokenRef.current !== token) return;
+      setCopyState({ key, status: 'copied' });
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current && copyTokenRef.current === token) {
+          setCopyState(null);
+        }
+      }, COPY_FEEDBACK_MS);
+    } catch (copyError: unknown) {
+      warnClipboardWriteFailure(copyError);
+      if (!mountedRef.current || copyTokenRef.current !== token) return;
+      setCopyState({ key, status: 'failed' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
+    prevWorkspaceCwdRef.current = workspaceCwd;
     setChannel(ALL_CHANNELS);
   }, [workspaceCwd]);
+
+  const handleSelectWorkspace = useCallback(
+    (cwd: string) => {
+      setSelectedWorkspaceCwd(cwd);
+      onWorkspaceCwdChange?.(cwd);
+    },
+    [onWorkspaceCwdChange],
+  );
 
   const { data, loading, error, reload } = useChannelEvents({
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
@@ -123,8 +228,9 @@ export function ChannelEventsPage({
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
+    if (channel !== ALL_CHANNELS) names.add(channel);
     return [...names].sort((left, right) => left.localeCompare(right));
-  }, [channels, events]);
+  }, [channel, channels, events]);
   const timeFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(language, {
@@ -136,29 +242,37 @@ export function ChannelEventsPage({
     [language],
   );
 
-  const outcomeLabel = (outcome: string) =>
-    KNOWN_OUTCOMES.has(outcome)
-      ? t(`channelEvents.outcome.${outcome}`)
-      : outcome;
+  const outcomeLabel = (outcome: string, reason?: string) =>
+    RECOVERY_REASONS.has(reason ?? '')
+      ? t('channelEvents.outcome.recovered')
+      : KNOWN_OUTCOMES.has(outcome)
+        ? t(`channelEvents.outcome.${outcome}`)
+        : outcome;
 
   return (
-    <div className={styles.page}>
-      <header className={styles.pageHeader}>
-        {onClose && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={styles.backButton}
-            onClick={onClose}
-            aria-label={t('common.back')}
-          >
-            <ArrowLeftIcon />
-          </Button>
-        )}
-        <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
-          {t('channelEvents.title')}
-        </h1>
-      </header>
+    <div
+      className={
+        embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+      }
+    >
+      {!embedded ? (
+        <header className={styles.pageHeader}>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={styles.backButton}
+              onClick={onClose}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            </Button>
+          )}
+          <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
+            {t('channelEvents.title')}
+          </h1>
+        </header>
+      ) : null}
 
       <div className={styles.pageBody}>
         <p className={styles.subtitle}>{t('channelEvents.subtitle')}</p>
@@ -178,7 +292,7 @@ export function ChannelEventsPage({
                 {registeredWorkspaces.length > 0 && (
                   <Select
                     value={workspaceCwd ?? ''}
-                    onValueChange={setSelectedWorkspaceCwd}
+                    onValueChange={handleSelectWorkspace}
                   >
                     <SelectTrigger
                       className={styles.channelSelect}
@@ -301,16 +415,44 @@ export function ChannelEventsPage({
                   .reverse()
                   .map((event, index) => {
                     const at = new Date(event.at);
+                    // Same derivation the URL uses: the shared inbound path
+                    // journals without `number`, only `thread: 'pr:42'`.
+                    const number = githubEventNumber(event);
                     const target = event.repository
                       ? `${event.repository}${
-                          event.number !== undefined ? `#${event.number}` : ''
+                          number !== undefined ? `#${number}` : ''
                         }`
                       : event.thread;
+                    const targetUrl = githubEventWebUrl(
+                      event,
+                      // The journal's merged metadata is authoritative:
+                      // system settings can override a same-named workspace
+                      // channel, which the scope-local listing would miss.
+                      // The listing stays as the fallback for older daemons
+                      // that do not send channelLinkMeta.
+                      data?.channelLinkMeta?.[event.channel] ??
+                        channels[event.channel]?.config,
+                    );
+                    const safeTargetUrl =
+                      targetUrl && isSafeHref(targetUrl)
+                        ? targetUrl
+                        : undefined;
+                    const rowKey = `${event.at}-${event.channel}-${index}`;
+                    const deniedActor =
+                      SENDER_DENIED_REASONS.has(event.reason ?? '') &&
+                      event.actor &&
+                      event.actor.trim().length > 0
+                        ? event.actor
+                        : undefined;
+                    const copyKey = deniedActor
+                      ? `${rowKey}:${deniedActor}`
+                      : undefined;
+                    const rowCopyState =
+                      copyKey && copyState?.key === copyKey
+                        ? copyState.status
+                        : undefined;
                     return (
-                      <li
-                        key={`${event.at}-${event.channel}-${index}`}
-                        className={styles.eventRow}
-                      >
+                      <li key={rowKey} className={styles.eventRow}>
                         <span className={styles.time}>
                           {Number.isNaN(at.getTime())
                             ? event.at
@@ -326,10 +468,27 @@ export function ChannelEventsPage({
                           className={styles.outcome}
                           data-outcome={event.outcome}
                         >
-                          {outcomeLabel(event.outcome)}
+                          {outcomeLabel(event.outcome, event.reason)}
                         </span>
                         <span className={styles.target}>
-                          {target ?? ''}
+                          {safeTargetUrl ? (
+                            <a
+                              href={safeTargetUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={styles.targetLink}
+                              aria-label={t('channelEvents.openTarget', {
+                                target: target ?? '',
+                              })}
+                              onClick={(click) =>
+                                openExternalLink(click, safeTargetUrl)
+                              }
+                            >
+                              {target ?? ''}
+                            </a>
+                          ) : (
+                            (target ?? '')
+                          )}
                           {event.actor ? (
                             <span className={styles.actor}>@{event.actor}</span>
                           ) : null}
@@ -338,6 +497,16 @@ export function ChannelEventsPage({
                           {event.reason || event.triggerKind ? (
                             <code className={styles.markerCode}>
                               {event.reason ?? event.triggerKind}
+                            </code>
+                          ) : null}
+                          {event.sessionId ? (
+                            <code
+                              className={styles.markerCode}
+                              title={event.sessionId}
+                            >
+                              {t('channelEvents.session', {
+                                id: event.sessionId.slice(0, 8),
+                              })}
                             </code>
                           ) : null}
                           {event.type === 'poll' &&
@@ -349,10 +518,36 @@ export function ChannelEventsPage({
                               })}
                             </span>
                           ) : null}
+                          {event.type === 'poll' &&
+                          typeof event.detail?.['streak'] === 'number' ? (
+                            <span className={styles.duration}>
+                              {t('channelEvents.streak', {
+                                count: event.detail['streak'] as number,
+                              })}
+                            </span>
+                          ) : null}
+                          {event.type === 'poll' &&
+                          typeof event.detail?.['sessions'] === 'number' ? (
+                            <span className={styles.duration}>
+                              {t('channelEvents.sessions', {
+                                count: event.detail['sessions'] as number,
+                              })}
+                            </span>
+                          ) : null}
                           {typeof event.detail?.['filtered'] === 'number' ? (
                             <span className={styles.duration}>
                               {t('channelEvents.moreFiltered', {
                                 count: event.detail['filtered'] as number,
+                              })}
+                            </span>
+                          ) : null}
+                          {event.type === 'poll' &&
+                          typeof event.detail?.['remaining'] === 'number' &&
+                          typeof event.detail?.['reserve'] === 'number' ? (
+                            <span className={styles.duration}>
+                              {t('channelEvents.budget', {
+                                remaining: event.detail['remaining'] as number,
+                                reserve: event.detail['reserve'] as number,
                               })}
                             </span>
                           ) : null}
@@ -363,7 +558,82 @@ export function ChannelEventsPage({
                               })}
                             </span>
                           ) : null}
+                          {deniedActor && copyKey ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className={styles.sessionButton}
+                                data-copy-state={rowCopyState}
+                                aria-label={
+                                  rowCopyState === 'copied'
+                                    ? t('channelEvents.senderIdCopied')
+                                    : t('channelEvents.copySenderId')
+                                }
+                                title={
+                                  rowCopyState === 'copied'
+                                    ? t('channelEvents.senderIdCopied')
+                                    : t('channelEvents.copySenderId')
+                                }
+                                onClick={() =>
+                                  void handleCopyActor(copyKey, deniedActor)
+                                }
+                              >
+                                {rowCopyState === 'copied' ? (
+                                  <CheckIcon aria-hidden="true" />
+                                ) : (
+                                  <CopyIcon aria-hidden="true" />
+                                )}
+                              </Button>
+                              {rowCopyState === 'copied' ? (
+                                <span className="sr-only" role="status">
+                                  {t('channelEvents.senderIdCopied')}
+                                </span>
+                              ) : null}
+                            </>
+                          ) : null}
+                          {event.sessionId ? (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className={styles.sessionButton}
+                              aria-label={t('channelEvents.openSession')}
+                              title={t('channelEvents.openSession')}
+                              onClick={() => {
+                                // Same navigation path as markdown session
+                                // links and turn notifications. Older
+                                // records lack the owner workspace; the
+                                // journal's own workspace is the fallback
+                                // (correct for the Channel's own reply
+                                // session).
+                                window.dispatchEvent(
+                                  new CustomEvent('qwen:open-session', {
+                                    detail: {
+                                      sessionId: event.sessionId,
+                                      workspaceCwd:
+                                        event.sessionWorkspaceCwd ??
+                                        workspaceCwd,
+                                    },
+                                  }),
+                                );
+                              }}
+                            >
+                              <MessageSquareIcon />
+                            </Button>
+                          ) : null}
                         </span>
+                        {rowCopyState === 'failed' && deniedActor ? (
+                          <span className={styles.copyError} role="status">
+                            {t('copy.failedFallback')}{' '}
+                            <code
+                              className={styles.copyFallbackValue}
+                              dir="ltr"
+                            >
+                              {deniedActor}
+                            </code>
+                          </span>
+                        ) : null}
                         {event.error ? (
                           <span className={styles.error}>{event.error}</span>
                         ) : null}

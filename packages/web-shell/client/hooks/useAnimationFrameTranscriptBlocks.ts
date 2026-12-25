@@ -86,11 +86,22 @@ export function useAnimationFrameTranscriptSnapshot(
       let previousSummary = store.getBlockChangeSummary?.();
       const unsubscribe = store.subscribe(() => {
         const nextSummary = store.getBlockChangeSummary?.();
-        const tailOnly =
-          structuralOnly &&
-          isSameTranscriptStructure(previousSummary, nextSummary);
+        const hasSummary =
+          previousSummary !== undefined && nextSummary !== undefined;
+        const sameStructure =
+          hasSummary && isSameTranscriptStructure(previousSummary, nextSummary);
         previousSummary = nextSummary;
-        if (tailOnly) return;
+        if (structuralOnly && sameStructure) return;
+        if (hasSummary && !sameStructure) {
+          if (frame !== null) {
+            window.cancelAnimationFrame(frame);
+            frame = null;
+          }
+          lastNotifyTs = performance.now();
+          pendingSinceTs = null;
+          notify();
+          return;
+        }
         if (frame !== null) return;
         pendingSinceTs = performance.now();
         frame = window.requestAnimationFrame(dispatchWhenDue);
@@ -146,12 +157,20 @@ export function useAnimationFrameTranscriptSnapshot(
   //
   // Session and block-index identities ride inside the deferred snapshot. The
   // session id rejects a previous session, while the index identity rejects a
-  // same-session store reset without blocking ordinary streamed text updates.
+  // same-session store reset. Structural changes (including a new user turn)
+  // must also be current: urgent prompt status must not render against the
+  // previous turn and its elapsed-time anchor. Pure streaming tail appends
+  // retain the deferred path.
   const snapshot = useMemo(() => ({ sessionId, ...live }), [live, sessionId]);
   const deferred = useDeferredValue(snapshot);
   const current =
     deferred.sessionId === sessionId &&
-    deferred.blockIndexById === live.blockIndexById
+    deferred.blockIndexById === live.blockIndexById &&
+    (deferred.blockChangeSummary === live.blockChangeSummary ||
+      isSameTranscriptStructure(
+        deferred.blockChangeSummary,
+        live.blockChangeSummary,
+      ))
       ? deferred
       : live;
   return {

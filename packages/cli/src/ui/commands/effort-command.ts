@@ -12,31 +12,24 @@ import type {
 } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import { applyModelReasoningEffort } from '../../config/model-preferences.js';
 import {
-  applyReasoningEffort,
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core';
-import { formatEffortChangeMessage } from './effort-utils.js';
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { formatEffortChangeMessage, getEffortDisplay } from './effort-utils.js';
 import { getReasoningEffortsForConfig } from '../../acp-integration/model-configuration.js';
+import { RequestError } from '@agentclientprotocol/sdk';
 
 const TIER_LIST = REASONING_EFFORT_TIERS.join(', ');
 
 export const effortCommand: SlashCommand = {
   name: 'effort',
   get description() {
-    return t(
-      'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.',
-      { tiers: TIER_LIST },
-    );
+    return t('Set the reasoning effort for the current model.');
   },
-  // The tiers show up as a placeholder via argumentHint rather than as
-  // autocompletion suggestions: bare `/effort` should open the picker dialog
-  // (no tier auto-selected), while `/effort <tier>` still sets one directly. A
-  // completion function would surface the tiers as submenu-like entries and let
-  // Enter auto-pick the first one, which we don't want here.
-  argumentHint: '[low|medium|high|xhigh|max]',
+  // Keep tiers as a hint so Enter opens the picker instead of choosing a tier.
+  argumentHint: `[${REASONING_EFFORT_TIERS.join('|')}]`,
   kind: CommandKind.BUILT_IN,
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   action: async (
@@ -56,8 +49,9 @@ export const effortCommand: SlashCommand = {
 
     const args = context.invocation?.args?.trim() || actionArgs.trim();
     const availableTiers = getReasoningEffortsForConfig(config);
+    const setSessionEffort = context.session.setReasoningEffort;
 
-    if (availableTiers.length === 0) {
+    if (availableTiers.length === 0 && (!args || !setSessionEffort)) {
       return {
         type: 'message',
         messageType: 'info',
@@ -67,18 +61,36 @@ export const effortCommand: SlashCommand = {
 
     const availableTierList = availableTiers.join(', ');
 
+    const {
+      currentEffort: current,
+      effortNote,
+      pinned,
+    } = getEffortDisplay(config);
+    if (pinned) {
+      const hint = t(
+        'Remove the reasoning override in extra_body or samplingParams before selecting an effort.',
+      );
+      return {
+        type: 'message',
+        messageType: args ? 'error' : 'info',
+        content: args ? hint : [effortNote, hint].join('\n'),
+      };
+    }
     // No argument: open the interactive picker, or (non-interactive/ACP) report
     // the current tier and the available options.
     if (!args) {
       if (context.executionMode === 'interactive') {
         return { type: 'dialog', dialog: 'effort' };
       }
-      const current = config.getReasoningEffort();
       return {
         type: 'message',
         messageType: 'info',
-        content:
-          current && availableTiers.includes(current)
+        content: effortNote
+          ? [
+              effortNote,
+              t('Available: {{tiers}}', { tiers: availableTierList }),
+            ].join('\n')
+          : current
             ? t(
                 'Current reasoning effort: {{current}}\nAvailable: {{tiers}}\nUse "/effort <tier>" to change it.',
                 { current, tiers: availableTierList },
@@ -91,33 +103,40 @@ export const effortCommand: SlashCommand = {
     }
 
     const tier = normalizeReasoningEffort(args);
-    if (!tier || !availableTiers.includes(tier)) {
+    if (!tier || (!setSessionEffort && !availableTiers.includes(tier))) {
       return {
         type: 'message',
         messageType: 'error',
         content: t(
           'Unknown reasoning effort "{{value}}". Choose one of: {{tiers}}.',
-          { value: args, tiers: availableTierList },
+          { value: args, tiers: availableTierList || TIER_LIST },
         ),
       };
     }
 
-    if (!settings) {
+    if (setSessionEffort) {
+      try {
+        await setSessionEffort(tier);
+      } catch (error) {
+        if (!(error instanceof RequestError)) throw error;
+        return {
+          type: 'message',
+          messageType: 'error',
+          content: error.message,
+        };
+      }
+    } else if (!settings) {
       return {
         type: 'message',
         messageType: 'error',
         content: t('Settings service not available.'),
       };
-    }
-
-    // Apply at runtime (takes effect next turn) and persist for future sessions.
-    // Provider adapters clamp the tier to what the active model supports.
-    applyReasoningEffort(config, tier);
-    if (context.executionPolicy?.persistModelSelection !== false) {
-      settings.setValue(
-        getPersistScopeForModelSelection(settings),
-        'model.reasoningEffort',
+    } else {
+      applyModelReasoningEffort(
+        config,
+        settings,
         tier,
+        context.executionPolicy?.persistModelSelection !== false,
       );
     }
 
