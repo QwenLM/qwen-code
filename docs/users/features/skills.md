@@ -495,3 +495,46 @@ description: Analyze Excel spreadsheets, create pivot tables, and generate chart
 - Does the Skill activate when expected?
 - Are the instructions clear?
 - Are there missing examples or edge cases?
+
+## SKILL.md frontmatter
+
+### MCP dependencies
+
+A skill that relies on MCP servers can declare them via the optional `mcp:` frontmatter field. When the skill tool activates the skill, and when a skill is loaded as a command, each declared name is checked against the MCP servers this session connects, and the model is warned about any that are unavailable:
+
+```yaml
+---
+name: my-jira-skill
+description: Reads JIRA tickets via MCP
+mcp:
+  - jira
+  - confluence
+---
+```
+
+Accepted shapes:
+
+- A single server name: `mcp: jira`
+- A list of server names: `mcp: [jira, confluence]`
+- Comma-separated shorthand is accepted, and surrounding whitespace is ignored: `mcp: "jira, confluence"`
+- A list written as one quoted string is read as a list as well: `mcp: "[jira, confluence]"`
+
+As a single name or in the shorthand, every name is made of ASCII letters, digits, `_` and `-`, the characters accepted for a server registered at runtime. One name with other characters makes the whole string be ignored; declare such a server in a list instead, where an element is taken as written. A field of any other shape is ignored.
+
+When the frontmatter has a YAML error and is read by the lenient fallback parser, a value is read from its own line, and so is a block list indented by two spaces. A flow list written across several lines and a block list indented otherwise are not seen there, and the field then names nothing.
+
+A server started by the `mcp.serverCommand` setting is connected under the name `mcp`; a skill declares it by that name.
+
+The check distinguishes five cases:
+
+- **Not configured**: the server name does not appear in any `mcpServers` block — the warning says to add it to `settings.json` and restart.
+- **Configured but unusable**: the server is in your configuration but its tools are kept out of the session — it is excluded (`mcp.excluded`), not on the allow-list (`mcp.allowed`) or awaiting approval in `/mcp` — or it was removed from the configuration earlier in this session. The warning names the reason and the step that lifts it.
+- **Configured but disabled**: a server an extension contributes, switched off in that extension's settings — the warning says to re-enable it in `/mcp` or the extension's settings.
+- **Configured but not connected**: the workspace is not trusted. No MCP server is connected there, whatever the configuration lists — the warning says to trust the workspace and restart.
+- **Configured but not loaded**: sessions that run tools in a sandbox load no MCP servers, and safe mode loads only the servers passed with `--mcp-config`. The warning says so, since there is nothing to add to the configuration.
+
+Servers an agent declares in the `mcpServers` block of its own frontmatter count as configured inside that agent.
+
+The check runs on the activation paths above only. A skill activated from the managed catalog of a Hosted session is returned without it. With `tools.executionSandbox` on, the skill tool is not registered and skill commands are refused, so the check is unavailable in that mode.
+
+This is a presence check only: installing or enabling servers remains a manual configuration step.
