@@ -47,6 +47,7 @@ import {
   type ChannelProcessSample,
 } from './channel-process-sample.js';
 import { getChannelStartupProfileAttributes } from './channel-startup-profile.js';
+import { requestChild } from './request-child.js';
 import { withTimeout } from '../utils/with-timeout.js';
 import { writeStderrLine } from '../internal/stderrLine.js';
 
@@ -527,7 +528,7 @@ export function createChannelStartup({
       };
       info.channelLiveness = startChannelLivenessMonitor({
         probe: (nonce) =>
-          info.connection.extMethod(SERVE_STATUS_EXT_METHODS.channelPing, {
+          requestChild(info.connection, SERVE_STATUS_EXT_METHODS.channelPing, {
             v: CHANNEL_LIVENESS_VERSION,
             nonce,
           }),

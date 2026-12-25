@@ -149,6 +149,7 @@ export function createActionsHarness(
       vi.fn(async (sessionId: string) =>
         createMockSession(sessionId),
       )) as () => Promise<DaemonSessionClient>,
+    loadDetachedSession: vi.fn(),
     getDefaultSessionContext:
       opts.getDefaultSessionContext ?? (() => undefined),
     getClient: opts.getClient,
