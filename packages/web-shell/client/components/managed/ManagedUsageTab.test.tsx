@@ -431,9 +431,7 @@ describe('ManagedUsageTab', () => {
   it('ignores foreign or unsupported activity envelopes without failing model stats', async () => {
     for (const badActivity of [
       measuredActivityStats({ sessionId: 'other-session' }),
-      measuredActivityStats({
-        schemaVersion: 2 as unknown as 1,
-      }),
+      measuredActivityStats({ schemaVersion: 2 as unknown as 1 }),
       measuredActivityStats({ availability: 'unsupported', statistics: null }),
     ]) {
       const getStatistics = vi.fn().mockResolvedValue(diagnosticStats);

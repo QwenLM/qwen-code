@@ -672,10 +672,7 @@ describe('Managed local startup supervision', () => {
       mocks.openState.mockResolvedValue({
         state,
         directory,
-        storageBackup: {
-          backupCreated: false,
-          prunedBackups: [],
-        },
+        storageBackup: { backupCreated: false, prunedBackups: [] },
         markStartupReady,
         release,
       });
@@ -1334,10 +1331,7 @@ describe('Managed local startup supervision', () => {
         managedLocalWeb: {
           javaUrl: 'http://127.0.0.1:5011',
           dataDirectory: directory,
-          localOps: {
-            javaPid: 334_568,
-            harnessPid: 334_567,
-          },
+          localOps: { javaPid: 334_568, harnessPid: 334_567 },
         },
       });
       const stdoutLines = mocks.stdout.mock.calls.flat().join('\n');

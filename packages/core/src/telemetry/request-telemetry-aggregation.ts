@@ -358,11 +358,13 @@ export function aggregatePerRequestTelemetry(
       const outputTokens = isNonNegativeSafeInt(record.outputTokens)
         ? record.outputTokens
         : 0;
+      // Match daemon ApiResponseEvent.output_token_count (candidatesTokenCount ?? 0),
+      // which never substitutes normalized output for missing raw candidates.
       const throughputOutputTokens = isNonNegativeSafeInt(
         record.candidatesTokens,
       )
         ? record.candidatesTokens
-        : outputTokens;
+        : 0;
       const generation = (generationByModel[modelKey] ??=
         createEmptyRequestGenerationTotals());
       accumulateGenerationTiming(generation, {

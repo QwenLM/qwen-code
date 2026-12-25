@@ -52,6 +52,8 @@ export interface SessionUsageFailures {
     readonly kind: string;
     readonly source?: string;
   }>;
+  /** True when `byKind` is a lower bound and may omit unmatched failures. */
+  readonly truncated?: boolean;
 }
 
 export interface SessionUsageModelMetrics {

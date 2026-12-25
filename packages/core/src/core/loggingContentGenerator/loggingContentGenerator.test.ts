@@ -90,10 +90,7 @@ const genAiExchangeState = vi.hoisted(
   (): {
     controllers: Array<{ finalize: ReturnType<typeof vi.fn> }>;
     finalizeResult: string[] | undefined;
-  } => ({
-    controllers: [],
-    finalizeResult: undefined,
-  }),
+  } => ({ controllers: [], finalizeResult: undefined }),
 );
 
 vi.mock('@opentelemetry/api', async (importOriginal) => {
@@ -389,10 +386,7 @@ const createResponse = (
   response.usageMetadata = usageMetadata;
   response.candidates = [
     {
-      content: {
-        role: 'model',
-        parts: parts as never[],
-      },
+      content: { role: 'model', parts: parts as never[] },
       finishReason: finishReason as never,
       index: 0,
       safetyRatings: [],
@@ -1218,9 +1212,7 @@ describe('LoggingContentGenerator', () => {
     await runContent(
       resolving(resp('resp-context')),
       'context-disabled-prompt',
-      {
-        request: textRequest('hello'),
-      },
+      { request: textRequest('hello') },
     );
 
     expect(spanOptions()?.contextUsage).toBeUndefined();
@@ -3055,10 +3047,7 @@ describe('LoggingContentGenerator', () => {
         model: 'test-model',
         contents: [
           content('user', {
-            inlineData: {
-              mimeType: 'audio/wav',
-              data: 'UklGRg==',
-            },
+            inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' },
           }),
         ],
       } as unknown as GenerateContentParameters;
@@ -3085,10 +3074,7 @@ describe('LoggingContentGenerator', () => {
           content: [
             {
               type: 'input_audio',
-              input_audio: {
-                data: expectedAudioData,
-                format: 'wav',
-              },
+              input_audio: { data: expectedAudioData, format: 'wav' },
             },
           ],
         },

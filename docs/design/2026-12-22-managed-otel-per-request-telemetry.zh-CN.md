@@ -20,16 +20,16 @@ PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会�
 
 ### 2.1 `qwen-code.llm_request` 新增/统一属性
 
-| 属性                         | 语义与来源                                                                              |
-| ---------------------------- | --------------------------------------------------------------------------------------- |
-| `execution_id`               | `LoggingContentGenerator` 为每次请求生成的唯一 UUID                                     |
-| `llm_request.source`         | 当前 `ModelObservationScope` 的来源（`main` / `compression` / `hook`）                  |
-| `generation_ms`              | `loggingStreamWrapper` 计算的非负整数流式生成窗口时长                                   |
-| `first_visible_offset_ms`    | 请求开始至首个可见输出的非负整数偏移时长                                                |
-| `candidates_token_count`     | 归一化前的原始 provider 候选输出 token 数（用于吞吐口径与 Daemon 对齐）                 |
-| `gen_ai.usage.output_tokens` | 经 `gen-ai-usage.ts` `outputTokenCount` 归一化（消除 Gemini/OpenAI 统计分叉；输出速度） |
-| `timing_excluded`            | 辅助请求计时上下文内为 true，使输出速度指标与 Daemon 一样排除该请求                     |
-| `stream.interrupted`         | 消费方在流完成前提前关闭时为 true；不属于提供方失败，也不计入已完成请求                 |
+| 属性                         | 语义与来源                                                                                                                                                            |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `execution_id`               | `LoggingContentGenerator` 为每次请求生成的唯一 UUID                                                                                                                   |
+| `llm_request.source`         | 当前 `ModelObservationScope` 的来源（`main` / `compression` / `hook`）                                                                                                |
+| `generation_ms`              | `loggingStreamWrapper` 计算的非负整数流式生成窗口时长                                                                                                                 |
+| `first_visible_offset_ms`    | 请求开始至首个可见输出的非负整数偏移时长                                                                                                                              |
+| `candidates_token_count`     | 归一化前的原始 provider 候选输出 token 数；生成吞吐取 `candidates_token_count ?? 0`（与 Daemon `output_token_count` 完全一致），绝不用归一化后的 `output_tokens` 兜底 |
+| `gen_ai.usage.output_tokens` | 经 `gen-ai-usage.ts` `outputTokenCount` 归一化（消除 Gemini/OpenAI 统计分叉；输出速度）                                                                               |
+| `timing_excluded`            | 辅助请求计时上下文内为 true，使输出速度指标与 Daemon 一样排除该请求                                                                                                   |
+| `stream.interrupted`         | 消费方在流完成前提前关闭时为 true；不属于提供方失败，也不计入已完成请求                                                                                               |
 
 `gen_ai.usage.cache_read.input_tokens` 仍仅在 `cachedInputTokensReported === true` 时落盘，完整保留「未上报缓存」与「显式上报 0」的语义区分。
 
@@ -50,7 +50,7 @@ PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会�
   - **归属：** 进程级本地 Managed 网关只读路由（与 `/managed/local/ops/*` 同位挂载于 `managed-local-gateway.ts` 与 `server.ts`，受 bearer 鉴权、Host/CORS 与主监听器 `403` 守卫保护；外部 `--managed-web-config` 网关绝不挂载）。
   - **语义：** 非法 `sessionId` 返回 `400 invalid_session_id`；缺失文件或符号链接返回空聚合 `200`；响应头带 `Cache-Control: no-store`。
 - **`/managed/boot`：** 仅当 `localOps && dataDirectory` 时下发 `localTelemetryAvailable: true`；`ManagedStandaloneApp` 将其透传给 `createJavaManagedAgentProvider({ enableLocalTelemetry })`。
-- **Usage & Time（`managed-usage-stats.ts` / `ManagedUsageTab.tsx`）：** 在单会话场景（含 `childSessionsIncluded === 0` 的零子会话 rollup）下，用本地 OTel 聚合增强模型 `timingSamples`（上限 200）、`failures`（50 条最近失败与累计 `byKind`；近期失败样本携带 `executionId` 并在快照与 OTel 间按此去重，`byKind` 保留累计较大一侧，仅当胜出侧 `recent` 完整覆盖其累计总数时才补入另一侧 `executionId` 未覆盖的失败类型，防止快照窗口截断时重复计数，同时保留不重叠 legacy/OTel 混合并集）与 `usageHistory`（`minutes[]`、`turns[]`，复用 Daemon 的提示过滤口径：`isInternalPromptId` 将 side-query/forked/speculation 请求排除出分钟/回合/计时，`isAuxiliaryTimingPromptId` 与 `timing_excluded` 共同控制速度样本，非内部的 compression/hook 请求保留 Daemon 同款请求记录并将共享主回合 `promptId` 的回合内请求归入对应回合，且压缩标记按提示去重）。遥测映射采用与 `ManagedModelStatistics` 一致的稳定模型键，长模型名/截断标签也可匹配；趋势窗口大小按最终实际采用的样本行重算（合并总行截断也计入截断判断）并单独标记历史不完整；`usageHistory` 的工具次数仅由完整时间线补齐，否则显示 `—`。多子会话子树汇总（`childSessionsIncluded > 0`）绝不混入本会话独享的本地 OTel 数据。
+- **Usage & Time（`managed-usage-stats.ts` / `ManagedUsageTab.tsx`）：** 在单会话场景（含 `childSessionsIncluded === 0` 的零子会话 rollup）下，用本地 OTel 聚合增强模型 `timingSamples`（上限 200）、`failures`（50 条最近失败与累计 `byKind`；近期失败样本携带 `executionId` 并在快照与 OTel 间按此去重，`byKind` 保留累计较大一侧，仅当胜出侧 `recent` 完整覆盖其累计总数时才补入另一侧 `executionId` 未覆盖的失败类型，防止快照窗口截断时重复计数，同时保留不重叠 legacy/OTel 混合并集；当仍可能存在未计入 `byKind` 的另一侧失败（如胜出侧 `recent` 窗口截断）时写入 `failures.truncated`，面板以 `≥` 前缀把分布呈现为下界而非完整分布）与 `usageHistory`（`minutes[]`、`turns[]`，复用 Daemon 的提示过滤口径：`isInternalPromptId` 将 side-query/forked/speculation 请求排除出分钟/回合/计时，`isAuxiliaryTimingPromptId` 与 `timing_excluded` 共同控制速度样本，非内部的 compression/hook 请求保留 Daemon 同款请求记录并将共享主回合 `promptId` 的回合内请求归入对应回合，且压缩标记按提示去重）。遥测映射采用与 `ManagedModelStatistics` 一致的稳定模型键，长模型名/截断标签也可匹配；趋势窗口大小按最终实际采用的样本行重算（合并总行截断也计入截断判断）并单独标记历史不完整；`usageHistory` 的工具次数仅由完整时间线补齐，否则显示 `—`。多子会话子树汇总（`childSessionsIncluded > 0`）绝不混入本会话独享的本地 OTel 数据。
 - **Trajectory P4（`managed-trajectory-stats.ts` / `managed-trajectory.ts`）：** 跨旧页翻页按会话缓存 `getModelTelemetry`，将非内部的 `main` 逐请求 OTel 记录（过滤 `side-query:` / `forked_query` / `prompt_suggestion` / `speculation` 内部提示，并屏蔽对应的 `statistics.recent[]` 回退样本）投影为定位准确的 `_meta.timing` 与 `_meta.usage` 帧（含校验后的 `firstVisibleOffsetMs`，突破 20 条 `recent[]` 窗口，解锁逐请求 Token、`mostTokens` 排行与突增洞察）；云端或历史会话无数据时透明回退至 `statistics.recent[]`。
 
 ## 4. 验证与验收标准

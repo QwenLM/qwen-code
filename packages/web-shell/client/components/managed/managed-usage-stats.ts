@@ -1007,8 +1007,10 @@ export function managedDiagnosticStatsToPanelSnapshot(
     // side's recent window covers its entire cumulative total; otherwise a
     // truncated winner window (e.g. snapshot recent capped at 20 vs cumulative
     // byKind) cannot prove an older loser failure was not already counted.
-    if (winnerTotal === 0 || winnerExecutionIds.size >= winnerTotal) {
-      const unmatchedLoserIds = new Set<string>();
+    const windowCoversWinner =
+      winnerTotal === 0 || winnerExecutionIds.size >= winnerTotal;
+    const unmatchedLoserIds = new Set<string>();
+    if (windowCoversWinner) {
       for (const item of loserRecent) {
         if (
           !item.executionId ||
@@ -1021,6 +1023,22 @@ export function managedDiagnosticStatsToPanelSnapshot(
         byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
       }
     }
+    const loserTotal = baseIsWinner ? incomingTotal : baseTotal;
+    const loserIds = new Set(
+      loserRecent
+        .map((item) => item.executionId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    const loserMatchedCount = Array.from(loserIds).filter((id) =>
+      winnerExecutionIds.has(id),
+    ).length;
+    // byKind stays winner-only for unaccounted failures, so flag it as a lower
+    // bound whenever recent can surface loser failures byKind does not explain.
+    const byKindComplete =
+      (loserTotal === 0 && loserRecent.length === 0) ||
+      (windowCoversWinner &&
+        loserRecent.length === loserIds.size &&
+        loserMatchedCount + unmatchedLoserIds.size >= loserTotal);
     const recentByKey = new Map<
       string,
       {
@@ -1046,7 +1064,11 @@ export function managedDiagnosticStatsToPanelSnapshot(
     const recent = Array.from(recentByKey.values())
       .sort((left, right) => left.at - right.at)
       .slice(-50);
-    return { byKind, recent };
+    return {
+      byKind,
+      recent,
+      ...(byKindComplete ? {} : { truncated: true }),
+    };
   };
 
   let enrichedTimingFromTelemetry = false;

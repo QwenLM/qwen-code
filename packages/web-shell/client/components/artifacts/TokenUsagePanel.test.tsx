@@ -1932,6 +1932,16 @@ describe('TokenUsagePanel', () => {
       'Failed: 429 ×2 · timeout ×1',
     );
 
+    const s2 = timedStats();
+    s2.models['qwen-plus::hybrid'].failures = {
+      ...s2.models['qwen-plus::hybrid'].failures!,
+      truncated: true,
+    };
+    const html2 = (await renderLoaded(s2)).querySelector(
+      '[data-color]',
+    )?.textContent;
+    expect(html2).toContain('Failed: ≥429 ×2 · ≥timeout ×1');
+
     await openSpeedDetails(container);
     expect(
       container.querySelector('[data-testid="token-usage-trend"]'),

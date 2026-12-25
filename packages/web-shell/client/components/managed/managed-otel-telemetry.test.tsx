@@ -43,13 +43,7 @@ function makeBucket(overrides?: {
   const candidates = overrides?.candidates ?? 5_000;
   const cached = overrides?.cached ?? 20_000;
   return {
-    requests: {
-      total,
-      success,
-      error,
-      cancelled: 0,
-      interrupted: 0,
-    },
+    requests: { total, success, error, cancelled: 0, interrupted: 0 },
     tokens: {
       prompt,
       candidates,
@@ -382,10 +376,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const snapshot = managedDiagnosticStatsToPanelSnapshot(
       baseStats,
       undefined,
-      {
-        includeChildren: true,
-        modelTelemetry: telemetry,
-      },
+      { includeChildren: true, modelTelemetry: telemetry },
     );
 
     expect(snapshot.models[MODEL_KEY]?.timingSamples).toHaveLength(24);
@@ -419,10 +410,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const subtreeSnapshot = managedDiagnosticStatsToPanelSnapshot(
       subtreeStats,
       undefined,
-      {
-        includeChildren: true,
-        modelTelemetry: telemetry,
-      },
+      { includeChildren: true, modelTelemetry: telemetry },
     );
     expect(subtreeSnapshot.usageHistory).toBeUndefined();
     expect(subtreeSnapshot.timingSamplesTruncated).toBe(true);
@@ -466,11 +454,7 @@ describe('managed local OTel per-request telemetry integration', () => {
       makeStats('sess-1'),
       transcriptEvents,
       emittedIndexByTranscriptIndex,
-      {
-        isLatestPage: true,
-        hasMore: false,
-        modelTelemetry: telemetry,
-      },
+      { isLatestPage: true, hasMore: false, modelTelemetry: telemetry },
     );
 
     expect(insertions).toHaveLength(25);
@@ -644,11 +628,7 @@ describe('managed local OTel per-request telemetry integration', () => {
       modelTelemetry: telemetry,
     });
     expect(snapshot.models[MODEL_KEY]?.failures?.recent).toEqual([
-      {
-        executionId: 'exec-same',
-        at: base + 1_001,
-        kind: 'TimeoutError',
-      },
+      { executionId: 'exec-same', at: base + 1_001, kind: 'TimeoutError' },
     ]);
 
     const distinctSnapshot = managedDiagnosticStatsToPanelSnapshot(
@@ -707,6 +687,7 @@ describe('managed local OTel per-request telemetry integration', () => {
       timeout: 3,
       '429': 5,
     });
+    expect(snapshot.models[MODEL_KEY]?.failures?.truncated).toBeUndefined();
     expect(snapshot.models[MODEL_KEY]?.failures?.recent).toHaveLength(8);
 
     stats.statistics = { ...stats.statistics!, models: [] };
@@ -882,12 +863,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     });
     stats.statistics!.totals = bucket;
     stats.statistics!.models = [
-      {
-        key,
-        name: 'm'.repeat(128),
-        nameTruncated: true,
-        metrics: bucket,
-      },
+      { key, name: 'm'.repeat(128), nameTruncated: true, metrics: bucket },
     ];
     const telemetry = makeTelemetry('sess-long', 25, longModel);
     const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
@@ -1084,6 +1060,25 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(crossBucket.models[MODEL_KEY]?.failures?.byKind).toEqual({
       http: 60,
     });
+    expect(crossBucket.models[MODEL_KEY]?.failures?.truncated).toBe(true);
+
+    setSnapshotFailures(stats, { timeout: 30 });
+    const fail2 = {
+      byKind: { '503': 2 },
+      recent: [101, 102].map((n) => ({
+        executionId: `exec-${n}`,
+        at: base + n,
+        kind: '503',
+      })),
+    };
+    const partial = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: { ...telemetry, failuresByModel: { [MODEL_KEY]: fail2 } },
+    });
+    expect(partial.models[MODEL_KEY]?.failures).toMatchObject({
+      byKind: { timeout: 30 },
+      truncated: true,
+    });
+    expect(partial.models[MODEL_KEY]?.failures?.recent).toHaveLength(22);
   });
 
   it('accepts interrupted attempts in route telemetry payloads', async () => {
@@ -1175,11 +1170,7 @@ describe('managed local OTel per-request telemetry integration', () => {
           update?: { _meta?: { usage?: unknown } };
         }
       ).update?._meta?.usage,
-    ).toEqual({
-      inputTokens: 100,
-      outputTokens: 50,
-      cachedReadTokens: 20,
-    });
+    ).toEqual({ inputTokens: 100, outputTokens: 50, cachedReadTokens: 20 });
   });
 
   it('excludes internal side-query and forked_query attempts from Trajectory P4 insertions', () => {

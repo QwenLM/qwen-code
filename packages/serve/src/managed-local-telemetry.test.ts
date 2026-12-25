@@ -75,9 +75,7 @@ describe('mountManagedLocalTelemetry', () => {
       app,
       createBaseOptions({
         dataDirectory: dataDir,
-        localOps: {
-          startedAt: new Date().toISOString(),
-        },
+        localOps: { startedAt: new Date().toISOString() },
       }),
     );
 

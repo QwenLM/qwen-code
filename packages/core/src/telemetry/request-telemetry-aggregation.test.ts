@@ -234,11 +234,7 @@ describe('request-telemetry-aggregation', () => {
     expect(aggregate.failuresByModel[coderKey]).toEqual({
       byKind: { '429': 1 },
       recent: [
-        {
-          executionId: 'exec-1-429',
-          at: baseMinute + 1_200,
-          kind: '429',
-        },
+        { executionId: 'exec-1-429', at: baseMinute + 1_200, kind: '429' },
       ],
     });
     expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(3);
@@ -532,6 +528,49 @@ describe('request-telemetry-aggregation', () => {
       totalOutputSpeedDurationMs: uiGeneration!.totalOutputSpeedDurationMs,
     });
     expect(aggregate.timingSamplesByModel[key]?.[0]?.outputTokens).toBe(150);
+
+    const ev2 = new ApiResponseEvent(
+      'r2',
+      'm2',
+      300,
+      'p2',
+      'gemini',
+      { promptTokenCount: 10, thoughtsTokenCount: 40, totalTokenCount: 50 },
+      undefined,
+      undefined,
+      100,
+      'e2',
+      200,
+    );
+    const ui2 = new UiTelemetryService();
+    ui2.addEvent(
+      { ...ev2, 'event.name': EVENT_API_RESPONSE } as unknown as UiEvent,
+      's2',
+    );
+    const g2 = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          model: 'm2',
+          executionId: 'e2',
+          sessionId: 's2',
+          durationMs: 300,
+          ttftMs: 100,
+          generationMs: 200,
+          inputTokens: 10,
+          outputTokens: 40,
+          thoughtsTokens: 40,
+        }),
+      ],
+      { sessionId: 's2' },
+    ).generationByModel[managedModelTelemetryKey('m2')];
+    const u2 = ui2.getMetricsForSession('s2').generation;
+    expect(g2).toMatchObject({
+      totalThroughputOutputTokens: 0,
+      totalOutputSpeedTokens: 40,
+    });
+    expect(g2?.totalThroughputOutputTokens).toBe(
+      u2?.totalThroughputOutputTokens,
+    );
   });
 
   it('keeps interrupted attempts out of usage, failures and timing while honoring modelKey', () => {
@@ -612,10 +651,7 @@ describe('request-telemetry-aggregation', () => {
   it('propagates reader truncation into timing and usageHistory', () => {
     const aggregate = aggregatePerRequestTelemetry(
       [makeRecord({ executionId: 'exec-truncated' })],
-      {
-        sessionId: 'sess-truncated',
-        truncated: true,
-      },
+      { sessionId: 'sess-truncated', truncated: true },
     );
     expect(aggregate.truncated).toBe(true);
     expect(aggregate.timingSamplesTruncated).toBe(true);
