@@ -1251,13 +1251,19 @@ policy for later Turns while retaining the original definition.
 
 ### Structured user questions
 
-Root Sessions using `hosted-workspace-files/1`, `/2`, `/3`, or
-`hosted-workspace-shell/1` expose `ask_user_question`, including public Plan
-mode. The tool asks one to four required questions, each offering two to four
-choices and a custom-text answer. Single-choice questions accept one option or
-custom text; multiple-choice questions also allow both together. The tool must
-be the only call in its batch. MCP/Hook Sessions, child Sessions and
-foreground-only workers do not expose it.
+Root Sessions using `hosted-workspace-files/1`, `/2`, `/3`,
+`hosted-workspace-shell/1` or `hosted-workspace-mcp/1` expose
+`ask_user_question`, including public Plan mode. The tool asks one to four
+required questions, each offering two to four choices and a custom-text answer.
+Single-choice questions accept one option or custom text; multiple-choice
+questions also allow both together. The tool must be the only call in its batch.
+Child Sessions, foreground-only workers, and Sessions whose definition pins a
+Hook catalog without an MCP server do not expose it.
+
+In a Session with Hooks, PreToolUse and PermissionRequest run before the
+question is shown, in every approval mode, and either may refuse it. A
+PermissionRequest allow has no effect, because only the user can answer.
+PostToolUse runs after the answer.
 
 The question appears as a pending Action with `kind: question`. WebShell keeps
 the answer draft visible until delivery is confirmed; refreshing retrieves the
