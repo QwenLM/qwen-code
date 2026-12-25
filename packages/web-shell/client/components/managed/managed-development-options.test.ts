@@ -37,6 +37,18 @@ describe('managedDevelopmentOptions', () => {
     ).not.toBe(options.productScope);
   });
 
+  it('accepts a server-default preset beside a model matching the agent id', () => {
+    const presets = [
+      { agentId: 'qwen-code', label: 'Server default' },
+      { agentId: 'qwen-code', modelId: 'qwen-code', label: 'Agent Named' },
+    ];
+    expect(
+      managedDevelopmentOptions(new URLSearchParams(), {
+        VITE_MANAGED_AGENT_MODEL_PRESETS: JSON.stringify(presets),
+      }).modelPresets,
+    ).toEqual(presets);
+  });
+
   it.each([
     '{}',
     '[{"agentId":"a"}]',

@@ -182,6 +182,7 @@ it('keeps a reset entry when the catalog is empty but a saved layer exists', asy
   expect(reset).toBeDefined();
   await act(async () => reset!.click());
   expect(writes).toEqual([{}]);
+  expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
 });
 
 it('treats an early workspace 404 during the initial load as unsupported', async () => {

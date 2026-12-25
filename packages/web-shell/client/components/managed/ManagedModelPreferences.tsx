@@ -294,39 +294,40 @@ function Preferences({
               })}
             </p>
           )}
-        {snapshot && (!noModels || local) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {!noModels && (
-              <Button
-                type="button"
-                size="sm"
-                disabled={!draft || saving}
-                onClick={() => void save(draft)}
-              >
-                {t('settings.action.save')}
-              </Button>
-            )}
-            {local && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={saving}
-                onClick={() => void save()}
-              >
-                {t('settings.modelPreferences.inherit')}
-              </Button>
-            )}
-            {status === 'saved' && (
-              <span role="status">{t('settings.models.saved')}</span>
-            )}
-            {status === 'error' && (
-              <span role="alert">
-                {t('settings.modelPreferences.saveFailed')}
-              </span>
-            )}
-          </div>
-        )}
+        {snapshot &&
+          (!noModels || local || status === 'saved' || status === 'error') && (
+            <div className="flex flex-wrap items-center gap-2">
+              {!noModels && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!draft || saving}
+                  onClick={() => void save(draft)}
+                >
+                  {t('settings.action.save')}
+                </Button>
+              )}
+              {local && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => void save()}
+                >
+                  {t('settings.modelPreferences.inherit')}
+                </Button>
+              )}
+              {status === 'saved' && (
+                <span role="status">{t('settings.models.saved')}</span>
+              )}
+              {status === 'error' && (
+                <span role="alert">
+                  {t('settings.modelPreferences.saveFailed')}
+                </span>
+              )}
+            </div>
+          )}
       </CardContent>
     </Card>
   );

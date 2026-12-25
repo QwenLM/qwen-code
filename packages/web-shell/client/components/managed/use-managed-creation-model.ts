@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedModelPreferencesSnapshot,
@@ -12,8 +12,8 @@ export function managedModelKey(item: {
   modelId?: string;
 }): string {
   return item.modelId === undefined
-    ? `agent:${item.agentId}`
-    : `model:${item.agentId}:${item.modelId}`;
+    ? `agent:${encodeURIComponent(item.agentId)}`
+    : `model:${encodeURIComponent(item.agentId)}:${encodeURIComponent(item.modelId)}`;
 }
 
 function isUnsupportedPreferencesError(error: unknown): boolean {
@@ -41,11 +41,13 @@ export function useManagedCreationModel(
 ) {
   const [explicit, select] = useState<string>();
   const [state, setState] = useState<LoadState>();
-  const [known, setKnown] = useState<{
-    preferences: NonNullable<typeof preferences>;
-    value: ManagedModelPreferencesSnapshot;
-  }>();
   const [retryCount, setRetryCount] = useState(0);
+  const supportedRef = useRef<NonNullable<typeof preferences>>();
+  const knownRef = useRef<{
+    preferences: NonNullable<typeof preferences>;
+    byWorkspace: Map<string, ManagedModelPreferencesSnapshot>;
+    last?: ManagedModelPreferencesSnapshot;
+  }>();
   useEffect(() => {
     if (!preferences || !workspaceId) {
       setState(undefined);
@@ -73,13 +75,22 @@ export function useManagedCreationModel(
         .query({ workspaceId }, { signal })
         .then((value) => {
           if (signal.aborted) return;
-          setKnown({ preferences, value });
+          let known = knownRef.current;
+          if (!known || known.preferences !== preferences) {
+            known = { preferences, byWorkspace: new Map() };
+            knownRef.current = known;
+          }
+          known.byWorkspace.set(workspaceId, value);
+          known.last = value;
+          supportedRef.current = preferences;
           setState({ preferences, workspaceId, status: 'ready', value });
         })
         .catch((error: unknown) => {
           if (signal.aborted) return;
           setState((previous) => {
-            const unsupported = isUnsupportedPreferencesError(error);
+            const unsupported =
+              isUnsupportedPreferencesError(error) &&
+              (!workspaceId || supportedRef.current !== preferences);
             const retained =
               !unsupported &&
               previous?.preferences === preferences &&
@@ -113,15 +124,20 @@ export function useManagedCreationModel(
     preferences && workspaceId && (!current || current.status === 'loading'),
   );
   const failed = current?.status === 'failed';
-  const knownValue =
-    known && known.preferences === preferences ? known.value : undefined;
+  const known =
+    knownRef.current && knownRef.current.preferences === preferences
+      ? knownRef.current
+      : undefined;
+  const knownWorkspace = known?.byWorkspace.get(workspaceId);
+  const knownLast = known?.last;
   const snapshot =
     current?.status === 'ready'
       ? current.value
       : failed
         ? (current.value ??
-          (knownValue
-            ? { models: knownValue.models, user: knownValue.user }
+          knownWorkspace ??
+          (knownLast
+            ? { models: knownLast.models, user: knownLast.user }
             : undefined))
         : undefined;
   const catalog = new Map(
@@ -196,7 +212,7 @@ export function useManagedCreationModel(
     reasoningEffort: inherited?.reasoningEffort,
     loading,
     failed,
-    retryRequired: failed && !manual && !current?.value,
+    retryRequired: failed && !manual && !current?.value && !knownWorkspace,
     retry: () => setRetryCount((count) => count + 1),
   };
 }

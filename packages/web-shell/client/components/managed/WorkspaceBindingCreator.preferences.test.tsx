@@ -430,6 +430,63 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
 
+  it('treats a workspace 404 after a successful load as a failure', async () => {
+    query.mockResolvedValueOnce({ models, user });
+    await render('one');
+    await flush();
+    query.mockRejectedValueOnce(
+      Object.assign(new Error('not found'), { status: 404 }),
+    );
+    await render('two');
+    await flush();
+    expect(alertText()).toContain('Could not load available models.');
+    await send();
+    expect(create).not.toHaveBeenCalled();
+    query.mockResolvedValueOnce({ models, user, workspace });
+    await reloadModels();
+    expect(alertText()).toBe('');
+    expect(editor.currentModel).toBe(keyB);
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      ...workspace,
+      workspaceId: 'two',
+    });
+  });
+
+  it('retains a confirmed workspace selection when returning to it during a failure', async () => {
+    query.mockResolvedValueOnce({ models, user, workspace });
+    await render('one');
+    await flush();
+    expect(editor.currentModel).toBe(keyB);
+    query.mockRejectedValueOnce(
+      Object.assign(new Error('unavailable'), { status: 503 }),
+    );
+    await render('two');
+    await flush();
+    expect(alertText()).toContain('Could not load available models.');
+    query.mockRejectedValueOnce(
+      Object.assign(new Error('unavailable'), { status: 503 }),
+    );
+    await render('one');
+    await flush();
+    expect(alertText()).toContain('Could not load available models.');
+    expect(editor.currentModel).toBe(keyB);
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      ...workspace,
+      workspaceId: 'one',
+    });
+  });
+
+  it('keeps model selection keys distinct for colon-containing ids', () => {
+    expect(managedModelKey({ agentId: 'a', modelId: 'b:c' })).not.toBe(
+      managedModelKey({ agentId: 'a:b', modelId: 'c' }),
+    );
+    expect(managedModelKey({ agentId: 'a' })).not.toBe(
+      managedModelKey({ agentId: 'a', modelId: 'a' }),
+    );
+  });
+
   it('filters fallback-agent presets whose model is absent from the catalog', async () => {
     const host = {
       ...provider,

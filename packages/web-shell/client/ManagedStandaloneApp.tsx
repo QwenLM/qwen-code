@@ -20,6 +20,7 @@ import {
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
+import { managedModelKey } from './components/managed/use-managed-creation-model';
 import {
   ManagedGatewayContext,
   ManagedLocalOpsContext,
@@ -370,11 +371,8 @@ export function ManagedStandaloneApp({
               typeof item.label !== 'string' ||
               !item.label.trim(),
           ) ||
-          new Set(
-            (rawPresets as ManagedModelPreset[]).map(
-              (item) => item.modelId ?? item.agentId,
-            ),
-          ).size !== rawPresets.length
+          new Set((rawPresets as ManagedModelPreset[]).map(managedModelKey))
+            .size !== rawPresets.length
         ) {
           throw new Error(
             'Managed application returned invalid model presets.',
