@@ -124,6 +124,7 @@ describe('built-in Codex', () => {
     const listAgents = vi.fn().mockResolvedValue({ agents: [agent('codex')] });
     createThreadsHttpApi.mockReturnValue({ listAgents });
     const api = { ...sessionApi(), mention, mentionCodex };
+    api.codexAvailable = async () => ({ available: true });
     mount({
       enabled: true,
       localCodexAvailable: false,
@@ -142,6 +143,11 @@ describe('built-in Codex', () => {
     expect(mention).toHaveBeenCalled();
     expect(mentionCodex).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
+    const metadata = { sessionId: 'chat', cwd: '/repo' };
+    latestEntry.submit('@codex hi', undefined, undefined, undefined, {
+      codexTags: [{ id: 'builtin:codex', metadata }],
+    });
+    expect(onError).toHaveBeenCalledWith('collab.codex.invalid');
   });
 
   it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {

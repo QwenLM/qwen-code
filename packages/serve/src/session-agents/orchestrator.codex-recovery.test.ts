@@ -13,6 +13,7 @@ import type { WorkspaceAgent } from '@qwen-code/qwen-code-core/agents/workspace-
 import type {
   AgentAdapterTurnInput,
   AgentAdapterTurnResult,
+  SessionAgentRun,
   SessionSquad,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import type { ConversationRecordLike } from '@qwen-code/qwen-code-core/agents/session-agents/conversation-delta.js';
@@ -40,6 +41,16 @@ const remote: WorkspaceAgent = {
   createdAt: 1,
   execution: { mode: 'managed-host', hostIds: ['h1'], provider: 'claude' },
 };
+const lease = (
+  over: Partial<NonNullable<SessionAgentRun['lease']>> = {},
+): NonNullable<SessionAgentRun['lease']> => ({
+  hostId: 'h1',
+  leaseId: 'L1',
+  attempt: 1,
+  expiresAt: 1_234_567_890,
+  lastSequence: 1,
+  ...over,
+});
 
 class FakeBridge {
   records: ConversationRecordLike[] = [];
@@ -244,13 +255,7 @@ it('preserves remote runs and leases while collaboration is off, then adopts the
         createdAt: 2,
         startedAt: 3,
         attempts: 1,
-        lease: {
-          hostId: 'h1',
-          leaseId: 'L1',
-          attempt: 1,
-          expiresAt: 1_234_567_890,
-          lastSequence: 4,
-        },
+        lease: lease({ lastSequence: 4 }),
       },
     );
   });
@@ -265,13 +270,7 @@ it('preserves remote runs and leases while collaboration is off, then adopts the
     {
       id: 'sr_remote_running',
       status: 'running',
-      lease: {
-        hostId: 'h1',
-        leaseId: 'L1',
-        attempt: 1,
-        expiresAt: 1_234_567_890,
-        lastSequence: 4,
-      },
+      lease: lease({ lastSequence: 4 }),
     },
   ]);
   expect(await orchestrator.liveRuns()).toEqual([]);
@@ -322,13 +321,7 @@ it('keeps remote runs while recovering only Codex when collaboration is off', as
         createdAt: 5,
         startedAt: 6,
         attempts: 1,
-        lease: {
-          hostId: 'h1',
-          leaseId: 'L2',
-          attempt: 1,
-          expiresAt: 1_234_567_890,
-          lastSequence: 7,
-        },
+        lease: lease({ leaseId: 'L2', lastSequence: 7 }),
       },
     );
   });
@@ -396,13 +389,7 @@ it('cancels a preserved remote run as the first request after collaboration retu
       createdAt: 1,
       startedAt: 2,
       attempts: 1,
-      lease: {
-        hostId: 'h1',
-        leaseId: 'L1',
-        attempt: 1,
-        expiresAt: 1_234_567_890,
-        lastSequence: 1,
-      },
+      lease: lease(),
     });
   });
   const { orchestrator } = harness({
@@ -436,13 +423,7 @@ it('stops preserved remote runs as the first request after collaboration returns
         createdAt: 2,
         startedAt: 3,
         attempts: 1,
-        lease: {
-          hostId: 'h1',
-          leaseId: 'L1',
-          attempt: 1,
-          expiresAt: 1_234_567_890,
-          lastSequence: 1,
-        },
+        lease: lease(),
       },
     );
   });
@@ -481,13 +462,7 @@ it('keeps remote runs when collaboration turns off during the startup scan', asy
         createdAt: 2,
         startedAt: 3,
         attempts: 1,
-        lease: {
-          hostId: 'h1',
-          leaseId: 'L9',
-          attempt: 1,
-          expiresAt: 1_234_567_890,
-          lastSequence: 2,
-        },
+        lease: lease({ leaseId: 'L9', lastSequence: 2 }),
       },
     );
   });
@@ -509,13 +484,7 @@ it('keeps remote runs when collaboration turns off during the startup scan', asy
   );
   expect(file.runs.find((run) => run.id === 'sr_scan_running')).toMatchObject({
     status: 'running',
-    lease: {
-      hostId: 'h1',
-      leaseId: 'L9',
-      attempt: 1,
-      expiresAt: 1_234_567_890,
-      lastSequence: 2,
-    },
+    lease: lease({ leaseId: 'L9', lastSequence: 2 }),
   });
   expect(await orchestrator.liveRuns()).toEqual([]);
 
@@ -563,13 +532,7 @@ it('keeps a waiting squad intact when Codex finishes while collaboration is off'
       createdAt: 1,
       startedAt: 2,
       attempts: 1,
-      lease: {
-        hostId: 'h1',
-        leaseId: 'L1',
-        attempt: 1,
-        expiresAt: 1_234_567_890,
-        lastSequence: 1,
-      },
+      lease: lease(),
     });
   });
   const { orchestrator, turns } = harness({
@@ -640,13 +603,7 @@ it('propagates collaboration recovery failures and retries after the lock clears
         createdAt: 2,
         startedAt: 3,
         attempts: 1,
-        lease: {
-          hostId: 'h1',
-          leaseId: 'LL',
-          attempt: 1,
-          expiresAt: 1_234_567_890,
-          lastSequence: 1,
-        },
+        lease: lease({ leaseId: 'LL' }),
       },
     );
   });
@@ -711,13 +668,7 @@ it('adopts preserved runs missing from the first startup scan after a roster rea
         createdAt: 2,
         startedAt: 3,
         attempts: 1,
-        lease: {
-          hostId: 'h1',
-          leaseId: 'LS',
-          attempt: 1,
-          expiresAt: 1_234_567_890,
-          lastSequence: 1,
-        },
+        lease: lease({ leaseId: 'LS' }),
       },
     );
   });
@@ -839,13 +790,7 @@ it('keeps recovery pending while a session file is unreadable, then adopts and a
       createdAt: 1,
       startedAt: 2,
       attempts: 1,
-      lease: {
-        hostId: 'h1',
-        leaseId: 'LU',
-        attempt: 1,
-        expiresAt: 1_234_567_890,
-        lastSequence: 1,
-      },
+      lease: lease({ leaseId: 'LU' }),
     });
   });
   await updateSessionAgents(projectRoot, OTHER_SESSION, (file) => {

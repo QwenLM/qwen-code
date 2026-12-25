@@ -774,6 +774,7 @@ it('flushes paused wakes after a quick off/on without a teardown tick', async ()
   await waitRun(first.aliceRunId);
   expect(first.turns).toHaveLength(2);
   first.control.collaboration = true;
+  expect(first.orchestrator.hasPendingCollaborationRecovery()).toBe(true);
   await first.orchestrator.ready();
   await vi.waitFor(() => expect(first.turns).toHaveLength(3));
   await new Promise((resolve) => setTimeout(resolve, 100));

@@ -8,6 +8,7 @@ import {
   parseUserMessageContentSafely,
   splitComposerTagContentByAnnotations,
 } from './composerTag';
+import { normalizeDraftTags } from '../hooks/composer-codex-tags';
 
 function referenceAnnotation(
   content: string,
@@ -794,5 +795,25 @@ describe('composer tag input annotations', () => {
       },
       { type: 'text', text: ' @two' },
     ]);
+  });
+});
+
+describe('normalizeDraftTags', () => {
+  it('keeps only file and builtin Codex tags', () => {
+    const file = { id: 'file:a', kind: 'file', serialized: '@a' };
+    const codex = { id: 'builtin:codex', serialized: '@codex' };
+    const unknown = { id: 'unknown', serialized: '@unknown' };
+    expect(
+      normalizeDraftTags({
+        tags: [file, codex, unknown],
+        inlineTags: [
+          { start: 0, end: 2, tag: codex },
+          { start: 3, end: 11, tag: unknown },
+        ],
+      }),
+    ).toEqual({
+      tags: [file, codex],
+      inlineTags: [{ start: 0, end: 2, tag: codex }],
+    });
   });
 });

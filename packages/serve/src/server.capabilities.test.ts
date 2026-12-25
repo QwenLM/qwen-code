@@ -1083,6 +1083,11 @@ describe('createServeApp', () => {
         localCodex: true,
       });
       expect(capabilities.body.workspaces[0].codexDiagnostics).toBeUndefined();
+      runtime.trusted = false;
+      const untrusted = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(untrusted.body.workspaces[0]).not.toHaveProperty('localCodex');
     });
 
     it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
