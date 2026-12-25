@@ -70,24 +70,22 @@ describe('package asset scripts', () => {
   it('copies the manifest and service worker into the published shell', () => {
     const rootDir = createFixtureRoot();
     stubConsole();
-    writeFile(rootDir, 'packages/web-shell/dist/index.html', '<!doctype html>');
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/assets/index-abc.js',
-      'export {};',
-    );
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/manifest.webmanifest',
-      '{"name":"Qwen Code"}',
-    );
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/sw.js',
-      'self.addEventListener("fetch", () => {});',
-    );
+    const files = [
+      ['index.html', '<!doctype html>'],
+      ['index.html.br', 'br-html'],
+      ['index.html.gz', 'gz-html'],
+      ['assets/index-abc.js', 'export {};'],
+      ['manifest.webmanifest', '{"name":"Qwen Code"}'],
+      ['manifest.webmanifest.gz', 'gz-manifest'],
+      ['sw.js', 'self.addEventListener("fetch", () => {});'],
+      ['sw.js.br', 'br-sw'],
+      ['sw.js.gz', 'gz-sw'],
+    ];
+    for (const [file, content] of files) {
+      writeFile(rootDir, `packages/web-shell/dist/${file}`, content);
+    }
     copyBundleAssets({ root: rootDir });
-    for (const file of ['manifest.webmanifest', 'sw.js']) {
+    for (const [file] of files) {
       expect(
         readFileSync(path.join(rootDir, 'dist/web-shell', file), 'utf8'),
       ).toBe(
@@ -97,6 +95,9 @@ describe('package asset scripts', () => {
         ),
       );
     }
+    expect(
+      existsSync(path.join(rootDir, 'dist/web-shell/manifest.webmanifest.br')),
+    ).toBe(false);
   });
 
   it('warns and skips a missing service worker from a stale shell build', () => {
@@ -113,6 +114,7 @@ describe('package asset scripts', () => {
       'packages/web-shell/dist/manifest.webmanifest',
       '{"name":"Qwen Code"}',
     );
+    writeFile(rootDir, 'packages/web-shell/dist/sw.js.br', 'orphan-br');
 
     expect(() => copyBundleAssets({ root: rootDir })).not.toThrow();
 
@@ -123,6 +125,9 @@ describe('package asset scripts', () => {
       ),
     ).toBe('{"name":"Qwen Code"}');
     expect(existsSync(path.join(rootDir, 'dist/web-shell/sw.js'))).toBe(false);
+    expect(existsSync(path.join(rootDir, 'dist/web-shell/sw.js.br'))).toBe(
+      false,
+    );
     expect(
       console.warn.mock.calls
         .map(([message]) => String(message))
@@ -656,6 +661,29 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
+  it('retains Web Shell .br companions when preparing the npm package', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    for (const file of [
+      'dist/web-shell/index.html.br',
+      'dist/web-shell/sw.js.br',
+      'dist/web-shell/assets/index-abc12345.js.br',
+    ]) {
+      writeFile(rootDir, file, 'br-companion');
+    }
+    stubConsole();
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    for (const file of [
+      'dist/web-shell/index.html.br',
+      'dist/web-shell/sw.js.br',
+      'dist/web-shell/assets/index-abc12345.js.br',
+    ]) {
+      expect(existsSync(path.join(rootDir, file))).toBe(true);
+    }
+  });
+
   it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
@@ -775,6 +803,20 @@ describe('package asset scripts', () => {
       ).toBe(true);
     },
   );
+
+  it("copies the sandbox profiles beside serve's compiled modules", () => {
+    const rootDir = createFixtureRoot();
+    const serveDir = path.join(rootDir, 'packages', 'serve');
+    const profile = 'sandbox-macos-permissive-open.sb';
+    writeFile(rootDir, `packages/serve/src/${profile}`, profile);
+    writeFile(rootDir, 'packages/serve/src/support/i18n/locales/en.js', 'en');
+    stubConsole();
+    copyFiles({ root: serveDir });
+    expect(readFileSync(path.join(serveDir, 'dist', profile), 'utf8')).toBe(
+      profile,
+    );
+    expect(existsSync(path.join(serveDir, 'dist', 'src'))).toBe(false);
+  });
 
   it('copies bundled skill references to both CLI and core distributions', () => {
     const rootDir = createFixtureRoot();
@@ -2500,12 +2542,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 161 MiB default unpacked size budget', () => {
+  it('enforces a 164 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 160 * 1024 * 1024);
+    truncateSync(largeFile, 163 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2515,7 +2557,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 161 * 1024 * 1024);
+    truncateSync(largeFile, 164 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2523,7 +2565,36 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 171966464 bytes/,
+    );
+  });
+
+  it('enforces a 180 MiB default unpacked size budget for host-runtime builds', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/chunks/large.bin', '');
+    const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
+    truncateSync(largeFile, 179 * 1024 * 1024);
+    stubConsole();
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).not.toThrow();
+
+    truncateSync(largeFile, 180 * 1024 * 1024);
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).toThrow(
+      /Prepared package unpacked size \d+ bytes exceeds 188743680 bytes/,
     );
   });
 

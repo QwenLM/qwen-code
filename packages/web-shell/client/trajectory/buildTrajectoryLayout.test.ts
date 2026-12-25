@@ -63,6 +63,48 @@ function windowOf(rows: TrajectoryRow[]): Trajectory {
 }
 
 describe('trajectory layout', () => {
+  it('does not mark a child as unresolved when its parent tool exists without a main request row', () => {
+    const parentTool: TrajectoryToolRow = {
+      ...tool('parent_tool', 'call_parent'),
+      requestIndex: undefined,
+    };
+    const childRequest: TrajectoryRequestRow = {
+      ...request('child_req'),
+      requestIndex: undefined,
+      depth: 1,
+      status: 'ok',
+      parentToolCallId: 'call_parent',
+    };
+    const childTool: TrajectoryToolRow = {
+      ...tool('child_tool', 'child_call'),
+      requestIndex: undefined,
+      depth: 1,
+      block: {
+        ...tool('child_tool', 'child_call').block,
+        parentToolCallId: 'call_parent',
+      },
+    };
+    const rows = [parentTool, childRequest, childTool];
+    const trajectory: Trajectory = {
+      rows,
+      rowIndexByKey: new Map(rows.map((row, i) => [row.key, i])),
+      turns: [
+        {
+          index: 1,
+          rowKeys: rows.map((row) => row.key),
+          requestCount: 0,
+          toolCount: 2,
+          requestMs: 0,
+          partial: true,
+        },
+      ],
+    };
+    const layout = buildTrajectoryLayout(trajectory);
+    expect(layout.unresolvedParents.size).toBe(0);
+    expect(layout.ancestors.get(childRequest.key)).toEqual(['turn:ordinal:1']);
+    expect(layout.ancestors.get(childTool.key)).toEqual(['turn:ordinal:1']);
+  });
+
   it('folds nested subagents into their main request through recorded tool parents', () => {
     const spawn = (callId: string, parent?: string): TrajectoryEntry => ({
       kind: 'block',

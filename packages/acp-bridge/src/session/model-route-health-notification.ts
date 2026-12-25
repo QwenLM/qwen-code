@@ -7,8 +7,7 @@
 import { sanitizeModelFailureReason } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 
-export const MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD =
-  'qwen/notify/daemon/model-route-health' as const;
+export { MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 export function parseModelRouteHealthNotification(
   raw: unknown,
@@ -64,6 +63,16 @@ export function parseModelRouteHealthNotification(
   const ttftMs = readOptNonNeg(params['ttftMs']);
   const generationMs = readOptNonNeg(params['generationMs']);
   const outputTokens = readOptNonNeg(params['outputTokens']);
+  const rawPromptTokens = readOptNonNeg(params['promptTokens']);
+  const promptTokens =
+    rawPromptTokens !== undefined ? Math.floor(rawPromptTokens) : undefined;
+  const rawCachedTokens = readOptNonNeg(params['cachedTokens']);
+  const normalizedCachedTokens =
+    rawCachedTokens !== undefined ? Math.floor(rawCachedTokens) : undefined;
+  const cachedTokens =
+    normalizedCachedTokens !== undefined && promptTokens !== undefined
+      ? Math.min(normalizedCachedTokens, promptTokens)
+      : normalizedCachedTokens;
   const rawStatus = params['statusCode'];
   const statusCode =
     typeof rawStatus === 'number' &&
@@ -97,6 +106,8 @@ export function parseModelRouteHealthNotification(
     ...(ttftMs !== undefined ? { ttftMs } : {}),
     ...(generationMs !== undefined ? { generationMs } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     ...(statusCode !== undefined ? { statusCode } : {}),
     ...(failureReason !== undefined ? { failureReason } : {}),
     ...(errorType ? { errorType } : {}),

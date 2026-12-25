@@ -136,7 +136,8 @@ final class AgentExecutionOperations {
         request.put("expectedCompactionRevision", expectedCompactionRevision);
         var model = sessionQueries.findModelSelections(tenantId, List.of(sessionId)).get(sessionId);
         if (model != null && model.modelId() != null) {
-            request.put("modelSelection", Map.of("modelId", model.modelId(), "revision", model.revision()));
+            request.put("modelSelection", ManagedSessionModelConfigs.selectionPayload(
+                    model.modelId(), model.revision(), model.reasoningEffort()));
         }
         jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind,"
                 + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"

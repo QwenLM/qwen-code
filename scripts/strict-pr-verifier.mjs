@@ -57,10 +57,6 @@ const SERVE_MODULES_TESTED_IN_CLI = new Set([
   'commands/autofix-pr/fix.ts',
   'commands/autofix-pr/refusal.ts',
   'commands/autofix-pr/schedule.ts',
-  'commands/channel/channel-cwd.ts',
-  'commands/channel/channel-registry.ts',
-  'commands/channel/config-utils.ts',
-  'commands/channel/observed-contact-store.ts',
   'config/config.ts',
   'services/web-shell-brand.ts',
 ]);
@@ -71,6 +67,7 @@ const MOVED_AUTOFIX_RE =
 
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
+  'packages/acp-protocol',
   'packages/settings',
   'packages/sdk-protocol',
   'packages/core',
@@ -298,9 +295,10 @@ export function classifyChangedFiles(checkout, changedFiles) {
       touchesManagedJava = true;
     }
     if (
-      relPath.startsWith('packages/cli/src/serve/') ||
+      (relPath.startsWith('packages/serve/src/') &&
+        !relPath.startsWith('packages/serve/src/support/')) ||
       relPath.startsWith('packages/serve/src/support/serve/stat-cache-utils') ||
-      relPath === 'packages/cli/src/commands/serve.ts'
+      relPath === 'packages/serve/src/support/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }
@@ -706,7 +704,7 @@ async function withScratchEnv(fn) {
   }
 }
 
-function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
+export function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
   if (!scratchEnv?.HOME) {
     throw new Error('Scratch HOME is required for package commands.');
   }
@@ -723,7 +721,7 @@ function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
   if (pkgRel === 'packages/web-shell') {
     opts.push('--no-experimental-webstorage');
   }
-  if (pkgRel === 'packages/cli') {
+  if (pkgRel === 'packages/cli' || pkgRel === 'packages/serve') {
     opts.push('--max-old-space-size=6144');
   }
   if (opts.length > 0) {

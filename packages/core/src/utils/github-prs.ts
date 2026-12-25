@@ -25,6 +25,7 @@ import type {
   SessionPrCommentActivity,
   SessionPrMergeStateStatus,
   SessionPrState,
+  SessionPrUnresolvedReviewThreadAuthor,
   SessionPrVerification,
 } from '../services/session-pr-service.js';
 import {
@@ -37,6 +38,10 @@ import {
   type HeadPullRequestsSnapshot,
   type PullRequestHeadMatch,
 } from './github-prs-head.js';
+import {
+  extractOpinionatedReviewLogins,
+  summarizeUnresolvedReviewThreads,
+} from './github-prs-review-attribution.js';
 
 export {
   matchesPrHeadSpec,
@@ -509,7 +514,7 @@ export const MAX_PR_LIST_SEARCH_LENGTH = 256;
 export type GitHubPullRequestListState = 'open' | 'closed' | 'merged' | 'all';
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,headRefOid,mergeable,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
 const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
@@ -538,6 +543,8 @@ export interface GitHubPullRequest {
    * when gh reports none (a deleted base, or a field set that predates it).
    */
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -1098,6 +1105,8 @@ interface GhPrListEntry {
   author?: { login?: string } | null;
   headRefName?: string;
   baseRefName?: string;
+  headRefOid?: string;
+  mergeable?: unknown;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -1122,6 +1131,20 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
       state = entry.isDraft ? 'draft' : 'open';
       break;
   }
+  const headSha =
+    typeof entry.headRefOid === 'string' && entry.headRefOid.trim() !== ''
+      ? entry.headRefOid.trim()
+      : undefined;
+  const rawMergeable =
+    typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
+  const mergeable: GitHubPullRequest['mergeable'] =
+    rawMergeable === 'MERGEABLE'
+      ? 'mergeable'
+      : rawMergeable === 'CONFLICTING'
+        ? 'conflicting'
+        : rawMergeable === 'UNKNOWN'
+          ? 'unknown'
+          : undefined;
   return {
     number: entry.number,
     title: entry.title ?? '',
@@ -1129,6 +1152,8 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
     ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(mergeable ? { mergeable } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -3800,15 +3825,27 @@ export async function fetchGitHubPullRequestWatchFingerprintsBatch(
 
 // ── PR changed files ───────────────────────────────────────
 
-const GH_PR_FILES_FIELDS = 'files,additions,deletions,headRefOid,changedFiles';
+const GH_PR_FILES_FIELDS =
+  'files,additions,deletions,headRefOid,changedFiles,id,url';
 
 /** Upper bound on the per-file rows a PR files result reports. */
 export const GITHUB_PR_FILES_MAX = 300;
+
+export type GitHubPullRequestFileViewedState =
+  | 'VIEWED'
+  | 'UNVIEWED'
+  | 'DISMISSED';
+
+export type GitHubPullRequestViewedStateStatus =
+  | 'available'
+  | 'partial'
+  | 'unavailable';
 
 export interface GitHubPullRequestFile {
   path: string;
   additions: number;
   deletions: number;
+  viewedState?: GitHubPullRequestFileViewedState;
 }
 
 export interface GitHubPullRequestFiles {
@@ -3825,6 +3862,12 @@ export interface GitHubPullRequestFiles {
   deletions: number;
   /** `headRefOid`: the PR head commit, used to scope commit fallback. */
   headSha: string;
+  /** GraphQL PR node ID (e.g. `PR_kwDO...`) when returned by GitHub. */
+  prNodeId?: string;
+  /** Canonical PR web URL when returned by `gh pr view`; internal helper for viewed-state lookup. */
+  prUrl?: string;
+  /** Authoritative read status for per-file `viewedState`. */
+  viewedStateStatus?: GitHubPullRequestViewedStateStatus;
 }
 
 export type FetchGitHubPullRequestFilesResult =
@@ -3869,6 +3912,8 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
     deletions?: unknown;
     headRefOid?: unknown;
     changedFiles?: unknown;
+    id?: unknown;
+    url?: unknown;
   };
   if (!Array.isArray(entry.files)) {
     throw new Error('unexpected gh output: expected a files array');
@@ -3900,12 +3945,26 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
     typeof entry.changedFiles === 'number'
       ? nonNegativeNumber(entry.changedFiles)
       : all.length;
+  const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+  let hasUnsafeIdChar = false;
+  for (let i = 0; i < rawId.length; i += 1) {
+    const code = rawId.charCodeAt(i);
+    if (code <= 32 || code === 127) {
+      hasUnsafeIdChar = true;
+      break;
+    }
+  }
+  const prNodeId = rawId.length > 0 && !hasUnsafeIdChar ? rawId : undefined;
+  const prUrl =
+    typeof entry.url === 'string' ? pullRequestViewUrl(entry.url) : undefined;
   return {
     files,
     hiddenCount: Math.max(0, totalCount - files.length),
     additions,
     deletions,
     headSha: typeof entry.headRefOid === 'string' ? entry.headRefOid : '',
+    ...(prNodeId !== undefined ? { prNodeId } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
   };
 }
 
@@ -3981,9 +4040,10 @@ export async function fetchGitHubPullRequestFiles(
 // (including sandboxed verification comments), `reviews(last: 20)` with
 // `comments(last: 10)` covers recent submitted reviews and inline comments,
 // `reviewThreads(last: 100)` with each thread's first comment review state
-// counts unresolved submitted inline threads, and
-// `latestOpinionatedReviews(last: 20)` reads active approver logins (~455 max
-// GraphQL nodes instead of 10,100). Raw comment bodies are processed in memory
+// and author counts unresolved submitted inline threads, and
+// `latestOpinionatedReviews(last: 20)` reads active approving and
+// changes-requested reviewer logins (~555 max GraphQL nodes instead of
+// 10,100). Raw comment bodies are processed in memory
 // only — never returned verbatim — to derive a bounded sanitized `excerpt` for
 // the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
@@ -4010,7 +4070,10 @@ const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
         nodes {
           isResolved
           comments(first: 1) {
-            nodes { pullRequestReview { state } }
+            nodes {
+              author { login }
+              pullRequestReview { state }
+            }
           }
         }
       }`;
@@ -4042,12 +4105,16 @@ export interface GitHubPullRequestCommentActivity {
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
-  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  /** True whenever earlier review threads exist outside the window, so the count is a lower bound (possibly 0). */
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
+  /** Unresolved submitted inline review threads grouped by initiating author (count descending, then login). */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
   /** Active approving reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
   approvedBy?: string[];
+  /** Active changes-requested reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
+  changesRequestedBy?: string[];
 }
 
 export type FetchGitHubPullRequestCommentActivityResult =
@@ -4169,6 +4236,9 @@ function parseGhPrCommentActivityRecord(
   let unresolvedReviewThreads: number | undefined;
   let unresolvedReviewThreadsTruncated: true | undefined;
   let reviewThreadsHasPreviousPage: true | undefined;
+  let unresolvedReviewThreadAuthors:
+    | SessionPrUnresolvedReviewThreadAuthor[]
+    | undefined;
   if (
     threadsContainer !== null &&
     typeof threadsContainer === 'object' &&
@@ -4176,27 +4246,9 @@ function parseGhPrCommentActivityRecord(
   ) {
     const rawThreads = (threadsContainer as Record<string, unknown>)['nodes'];
     if (Array.isArray(rawThreads)) {
-      let count = 0;
-      for (const thread of rawThreads) {
-        if (thread === null || typeof thread !== 'object') continue;
-        const threadRecord = thread as Record<string, unknown>;
-        if (threadRecord['isResolved'] !== false) continue;
-        const firstComment = commentNodes(threadRecord['comments'])[0];
-        if (firstComment !== null && typeof firstComment === 'object') {
-          const reviewNode = (firstComment as Record<string, unknown>)[
-            'pullRequestReview'
-          ];
-          if (
-            reviewNode !== null &&
-            typeof reviewNode === 'object' &&
-            (reviewNode as Record<string, unknown>)['state'] === 'PENDING'
-          ) {
-            continue;
-          }
-        }
-        count += 1;
-      }
-      unresolvedReviewThreads = count;
+      const summary = summarizeUnresolvedReviewThreads(rawThreads);
+      unresolvedReviewThreads = summary.unresolvedReviewThreads;
+      unresolvedReviewThreadAuthors = summary.unresolvedReviewThreadAuthors;
       const pageInfo = (threadsContainer as Record<string, unknown>)[
         'pageInfo'
       ];
@@ -4206,15 +4258,14 @@ function parseGhPrCommentActivityRecord(
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
         reviewThreadsHasPreviousPage = true;
-        if (count > 0) {
-          unresolvedReviewThreadsTruncated = true;
-        }
+        unresolvedReviewThreadsTruncated = true;
       }
     }
   }
 
   const latestOpinionatedContainer = record['latestOpinionatedReviews'];
   let approvedBy: string[] | undefined;
+  let changesRequestedBy: string[] | undefined;
   if (
     latestOpinionatedContainer !== null &&
     typeof latestOpinionatedContainer === 'object' &&
@@ -4224,48 +4275,11 @@ function parseGhPrCommentActivityRecord(
       latestOpinionatedContainer as Record<string, unknown>
     )['nodes'];
     if (Array.isArray(rawOpinionated)) {
-      const byLoginKey = new Map<
-        string,
-        { login: string; submittedAtMs: number }
-      >();
-      for (const review of rawOpinionated) {
-        if (review === null || typeof review !== 'object') continue;
-        const reviewRecord = review as Record<string, unknown>;
-        if (reviewRecord['state'] !== 'APPROVED') continue;
-        const authorNode = reviewRecord['author'];
-        const rawLogin =
-          authorNode !== null && typeof authorNode === 'object'
-            ? (authorNode as Record<string, unknown>)['login']
-            : undefined;
-        if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
-          continue;
-        }
-        const login = sanitizeBoundedText(rawLogin, 100);
-        if (login.length === 0) {
-          continue;
-        }
-        const loginKey = login.toLowerCase();
-        const rawSubmittedAt = reviewRecord['submittedAt'];
-        const parsedMs =
-          typeof rawSubmittedAt === 'string' && rawSubmittedAt.length <= 64
-            ? Date.parse(rawSubmittedAt)
-            : Number.NaN;
-        const submittedAtMs = Number.isFinite(parsedMs)
-          ? parsedMs
-          : Number.NEGATIVE_INFINITY;
-        const existing = byLoginKey.get(loginKey);
-        if (!existing || submittedAtMs >= existing.submittedAtMs) {
-          byLoginKey.set(loginKey, { login, submittedAtMs });
-        }
-      }
-      approvedBy = [...byLoginKey.entries()]
-        .sort(([leftKey, left], [rightKey, right]) => {
-          if (left.submittedAtMs !== right.submittedAtMs) {
-            return right.submittedAtMs > left.submittedAtMs ? 1 : -1;
-          }
-          return leftKey.localeCompare(rightKey);
-        })
-        .map(([, entry]) => entry.login);
+      approvedBy = extractOpinionatedReviewLogins(rawOpinionated, 'APPROVED');
+      changesRequestedBy = extractOpinionatedReviewLogins(
+        rawOpinionated,
+        'CHANGES_REQUESTED',
+      );
     }
   }
 
@@ -4291,7 +4305,11 @@ function parseGhPrCommentActivityRecord(
     ...(reviewThreadsHasPreviousPage
       ? { reviewThreadsHasPreviousPage: true }
       : {}),
+    ...(unresolvedReviewThreadAuthors !== undefined
+      ? { unresolvedReviewThreadAuthors }
+      : {}),
     ...(approvedBy !== undefined ? { approvedBy } : {}),
+    ...(changesRequestedBy !== undefined ? { changesRequestedBy } : {}),
   };
 }
 

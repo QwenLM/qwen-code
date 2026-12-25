@@ -52,7 +52,7 @@ const botLoginExpression = `(vars.REVIEW_BOT_LOGIN || '${botLogin}')`;
 const supersedeKillDirPrefix =
   workflow.match(/SUPERSEDE_KILL_DIR="[^\n]*?\/tmp\}\/([^."]+)\.XXXXXX/)?.[1] ??
   '';
-const forgedKillDirGlob = `"\${RUNNER_TEMP}"/qwen-review-supersede-kill.*`;
+const supersedeKillDirGlob = `"\${RUNNER_TEMP}"/qwen-review-supersede-kill.*`;
 
 // Capability probe, not a platform check: the FIFO wedge tests need
 // mkfifo(1). vitest.config excludes win32 only, so the merge_group/schedule
@@ -382,6 +382,8 @@ describe('qwen pr review runner routing', () => {
       'OPENAI_PROXY_PORT',
       'PROXY_TOKEN',
       'FORK_OPENAI_API_KEY',
+      'FORK_HOST_PROXY_TOKEN',
+      'FORK_HOST_PROXY_URL',
       'UPSTREAM_API_KEY',
       'SECURITY_GITHUB_TOKEN',
       'GITHUB_TOKEN',
@@ -398,13 +400,13 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).not.toContain('docker inspect');
     expect(review.run).toContain('-u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN');
     expect(review.run).toContain('if [ "$FORK_LIFECYCLE_REVIEW" = \'true\' ]');
-    // The loopback proxy keeps the literal loopback NO_PROXY. The ambient one
-    // already carries the model host (configure_qwen_network appends it), so
-    // inheriting it would send the proxy's upstream fetch direct and skip the
-    // runner's egress proxy on hosts that need one.
-    expect(review.run).toContain(
-      'NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \\',
-    );
+    for (const line of [
+      'RUNNER_NO_PROXY="${NO_PROXY:-${no_proxy:-}}"',
+      'proxy_no_proxy="${RUNNER_NO_PROXY:+${RUNNER_NO_PROXY},}127.0.0.1,localhost"',
+      'NO_PROXY="$proxy_no_proxy" no_proxy="$proxy_no_proxy" \\',
+    ]) {
+      expect(review.run).toContain(line);
+    }
     expect(agentLaunch).toContain(
       'QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}',
     );
@@ -438,11 +440,56 @@ describe('qwen pr review runner routing', () => {
       'ACTIONS_ID_TOKEN_REQUEST_URL',
       'ACTIONS_RUNTIME_TOKEN',
       'ACTIONS_RUNTIME_URL',
+      'FORK_HOST_PROXY_TOKEN',
+      'FORK_HOST_PROXY_URL',
       'GITHUB_TOKEN',
       'REVIEW_API_KEY_CANARY',
       'REVIEW_BASE_URL_CANARY',
+      'REVIEW_OPENAI_POOL_ENABLED',
+      'REVIEW_OPENAI_POOL_JSON',
+      'REVIEW_OPENAI_POOL_WEIGHTS',
       'SECURITY_GITHUB_TOKEN',
     ]);
+    expect(review.env.REVIEW_OPENAI_POOL_ENABLED).toBe(
+      '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_ENABLED }}',
+    );
+    expect(review.env.REVIEW_OPENAI_POOL_JSON).toBe(
+      "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}",
+    );
+    expect(review.env.FORK_OPENAI_API_KEY).toBe(
+      "${{ (needs.review-trust.outputs.untrusted == 'true' && (secrets.HZ15_OPENAI_PROXY_TOKEN == '' || vars.QWEN_FORK_OPENAI_PROXY_URL == '')) && secrets.REVIEW_OPENAI_API_KEY || '' }}",
+    );
+    expect(review.env.FORK_HOST_PROXY_TOKEN).toBe(
+      "${{ needs.review-trust.outputs.untrusted == 'true' && secrets.HZ15_OPENAI_PROXY_TOKEN || '' }}",
+    );
+    expect(review.env.FORK_HOST_PROXY_URL).toBe(
+      "${{ needs.review-trust.outputs.untrusted == 'true' && vars.QWEN_FORK_OPENAI_PROXY_URL || '' }}",
+    );
+    expect(review.env.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
+    expect(review.run).toContain('UPSTREAM_POOL_FILE="$proxy_pool"');
+    expect(review.run).toContain('QWEN_PROXY_NONCE="$proxy_nonce"');
+    expect(review.run).toContain('[ "$OPENAI_PROXY_HEALTH" = "$proxy_nonce" ]');
+    expect(review.run).toContain(
+      'OPENAI_PROXY_FORWARD_SEED="$proxy_forward_seed"',
+    );
+    expect(review.run).toContain(
+      'cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs"',
+    );
+    expect(review.run).toContain(
+      '[ "${REVIEW_OPENAI_POOL_ENABLED:-}" = \'true\' ]',
+    );
+    expect(review.run).toContain(
+      '[ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]',
+    );
+    const triageLifecycleSecrets = parse(
+      readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+    ).jobs['pr-lifecycle-review'].secrets;
+    expect(triageLifecycleSecrets.QWEN_OPENAI_POOL_JSON).toBe(
+      '${{ secrets.QWEN_OPENAI_POOL_JSON }}',
+    );
+    expect(triageLifecycleSecrets.HZ15_OPENAI_PROXY_TOKEN).toBe(
+      '${{ secrets.HZ15_OPENAI_PROXY_TOKEN }}',
+    );
     // Only the AGENT_ENV array entries — the launch line's own `env -i` and
     // the step-level exports above it are not the allowlist.
     const forkEnvBlock = agentLaunch.match(/AGENT_ENV=\(([\s\S]*?)\n\s*\)/);
@@ -1064,17 +1111,26 @@ function runScenario(
         '  supersede_after_success) printf "head-b" > "$SUPERSEDE_FILE"; r success false "Reviewed." ;;',
         '  cede_revert_kill) exit 143 ;;',
         // The FF-departure shape of a supersede-then-revert: attempt 1
-        // waits for the watcher's cede (the SUPERSEDE_FILE write) and then
-        // dies as killed — the watcher's local kill record is the only
-        // departure witness, since a normal push emits no force-push event.
-        '  cede_revert_ff_kill) if [ "$n" -eq 1 ]; then i=0; until [ -f "$SUPERSEDE_FILE" ] || [ "$i" -ge 400 ]; do /bin/sleep 0.05; i=$((i+1)); done; exit 143; else r success false "attempt 2 must not run"; fi ;;',
+        // can only exit like a real watcher kill after BOTH signals: the
+        // local kill record is the only departure witness for a normal push.
+        '  cede_revert_ff_kill)',
+        '    if [ "$n" -ne 1 ]; then r success false "attempt 2 must not run"; exit 0; fi',
+        '    for ((i=0; i<400; i++)); do',
+        '      if [ -f "$SUPERSEDE_FILE" ]; then',
+        `        for record in ${supersedeKillDirGlob}/killed; do`,
+        '          if [ -f "$record" ]; then exit 143; fi',
+        '        done',
+        '      fi',
+        '      /bin/sleep 0.05',
+        '    done',
+        '    echo "Timed out waiting for supersede signals"; exit 1 ;;',
         // R4-1 agent-side forgery: the kill dir is never exported, but it
         // is minted under the enumerable RUNNER_TEMP with a fixed prefix —
         // the stub DISCOVERS it by listing (no derivation), plants the kill
         // record plus SUPERSEDE_FILE, and dies non-retryably (a fatal
         // skips the retry reset that clears plants).
         '  supersede_forged_kill_record) for d in ' +
-          forgedKillDirGlob +
+          supersedeKillDirGlob +
           '; do if [ -d "$d" ]; then printf "head-b" > "$d/killed"; fi; done; printf "head-b" > "$SUPERSEDE_FILE"; exit 3 ;;',
         '  retry_watcher_relaunch) if [ "$n" -eq 1 ]; then r success false "[API Error: 503 upstream overloaded]"; else i=0; until [ -f "$SUPERSEDE_FILE" ] || [ "$i" -ge 200 ]; do /bin/sleep 0.05; i=$((i+1)); done; r success false "[API Error: 503 upstream overloaded]"; fi ;;',
         '  retry_clears_stale_signals) if [ "$n" -eq 1 ]; then r success false "[API Error: 503 upstream overloaded]"; else { [ -f "$SUPERSEDE_FILE" ] && echo present || echo absent; } >> "$OBS"; r success false "ok"; fi ;;',
@@ -1174,6 +1230,8 @@ function runScenario(
           // by the shape tests; a replay arms it only by armWatcher opt-in,
           // with the stub environment above.
           AUTO_REVIEW: armWatcher ? 'true' : 'false',
+          // Only this replay's kill record should match the stub's glob.
+          RUNNER_TEMP: dir,
           // The step initializes PROXY_BIN before the retry loop and the
           // agent invocation's decoy GITHUB_PATH/GITHUB_ENV wiring expands
           // it; the extraction starts at OUTCOME='', past the init, so the
@@ -5162,7 +5220,12 @@ describe('checkout self-heal', () => {
     expect(first.with.ref).toBe(
       "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}",
     );
-    expect(first.with['fetch-depth']).toBe(0);
+    expect(first.with['fetch-depth']).toBe(
+      "${{ needs.review-trust.outputs.untrusted == 'true' && 500 || 0 }}",
+    );
+    expect(first.with['fetch-tags']).toBe(
+      "${{ needs.review-trust.outputs.untrusted != 'true' }}",
+    );
   });
 
   it('wipes the whole workspace, hidden entries included', () => {
@@ -6746,7 +6809,7 @@ describe('review supersede salvage (#10110)', () => {
     // still passes without exercising the refusal. Pin the stub glob to the
     // prefix derived from the workflow text so that one-sided edit is red.
     expect(supersedeKillDirPrefix).not.toBe('');
-    expect(forgedKillDirGlob).toBe(
+    expect(supersedeKillDirGlob).toBe(
       `"\${RUNNER_TEMP}"/${supersedeKillDirPrefix}.*`,
     );
   });
@@ -8467,6 +8530,19 @@ describe('review supersede salvage (#10110)', () => {
       const now = new Date(Date.now() + 300000).toISOString();
       const r = runScenario('cede_revert_ff_kill', {
         armWatcher: true,
+        // Widen the gap between the real watcher's two writes, without
+        // changing either write or exposing the kill-dir path to qwen.
+        proxyPlants: {
+          mv: [
+            '#!/bin/bash',
+            'if [ "${3:-}" = "$SUPERSEDE_FILE" ]; then',
+            `  "${realUtilityPath('mv')}" "$@" || exit $?`,
+            '  echo "Delaying watcher kill record"',
+            '  exec /bin/sleep 1',
+            'fi',
+            `exec "${realUtilityPath('mv')}" "$@"`,
+          ].join('\n'),
+        },
         extraEnv: {
           SUPERSEDE_FILE: supersedeFile,
           EXPECTED_HEAD_SHA: 'head-a',
@@ -8477,8 +8553,10 @@ describe('review supersede salvage (#10110)', () => {
           STUB_TIMELINE: `head-x head-a ${now}`,
         },
       });
+      expect(r.raw).toContain('Delaying watcher kill record');
+      expect(r.raw).not.toContain('Timed out waiting for supersede signals');
       expect(r.attempts).toBe(1);
-      expect(r.status).toBe(0);
+      expect(r.status, r.raw).toBe(0);
       expect(r.raw).toContain('Superseded early:');
       expect(r.raw).not.toContain('FAIL ');
     } finally {
@@ -8499,15 +8577,12 @@ describe('review supersede salvage (#10110)', () => {
       // With the live head UNMOVED and the timeline silent the run must
       // fail red — accepted alone, the planted record used to cede
       // green: no review posted, no failure fallback, no replacement run.
-      // RUNNER_TEMP is this test's private dir so the glob finds exactly
-      // this run's minted kill dir.
       const base = {
         SUPERSEDE_FILE: supersedeFile,
         EXPECTED_HEAD_SHA: 'head-a',
         STUB_LIVE_HEAD: 'head-a',
         REPO: 'o/r',
         SLEEP_FAIL_AFTER: '0',
-        RUNNER_TEMP: dir,
       };
       const r = runScenario('supersede_forged_kill_record', {
         armWatcher: true,

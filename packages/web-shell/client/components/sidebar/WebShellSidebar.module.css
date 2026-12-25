@@ -730,6 +730,12 @@
   box-shadow: 0 2px var(--primary);
 }
 
+.sidebar [data-session-drop-active] {
+  background: var(--sidebar-accent);
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+
 .liveWorkspaceHeader {
   display: inline-flex;
   min-width: 0;
@@ -842,14 +848,14 @@ button.livePendingSession:hover {
 
 @media (hover: hover) and (pointer: fine) {
   .projectsHeaderActions,
-  .projectsHeader:has(.projectsHeaderActions) .projectsHeaderToggle svg {
+  .projectsHeader[data-has-actions='true'] .projectsHeaderToggle svg {
     opacity: 0;
     pointer-events: none;
   }
 
   .projectsHeader:hover .projectsHeaderActions,
   .projectsHeader:has(:focus-visible) .projectsHeaderActions,
-  .projectsHeader:has(.projectsHeaderActions):is(:hover, :has(:focus-visible))
+  .projectsHeader[data-has-actions='true']:is(:hover, :focus-within)
     .projectsHeaderToggle
     svg {
     opacity: 1;
@@ -1205,6 +1211,26 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.workingFoldHeader {
+  white-space: nowrap;
+}
+
+.workingFoldHeader:disabled {
+  cursor: default;
+}
+
+.workingFoldHeader .sessionGroupCount {
+  color: var(--muted-foreground);
+}
+
+.workingFoldDot {
+  background: color-mix(
+    in srgb,
+    var(--agent-blue-500, var(--accent-color)) 78%,
+    transparent
+  );
 }
 
 .showAllSessions {
@@ -2100,19 +2126,21 @@ button.livePendingSession:hover {
   justify-content: flex-end;
 }
 
+.sessionMetaSlot {
+  padding-inline-end: 10px;
+}
+
 @supports (selector(:has(*))) {
-  .sessionMetaSlot:not(
-    :has(
-      .sessionLoading,
-      .sessionAttention,
-      .sessionRetryingBadge,
-      .sessionErrorBadge,
-      .sessionContinuation,
-      .sessionGitIcon,
-      .sessionSourceIcon
-    )
+  .sessionMetaSlot:has(
+    .sessionLoading,
+    .sessionAttention,
+    .sessionRetryingBadge,
+    .sessionErrorBadge,
+    .sessionContinuation,
+    .sessionGitIcon,
+    .sessionSourceIcon
   ) {
-    padding-inline-end: 10px;
+    padding-inline-end: 0;
   }
 }
 
@@ -2676,23 +2704,22 @@ button.livePendingSession:hover {
 }
 
 .sidebar[data-action-sheet]
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionText {
   align-self: end;
   line-height: 1.23077;
 }
 
-/* Keep the full PR hit area below the title while raising its label.
-   Limit :has() invalidation to the metadata elements rendered by SessionRowMeta. */
+/* Keep the full PR hit area below the title while raising its label. */
 .sidebar[data-action-sheet]
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > :where(span, time, button, a) {
   margin-block-end: 10px;
 }
 
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > [data-web-shell-pr-badge] {
   margin-block-end: 0;
@@ -2728,7 +2755,7 @@ button.livePendingSession:hover {
 }
 
 .sidebar[data-action-sheet]
-  .detailedRow:not(:has(.sessionTreeToggle))
+  .detailedRow:not([data-has-tree-toggle='true'])
   .sessionBackgroundTag {
   align-self: end;
 }
@@ -2927,11 +2954,14 @@ button.livePendingSession:hover {
     transform: none;
     visibility: visible;
     background: transparent;
+    gap: 2px;
   }
 
   .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
     width: 36px;
-    height: 36px;
+    min-width: 36px;
+    height: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
     flex: 0 0 36px;
   }
 
@@ -3097,13 +3127,16 @@ button.livePendingSession:hover {
   transform: none;
   visibility: visible;
   background: transparent;
+  gap: 2px;
 }
 
 .sidebar.mobileOpen
   .workspaceHeaderActions[data-workspace-actions]
   .workspaceHeaderAction {
   width: 36px;
-  height: 36px;
+  min-width: 36px;
+  height: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
   flex: 0 0 36px;
 }
 
@@ -3361,6 +3394,84 @@ button.livePendingSession:hover {
 .retry {
   width: 100%;
   border-radius: 8px;
+  cursor: pointer;
+}
+
+.sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'],
+.sidebar[data-action-sheet]
+  .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'] {
+  padding-inline-start: 60px;
+}
+
+.sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1']
+  .selectionCircle {
+  inset-inline-start: 36px;
+}
+
+.sessionRow.selectionRow.selectionTreeParentRow,
+.sidebar[data-action-sheet] .sessionRow.selectionRow.selectionTreeParentRow {
+  padding-inline-start: 0;
+  padding-inline-end: 6px;
+  gap: 4px;
+}
+
+.selectionTreeParentToggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 100%;
+  padding-block: 6px;
+  padding-inline-start: 30px;
+  padding-inline-end: 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.selectionTreeParentToggle:focus-visible {
+  outline: 2px solid var(--ws-focus-ring, var(--ws-accent));
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.selectionTreeParentToggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'].selectionTreeParentRow
+  .selectionTreeParentToggle {
+  padding-inline-start: 60px;
+}
+
+.deleteChildrenSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block-start: 10px;
+}
+
+.deleteChildrenOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--web-shell-text-sm, 13px);
+  line-height: 1.4;
+  color: var(--ws-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.deleteChildrenCheckbox {
+  margin-block-start: 2px;
+  flex: 0 0 auto;
+  accent-color: var(--ws-danger, #dc2626);
   cursor: pointer;
 }
 
@@ -3897,8 +4008,7 @@ button.livePendingSession:hover {
   color: var(--foreground);
 }
 
-.archivedRow.archivedCardRow:not(:has(.archivedCardMeta:not(:empty)))
-  .archivedCardTitle {
+.archivedRow.archivedCardRow:not([data-has-meta='true']) .archivedCardTitle {
   grid-column: 1 / 4;
 }
 
@@ -4243,14 +4353,22 @@ button.livePendingSession:hover {
 .moreMenu .footerPrimary:empty,
 .moreMenu .footerVersion > div:empty,
 .moreMenu .moreBridgeSection > div:empty,
-.moreMenu [data-web-shell-more-section='views']:not(:has(button)),
-.moreMenu [data-web-shell-more-section='bridge']:not(:has(button)),
-.moreMenu
-  [data-web-shell-more-section='appearance']:not(
-    :has(button, [data-web-shell-font-scale-switcher])
-  ),
-.moreMenu [data-web-shell-more-section='meta']:not(:has(.version, button)) {
+.moreMenu [data-web-shell-more-section='views'],
+.moreMenu [data-web-shell-more-section='bridge'],
+.moreMenu [data-web-shell-more-section='appearance'],
+.moreMenu [data-web-shell-more-section='meta'] {
   display: none;
+}
+
+.moreMenu [data-web-shell-more-section='views']:has(button),
+.moreMenu [data-web-shell-more-section='bridge']:has(button),
+.moreMenu
+  [data-web-shell-more-section='appearance']:has(
+    button,
+    [data-web-shell-font-scale-switcher]
+  ),
+.moreMenu [data-web-shell-more-section='meta']:has(.version, button) {
+  display: flex;
 }
 
 .moreMenu .footerVersion > div:not(:empty),
@@ -4350,11 +4468,15 @@ button.livePendingSession:hover {
   background: var(--sidebar-border);
 }
 
+.moreMenu:not(.navigationSheet) .moreMenuDivider {
+  display: none;
+}
+
 .moreMenu:not(.navigationSheet)
   .moreMenuDivider:has(
-    + .footer:not(:has(button, .version, [data-web-shell-font-scale-switcher]))
+    + .footer :is(button, .version, [data-web-shell-font-scale-switcher])
   ) {
-  display: none;
+  display: block;
 }
 
 .moreMenu .footerButton[aria-current='page'],
@@ -4509,15 +4631,6 @@ button.livePendingSession:hover {
   border-radius: 8px;
 }
 
-.sidebar.mobileOpen
-  .workspaceHeaderActions[data-workspace-actions]
-  .workspaceHeaderAction {
-  width: var(--sidebar-touch-target);
-  height: var(--sidebar-touch-target);
-  min-width: var(--sidebar-touch-target);
-  min-height: var(--sidebar-touch-target);
-}
-
 .sidebar.mobileOpen .showAllSessions {
   align-self: stretch;
   width: calc(100% - 30px);
@@ -4530,6 +4643,10 @@ button.livePendingSession:hover {
   text-align: start;
   display: flex;
   align-items: center;
+}
+
+.sidebar.mobileOpen .workingFoldHeader {
+  min-height: var(--sidebar-touch-target);
 }
 
 @media (pointer: coarse) {
@@ -4562,13 +4679,6 @@ button.livePendingSession:hover {
     border-radius: 8px;
   }
 
-  .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
-    width: var(--sidebar-touch-target);
-    height: var(--sidebar-touch-target);
-    min-width: var(--sidebar-touch-target);
-    min-height: var(--sidebar-touch-target);
-  }
-
   .showAllSessions {
     align-self: stretch;
     width: calc(100% - 30px);
@@ -4581,5 +4691,9 @@ button.livePendingSession:hover {
     text-align: start;
     display: flex;
     align-items: center;
+  }
+
+  .workingFoldHeader {
+    min-height: var(--sidebar-touch-target);
   }
 }

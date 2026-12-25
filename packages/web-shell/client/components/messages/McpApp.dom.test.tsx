@@ -219,7 +219,17 @@ describe('McpApp host lifetime', () => {
     const text = '界'.repeat(5461) + 'a';
     expect(
       await invoke(
-        { role: 'user', content: [{ type: 'text', text }] },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text,
+              // Only the bundled card may skip the review.
+              _meta: { 'qwen-code/generated-ui-message': true },
+            },
+          ],
+        },
         { signal: new AbortController().signal },
       ),
     ).toEqual({});
@@ -233,6 +243,7 @@ describe('McpApp host lifetime', () => {
     expect(requestMessage.mock.calls[0][0]).not.toHaveProperty(
       'requiredFeature',
     );
+    expect(requestMessage.mock.calls[0][0]).not.toHaveProperty('card');
   });
 
   it('releases settled message requests and aborts pending ones on resource replacement', async () => {
@@ -1443,7 +1454,7 @@ describe('built-in Generated UI admission', () => {
     });
   });
 
-  it('attaches the card values to the owning session composer', async () => {
+  it('attaches the card values to the owning session composer and names the card of its message', async () => {
     const attach = vi.fn();
     const requestMessage = vi.fn().mockResolvedValue({});
     const card = {
@@ -1494,6 +1505,19 @@ describe('built-in Generated UI admission', () => {
       await update({ content: [{ type: 'text', text: 'x'.repeat(17000) }] });
     });
     expect(attach).not.toHaveBeenCalled();
+    // Text the view wrote names its card; any other message is reviewed.
+    const post = (content: Record<string, unknown>) =>
+      appBridgeMocks.last!.onmessage!(
+        { role: 'user', content: [{ type: 'text', text: 'R=1', ...content }] },
+        { signal: new AbortController().signal },
+      );
+    await post({ _meta: { 'qwen-code/generated-ui-message': true } });
+    expect(requestMessage.mock.lastCall![0].card).toEqual({
+      title: 'Bill',
+      documentId: 'g1_doc',
+    });
+    await post({});
+    expect(requestMessage.mock.lastCall![0]).not.toHaveProperty('card');
     // A composer that now belongs to another session never receives it.
     rerender(wrap('other'));
     await act(async () => {
@@ -1595,6 +1619,10 @@ describe('built-in Generated UI admission', () => {
             ?.getAttribute('data-generated-ui-save'),
         ).toBe('saved'),
       );
+      // A working save stays out of sight.
+      expect(
+        container.querySelector('[data-generated-ui-save]')!.className,
+      ).toBe('sr-only');
       await expect(
         request({ method: 'qwen-code/other', params: {} }),
       ).rejects.toThrow();
@@ -1623,6 +1651,7 @@ describe('built-in Generated UI admission', () => {
       read.resolve({ cardId: CARD, revision: 3, value: [1] });
       await expect(loading).rejects.toThrow('Request timed out');
       expect(unavailable).not.toBeNull();
+      expect(unavailable!.closest('.sr-only')).toBeNull();
       await request({
         method: 'qwen-code/generated-ui-state/save',
         params: { value: [2] },

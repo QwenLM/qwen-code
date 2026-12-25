@@ -15,7 +15,7 @@ class CsiFileHistoryProtocolTest {
     @Test
     void sharesEmptyAndInheritedPreimagePinsAndRejectsCrossedEvidence() throws Exception {
         var json = new ObjectMapper();
-        var fixture = json.readTree(VerificationFixtures.moduleRoot().resolve("../cli/src/serve/contracts/managed-csi-file-history-v1.fixtures.json").toFile());
+        var fixture = json.readTree(VerificationFixtures.moduleRoot().resolve("../serve/src/contracts/managed-csi-file-history-v1.fixtures.json").toFile());
         String owner = fixture.path("request").path("identity").path("sessionId").textValue();
         for (var value : fixture.path("valid")) {
             assertDoesNotThrow(() -> CsiFileHistoryProtocol.observation(value.path("observation"), owner));

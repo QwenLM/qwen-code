@@ -44,6 +44,27 @@ const failure = {
 };
 
 describe('Provider display regression', () => {
+  it('shows only the structured external denial reason for a Qoder integration', () => {
+    const code = 'IntegrationExternalAccessDenied';
+    const error = new ModelInferenceError('private transport diagnostics', {
+      code,
+      status: 403,
+      kind: 'auth',
+      phase: 'before_output',
+      qoderApiError: {
+        source: 'qoder_api',
+        code,
+        message: 'Policy denied access',
+      },
+    });
+    expect(resolveErrorPresentation(error, 'qoder').fallbackMessage).toBe(
+      'Policy denied access',
+    );
+    expect(
+      resolveErrorPresentation(error, 'other').fallbackMessage,
+    ).not.toContain('Policy denied access');
+  });
+
   it('keeps a known error code ahead of conflicting diagnostic text', () => {
     const error = new ModelInferenceError('Session blocked', {
       code: '403',

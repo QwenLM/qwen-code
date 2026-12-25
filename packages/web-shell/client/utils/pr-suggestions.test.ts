@@ -64,6 +64,7 @@ describe('derivePrSuggestionPlan', () => {
     };
     expect(derivePrSuggestionPlan(state, false)).toEqual({
       kinds: ['comment'],
+      fixKinds: [],
       reasons: [{ kind: 'comment', author: 'alice' }],
     });
     expect(derivePrSuggestionPlan(state, true).kinds).toEqual([]);
@@ -122,6 +123,7 @@ describe('derivePrSuggestionPlan', () => {
     });
     expect(derivePrSuggestionPlan(failed, false)).toEqual({
       kinds: ['verify', 'analyze', 'deep'],
+      fixKinds: ['verify'],
       reasons: [{ kind: 'verify', status: 'failed', reason: 'blocked' }],
     });
 
@@ -135,6 +137,7 @@ describe('derivePrSuggestionPlan', () => {
     });
     expect(derivePrSuggestionPlan(findings, false)).toEqual({
       kinds: ['verify', 'analyze', 'deep'],
+      fixKinds: ['verify'],
       reasons: [{ kind: 'verify', status: 'findings', reason: 'findings' }],
     });
 
@@ -181,6 +184,7 @@ describe('derivePrSuggestionPlan', () => {
     });
     expect(derivePrSuggestionPlan(procedural, false)).toEqual({
       kinds: ['analyze'],
+      fixKinds: [],
       reasons: [{ kind: 'changes', threads: 0, pendingCi: true }],
     });
 
@@ -227,6 +231,7 @@ describe('derivePrSuggestionPlan', () => {
     });
     expect(derivePrSuggestionPlan(behind, false)).toEqual({
       kinds: ['behind'],
+      fixKinds: [],
       reasons: [{ kind: 'behind' }],
     });
     expect(derivePrSuggestionPlan(behind, true).kinds).toEqual([]);
@@ -253,6 +258,16 @@ describe('derivePrSuggestionPlan', () => {
   it.each([
     ['conflict', attention({ mergeable: 'conflicting' })],
     ['ci', attention({ checks: 'failing', failingChecks: ['Linux build'] })],
+    [
+      'verify',
+      attention({
+        verification: {
+          status: 'failed',
+          headSha: headSha.slice(0, 7),
+          updatedAt: observedAt,
+        },
+      }),
+    ],
     ['review', attention({ unresolvedReviewThreads: 2 })],
     [
       'changes',
@@ -292,4 +307,194 @@ describe('derivePrSuggestionPlan', () => {
       expect(derivePrSuggestionPlan(state, true).kinds).toEqual([]);
     },
   );
+
+  it('preserves ordered deduplicated fixKinds for multi-issue, single-issue, and non-fix plans', () => {
+    const multi = attention({
+      mergeable: 'conflicting',
+      checks: 'failing',
+      failingChecks: ['Linux build'],
+      verification: {
+        status: 'failed',
+        reason: 'blocked',
+        headSha,
+        updatedAt: observedAt,
+      },
+      unresolvedReviewThreads: 3,
+    });
+    expect(derivePrSuggestionPlan(multi, false).fixKinds).toEqual([
+      'conflict',
+      'ci',
+      'verify',
+      'review',
+    ]);
+    expect(derivePrSuggestionPlan(multi, true).fixKinds).toEqual([]);
+
+    const conflictCiChanges = attention({
+      mergeable: 'conflicting',
+      checks: 'failing',
+      reviewDecision: 'changes_requested',
+      unresolvedReviewThreads: 2,
+    });
+    expect(derivePrSuggestionPlan(conflictCiChanges, false).fixKinds).toEqual([
+      'conflict',
+      'ci',
+      'changes',
+    ]);
+
+    const ciAndComment = {
+      ...attention({
+        checks: 'failing',
+        latestComment: {
+          id: 'c2',
+          createdAt: observedAt,
+          author: 'reviewer',
+          excerpt: 'Please add a test',
+        },
+      }),
+      hasNewComment: true,
+    };
+    const ciAndCommentPlan = derivePrSuggestionPlan(ciAndComment, false);
+    expect(ciAndCommentPlan.kinds).toEqual(['all', 'analyze', 'deep']);
+    expect(ciAndCommentPlan.fixKinds).toEqual(['ci']);
+
+    const singleConflict = attention({ mergeable: 'conflicting' });
+    expect(derivePrSuggestionPlan(singleConflict, false).fixKinds).toEqual([
+      'conflict',
+    ]);
+    expect(derivePrSuggestionPlan(attention(), false).fixKinds).toEqual([]);
+  });
+
+  it('surfaces watch needs-human and abandoned-fix handoff even when watched is true', () => {
+    const clean = attention({
+      checks: 'passing',
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+    });
+    expect(
+      derivePrSuggestionPlan(clean, true, {
+        kind: 'watchNeedsHuman',
+        count: 2,
+      }),
+    ).toEqual({
+      kinds: ['handoff', 'analyze', 'deep'],
+      fixKinds: [],
+      reasons: [{ kind: 'watchNeedsHuman', count: 2 }],
+    });
+    expect(
+      derivePrSuggestionPlan(clean, true, { kind: 'watchAbandoned' }),
+    ).toEqual({
+      kinds: ['handoff', 'analyze', 'deep'],
+      fixKinds: [],
+      reasons: [{ kind: 'watchAbandoned' }],
+    });
+    expect(
+      derivePrSuggestionPlan(clean, true, {
+        kind: 'watchNeedsHuman',
+        count: 0,
+      }),
+    ).toEqual({ kinds: [], fixKinds: [], reasons: [] });
+  });
+
+  it('pairs watch intervention with concrete PR fixes or secondary PR context', () => {
+    const failingCi = attention({
+      checks: 'failing',
+      failingChecks: ['Linux build'],
+    });
+    expect(
+      derivePrSuggestionPlan(failingCi, true, {
+        kind: 'watchNeedsHuman',
+        count: 2,
+      }),
+    ).toEqual({
+      kinds: ['ci', 'analyze', 'deep'],
+      fixKinds: ['ci'],
+      reasons: [
+        { kind: 'watchNeedsHuman', count: 2 },
+        { kind: 'ci', count: 1, names: ['Linux build'] },
+      ],
+    });
+
+    const multiBlocker = attention({
+      mergeable: 'conflicting',
+      checks: 'failing',
+      failingChecks: ['Lint'],
+    });
+    expect(
+      derivePrSuggestionPlan(multiBlocker, true, { kind: 'watchAbandoned' }),
+    ).toEqual({
+      kinds: ['all', 'analyze', 'deep'],
+      fixKinds: ['conflict', 'ci'],
+      reasons: [
+        { kind: 'watchAbandoned' },
+        { kind: 'conflict' },
+        { kind: 'ci', count: 1, names: ['Lint'] },
+      ],
+    });
+
+    const commentOnly = {
+      ...attention({
+        latestComment: {
+          id: 'c2',
+          createdAt: observedAt,
+          author: 'alice',
+        },
+      }),
+      hasNewComment: true,
+    };
+    expect(
+      derivePrSuggestionPlan(commentOnly, true, {
+        kind: 'watchNeedsHuman',
+        count: 1,
+      }),
+    ).toEqual({
+      kinds: ['handoff', 'analyze', 'deep'],
+      fixKinds: [],
+      reasons: [
+        { kind: 'watchNeedsHuman', count: 1 },
+        { kind: 'comment', author: 'alice' },
+      ],
+    });
+
+    const procedural = attention({
+      reviewDecision: 'changes_requested',
+      checks: 'pending',
+      unresolvedReviewThreads: 0,
+    });
+    expect(
+      derivePrSuggestionPlan(procedural, true, { kind: 'watchAbandoned' }),
+    ).toEqual({
+      kinds: ['handoff', 'analyze', 'deep'],
+      fixKinds: [],
+      reasons: [
+        { kind: 'watchAbandoned' },
+        { kind: 'changes', threads: 0, pendingCi: true },
+      ],
+    });
+
+    const behind = attention({
+      mergeable: 'mergeable',
+      mergeStateStatus: 'behind',
+      checks: 'passing',
+    });
+    expect(
+      derivePrSuggestionPlan(behind, true, { kind: 'watchAbandoned' }),
+    ).toEqual({
+      kinds: ['handoff', 'analyze', 'deep'],
+      fixKinds: [],
+      reasons: [{ kind: 'watchAbandoned' }, { kind: 'behind' }],
+    });
+  });
+
+  it('ignores stale-head or non-failed verification statuses', () => {
+    const headSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    for (const verification of [
+      { status: 'failed' as const, headSha: '1111111', updatedAt: observedAt },
+      { status: 'passed' as const, headSha: 'abcdef1', updatedAt: observedAt },
+    ]) {
+      expect(
+        derivePrSuggestionPlan(attention({ headSha, verification }), false)
+          .kinds,
+      ).toEqual([]);
+    }
+  });
 });

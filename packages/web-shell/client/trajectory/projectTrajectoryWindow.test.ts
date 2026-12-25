@@ -292,12 +292,15 @@ describe('Workflow origins', () => {
     }
   });
 
-  it('keeps same-turn children unresolved in a partial first turn', () => {
+  it('keeps a visible parent local in a partial first turn without a request group', () => {
     const trajectory = replay([workflow('batch-east'), child, read]);
     expect(trajectory.turns).toMatchObject([{ partial: true }]);
     const layout = buildTrajectoryLayout(trajectory);
-    expect([...layout.unresolvedParents]).toEqual(['req:child', 'tool:read']);
+    expect(layout.unresolvedParents.size).toBe(0);
     expect(layout.workflowOrigins.size).toBe(0);
+    for (const key of ['req:child', 'tool:read']) {
+      expect(layout.ancestors.get(key)).toEqual(['turn:ordinal:1']);
+    }
   });
 
   it.each([

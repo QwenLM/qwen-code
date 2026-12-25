@@ -91,7 +91,7 @@ const desktopReleaseWorkflow = readFileSync(
   'utf8',
 );
 const liveHostInstaller = readFileSync(
-  'packages/cli/src/serve/live/live-host-installer.ts',
+  'packages/serve/src/live/live-host-installer.ts',
   'utf8',
 );
 const liveHostCiWorkflow = readFileSync(
@@ -463,8 +463,6 @@ describe('release workflow', () => {
       'quality_scripts',
       'integration_none',
       'integration_docker',
-      'build_release',
-      'publish_renderer',
       'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
@@ -542,10 +540,9 @@ describe('release workflow', () => {
     // reconcile_failure also stays exempt: it checks out only the release
     // scripts and does no post-checkout disk work, so it carries no disk
     // floor gate step of its own.
-    // The renderer downloads only the JS, CSS and manifest after preflight.
-    const GATE_EXEMPT = new Set(['reconcile_failure', 'publish_renderer']);
+    const GATE_EXEMPT = new Set(['reconcile_failure']);
     const isPoolRouted = (job) =>
-      /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
+      /ecs-qwen-hk4-host/.test(String(job['runs-on'] ?? ''));
     const gated = [];
     for (const [id, job] of Object.entries(releaseYaml.jobs)) {
       if (!isPoolRouted(job)) continue;
@@ -585,7 +582,6 @@ describe('release workflow', () => {
       expect(gateIndex, id).toBeLessThan(installIndex);
     }
     expect(gated.sort()).toEqual([
-      'build_release',
       'integration_docker',
       'integration_none',
       'prepare',
@@ -604,7 +600,6 @@ describe('release workflow', () => {
       ).with['fetch-depth'];
 
     expect(checkoutDepth('publish')).toBe(0);
-    expect(checkoutDepth('build_release')).toBe(0);
     for (const id of [
       'prepare',
       'quality_static',
@@ -625,8 +620,6 @@ describe('release workflow', () => {
       'quality_build',
       'workspace_tests',
       'integration_docker',
-      'build_release',
-      'publish_renderer',
       'publish',
       'notify_failure',
       'reconcile_failure',
@@ -650,17 +643,13 @@ describe('release workflow', () => {
         // The tarball gate rides this checkout too: run from the selected
         // ref's own `scripts/`, it is missing on any ref that predates it.
         'sparse-checkout':
-          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
+          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/managed-runtime-release.js\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
-      // The renderer consumes data only. The issue jobs can run after a
-      // checkout failure. None should execute the selected release ref.
-      if (
-        ['notify_failure', 'reconcile_failure', 'publish_renderer'].includes(
-          jobId,
-        )
-      ) {
+      // The issue jobs can run after a checkout failure and should not
+      // execute the selected release ref.
+      if (['notify_failure', 'reconcile_failure'].includes(jobId)) {
         expect(targetCheckoutIndex, jobId).toBe(-1);
       } else {
         expect(scriptCheckoutIndex, jobId).toBeGreaterThan(targetCheckoutIndex);
@@ -823,7 +812,10 @@ describe('release workflow', () => {
     // routing and discovery stay in run-release-workspace-tests.sh.
     // The Docker disk sample path and failure upload add 11 orchestration
     // lines; the sampler itself lives in run-release-docker-integration.sh.
-    expect(workflow.split('\n').length).toBeLessThan(1311);
+    // Atomic Managed runtime release adds the parallel build_managed_runtime
+    // job and Draft-then-Publish / dual-channel wiring; build and verification
+    // logic remain in run-release-step.sh.
+    expect(workflow.split('\n').length).toBeLessThan(1511);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -2158,7 +2150,12 @@ describe('release workflow', () => {
       String(step.uses ?? '').includes('actions/upload-artifact'),
     );
     expect(upload.with.name).toBe('release-quality-build');
+    expect(upload.with.path).toBe('${{ runner.temp }}/release-build.tar.xz');
+    expect(upload.with['compression-level']).toBe(0);
     expect(upload.with.overwrite).toBe(true);
+    expect(releaseYaml.jobs.quality_build.outputs?.build_artifact_sha256).toBe(
+      '${{ steps.pack_build.outputs.build_artifact_sha256 }}',
+    );
   });
 
   it('keeps the build artifact alive long enough for re-run failed jobs', () => {
@@ -2183,19 +2180,41 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
     ]) {
-      const steps = releaseYaml.jobs[id].steps;
+      const job = releaseYaml.jobs[id];
+      const steps = job.steps;
       // The download only waits for the upload when the needs edge
       // exists; without it the consumer races the producer.
-      expect([].concat(releaseYaml.jobs[id].needs ?? []), id).toContain(
-        'quality_build',
+      expect([].concat(job.needs ?? []), id).toContain('quality_build');
+      expect(job.permissions, id).toEqual({
+        contents: 'read',
+        actions: 'read',
+      });
+      const cacheIndex = steps.findIndex(
+        (step) => step.name === 'Restore Build Outputs Cache (self-hosted)',
       );
+      expect(
+        cacheIndex,
+        `${id} lost the build cache restore step`,
+      ).toBeGreaterThanOrEqual(0);
+      expect(steps[cacheIndex].id, id).toBe('release_build_cache');
+      expect(steps[cacheIndex].if, id).toBe(
+        "${{ runner.environment == 'self-hosted' }}",
+      );
+      expect(steps[cacheIndex].env, id).toMatchObject({
+        BUILD_ARTIFACT_SHA256:
+          '${{ needs.quality_build.outputs.build_artifact_sha256 }}',
+        GH_TOKEN: '${{ github.token }}',
+      });
       const downloadIndex = steps.findIndex((step) =>
         String(step.uses ?? '').includes('actions/download-artifact'),
       );
       expect(
         downloadIndex,
         `${id} lost the build download step`,
-      ).toBeGreaterThanOrEqual(0);
+      ).toBeGreaterThan(cacheIndex);
+      expect(steps[downloadIndex].if, id).toBe(
+        "${{ steps.release_build_cache.outputs.cache_hit != 'true' }}",
+      );
       expect(steps[downloadIndex].with.name, id).toBe('release-quality-build');
       expect(steps[downloadIndex].with.path, id).toBe(
         '${{ runner.temp }}/release-quality-build',
@@ -2206,9 +2225,10 @@ describe('release workflow', () => {
       // Unpack must stay after download: reversed, tar would read a path
       // that does not exist yet.
       expect(unpackIndex, id).toBeGreaterThan(downloadIndex);
-      expect(steps[unpackIndex].run, id).toBe(
-        'tar -xzf "${RUNNER_TEMP}/release-quality-build/release-build.tgz"',
+      expect(steps[unpackIndex].run, id).toContain(
+        'archive="${RUNNER_TEMP}/release-quality-build/release-build.tar.xz"',
       );
+      expect(steps[unpackIndex].run, id).toContain('tar -xJf "${archive}"');
     }
   });
 
@@ -5398,6 +5418,10 @@ describe('release workflow', () => {
       steps.find((step) => step.id === 'push_release_branch').env.CI_BOT_PAT,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
     expect(
+      steps.find((step) => step.name === 'Stage Draft GitHub Release').env
+        .GITHUB_TOKEN,
+    ).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(
       steps.find((step) => step.name === 'Create GitHub Release and Tag').env
         .GITHUB_TOKEN,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
@@ -5888,24 +5912,10 @@ describe('release lane runner routing', () => {
     // hosted pool while every machine it depended on sat idle.
     expect(releaseYaml.jobs.quality['runs-on']).toContain('ecs-qwen-hk4-host');
     expect(releaseYaml.jobs.quality['runs-on']).toContain('ubuntu-latest');
-    // npm trusted publishing stays hosted; only credential-free builds use ECS.
+    // npm trusted publishing and credentialed release steps stay hosted.
     expect(releaseYaml.jobs.publish['runs-on']).toBe('ubuntu-latest');
-    expect(releaseYaml.jobs.build_release['runs-on']).toEqual([
-      'self-hosted',
-      'linux',
-      'ecs-qwen-release-host',
-    ]);
-    expect(releaseYaml.jobs.build_release.if).toContain(
-      "vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true'",
-    );
-    expect(releaseYaml.jobs.build_release.permissions).toEqual({
-      contents: 'read',
-      actions: 'read',
-    });
-    expect(JSON.stringify(releaseYaml.jobs.build_release)).not.toContain(
-      'secrets.',
-    );
-    expect(releaseYaml.jobs.build_release.environment).toBeUndefined();
+    expect(releaseYaml.jobs.build_release).toBeUndefined();
+    expect(releaseYaml.jobs.publish_renderer).toBeUndefined();
     // Failure reporting must survive whatever broke the pool it reports on.
     expect(releaseYaml.jobs.notify_failure['runs-on']).toBe('ubuntu-latest');
     expect(releaseYaml.jobs.notify_failure['runs-on']).not.toContain(
@@ -5914,55 +5924,11 @@ describe('release lane runner routing', () => {
   });
 });
 
-describe('release artifact handoff', () => {
-  const step = (job, name) =>
-    releaseYaml.jobs[job].steps.find((entry) => entry.name === name);
-
-  it('skips hosted builds only after importing a successful same-run handoff', () => {
-    expect(releaseYaml.jobs.build_release.needs).toEqual([
-      'prepare',
-      'audio_capture_prebuilds',
-      'macos_native_helpers',
-    ]);
-    const publish = releaseYaml.jobs.publish;
-    expect(publish.needs).toContain('build_release');
-    expect(
-      step('publish', 'Download release handoff').with['artifact-ids'],
-    ).toBe('${{ needs.build_release.outputs.artifact_id }}');
-    const restore = step('publish', 'Restore release commit and outputs');
-    expect(restore.env.RELEASE_COMMIT).toBe(
-      '${{ needs.build_release.outputs.release_commit }}',
-    );
-    expect(restore.if).toBe("${{ needs.build_release.result == 'success' }}");
-    expect(step('publish', 'Prepare release branch').if).toBe(
-      "${{ needs.build_release.result != 'success' }}",
-    );
-    // A resume rebuilds through these two steps so the trusted
-    // reset/checkout pair between them also covers the retry path.
-    for (const name of [
-      'Build Bundle and Prepare Package',
-      'Build Standalone Archives',
-    ]) {
-      expect(step('publish', name).if).toBe(
-        "${{ needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true' }}",
-      );
-    }
-    expect(releaseStepScript).toContain(
-      'git switch -C "${release_branch_name}" "${release_commit}"',
-    );
-    expect(publish.steps.indexOf(restore)).toBeLessThan(
-      publish.steps.indexOf(
-        step('publish', 'Conditionally push release branch'),
-      ),
-    );
-  });
-
-  it('reports audio, macOS helper signing, and handoff failures, including when publishing is skipped', () => {
+describe('release failure reporting', () => {
+  it('reports audio and macOS helper signing failures, including when publishing is skipped', () => {
     for (const dependency of [
       'audio_capture_prebuilds',
       'macos_native_helpers',
-      'build_release',
-      'publish_renderer',
     ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(
@@ -5977,12 +5943,6 @@ describe('release artifact handoff', () => {
     );
     expect(releaseStepScript).toContain(
       'macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}',
-    );
-    expect(releaseStepScript).toContain(
-      'build_release:${BUILD_RELEASE_RESULT}',
-    );
-    expect(releaseStepScript).toContain(
-      'publish_renderer:${PUBLISH_RENDERER_RESULT}',
     );
   });
 });
