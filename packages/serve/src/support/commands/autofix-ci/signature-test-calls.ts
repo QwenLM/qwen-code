@@ -78,37 +78,387 @@ export function registerTestRootAliases(
   }
 }
 
-export function applyTestRootAliases(
+interface TestRootAliasShadowState {
+  shadows: Array<{ names: string[]; depth: number }>;
+  pendingArrow: { names: string[]; depth: number } | null;
+  pendingDestructure: {
+    open: '{' | '[';
+    text: string;
+    phase: 'pattern' | 'tail';
+    names: string[];
+    tail: string;
+    depth: number;
+  } | null;
+  expressionShadows: string[];
+}
+
+const testRootAliasShadowStates = new WeakMap<
+  Set<string>,
+  TestRootAliasShadowState
+>();
+
+function relativeBraceDeltaBefore(line: string, end: number): number {
+  let delta = 0;
+  for (let i = 0; i < end; i++) {
+    if (line[i] === '{') delta++;
+    else if (line[i] === '}') delta--;
+  }
+  return delta;
+}
+
+function enclosingBraceRange(
   line: string,
-  aliases: Set<string>,
-): string {
-  if (aliases.size === 0) return line;
-  for (const name of extractLineParamNames(line)) aliases.delete(name);
+  index: number,
+): { start: number; end: number } | null {
+  const opens: number[] = [];
+  for (let i = 0; i < index; i++) {
+    if (line[i] === '{') opens.push(i);
+    else if (line[i] === '}') opens.pop();
+  }
+  if (opens.length === 0) return null;
+  const start = opens[opens.length - 1]!;
+  let depth = 0;
+  for (let i = start; i < line.length; i++) {
+    if (line[i] === '{') depth++;
+    else if (line[i] === '}') {
+      depth--;
+      if (depth === 0) return { start, end: i };
+    }
+  }
+  return { start, end: line.length - 1 };
+}
+
+function findMatchingDelimiterIndex(
+  text: string,
+  openIndex: number,
+  open: string,
+  close: string,
+): number {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    if (text[i] === open) depth++;
+    else if (text[i] === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelParts(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function collectBindingNames(pattern: string, names: string[]): void {
+  let trimmed = pattern.trim();
+  if (trimmed.startsWith('...')) trimmed = trimmed.slice(3).trim();
+  if (!trimmed) return;
+  const open = trimmed[0];
+  if (open !== '{' && open !== '[') {
+    const simple = /^([A-Za-z_$][\w$]*)/.exec(trimmed);
+    if (simple?.[1]) names.push(simple[1]);
+    return;
+  }
+  const close = open === '{' ? '}' : ']';
+  const end = findMatchingDelimiterIndex(trimmed, 0, open, close);
+  const inner = end >= 0 ? trimmed.slice(1, end) : trimmed.slice(1);
+  for (const part of splitTopLevelParts(inner)) {
+    const item = part.trim();
+    if (!item) continue;
+    if (open === '[') {
+      collectBindingNames(item, names);
+      continue;
+    }
+    if (item.startsWith('...')) {
+      collectBindingNames(item.slice(3), names);
+      continue;
+    }
+    let depth = 0;
+    let colon = -1;
+    for (let i = 0; i < item.length; i++) {
+      const ch = item[i]!;
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') {
+        depth = Math.max(0, depth - 1);
+      } else if (ch === ':' && depth === 0) {
+        colon = i;
+        break;
+      }
+    }
+    if (colon >= 0) {
+      collectBindingNames(item.slice(colon + 1), names);
+      continue;
+    }
+    const bound = /^([A-Za-z_$][\w$]*)/.exec(item);
+    if (bound?.[1]) names.push(bound[1]);
+  }
+}
+
+function collectDestructuredDeclarations(
+  line: string,
+): Array<{ names: string[]; index: number }> {
+  const declarations: Array<{ names: string[]; index: number }> = [];
+  for (const match of line.matchAll(/\b(?:const|let|var)\s*/g)) {
+    const patternIndex = match.index + match[0].length;
+    const open = line[patternIndex];
+    if (open !== '{' && open !== '[') continue;
+    const close = open === '{' ? '}' : ']';
+    const end = findMatchingDelimiterIndex(line, patternIndex, open, close);
+    if (end < 0) continue;
+    const tail = line.slice(end + 1);
+    if (!/^\s*(?::[^=]+)?=/.test(tail)) continue;
+    const names: string[] = [];
+    collectBindingNames(line.slice(patternIndex, end + 1), names);
+    if (names.length > 0) {
+      declarations.push({ names, index: match.index });
+    }
+  }
+  return declarations;
+}
+
+function isDeclarationShadowedAt(
+  line: string,
+  name: string,
+  index: number,
+): boolean {
+  const check = (declarationIndex: number, names: string[]) => {
+    if (!names.includes(name)) return false;
+    const block = enclosingBraceRange(line, declarationIndex);
+    if (block) return index >= block.start && index <= block.end;
+    return index >= declarationIndex;
+  };
   for (const match of line.matchAll(
     /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g,
   )) {
-    aliases.delete(match[1]!);
+    if (check(match.index!, [match[1]!])) return true;
   }
+  for (const declaration of collectDestructuredDeclarations(line)) {
+    if (check(declaration.index, declaration.names)) return true;
+  }
+  return false;
+}
+
+function prepareTestRootAliasShadows(
+  line: string,
+  aliases: ReadonlySet<string>,
+  braceDepth: number,
+): (name: string, index: number) => boolean {
+  let state = testRootAliasShadowStates.get(aliases as Set<string>);
+  if (!state) {
+    state = {
+      shadows: [],
+      pendingArrow: null,
+      pendingDestructure: null,
+      expressionShadows: [],
+    };
+    testRootAliasShadowStates.set(aliases as Set<string>, state);
+  }
+  let delta = 0;
+  for (const ch of line) {
+    if (ch === '{') delta++;
+    else if (ch === '}') delta--;
+  }
+  const endDepth = Math.max(0, braceDepth + delta);
+  const opensAllmanBlock = /^\s*\{\s*$/.test(line);
+  const pendingScoped: Array<{ names: string[]; depth: number }> = [];
+  if (state.pendingDestructure) {
+    const pending = state.pendingDestructure;
+    const close = pending.open === '{' ? '}' : ']';
+    if (pending.phase === 'pattern') {
+      pending.text += ` ${line}`;
+      const end = findMatchingDelimiterIndex(
+        pending.text,
+        0,
+        pending.open,
+        close,
+      );
+      if (end >= 0) {
+        collectBindingNames(pending.text.slice(0, end + 1), pending.names);
+        pending.phase = 'tail';
+        pending.tail = pending.text.slice(end + 1);
+      }
+    } else {
+      pending.tail += ` ${line}`;
+    }
+    if (pending.phase === 'tail' && /=(?![=>])/.test(pending.tail)) {
+      if (pending.names.length > 0) {
+        const shadow = { names: pending.names, depth: pending.depth };
+        state.shadows.push(shadow);
+        pendingScoped.push(shadow);
+      }
+      state.pendingDestructure = null;
+    } else if (pending.phase === 'tail' && /;/.test(pending.tail)) {
+      state.pendingDestructure = null;
+    }
+  }
+  state.shadows = state.shadows.filter(
+    (shadow) =>
+      shadow.depth <= braceDepth ||
+      (opensAllmanBlock && endDepth >= shadow.depth),
+  );
+  const activeScoped = [...state.shadows, ...pendingScoped];
+  const activeExpression = new Set(state.expressionShadows);
+  if (state.pendingArrow) {
+    const pending = state.pendingArrow;
+    state.pendingArrow = null;
+    if (/^\s*\{/.test(line)) {
+      const depth = endDepth > pending.depth ? endDepth : pending.depth + 1;
+      const shadow = { names: pending.names, depth };
+      state.shadows.push(shadow);
+      activeScoped.push(shadow);
+    } else {
+      for (const name of pending.names) {
+        activeExpression.add(name);
+        state.expressionShadows.push(name);
+      }
+    }
+  }
+  const addShadow = (names: string[], depth?: number) => {
+    const matched = names.filter((name) => aliases.has(name));
+    if (depth !== undefined && matched.length > 0) {
+      state.shadows.push({ names: matched, depth });
+    }
+  };
+  for (const match of line.matchAll(
+    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)/g,
+  )) {
+    const rest = line.slice(match.index + match[0].length);
+    const opensBlock = /^\s*\{/.test(rest);
+    const continuesHeader = /^\s*(?::[^;{}]*)?$/.test(rest);
+    const depth = opensBlock
+      ? endDepth > braceDepth
+        ? endDepth
+        : undefined
+      : continuesHeader
+        ? braceDepth + 1
+        : undefined;
+    addShadow(match[1]!.match(/[A-Za-z_$][\w$]*/g) ?? [], depth);
+  }
+  for (const match of line.matchAll(
+    /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>/g,
+  )) {
+    const names =
+      match[1] !== undefined
+        ? (match[1].match(/[A-Za-z_$][\w$]*/g) ?? [])
+        : [match[2]!];
+    const rest = line.slice(match.index + match[0].length);
+    const opensBlock = /^\s*\{/.test(rest);
+    const depth = opensBlock && endDepth > braceDepth ? endDepth : undefined;
+    addShadow(names, depth);
+    if (!opensBlock && /^\s*$/.test(rest)) {
+      const matched = names.filter((name) => aliases.has(name));
+      if (matched.length > 0) {
+        state.pendingArrow = { names: matched, depth: braceDepth };
+      }
+    }
+  }
+  for (const match of line.matchAll(
+    /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g,
+  )) {
+    const depth = Math.max(
+      0,
+      braceDepth + relativeBraceDeltaBefore(line, match.index!),
+    );
+    addShadow([match[1]!], depth <= endDepth ? depth : undefined);
+  }
+  for (const declaration of collectDestructuredDeclarations(line)) {
+    const depth = Math.max(
+      0,
+      braceDepth + relativeBraceDeltaBefore(line, declaration.index),
+    );
+    addShadow(declaration.names, depth <= endDepth ? depth : undefined);
+  }
+  if (!state.pendingDestructure) {
+    for (const match of line.matchAll(/\b(?:const|let|var)\s*([{[])/g)) {
+      const openIndex = match.index + match[0].length - 1;
+      const open = match[1] as '{' | '[';
+      const close = open === '{' ? '}' : ']';
+      if (findMatchingDelimiterIndex(line, openIndex, open, close) >= 0) {
+        continue;
+      }
+      state.pendingDestructure = {
+        open,
+        text: line.slice(openIndex),
+        phase: 'pattern',
+        names: [],
+        tail: '',
+        depth: Math.max(
+          0,
+          braceDepth + relativeBraceDeltaBefore(line, match.index),
+        ),
+      };
+      break;
+    }
+  }
+  const expressionEnd = line.indexOf(';');
+  const expressionLimit = expressionEnd >= 0 ? expressionEnd : line.length;
+  if (expressionEnd >= 0) state.expressionShadows.length = 0;
+  return (name, index) => {
+    if (activeExpression.has(name) && index < expressionLimit) return true;
+    const depth = Math.max(
+      0,
+      braceDepth + relativeBraceDeltaBefore(line, index),
+    );
+    if (
+      activeScoped.some(
+        (shadow) => shadow.depth <= depth && shadow.names.includes(name),
+      )
+    ) {
+      return true;
+    }
+    return (
+      isAliasNameShadowedAt(line, name, index) ||
+      isDeclarationShadowedAt(line, name, index)
+    );
+  };
+}
+
+export function applyTestRootAliases(
+  line: string,
+  aliases: Set<string>,
+  braceDepth = 0,
+): string {
   if (aliases.size === 0) return line;
-  let out = line;
+  const isShadowed = prepareTestRootAliasShadows(line, aliases, braceDepth);
+  let masked = line;
   for (const alias of aliases) {
     const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(
-      new RegExp(
-        `([=(])\\s*${escaped}\\b(?=\\s*(?:\\.|\\?\\.|;|,|\\)|$))`,
-        'g',
-      ),
-      '$1 test',
-    );
-    out = out.replace(
-      new RegExp(
-        `(^|[;\\s{(=!:,&?>)[\\]}])\\s*${escaped}\\b(?=\\s*(?:\\?\\.|\\.|<|\\())`,
-        'g',
-      ),
-      '$1 test',
-    );
+    const skipBracket = `(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf|fixme)['"\`]\\s*\\]`;
+    for (const pattern of [
+      `([=(])\\s*${escaped}\\b(?=\\s*(?:\\.|\\?\\.|;|,|\\)|$|${skipBracket}))`,
+      `(^|[;\\s{(=!:,&?>)[\\]}])\\s*${escaped}\\b(?=\\s*(?:\\?\\.|\\.|<|\\(|${skipBracket}|$))`,
+    ]) {
+      masked = masked.replace(
+        new RegExp(pattern, 'g'),
+        (match: string, _prefix: string, offset: number) => {
+          const aliasIndex = match.lastIndexOf(alias);
+          if (aliasIndex < 0 || isShadowed(alias, offset + aliasIndex)) {
+            return match;
+          }
+          return (
+            match.slice(0, aliasIndex) +
+            '\uE000'.repeat(alias.length) +
+            match.slice(aliasIndex + alias.length)
+          );
+        },
+      );
+    }
   }
-  return out;
+  return masked.replace(/\uE000+/g, 'test');
 }
 
 export const CAST_ALIAS_ROOT_START_RE =
@@ -188,12 +538,16 @@ export function hasUnclosedParen(line: string): boolean {
   return depth > 0;
 }
 
+const SPLIT_TEST_ROOT_LINE_RE =
+  /^\s*(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*$/;
+
 export function scanJsTestCallsOnLine(
   state: {
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
     awaitingEachTemplateClose: boolean;
     optionRefs: Array<{ name: string; added: boolean; index: number }>;
+    pendingRootCall?: boolean;
   },
   sanitized: string,
   lineIsAdded: boolean,
@@ -214,6 +568,14 @@ export function scanJsTestCallsOnLine(
       optionAddedByChar: [],
     });
   };
+  while (i < sanitized.length && /\s/.test(sanitized[i]!)) i++;
+  if (state.pendingRootCall) {
+    state.pendingRootCall = false;
+    if (sanitized[i] === '(') {
+      pushCall(false);
+      i++;
+    }
+  }
   while (i < sanitized.length) {
     const ch = sanitized[i]!;
     if (state.awaitingEachTemplateClose) {
@@ -476,6 +838,7 @@ export function scanJsTestCallsOnLine(
     }
     i++;
   }
+  state.pendingRootCall = SPLIT_TEST_ROOT_LINE_RE.test(sanitized);
   return foundSkip;
 }
 

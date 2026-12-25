@@ -3553,7 +3553,11 @@ function detectJsTestSkipsInSource(
     let sanitized = sanitizedState.text;
     registerTestRootAliases(sanitized, testRootAliases);
     if (testRootAliases.size > 0) {
-      sanitized = applyTestRootAliases(sanitized, testRootAliases);
+      sanitized = applyTestRootAliases(
+        sanitized,
+        testRootAliases,
+        jsBraceDepth,
+      );
     }
     inTemplate = sanitizedState.inTemplate;
     templateBraceDepths = sanitizedState.templateBraceDepths;
@@ -4185,7 +4189,7 @@ export function detectAddedTestSkips(
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
   const callableSkipAliases = createCallableSkipAliasState();
-  const testRootAliases = new Set<string>();
+  let testRootAliases = new Set<string>();
   const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
@@ -4220,6 +4224,7 @@ export function detectAddedTestSkips(
     jsCallState.awaitingEachCall = false;
     jsCallState.awaitingEachTemplateClose = false;
     jsCallState.optionRefs.length = 0;
+    (jsCallState as { pendingRootCall?: boolean }).pendingRootCall = false;
     pendingTestRoot = false;
     pendingTestContext = false;
     pendingContextDot = false;
@@ -4243,7 +4248,7 @@ export function detectAddedTestSkips(
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
     clearCallableSkipAliasState(callableSkipAliases);
-    testRootAliases.clear();
+    testRootAliases = new Set<string>();
     clearOptionBindingState(optionBindings);
     callbackContextScopes.length = 0;
     jsBraceDepth = 0;
@@ -4347,7 +4352,11 @@ export function detectAddedTestSkips(
     if (isJsTs) {
       registerTestRootAliases(sanitized, testRootAliases);
       if (testRootAliases.size > 0) {
-        sanitized = applyTestRootAliases(sanitized, testRootAliases);
+        sanitized = applyTestRootAliases(
+          sanitized,
+          testRootAliases,
+          jsBraceDepth,
+        );
       }
     }
     inJsTemplate = isJsTs && sanitizedState.inTemplate;
