@@ -78,6 +78,26 @@ class LocalProcessExecutorTest {
         }
     }
 
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void queuesDurableResourcePreparationBehindOneBusyWave() throws Exception {
+        var store = new LocalRuntimeStore(directory.toRealPath(), DurableLocalProcessRuntimeProvisionerTest.HOST);
+        try (var provider = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory,
+                new HttpRuntimeTransport(), null, store)) {
+            var handles = new ArrayList<CompletableFuture<RuntimeResourceHandle>>();
+            try (var blocked = new Saturation(pool(provider, "executor"), 16, false)) {
+                for (int index = 16; index < 28; index++) {
+                    var seed = RuntimeProvisionSeed.create("binding-" + index, 1);
+                    handles.add(provider.ensureResource(request(), seed, null).toCompletableFuture());
+                }
+                assertEquals(12, pool(provider, "executor").getQueue().size());
+            }
+            for (var handle : handles) {
+                assertEquals("local-process", handle.get(5, TimeUnit.SECONDS).getKind());
+            }
+        }
+    }
+
     private static void assertProvisionOperationsRejected(LocalProcessRuntimeProvisioner provider,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         for (var stage : List.of(provider.provision(request), provider.provision(request, seed),
@@ -380,6 +400,10 @@ class LocalProcessExecutorTest {
         private final CountDownLatch finished;
 
         Saturation(ThreadPoolExecutor executor, int maximum) throws Exception {
+            this(executor, maximum, true);
+        }
+
+        Saturation(ThreadPoolExecutor executor, int maximum, boolean fillQueue) throws Exception {
             this.executor = executor;
             this.finished = new CountDownLatch(maximum);
             assertEquals(maximum, executor.getMaximumPoolSize());
@@ -397,6 +421,11 @@ class LocalProcessExecutorTest {
                 });
             }
             assertTrue(entered.await(5, TimeUnit.SECONDS));
+            int waiting = executor.getQueue().remainingCapacity();
+            assertEquals(maximum == 16 ? 16 : 0, waiting);
+            for (int index = 0; fillQueue && index < waiting; index++) {
+                executor.execute(() -> { });
+            }
         }
 
         @Override
