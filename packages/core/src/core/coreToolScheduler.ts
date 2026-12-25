@@ -193,6 +193,10 @@ import {
   isPlanModeBlocked,
   isAutoEditApproved,
 } from './permissionFlow.js';
+import {
+  checkToolCallPermission,
+  type ToolCallPermission,
+} from './tool-call-permission.js';
 import { resolveInteractionMode } from './prompts.js';
 import {
   claimPreDispatchedToolExecution,
@@ -1782,22 +1786,22 @@ export function withPreToolUseAskReason(
  */
 function isConcurrencySafe(
   call: ScheduledToolCall,
-  hookReplacedInput: boolean,
+  replacedInput: boolean,
 ): boolean {
   return isToolCallConcurrencySafe(
     call.request.name,
     call.tool.kind,
     call.request.args,
-    hookReplacedInput ? undefined : call.request.source,
+    replacedInput ? undefined : call.request.source,
   );
 }
 
 function partitionToolCalls(
   calls: ScheduledToolCall[],
-  hookReplacedInputCallIds: ReadonlySet<string>,
+  replacedInputCallIds: ReadonlySet<string>,
 ): ToolBatch[] {
   return partitionByConcurrencySafety(calls, (call) =>
-    isConcurrencySafe(call, hookReplacedInputCallIds.has(call.request.callId)),
+    isConcurrencySafe(call, replacedInputCallIds.has(call.request.callId)),
   );
 }
 
@@ -1924,9 +1928,9 @@ export class CoreToolScheduler {
   // registered later (by a skill in the same batch) stops the call.
   private readonly preToolUseSessionHookIds = new Map<string, Set<string>>();
   private readonly approvedHookPermissionUpdates = new Map<string, unknown[]>();
-  // Calls whose input a hook replaced; they lose the Code Mode Bash
+  // Calls whose input a hook or the host replaced; they lose the Code Mode Bash
   // concurrency exemption, which assumes the model's own commands.
-  private readonly hookReplacedInputCallIds = new Set<string>();
+  private readonly replacedInputCallIds = new Set<string>();
   // Sanitized PreToolUse additionalContext keyed by callId. Held until the
   // batch's terminal assembly and cleared with the batch's hook owners.
   private readonly preToolUseContexts = new Map<string, string>();
@@ -2678,7 +2682,7 @@ export class CoreToolScheduler {
     this.preToolUseAsks.delete(callId);
     this.preToolUseSessionHookIds.delete(callId);
     this.approvedHookPermissionUpdates.delete(callId);
-    this.hookReplacedInputCallIds.delete(callId);
+    this.replacedInputCallIds.delete(callId);
     this.autoModeFallbackCallIds.delete(callId);
     this.runtimeContentGeneratorViews.delete(callId);
     // PostToolBatch can replace the response at the last position in request
@@ -4147,78 +4151,27 @@ export class CoreToolScheduler {
 
           // ---- L3→L4: Shared permission flow ----
           let toolParams = invocation.params as Record<string, unknown>;
-          const flowResult = await runInRequestGoalContext(reqInfo, () =>
-            evaluatePermissionFlow(
-              this.config,
-              invocation,
-              canonicalName,
-              toolParams,
-              signal,
-            ),
+          const { flow: flowResult, modDecision } = await this.checkPermission(
+            toolCall,
+            signal,
           );
           if (
             this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
           ) {
             continue;
           }
-          const modToolCheck = this.schedulerOptions.modToolCheck;
-          if (modToolCheck) {
-            const isReadOnly =
-              canonicalName === ToolNames.SHELL
-                ? flowResult.defaultPermission === 'allow'
-                : CONCURRENCY_SAFE_KINDS.has(toolCall.tool.kind);
-            const approver = !this.canPromptForPreToolUseAsk()
-              ? undefined
-              : this.config.isInteractive() ||
-                  this.config.getExperimentalZedIntegration()
-                ? 'person'
-                : 'host';
-            const decision = await runInRequestGoalContext(reqInfo, () =>
-              modToolCheck(
-                {
-                  tool: canonicalName,
-                  input: structuredClone(toolParams),
-                  tool_use_id: reqInfo.callId,
-                  ...(approver && { approver }),
-                  ...(isReadOnly && { isReadOnly: true as const }),
-                },
-                {
-                  decision:
-                    flowResult.finalPermission === 'default'
-                      ? 'ask'
-                      : flowResult.finalPermission,
-                  ...(flowResult.denyMessage
-                    ? { reason: flowResult.denyMessage }
-                    : {}),
-                },
-                signal,
-              ),
-            );
-            if (
-              this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
-            ) {
-              continue;
-            }
-            if (!['allow', 'ask', 'deny'].includes(decision.decision)) {
-              throw new Error('Invalid Mod tool.check decision.');
-            }
-            if (flowResult.finalPermission !== 'deny') {
-              if (decision.decision === 'deny') {
-                flowResult.finalPermission = 'deny';
-                flowResult.denyMessage =
-                  decision.reason?.trim() ||
-                  `Tool "${reqInfo.name}" is denied by a Mod.`;
-              } else if (decision.decision === 'ask') {
-                portableApprovals.delete(invocation);
-                if (flowResult.finalPermission === 'allow')
-                  flowResult.finalPermission = 'ask';
-                if (decision.plugin !== undefined && !preToolUseAsk) {
-                  modAsk = preToolUseAsk = decision.reason?.trim()
-                    ? `Mod ${decision.plugin}: ${decision.reason.trim()}`
-                    : `Mod ${decision.plugin} requested confirmation before running ${reqInfo.name}.`;
-                  this.preToolUseAsks.set(reqInfo.callId, preToolUseAsk);
-                }
-              }
+          if (
+            flowResult.finalPermission !== 'deny' &&
+            modDecision?.decision === 'ask'
+          ) {
+            portableApprovals.delete(invocation);
+            if (flowResult.finalPermission === 'allow')
+              flowResult.finalPermission = 'ask';
+            if (modDecision.plugin !== undefined && !preToolUseAsk) {
+              modAsk = preToolUseAsk = modDecision.reason?.trim()
+                ? `Mod ${modDecision.plugin}: ${modDecision.reason.trim()}`
+                : `Mod ${modDecision.plugin} requested confirmation before running ${reqInfo.name}.`;
+              this.preToolUseAsks.set(reqInfo.callId, preToolUseAsk);
             }
           }
           const {
@@ -4318,23 +4271,7 @@ export class CoreToolScheduler {
 
           if (finalPermission === 'deny') {
             // Hard deny: security violation or PM explicit deny
-            this.setStatusInternal(
-              reqInfo.callId,
-              'error',
-              createErrorResponse(
-                reqInfo,
-                new Error(denyMessage ?? `Tool "${reqInfo.name}" is denied.`),
-                ToolErrorType.EXECUTION_DENIED,
-                'not_started',
-              ),
-            );
-            setToolSpanApproval(toolSpan, 'denied', 'policy');
-            setToolSpanFailure(
-              toolSpan,
-              TOOL_FAILURE_KIND_PERMISSION_DENIED,
-              TOOL_SPAN_STATUS_PERMISSION_DENIED,
-            );
-            this.finalizeToolSpan(reqInfo.callId);
+            this.denyByPermission(reqInfo, denyMessage);
             continue;
           }
 
@@ -5068,11 +5005,10 @@ export class CoreToolScheduler {
                   // A replacement input is checked from the start of the
                   // permission flow; the original confirmation is dropped.
                   if (hookResult.updatedInput) {
-                    const rebuilt = this.rebuildWithPermissionRequestInput(
+                    const rebuilt = this.rebuildWithReplacementInput(
                       reqInfo,
                       toolCall.tool,
                       hookResult.updatedInput,
-                      toolSpan,
                     );
                     if (rebuilt) {
                       permissionRequestGrants.set(
@@ -5851,6 +5787,17 @@ export class CoreToolScheduler {
             payload?.answers,
           );
       }
+      if (
+        payload?.updatedInput &&
+        !(await this.applyHostInput(
+          waitingToolCall,
+          payload.updatedInput,
+          outcome,
+          signal,
+        ))
+      ) {
+        return;
+      }
       // If the client provided new content, apply it before scheduling.
       if (payload?.newContent && toolCall) {
         if (
@@ -6093,7 +6040,7 @@ export class CoreToolScheduler {
       // safe because the model explicitly groups independent calls in code.
       const batches = partitionToolCalls(
         callsToExecute,
-        this.hookReplacedInputCallIds,
+        this.replacedInputCallIds,
       );
 
       for (const batch of batches) {
@@ -6477,22 +6424,21 @@ export class CoreToolScheduler {
     }
     if (result.updatedInput) {
       reqInfo.args = result.updatedInput;
-      this.hookReplacedInputCallIds.add(callId);
+      this.replacedInputCallIds.add(callId);
     }
     return undefined;
   }
 
   /**
-   * Rebuild a call from a PermissionRequest hook's replacement input so the
-   * permission flow checks it from the start, as it did the input before.
-   * Returns undefined when the input is rejected; the call is then terminal.
+   * Rebuild a call from the input that a PermissionRequest hook or the host
+   * put in its place. The caller then checks its permission again. Returns
+   * undefined when the input is rejected; the call is then terminal.
    */
-  private rebuildWithPermissionRequestInput(
+  private rebuildWithReplacementInput(
     reqInfo: ToolCallRequestInfo,
     tool: AnyDeclarativeTool,
     args: Record<string, unknown>,
-    toolSpan: Span,
-  ): ValidatingToolCall | undefined {
+  ): ToolCall | undefined {
     const { callId } = reqInfo;
     const policyGate = evaluateMediaPolicyToolCall({
       config: this.config,
@@ -6513,19 +6459,89 @@ export class CoreToolScheduler {
           'not_started',
         ),
       );
-      setToolSpanFailure(
-        toolSpan,
-        TOOL_FAILURE_KIND_TOOL_EXCEPTION,
-        policyGate.message,
-      );
+      this.finalizeBlockedSpan(callId, 'error', 'system');
+      const toolSpan = this.toolSpans.get(callId);
+      if (toolSpan) {
+        setToolSpanFailure(
+          toolSpan,
+          TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+          policyGate.message,
+        );
+      }
       this.finalizeToolSpan(callId);
       return undefined;
     }
     if (!this.setArgsInternal(callId, policyGate.args)) return undefined;
-    this.hookReplacedInputCallIds.add(callId);
-    return this.toolCalls.find(
-      (call): call is ValidatingToolCall =>
-        call.request.callId === callId && call.status === 'validating',
+    this.replacedInputCallIds.add(callId);
+    return this.toolCalls.find((call) => call.request.callId === callId);
+  }
+
+  /**
+   * Give a waiting call the input that the host approved in place of the
+   * original. It is checked like any input, but the host's answer already
+   * confirms it. Returns false when the call ended instead.
+   */
+  private async applyHostInput(
+    { request, tool }: WaitingToolCall,
+    input: Record<string, unknown>,
+    outcome: ToolConfirmationOutcome,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const call = this.rebuildWithReplacementInput(request, tool, input);
+    if (call?.status !== 'awaiting_approval') return false;
+    const { flow } = await this.checkPermission(call, signal);
+    if (this.cancelPreExecutionIfAborted(request.callId, signal)) return false;
+    if (flow.finalPermission === 'deny') {
+      this.denyByPermission(call.request, flow.denyMessage);
+      return false;
+    }
+    if (flow.finalPermission !== 'allow') {
+      const details = await call.invocation.getConfirmationDetails(signal);
+      await details.onConfirm(outcome);
+    }
+    return true;
+  }
+
+  private denyByPermission(request: ToolCallRequestInfo, message?: string) {
+    const { callId, name } = request;
+    this.setStatusInternal(
+      callId,
+      'error',
+      createErrorResponse(
+        request,
+        new Error(message ?? `Tool "${name}" is denied.`),
+        ToolErrorType.EXECUTION_DENIED,
+        'not_started',
+      ),
+    );
+    this.finalizeBlockedSpan(callId, 'error', 'system');
+    const toolSpan = this.toolSpans.get(callId);
+    if (toolSpan) {
+      setToolSpanApproval(toolSpan, 'denied', 'policy');
+      setToolSpanFailure(
+        toolSpan,
+        TOOL_FAILURE_KIND_PERMISSION_DENIED,
+        TOOL_SPAN_STATUS_PERMISSION_DENIED,
+      );
+    }
+    this.finalizeToolSpan(callId);
+  }
+
+  private checkPermission(
+    { request, tool, invocation }: ValidatingToolCall | WaitingToolCall,
+    signal: AbortSignal,
+  ): Promise<ToolCallPermission> {
+    return runInRequestGoalContext(request, () =>
+      checkToolCallPermission({
+        config: this.config,
+        callId: request.callId,
+        name: request.name,
+        tool,
+        invocation,
+        modToolCheck: this.schedulerOptions.modToolCheck,
+        canPrompt: () => this.canPromptForPreToolUseAsk(),
+        signal,
+      }),
     );
   }
 
