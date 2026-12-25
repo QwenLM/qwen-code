@@ -353,11 +353,13 @@ class HostedHookReplyLossFaultGatesIT {
     // the Harness that reported the block stays the only one.
     @Test
     @Timeout(300)
-    void aTurnBlockedByALostHookStatusContinuesInTheSameHarnessOnMySql() throws Exception {
+    void aTurnBlockedByARefusedHookStatusContinuesInTheSameHarnessOnMySql() throws Exception {
         boot("60000", "1000", "hook-solo", null, "PostToolUse");
-        proxy.arm(HostedSessionRelayForwardingProxy.Rule.drop(
+        proxy.arm(HostedSessionRelayForwardingProxy.Rule.reject(
                 (method, path, body) -> path.contains("/control") && body.contains("\"kind\":\"hook-status\""),
-                "hook-status-reply"));
+                409,
+                "{\"code\":\"runtime_broker_rejected\",\"error\":\"refused\"}",
+                "hook-status-refusal"));
         JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
         String session = createSession(definition.path("id").asText(), "initial");
         String turn = submit(session, "FG13_STATUS_LOSS");
@@ -370,6 +372,7 @@ class HostedHookReplyLossFaultGatesIT {
         assertThat(events("hook.call")).as("physical calls").hasSize(1);
         assertThat(modelRequests).hasSize(2);
         assertThat(harness.isAlive()).isTrue();
+        assertThat(Files.readString(temporary.resolve("proxy.log"))).contains("PROXY rejected hook-status-refusal");
         assertThat(modelFailure.get()).isNull();
     }
 
