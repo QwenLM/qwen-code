@@ -3406,9 +3406,10 @@ export class McpClientManager {
     // Budget guard. A pool connection reserves its own slot when the pool
     // creates it; a direct client's slot is held by this manager.
     const viaPool = this.pooled !== undefined && !isSdkMcpServerConfig(config);
-    const budget = this.pool?.getBudget();
-    if (budget) {
-      if (budget.getMode() === 'warn' && budget.wouldExceed(name)) {
+    const pool = this.pool;
+    const budget = pool?.getBudget();
+    if (pool && budget) {
+      if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
         // Over the budget in warn mode: a soft refusal, nothing is spawned.
         return {
           name,
@@ -3416,7 +3417,7 @@ export class McpClientManager {
           reason: 'budget_warning_only',
         };
       }
-      if (!viaPool && this.pool?.holdBudgetSlot(name, this) === 'refused') {
+      if (!viaPool && pool.holdBudgetSlot(name, this) === 'refused') {
         throw new McpBudgetWouldExceedError(name);
       }
     } else if (this.budgetMode !== 'off') {

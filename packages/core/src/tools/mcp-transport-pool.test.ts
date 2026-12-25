@@ -25,7 +25,9 @@ import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
 import {
+  addMCPStatusChangeListener,
   removeMCPServerStatus,
+  removeMCPStatusChangeListener,
   setMCPServerExpandedSecrets,
 } from './mcp-status.js';
 import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -876,6 +878,49 @@ describe('McpTransportPool', () => {
       expect(again.toolsSnapshot).toHaveLength(1);
       expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
     });
+
+    it.each([0, 1])(
+      'keeps a published entry accounted for with %i remaining leases',
+      async (leases) => {
+        mockMcpSuccess();
+        const budget = enforceBudget(1);
+        const pool = mkPool({ drainDelayMs: 100, budget });
+        const cfg = new MCPServerConfig('node');
+        let second: Promise<PooledConnection> | undefined;
+        const onPublished = (name: string) => {
+          if (name !== 'srv' || !pool.getSnapshot().byName['srv']) return;
+          removeMCPStatusChangeListener(onPublished);
+          queueMicrotask(() => {
+            if (leases) second = acquire(pool, 'srv', cfg, 's2');
+            pool.releaseSession('s1');
+          });
+        };
+        addMCPStatusChangeListener(onPublished);
+        try {
+          await expect(acquire(pool, 'srv', cfg, 's1')).rejects.toThrow(
+            /was cancelled/,
+          );
+          const conn = await second;
+          expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(
+            leases,
+          );
+          expect(budget.getReservedSlots()).toEqual(['srv']);
+
+          await vi.advanceTimersByTimeAsync(100);
+          expect(pool.getSnapshot().total).toBe(leases);
+          if (conn) {
+            expect(budget.getReservedSlots()).toEqual(['srv']);
+            conn.release();
+            await vi.advanceTimersByTimeAsync(100);
+          }
+          expect(pool.getSnapshot().total).toBe(0);
+          expect(budget.getReservedSlots()).toEqual([]);
+        } finally {
+          removeMCPStatusChangeListener(onPublished);
+          await pool.drainAll();
+        }
+      },
+    );
 
     it('keeps a spawn that another session still waits for', async () => {
       const connectGate = deferred();

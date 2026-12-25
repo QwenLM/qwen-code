@@ -201,10 +201,19 @@ export class McpTransportPool {
     const budget = this.opts.budget;
     if (!budget) return 'reserved';
     const reservation = budget.hold(serverName, holder);
-    if (reservation === 'refused' && this.closeIdleEntriesOfOneName(budget)) {
+    if (reservation === 'refused' && this.tryMakeRoomFor(serverName)) {
       return budget.hold(serverName, holder);
     }
     return reservation;
+  }
+
+  /** Reclaim idle slots if a new name would otherwise exceed the budget. */
+  tryMakeRoomFor(serverName: string): boolean {
+    const budget = this.opts.budget;
+    const limit = budget?.getBudget();
+    if (!budget?.wouldExceed(serverName) || limit === undefined) return true;
+    const needed = budget.getReservedCount() - Math.ceil(limit) + 1;
+    return this.closeIdleEntries(budget, needed);
   }
 
   /**
@@ -300,9 +309,8 @@ export class McpTransportPool {
     const resourceReader = options?.needsResourceConnection;
     if (resourceReader) waited.resourceReaders.add(resourceReader);
     const wait = this.trackWait(sessionId, options?.signal);
-    // Leaving takes effect within the abort itself, not when this function
-    // resumes: the caller's next request must already see the slot free and
-    // must not join a spawn that is being given up.
+    // Stop an abandoned spawn within the abort so the next request can use
+    // its slot immediately. A published entry keeps its slot until eviction.
     const leave = () => {
       if (resourceReader) waited.resourceReaders.delete(resourceReader);
       waited.waiters -= 1;
@@ -788,13 +796,12 @@ export class McpTransportPool {
    */
   private abandonSpawn(id: ConnectionId, spawn: InFlightSpawn): void {
     if (spawn.waiters > 0) return;
-    if (this.spawnInFlight.get(id) === spawn) {
+    if (spawn.entry) {
+      if (this.entries.get(id) === spawn.entry) this.closeIfIdle(spawn.entry);
+    } else if (this.spawnInFlight.get(id) === spawn) {
       this.spawnInFlight.delete(id);
       spawn.abort();
-      return;
     }
-    const entry = this.entries.get(id);
-    if (entry) this.closeIfIdle(entry);
   }
 
   /**
@@ -822,11 +829,12 @@ export class McpTransportPool {
   }
 
   /**
-   * Free one budget slot by closing the entries of a server name that
-   * nobody uses: all of them in their drain grace, none being spawned. An
-   * idle entry is kept only for reuse and must not keep a wanted server out.
+   * Reclaim just enough slots from names whose only holders are idle entries.
    */
-  private closeIdleEntriesOfOneName(budget: WorkspaceMcpBudget): boolean {
+  private closeIdleEntries(
+    budget: WorkspaceMcpBudget,
+    needed: number,
+  ): boolean {
     const busy = new Set<string>();
     const idle = new Map<string, PoolEntry[]>();
     for (const id of this.spawnInFlight.keys()) {
@@ -842,19 +850,24 @@ export class McpTransportPool {
       list.push(entry);
       idle.set(entry.serverName, list);
     }
+    const reclaimable: PoolEntry[][] = [];
     for (const [name, entries] of idle) {
       // A session-owned client of this name can keep its slot occupied even
       // when every pool entry of the name is idle.
       if (busy.has(name) || budget.getHolderCount(name) !== entries.length) {
         continue;
       }
+      reclaimable.push(entries);
+      if (reclaimable.length === needed) break;
+    }
+    if (reclaimable.length < needed) return false;
+    for (const entries of reclaimable) {
       for (const entry of entries) {
         this.track(entry.forceShutdown('manual'));
         this.evictEntry(entry.id, entry);
       }
-      return true;
     }
-    return false;
+    return true;
   }
 
   /**
@@ -902,6 +915,12 @@ export class McpTransportPool {
         holder,
         stop.signal,
         () => [...resourceReaders].some((needsConnection) => needsConnection()),
+        (entry) => {
+          // The published entry owns the slot, even before waiters attach.
+          spawn.entry = entry;
+          this.entries.set(id, entry);
+          this.spawnInFlight.delete(id);
+        },
         options,
       ).finally(() => {
         if (this.spawnInFlight.get(id) === spawn) this.spawnInFlight.delete(id);
@@ -921,6 +940,7 @@ export class McpTransportPool {
     holder: object | undefined,
     stop: AbortSignal,
     needsResourceConnection: () => boolean,
+    publish: (entry: PoolEntry) => void,
     options?: { bundledGeneratedUi?: boolean },
   ): Promise<PoolEntry> {
     const entryIndex = this.allocateEntryIndex(serverName);
@@ -1021,7 +1041,7 @@ export class McpTransportPool {
       // DISCONNECTED`, defeating the CONNECTED state markActive
       // had just set. Setting first means the aggregator sees the
       // entry mid-`active` transition and returns CONNECTED.
-      this.entries.set(id, entry);
+      publish(entry);
       entry.markActive(snap.tools, snap.prompts, snap.resources);
       debugLogger.info(
         `Spawned pool entry ${id} (entryIndex=${entryIndex}, transport=${transport})`,
@@ -1205,6 +1225,7 @@ export class McpTransportPool {
 /** A pooled spawn that acquires for the same connection id wait on. */
 interface InFlightSpawn {
   promise: Promise<PoolEntry>;
+  entry?: PoolEntry;
   resourceReaders: Set<() => boolean>;
   /** Acquires still waiting; the spawn is stopped when the last one leaves. */
   waiters: number;

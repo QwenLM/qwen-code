@@ -67,10 +67,16 @@ export interface Session {
   resources: ResourceRegistry;
 }
 
-export function world(options: { cap?: number; drainDelayMs?: number } = {}) {
+export function world(
+  options: {
+    cap?: number;
+    drainDelayMs?: number;
+    mode?: 'warn' | 'enforce';
+  } = {},
+) {
   const budget = new WorkspaceMcpBudget({
     clientBudget: options.cap ?? 8,
-    mode: 'enforce',
+    mode: options.mode ?? 'enforce',
   });
   const pool = new McpTransportPool(
     { isTrustedFolder: () => true } as unknown as Config,

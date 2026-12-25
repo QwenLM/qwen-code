@@ -547,12 +547,17 @@ describe('the limit on MCP servers', () => {
     expect(budget.getReservedSlots()).toEqual(['other']);
   });
 
-  it.each(['four', 'sdk'])(
-    'gives an idle slot to %s at once',
-    async (target) => {
+  it.each([
+    { target: 'four', mode: 'enforce' },
+    { target: 'sdk', mode: 'enforce' },
+    { target: 'four', mode: 'warn' },
+    { target: 'sdk', mode: 'warn' },
+  ] as const)(
+    'gives an idle slot to $target at once in $mode mode',
+    async ({ target, mode }) => {
       // The removed server's connection lingers for a while so that a session
       // which wants it back need not start it again.
-      const { budget, open } = world({ cap: 1, drainDelayMs: 60_000 });
+      const { budget, open } = world({ cap: 1, drainDelayMs: 60_000, mode });
       const a = open('a');
       await add(a, 'one');
       await remove(a);
@@ -566,6 +571,43 @@ describe('the limit on MCP servers', () => {
       expect(budget.getReservedSlots()).toEqual(['other']);
     },
   );
+
+  it('still skips a runtime add in warn mode when the slot is in use', async () => {
+    const { budget, open } = world({ cap: 1, mode: 'warn' });
+    const a = open('a');
+    await add(a, 'one');
+
+    await expect(add(a, 'sdk', 'other')).resolves.toEqual({
+      name: 'other',
+      skipped: true,
+      reason: 'budget_warning_only',
+    });
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+    expect(openTargets()).toEqual(['one']);
+  });
+
+  it('reclaims enough idle slots after discovery exceeds the warn budget', async () => {
+    const { budget, open } = world({
+      cap: 1,
+      drainDelayMs: 60_000,
+      mode: 'warn',
+    });
+    const a = open('a', { srv: stdio('one'), other: stdio('two') });
+    await a.manager.discoverAllMcpToolsIncremental(a.config);
+    expect(openTargets()).toEqual(['one', 'two']);
+
+    await a.manager.disconnectServer('srv');
+    await expect(add(a, 'four', 'far')).resolves.toMatchObject({
+      skipped: true,
+    });
+    expect(openTargets()).toEqual(['one', 'two']);
+
+    await a.manager.disconnectServer('other');
+    await add(a, 'four', 'far');
+    await settle();
+    expect(openTargets()).toEqual(['four']);
+    expect(budget.getReservedSlots()).toEqual(['far']);
+  });
 
   it('skips an idle entry whose name still has a direct holder', async () => {
     const { budget, open } = world({ cap: 2, drainDelayMs: 60_000 });
