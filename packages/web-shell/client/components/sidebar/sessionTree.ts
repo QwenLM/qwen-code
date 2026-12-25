@@ -151,8 +151,11 @@ function previewChildren(
     };
   });
   ranked.sort((a, b) => a.rank - b.rank);
+  const pinnedCount = ranked.filter((item) => item.rank === -1).length;
   const selected = new Set(
-    ranked.slice(0, childLimit).map((item) => item.child),
+    ranked
+      .slice(0, Math.max(childLimit, pinnedCount))
+      .map((item) => item.child),
   );
   const hidden = ordered.filter((child) => !selected.has(child));
   return {

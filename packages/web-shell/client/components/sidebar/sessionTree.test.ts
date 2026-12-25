@@ -184,6 +184,25 @@ describe('buildSessionTree', () => {
     });
   });
 
+  it('keeps all reserved children when touch pins exceed the child limit', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 6 }, (_, i) => session(`c-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 3,
+        activeSessionId: 'c-3',
+        editingSessionId: 'c-4',
+        focusedChildSessionId: 'c-5',
+        menuAnchorSessionId: 'c-2',
+      },
+    );
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(4);
+    expect(ids(rows)).toEqual(['p:0', 'c-2:1', 'c-3:1', 'c-4:1', 'c-5:1']);
+  });
+
   it('pins an open-menu anchor child inside the preview', () => {
     const rows = buildSessionTree(
       [

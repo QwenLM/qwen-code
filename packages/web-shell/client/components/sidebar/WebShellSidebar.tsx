@@ -165,7 +165,11 @@ import {
   type WebShellSidebarSessionActionsOptions,
   type WebShellSidebarSessionInlineActionItem,
 } from './session-action-items';
-import { SESSION_MENU_PORTAL_STYLE, SessionMenu } from './SessionMenu';
+import {
+  SESSION_MENU_PORTAL_STYLE,
+  SessionMenu,
+  SessionMenuContent,
+} from './SessionMenu';
 import { useBranchSessionAction } from './use-branch-session-action';
 import {
   Popover,
@@ -2608,10 +2612,7 @@ export function WebShellSidebar({
   // Portal content and the More trigger may live in different DOM roots.
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const groupMenuOpeningRef = useRef(false);
-  const groupMenuOpeningSessionRef = useRef<string | null>(null);
   const rowMenuAnchor = useRowMenuAnchor(
-    groupMenuOpeningRef,
-    groupMenuOpeningSessionRef,
     groupMenu,
     detailsDialogTarget,
     actionSheetTarget,
@@ -2621,11 +2622,11 @@ export function WebShellSidebar({
     const requestId = groupMenuRequestRef.current + 1;
     groupMenuRequestRef.current = requestId;
     groupMenuOpeningRef.current = false;
-    groupMenuOpeningSessionRef.current = null;
+    rowMenuAnchor.cancelGroup();
     setGroupMenu(null);
     setActionSheetGroupsLoading(false);
     return requestId;
-  }, []);
+  }, [rowMenuAnchor]);
   const closeActionSheet = useCallback(
     (sessionIdentity?: string) => {
       if (
@@ -6166,24 +6167,23 @@ export function WebShellSidebar({
       const parentMenu = anchorEl.closest<HTMLElement>('[role="menu"]');
       // Selection unmounts this dropdown item; preserve its geometry up front.
       const savedRect = anchorEl.getBoundingClientRect();
-      const anchorToken = rowMenuAnchor.capture(session.sessionId);
       const requestId = invalidateGroupCatalogRequests();
+      const anchorToken = rowMenuAnchor.holdGroup(session.sessionId);
       groupMenuOpeningRef.current = true;
-      groupMenuOpeningSessionRef.current = session.sessionId;
       let groupCount = 0;
       try {
         const sessionActions = getSessionWorkspaceActions(session);
         if (!sessionActions) {
-          rowMenuAnchor.releaseToken(anchorToken);
+          rowMenuAnchor.release(anchorToken);
           return;
         }
         const catalog = await sessionActions.listSessionGroups();
         if (requestId !== groupMenuRequestRef.current) {
-          rowMenuAnchor.releaseToken(anchorToken);
+          rowMenuAnchor.release(anchorToken);
           return;
         }
         if (!canOrganizeSession(session, 'group')) {
-          rowMenuAnchor.releaseToken(anchorToken);
+          rowMenuAnchor.release(anchorToken);
           return;
         }
         setMenuGroups(catalog.groups);
@@ -6194,17 +6194,20 @@ export function WebShellSidebar({
         if (requestId === groupMenuRequestRef.current) {
           onError(err, t('sidebar.groupsLoadFailed'));
         }
-        rowMenuAnchor.releaseToken(anchorToken);
+        rowMenuAnchor.release(anchorToken);
         return;
       } finally {
         if (requestId === groupMenuRequestRef.current) {
           groupMenuOpeningRef.current = false;
-          groupMenuOpeningSessionRef.current = null;
         }
+      }
+      if (anchorToken !== null && !rowMenuAnchor.isActive(anchorToken)) {
+        rowMenuAnchor.release(anchorToken);
+        return;
       }
       // The More trigger keeps the session row alive after the parent menu closes.
       if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected) {
-        rowMenuAnchor.releaseToken(anchorToken);
+        rowMenuAnchor.release(anchorToken);
         return;
       }
       const liveAnchor = returnFocus?.isConnected
@@ -7668,7 +7671,7 @@ export function WebShellSidebar({
         actions.length > 0 || sessionActionItems.has('details');
       const openRowActionSheet = (triggerEl?: HTMLElement | null) => {
         invalidateGroupCatalogRequests();
-        rowMenuAnchor.open(session.sessionId, tree, 'action-sheet');
+        rowMenuAnchor.holdActionSheet(session.sessionId, tree);
         setActionSheetTarget({
           session,
           identity: rowIdentity,
@@ -7961,19 +7964,12 @@ export function WebShellSidebar({
                         })}
                         {showMoreActions ? (
                           <SessionMenu
-                            onOpenChange={(open) => {
-                              handleSessionMenuOpenChange(open);
-                              if (open) {
-                                rowMenuAnchor.open(
-                                  session.sessionId,
-                                  tree,
-                                  'row-menu',
-                                );
-                              }
+                            onOpenChange={handleSessionMenuOpenChange}
+                            rowAnchor={{
+                              open: () =>
+                                rowMenuAnchor.open(session.sessionId, tree),
+                              release: (token) => rowMenuAnchor.release(token),
                             }}
-                            onUnmount={() =>
-                              rowMenuAnchor.unmount(session.sessionId)
-                            }
                           >
                             <DropdownMenuTrigger asChild>
                               <SessionMenuTrigger
@@ -8002,17 +7998,14 @@ export function WebShellSidebar({
                                 title={t('sidebar.moreActions')}
                               />
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent
+                            <SessionMenuContent
                               align="end"
                               className="w-auto min-w-48 max-w-80"
                               style={SESSION_MENU_PORTAL_STYLE}
                               onPointerDownOutside={
                                 handleSessionMenuPointerDownOutside
                               }
-                              onCloseAutoFocus={(event) => {
-                                handleSessionMenuCloseAutoFocus(event);
-                                rowMenuAnchor.close(session.sessionId);
-                              }}
+                              onCloseAutoFocus={handleSessionMenuCloseAutoFocus}
                             >
                               <SessionActionMenuItems
                                 actions={
@@ -8025,6 +8018,9 @@ export function WebShellSidebar({
                                           opensDialog: true,
                                           onSelect: () => {
                                             renameFocusSuppressRef.current = true;
+                                            rowMenuAnchor.holdDetails(
+                                              session.sessionId,
+                                            );
                                             setDetailsDialogTarget({
                                               session,
                                               identity: rowIdentity,
@@ -8050,7 +8046,7 @@ export function WebShellSidebar({
                                 }
                                 subContentStyle={SESSION_MENU_PORTAL_STYLE}
                               />
-                            </DropdownMenuContent>
+                            </SessionMenuContent>
                           </SessionMenu>
                         ) : null}
                       </SessionActionsSlot>

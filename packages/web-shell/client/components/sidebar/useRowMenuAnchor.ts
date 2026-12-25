@@ -7,154 +7,154 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { SessionTreeRenderOptions } from './sessionTree';
 
-type RowMenuAnchorOwner = 'row-menu' | 'action-sheet';
-
 interface FollowUpTarget {
   session: { sessionId: string };
 }
 
-interface RowMenuAnchorEntry {
+interface AnchorEntry {
   id: number;
   sessionId: string;
-  owner: RowMenuAnchorOwner;
   release: () => void;
 }
 
+interface HoldEntry {
+  anchorId: number;
+}
+
 export function useRowMenuAnchor(
-  groupMenuOpeningRef: { current: boolean },
-  groupMenuOpeningSessionRef: { current: string | null },
   groupMenu: FollowUpTarget | null,
   detailsDialogTarget: FollowUpTarget | null,
   actionSheetTarget: FollowUpTarget | null,
 ) {
-  const stateRef = useRef({
-    groupMenuOpeningRef,
-    groupMenuOpeningSessionRef,
-    groupMenu,
-    detailsDialogTarget,
-    actionSheetTarget,
-  });
-  stateRef.current = {
-    groupMenuOpeningRef,
-    groupMenuOpeningSessionRef,
-    groupMenu,
-    detailsDialogTarget,
-    actionSheetTarget,
-  };
-  const anchorRef = useRef<RowMenuAnchorEntry | null>(null);
-  const nextIdRef = useRef(0);
-  const groupMenuAnchorRef = useRef<number | null>(null);
-  const dialogAnchorRef = useRef<number | null>(null);
-  const actionSheetAnchorRef = useRef<number | null>(null);
+  const anchorRef = useRef<AnchorEntry | null>(null);
+  const holdsRef = useRef(new Map<number, HoldEntry>());
+  const nextAnchorIdRef = useRef(0);
+  const nextTokenRef = useRef(0);
+  const groupTokenRef = useRef<number | null>(null);
+  const detailsTokenRef = useRef<number | null>(null);
+  const actionSheetTokenRef = useRef<number | null>(null);
 
-  const releaseCurrent = useCallback(() => {
+  const releaseAnchor = useCallback(() => {
     const anchor = anchorRef.current;
     anchorRef.current = null;
     anchor?.release();
   }, []);
 
-  const releaseIfCurrent = useCallback(
-    (id: number | null) => {
-      if (id !== null && anchorRef.current?.id === id) releaseCurrent();
+  const releaseToken = useCallback(
+    (token: number | null) => {
+      if (token === null) return;
+      const hold = holdsRef.current.get(token);
+      if (!hold) return;
+      holdsRef.current.delete(token);
+      if (groupTokenRef.current === token) groupTokenRef.current = null;
+      if (detailsTokenRef.current === token) detailsTokenRef.current = null;
+      if (actionSheetTokenRef.current === token) {
+        actionSheetTokenRef.current = null;
+      }
+      const anchor = anchorRef.current;
+      if (!anchor || anchor.id !== hold.anchorId) return;
+      for (const entry of holdsRef.current.values()) {
+        if (entry.anchorId === anchor.id) return;
+      }
+      releaseAnchor();
     },
-    [releaseCurrent],
+    [releaseAnchor],
+  );
+
+  const retain = useCallback((sessionId: string): number | null => {
+    const anchor = anchorRef.current;
+    if (!anchor || anchor.sessionId !== sessionId) return null;
+    const token = nextTokenRef.current + 1;
+    nextTokenRef.current = token;
+    holdsRef.current.set(token, { anchorId: anchor.id });
+    return token;
+  }, []);
+
+  const open = useCallback(
+    (sessionId: string, tree?: SessionTreeRenderOptions): number | null => {
+      const onRowMenuOpenChange = tree?.onRowMenuOpenChange;
+      if (!onRowMenuOpenChange) return null;
+      let anchor = anchorRef.current;
+      if (!anchor || anchor.sessionId !== sessionId) {
+        const previous = anchorRef.current;
+        anchorRef.current = null;
+        previous?.release();
+        const id = nextAnchorIdRef.current + 1;
+        nextAnchorIdRef.current = id;
+        anchor = {
+          id,
+          sessionId,
+          release: () => onRowMenuOpenChange(false),
+        };
+        anchorRef.current = anchor;
+      } else {
+        anchor.release = () => onRowMenuOpenChange(false);
+      }
+      const token = nextTokenRef.current + 1;
+      nextTokenRef.current = token;
+      holdsRef.current.set(token, { anchorId: anchor.id });
+      onRowMenuOpenChange(true);
+      return token;
+    },
+    [],
   );
 
   useEffect(() => {
-    if (groupMenu) {
-      groupMenuAnchorRef.current = anchorRef.current?.id ?? null;
-    } else if (groupMenuAnchorRef.current !== null) {
-      const id = groupMenuAnchorRef.current;
-      groupMenuAnchorRef.current = null;
-      releaseIfCurrent(id);
+    if (groupMenu) return;
+    const token = groupTokenRef.current;
+    groupTokenRef.current = null;
+    releaseToken(token);
+  }, [groupMenu, releaseToken]);
+
+  useEffect(() => {
+    if (detailsDialogTarget) return;
+    const token = detailsTokenRef.current;
+    detailsTokenRef.current = null;
+    releaseToken(token);
+  }, [detailsDialogTarget, releaseToken]);
+
+  useEffect(() => {
+    if (actionSheetTarget) return;
+    const token = actionSheetTokenRef.current;
+    actionSheetTokenRef.current = null;
+    if (token !== null) {
+      window.setTimeout(() => releaseToken(token), 0);
     }
-    if (detailsDialogTarget) {
-      dialogAnchorRef.current = anchorRef.current?.id ?? null;
-    } else if (dialogAnchorRef.current !== null) {
-      const id = dialogAnchorRef.current;
-      dialogAnchorRef.current = null;
-      releaseIfCurrent(id);
-    }
-    if (actionSheetTarget) {
-      actionSheetAnchorRef.current = anchorRef.current?.id ?? null;
-    } else if (actionSheetAnchorRef.current !== null) {
-      const id = actionSheetAnchorRef.current;
-      actionSheetAnchorRef.current = null;
-      window.setTimeout(() => {
-        const current = stateRef.current;
-        if (
-          !current.actionSheetTarget &&
-          !current.detailsDialogTarget &&
-          !current.groupMenu
-        ) {
-          releaseIfCurrent(id);
-        }
-      }, 0);
-    }
-  }, [actionSheetTarget, detailsDialogTarget, groupMenu, releaseIfCurrent]);
+  }, [actionSheetTarget, releaseToken]);
 
   return useMemo(
     () => ({
-      open(
+      open,
+      release: releaseToken,
+      holdGroup(sessionId: string): number | null {
+        const token = retain(sessionId);
+        groupTokenRef.current = token;
+        return token;
+      },
+      cancelGroup() {
+        const token = groupTokenRef.current;
+        groupTokenRef.current = null;
+        releaseToken(token);
+      },
+      holdDetails(sessionId: string): number | null {
+        const token = retain(sessionId);
+        detailsTokenRef.current = token;
+        return token;
+      },
+      holdActionSheet(
         sessionId: string,
-        tree: SessionTreeRenderOptions | undefined,
-        owner: RowMenuAnchorOwner,
-      ) {
-        releaseCurrent();
-        const onRowMenuOpenChange = tree?.onRowMenuOpenChange;
-        if (!onRowMenuOpenChange) return;
-        const id = nextIdRef.current + 1;
-        nextIdRef.current = id;
-        anchorRef.current = {
-          id,
-          sessionId,
-          owner,
-          release: () => onRowMenuOpenChange(false),
-        };
-        onRowMenuOpenChange(true);
+        tree?: SessionTreeRenderOptions,
+      ): number | null {
+        const token = open(sessionId, tree);
+        actionSheetTokenRef.current = token;
+        return token;
       },
-      close(sessionId: string) {
-        const anchor = anchorRef.current;
-        if (
-          !anchor ||
-          anchor.owner !== 'row-menu' ||
-          anchor.sessionId !== sessionId
-        ) {
-          return;
-        }
-        const current = stateRef.current;
-        if (
-          current.groupMenuOpeningSessionRef.current === sessionId ||
-          current.groupMenu?.session.sessionId === sessionId ||
-          current.detailsDialogTarget?.session.sessionId === sessionId
-        ) {
-          return;
-        }
-        anchorRef.current = null;
-        anchor.release();
-      },
-      unmount(sessionId: string) {
-        const anchor = anchorRef.current;
-        if (
-          !anchor ||
-          anchor.owner !== 'row-menu' ||
-          anchor.sessionId !== sessionId
-        ) {
-          return;
-        }
-        anchorRef.current = null;
-        anchor.release();
-      },
-      capture(sessionId: string): number | null {
-        const anchor = anchorRef.current;
-        return anchor?.owner === 'row-menu' && anchor.sessionId === sessionId
-          ? anchor.id
-          : null;
-      },
-      releaseToken(token: number | null) {
-        releaseIfCurrent(token);
+      isActive(token: number | null): boolean {
+        if (token === null) return false;
+        const hold = holdsRef.current.get(token);
+        return hold !== undefined && anchorRef.current?.id === hold.anchorId;
       },
     }),
-    [releaseCurrent, releaseIfCurrent],
+    [open, releaseToken, retain],
   );
 }

@@ -4,30 +4,20 @@ import { describe, expect, it } from 'vitest';
 import type { SessionTreeRenderOptions } from './sessionTree';
 import { useRowMenuAnchor } from './useRowMenuAnchor';
 
+type Target = { session: { sessionId: string } } | null;
+
 interface HarnessProps {
-  groupMenuOpening?: boolean;
-  groupMenuOpeningSession?: string | null;
-  groupMenu?: { session: { sessionId: string } } | null;
-  detailsDialogTarget?: { session: { sessionId: string } } | null;
-  actionSheetTarget?: { session: { sessionId: string } } | null;
+  groupMenu?: Target;
+  detailsDialogTarget?: Target;
+  actionSheetTarget?: Target;
 }
 
 function useHarness({
-  groupMenuOpening = false,
-  groupMenuOpeningSession = null,
   groupMenu = null,
   detailsDialogTarget = null,
   actionSheetTarget = null,
 }: HarnessProps) {
-  const groupMenuOpeningRef = { current: groupMenuOpening };
-  const groupMenuOpeningSessionRef = { current: groupMenuOpeningSession };
-  return useRowMenuAnchor(
-    groupMenuOpeningRef,
-    groupMenuOpeningSessionRef,
-    groupMenu,
-    detailsDialogTarget,
-    actionSheetTarget,
-  );
+  return useRowMenuAnchor(groupMenu, detailsDialogTarget, actionSheetTarget);
 }
 
 function makeTree() {
@@ -45,16 +35,16 @@ describe('useRowMenuAnchor', () => {
   it('keeps a new action-sheet anchor when an older group menu closes', () => {
     const a = makeTree();
     const b = makeTree();
-    const base: HarnessProps = {
-      groupMenu: { session: { sessionId: 'A' } },
-    };
     const { result, rerender } = renderHook(useHarness, {
-      initialProps: base,
+      initialProps: {} as HarnessProps,
     });
-    act(() => result.current.open('A', a.tree, 'row-menu'));
-    rerender(base);
     act(() => {
-      result.current.open('B', b.tree, 'action-sheet');
+      result.current.open('A', a.tree);
+      result.current.holdGroup('A');
+    });
+    rerender({ groupMenu: { session: { sessionId: 'A' } } });
+    act(() => {
+      result.current.holdActionSheet('B', b.tree);
     });
     rerender({
       groupMenu: null,
@@ -64,62 +54,118 @@ describe('useRowMenuAnchor', () => {
     expect(b.handle.calls).toEqual([true]);
   });
 
-  it('does not release a newer same-session anchor with an old group token', () => {
-    const a = makeTree();
-    const { result } = renderHook(useHarness, { initialProps: {} });
-    act(() => result.current.open('A', a.tree, 'row-menu'));
-    const token = result.current.capture('A');
-    expect(token).not.toBeNull();
-    act(() => result.current.open('A', a.tree, 'action-sheet'));
-    const callsBefore = a.handle.calls.length;
-    expect(a.handle.current).toBe(true);
-    act(() => result.current.releaseToken(token));
-    expect(a.handle.current).toBe(true);
-    expect(a.handle.calls).toHaveLength(callsBefore);
-  });
-
-  it('releases the matching anchor when a canceled group request finishes', () => {
-    const a = makeTree();
-    const { result } = renderHook(useHarness, { initialProps: {} });
-    act(() => result.current.open('A', a.tree, 'row-menu'));
-    const token = result.current.capture('A');
-    act(() => result.current.releaseToken(token));
-    expect(a.handle.current).toBe(false);
-    expect(result.current.capture('A')).toBeNull();
-  });
-
-  it('ignores a row-menu close when an action sheet owns the anchor', () => {
-    const a = makeTree();
-    const { result } = renderHook(useHarness, { initialProps: {} });
-    act(() => result.current.open('A', a.tree, 'row-menu'));
-    act(() => result.current.open('A', a.tree, 'action-sheet'));
-    const callsBefore = a.handle.calls.length;
-    act(() => result.current.close('A'));
-    expect(a.handle.current).toBe(true);
-    expect(a.handle.calls).toHaveLength(callsBefore);
-  });
-
-  it('releases another row menu while only a different group request is pending', () => {
-    const b = makeTree();
-    const { result } = renderHook(useHarness, {
-      initialProps: {
-        groupMenuOpening: true,
-        groupMenuOpeningSession: 'A',
-      },
-    });
-    act(() => result.current.open('B', b.tree, 'row-menu'));
-    act(() => result.current.close('B'));
-    expect(b.handle.current).toBe(false);
-  });
-
-  it('releases the captured anchor when its group menu closes', () => {
+  it('releases the anchor only after all held tokens close', () => {
     const a = makeTree();
     const { result, rerender } = renderHook(useHarness, {
-      initialProps: { groupMenu: null } as HarnessProps,
+      initialProps: {} as HarnessProps,
     });
-    act(() => result.current.open('A', a.tree, 'row-menu'));
+    let menuToken: number | null = null;
+    act(() => {
+      menuToken = result.current.open('A', a.tree);
+      result.current.holdGroup('A');
+    });
     rerender({ groupMenu: { session: { sessionId: 'A' } } });
+    act(() => result.current.release(menuToken));
+    expect(a.handle.current).toBe(true);
     rerender({ groupMenu: null });
     expect(a.handle.current).toBe(false);
+  });
+
+  it('keeps a reopened same-session menu token through group close', () => {
+    const a = makeTree();
+    const { result, rerender } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let firstToken: number | null = null;
+    let secondToken: number | null = null;
+    act(() => {
+      firstToken = result.current.open('A', a.tree);
+      result.current.holdGroup('A');
+    });
+    rerender({ groupMenu: { session: { sessionId: 'A' } } });
+    act(() => {
+      secondToken = result.current.open('A', a.tree);
+      result.current.release(firstToken);
+    });
+    expect(a.handle.current).toBe(true);
+    act(() => result.current.release(secondToken));
+    expect(a.handle.current).toBe(true);
+    rerender({ groupMenu: null });
+    expect(a.handle.current).toBe(false);
+  });
+
+  it('does not release a row-menu anchor when an untracked menu opens', () => {
+    const a = makeTree();
+    const { result } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let token: number | null = null;
+    act(() => {
+      token = result.current.open('A', a.tree);
+      expect(result.current.open('A', undefined)).toBeNull();
+    });
+    expect(a.handle.current).toBe(true);
+    act(() => result.current.release(token));
+    expect(a.handle.current).toBe(false);
+  });
+
+  it('keeps another surface token after an action sheet closes', () => {
+    const a = makeTree();
+    const { result, rerender } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let sheetToken: number | null = null;
+    let menuToken: number | null = null;
+    act(() => {
+      sheetToken = result.current.holdActionSheet('A', a.tree);
+    });
+    rerender({ actionSheetTarget: { session: { sessionId: 'A' } } });
+    act(() => {
+      menuToken = result.current.open('A', a.tree);
+      result.current.release(sheetToken);
+    });
+    expect(a.handle.current).toBe(true);
+    act(() => result.current.release(menuToken));
+    expect(a.handle.current).toBe(false);
+  });
+
+  it('releases details hold when the dialog closes', () => {
+    const a = makeTree();
+    const { result, rerender } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let menuToken: number | null = null;
+    act(() => {
+      menuToken = result.current.open('A', a.tree);
+      result.current.holdDetails('A');
+    });
+    rerender({ detailsDialogTarget: { session: { sessionId: 'A' } } });
+    act(() => result.current.release(menuToken));
+    expect(a.handle.current).toBe(true);
+    rerender({ detailsDialogTarget: null });
+    expect(a.handle.current).toBe(false);
+  });
+
+  it('invalidates a group hold when another session anchor replaces it', () => {
+    const a = makeTree();
+    const b = makeTree();
+    const { result } = renderHook(useHarness, {
+      initialProps: {} as HarnessProps,
+    });
+    let groupToken: number | null = null;
+    let bToken: number | null = null;
+    act(() => {
+      result.current.open('A', a.tree);
+      groupToken = result.current.holdGroup('A');
+      bToken = result.current.open('B', b.tree);
+    });
+    expect(a.handle.current).toBe(false);
+    expect(result.current.isActive(groupToken)).toBe(false);
+    expect(b.handle.current).toBe(true);
+    act(() => {
+      result.current.release(groupToken);
+      result.current.release(bToken);
+    });
+    expect(b.handle.current).toBe(false);
   });
 });
