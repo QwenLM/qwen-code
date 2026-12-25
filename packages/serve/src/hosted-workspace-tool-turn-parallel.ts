@@ -18,6 +18,7 @@ import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { HostedDeliverablePublishContext } from './hosted-deliverable-publisher.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBrokerRejection,
   type HostedWorkspaceBroker,
 } from './hosted-workspace-broker.js';
@@ -503,6 +504,7 @@ export async function prepareHostedReadOnlyRun<
     bytes: Buffer,
   ) => Promise<ManagedSessionDurableRef>;
   readonly broker: Pick<HostedWorkspaceBroker, 'prepare'>;
+  readonly signal: AbortSignal;
   readonly concurrency?: number;
 }): Promise<Map<number, HostedPreparedReadOnlyArtifacts>> {
   const {
@@ -515,6 +517,7 @@ export async function prepareHostedReadOnlyRun<
     promptId,
     publishResource,
     broker,
+    signal,
     concurrency = HOSTED_READONLY_TOOL_CONCURRENCY,
   } = params;
 
@@ -545,6 +548,7 @@ export async function prepareHostedReadOnlyRun<
           request.digest,
           confined ? undefined : request.inputDigest,
           promptId,
+          signal,
         );
         return { executionCallId };
       } catch (cause) {
@@ -707,6 +711,8 @@ export async function executeHostedReadOnlyRun<
             effectiveSignal,
             hasMcp ? 630_000 : undefined,
             hasMcp,
+            false,
+            BROKER_CLAIM_WAIT_MS,
           );
           formatted = formatResult(request, executionCallId, result);
         },
