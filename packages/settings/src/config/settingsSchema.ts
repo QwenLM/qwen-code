@@ -4811,6 +4811,16 @@ const SETTINGS_SCHEMA = {
           'Enable persistent workspace Agents that you can @-mention in a chat session (experimental). Each mentioned Agent answers in the same session from its own native session. Independent of Agent Team: neither flag implies the other. Enabling permits collaboration; opening an Agent to outside callers, trusting a connection and registering a host each still require their own explicit configuration. Can also be enabled via QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
         showInDialog: true,
       },
+      swarm: {
+        type: 'boolean',
+        label: 'Enable Swarm Orchestration',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Enable Swarm shared-message-board multi-session orchestration via /swarm (experimental). Independent of Agent Team and Agent Collaboration: neither implies the other. Can also be enabled via QWEN_CODE_ENABLE_SWARM=1.',
+        showInDialog: true,
+      },
       agentChainLimit: {
         type: 'number',
         label: 'Agent Chain Limit',
