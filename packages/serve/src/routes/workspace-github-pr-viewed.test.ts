@@ -977,6 +977,19 @@ describe('workspace GitHub PR viewed files routes', () => {
       expect((await getWorkspaceFiles(ambiguousApp)).status).toBe(200);
       expect((await postOn(ambiguousApp)).status).toBe(409);
       expect(okViewed).not.toHaveBeenCalled();
+      const mixedApp = makeStepApp();
+      fs.writeFileSync(configPath, hiddenCfg('a'));
+      fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/a/pull/42'),
+      );
+      expect((await getWorkspaceFiles(mixedApp)).status).toBe(200);
+      fs.writeFileSync(configPath, cfg('b'));
+      fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+        singleFileFilesResult('https://github.com/org/b/pull/42'),
+      );
+      expect((await getWorkspaceFiles(mixedApp)).status).toBe(200);
+      expect((await postOn(mixedApp)).status).toBe(409);
+      expect(okViewed).not.toHaveBeenCalled();
       const steps = [
         { config: hiddenCfg('a'), repo: 'a' },
         { config: hiddenCfg('b'), repo: 'b' },

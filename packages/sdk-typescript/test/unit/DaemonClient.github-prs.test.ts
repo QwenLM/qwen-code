@@ -10,7 +10,6 @@ const jsonResponse = (body: unknown, headers: Record<string, string> = {}) =>
     status: 200,
     headers: { 'content-type': 'application/json', ...headers },
   });
-
 describe('workspaceGitHubPullRequests query serialization', () => {
   it('omits the query string when called with no arguments', async () => {
     const fetch = vi.fn(async () =>
@@ -306,6 +305,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     const bodies: Array<Record<string, unknown>> = [];
     let twelve = 0;
     let thirteen = 0;
+    let eightyFour = 0;
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith('/files/viewed')) {
@@ -326,6 +326,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       const prNumber = Number(
         url.pathname.match(/\/prs\/(\d+)\/files$/)?.[1] ?? 0,
       );
+      let available = true;
       let prNodeId = 'PR_A';
       if (prNumber === 12) {
         twelve += 1;
@@ -333,13 +334,17 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       } else if (prNumber === 13) {
         thirteen += 1;
         prNodeId = thirteen === 1 ? 'PR_A' : 'PR_B';
+      } else if (prNumber === 84) {
+        eightyFour += 1;
+        if (eightyFour === 2) available = false;
+        else prNodeId = eightyFour === 1 ? 'PR_A' : 'PR_B';
       } else if (
         prNumber === 81 &&
         url.searchParams.get('cwd') === '/repo/nested'
       ) {
         prNodeId = 'PR_B';
       } else if (
-        prNumber === 11 &&
+        (prNumber === 11 || prNumber === 85) &&
         url.searchParams.get('repo') === 'github.com/org/b'
       ) {
         prNodeId = 'PR_B';
@@ -347,14 +352,13 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       return jsonResponse({
         v: 1,
         workspaceCwd: '/repo',
-        available: true,
+        available,
         files: [],
         hiddenCount: 0,
         additions: 0,
         deletions: 0,
         headSha: 'a'.repeat(40),
-        prNodeId,
-        viewedStateStatus: 'available',
+        ...(available ? { prNodeId, viewedStateStatus: 'available' } : {}),
       });
     };
     const client = new DaemonClient({
@@ -400,5 +404,31 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       { repo: 'github.com/org/b' },
     );
     expect(bodies[3]).toMatchObject({ expectedPrNodeId: 'PR_B' });
+    const ws6 = client.workspaceByCwd('/repo');
+    await ws6.workspaceGitHubPullRequestFiles(84);
+    await ws6.workspaceGitHubPullRequestFiles(84);
+    await ws6.workspaceGitHubPullRequestFiles(84);
+    await ws6.workspaceGitHubSetPullRequestFileViewed(84, {
+      path: 'a.ts',
+      viewed: true,
+    });
+    expect(bodies[4]).not.toHaveProperty('expectedPrNodeId');
+    const ws7 = client.workspaceByCwd('/repo');
+    await ws7.workspaceGitHubPullRequestFiles(85);
+    await ws7.workspaceGitHubPullRequestFiles(
+      85,
+      undefined,
+      undefined,
+      'github.com/org/b',
+    );
+    await ws7.workspaceGitHubSetPullRequestFileViewed(
+      85,
+      { path: 'a.ts', viewed: true, repo: '' },
+      { repo: 'github.com/org/b' },
+    );
+    expect(bodies[5]).toMatchObject({
+      repo: 'github.com/org/b',
+      expectedPrNodeId: 'PR_B',
+    });
   });
 });

@@ -27,6 +27,11 @@ const workspaceJsonRequest = vi.fn();
 const workspaceMockState = {
   features: ['workspace_github_pr_decision', 'workspace_github_pr_actions'],
 };
+const TARGET_B = 'https://github.com/org/other/pull/108';
+const discussionB = () =>
+  makeSampleDiscussionResponse({ url: TARGET_B, body: 'Other PR body.' });
+const decisionB = () =>
+  makeSampleDecisionResponse({}, { url: TARGET_B, title: 'Other PR title' });
 const mockClient = {
   workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
   workspaceJsonRequest,
@@ -900,27 +905,22 @@ describe('PrPanelView', () => {
         retryable: true,
       },
     };
-    const discussionB = makeSampleDiscussionResponse({
-      url: 'https://github.com/org/other/pull/108',
-      body: 'Other PR body.',
-    });
     const fetchDiscussion = vi
       .fn()
       .mockResolvedValueOnce(makeSampleDiscussionResponse())
-      .mockResolvedValue(discussionB);
-    const createComment = vi.fn();
+      .mockRejectedValueOnce(repoChanged)
+      .mockResolvedValue(discussionB());
+    let rejectComment!: (error: unknown) => void;
+    const createComment = vi.fn(
+      () =>
+        new Promise((_, reject) => {
+          rejectComment = reject;
+        }),
+    );
     workspaceJsonRequest
       .mockResolvedValueOnce(makeSampleDecisionResponse())
       .mockRejectedValueOnce(repoChanged)
-      .mockResolvedValueOnce(
-        makeSampleDecisionResponse(
-          {},
-          {
-            url: 'https://github.com/org/other/pull/108',
-            title: 'Other PR title',
-          },
-        ),
-      );
+      .mockResolvedValueOnce(decisionB());
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
@@ -932,13 +932,16 @@ describe('PrPanelView', () => {
         'Draft on A.',
       ),
     );
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+    await flush();
+    expect(createComment).toHaveBeenCalledWith('Draft on A.');
     await clickId('pr-panel-refresh');
     expect(byId('pr-panel-labels')).toBeNull();
     expect(byId('pr-panel-merge-btn')).toBeNull();
     expect(byId('pr-panel-overflow-trigger')).toBeNull();
     expect(byId('pr-discussion-composer-submit')).toBeNull();
     expect(container.textContent).not.toContain('Other PR body.');
-    expect(createComment).not.toHaveBeenCalled();
+    expect(createComment).toHaveBeenCalledTimes(1);
     expect(byId('pr-panel-decision-error')?.textContent).toContain(
       'repository changed',
     );
@@ -950,6 +953,15 @@ describe('PrPanelView', () => {
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('');
+    await act(async () => {
+      rejectComment({
+        status: 502,
+        body: { error: 'A submit failed' },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-discussion-composer-error')).toBeNull();
     expect(fetchDiscussion).toHaveBeenCalledTimes(3);
     let rejectRefresh!: (error: unknown) => void;
     workspaceJsonRequest.mockReturnValueOnce(
@@ -975,16 +987,12 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-merge-btn')).toBeNull();
     expect(byId('pr-discussion-composer-submit')).toBeNull();
   });
-  it('resets the discussion draft and ignores late comments when a successful refresh changes target', async () => {
+  it('resets the discussion draft and ignores stale decision/comments when a successful refresh changes target', async () => {
     const fetchDiscussion = vi
       .fn()
       .mockResolvedValueOnce(makeSampleDiscussionResponse())
-      .mockResolvedValueOnce(
-        makeSampleDiscussionResponse({
-          url: 'https://github.com/org/other/pull/108',
-          body: 'Other PR body.',
-        }),
-      );
+      .mockResolvedValueOnce(discussionB());
+    let resolveStaleDecision!: (value: unknown) => void;
     let resolveComment!: (value: unknown) => void;
     const createComment = vi.fn(
       () =>
@@ -994,15 +1002,12 @@ describe('PrPanelView', () => {
     );
     workspaceJsonRequest
       .mockResolvedValueOnce(makeSampleDecisionResponse())
-      .mockResolvedValueOnce(
-        makeSampleDecisionResponse(
-          {},
-          {
-            url: 'https://github.com/org/other/pull/108',
-            title: 'Other PR title',
-          },
-        ),
-      );
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStaleDecision = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(decisionB());
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     act(() =>
@@ -1020,6 +1025,15 @@ describe('PrPanelView', () => {
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('');
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.disabled,
+    ).toBe(false);
+    await act(async () => {
+      resolveStaleDecision(makeSampleDecisionResponse());
+      await Promise.resolve();
+    });
+    await flush();
+    expect(container.textContent).toContain('Other PR title');
     await act(async () => {
       resolveComment({
         v: 1,
@@ -1037,6 +1051,35 @@ describe('PrPanelView', () => {
     });
     await flush();
     expect(container.textContent).not.toContain('Late A comment');
-    expect(byId('pr-discussion-comment-IC_LATE_A')).toBeNull();
+  });
+  it('invalidates a mismatched decision and reloads it when discussion retry switches target', async () => {
+    const fetchDiscussion = vi
+      .fn()
+      .mockRejectedValueOnce({
+        status: 502,
+        body: { error: 'discussion failed' },
+      })
+      .mockResolvedValue(discussionB());
+    let resolveDecision!: (value: unknown) => void;
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveDecision = resolve;
+        }),
+      );
+    mount({ discussionSupported: true, fetchDiscussion });
+    await flush();
+    expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
+    await clickId('pr-discussion-retry');
+    await flush();
+    expect(container.textContent).toContain('Other PR body.');
+    expect(byId('pr-panel-labels')).toBeNull();
+    await act(async () => {
+      resolveDecision(decisionB());
+      await Promise.resolve();
+    });
+    await flush();
+    expect(container.textContent).toContain('Other PR title');
   });
 });

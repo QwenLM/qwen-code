@@ -36,6 +36,7 @@ import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
   requestWorkspaceGitHubPrFileViewed,
+  resolveWorkspacePrFileViewedRepo,
   type DaemonWorkspacePrFileViewedOptions,
   type DaemonWorkspacePrFileViewedRequest,
   type DaemonWorkspacePrFileViewedResult,
@@ -10310,12 +10311,10 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     request: DaemonWorkspacePrFileViewedRequest,
     options?: DaemonWorkspacePrFileViewedOptions,
   ): Promise<DaemonWorkspacePrFileViewedResult> {
+    const repo = resolveWorkspacePrFileViewedRepo(request, options);
     const expectedPrNodeId =
       request.expectedPrNodeId ??
-      this.prViewedNodeIds.expectedPrNodeId(
-        number,
-        request.repo ?? options?.repo,
-      );
+      this.prViewedNodeIds.expectedPrNodeId(number, repo);
     return requestWorkspaceGitHubPrFileViewed(
       this.client,
       this.workspaceSelector,

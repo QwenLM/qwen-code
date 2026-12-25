@@ -5,8 +5,8 @@
  */
 
 export class WorkspacePrViewedNodeIdStore {
-  private readonly ids = new Map<string, string>();
-  private readonly ambiguous = new Set<string>();
+  private readonly current = new Map<string, string>();
+  private readonly seen = new Map<string, Set<string>>();
 
   recordFilesRead(
     number: number,
@@ -22,25 +22,21 @@ export class WorkspacePrViewedNodeIdStore {
     if (cwd != null || sessionId != null) return;
     const key = this.key(number, repo);
     if (result.prNodeId) {
-      const previous = this.ids.get(key);
-      if (previous !== undefined && previous !== result.prNodeId) {
-        this.ambiguous.add(key);
-        this.ids.delete(key);
-      } else if (!this.ambiguous.has(key)) {
-        this.ids.set(key, result.prNodeId);
-      }
+      const seen = this.seen.get(key) ?? new Set<string>();
+      seen.add(result.prNodeId);
+      this.seen.set(key, seen);
+      if (seen.size === 1) this.current.set(key, result.prNodeId);
+      else this.current.delete(key);
     } else if (
       !result.available ||
       result.viewedStateStatus === 'unavailable'
     ) {
-      this.ids.delete(key);
+      this.current.delete(key);
     }
   }
 
   expectedPrNodeId(number: number, repo?: string): string | undefined {
-    const key = this.key(number, repo);
-    if (this.ambiguous.has(key)) return undefined;
-    return this.ids.get(key);
+    return this.current.get(this.key(number, repo));
   }
 
   private key(number: number, repo?: string): string {

@@ -1865,9 +1865,6 @@ describe('github-pr-decision', () => {
       expect(call.args).toContain('repo=repo');
       expect(call.args).toContain('number=7');
     });
-    // Fully mocked, but resolving `gh` probes real fallback paths on disk;
-    // under CI contention the case can outlast the lane timeout (#21480).
-    // 120s outranks the 60s lane/autofix ceiling and changes no assertions.
     it('classifies CLI, timeout, and GraphQL payload failures', async (ctx) => {
       expect(ctx.task.timeout).toBe(120_000);
       mockExecOnce({
@@ -1876,8 +1873,6 @@ describe('github-pr-decision', () => {
       const unavailable = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
         env: { PATH: tmpDir, HOME: tmpDir },
       });
-      // A host with a fallback gh install attaches the resolved binary as
-      // diagnostics, so only the classification is contractual here.
       expect(unavailable).toMatchObject({
         kind: 'error',
         reason: 'cli_unavailable',

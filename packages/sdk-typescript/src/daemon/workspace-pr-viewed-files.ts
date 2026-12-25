@@ -69,6 +69,24 @@ export function isDaemonWorkspacePrFileViewedResult(
   return value['viewedState'] === expectedState;
 }
 
+export function resolveWorkspacePrFileViewedRepo(
+  request: DaemonWorkspacePrFileViewedRequest,
+  options?: DaemonWorkspacePrFileViewedOptions,
+): string | undefined {
+  const reqRepo =
+    request.repo !== undefined && request.repo !== ''
+      ? request.repo
+      : undefined;
+  const optRepo =
+    options?.repo !== undefined && options.repo !== ''
+      ? options.repo
+      : undefined;
+  if (reqRepo !== undefined && optRepo !== undefined && reqRepo !== optRepo) {
+    throw new Error('`repo` in request conflicts with options.repo.');
+  }
+  return reqRepo ?? optRepo;
+}
+
 export async function requestWorkspaceGitHubPrFileViewed(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
   encodedWorkspaceSelector: string,
@@ -91,18 +109,7 @@ export async function requestWorkspaceGitHubPrFileViewed(
     throw new Error('`expectedPrNodeId` must be a non-empty string.');
   }
   const expectedPrNodeId = request.expectedPrNodeId?.trim();
-  const reqRepo =
-    request.repo !== undefined && request.repo !== ''
-      ? request.repo
-      : undefined;
-  const optRepo =
-    options?.repo !== undefined && options.repo !== ''
-      ? options.repo
-      : undefined;
-  if (reqRepo !== undefined && optRepo !== undefined && reqRepo !== optRepo) {
-    throw new Error('`repo` in request conflicts with options.repo.');
-  }
-  const repo = reqRepo ?? optRepo;
+  const repo = resolveWorkspacePrFileViewedRepo(request, options);
 
   const result = await client.workspaceJsonRequest<unknown>(
     encodedWorkspaceSelector,

@@ -525,34 +525,29 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           retryable: true,
         });
       };
-      const conflictingInferredRead =
-        expectedPrNodeId === undefined &&
-        canonicalRepo === undefined &&
-        repoScope?.startsWith('inferred:') === true &&
-        legacyReads.some(
-          (read) =>
-            read.repoScope !== undefined &&
-            read.repoScope.startsWith('inferred:') &&
-            read.repoScope !== repoScope,
-        );
-      const legacyTargetKeys = new Set<string>();
-      const legacyNodeIds = new Set<string>();
-      for (const read of legacyReads) {
+      const isImplicitScope = (scope: string | undefined): boolean =>
+        scope?.startsWith('inferred:') === true ||
+        scope?.startsWith('unresolved:') === true;
+      const implicitReads = legacyReads.filter((read) =>
+        isImplicitScope(read.repoScope),
+      );
+      const implicitTargetKeys = new Set<string>();
+      const implicitNodeIds = new Set<string>();
+      for (const read of implicitReads) {
         if (read.target) {
-          legacyTargetKeys.add(
+          implicitTargetKeys.add(
             `${canonicalGhRepoHost(read.target.host)}/${read.target.owner.toLowerCase()}/${read.target.repo.toLowerCase()}#${read.target.number}`,
           );
         }
-        if (read.prNodeId) legacyNodeIds.add(read.prNodeId);
+        if (read.prNodeId) implicitNodeIds.add(read.prNodeId);
       }
-      const ambiguousUnresolvedRead =
+      const conflictingImplicitReads =
         expectedPrNodeId === undefined &&
         canonicalRepo === undefined &&
-        repoScope?.startsWith('unresolved:') === true &&
-        (legacyTargetKeys.size > 1 || legacyNodeIds.size > 1);
+        isImplicitScope(repoScope) &&
+        (implicitTargetKeys.size > 1 || implicitNodeIds.size > 1);
       if (
-        ambiguousUnresolvedRead ||
-        conflictingInferredRead ||
+        conflictingImplicitReads ||
         (expectedPrNodeId === undefined &&
           canonicalRepo === undefined &&
           legacyRead !== undefined &&

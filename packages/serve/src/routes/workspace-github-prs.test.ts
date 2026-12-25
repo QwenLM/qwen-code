@@ -220,9 +220,6 @@ describe('workspace GitHub PR routes', () => {
     expect(response.body.error).not.toContain('/work/main');
   });
   it('sweeps an absolute gh binary path out of a spawn failure', async () => {
-    // The resolver can hand the child an absolute install path; Node embeds
-    // it in the spawn error, and this body is what remote clients read. Only
-    // a fail-closed absolute-path sweep keeps the host layout out.
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'failed',
       message: 'spawn /Users/alice/.local/bin/gh EACCES',
@@ -241,8 +238,6 @@ describe('workspace GitHub PR routes', () => {
     expect(response.body.error).not.toContain('/Users/alice');
   });
   it('redacts the resolved fallback binary even when its path has spaces', async () => {
-    // A whitespace-bounded token sweep cannot own `/Users/John Smith/...`; the
-    // producer's exact value is the only thing that can.
     const binary = '/Users/John Smith/.local/bin/gh';
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'failed',
@@ -271,8 +266,6 @@ describe('workspace GitHub PR routes', () => {
     expect(response.body.error).toContain('<path>');
   });
   it('sweeps drive-letter and UNC paths', async () => {
-    // gh's own stderr is the producer here; the Windows shapes the sweep
-    // names must not survive on a Windows daemon host.
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'failed',
       message:
@@ -327,8 +320,6 @@ describe('workspace GitHub PR routes', () => {
   });
   it('sanitizes a path straddling the display cap before truncating', async () => {
     const gitRoot = '/work/main';
-    // Place the git root across the 512-char display boundary; the route must
-    // redact it before truncating, not cut it off mid-token.
     const message = 'e'.repeat(505) + gitRoot + ' denied';
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'failed',
@@ -348,8 +339,6 @@ describe('workspace GitHub PR routes', () => {
     expect(response.body.error.length).toBeLessThanOrEqual(512);
   });
   it('sanitizes the git root (not just the workspace cwd) on PR create failure', async () => {
-    // gh runs at the git root, which may be a parent of the workspace cwd; a
-    // failure message can embed that root, so it must be redacted too.
     createGitHubPullRequestMock.mockResolvedValue({
       kind: 'failed',
       message: 'fatal: /work is not a GitHub remote',
@@ -742,8 +731,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('keeps concurrent same-number requests in different workspaces separate', async () => {
-    // The coalescing key's cwd component: the same PR number in two
-    // workspaces is two different probes and two different gh calls.
     const gates: Array<(r: FetchGitHubPullRequestFilesResult) => void> = [];
     fetchGitHubPullRequestFilesMock.mockImplementation(
       () =>
@@ -835,8 +822,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('rejects a repeated repo query key with 400 before calling gh', async () => {
-    // Express's simple parser turns a repeated key into an array; dropping it
-    // silently would answer with a same-numbered local PR instead.
     const app = mount();
     const response = await request(app).get(
       '/workspaces/primary/github/prs/42/files?repo=a%2Fb&repo=c%2Fd',
@@ -855,11 +840,6 @@ describe('workspace GitHub PR routes', () => {
     expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
   });
   it('maps a malformed repo slug to 400, not a gh failure', async () => {
-    // A slug the core validator refuses (three path segments) is a caller
-    // error, not a gh failure. (`../..` is NOT such a case: '.' is in the slug
-    // charset, so it is valid-format and resolves via gh like any other repo.)
-    // The route classifies by the machine-readable reason the core test pins,
-    // not the prose — rewording the message must not turn this into a 502.
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'failed',
       message: 'invalid pull request repository',
@@ -880,10 +860,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('refuses a host-qualified repo slug gh is not configured to serve', async () => {
-    // gh presents the credential it holds for whatever host a selector names,
-    // and this slug comes straight from the query string. The argv-shape gate
-    // accepts it, so the trust gate must refuse before any spawn — including
-    // in a workspace with no checkout, which used to answer not_a_repo.
     const app = mount();
     const response = await request(app).get(
       '/workspaces/primary/github/prs/42/files?repo=gitea.internal%2Fo%2Fr',
@@ -917,9 +893,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('accepts an explicit default port on a configured host', async () => {
-    // The allowed set is built from URL.host, which elides :443. Comparing the
-    // raw slug token against it would refuse a spelling the project already
-    // treats as the same endpoint, while the resolve route accepts it.
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'ok',
       files: {
@@ -944,8 +917,6 @@ describe('workspace GitHub PR routes', () => {
       '/workspaces/primary/github/prs/42/files?repo=ghe.corp.example%3A443%2Fo%2Fr',
     );
     expect(response.status).toBe(200);
-    // gh builds its API base from the selector's host verbatim and answers 422
-    // for an explicit :443, so the route hands over the canonical spelling.
     expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledWith(
       '/work/main',
       42,
@@ -972,9 +943,6 @@ describe('workspace GitHub PR routes', () => {
     expect(fetchGitHubPullRequestFilesMock).not.toHaveBeenCalled();
   });
   it('refuses a www-prefixed enterprise slug when only the apex is configured, while allowing exact www. match and www.github.com', async () => {
-    // Gate and spawn must use the exact same endpoint spelling: apex trust
-    // must not authorise a www. enterprise host, and www. trust must not
-    // authorise its apex.
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'ok',
       files: {
@@ -1044,10 +1012,6 @@ describe('workspace GitHub PR routes', () => {
   it.each(['xn--x.localhost:8443/o/r', 'o.example.com:99999/o/r'])(
     'refuses a slug the argv gate accepts but URL rejects: %s',
     async (slug) => {
-      // isSafeGhRepoArg accepts these shapes and `new URL` throws on them. If
-      // the host helper answered undefined the route would read it as
-      // "hostless", skip the trust gate, and forward the raw host to gh with
-      // the credential it holds for that host.
       const app = mount();
       const response = await request(app).get(
         `/workspaces/primary/github/prs/42/files?repo=${encodeURIComponent(slug)}`,
@@ -1058,8 +1022,6 @@ describe('workspace GitHub PR routes', () => {
     },
   );
   it('forwards the workspace effectiveEnv to the PR files helper', async () => {
-    // A workspace whose GH_TOKEN comes from its overlay must run gh under that
-    // identity, not the daemon host's; pin the env argument is the overlay.
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'ok',
       files: {
@@ -1091,8 +1053,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('redacts the resolved fallback binary with spaces for PR files', async () => {
-    // A whitespace-bounded sweep cannot own `/Users/John Smith/...`; only the
-    // producer's exact binary value redacts it whole out of the 502 body.
     const binary = '/Users/John Smith/.local/bin/gh';
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'failed',
@@ -1139,8 +1099,6 @@ describe('workspace GitHub PR routes', () => {
     expect(fetchGitHubPullRequestFilesMock).toHaveBeenCalledTimes(1);
   });
   it('keeps concurrent requests for different PR numbers separate', async () => {
-    // The coalescing key must discriminate on number: collapsing it to cwd
-    // would hand the second caller the first PR's files under its own request.
     const gates: Array<(r: FetchGitHubPullRequestFilesResult) => void> = [];
     fetchGitHubPullRequestFilesMock.mockImplementation(
       () =>
@@ -1201,8 +1159,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('keeps concurrent requests for the same number in different repos separate', async () => {
-    // The coalescing key must discriminate on repo: a same-numbered PR in
-    // another repository is a different PR with its own files and head.
     const gates: Array<(r: FetchGitHubPullRequestFilesResult) => void> = [];
     fetchGitHubPullRequestFilesMock.mockImplementation(
       () =>
@@ -1263,9 +1219,6 @@ describe('workspace GitHub PR routes', () => {
     );
   });
   it('re-reads fresh data on a sequential repeat request', async () => {
-    // The in-flight entry must clear once settled, or a later open serves a
-    // frozen snapshot for the daemon's lifetime. Deleting the clear leaves the
-    // second request reusing the settled promise (one call instead of two).
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'ok',
       files: {
@@ -1428,10 +1381,6 @@ describe('workspace GitHub PR routes — caching', () => {
       calls++;
       return gate;
     });
-    // TTL 0 would normally reload each request; the pending load must still be
-    // shared so two concurrent opens spawn gh once. `.then` forces supertest to
-    // send now (it is otherwise lazy), so both handlers reach getPullRequests
-    // while the single load is still pending.
     const app = mount({ cacheTtlMs: 0 });
     const p1 = request(app)
       .get('/workspaces/primary/github/prs')
@@ -1829,8 +1778,6 @@ describe('workspace GitHub PR routes — caching', () => {
           '55',
           undefined,
         );
-        // Owned managed-worktree cwd + sessionId resolves inside the real git
-        // worktree, while a foreign sessionId is rejected with 400 before gh.
         const gitEnv = {
           ...process.env,
           GIT_CONFIG_NOSYSTEM: '1',
