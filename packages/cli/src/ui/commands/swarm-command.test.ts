@@ -6,10 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const mockSwarmStore = vi.hoisted(() => ({
-  readSwarmSnapshot: vi.fn(),
-}));
-
+const mockSwarmStore = vi.hoisted(() => ({ readSwarmSnapshot: vi.fn() }));
 const mockSwarmActivation = vi.hoisted(() => ({
   activate: vi.fn(),
   deactivate: vi.fn(),
@@ -18,7 +15,6 @@ const mockSwarmActivation = vi.hoisted(() => ({
 vi.mock('@qwen-code/qwen-code-core/agents/swarm/swarm-store.js', () => ({
   readSwarmSnapshot: mockSwarmStore.readSwarmSnapshot,
 }));
-
 vi.mock('@qwen-code/qwen-code-core/tools/swarm-activation.js', () => ({
   SwarmActivation: mockSwarmActivation,
 }));
@@ -54,38 +50,31 @@ function makeContext(
   };
 }
 
-describe('parseSwarmCommand', () => {
-  it('parses subcommands and goals accurately', () => {
+describe('swarmCommand', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('parses subcommands and rejects when experimental.swarm is disabled', async () => {
     expect(parseSwarmCommand('')).toEqual({ kind: 'help' });
     expect(parseSwarmCommand('status')).toEqual({ kind: 'status' });
     expect(parseSwarmCommand('/swarm board')).toEqual({ kind: 'board' });
     expect(parseSwarmCommand('stop')).toEqual({ kind: 'stop' });
-    expect(parseSwarmCommand('Fix flaky CI across core and cli')).toEqual({
+    expect(parseSwarmCommand('Fix flaky CI')).toEqual({
       kind: 'start',
-      goal: 'Fix flaky CI across core and cli',
+      goal: 'Fix flaky CI',
     });
-  });
-});
 
-describe('swarmCommand', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('rejects when experimental.swarm is disabled', async () => {
-    const ctx = makeContext({ swarmEnabled: false });
-    const res = await swarmCommand.action!(ctx, 'investigate perf');
-    expect(res).toMatchObject({
-      type: 'message',
-      messageType: 'error',
-    });
+    const res = await swarmCommand.action!(
+      makeContext({ swarmEnabled: false }),
+      'investigate perf',
+    );
+    expect(res).toMatchObject({ type: 'message', messageType: 'error' });
     expect((res as { content: string }).content).toContain(
       'experimental.swarm',
     );
     expect(mockSwarmActivation.activate).not.toHaveBeenCalled();
   });
 
-  it('/swarm <goal> activates Swarm, refreshes tools, and injects bundled skill + goal', async () => {
+  it('handles start, status, board, and stop subcommands', async () => {
     mockSwarmActivation.activate.mockResolvedValue({
       activated: true,
       manager: {},
@@ -97,60 +86,58 @@ describe('swarmCommand', () => {
         'swarm_wait',
       ],
     });
-    const ctx = makeContext({
+    const startCtx = makeContext({
       skill: {
         name: 'swarm',
         body: '# Swarm Coordinator\nDecompose cleanly.',
         filePath: '/repo/packages/core/src/skills/bundled/swarm/SKILL.md',
       },
     });
-
-    const res = await swarmCommand.action!(ctx, 'Audit memory leaks');
+    const startRes = await swarmCommand.action!(startCtx, 'Audit memory leaks');
     expect(mockSwarmActivation.activate).toHaveBeenCalledWith(
-      ctx.services.config,
-      {
-        title: 'Audit memory leaks',
-        refreshClient: true,
-      },
+      startCtx.services.config,
+      { title: 'Audit memory leaks', refreshClient: true },
     );
-    expect(res).toMatchObject({ type: 'submit_prompt' });
-    const text = JSON.stringify((res as { content: unknown }).content);
-    expect(text).toContain('Swarm Coordinator');
-    expect(text).toContain('Audit memory leaks');
-  });
+    expect(startRes).toMatchObject({ type: 'submit_prompt' });
+    const startText = JSON.stringify(
+      (startRes as { content: unknown }).content,
+    );
+    expect(startText).toContain('Swarm Coordinator');
+    expect(startText).toContain('Audit memory leaks');
 
-  it('/swarm status prints live roster or falls back to persisted snapshot', async () => {
-    const liveCtx = makeContext({
-      manager: {
-        status: vi.fn(async () => ({
-          swarmId: 'sw-1',
-          title: 'Perf audit',
-          head: 5,
-          members: [
-            {
-              name: 'coordinator',
-              role: 'coordinator',
-              state: 'waiting',
-              workspaceMode: 'inherit',
-              awaitingApproval: false,
-              postsCount: 2,
-              unread: 0,
-            },
-            {
-              name: 'worker-1',
-              role: 'worker',
-              state: 'working',
-              model: 'qwen3-coder',
-              workspaceMode: 'share',
-              awaitingApproval: true,
-              postsCount: 3,
-              unread: 1,
-            },
-          ],
-        })),
-      },
-    });
-    const liveRes = await swarmCommand.action!(liveCtx, 'status');
+    const liveRes = await swarmCommand.action!(
+      makeContext({
+        manager: {
+          status: vi.fn(async () => ({
+            swarmId: 'sw-1',
+            title: 'Perf audit',
+            head: 5,
+            members: [
+              {
+                name: 'coordinator',
+                role: 'coordinator',
+                state: 'waiting',
+                workspaceMode: 'inherit',
+                awaitingApproval: false,
+                postsCount: 2,
+                unread: 0,
+              },
+              {
+                name: 'worker-1',
+                role: 'worker',
+                state: 'working',
+                model: 'qwen3-coder',
+                workspaceMode: 'share',
+                awaitingApproval: true,
+                postsCount: 3,
+                unread: 1,
+              },
+            ],
+          })),
+        },
+      }),
+      'status',
+    );
     expect(liveRes).toMatchObject({ type: 'message', messageType: 'info' });
     const content = (liveRes as { content: string }).content;
     expect(content).toContain('Perf audit');
@@ -162,30 +149,30 @@ describe('swarmCommand', () => {
       unchanged: false,
       swarm: null,
     });
-    const emptyRes = await swarmCommand.action!(makeContext(), 'status');
-    expect((emptyRes as { content: string }).content).toContain(
-      'No active Swarm',
-    );
-  });
+    expect(
+      (
+        (await swarmCommand.action!(makeContext(), 'status')) as {
+          content: string;
+        }
+      ).content,
+    ).toContain('No active Swarm');
 
-  it('/swarm board opens dialog in interactive mode and informs in ACP/non-interactive', async () => {
-    const interactiveRes = await swarmCommand.action!(
-      makeContext({ executionMode: 'interactive' }),
-      'board',
-    );
-    expect(interactiveRes).toEqual({ type: 'dialog', dialog: 'swarm_board' });
+    expect(
+      await swarmCommand.action!(
+        makeContext({ executionMode: 'interactive' }),
+        'board',
+      ),
+    ).toEqual({ type: 'dialog', dialog: 'swarm_board' });
+    expect(
+      await swarmCommand.action!(
+        makeContext({ executionMode: 'acp' }),
+        'board',
+      ),
+    ).toMatchObject({ type: 'message', messageType: 'info' });
 
-    const acpRes = await swarmCommand.action!(
-      makeContext({ executionMode: 'acp' }),
-      'board',
-    );
-    expect(acpRes).toMatchObject({ type: 'message', messageType: 'info' });
-  });
-
-  it('/swarm stop calls SwarmActivation.deactivate cleanly', async () => {
     mockSwarmActivation.deactivate.mockResolvedValueOnce(true);
-    const res = await swarmCommand.action!(makeContext(), 'stop');
+    const stopRes = await swarmCommand.action!(makeContext(), 'stop');
     expect(mockSwarmActivation.deactivate).toHaveBeenCalledTimes(1);
-    expect((res as { content: string }).content).toContain('Swarm stopped');
+    expect((stopRes as { content: string }).content).toContain('Swarm stopped');
   });
 });

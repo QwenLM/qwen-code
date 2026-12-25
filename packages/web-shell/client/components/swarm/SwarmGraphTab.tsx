@@ -179,6 +179,8 @@ export function SwarmGraphTab({
       member.role !== 'coordinator' &&
       member.conversationId &&
       member.conversationId !== sessionId &&
+      member.conversationId !== member.agentId &&
+      !member.conversationId.startsWith('swarm-') &&
       workspaceCwd &&
       onOpenMemberSession
     ) {

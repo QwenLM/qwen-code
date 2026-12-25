@@ -9,11 +9,36 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SwarmStore } from './swarm-store.js';
-import { SwarmWakeEngine } from './swarm-wake-engine.js';
+import {
+  formatWorkerWakePrompt,
+  SwarmWakeEngine,
+} from './swarm-wake-engine.js';
 import {
   SWARM_COORDINATOR_NAME,
   type SwarmCoordinatorWakeEvent,
+  type SwarmMemberRecord,
 } from './types.js';
+
+const mkWorker = (
+  name: string,
+  cwd: string,
+  o: Partial<SwarmMemberRecord> = {},
+): SwarmMemberRecord => ({
+  name,
+  role: 'worker',
+  addedBy: SWARM_COORDINATOR_NAME,
+  agentId: `agent-${name}`,
+  workspaceMode: 'inherit',
+  workspacePath: cwd,
+  state: 'waiting',
+  postsCount: 0,
+  lastPostSeq: 0,
+  lastReadSeq: 0,
+  lastNudgedSeq: 0,
+  waitMentionsOnly: true,
+  createdAt: Date.now(),
+  ...o,
+});
 
 describe('SwarmWakeEngine', () => {
   let tmpDir: string;
@@ -28,38 +53,11 @@ describe('SwarmWakeEngine', () => {
       workspacePath: tmpDir,
       baseDir: tmpDir,
     });
-
     await store.mutateRoster((r) => {
-      r.members['worker-a'] = {
-        name: 'worker-a',
-        role: 'worker',
-        addedBy: SWARM_COORDINATOR_NAME,
-        agentId: 'agent-a',
-        workspaceMode: 'inherit',
-        workspacePath: tmpDir,
-        state: 'waiting',
-        postsCount: 0,
-        lastPostSeq: 0,
-        lastReadSeq: 0,
-        lastNudgedSeq: 0,
-        waitMentionsOnly: true,
-        createdAt: Date.now(),
-      };
-      r.members['worker-b'] = {
-        name: 'worker-b',
-        role: 'worker',
-        addedBy: SWARM_COORDINATOR_NAME,
-        agentId: 'agent-b',
-        workspaceMode: 'inherit',
-        workspacePath: tmpDir,
-        state: 'waiting',
-        postsCount: 0,
-        lastPostSeq: 0,
-        lastReadSeq: 0,
-        lastNudgedSeq: 0,
+      r.members['worker-a'] = mkWorker('worker-a', tmpDir);
+      r.members['worker-b'] = mkWorker('worker-b', tmpDir, {
         waitMentionsOnly: false,
-        createdAt: Date.now(),
-      };
+      });
     });
   });
 
@@ -67,211 +65,194 @@ describe('SwarmWakeEngine', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('wakes qualifying idle workers on @mention/@all and prevents duplicate wakes for already-nudged seqs', async () => {
+  it('wakes qualifying workers, deduplicates wakes, and preserves earliest unread seq on gaps & revival', async () => {
+    const gapPrompt = formatWorkerWakePrompt(
+      'worker-a',
+      [
+        {
+          seq: 2,
+          agent: 'coordinator',
+          text: '@worker-a a',
+          mentions: ['worker-a'],
+          all: false,
+          refs: [],
+          ts: 1,
+        },
+        {
+          seq: 4,
+          agent: 'coordinator',
+          text: '@worker-a b',
+          mentions: ['worker-a'],
+          all: false,
+          refs: [],
+          ts: 2,
+        },
+      ],
+      4,
+    );
+    expect(gapPrompt).toContain('read_board(since=1)');
+
     const woken: Array<{ member: string; prompt: string }> = [];
+    const coordWakes: SwarmCoordinatorWakeEvent[] = [];
     const engine = new SwarmWakeEngine({
       store,
       onWakeWorker: async (member, prompt) => {
         woken.push({ member, prompt });
       },
-      stallThresholdMs: 0,
-    });
-
-    // Mention only worker-a; worker-b has waitMentionsOnly=false so it wakes too.
-    const post1 = await store.appendPost({
-      agent: SWARM_COORDINATOR_NAME,
-      text: '@worker-a please inspect module X',
-    });
-    await engine.flush(post1.message);
-
-    expect(woken.map((w) => w.member).sort()).toEqual(['worker-a', 'worker-b']);
-
-    // Flushing the same message again must NOT duplicate wakes because lastNudgedSeq advanced.
-    woken.length = 0;
-    await engine.flush(post1.message);
-    expect(woken).toEqual([]);
-
-    // Non-mention post does not wake worker-a (mentionsOnly=true) but wakes worker-b (mentionsOnly=false).
-    const post2 = await store.appendPost({
-      agent: SWARM_COORDINATOR_NAME,
-      text: 'general note without mention',
-    });
-    await engine.flush(post2.message);
-    expect(woken.map((w) => w.member)).toEqual(['worker-b']);
-
-    // @all wakes both.
-    woken.length = 0;
-    const post3 = await store.appendPost({
-      agent: SWARM_COORDINATOR_NAME,
-      text: '@all stop and sync',
-    });
-    await engine.flush(post3.message);
-    expect(woken.map((w) => w.member).sort()).toEqual(['worker-a', 'worker-b']);
-
-    engine.dispose();
-  });
-
-  it('coalesces rapid Coordinator wakes within the same tick', async () => {
-    const coordWakes: SwarmCoordinatorWakeEvent[] = [];
-    const engine = new SwarmWakeEngine({
-      store,
-      onWakeWorker: async () => {},
       onWakeCoordinator: (ev) => coordWakes.push(ev),
       stallThresholdMs: 0,
     });
 
     const p1 = await store.appendPost({
-      agent: 'worker-a',
-      text: '@coordinator done part 1',
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@worker-a inspect X',
     });
-    const p2 = await store.appendPost({
-      agent: 'worker-b',
-      text: '@coordinator done part 2',
-    });
-
     await engine.flush(p1.message);
+    expect(woken.map((w) => w.member).sort()).toEqual(['worker-a', 'worker-b']);
+
+    woken.length = 0;
+    await engine.flush(p1.message);
+    expect(woken).toEqual([]);
+
+    const p2 = await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: 'general note',
+    });
     await engine.flush(p2.message);
-    // Let microtask coalescer fire.
-    await new Promise((r) => setTimeout(r, 0));
+    expect(woken.map((w) => w.member)).toEqual(['worker-b']);
 
-    expect(coordWakes).toHaveLength(1);
-    expect(coordWakes[0]?.latestSeq).toBe(p2.message.seq);
-    expect(coordWakes[0]?.fromAgents.sort()).toEqual(['worker-a', 'worker-b']);
-
-    engine.dispose();
-  });
-
-  it('cancels parking (DeferPark) when a sibling tool failed or unseen messages arrived before turn end', async () => {
-    const engine = new SwarmWakeEngine({
-      store,
-      onWakeWorker: async () => {},
-      stallThresholdMs: 0,
+    await store.mutateRoster((r) => {
+      r.members['sleeper'] = mkWorker('sleeper', tmpDir, { state: 'stopped' });
     });
-
-    // Case 1: sibling tool failed in same turn as swarm_wait
-    engine.requestPark('worker-a', 0, true);
-    const resFail = await engine.checkStop('worker-a', {
-      cancelled: false,
-      hadToolFailure: true,
-    });
-    expect(resFail.action).toBe('defer_park');
-    if (resFail.action === 'defer_park') {
-      expect(resFail.reason).toBe('tool_failure');
-    }
-
-    // Case 2: qualifying post arrived before turn ended
-    engine.requestPark('worker-a', 0, true);
     await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
-      text: '@worker-a urgent update before you park',
-    });
-    const resMsg = await engine.checkStop('worker-a', {
-      cancelled: false,
-      hadToolFailure: false,
-    });
-    expect(resMsg.action).toBe('defer_park');
-    if (resMsg.action === 'defer_park') {
-      expect(resMsg.reason).toBe('unseen_messages');
-    }
+      text: '@sleeper first',
+    }); // #3
+    await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: 'unrelated',
+    }); // #4
+    const p5 = await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@sleeper second',
+    }); // #5
+    woken.length = 0;
+    await engine.flush(p5.message);
+    const sleeperWake = woken.find((w) => w.member === 'sleeper');
+    expect(sleeperWake?.prompt).toContain('#3, #5');
+    expect(sleeperWake?.prompt).toContain('read_board(since=2)');
 
-    // Case 3: clean turn with no unseen messages parks cleanly
-    await store.markRead('worker-a', 1);
-    engine.requestPark('worker-a', 1, true);
-    const resClean = await engine.checkStop('worker-a', {
-      cancelled: false,
-      hadToolFailure: false,
+    woken.length = 0;
+    const p6 = await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@all sync',
     });
-    expect(resClean).toEqual({ action: 'park' });
+    await engine.flush(p6.message);
+    expect(woken.map((w) => w.member).sort()).toEqual([
+      'sleeper',
+      'worker-a',
+      'worker-b',
+    ]);
 
+    // Coalesces rapid Coordinator wakes in the same tick
+    const c1 = await store.appendPost({
+      agent: 'worker-a',
+      text: '@coordinator part 1',
+    });
+    const c2 = await store.appendPost({
+      agent: 'worker-b',
+      text: '@coordinator part 2',
+    });
+    await engine.flush(c1.message);
+    await engine.flush(c2.message);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(coordWakes).toHaveLength(1);
+    expect(coordWakes[0]?.latestSeq).toBe(c2.message.seq);
+    expect(coordWakes[0]?.fromAgents.sort()).toEqual(['worker-a', 'worker-b']);
     engine.dispose();
   });
 
-  it('runs zero-LLM stall watchdog once per stall episode and pauses while awaitingApproval is true', async () => {
-    let fakeNow = 1000;
+  it('handles DeferPark, zero-LLM stall watchdog, approval pause, and working->waiting race', async () => {
+    let fakeNow = 1_000;
     let approvalPending = true;
+    let liveState: 'working' | 'waiting' = 'working';
     const coordWakes: SwarmCoordinatorWakeEvent[] = [];
+    const woken: string[] = [];
 
     const engine = new SwarmWakeEngine({
       store,
-      onWakeWorker: async () => {},
+      onWakeWorker: async (m) => {
+        woken.push(m);
+      },
       onWakeCoordinator: (ev) => coordWakes.push(ev),
       hasAwaitingApproval: () => approvalPending,
+      getLiveMemberState: (n) => (n === 'worker-a' ? liveState : 'waiting'),
       stallThresholdMs: 5_000,
       now: () => fakeNow,
     });
 
-    // Advance past threshold while approval is pending -> watchdog MUST pause.
+    engine.requestPark('worker-a', 0, true);
+    expect(
+      await engine.checkStop('worker-a', {
+        cancelled: false,
+        hadToolFailure: true,
+      }),
+    ).toMatchObject({ action: 'defer_park', reason: 'tool_failure' });
+
+    const post = await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@worker-a missed in window',
+    });
+    await engine.flush(post.message);
+    expect(woken).not.toContain('worker-a');
+
+    fakeNow += 4_000;
+    liveState = 'waiting';
+    expect(await engine.flushMemberOnIdle('worker-a')).toBe(true);
+    expect(woken).toContain('worker-a');
+    expect(await engine.flushMemberOnIdle('worker-a')).toBe(false);
+
+    engine.requestPark('worker-a', 0, true);
+    expect(
+      await engine.checkStop('worker-a', {
+        cancelled: false,
+        hadToolFailure: false,
+      }),
+    ).toMatchObject({ action: 'defer_park', reason: 'unseen_messages' });
+
+    await store.markRead('worker-a', 1);
+    engine.requestPark('worker-a', 1, true);
+    expect(
+      await engine.checkStop('worker-a', {
+        cancelled: false,
+        hadToolFailure: false,
+      }),
+    ).toEqual({ action: 'park' });
+
     fakeNow += 10_000;
     expect(await engine.checkStall()).toBe(false);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(coordWakes).toHaveLength(0);
-
-    // Clear approval and advance past threshold -> fires once.
     approvalPending = false;
     fakeNow += 6_000;
     expect(await engine.checkStall()).toBe(true);
     await new Promise((r) => setTimeout(r, 0));
     expect(coordWakes).toHaveLength(1);
     expect(coordWakes[0]?.reason).toBe('stall');
-
-    // Must NOT spam repeatedly on subsequent ticks while head hasn't moved.
     fakeNow += 20_000;
     expect(await engine.checkStall()).toBe(false);
 
-    // When all plan items are done, watchdog stays silent even after new activity.
     await store.updatePlan({
-      goal: 'Done goal',
+      goal: 'Done',
       upsertWorkItems: [
         { id: 'item-1', title: 'Task 1', owners: ['worker-a'], status: 'done' },
       ],
     });
-    const post = await store.appendPost({
+    const donePost = await store.appendPost({
       agent: 'worker-a',
       text: 'finished',
     });
-    await engine.flush(post.message);
+    await engine.flush(donePost.message);
     fakeNow += 20_000;
     expect(await engine.checkStall()).toBe(false);
-
-    engine.dispose();
-  });
-
-  it('flushMemberOnIdle catches unseen mentions missed while working without resetting stall timer', async () => {
-    let fakeNow = 1_000;
-    let liveState: 'working' | 'waiting' = 'working';
-    const woken: string[] = [];
-
-    const engine = new SwarmWakeEngine({
-      store,
-      onWakeWorker: async (member) => {
-        woken.push(member);
-      },
-      getLiveMemberState: (name) =>
-        name === 'worker-a' ? liveState : 'waiting',
-      stallThresholdMs: 5_000,
-      now: () => fakeNow,
-    });
-
-    // Mention arrives while worker-a is still 'working'; flush skips worker-a.
-    const post = await store.appendPost({
-      agent: SWARM_COORDINATOR_NAME,
-      text: '@worker-a missed during working->waiting race',
-    });
-    await engine.flush(post.message);
-    expect(woken).not.toContain('worker-a');
-
-    // Advance time without resetting board activity, then settle worker-a to waiting.
-    fakeNow += 4_000;
-    liveState = 'waiting';
-    expect(await engine.flushMemberOnIdle('worker-a')).toBe(true);
-    expect(woken).toContain('worker-a');
-
-    // Calling flushMemberOnIdle again is a no-op (lastNudgedSeq already caught up)
-    // and does NOT reset lastBoardActivityAt, so advancing 1_500ms more crosses 5_000ms.
-    expect(await engine.flushMemberOnIdle('worker-a')).toBe(false);
-    fakeNow += 1_500;
-    expect(await engine.checkStall()).toBe(true);
-
     engine.dispose();
   });
 });

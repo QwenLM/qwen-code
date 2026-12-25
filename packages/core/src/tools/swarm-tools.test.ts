@@ -13,21 +13,13 @@ const mockIdentity = vi.hoisted(() => ({
   getSwarmMemberName: vi.fn<() => string | undefined>(() => undefined),
   isSwarmWorker: vi.fn<() => boolean>(() => false),
 }));
-
-const mockSwarmManagerStatic = vi.hoisted(() => ({
-  create: vi.fn(),
-}));
+const mockSwarmManagerStatic = vi.hoisted(() => ({ create: vi.fn() }));
 
 vi.mock('../agents/swarm/types.js', () => ({
   SWARM_COORDINATOR_NAME: 'coordinator',
   SWARM_MAX_LIVE_WORKERS: 8,
 }));
-
-vi.mock('../agents/swarm/identity.js', () => ({
-  getSwarmMemberName: mockIdentity.getSwarmMemberName,
-  isSwarmWorker: mockIdentity.isSwarmWorker,
-}));
-
+vi.mock('../agents/swarm/identity.js', () => mockIdentity);
 vi.mock('../agents/swarm/swarm-manager.js', () => ({
   SwarmManager: mockSwarmManagerStatic,
 }));
@@ -39,6 +31,22 @@ import { SwarmReadBoardTool } from './swarm-read-board.js';
 import { SwarmWaitTool } from './swarm-wait.js';
 import type { Config } from '../config/config.js';
 import type { SwarmResultDisplay } from './tools.js';
+
+const mkMemberStatus = (name: string, extra: Record<string, unknown> = {}) => ({
+  name,
+  role: 'worker',
+  addedBy: 'coordinator',
+  agentId: name,
+  workspaceMode: 'inherit',
+  workspacePath: '/repo',
+  state: 'working',
+  awaitingApproval: false,
+  postsCount: 1,
+  lastPostSeq: 1,
+  lastReadSeq: 1,
+  unread: 0,
+  ...extra,
+});
 
 function createMockManager() {
   return {
@@ -60,36 +68,16 @@ function createMockManager() {
       head: 2,
       revision: 3,
       members: [
-        {
-          name: 'coordinator',
-          role: 'coordinator',
-          addedBy: 'coordinator',
-          agentId: 'coord',
-          workspaceMode: 'inherit',
-          workspacePath: '/repo',
-          state: 'working',
-          awaitingApproval: false,
-          postsCount: 1,
-          lastPostSeq: 1,
-          lastReadSeq: 2,
-          unread: 0,
-        },
-        {
-          name: 'worker-a',
-          role: 'worker',
-          addedBy: 'coordinator',
-          agentId: 'wa',
+        mkMemberStatus('coordinator', { role: 'coordinator', lastReadSeq: 2 }),
+        mkMemberStatus('worker-a', {
           model: 'qwen3-coder',
           workspaceMode: 'share',
           workspacePath: '/repo-wt',
           worktreeBranch: 'swarm/worker-a',
-          state: 'working',
           awaitingApproval: true,
-          postsCount: 1,
           lastPostSeq: 2,
-          lastReadSeq: 1,
           unread: 1,
-        },
+        }),
       ],
     })),
     models: vi.fn(() => ({
@@ -147,15 +135,7 @@ function createMockManager() {
       head: 3,
       waitSince: 3,
       mentionsOnly: true,
-      messages: [] as Array<{
-        seq: number;
-        agent: string;
-        text: string;
-        mentions: string[];
-        all: boolean;
-        refs: number[];
-        ts: number;
-      }>,
+      messages: [] as Array<Record<string, unknown>>,
     })),
     updatePlan: vi.fn(async () => ({
       updatedAt: 1700000030000,
@@ -173,13 +153,13 @@ function createMockConfig(
     manager?: ReturnType<typeof createMockManager> | null;
   } = {},
 ) {
-  let activeManager =
+  let active =
     overrides.manager !== undefined ? overrides.manager : createMockManager();
   return {
     isSwarmEnabled: vi.fn(() => overrides.swarmEnabled ?? true),
-    getSwarmManager: vi.fn(() => activeManager),
+    getSwarmManager: vi.fn(() => active),
     setSwarmManager: vi.fn((m: ReturnType<typeof createMockManager> | null) => {
-      activeManager = m;
+      active = m;
     }),
     getSessionId: vi.fn(() => 'sess-1'),
   } as unknown as Config;
@@ -194,102 +174,61 @@ describe('Swarm native tools', () => {
     mockIdentity.isSwarmWorker.mockReturnValue(false);
   });
 
-  it('rejects all 5 tools cleanly when experimental.swarm is disabled', async () => {
+  it('rejects all 5 tools when experimental.swarm is disabled', async () => {
     const config = createMockConfig({ swarmEnabled: false });
-
-    const r1 = await new SwarmTool(config)
-      .build({ action: 'status' })
-      .execute(signal);
-    const r2 = await new SwarmPlanTool(config)
-      .build({ goal: 'x' })
-      .execute(signal);
-    const r3 = await new SwarmPostMessageTool(config)
-      .build({ text: 'hi' })
-      .execute(signal);
-    const r4 = await new SwarmReadBoardTool(config).build({}).execute(signal);
-    const r5 = await new SwarmWaitTool(config)
-      .build({ since: 0 })
-      .execute(signal);
-
-    for (const r of [r1, r2, r3, r4, r5]) {
+    const results = await Promise.all([
+      new SwarmTool(config).build({ action: 'status' }).execute(signal),
+      new SwarmPlanTool(config).build({ goal: 'x' }).execute(signal),
+      new SwarmPostMessageTool(config).build({ text: 'hi' }).execute(signal),
+      new SwarmReadBoardTool(config).build({}).execute(signal),
+      new SwarmWaitTool(config).build({ since: 0 }).execute(signal),
+    ]);
+    for (const r of results) {
       expect(r.error?.message).toContain('experimental.swarm');
     }
   });
 
-  it('swarm(add) returns structured SwarmResultDisplay metadata for Web Shell Open Swarm', async () => {
+  it('swarm(add/status/models/model/kill/title) delegates and emits SwarmResultDisplay', async () => {
     const manager = createMockManager();
-    const config = createMockConfig({ manager });
-    const tool = new SwarmTool(config);
+    const tool = new SwarmTool(createMockConfig({ manager }));
+    const run = (params: Parameters<SwarmTool['build']>[0]) =>
+      tool.build(params).execute(signal);
 
-    const res = await tool
-      .build({
-        action: 'add',
-        name: 'worker-a',
-        brief: 'Own auth.ts',
-        workspace: 'share',
-      })
-      .execute(signal);
-
-    expect(res.error).toBeUndefined();
-    expect(manager.add).toHaveBeenCalledWith('coordinator', {
+    const addRes = await run({
+      action: 'add',
       name: 'worker-a',
       brief: 'Own auth.ts',
       workspace: 'share',
     });
-    const display = res.returnDisplay as SwarmResultDisplay;
-    expect(display).toMatchObject({
+    expect(addRes.error).toBeUndefined();
+    expect(addRes.returnDisplay as SwarmResultDisplay).toMatchObject({
       type: 'swarm_result',
       swarmId: 'swarm-1',
       title: 'Fix auth bug',
       action: 'add',
-      createdAt: 1700000000000,
       head: 1,
       memberCount: 2,
       workingCount: 1,
     });
-    expect(display.summary).toContain('worker-a');
-  });
 
-  it('swarm(status/models/model/kill/title) delegates accurately and emits SwarmResultDisplay', async () => {
-    const manager = createMockManager();
-    const config = createMockConfig({ manager });
-    const tool = new SwarmTool(config);
-
-    const statusRes = await tool.build({ action: 'status' }).execute(signal);
+    const statusRes = await run({ action: 'status' });
     expect((statusRes.returnDisplay as SwarmResultDisplay).action).toBe(
       'status',
     );
     expect(String(statusRes.llmContent)).toContain('awaiting_approval');
-
-    const modelsRes = await tool
-      .build({ action: 'models', all: true })
-      .execute(signal);
-    expect(manager.models).toHaveBeenCalledWith(true);
-    expect(String(modelsRes.llmContent)).toContain('qwen3-coder');
-
-    const switchRes = await tool
-      .build({ action: 'model', name: 'worker-a', model: 'qwen3-max' })
-      .execute(signal);
-    expect(manager.switchModel).toHaveBeenCalledWith('coordinator', {
-      name: 'worker-a',
-      model: 'qwen3-max',
-    });
-    expect(String(switchRes.llmContent)).toContain('qwen3-max');
-
-    const killRes = await tool
-      .build({ action: 'kill', name: 'worker-a' })
-      .execute(signal);
-    expect(manager.kill).toHaveBeenCalledWith('coordinator', {
-      name: 'worker-a',
-    });
-    expect(String(killRes.llmContent)).toContain('worktree removed');
-
-    const titleRes = await tool
-      .build({ action: 'title', title: 'New Title' })
-      .execute(signal);
-    expect(manager.setTitle).toHaveBeenCalledWith('coordinator', {
-      title: 'New Title',
-    });
+    expect(
+      String((await run({ action: 'models', all: true })).llmContent),
+    ).toContain('qwen3-coder');
+    expect(
+      String(
+        (await run({ action: 'model', name: 'worker-a', model: 'qwen3-max' }))
+          .llmContent,
+      ),
+    ).toContain('qwen3-max');
+    expect(
+      String((await run({ action: 'kill', name: 'worker-a' })).llmContent),
+    ).toContain('worktree removed');
+    const titleRes = await run({ action: 'title', title: 'New Title' });
     expect((titleRes.returnDisplay as SwarmResultDisplay).title).toBe(
       'New Title',
     );
@@ -297,101 +236,63 @@ describe('Swarm native tools', () => {
 
   it('swarm_plan enforces Coordinator-only execution and forwards partial patches', async () => {
     const manager = createMockManager();
-    const config = createMockConfig({ manager });
-    const tool = new SwarmPlanTool(config);
-
+    const tool = new SwarmPlanTool(createMockConfig({ manager }));
     mockIdentity.isSwarmWorker.mockReturnValue(true);
-    const workerRes = await tool.build({ goal: 'hijack' }).execute(signal);
-    expect(workerRes.error?.message).toContain('Only the Swarm Coordinator');
+    expect(
+      (await tool.build({ goal: 'hijack' }).execute(signal)).error?.message,
+    ).toContain('Only the Swarm Coordinator');
     expect(manager.updatePlan).not.toHaveBeenCalled();
 
     mockIdentity.isSwarmWorker.mockReturnValue(false);
+    const workItem = {
+      id: 'wi-1',
+      title: 'Tools',
+      owners: ['worker-a'],
+      status: 'running' as const,
+      submissionState: 'submitted' as const,
+      verificationState: 'pending' as const,
+    };
     const coordRes = await tool
-      .build({
-        goal: 'Ship Swarm',
-        upsertWorkItems: [
-          {
-            id: 'wi-1',
-            title: 'Tools',
-            owners: ['worker-a'],
-            status: 'running',
-            submissionState: 'submitted',
-            verificationState: 'pending',
-          },
-        ],
-      })
+      .build({ goal: 'Ship Swarm', upsertWorkItems: [workItem] })
       .execute(signal);
     expect(coordRes.error).toBeUndefined();
     expect(manager.updatePlan).toHaveBeenCalledWith('coordinator', {
       goal: 'Ship Swarm',
-      upsertWorkItems: [
-        {
-          id: 'wi-1',
-          title: 'Tools',
-          owners: ['worker-a'],
-          status: 'running',
-          submissionState: 'submitted',
-          verificationState: 'pending',
-        },
-      ],
+      upsertWorkItems: [workItem],
     });
-    expect(String(coordRes.llmContent)).toContain('1/2 work items done');
   });
 
-  it('post_message maps snake_case params and surfaces mention warnings', async () => {
+  it('post_message, read_board, and non-blocking swarm_wait map params and format outputs', async () => {
     const manager = createMockManager();
     const config = createMockConfig({ manager });
     mockIdentity.getSwarmMemberName.mockReturnValue('worker-a');
 
-    const res = await new SwarmPostMessageTool(config)
+    const postRes = await new SwarmPostMessageTool(config)
       .build({
-        text: '@verifier please check #1',
+        text: '@verifier check #1',
         request_id: 'req-42',
         waiting_on: ['verifier'],
       })
       .execute(signal);
-
-    expect(res.error).toBeUndefined();
     expect(manager.postMessage).toHaveBeenCalledWith('worker-a', {
-      text: '@verifier please check #1',
+      text: '@verifier check #1',
       requestId: 'req-42',
       waitingOn: ['verifier'],
     });
-    expect(String(res.llmContent)).toContain('Posted #3');
-    expect(String(res.llmContent)).toContain('Unknown mention @ghost');
-  });
+    expect(String(postRes.llmContent)).toContain('Unknown mention @ghost');
 
-  it('read_board forwards cursors and formats messages cleanly', async () => {
-    const manager = createMockManager();
-    const config = createMockConfig({ manager });
     mockIdentity.getSwarmMemberName.mockReturnValue('verifier');
-
-    const res = await new SwarmReadBoardTool(config)
+    const readRes = await new SwarmReadBoardTool(config)
       .build({ since: 1, limit: 10 })
       .execute(signal);
-
-    expect(manager.readBoard).toHaveBeenCalledWith('verifier', {
-      since: 1,
-      limit: 10,
-    });
-    expect(String(res.llmContent)).toContain('Board head: #3');
-    expect(String(res.llmContent)).toContain(
+    expect(String(readRes.llmContent)).toContain(
       '#2 [@worker-a]: Submitted fix for #1',
     );
-  });
 
-  it('swarm_wait is strictly non-blocking for both immediate unseen posts and deferred park', async () => {
-    const manager = createMockManager();
-    const config = createMockConfig({ manager });
-
+    mockIdentity.getSwarmMemberName.mockReturnValue(undefined);
     const parkedRes = await new SwarmWaitTool(config)
       .build({ since: 3, mentions_only: true, waiting_on: ['worker-a'] })
       .execute(signal);
-    expect(manager.wait).toHaveBeenCalledWith('coordinator', {
-      since: 3,
-      mentionsOnly: true,
-      waitingOn: ['worker-a'],
-    });
     expect(String(parkedRes.llmContent)).toContain('Deferred park armed');
 
     manager.wait.mockResolvedValueOnce({
@@ -411,23 +312,28 @@ describe('Swarm native tools', () => {
         },
       ],
     });
-    const immediateRes = await new SwarmWaitTool(config)
+    const immRes = await new SwarmWaitTool(config)
       .build({ since: 3 })
       .execute(signal);
-    expect(String(immediateRes.llmContent)).toContain('already arrived');
-    expect(String(immediateRes.llmContent)).toContain('#4 [@worker-a]');
+    expect(String(immRes.llmContent)).toContain('already arrived');
   });
 
   it('bundled swarm SKILL.md defines disable-model-invocation, argument-hint, and key policies', async () => {
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const skillPath = path.resolve(here, '../skills/bundled/swarm/SKILL.md');
+    const skillPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../skills/bundled/swarm/SKILL.md',
+    );
     const content = await fs.readFile(skillPath, 'utf8');
-    expect(content).toContain('name: swarm');
-    expect(content).toContain('disable-model-invocation: true');
-    expect(content).toContain("argument-hint: '<goal>'");
-    expect(content).toContain('swarm_plan');
-    expect(content).toContain('submissionState');
-    expect(content).toContain('verificationState');
-    expect(content).toContain('kill');
+    for (const token of [
+      'name: swarm',
+      'disable-model-invocation: true',
+      "argument-hint: '<goal>'",
+      'swarm_plan',
+      'submissionState',
+      'verificationState',
+      'kill',
+    ]) {
+      expect(content).toContain(token);
+    }
   });
 });

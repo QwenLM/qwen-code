@@ -784,7 +784,13 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
       );
 
     case 'swarm_board':
-      return null;
+      return (
+        <OpenTuiUnsupportedNotice
+          message="Swarm board view is available in the standard TUI and Web Shell; use /swarm status here."
+          notify={notify}
+          onClose={onClose}
+        />
+      );
 
     case 'arena':
       return (
@@ -1013,4 +1019,20 @@ function OpenTuiExtensionCatalogMount({
       }}
     />
   );
+}
+
+function OpenTuiUnsupportedNotice({
+  message,
+  notify,
+  onClose,
+}: {
+  message: string;
+  notify: (text: string, level: 'info' | 'warning' | 'error') => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    notify(message, 'info');
+    onClose();
+  }, [message, notify, onClose]);
+  return null;
 }

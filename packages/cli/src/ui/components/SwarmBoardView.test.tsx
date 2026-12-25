@@ -14,17 +14,13 @@ vi.mock('@qwen-code/qwen-code-core/agents/swarm/swarm-store.js', () => ({
     swarm: null,
   })),
 }));
-
-vi.mock('../hooks/useKeypress.js', () => ({
-  useKeypress: vi.fn(),
-}));
+vi.mock('../hooks/useKeypress.js', () => ({ useKeypress: vi.fn() }));
 
 import {
   SwarmBoardView,
   filterBoardPosts,
   parseTranscriptLines,
   sortRosterMembers,
-  type SwarmBoardData,
 } from './SwarmBoardView.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type {
@@ -32,26 +28,28 @@ import type {
   SwarmMemberRecord,
 } from '@qwen-code/qwen-code-core/agents/swarm/types.js';
 
+const mkMember = (
+  name: string,
+  extra: Partial<SwarmMemberRecord> = {},
+): SwarmMemberRecord => ({
+  name,
+  role: 'worker',
+  addedBy: 'coordinator',
+  agentId: name,
+  workspaceMode: 'inherit',
+  workspacePath: '/repo',
+  state: 'waiting',
+  postsCount: 1,
+  lastPostSeq: 1,
+  lastReadSeq: 1,
+  lastNudgedSeq: 1,
+  createdAt: 1000,
+  ...extra,
+});
+
 const sampleMembers: SwarmMemberRecord[] = [
-  {
-    name: 'retired-worker',
-    role: 'worker',
-    addedBy: 'coordinator',
-    agentId: 'r1',
-    workspaceMode: 'inherit',
-    workspacePath: '/repo',
-    state: 'killed',
-    postsCount: 1,
-    lastPostSeq: 1,
-    lastReadSeq: 1,
-    lastNudgedSeq: 1,
-    createdAt: 1000,
-  },
-  {
-    name: 'worker-a',
-    role: 'worker',
-    addedBy: 'coordinator',
-    agentId: 'w1',
+  mkMember('retired-worker', { state: 'killed' }),
+  mkMember('worker-a', {
     workspaceMode: 'share',
     workspacePath: '/repo-wt',
     state: 'working',
@@ -60,22 +58,12 @@ const sampleMembers: SwarmMemberRecord[] = [
     lastPostSeq: 2,
     lastReadSeq: 2,
     lastNudgedSeq: 2,
-    createdAt: 1001,
-  },
-  {
-    name: 'coordinator',
+  }),
+  mkMember('coordinator', {
     role: 'coordinator',
-    addedBy: 'coordinator',
-    agentId: 'c',
-    workspaceMode: 'inherit',
-    workspacePath: '/repo',
-    state: 'waiting',
-    postsCount: 1,
-    lastPostSeq: 1,
     lastReadSeq: 2,
     lastNudgedSeq: 2,
-    createdAt: 999,
-  },
+  }),
 ];
 
 const samplePosts: SwarmBoardMessage[] = [
@@ -100,16 +88,12 @@ const samplePosts: SwarmBoardMessage[] = [
 ];
 
 describe('SwarmBoardView helpers and rendering', () => {
-  it('sorts coordinator first, then awaitingApproval / working, then retired last', () => {
-    const sorted = sortRosterMembers(sampleMembers);
-    expect(sorted.map((m) => m.name)).toEqual([
+  it('sorts roster, filters posts, and parses ChatRecord + plain JSONL transcripts', () => {
+    expect(sortRosterMembers(sampleMembers).map((m) => m.name)).toEqual([
       'coordinator',
       'worker-a',
       'retired-worker',
     ]);
-  });
-
-  it('filters board posts by member and search query', () => {
     expect(
       filterBoardPosts(samplePosts, { memberFilter: 'verifier' }).map(
         (p) => p.seq,
@@ -118,9 +102,7 @@ describe('SwarmBoardView helpers and rendering', () => {
     expect(
       filterBoardPosts(samplePosts, { query: 'auth.ts' }).map((p) => p.seq),
     ).toEqual([1]);
-  });
 
-  it('parses ChatRecord and plain JSONL transcript lines and ignores truncated trailing lines', () => {
     const isoTs = '2026-12-25T15:30:00.000Z';
     const raw = [
       JSON.stringify({
@@ -184,35 +166,37 @@ describe('SwarmBoardView helpers and rendering', () => {
   });
 
   it('renders 3-pane Roster, Posts, and Message TUI layout', () => {
-    const initialData: SwarmBoardData = {
-      swarmId: 'sw-1',
-      title: 'Auth Fix',
-      head: 2,
-      members: sampleMembers,
-      posts: samplePosts,
-    };
     const fakeConfig = {
       getSessionId: () => 'sess-1',
       getSwarmManager: () => null,
     } as unknown as Config;
-
     const { lastFrame } = render(
       <SwarmBoardView
         config={fakeConfig}
         width={100}
         height={24}
         onClose={vi.fn()}
-        initialData={initialData}
+        initialData={{
+          swarmId: 'sw-1',
+          title: 'Auth Fix',
+          head: 2,
+          members: sampleMembers,
+          posts: samplePosts,
+        }}
       />,
     );
     const frame = lastFrame() ?? '';
-    expect(frame).toContain('Swarm Board: Auth Fix');
-    expect(frame).toContain('Roster (3)');
-    expect(frame).toContain('coordinator');
-    expect(frame).toContain('worker-a');
-    expect(frame).toContain('Posts (2/2)');
-    expect(frame).toContain('#1 @coordinator');
-    expect(frame).toContain('#2 @worker-a');
-    expect(frame).toContain('Public board post');
+    for (const text of [
+      'Swarm Board: Auth Fix',
+      'Roster (3)',
+      'coordinator',
+      'worker-a',
+      'Posts (2/2)',
+      '#1 @coordinator',
+      '#2 @worker-a',
+      'Public board post',
+    ]) {
+      expect(frame).toContain(text);
+    }
   });
 });

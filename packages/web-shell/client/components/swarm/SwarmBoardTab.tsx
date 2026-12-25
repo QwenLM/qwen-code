@@ -92,8 +92,9 @@ export function SwarmBoardTab({
   const senders = useMemo(() => {
     const set = new Set<string>();
     for (const post of posts) set.add(post.agent);
+    if (fromFilter) set.add(fromFilter);
     return [...set];
-  }, [posts]);
+  }, [fromFilter, posts]);
 
   const recipients = useMemo(() => {
     const set = new Set<string>();

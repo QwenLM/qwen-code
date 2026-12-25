@@ -10,10 +10,32 @@ import {
   SwarmStatusLineContent,
   summarizeSwarmSnapshot,
 } from './SwarmStatusLine.js';
-import type { SwarmSnapshotResponse } from '@qwen-code/qwen-code-core/agents/swarm/types.js';
+import type {
+  SwarmMemberRecord,
+  SwarmSnapshotResponse,
+} from '@qwen-code/qwen-code-core/agents/swarm/types.js';
+
+const mkMember = (
+  name: string,
+  extra: Partial<SwarmMemberRecord> = {},
+): SwarmMemberRecord => ({
+  name,
+  role: 'worker',
+  addedBy: 'coordinator',
+  agentId: name,
+  workspaceMode: 'inherit',
+  workspacePath: '/repo',
+  state: 'waiting',
+  postsCount: 1,
+  lastPostSeq: 2,
+  lastReadSeq: 4,
+  lastNudgedSeq: 4,
+  createdAt: 1000,
+  ...extra,
+});
 
 describe('SwarmStatusLine', () => {
-  it('returns null summary for not_found or unchanged snapshots', () => {
+  it('summarizes snapshots, renders status bar, and hides when empty', () => {
     expect(summarizeSwarmSnapshot(null)).toBeNull();
     expect(
       summarizeSwarmSnapshot({
@@ -22,9 +44,10 @@ describe('SwarmStatusLine', () => {
         swarm: null,
       }),
     ).toBeNull();
-  });
+    expect(render(<SwarmStatusLineContent summary={null} />).lastFrame()).toBe(
+      '',
+    );
 
-  it('summarizes working members, post count, awaiting approval, and latest post', () => {
     const snapshot: SwarmSnapshotResponse = {
       state: 'live',
       unchanged: false,
@@ -42,49 +65,9 @@ describe('SwarmStatusLine', () => {
         rosterKey: 'rk1',
       },
       members: [
-        {
-          name: 'coordinator',
-          role: 'coordinator',
-          addedBy: 'coordinator',
-          agentId: 'c',
-          workspaceMode: 'inherit',
-          workspacePath: '/repo',
-          state: 'waiting',
-          postsCount: 2,
-          lastPostSeq: 2,
-          lastReadSeq: 4,
-          lastNudgedSeq: 4,
-          createdAt: 1000,
-        },
-        {
-          name: 'writer-1',
-          role: 'worker',
-          addedBy: 'coordinator',
-          agentId: 'w1',
-          workspaceMode: 'share',
-          workspacePath: '/repo-wt1',
-          state: 'working',
-          awaitingApproval: true,
-          postsCount: 1,
-          lastPostSeq: 3,
-          lastReadSeq: 3,
-          lastNudgedSeq: 3,
-          createdAt: 1001,
-        },
-        {
-          name: 'verifier',
-          role: 'verifier',
-          addedBy: 'coordinator',
-          agentId: 'v1',
-          workspaceMode: 'inherit',
-          workspacePath: '/repo',
-          state: 'waiting',
-          postsCount: 1,
-          lastPostSeq: 4,
-          lastReadSeq: 4,
-          lastNudgedSeq: 4,
-          createdAt: 1002,
-        },
+        mkMember('coordinator', { role: 'coordinator' }),
+        mkMember('writer-1', { state: 'working', awaitingApproval: true }),
+        mkMember('verifier', { role: 'verifier' }),
       ],
       plan: null,
       head: 4,
@@ -112,27 +95,27 @@ describe('SwarmStatusLine', () => {
       awaitingApprovalCount: 1,
     });
 
-    const { lastFrame } = render(
-      <SwarmStatusLineContent summary={summary} maxWidth={120} />,
-    );
-    const frame = lastFrame() ?? '';
-    expect(frame).toContain('Swarm: API Migration');
-    expect(frame).toContain('1/2 working');
-    expect(frame).toContain('4 posts');
-    expect(frame).toContain('1 awaiting approval');
-    expect(frame).toContain('Alt+S /swarm board');
+    const frame =
+      render(
+        <SwarmStatusLineContent summary={summary} maxWidth={120} />,
+      ).lastFrame() ?? '';
+    for (const part of [
+      'Swarm: API Migration',
+      '1/2 working',
+      '4 posts',
+      '1 awaiting approval',
+      'Alt+S /swarm board',
+    ]) {
+      expect(frame).toContain(part);
+    }
 
-    const { lastFrame: noApprovalFrame } = render(
-      <SwarmStatusLineContent
-        summary={{ ...summary!, awaitingApprovalCount: 0 }}
-        maxWidth={120}
-      />,
-    );
-    expect(noApprovalFrame() ?? '').toContain('#4 @verifier');
-  });
-
-  it('renders nothing when summary is null', () => {
-    const { lastFrame } = render(<SwarmStatusLineContent summary={null} />);
-    expect(lastFrame()).toBe('');
+    const noApproval =
+      render(
+        <SwarmStatusLineContent
+          summary={{ ...summary!, awaitingApprovalCount: 0 }}
+          maxWidth={120}
+        />,
+      ).lastFrame() ?? '';
+    expect(noApproval).toContain('#4 @verifier');
   });
 });

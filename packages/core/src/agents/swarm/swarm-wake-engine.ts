@@ -83,14 +83,15 @@ export function formatWorkerWakePrompt(
   messages: readonly SwarmBoardMessage[],
   head: number,
 ): string {
-  const latest = messages[messages.length - 1];
+  const earliest = messages[0];
+  const sinceSeq = Math.max(0, (earliest?.seq ?? head) - 1);
   const seqs = messages.map((m) => `#${m.seq}`).join(', ');
   const senders = Array.from(new Set(messages.map((m) => `@${m.agent}`))).join(
     ', ',
   );
   return (
     `[Swarm wake for @${memberName}] New board activity (${seqs} from ${senders}; board head=#${head}). ` +
-    `Call read_board(since=${Math.max(0, (latest?.seq ?? head) - messages.length)}) to read the latest posts and respond.`
+    `Call read_board(since=${sinceSeq}) to read the latest posts and respond.`
   );
 }
 
@@ -260,7 +261,7 @@ export class SwarmWakeEngine {
    * Evaluates newly appended board message(s) and wakes qualifying idle/stopped
    * workers as well as the Coordinator root session.
    */
-  async flush(latestMessage?: SwarmBoardMessage): Promise<void> {
+  async flush(_latestMessage?: SwarmBoardMessage): Promise<void> {
     if (this.disposed) return;
 
     this.lastBoardActivityAt = this.now();
@@ -269,9 +270,10 @@ export class SwarmWakeEngine {
     const messages = await this.store.readBoardMessages();
     if (messages.length === 0) return;
 
-    const candidates = latestMessage
-      ? messages.filter((m) => m.seq >= latestMessage.seq)
-      : messages;
+    // Scan all persisted messages per member against that member's floorSeq
+    // (max(lastReadSeq, lastNudgedSeq)) so reviving a stopped worker on a
+    // newer post never skips older unseen qualifying mentions.
+    const candidates = messages;
 
     const workerWakes: Array<{ memberName: string; prompt: string }> = [];
 

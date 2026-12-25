@@ -39,10 +39,7 @@ const swarmChannelFactory =
     capture(new AgentSideConnection(() => agent, agentStream));
     return {
       stream: clientStream,
-      exited: new Promise<
-        | { exitCode: number | null; signalCode: NodeJS.Signals | null }
-        | undefined
-      >(() => {}),
+      exited: new Promise<undefined>(() => {}),
       close: () => {},
       kill: async () => {},
       killSync: () => {},
@@ -50,9 +47,10 @@ const swarmChannelFactory =
   };
 
 describe('AcpSessionBridge Swarm status & SSE notifications', () => {
-  it('queries qwen/status/session/swarm with optional query parameters', async () => {
+  it('queries qwen/status/session/swarm and forwards valid SSE swarm_updated events', async () => {
     const calls: Array<{ method: string; params: Record<string, unknown> }> =
       [];
+    let capturedConn: AgentSideConnection | undefined;
     const expected: ServeSessionSwarmStatus = {
       v: STATUS_SCHEMA_VERSION,
       sessionId: 'will-be-replaced',
@@ -81,16 +79,17 @@ describe('AcpSessionBridge Swarm status & SSE notifications', () => {
     };
     const bridge = makeBridge({
       channelFactory: swarmChannelFactory(
-        () => {},
+        (conn) => {
+          capturedConn = conn;
+        },
         async (method, params) => {
           calls.push({ method, params });
-          if (method === SERVE_STATUS_EXT_METHODS.sessionSwarm) {
-            return {
-              ...expected,
-              sessionId: String(params['sessionId']),
-            } as unknown as Record<string, unknown>;
-          }
-          return {};
+          return method === SERVE_STATUS_EXT_METHODS.sessionSwarm
+            ? ({
+                ...expected,
+                sessionId: String(params['sessionId']),
+              } as unknown as Record<string, unknown>)
+            : {};
         },
       ),
     });
@@ -102,7 +101,6 @@ describe('AcpSessionBridge Swarm status & SSE notifications', () => {
       etag: 'etag-0',
       rosterKey: 'rk-1',
     });
-
     expect(result.sessionId).toBe(session.sessionId);
     expect(result.snapshot).toEqual(expected.snapshot);
     expect(calls).toContainEqual({
@@ -115,58 +113,41 @@ describe('AcpSessionBridge Swarm status & SSE notifications', () => {
         rosterKey: 'rk-1',
       },
     });
-    await bridge.shutdown();
-  });
-
-  it('forwards qwen/notify/session/swarm-updated as SSE swarm_updated and drops invalid/foreign payloads', async () => {
-    let capturedConn: AgentSideConnection | undefined;
-    const bridge = makeBridge({
-      channelFactory: swarmChannelFactory((conn) => {
-        capturedConn = conn;
-      }),
-    });
-    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
 
     const observed: Array<Record<string, unknown>> = [];
     const abort = new AbortController();
     const consume = (async () => {
-      for await (const event of bridge.subscribeEvents(session.sessionId, {
+      for await (const ev of bridge.subscribeEvents(session.sessionId, {
         signal: abort.signal,
       })) {
-        if (event.type === SWARM_UPDATED_EVENT) {
-          observed.push(event.data as Record<string, unknown>);
+        if (ev.type === SWARM_UPDATED_EVENT) {
+          observed.push(ev.data as Record<string, unknown>);
         }
       }
     })();
     await new Promise((r) => setTimeout(r, 15));
 
-    // Malformed / foreign notifications must be dropped.
-    await capturedConn!.extNotification(CHILD_NOTIFICATIONS.swarmUpdated, {
-      sessionId: 'foreign-session',
-      swarmId: 'swarm-1',
-      head: 1,
-      revision: 1,
-    });
-    await capturedConn!.extNotification(CHILD_NOTIFICATIONS.swarmUpdated, {
-      sessionId: session.sessionId,
-      swarmId: '',
-      head: 1,
-      revision: 1,
-    });
-    await capturedConn!.extNotification(CHILD_NOTIFICATIONS.swarmUpdated, {
-      sessionId: session.sessionId,
-      swarmId: 'swarm-1',
-      head: -1,
-      revision: 1,
-    });
-
-    // Valid notification publishes SSE `swarm_updated`.
-    await capturedConn!.extNotification(CHILD_NOTIFICATIONS.swarmUpdated, {
-      sessionId: session.sessionId,
-      swarmId: 'swarm-1',
-      head: 5,
-      revision: 7,
-    });
+    for (const payload of [
+      { sessionId: 'foreign', swarmId: 'swarm-1', head: 1, revision: 1 },
+      { sessionId: session.sessionId, swarmId: '', head: 1, revision: 1 },
+      {
+        sessionId: session.sessionId,
+        swarmId: 'swarm-1',
+        head: -1,
+        revision: 1,
+      },
+      {
+        sessionId: session.sessionId,
+        swarmId: 'swarm-1',
+        head: 5,
+        revision: 7,
+      },
+    ]) {
+      await capturedConn!.extNotification(
+        CHILD_NOTIFICATIONS.swarmUpdated,
+        payload,
+      );
+    }
     await new Promise((r) => setTimeout(r, 25));
 
     expect(observed).toEqual([
@@ -177,7 +158,6 @@ describe('AcpSessionBridge Swarm status & SSE notifications', () => {
         revision: 7,
       },
     ]);
-
     abort.abort();
     await consume;
     await bridge.shutdown();

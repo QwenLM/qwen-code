@@ -11,19 +11,24 @@ import type { Session } from './session/Session.js';
 const { readSwarmSnapshotMock } = vi.hoisted(() => ({
   readSwarmSnapshotMock: vi.fn(),
 }));
-
 vi.mock('@qwen-code/qwen-code-core/agents/swarm/swarm-store.js', () => ({
   readSwarmSnapshot: readSwarmSnapshotMock,
 }));
 
 import { handleSessionSwarmStatusExtMethod } from './session-swarm-status.js';
 
-describe('handleSessionSwarmStatusExtMethod', () => {
-  beforeEach(() => {
-    readSwarmSnapshotMock.mockReset();
-  });
+const makeSession = (swarmId: string, getSnapshot = vi.fn()) =>
+  ({
+    getConfig: () => ({
+      getSessionId: () => 'sess-1',
+      getSwarmManager: () => ({ getSwarmId: () => swarmId, getSnapshot }),
+    }),
+  }) as unknown as Session;
 
-  it('reads live snapshot from owning Session SwarmManager without mutating cursors', async () => {
+describe('handleSessionSwarmStatusExtMethod', () => {
+  beforeEach(() => readSwarmSnapshotMock.mockReset());
+
+  it('reads live snapshot from owning manager and falls back to disk for other swarms', async () => {
     const getSnapshot = vi.fn().mockResolvedValue({
       state: 'live',
       unchanged: false,
@@ -46,96 +51,64 @@ describe('handleSessionSwarmStatusExtMethod', () => {
       posts: [],
       incremental: true,
     });
-    const fakeSession = {
-      getConfig: () => ({
-        getSessionId: () => 'sess-1',
-        getSwarmManager: () => ({
-          getSwarmId: () => 'sw-1',
-          getSnapshot,
-        }),
-      }),
-    } as unknown as Session;
-
-    const result = await handleSessionSwarmStatusExtMethod(
+    const live = await handleSessionSwarmStatusExtMethod(
       {
         sessionId: 'sess-1',
         swarmId: 'sw-1',
         sinceSeq: 2,
-        etag: 'etag-prev',
+        etag: 'e0',
         rosterKey: 'rk-1',
       },
-      () => fakeSession,
+      () => makeSession('sw-1', getSnapshot),
     );
-
     expect(getSnapshot).toHaveBeenCalledWith({
       swarmId: 'sw-1',
       sinceSeq: 2,
-      etag: 'etag-prev',
+      etag: 'e0',
       rosterKey: 'rk-1',
     });
     expect(readSwarmSnapshotMock).not.toHaveBeenCalled();
-    expect(result.v).toBe(STATUS_SCHEMA_VERSION);
-    expect(result.sessionId).toBe('sess-1');
-    expect(result.snapshot.state).toBe('live');
-  });
+    expect(live).toMatchObject({
+      v: STATUS_SCHEMA_VERSION,
+      sessionId: 'sess-1',
+    });
+    expect(live.snapshot.state).toBe('live');
 
-  it('falls back to persisted readSwarmSnapshot when no manager is active or querying a different swarmId', async () => {
-    readSwarmSnapshotMock.mockResolvedValue({
+    const persisted = {
       state: 'persisted',
       unchanged: true,
       etag: 'etag-disk',
       head: 6,
       revision: 6,
       swarmId: 'sw-old',
-    });
-    const fakeSession = {
-      getConfig: () => ({
-        getSessionId: () => 'sess-1',
-        getSwarmManager: () => ({
-          getSwarmId: () => 'sw-active',
-          getSnapshot: vi.fn(),
-        }),
-      }),
-    } as unknown as Session;
-
-    const result = await handleSessionSwarmStatusExtMethod(
-      {
-        sessionId: 'sess-1',
-        swarmId: 'sw-old',
-        etag: 'etag-disk',
-      },
-      () => fakeSession,
+    };
+    readSwarmSnapshotMock.mockResolvedValue(persisted);
+    const disk = await handleSessionSwarmStatusExtMethod(
+      { sessionId: 'sess-1', swarmId: 'sw-old', etag: 'etag-disk' },
+      () => makeSession('sw-active'),
     );
-
     expect(readSwarmSnapshotMock).toHaveBeenCalledWith('sess-1', {
       swarmId: 'sw-old',
       etag: 'etag-disk',
     });
-    expect(result.snapshot).toEqual({
-      state: 'persisted',
-      unchanged: true,
-      etag: 'etag-disk',
-      head: 6,
-      revision: 6,
-      swarmId: 'sw-old',
-    });
+    expect(disk.snapshot).toEqual(persisted);
   });
 
   it('rejects invalid parameters with invalidParams error', async () => {
-    const fakeSession = {} as Session;
+    const fake = {} as Session;
     await expect(
-      handleSessionSwarmStatusExtMethod({ sessionId: '' }, () => fakeSession),
+      handleSessionSwarmStatusExtMethod({ sessionId: '' }, () => fake),
     ).rejects.toThrow(/sessionId/i);
     await expect(
       handleSessionSwarmStatusExtMethod(
-        { sessionId: 'sess-1', swarmId: '../escape' },
-        () => fakeSession,
+        { sessionId: 's', swarmId: '../x' },
+        () => fake,
       ),
     ).rejects.toThrow(/swarmId/i);
     await expect(
       handleSessionSwarmStatusExtMethod(
-        { sessionId: 'sess-1', sinceSeq: -1 },
-        () => fakeSession,
+        { sessionId: 's', sinceSeq: -1 },
+        () => fake,
       ),
     ).rejects.toThrow(/sinceSeq/i);
   });

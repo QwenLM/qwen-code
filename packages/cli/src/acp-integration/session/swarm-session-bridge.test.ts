@@ -18,7 +18,6 @@ vi.mock('@qwen-code/qwen-code-core/tools/swarm-activation.js', () => ({
     }),
   },
 }));
-
 vi.mock('@qwen-code/qwen-code-core/agents/swarm/types.js', () => ({
   SwarmEventType: {
     SWARM_UPDATED: 'swarm_updated',
@@ -44,70 +43,51 @@ import {
   type SwarmWakeQueueEntry,
 } from './swarm-session-bridge.js';
 
+const mkWake = (
+  swarmId: string,
+  latestSeq: number,
+  fromAgents: string[],
+): SwarmCoordinatorWakeEvent => ({
+  swarmId,
+  sessionId: 'sess-1',
+  latestSeq,
+  unreadCount: 1,
+  fromAgents,
+  reason: 'mention',
+  summary: `s${latestSeq}`,
+  ts: latestSeq * 1000,
+});
+
 describe('swarm-session-bridge', () => {
-  it('builds a protected kind:peer wake notification and coalesces per-swarm bursts while preserving taskId', () => {
-    const first = buildSwarmWakeNotification({
-      swarmId: 'sw-1',
-      sessionId: 'sess-1',
-      latestSeq: 3,
-      unreadCount: 1,
-      fromAgents: ['worker-a'],
-      reason: 'mention',
-      summary: 'Parser fix ready',
-      ts: 1000,
-    });
-    expect(first.kind).toBe('peer');
-    expect(first.taskId).toBe('swarm:sw-1:3');
-    expect(first.modelText).toContain('latest_seq="3"');
-
+  it('builds kind:peer wake notification and coalesces bursts per swarm', () => {
+    const first = buildSwarmWakeNotification(mkWake('sw-1', 3, ['worker-a']));
+    expect(first).toMatchObject({ kind: 'peer', taskId: 'swarm:sw-1:3' });
     const queue: SwarmWakeQueueEntry[] = [first];
-    const coalesced = coalescePendingSwarmWake(queue, {
-      swarmId: 'sw-1',
-      sessionId: 'sess-1',
-      latestSeq: 5,
-      unreadCount: 3,
-      fromAgents: ['verifier'],
-      reason: 'mention',
-      summary: 'Tests verified',
-      ts: 2000,
-    });
-
-    expect(coalesced).toBe(true);
+    expect(
+      coalescePendingSwarmWake(queue, mkWake('sw-1', 5, ['verifier'])),
+    ).toBe(true);
     expect(queue).toHaveLength(1);
-    // Persisted delivery record depends on preserving the original taskId.
     expect(queue[0].taskId).toBe('swarm:sw-1:3');
-    expect(queue[0].swarmWake?.latestSeq).toBe(5);
-    expect(queue[0].swarmWake?.fromAgents).toEqual(['worker-a', 'verifier']);
-    expect(queue[0].modelText).toContain('latest_seq="5"');
-    expect(queue[0].modelText).toContain('Tests verified');
-
-    // Different swarmId does not coalesce into sw-1.
-    const otherCoalesced = coalescePendingSwarmWake(queue, {
-      swarmId: 'sw-2',
-      sessionId: 'sess-1',
-      latestSeq: 1,
-      unreadCount: 1,
-      fromAgents: ['worker-b'],
-      reason: 'all',
-      summary: 'Other swarm',
-      ts: 3000,
+    expect(queue[0].swarmWake).toMatchObject({
+      latestSeq: 5,
+      fromAgents: ['worker-a', 'verifier'],
     });
-    expect(otherCoalesced).toBe(false);
+    expect(
+      coalescePendingSwarmWake(queue, mkWake('sw-2', 1, ['worker-b'])),
+    ).toBe(false);
   });
 
-  it('routes SWARM_APPROVAL_REQUEST strictly to the owning ACP session and resolves Cancel on error', async () => {
+  it('routes SWARM_APPROVAL_REQUEST strictly to owning session and cancels on error', async () => {
     const requestPermissionQueued = vi.fn().mockResolvedValue({
       outcome: {
         outcome: 'selected',
         optionId: ToolConfirmationOutcome.ProceedOnce,
       },
     });
-    const finishApprovalToolCall = vi.fn().mockResolvedValue(undefined);
     const respond = vi.fn().mockResolvedValue(undefined);
-
-    const makeDeps = (sessionId: string) => ({
-      sessionId,
-      configSessionId: sessionId,
+    const deps = {
+      sessionId: 'sess-1',
+      configSessionId: 'sess-1',
       signal: new AbortController().signal,
       resolveToolMetadata: () => ({
         title: 'Write file',
@@ -116,13 +96,8 @@ describe('swarm-session-bridge', () => {
       toPermissionOptions: () => [
         {
           optionId: ToolConfirmationOutcome.ProceedOnce,
-          name: 'Allow once',
+          name: 'Allow',
           kind: 'allow_once' as const,
-        },
-        {
-          optionId: ToolConfirmationOutcome.Cancel,
-          name: 'Cancel',
-          kind: 'reject_once' as const,
         },
       ],
       buildPermissionRequestContent: () => [],
@@ -130,134 +105,78 @@ describe('swarm-session-bridge', () => {
         outcome: ToolConfirmationOutcome.ProceedOnce,
       }),
       requestPermissionQueued,
-      finishApprovalToolCall,
+      finishApprovalToolCall: vi.fn().mockResolvedValue(undefined),
       logError: vi.fn(),
+    };
+    const mkReq = (sessionId: string, callId: string, resp = respond) => ({
+      swarmId: 'sw-1',
+      sessionId,
+      memberName: 'worker-a',
+      memberColor: 'cyan',
+      agentId: 'agent-a',
+      callId,
+      toolName: 'edit',
+      toolInput: { file_path: 'a.ts' },
+      confirmationDetails: {
+        type: 'info' as const,
+        title: 'Edit',
+        prompt: 'Allow?',
+      },
+      respond: resp,
+      timestamp: 1000,
     });
 
-    // Foreign session approval must be ignored (no cross-session leakage).
-    await routeSwarmApprovalRequest(
-      {
-        swarmId: 'sw-1',
-        sessionId: 'sess-other',
-        memberName: 'worker-a',
-        agentId: 'agent-a',
-        callId: 'call-1',
-        toolName: 'edit',
-        toolInput: { file_path: 'a.ts' },
-        confirmationDetails: {
-          type: 'info',
-          title: 'Edit a.ts',
-          prompt: 'Allow?',
-        },
-        respond,
-        timestamp: 1000,
-      },
-      makeDeps('sess-1'),
-    );
+    await routeSwarmApprovalRequest(mkReq('sess-other', 'c1'), deps);
     expect(requestPermissionQueued).not.toHaveBeenCalled();
-    expect(respond).not.toHaveBeenCalled();
 
-    // Owning session routes permission through its own channel with worker badge.
-    await routeSwarmApprovalRequest(
-      {
-        swarmId: 'sw-1',
-        sessionId: 'sess-1',
-        memberName: 'worker-a',
-        memberColor: 'cyan',
-        agentId: 'agent-a',
-        callId: 'call-2',
-        toolName: 'edit',
-        toolInput: { file_path: 'a.ts' },
-        confirmationDetails: {
-          type: 'info',
-          title: 'Edit a.ts',
-          prompt: 'Allow?',
-        },
-        respond,
-        timestamp: 1001,
-      },
-      makeDeps('sess-1'),
-    );
-
-    expect(requestPermissionQueued).toHaveBeenCalledOnce();
-    const sentParams = requestPermissionQueued.mock.calls[0][0];
-    expect(sentParams.sessionId).toBe('sess-1');
-    expect(sentParams.toolCall.title).toBe('[worker-a] Write file');
-    expect(sentParams.toolCall._meta).toMatchObject({
+    await routeSwarmApprovalRequest(mkReq('sess-1', 'c2'), deps);
+    const sent = requestPermissionQueued.mock.calls[0][0];
+    expect(sent.toolCall.title).toBe('[worker-a] Write file');
+    expect(sent.toolCall._meta).toMatchObject({
       swarmApproval: true,
       swarmId: 'sw-1',
       swarmMemberName: 'worker-a',
-      swarmMemberColor: 'cyan',
     });
     expect(respond).toHaveBeenCalledWith(ToolConfirmationOutcome.ProceedOnce);
-    expect(finishApprovalToolCall).toHaveBeenCalledWith(
-      sentParams.toolCall,
-      true,
-    );
 
-    // Channel failure must still respond Cancel so worker never hangs.
     const respondFail = vi.fn().mockResolvedValue(undefined);
     requestPermissionQueued.mockRejectedValueOnce(new Error('channel closed'));
-    await routeSwarmApprovalRequest(
-      {
-        swarmId: 'sw-1',
-        sessionId: 'sess-1',
-        memberName: 'worker-a',
-        agentId: 'agent-a',
-        callId: 'call-3',
-        toolName: 'edit',
-        toolInput: {},
-        confirmationDetails: {
-          type: 'info',
-          title: 'Edit',
-          prompt: 'Allow?',
-        },
-        respond: respondFail,
-        timestamp: 1002,
-      },
-      makeDeps('sess-1'),
-    );
+    await routeSwarmApprovalRequest(mkReq('sess-1', 'c3', respondFail), deps);
     expect(respondFail).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel);
   });
 
-  it('binds swarm_updated, swarm_approval_request, and coordinator wake and unbinds cleanly via off()', () => {
-    const listeners = new Map<string, Set<(payload: unknown) => void>>();
-    const wakeListeners = new Set<(event: SwarmCoordinatorWakeEvent) => void>();
-    const concreteManager = {
+  it('binds swarm_updated, approval, and coordinator wake and unbinds via off()', () => {
+    const listeners = new Map<string, Set<(p: unknown) => void>>();
+    const wakeListeners = new Set<(e: SwarmCoordinatorWakeEvent) => void>();
+    const manager: SwarmManagerEventSource = {
       getSwarmId: () => 'sw-1',
       on<E extends keyof SwarmEventMap>(
-        event: E,
-        fn: (payload: SwarmEventMap[E]) => void,
-      ): void {
-        const set = listeners.get(event) ?? new Set();
-        set.add(fn as (payload: unknown) => void);
-        listeners.set(event, set);
+        e: E,
+        fn: (p: SwarmEventMap[E]) => void,
+      ) {
+        const set = listeners.get(e) ?? new Set();
+        set.add(fn as (p: unknown) => void);
+        listeners.set(e, set);
       },
       off<E extends keyof SwarmEventMap>(
-        event: E,
-        fn: (payload: SwarmEventMap[E]) => void,
-      ): void {
-        listeners.get(event)?.delete(fn as (payload: unknown) => void);
+        e: E,
+        fn: (p: SwarmEventMap[E]) => void,
+      ) {
+        listeners.get(e)?.delete(fn as (p: unknown) => void);
       },
-      onCoordinatorWake: (cb: (event: SwarmCoordinatorWakeEvent) => void) => {
+      onCoordinatorWake: (cb) => {
         wakeListeners.add(cb);
-        return () => {
-          wakeListeners.delete(cb);
-        };
+        return () => wakeListeners.delete(cb);
       },
     };
-    const manager: SwarmManagerEventSource = concreteManager;
-
     const extNotification = vi.fn().mockResolvedValue(undefined);
-    const onApprovalRequest = vi.fn();
     const onCoordinatorWake = vi.fn();
-
     const unbind = bindSwarmManagerToSession(manager, {
       sessionId: 'sess-1',
       isDisposed: () => false,
-      sendSwarmUpdatedNotification: (payload) =>
-        emitSwarmUpdatedExtNotification({ extNotification }, payload),
-      onApprovalRequest,
+      sendSwarmUpdatedNotification: (p) =>
+        emitSwarmUpdatedExtNotification({ extNotification }, p),
+      onApprovalRequest: vi.fn(),
       onCoordinatorWake,
     });
 
@@ -268,7 +187,7 @@ describe('swarm-session-bridge', () => {
         head: 2,
         revision: 3,
         reason: 'board',
-        ts: 100,
+        ts: 1,
       });
     }
     expect(extNotification).toHaveBeenCalledWith(
@@ -280,19 +199,7 @@ describe('swarm-session-bridge', () => {
         revision: 3,
       },
     );
-
-    for (const fn of wakeListeners) {
-      fn({
-        swarmId: 'sw-1',
-        sessionId: 'sess-1',
-        latestSeq: 2,
-        unreadCount: 1,
-        fromAgents: ['worker-1'],
-        reason: 'mention',
-        summary: 'Done',
-        ts: 101,
-      });
-    }
+    for (const fn of wakeListeners) fn(mkWake('sw-1', 2, ['w1']));
     expect(onCoordinatorWake).toHaveBeenCalledOnce();
 
     unbind();

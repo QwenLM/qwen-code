@@ -534,7 +534,6 @@ export class SwarmManager {
         role,
         addedBy: callerName,
         agentId,
-        conversationId: agentId,
         transcriptPath: this.store.getTranscriptPath(target.name),
         color,
         ...(targetModel ? { model: targetModel } : {}),
@@ -588,13 +587,20 @@ export class SwarmManager {
       }
     } catch (err) {
       // A member left `working` without a live runtime would never qualify
-      // for wake flushing, so tear the whole batch down instead of leaving
-      // half-added roster entries behind.
+      // for wake flushing, so tear the whole batch down and remove failed
+      // roster entries so retrying the same names is not blocked.
       for (const rec of addedRecords) {
         await this.kill(SWARM_COORDINATOR_NAME, { name: rec.name }).catch(
           () => {},
         );
       }
+      await this.store
+        .mutateRoster((r) => {
+          for (const rec of addedRecords) {
+            delete r.members[rec.name];
+          }
+        })
+        .catch(() => {});
       throw err;
     }
 
@@ -773,7 +779,7 @@ export class SwarmManager {
       if (runtime) {
         const runtimeView = await this.buildModelRuntimeView(targetModel);
         await runtime.agent.switchModel(targetModel, {
-          ...(runtimeView ? { runtimeView } : {}),
+          runtimeView,
           ...(notice ? { notice } : {}),
         });
       }
@@ -996,19 +1002,18 @@ export class SwarmManager {
       selected = allMessages.slice(-Math.max(1, limit));
     }
 
-    // Advance lastReadSeq monotonically across contiguous seen sequences.
+    // Advance lastReadSeq monotonically ONLY across contiguous returned
+    // messages so tail windows (e.g. latest 20 of 25) or forward jumps never
+    // silently mark skipped unread posts as read.
     let newLastRead = member.lastReadSeq;
     if (selected.length > 0) {
-      if (params.seqs && params.seqs.length > 0) {
-        // Only advance contiguously from current lastReadSeq for random-access seqs.
-        const seenSeqs = new Set(selected.map((m) => m.seq));
-        while (seenSeqs.has(newLastRead + 1)) {
-          newLastRead += 1;
-        }
-      } else {
-        const maxReturned = selected[selected.length - 1]!.seq;
-        if (maxReturned > newLastRead) {
-          newLastRead = maxReturned;
+      const seenSeqs = new Set(selected.map((m) => m.seq));
+      for (const msg of allMessages) {
+        if (msg.seq <= newLastRead) continue;
+        if (seenSeqs.has(msg.seq)) {
+          newLastRead = msg.seq;
+        } else {
+          break;
         }
       }
     }

@@ -56,7 +56,8 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
 
 const swarmMutexes = new Map<string, Mutex>();
 
-const MENTION_REGEX = /(?:^|[\s([{"'`])@([a-z0-9][a-z0-9-_]{0,23})\b/gi;
+const MENTION_REGEX =
+  /(?:^|[\s([{"'`])@([a-z0-9][a-z0-9-_]{0,23})(?=$|[^a-z0-9-_])/gi;
 const SEQ_REF_REGEX = /(?:^|[\s([{"'`])#(\d+)\b/g;
 
 export function getSwarmsRootDir(baseDir?: string): string {
@@ -448,12 +449,13 @@ export async function readSwarmSnapshot(
     },
   );
 
-  // Include live ephemeral overlays in the etag digest so live activity or
-  // approval transitions invalidate cached UI snapshots even without disk writes.
+  // Include live ephemeral overlays and member read/nudge cursors in the etag
+  // digest so activity, approval, or cursor transitions invalidate cached
+  // snapshots even without bumping roster revision.
   const liveDigest = members
     .map(
       (m) =>
-        `${m.name}:${m.state}:${m.awaitingApproval ? 1 : 0}:${m.activity ?? ''}:${m.model ?? ''}`,
+        `${m.name}:${m.state}:${m.awaitingApproval ? 1 : 0}:${m.activity ?? ''}:${m.model ?? ''}:${m.lastReadSeq}:${m.lastNudgedSeq}`,
     )
     .sort()
     .join('|');

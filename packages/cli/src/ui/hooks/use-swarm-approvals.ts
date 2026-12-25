@@ -9,9 +9,6 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { SwarmManager } from '@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js';
 import type { SwarmApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/swarm/types.js';
 import {
-  forwardApproval,
-  registerLeader,
-  unregisterLeader,
   wrapConfirmWithBadge,
   type ForwardedApproval,
 } from '@qwen-code/qwen-code-core/agents/team/leaderPermissionBridge.js';
@@ -29,10 +26,10 @@ export interface UseSwarmApprovalsResult {
 }
 
 /**
- * Registers the CLI TUI as the leader confirmation handler on
- * `leaderPermissionBridge` and subscribes to the active session's
- * `SwarmManager` `swarm_approval_request` events so worker tool approvals
- * surface in the TUI badged with the worker's name and color.
+ * Subscribes directly to the active session's `SwarmManager`
+ * `swarm_approval_request` events so worker tool approvals surface in the TUI
+ * badged with the worker's name and color without colliding with the
+ * process-global Agent Team `leaderPermissionBridge` singleton.
  */
 export function useSwarmApprovals(config: Config): UseSwarmApprovalsResult {
   const [queue, setQueue] = useState<ForwardedApproval[]>([]);
@@ -40,13 +37,6 @@ export function useSwarmApprovals(config: Config): UseSwarmApprovalsResult {
   const enqueueApproval = useCallback((approval: ForwardedApproval) => {
     setQueue((prev) => [...prev, approval]);
   }, []);
-
-  useEffect(() => {
-    registerLeader({ enqueueApproval });
-    return () => {
-      unregisterLeader();
-    };
-  }, [enqueueApproval]);
 
   useEffect(() => {
     let detachManager: (() => void) | null = null;
@@ -63,7 +53,11 @@ export function useSwarmApprovals(config: Config): UseSwarmApprovalsResult {
           event.respond,
           event.memberColor,
         );
-        forwardApproval(event.memberName, event.memberColor, wrapped);
+        enqueueApproval({
+          teammateName: event.memberName,
+          teammateColor: event.memberColor,
+          details: wrapped,
+        });
       };
 
       const emitter = manager as {
@@ -127,7 +121,7 @@ export function useSwarmApprovals(config: Config): UseSwarmApprovalsResult {
         subscribe.call(config, null, attachManager);
       }
     };
-  }, [config]);
+  }, [config, enqueueApproval]);
 
   const currentApproval = useMemo<ForwardedApproval | null>(() => {
     const head = queue[0];

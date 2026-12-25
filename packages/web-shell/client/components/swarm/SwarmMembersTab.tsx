@@ -51,16 +51,25 @@ export function SwarmMembersTab({
     [search, snapshot],
   );
 
+  const isOpenableMemberSession = (member: SwarmMemberRecord) =>
+    member.role !== 'coordinator' &&
+    Boolean(
+      member.conversationId &&
+        member.conversationId !== sessionId &&
+        member.conversationId !== member.agentId &&
+        !member.conversationId.startsWith('swarm-') &&
+        workspaceCwd &&
+        onOpenMemberSession,
+    );
+
   const handleMemberClick = (member: SwarmMemberRecord) => {
     if (
-      member.role !== 'coordinator' &&
-      member.conversationId &&
-      member.conversationId !== sessionId &&
+      isOpenableMemberSession(member) &&
       workspaceCwd &&
       onOpenMemberSession
     ) {
       onOpenMemberSession({
-        sessionId: member.conversationId,
+        sessionId: member.conversationId!,
         workspaceCwd,
         label: member.name,
       });
@@ -72,14 +81,7 @@ export function SwarmMembersTab({
   const renderRow = (row: MemberRowProjection) => {
     const { member, currentTasks, latestPost } = row;
     const color = getSwarmMemberColor(member);
-    const canOpenConv =
-      member.role !== 'coordinator' &&
-      Boolean(
-        member.conversationId &&
-          member.conversationId !== sessionId &&
-          workspaceCwd &&
-          onOpenMemberSession,
-      );
+    const canOpenConv = isOpenableMemberSession(member);
     const primaryTask = currentTasks[0];
 
     return (
