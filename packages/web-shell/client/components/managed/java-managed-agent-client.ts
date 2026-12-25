@@ -149,6 +149,11 @@ export type JavaAgentSessionSearchResponse = Omit<
 
 export type JavaAgentEvent = Schemas['WebShellEvent'];
 
+export type JavaAgentConfirmExternalReattachRequest =
+  Schemas['WebShellConfirmExternalReattachRequest'];
+
+export type JavaAgentExternalReattachResult = Schemas['ExternalReattachResult'];
+
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
 
 export type JavaAgentTerminalTicket = Schemas['WebShellTerminalTicket'];
@@ -294,6 +299,26 @@ export class JavaManagedAgentClient {
       { sessionId, turnId },
       signal,
     );
+  }
+
+  async confirmSessionReattach(
+    request: JavaAgentConfirmExternalReattachRequest,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentExternalReattachResult> {
+    const response = await this.request(
+      '/session-recovery/confirm-reattach',
+      request,
+      signal,
+      false,
+    );
+    const result = (await response.json()) as JavaAgentExternalReattachResult;
+    if (
+      response.headers.get('x-qwen-idempotent-replay') === 'true' &&
+      !result.replayed
+    ) {
+      return { ...result, replayed: true };
+    }
+    return result;
   }
 
   async renameSession(
