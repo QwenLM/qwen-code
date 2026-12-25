@@ -71,6 +71,7 @@ import {
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
+import { isAuthError } from './mcp-retry.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -606,7 +607,7 @@ export class McpClientManager {
    * caller awaits the same promise and sees the resolved state.
    */
   private discoveryInFlight?: Promise<void>;
-  private readonly disconnectedDuringDiscovery = new Set<string>();
+  private disconnectedDuringDiscovery = new Map<string, symbol>();
   private readonly discoveryAcquires = new Map<string, Promise<unknown>>();
   private readonly poolRestores = new Map<string, Promise<void>>();
   private readonly cancelledRestores = new WeakSet<Promise<void>>();
@@ -1495,6 +1496,18 @@ export class McpClientManager {
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
       const previous = this.pooledConnections.get(serverName);
+      const cancellations = this.disconnectedDuringDiscovery;
+      const cancelled = cancellations.get(serverName);
+      if (cancelled !== undefined) {
+        // An explicit discovery after a disconnect needs a fresh pass.
+        await this.discoveryInFlight;
+        if (
+          cancellations.get(serverName) !== cancelled ||
+          !this.poolRestoresEnabled
+        ) {
+          return;
+        }
+      }
       await this.discoverAllMcpToolsViaPool(cliConfig);
       if (
         reconnect &&
@@ -1805,7 +1818,7 @@ export class McpClientManager {
       cliConfig,
       options,
     ).finally(() => {
-      this.disconnectedDuringDiscovery.clear();
+      this.disconnectedDuringDiscovery = new Map();
       this.discoveryInFlight = undefined;
     });
     return this.discoveryInFlight;
@@ -2035,11 +2048,12 @@ export class McpClientManager {
             } else {
               // The shared pool is injected by the ACP daemon, where opening
               // a local browser is invalid. Record the OAuth requirement so a
-              // mediated client can authenticate, but do not auto-retry here.
+              // mediated client can authenticate.
               const needsLogin = await probeMcpServerForOAuth(name, config);
               // A command that fails to start is usually wrong or missing.
               if (
                 !needsLogin &&
+                !isAuthError(err) &&
                 hasNetworkTransport(config) &&
                 !this.disconnectedDuringDiscovery.has(name)
               ) {
@@ -2336,7 +2350,7 @@ export class McpClientManager {
    */
   async disconnectServer(serverName: string): Promise<void> {
     if (this.discoveryInFlight) {
-      this.disconnectedDuringDiscovery.add(serverName);
+      this.disconnectedDuringDiscovery.set(serverName, Symbol());
     }
     this.cancelPoolRestore(serverName);
     // Stop health check for this server

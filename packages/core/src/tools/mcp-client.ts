@@ -96,7 +96,7 @@ import {
   discoveryTimeoutFor,
   runWithTimeout,
 } from './mcp-discovery-timeout.js';
-import { retryWithBackoff } from './mcp-retry.js';
+import { isAuthError, retryWithBackoff } from './mcp-retry.js';
 import {
   appendStderrContext,
   attachStderrDrain,
@@ -1034,10 +1034,11 @@ export class McpClient {
       // Prompts, resources, and tools are independent reads with no data
       // dependency; run them concurrently (the SDK client multiplexes
       // requests by JSON-RPC id) to save round-trips per server at startup.
-      // Each helper retries transient errors internally, then swallows
-      // permanent errors and returns [], so Promise.all never rejects here.
+      // Optional listings can return empty on failure. For pool recovery,
+      // pass through an access refusal so it can stop further attempts.
       let listingFailed = false;
-      const onFailure = () => {
+      const onFailure = (error?: unknown) => {
+        if (this.pooled && isAuthError(error)) throw error;
         listingFailed = true;
       };
       const pageOptions = {
@@ -1055,6 +1056,12 @@ export class McpClient {
           { applyConfigFilters: opts?.applyConfigFilters ?? true, onFailure },
         ),
       ]);
+      if (this.pooled && this.getStatus() !== MCPServerStatus.CONNECTED) {
+        throw (
+          this.lastTransportError ??
+          new Error('Connection closed during MCP discovery')
+        );
+      }
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
 
       if (
@@ -2124,7 +2131,7 @@ async function discoverToolsWithMetadata(
   opts?: {
     applyConfigFilters?: boolean;
     relist?: boolean;
-    onFailure?: () => void;
+    onFailure?: ListPagesOptions['onFailure'];
   },
 ): Promise<ToolDiscoveryResult> {
   let receivedToolPage = false;
@@ -2356,7 +2363,7 @@ async function discoverToolsWithMetadata(
       receivedToolPage ||
       canUseModernTypedHelper(mcpClient, 'tools')
     ) {
-      opts?.onFailure?.();
+      opts?.onFailure?.(error);
       debugLogger.error(
         `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,
@@ -2482,8 +2489,8 @@ export interface ListPagesOptions {
    * always requested.
    */
   deadline?: number;
-  /** Called when the listing fails or stops before the last page. */
-  onFailure?: () => void;
+  /** Reports a listing failure or early end. May throw to abort discovery. */
+  onFailure?: (error?: unknown) => void;
 }
 
 /**
@@ -2525,8 +2532,8 @@ async function collectPages<T>(
   const items: T[] = [];
   const seenKeys = new Set<string>();
   const seenCursors = new Set<string>();
-  const stop = (reason: string) => {
-    onFailure?.();
+  const stop = (reason: string, error?: unknown) => {
+    onFailure?.(error);
     debugLogger.warn(
       `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
         `stopping after ${items.length} entries.`,
@@ -2574,6 +2581,7 @@ async function collectPages<T>(
       if (cursor === undefined) throw error;
       stop(
         `failed on a later page (${redactMcpServerError(mcpServerName, getErrorMessage(error))})`,
+        error,
       );
       break;
     }
@@ -2678,7 +2686,7 @@ export async function listMcpPrompts(
       !isMethodNotFound(error) ||
       canUseModernTypedHelper(mcpClient, 'prompts')
     ) {
-      options?.onFailure?.();
+      options?.onFailure?.(error);
       debugLogger.error(
         `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,
@@ -2817,7 +2825,7 @@ export async function listMcpResources(
       !isMethodNotFound(error) ||
       canUseModernTypedHelper(mcpClient, 'resources')
     ) {
-      options?.onFailure?.();
+      options?.onFailure?.(error);
       debugLogger.error(
         `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
           mcpServerName,

@@ -227,6 +227,46 @@ describe('McpClientManager automatic reconnect', () => {
     expect(conn.on).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      action:
+        'rediscovers a server enabled while its cancelled discovery is pending',
+      disconnectAgain: false,
+      expectedAcquires: 2,
+      expectedStatus: MCPServerStatus.CONNECTED,
+    },
+    {
+      action: 'honors a later disconnect before the new discovery starts',
+      disconnectAgain: true,
+      expectedAcquires: 1,
+      expectedStatus: MCPServerStatus.DISCONNECTED,
+    },
+  ])(
+    '$action',
+    async ({ disconnectAgain, expectedAcquires, expectedStatus }) => {
+      let disabled = false;
+      const { manager, acquire, conn, config } = setup({
+        isMcpServerDisabled: (name) => name !== 'srv' || disabled,
+      });
+      let finish!: (value: typeof conn) => void;
+      acquire.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      const discovery = manager.discoverAllMcpToolsIncremental(config);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+
+      disabled = true;
+      await manager.disconnectServer('srv');
+      disabled = false;
+      const enable = manager.discoverMcpToolsForServer('srv', config);
+      if (disconnectAgain) await manager.disconnectServer('srv');
+      finish(conn);
+      await Promise.all([discovery, enable]);
+
+      expect(conn.release).toHaveBeenCalledOnce();
+      expect(acquire).toHaveBeenCalledTimes(expectedAcquires);
+      expect(manager.getServerStatus('srv')).toBe(expectedStatus);
+    },
+  );
+
   it('ignores direct discovery on a permanently closed session', async () => {
     const { manager, config, acquire, reconnectLater } = setup(onlySrv, http);
     await manager.stop();
@@ -395,6 +435,18 @@ describe('McpClientManager automatic reconnect', () => {
     );
     const { manager, acquire, reconnectLater, config } = setup(onlySrv, http);
     acquire.mockRejectedValueOnce(new Error('HTTP 401'));
+
+    await manager.discoverAllMcpTools(config);
+
+    expect(reconnectLater).not.toHaveBeenCalled();
+  });
+
+  it('does not queue a retry after an initial HTTP 403', async () => {
+    vi.spyOn(mcpClientModule, 'probeMcpServerForOAuth').mockResolvedValueOnce(
+      false,
+    );
+    const { manager, acquire, reconnectLater, config } = setup(onlySrv, http);
+    acquire.mockRejectedValueOnce(new Error('HTTP 403'));
 
     await manager.discoverAllMcpTools(config);
 
