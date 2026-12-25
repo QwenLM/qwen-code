@@ -479,6 +479,7 @@ export interface AssertDraftPolicyNoEscalationInput {
   currentSettings: InboxAgentSettings;
   isWorkspaceVisible: (workspaceId: string) => boolean;
   targetPolicy?: InboxAgentPolicy;
+  episodes?: readonly InboxEpisode[];
 }
 function deny(cond: boolean, msg: string): void {
   if (cond) throw new InboxProposalError(403, msg);
@@ -493,6 +494,7 @@ export function assertDraftPolicyNoEscalation(
     currentSettings: cur,
     isWorkspaceVisible,
     targetPolicy: t,
+    episodes,
   } = input;
   deny(
     !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
@@ -571,7 +573,17 @@ export function assertDraftPolicyNoEscalation(
     !inboxAgentSettingsSchema.safeParse({ ...cur, policies }).success,
     'Draft policy violates Inbox Agent settings constraints',
   );
-  if (!candidatePolicyActionsAreEffective(kind, cur, ws, d, t)) {
+  if (
+    !candidatePolicyActionsAreEffective(
+      kind,
+      cur,
+      ws,
+      d,
+      t,
+      undefined,
+      episodes,
+    )
+  ) {
     deny(
       true,
       'Draft policy actions are not effective under matching policies',
@@ -648,6 +660,183 @@ export function extractPositiveAction(
   )
     return undefined;
   return { action, playbook };
+}
+const PASSIVE_TIGHTEN_ACTIONS = new Set<InboxAgentAction>([
+  'defer',
+  'escalate_human',
+]);
+export function buildTightenCandidate(
+  g: EpisodeGroup,
+  policy: InboxAgentPolicy,
+  corrections: readonly InboxEpisode[],
+  contradictionCount: number,
+  settings: InboxAgentSettings,
+  plannedSettings: InboxAgentSettings,
+  isWorkspaceVisible: (workspaceId: string) => boolean,
+  episodes: readonly InboxEpisode[],
+): CandidateDraft {
+  const supportCount = corrections.length;
+  const evidenceEpisodeIds = corrections.map((ep) => ep.id);
+  const agreementRate = round4(
+    supportCount / (supportCount + contradictionCount),
+  );
+  const tighten = (
+    draftPolicy: InboxAgentPolicy,
+    rationale: string,
+  ): CandidateDraft => ({
+    kind: 'tighten_policy',
+    workspaceId: g.workspaceId,
+    targetPolicyId: policy.id,
+    draftPolicy,
+    deterministicRationale: sanitizeProposalText(rationale),
+    evidenceEpisodeIds,
+    supportCount,
+    agreementRate,
+    contradictionCount,
+  });
+  if (!isSingleWs(policy, g.workspaceId)) {
+    return buildExperienceCandidate(
+      g,
+      corrections,
+      contradictionCount,
+      `Detected ${supportCount} operator corrections against shared policy ${policy.name} for ${g.eventKind}; proposing workspace-scoped experience guidance without altering other workspaces.`,
+      policy,
+    );
+  }
+  const playbooks = uniqSorted(policy.allowedPlaybooks);
+  const actions = uniqSorted(policy.allowedActions);
+  const rawBase = (): InboxAgentPolicy => ({
+    ...structuredClone(policy),
+    workspaceIds: [g.workspaceId],
+    allowedActions: actions,
+    allowedPlaybooks: playbooks,
+  });
+  const withClampedMode = (draft: InboxAgentPolicy): InboxAgentPolicy => ({
+    ...draft,
+    mode: minMode(
+      draft.mode === 'automatic' &&
+        !hasAutoGrant(settings, g.workspaceId, draft)
+        ? 'assist'
+        : draft.mode,
+      settings.mode,
+    ),
+  });
+  const baseDraft = () => withClampedMode(rawBase());
+  const clampedMode = baseDraft().mode;
+  const tryTighten = (
+    draftPolicy: InboxAgentPolicy,
+    rationale: string,
+  ): CandidateDraft | undefined => {
+    try {
+      assertDraftPolicyNoEscalation({
+        kind: 'tighten_policy',
+        workspaceId: g.workspaceId,
+        draftPolicy,
+        currentSettings: settings,
+        isWorkspaceVisible,
+        targetPolicy: policy,
+      });
+      if (
+        !candidatePolicyActionsAreEffective(
+          'tighten_policy',
+          plannedSettings,
+          g.workspaceId,
+          draftPolicy,
+          policy,
+          undefined,
+          episodes,
+        )
+      )
+        return undefined;
+      return tighten(draftPolicy, rationale);
+    } catch {
+      return undefined;
+    }
+  };
+  // Lever 1: narrow explicit multi-signal prSignals.
+  if (
+    g.eventKind === 'pr_attention' &&
+    g.prSignals.length > 0 &&
+    (policy.prSignals?.length ?? 0) > 1
+  ) {
+    const remaining = uniqSorted(
+      policy.prSignals!.filter((s) => !g.prSignals.includes(s)),
+    );
+    if (remaining.length > 0 && remaining.length < policy.prSignals!.length) {
+      const candidate = tryTighten(
+        withClampedMode({ ...rawBase(), prSignals: remaining }),
+        `Tighten policy ${policy.name}: remove PR signal(s) ${g.prSignals.join(', ')} after ${supportCount} operator corrections.`,
+      );
+      if (candidate) return candidate;
+    }
+  }
+  // Lever 2: remove misfiring actions/playbooks when another supported action remains.
+  const rejAct = new Set(
+    corrections
+      .filter(
+        (ep) =>
+          !(ep.proposedAction === 'dispatch_playbook' && ep.proposedPlaybook),
+      )
+      .map((ep) => ep.proposedAction)
+      .filter((a): a is InboxAgentAction =>
+        Boolean(a && !PASSIVE_TIGHTEN_ACTIONS.has(a)),
+      ),
+  );
+  const rejPb = new Set(
+    corrections
+      .map((ep) => ep.proposedPlaybook)
+      .filter((pb): pb is InboxAgentPlaybook => Boolean(pb)),
+  );
+  const keptPbs = playbooks.filter((pb) => !rejPb.has(pb));
+  const keptActs = actions.filter(
+    (a) =>
+      !rejAct.has(a) &&
+      !(
+        a === 'dispatch_playbook' &&
+        playbooks.length > 0 &&
+        keptPbs.length === 0
+      ),
+  );
+  if (
+    keptActs.length > 0 &&
+    (keptActs.length < actions.length || keptPbs.length < playbooks.length)
+  ) {
+    const candidate = tryTighten(
+      withClampedMode({
+        ...rawBase(),
+        allowedActions: keptActs,
+        allowedPlaybooks: keptActs.includes('dispatch_playbook') ? keptPbs : [],
+      }),
+      `Tighten policy ${policy.name}: remove rejected action(s) after ${supportCount} operator corrections on ${g.eventKind}.`,
+    );
+    if (candidate) return candidate;
+  }
+  // Lever 3: downgrade mode (or align down to clampedMode when global mode is lower).
+  const hasReject = corrections.some((ep) => ep.humanAction === 'reject');
+  const nextMode: InboxAgentMode | undefined =
+    modeRank(clampedMode) < modeRank(policy.mode)
+      ? clampedMode
+      : clampedMode === 'automatic'
+        ? hasReject
+          ? 'observe'
+          : 'assist'
+        : clampedMode === 'assist'
+          ? 'observe'
+          : undefined;
+  if (nextMode !== undefined) {
+    const candidate = tryTighten(
+      { ...baseDraft(), mode: nextMode },
+      `Tighten policy ${policy.name}: lower mode from ${policy.mode} to ${nextMode} after ${supportCount} operator corrections on ${g.eventKind}.`,
+    );
+    if (candidate) return candidate;
+  }
+  return buildExperienceCandidate(
+    g,
+    corrections,
+    contradictionCount,
+    `Policy ${policy.name} is already at ${policy.mode}; proposing experience guidance from ${supportCount} operator corrections on ${g.eventKind}.`,
+    policy,
+  );
 }
 export function findUpdatablePolicies(
   settings: InboxAgentSettings,
@@ -800,29 +989,37 @@ export function experienceCandidateSupersedesProposal(
     draftExperience?: InboxExperienceDraft;
     evidenceEpisodeIds: readonly string[];
   },
+  liveIds: ReadonlySet<string>,
 ): boolean {
-  const candidateSet = new Set(candidateEvidence);
+  const candidateLive = uniqSorted(
+    candidateEvidence.filter((id) => liveIds.has(id)),
+  );
+  const candidateSet = new Set(candidateLive);
   if (candidateSet.size === 0) return false;
   const matching = liveEntries.filter((entry) =>
     experienceContentMatches(entry, candidateDraft, workspaceId),
   );
   if (matching.length === 0) return false;
+  const liveEvidence = (entry: InboxExperienceEntry) =>
+    entry.evidenceEpisodeIds.filter((id) => liveIds.has(id));
   const candidateCoversLive = matching.every((entry) =>
-    entry.evidenceEpisodeIds.every((id) => candidateSet.has(id)),
+    liveEvidence(entry).every((id) => candidateSet.has(id)),
   );
-  const oldEvidence = oldProposal.draftExperience
-    ? experienceEvidenceIds(
-        oldProposal.draftExperience,
-        oldProposal.evidenceEpisodeIds,
-      )
-    : oldProposal.evidenceEpisodeIds;
+  const oldEvidence = (
+    oldProposal.draftExperience
+      ? experienceEvidenceIds(
+          oldProposal.draftExperience,
+          oldProposal.evidenceEpisodeIds,
+        )
+      : oldProposal.evidenceEpisodeIds
+  ).filter((id) => liveIds.has(id));
   const oldSet = new Set(oldEvidence);
   const oldCoversLive = matching.every((entry) =>
-    entry.evidenceEpisodeIds.every((id) => oldSet.has(id)),
+    liveEvidence(entry).every((id) => oldSet.has(id)),
   );
   return (
     candidateCoversLive &&
     !oldCoversLive &&
-    !sameSet(oldEvidence, candidateEvidence)
+    !sameSet(oldEvidence, candidateLive)
   );
 }
