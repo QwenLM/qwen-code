@@ -795,6 +795,75 @@ describe('usage-dashboard errors and quota windows', () => {
     }
   });
 
+  it('matches a single run with many unresolved failures without cubic blowup', () => {
+    const now = new Date(2026, 11, 23, 12, 0, 0);
+    const failedCount = 1500;
+    const sessionId = 'sess-large-single-run';
+    const start = new Date(2026, 11, 22, 8, 0, 0).getTime();
+    const end = new Date(2026, 11, 22, 9, 0, 0).getTime();
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId,
+        runScoped: true,
+        startTime: start,
+        timestamp: end,
+        models: {
+          'qwen3-coder': {
+            requests: failedCount,
+            errors: failedCount,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 0,
+          },
+        },
+      }),
+    ];
+    const entries: ApiErrorLedgerRecord[] = [];
+    for (let i = 0; i < failedCount; i++) {
+      entries.push(
+        makeErrorRecord({
+          id: `bulk-${i}`,
+          executionId: `exec-bulk-${i}`,
+          sessionId,
+          timestamp: new Date(start + 1000 + i).toISOString(),
+          localDate: '2026-12-22',
+          localMonth: '2026-12',
+          model: 'qwen3-coder',
+          failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        }),
+      );
+    }
+
+    const began = performance.now();
+    const dashboard = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords: entries },
+      undefined,
+      undefined,
+      now,
+    );
+    const elapsedMs = performance.now() - began;
+
+    expect(dashboard.errors!.totalFailed).toBe(failedCount);
+    expect(dashboard.errors!.byReason).toEqual([
+      {
+        reason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        count: failedCount,
+        share: 1,
+      },
+    ]);
+    expect(dashboard.errors!.byModel[0]).toMatchObject({
+      model: 'qwen3-coder',
+      failed: failedCount,
+      requests: failedCount,
+      errorRate: 1,
+      topReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+    });
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
   it('prefers exact execution-ID matches before time-window fallback', () => {
     const now = new Date(2026, 11, 24, 12, 0, 0);
     const modelMetrics = {

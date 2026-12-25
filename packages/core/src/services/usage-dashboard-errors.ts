@@ -270,40 +270,30 @@ export function buildUsageDashboardErrors(params: {
       );
     });
 
-    // Capacitated bipartite matching via slot expansion + augmenting paths so
-    // time fallback can relocate an earlier greedy choice when a later row only
-    // fits one run. Slots per unit are bounded by both remaining capacity and
-    // graph degree, so total slots never exceed the number of candidate edges.
+    // Capacitated bipartite matching via augmenting paths so time fallback can
+    // relocate an earlier greedy choice when a later row only fits one run.
+    // Each unit is visited at most once per search and entries with spare
+    // capacity assign directly, so a single run with many unresolved failures
+    // stays linear instead of rescanning every occupied slot per augmentation.
     const candidateIndices = timeFallbackItems.map((item) => item.unitIndices);
-    const degree = new Array<number>(recordUnits.length).fill(0);
-    for (const indices of candidateIndices) {
-      for (const u of indices) degree[u] = (degree[u] ?? 0) + 1;
-    }
-    const slotUnit: number[] = [];
-    const slotsByUnit: number[][] = recordUnits.map(() => []);
-    for (let u = 0; u < recordUnits.length; u++) {
-      const remaining = Math.max(
-        0,
-        recordUnits[u]!.count - recordUnits[u]!.matched,
-      );
-      const slotCount = Math.min(remaining, degree[u] ?? 0);
-      for (let i = 0; i < slotCount; i++) {
-        slotsByUnit[u]!.push(slotUnit.length);
-        slotUnit.push(u);
-      }
-    }
-    const matchSlotEntry: number[] = new Array(slotUnit.length).fill(-1);
-    const augment = (
-      entryIndex: number,
-      visitedSlots: Set<number>,
-    ): boolean => {
+    const capacities = recordUnits.map((unit) =>
+      Math.max(0, unit.count - unit.matched),
+    );
+    const assignedEntries: number[][] = recordUnits.map(() => []);
+    const visitedUnits = new Int32Array(recordUnits.length);
+    let searchId = 0;
+    const augment = (entryIndex: number): boolean => {
       for (const u of candidateIndices[entryIndex]!) {
-        for (const slot of slotsByUnit[u]!) {
-          if (visitedSlots.has(slot)) continue;
-          visitedSlots.add(slot);
-          const current = matchSlotEntry[slot]!;
-          if (current === -1 || augment(current, visitedSlots)) {
-            matchSlotEntry[slot] = entryIndex;
+        if (visitedUnits[u] === searchId) continue;
+        visitedUnits[u] = searchId;
+        const assigned = assignedEntries[u]!;
+        if (assigned.length < capacities[u]!) {
+          assigned.push(entryIndex);
+          return true;
+        }
+        for (let i = 0; i < assigned.length; i++) {
+          if (augment(assigned[i]!)) {
+            assigned[i] = entryIndex;
             return true;
           }
         }
@@ -311,12 +301,12 @@ export function buildUsageDashboardErrors(params: {
       return false;
     };
     for (let e = 0; e < candidateIndices.length; e++) {
-      augment(e, new Set());
+      if (candidateIndices[e]!.length === 0) continue;
+      searchId += 1;
+      augment(e);
     }
-    for (let slot = 0; slot < slotUnit.length; slot++) {
-      if (matchSlotEntry[slot] !== -1) {
-        recordUnits[slotUnit[slot]!]!.matched += 1;
-      }
+    for (let u = 0; u < recordUnits.length; u++) {
+      recordUnits[u]!.matched += assignedEntries[u]!.length;
     }
     for (const entry of errorRecords) {
       if (entry.localDate < rangeStartKey || entry.localDate > rangeEndKey) {
