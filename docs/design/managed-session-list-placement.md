@@ -12,4 +12,4 @@ Only the WebShell list asks the embedded local Broker for page-local hints after
 
 ## Risks and acceptance
 
-History size still affects work; SQL count is not a latency guarantee. Remote placements retain their own checks. Compare 2 and default 20 rows on isolated H2 and MySQL 8.4 with terminal enabled: equal statement counts, at most 40, matching detail metadata, correct terminal isolation and no access for another actor. Run the focused list and capability tests, architecture and size gates and both Checkstyle configurations.
+MySQL streams binding history. H2 reads at most 100 bindings per result across the page, continuing by unique binding ID. Longer histories can require additional executions; SQL count is not a latency guarantee. Remote placements retain their own checks. Compare 2 and default 20 rows on isolated H2 and MySQL 8.4 with terminal enabled: equal statement counts, at most 40, matching detail metadata, correct terminal isolation and no access for another actor. Run the focused list and capability tests, architecture and size gates and both Checkstyle configurations.

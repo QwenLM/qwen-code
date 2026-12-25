@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Set;
 
 final class SessionListBindings {
+    private static final int PAGE_SIZE = 100;
+
     private SessionListBindings() {
     }
 
@@ -31,34 +33,48 @@ final class SessionListBindings {
             Map<String, RuntimeBindingRecord> latest = new HashMap<>();
             Set<String> invalid = new HashSet<>();
             String keys = String.join(", ", Collections.nCopies(sessions.size(), "?"));
+            boolean mysql = "MySQL".equals(connection.getMetaData().getDatabaseProductName());
+            // H2 materializes a result before returning it; bound the page across all sessions.
+            String window = mysql ? "binding_id > ''" : "binding_id > ? ORDER BY binding_id LIMIT " + PAGE_SIZE;
             try (var statement = connection.prepareStatement("SELECT " + JdbcRepositorySupport.BINDING_COLUMNS
                     + " FROM ma_runtime_binding WHERE tenant_id = ? AND isolation_class = 'session'"
-                    + " AND isolation_key IN (" + keys + ") AND binding_id > ''")) {
-                // Connector/J otherwise buffers the combined history of every Session on the page.
-                if ("MySQL".equals(connection.getMetaData().getDatabaseProductName())) {
+                    + " AND isolation_key IN (" + keys + ") AND " + window)) {
+                if (mysql) {
                     statement.setFetchSize(Integer.MIN_VALUE);
                 }
                 JdbcRepositorySupport.setIdentity(statement, 1, tenant);
                 for (int i = 0; i < sessions.size(); i++) {
                     JdbcRepositorySupport.setIdentity(statement, i + 2, sessions.get(i));
                 }
-                try (var rows = statement.executeQuery()) {
-                    while (rows.next()) {
-                        String id = rows.getString("isolation_key");
-                        if (!tenant.equals(rows.getString("tenant_id")) || !requested.contains(id)) {
-                            continue;
-                        }
-                        try {
-                            var binding = mapper.map(rows);
-                            if (binding.getState() == RuntimeBindingRecord.State.READY) {
-                                latest.merge(id, binding, (a, b) -> a.getBindingId().compareTo(b.getBindingId()) > 0 ? a : b);
+                String after = "";
+                int count;
+                do {
+                    if (!mysql) {
+                        statement.setString(sessions.size() + 2, after);
+                    }
+                    count = 0;
+                    try (var rows = statement.executeQuery()) {
+                        while (rows.next()) {
+                            if (!mysql) {
+                                after = rows.getString("binding_id");
+                                count++;
                             }
-                        } catch (RuntimeException | SQLException unreadable) {
-                            // The scalar read refuses the entire Session, not just the malformed binding.
-                            invalid.add(id);
+                            String id = rows.getString("isolation_key");
+                            if (!tenant.equals(rows.getString("tenant_id")) || !requested.contains(id)) {
+                                continue;
+                            }
+                            try {
+                                var binding = mapper.map(rows);
+                                if (binding.getState() == RuntimeBindingRecord.State.READY) {
+                                    latest.merge(id, binding, (a, b) -> a.getBindingId().compareTo(b.getBindingId()) > 0 ? a : b);
+                                }
+                            } catch (RuntimeException | SQLException unreadable) {
+                                // The scalar read refuses the entire Session, not just the malformed binding.
+                                invalid.add(id);
+                            }
                         }
                     }
-                }
+                } while (!mysql && count == PAGE_SIZE);
             }
             latest.keySet().removeAll(invalid);
             return latest;
