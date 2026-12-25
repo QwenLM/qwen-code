@@ -63,6 +63,7 @@ function Harness({
     <div>
       <div data-testid="bar">{result?.bar}</div>
       <div data-testid="details">{result?.details}</div>
+      {result?.recovery}
     </div>
   );
 }
@@ -588,6 +589,81 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(String(submit.mock.calls[0]?.[0])).toContain(
       'Resolve conflicts & push',
     );
+  });
+
+  it.each([
+    'closed',
+    'merged',
+    'unbound',
+    'rebound',
+    'new head',
+    'new base',
+    'resolved',
+    'closed during retry',
+  ])('keeps an edited repair for review when the PR is %s', async (change) => {
+    const session = makeConflictSession();
+    let finish!: () => void;
+    const compact = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const fill = vi.fn(() => true);
+    const submit = vi.fn(() => false);
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill,
+      submit,
+      clear: vi.fn(),
+      precompress: {
+        sessionId: session.sessionId,
+        workspaceCwd: session.workspaceCwd,
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession: () => compact,
+      },
+    };
+    const view = (summary: DaemonSessionSummary) => (
+      <Harness session={summary} language="en" options={options} />
+    );
+    const { rerender } = render(view(session));
+    const edit = screen
+      .getByTestId('details')
+      .querySelector('[data-web-shell-followup-edit]')!;
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'My edited repair' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'userMessage.editSubmit' }),
+    );
+    const retry = change === 'closed during retry';
+    if (retry) {
+      await act(async () => finish());
+      expect(submit).toHaveBeenCalledTimes(1);
+      submit.mockClear();
+    }
+    const updated = makeConflictSession();
+    const pr = updated.prs![0]!;
+    if (change === 'unbound') updated.prs = [];
+    else if (change === 'rebound')
+      pr.url = 'https://github.com/example/repo/pull/21894';
+    else if (change === 'new head') pr.activity!.headSha = 'abcdef123456';
+    else if (change === 'new base') pr.baseRefName = 'release';
+    else if (change === 'resolved') pr.activity!.mergeable = 'mergeable';
+    else pr.state = change === 'merged' ? 'merged' : 'closed';
+
+    rerender(view(updated));
+    if (!retry) await act(async () => finish());
+    expect(submit).not.toHaveBeenCalled();
+    expect(fill).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox')).toHaveProperty(
+      'value',
+      'My edited repair',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Fill input once' }));
+    expect(fill).toHaveBeenCalledWith('My edited repair');
+    rerender(view(session));
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('keeps conflict actions disabled and shows resolving while pre-compression is in flight', async () => {

@@ -461,7 +461,49 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     expect(result).toMatchObject({ status: 'unavailable', reason: 'error' });
   });
 
-  it('neutralizes filter clean/smudge/required commands while preserving merge.renormalize', async () => {
+  it('avoids a false clean result when renormalization needs a custom filter', async () => {
+    const repo = initRepo();
+    writeAndCommit(
+      repo,
+      {
+        '.gitattributes': 'doc.txt filter=sorted\n',
+        'doc.txt': 'A\nB\nC\nD\nE\nF\nG\n',
+      },
+      'base',
+    );
+    git(repo, 'checkout', '-b', 'topic');
+    writeAndCommit(repo, { 'doc.txt': 'A\nB\nC\nD\nE\nF\nH\n' }, 'topic');
+    git(repo, 'checkout', 'main');
+    writeAndCommit(repo, { 'doc.txt': 'Z\nB\nC\nD\nE\nF\nG\n' }, 'main');
+    git(repo, 'checkout', 'topic');
+
+    const probe = () => preflightMergeConflicts(repo, { baseRef: 'main' });
+    git(repo, 'config', 'merge.renormalize', 'true');
+    git(repo, 'config', 'filter.unrelated.clean', 'sort');
+    expect((await probe()).status).toBe('clean');
+
+    // Sorting moves main's first-line edit to the last line changed by topic.
+    git(repo, 'config', 'filter.sorted.clean', 'LC_ALL=C sort');
+    git(repo, 'config', 'filter.sorted.required', 'false');
+    expect(() =>
+      git(repo, 'merge-tree', '--write-tree', 'main', 'HEAD'),
+    ).toThrow(
+      expect.objectContaining({
+        status: 1,
+        stdout: expect.stringContaining('doc.txt'),
+      }),
+    );
+    expect(await probe()).toMatchObject({
+      status: 'unavailable',
+      reason: 'filter_unavailable',
+      aheadCount: 1,
+      behindCount: 1,
+    });
+    git(repo, 'config', 'merge.renormalize', 'false');
+    expect((await probe()).status).toBe('clean');
+  });
+
+  it('does not run clean or smudge commands during renormalization', async () => {
     if (process.platform === 'win32') return;
     const repo = initRepo('main');
     writeAndCommit(
@@ -512,10 +554,10 @@ describe('preflightMergeConflicts (real git repositories)', () => {
 
     const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
     expect(result).toMatchObject({
-      status: 'conflicting',
+      status: 'unavailable',
+      reason: 'filter_unavailable',
       baseRef: 'main',
-      conflictedFiles: ['victim.txt'],
-      totalConflictedFiles: 1,
+      conflictedFiles: [],
       truncated: false,
     });
     expect(fs.existsSync(marker)).toBe(false);
@@ -565,10 +607,10 @@ describe('preflightMergeConflicts (real git repositories)', () => {
 
     const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
     expect(result).toMatchObject({
-      status: 'conflicting',
+      status: 'unavailable',
+      reason: 'filter_unavailable',
       baseRef: 'main',
-      conflictedFiles: ['victim.txt'],
-      totalConflictedFiles: 1,
+      conflictedFiles: [],
       truncated: false,
     });
     expect(fs.existsSync(marker)).toBe(false);

@@ -67,6 +67,7 @@ import {
 } from '../../utils/pr-action-precompress';
 import { usePrConflictOptimisticState } from './pr-conflict-bar-state';
 import { buildConflictBarSummaryFromPreflight } from './pr-suggestion-runtime';
+import { PrPromptEditDialog } from './PrSuggestionBarDialogs';
 import { statusLifetime } from './actions';
 import {
   buildPrBarDirectActions,
@@ -441,10 +442,11 @@ interface PendingPrDispatch {
   readonly workspaceCwd: string;
   readonly prompt: string;
   readonly commit: (latestObservedAt?: string) => void;
-  readonly conflictHead?: {
-    readonly prNumber: number;
-    readonly headSha: string;
-  };
+  readonly prNumber: number;
+  readonly prUrl: string;
+  readonly headSha: string;
+  readonly baseRefName?: string;
+  readonly requiresConflict: boolean;
 }
 
 function isFixSubmitKind(kind: string): boolean {
@@ -680,6 +682,7 @@ function computePrSuggestions({
 
     const headRefName = pr.headRefName ?? entry?.watch.headRefName;
     const baseRefName = pr.baseRefName;
+    const headSha = pr.activity.headSha;
     const observedAt = pr.activity.observedAt;
     const preflightScopeKey = JSON.stringify([
       session.workspaceCwd,
@@ -855,14 +858,11 @@ function computePrSuggestions({
                       workspaceCwd: session.workspaceCwd,
                       prompt,
                       commit,
-                      ...(conflictSubmit && attention.headSha
-                        ? {
-                            conflictHead: {
-                              prNumber: target.number,
-                              headSha: attention.headSha,
-                            },
-                          }
-                        : {}),
+                      prNumber: target.number,
+                      prUrl: target.url,
+                      headSha,
+                      baseRefName,
+                      requiresConflict: conflictSubmit,
                     });
                   }
                 });
@@ -1119,6 +1119,12 @@ export function usePrSuggestions(
   const pendingObservationKeyRef = useRef<string | null>(null);
   const pendingWasBlockedRef = useRef(false);
   const [pendingDispatchVersion, setPendingDispatchVersion] = useState(0);
+  const [unsent, setUnsent] = useState<{
+    targetKey: string;
+    prNumber: number;
+    prompt: string;
+    fillBlocked?: boolean;
+  }>();
   const mountedRef = useRef(true);
   const hookOpenPrLink = usePrLinkOpener();
   const activeSessionId =
@@ -1213,6 +1219,12 @@ export function usePrSuggestions(
   }, [activePrecompressTargetKey, hasPrecompress]);
 
   useEffect(() => {
+    if (unsent && unsent.targetKey !== activePrecompressTargetKey) {
+      setUnsent(undefined);
+    }
+  }, [unsent, activePrecompressTargetKey]);
+
+  useEffect(() => {
     const pending = pendingDispatchRef.current;
     if (!pending) return;
     if (
@@ -1239,6 +1251,7 @@ export function usePrSuggestions(
       session.sessionId !== pending.sessionId ||
       session.workspaceCwd !== pending.workspaceCwd ||
       session.hasActivePrompt ||
+      session.prsUnreadable ||
       options.preparing ||
       options.submitBlocked
     ) {
@@ -1247,6 +1260,33 @@ export function usePrSuggestions(
         clearTimeout(pendingRetryTimerRef.current);
         pendingRetryTimerRef.current = undefined;
       }
+      return;
+    }
+    // Revalidate before every attempt, including retries parked across a PR refresh.
+    const matches = openableSessionPrs(session.prs ?? []).filter(
+      (pr) => pr.number === pending.prNumber,
+    );
+    const current = matches.length === 1 ? matches[0] : undefined;
+    const phase = options.watch
+      ? findWatchForPr(options.watch.watchIndex, pending.prUrl)?.phase
+      : undefined;
+    if (
+      options.readOnly ||
+      session.isArchived ||
+      current?.state !== 'open' ||
+      phase === 'closed' ||
+      phase === 'merged' ||
+      normalizePrUrlKey(current.url) !== normalizePrUrlKey(pending.prUrl) ||
+      current.activity?.headSha !== pending.headSha ||
+      current.baseRefName !== pending.baseRefName ||
+      (pending.requiresConflict && current.activity.mergeable !== 'conflicting')
+    ) {
+      clearPendingDispatch();
+      setUnsent({
+        targetKey: activePrecompressTargetKey,
+        prNumber: pending.prNumber,
+        prompt: pending.prompt,
+      });
       return;
     }
     const observationKey = pendingObservationKey(session);
@@ -1269,22 +1309,11 @@ export function usePrSuggestions(
     pendingObservationKeyRef.current = observationKey;
     pendingAttemptedVersionRef.current = pendingDispatchVersion;
     let accepted: boolean | 'deferred' = false;
-    const settlePending = (latestObservedAt?: string) => {
+    const latestObservedAt = current.activity.observedAt;
+    const dispatchCommit = () => {
       if (pendingDispatchRef.current === pending) clearPendingDispatch();
       pending.commit(latestObservedAt);
     };
-    let dispatchCommit = settlePending;
-    if (pending.conflictHead) {
-      const current = session.prs?.find(
-        (pr) =>
-          pr.number === pending.conflictHead?.prNumber &&
-          pr.activity?.headSha === pending.conflictHead.headSha,
-      );
-      const latestObservedAt = current?.activity?.observedAt;
-      if (latestObservedAt) {
-        dispatchCommit = () => settlePending(latestObservedAt);
-      }
-    }
     try {
       accepted = options.submit(pending.prompt, dispatchCommit);
     } catch {
@@ -1317,6 +1346,7 @@ export function usePrSuggestions(
     }
   }, [
     pendingDispatchVersion,
+    activePrecompressTargetKey,
     activeSessionId,
     activeWorkspaceCwd,
     options,
@@ -1493,6 +1523,33 @@ export function usePrSuggestions(
     });
   }, [activeBarScope]);
 
+  if (unsent && options && unsent.targetKey === activePrecompressTargetKey) {
+    const text = prMessages[language];
+    return {
+      recovery: (
+        <PrPromptEditDialog
+          open
+          changedPrNumber={unsent.prNumber}
+          value={unsent.prompt}
+          disabled={!!options.readOnly || !!session?.isArchived}
+          saving={false}
+          canSaveTemplate={false}
+          text={text}
+          saveError={unsent.fillBlocked ? text.bar.fillBlocked : undefined}
+          onOpenChange={(open) => {
+            if (!open) setUnsent(undefined);
+          }}
+          onChange={(prompt) =>
+            setUnsent({ ...unsent, prompt, fillBlocked: false })
+          }
+          onFillOnce={() => {
+            if (options.fill(unsent.prompt)) setUnsent(undefined);
+            else setUnsent({ ...unsent, fillBlocked: true });
+          }}
+        />
+      ),
+    };
+  }
   if (!computation?.barResult && !computation?.detailsResult) return;
   return {
     barPrNumber: computation.barResult?.prNumber,

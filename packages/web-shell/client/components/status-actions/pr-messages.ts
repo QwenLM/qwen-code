@@ -116,6 +116,7 @@ export interface PrMessages {
     rerunCiNoRuns: string;
     rerunCiFailed: string;
     previewAndEdit: string;
+    unsentRepair: (prNumber: number) => string;
     templateVariablesHint: string;
     fillInputOnce: string;
     saveTemplateAndFill: string;
@@ -301,6 +302,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: 'No rerunnable failed CI runs found.',
       rerunCiFailed: 'Failed to rerun failed CI.',
       previewAndEdit: 'Preview / edit prompt',
+      unsentRepair: (n) => `PR #${n} changed. Review your unsent prompt.`,
       templateVariablesHint:
         'Variables: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: 'Fill input once',
@@ -450,6 +452,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: '未找到可重跑的失败 CI 运行。',
       rerunCiFailed: '重跑失败 CI 出错。',
       previewAndEdit: '预览 / 编辑提示词',
+      unsentRepair: (n) => `PR #${n} 已变化，请检查尚未发送的提示词`,
       templateVariablesHint:
         '可用变量：%repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: '仅本次填入输入框',
@@ -598,6 +601,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: '未找到可重跑的失敗 CI 執行。',
       rerunCiFailed: '重跑失敗 CI 發生錯誤。',
       previewAndEdit: '預覽 / 編輯提示詞',
+      unsentRepair: (n) => `PR #${n} 已變更，請檢查尚未傳送的提示詞`,
       templateVariablesHint:
         '可用變數：%repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: '僅本次填入輸入框',
@@ -753,6 +757,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: 'Не найдено упавших запусков CI для перезапуска.',
       rerunCiFailed: 'Не удалось перезапустить CI.',
       previewAndEdit: 'Просмотр / правка промпта',
+      unsentRepair: (n) =>
+        `PR #${n} изменился. Проверьте неотправленный запрос.`,
       templateVariablesHint:
         'Переменные: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: 'Подставить только сейчас',
@@ -906,6 +912,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: 'لم يتم العثور على عمليات CI فاشلة قابلة لإعادة التشغيل.',
       rerunCiFailed: 'تعذّرت إعادة تشغيل الفحوصات الفاشلة.',
       previewAndEdit: 'معاينة وتعديل الموجه',
+      unsentRepair: (n) => `تغيّر طلب السحب #${n}. راجع الموجه الذي لم يُرسل.`,
       templateVariablesHint:
         'المتغيرات: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: 'تعبئة الإدخال هذه المرة فقط',
@@ -1067,6 +1074,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: '再実行できる失敗した CI 実行が見つかりません。',
       rerunCiFailed: '失敗した CI の再実行に失敗しました。',
       previewAndEdit: 'プロンプトをプレビュー / 編集',
+      unsentRepair: (n) =>
+        `PR #${n} が変更されました。未送信のプロンプトを確認してください。`,
       templateVariablesHint:
         '変数: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: '入力欄に今回だけ入力',

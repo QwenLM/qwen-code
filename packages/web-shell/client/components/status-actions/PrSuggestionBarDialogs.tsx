@@ -87,6 +87,7 @@ export function PrUpdateBranchConfirmDialog({
 
 export interface PrPromptEditDialogProps {
   readonly open: boolean;
+  readonly changedPrNumber?: number;
   readonly value: string;
   readonly disabled: boolean;
   readonly saving: boolean;
@@ -97,7 +98,7 @@ export interface PrPromptEditDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly onChange: (value: string) => void;
   readonly onFillOnce: () => void;
-  readonly onSaveTemplateAndFill: () => void;
+  readonly onSaveTemplateAndFill?: () => void;
   readonly onCancelModeSwitch?: () => void;
   readonly onConfirmModeSwitch?: () => void;
   readonly onCloseAutoFocus?: (event: Event) => void;
@@ -105,6 +106,7 @@ export interface PrPromptEditDialogProps {
 
 export function PrPromptEditDialog({
   open,
+  changedPrNumber,
   value,
   disabled,
   saving,
@@ -129,7 +131,11 @@ export function PrPromptEditDialog({
           onClick={(event) => event.stopPropagation()}
           onCloseAutoFocus={onCloseAutoFocus}
         >
-          <DialogTitle className="pe-8">{text.bar.previewAndEdit}</DialogTitle>
+          <DialogTitle className="pe-8">
+            {changedPrNumber === undefined
+              ? text.bar.previewAndEdit
+              : text.bar.unsentRepair(changedPrNumber)}
+          </DialogTitle>
           <Textarea
             aria-label={text.bar.previewAndEdit}
             data-web-shell-pr-suggestion-edit-input=""
@@ -138,12 +144,14 @@ export function PrPromptEditDialog({
             value={value}
             onChange={(event) => onChange(event.target.value)}
           />
-          <p
-            data-web-shell-pr-suggestion-template-vars=""
-            className="font-mono text-[11px] text-muted-foreground"
-          >
-            {text.bar.templateVariablesHint}
-          </p>
+          {changedPrNumber === undefined && (
+            <p
+              data-web-shell-pr-suggestion-template-vars=""
+              className="font-mono text-[11px] text-muted-foreground"
+            >
+              {text.bar.templateVariablesHint}
+            </p>
+          )}
           {saveError && (
             <p
               role="alert"

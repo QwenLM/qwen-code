@@ -30,6 +30,7 @@ export type GitConflictPreflightUnavailableReason =
   | 'unrelated_histories'
   | 'git_too_old'
   | 'missing_objects'
+  | 'filter_unavailable'
   | 'timeout'
   | 'aborted'
   | 'error';
@@ -155,7 +156,11 @@ export function classifyMergeTreeFailure(
   | 'unrelated_histories'
   | 'git_too_old'
   | 'missing_objects'
+  | 'filter_unavailable'
   | 'error' {
+  if (/(?:smudge|clean) filter .* failed/i.test(stderr)) {
+    return 'filter_unavailable';
+  }
   if (/unrelated histories/i.test(stderr)) {
     return isShallow ? 'shallow_unrelated_histories' : 'unrelated_histories';
   }
@@ -368,14 +373,13 @@ function isMergeDriverKeyBytes(rawKey: Buffer): boolean {
   );
 }
 
-function filterKeyOverride(rawKey: Buffer): string | undefined {
-  const prefix = Buffer.from('filter.');
-  if (!matchesAsciiPrefix(rawKey, prefix)) return undefined;
-  if (matchesAsciiSuffix(rawKey, Buffer.from('.clean'))) return '';
-  if (matchesAsciiSuffix(rawKey, Buffer.from('.smudge'))) return '';
-  if (matchesAsciiSuffix(rawKey, Buffer.from('.process'))) return '';
-  if (matchesAsciiSuffix(rawKey, Buffer.from('.required'))) return 'false';
-  return undefined;
+function isFilterCommandKey(rawKey: Buffer): boolean {
+  return (
+    matchesAsciiPrefix(rawKey, Buffer.from('filter.')) &&
+    ['.clean', '.smudge', '.process'].some((suffix) =>
+      matchesAsciiSuffix(rawKey, Buffer.from(suffix)),
+    )
+  );
 }
 
 async function collectMergeSafetyEnv(
@@ -404,14 +408,10 @@ async function collectMergeSafetyEnv(
       }
     }
     if (start < res.stdout.length) rawKeys.push(res.stdout.subarray(start));
+    const requiredFilters = new Set<string>();
     for (const rawKey of rawKeys) {
-      let override: string | undefined;
-      if (isMergeDriverKeyBytes(rawKey)) {
-        override = 'false';
-      } else {
-        override = filterKeyOverride(rawKey);
-      }
-      if (override === undefined) continue;
+      const isFilter = isFilterCommandKey(rawKey);
+      if (!isFilter && !isMergeDriverKeyBytes(rawKey)) continue;
       const decoded = rawKey.toString('utf8');
       if (
         !Buffer.from(decoded, 'utf8').equals(rawKey) ||
@@ -419,7 +419,17 @@ async function collectMergeSafetyEnv(
       ) {
         return { kind: 'error' };
       }
-      overrides.push([decoded, override]);
+      overrides.push([decoded, isFilter ? '' : 'false']);
+      if (isFilter) {
+        requiredFilters.add(
+          decoded.slice(0, decoded.lastIndexOf('.')) + '.required',
+        );
+      }
+    }
+    // Let Git decide which paths need renormalization. A disabled but optional
+    // filter would silently merge raw bytes and could miss a real conflict.
+    for (const key of requiredFilters) {
+      overrides.push([key, 'true']);
     }
   }
   // Custom merge drivers and filter commands are user code; preflight must

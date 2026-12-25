@@ -588,7 +588,7 @@ export function useStatusTail(options: Options) {
         leading
       ),
     intents,
-    prBar: quick?.bar,
+    prBar: quick?.recovery ?? quick?.bar,
     prDetails: quick?.details,
     promptLanguage,
     hasStatusActions: items.length > 0,
