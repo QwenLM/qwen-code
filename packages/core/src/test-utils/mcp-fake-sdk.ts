@@ -176,11 +176,6 @@ function fakeClient() {
       if (!quiet) {
         (self['onerror'] as (error: Error) => void)(new Error('EPIPE'));
       }
-      // The end of a process closes its transport as well. Only an idle one
-      // can end quietly, for clients that do not look at that.
-      if (process && (!quiet || self.listed?.size !== 3)) {
-        (self['onclose'] as () => void)();
-      }
     },
     callTool: async (params: { arguments?: Record<string, unknown> }) => {
       if (!fake.live.has(self)) throw new Error('Not connected');
@@ -221,9 +216,17 @@ function fakeClient() {
       tools: [{ name: toolName(), annotations: { readOnlyHint: true } }],
     }),
   });
+  const end = self.drop!;
+  const close = () => (self['onclose'] as () => void)();
   self.hangUp = () => {
-    self.drop?.(true);
-    (self['onclose'] as () => void)();
+    end(true);
+    close();
+  };
+  // The end of a process closes its transport as well. Only an idle one can
+  // end quietly, for clients that do not look at that.
+  self.drop = (quiet) => {
+    end(quiet);
+    if (process && (!quiet || self.listed?.size !== 3)) close();
   };
   const listTools = self['listTools'] as () => Promise<unknown>;
   self['listTools'] = async () => {
