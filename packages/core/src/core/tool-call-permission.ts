@@ -4,18 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
 import type { ModToolCheck, ModToolCheckResult } from '../mods/tool-events.js';
+import {
+  applyAutoModeDecision,
+  evaluateAutoMode,
+  prepareAutoModeEvaluation,
+  shouldRequireAutoModeReviewForAllow,
+  shouldRunAutoModeForCall,
+  type AutoModeDecision,
+} from '../permissions/autoMode.js';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import {
   CONCURRENCY_SAFE_KINDS,
   type AnyDeclarativeTool,
   type AnyToolInvocation,
+  type ToolCallConfirmationDetails,
 } from '../tools/tools.js';
 import {
   evaluatePermissionFlow,
+  getToolApprovalMode,
+  isPlanModeBlocked,
   type PermissionFlowResult,
 } from './permissionFlow.js';
+import { usesPlanShellPolicy } from './plan-mode-shell-policy.js';
 
 export interface ToolCallPermission {
   flow: PermissionFlowResult;
@@ -82,4 +95,127 @@ export async function checkToolCallPermission(options: {
       modDecision.reason?.trim() || `Tool "${name}" is denied by a Mod.`;
   }
   return { flow, modDecision };
+}
+
+export async function evaluateToolCallInAutoMode(
+  config: Config,
+  invocation: AnyToolInvocation,
+  { pmCtx, pmForcedAsk }: PermissionFlowResult,
+  signal: AbortSignal,
+) {
+  const toolParams = invocation.params as Record<string, unknown>;
+  const { actionFingerprint, denialState, fallback, ...classifierCtx } =
+    prepareAutoModeEvaluation(config, pmCtx.toolName, toolParams);
+  const decision = await evaluateAutoMode({
+    ctx: pmCtx,
+    pmForcedAsk,
+    forceReview: invocation.requiresAutoReviewOnAllow?.() === true,
+    toolParams,
+    ...classifierCtx,
+    config,
+    signal,
+    skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
+  });
+  return { actionFingerprint, denialState, decision };
+}
+
+type HostInputApproval =
+  | { kind: 'allowed'; details?: ToolCallConfirmationDetails }
+  | { kind: 'denied'; message?: string }
+  | { kind: 'aborted' };
+
+export async function checkHostInputApproval(options: {
+  config: Config;
+  toolName: string;
+  invocation: AnyToolInvocation;
+  signal: AbortSignal;
+  hasExplicitAsk: boolean;
+  checkPermission: () => Promise<ToolCallPermission>;
+  evaluateAuto: (flow: PermissionFlowResult) => Promise<{
+    decision: AutoModeDecision;
+    actionFingerprint: string;
+  }>;
+}): Promise<HostInputApproval> {
+  const { config, invocation, signal, hasExplicitAsk } = options;
+  const name = canonicalToolName(options.toolName);
+  const modeRevision = config.getApprovalModeRevision();
+  const modeChanged = {
+    kind: 'denied',
+    message: 'Approval mode changed before confirmation. Please retry.',
+  } as const;
+  const { flow, modDecision } = await options.checkPermission();
+  if (signal.aborted) return { kind: 'aborted' };
+  if (flow.finalPermission === 'deny') {
+    return { kind: 'denied', message: flow.denyMessage };
+  }
+  if (
+    (name === ToolNames.SHELL || name === ToolNames.MONITOR) &&
+    usesPlanShellPolicy(config)
+  ) {
+    return {
+      kind: 'denied',
+      message: 'Plan mode requires approval of the original shell input.',
+    };
+  }
+
+  const reviewInAutoMode =
+    !flow.requiresUserInteraction &&
+    !flow.needsRuleOrHook &&
+    shouldRunAutoModeForCall(getToolApprovalMode(config, name), name);
+  const needsDetails =
+    flow.finalPermission !== 'allow' ||
+    modDecision?.decision === 'ask' ||
+    hasExplicitAsk ||
+    (reviewInAutoMode &&
+      (await shouldRequireAutoModeReviewForAllow(
+        invocation,
+        flow.pmCtx,
+        name,
+        config,
+        flow.pmExplicitAllow,
+      )));
+  if (signal.aborted) return { kind: 'aborted' };
+  if (reviewInAutoMode && needsDetails) {
+    const { decision, actionFingerprint } = await options.evaluateAuto(flow);
+    if (signal.aborted) return { kind: 'aborted' };
+    if (config.getApprovalModeRevision() !== modeRevision) return modeChanged;
+    const review = applyAutoModeDecision(
+      decision,
+      config,
+      config.getAutoModeDenialState(),
+      actionFingerprint,
+    );
+    if (review.kind === 'blocked') {
+      return { kind: 'denied', message: review.errorMessage };
+    }
+    if (review.kind === 'fallback' && review.requiresHumanDecision) {
+      return {
+        kind: 'denied',
+        message:
+          review.message ??
+          'The replacement needs confirmation from a person in AUTO mode.',
+      };
+    }
+  }
+
+  const details = needsDetails
+    ? await invocation.getConfirmationDetails(signal)
+    : undefined;
+  if (config.getApprovalModeRevision() !== modeRevision) return modeChanged;
+  if (
+    details &&
+    isPlanModeBlocked(
+      config.getApprovalMode() === ApprovalMode.PLAN,
+      name === ToolNames.EXIT_PLAN_MODE,
+      name === ToolNames.ASK_USER_QUESTION,
+      details,
+      name === ToolNames.ENTER_PLAN_MODE,
+    )
+  ) {
+    return {
+      kind: 'denied',
+      message: 'Plan mode blocked the replacement because it is not read-only.',
+    };
+  }
+  return { kind: 'allowed', details };
 }

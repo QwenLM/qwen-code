@@ -17215,7 +17215,9 @@ describe('CoreToolScheduler IDE interaction', () => {
       fileDiff: 'diff',
       originalContent: 'originalContent',
       newContent: 'newContent',
-      onConfirm: vi.fn(),
+      onConfirm: vi
+        .fn()
+        .mockRejectedValue(new Error('confirmation handling failed')),
     } satisfies ToolCallConfirmationDetails;
     const internals = scheduler as unknown as {
       toolCalls: WaitingToolCall[];
@@ -17234,10 +17236,6 @@ describe('CoreToolScheduler IDE interaction', () => {
         confirmationDetails,
       },
     ];
-    vi.spyOn(scheduler, 'handleConfirmationResponse').mockRejectedValue(
-      new Error('confirmation handling failed'),
-    );
-
     await expect(
       internals.openIdeDiffIfEnabled(
         confirmationDetails,

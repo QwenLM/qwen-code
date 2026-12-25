@@ -195,7 +195,9 @@ import {
   type PermissionFlowResult,
 } from './permissionFlow.js';
 import {
+  checkHostInputApproval,
   checkToolCallPermission,
+  evaluateToolCallInAutoMode,
   type ToolCallPermission,
 } from './tool-call-permission.js';
 import { resolveInteractionMode } from './prompts.js';
@@ -1952,6 +1954,7 @@ export class CoreToolScheduler {
     context: string,
   ) => void;
   private readonly askUserQuestionResponseClaims = new Set<string>();
+  private readonly approvalClaims = new WeakSet<ToolCallConfirmationDetails>();
   private readonly runtimeContentGeneratorViews = new Map<
     string,
     RuntimeContentGeneratorView
@@ -5248,18 +5251,6 @@ export class CoreToolScheduler {
               }
             }
 
-            // Allow IDE to resolve confirmation
-            if (
-              confirmationDetails.type !== 'edit' ||
-              !confirmationDetails.skipIdeDiff
-            ) {
-              this.openIdeDiffIfEnabled(
-                confirmationDetails,
-                reqInfo.callId,
-                signal,
-              );
-            }
-
             const originalOnConfirm = confirmationDetails.onConfirm;
             const invocationContext = getInvocationContext();
             const channelWorkflowOrigin = getChannelWorkflowOrigin();
@@ -5281,17 +5272,19 @@ export class CoreToolScheduler {
                   invocationContext,
                   async () => {
                     await runInRequestGoalContext(reqInfo, async () => {
+                      const currentCall = this.toolCalls.find(
+                        (call) =>
+                          call.request.callId === reqInfo.callId &&
+                          call.status === 'awaiting_approval' &&
+                          call.confirmationDetails.onConfirm ===
+                            wrappedConfirmationDetails.onConfirm,
+                      ) as WaitingToolCall | undefined;
+                      if (!currentCall) return;
                       if (
                         planShellDecision.classification !== 'not-applicable'
                       ) {
                         if (planShellResponseClaimed) return;
                         planShellResponseClaimed = true;
-                        const currentCall = this.toolCalls.find(
-                          (call) =>
-                            call.request.callId === reqInfo.callId &&
-                            call.status === 'awaiting_approval',
-                        ) as WaitingToolCall | undefined;
-                        if (!currentCall) return;
                         const approval = await validatePlanModeShellApproval({
                           config: this.config,
                           decision: planShellDecision,
@@ -5302,6 +5295,7 @@ export class CoreToolScheduler {
                           outcome,
                           payload,
                         });
+                        if (!this.toolCalls.includes(currentCall)) return;
                         await this.handleConfirmationResponse(
                           reqInfo.callId,
                           originalOnConfirm,
@@ -5328,6 +5322,11 @@ export class CoreToolScheduler {
               reqInfo.callId,
               'awaiting_approval',
               wrappedConfirmationDetails,
+            );
+            void this.openIdeDiffIfEnabled(
+              wrappedConfirmationDetails,
+              reqInfo.callId,
+              signal,
             );
 
             // Open blocked_on_user span as a child of the tool span — covers
@@ -5504,20 +5503,29 @@ export class CoreToolScheduler {
       );
     }
 
+    const { confirmationDetails } = toolCall as WaitingToolCall;
     const claimsAskUserQuestionResponse =
       toolCall.tool instanceof AskUserQuestionTool &&
-      (toolCall as WaitingToolCall).confirmationDetails.type ===
-        'ask_user_question';
+      confirmationDetails.type === 'ask_user_question';
     if (
-      claimsAskUserQuestionResponse &&
-      this.askUserQuestionResponseClaims.has(callId)
+      this.approvalClaims.has(confirmationDetails) ||
+      (claimsAskUserQuestionResponse &&
+        this.askUserQuestionResponseClaims.has(callId))
     ) {
       return;
     }
     if (claimsAskUserQuestionResponse) {
       this.askUserQuestionResponseClaims.add(callId);
     }
+    const hasHostInput = payload?.updatedInput !== undefined;
+    // The IDE and the host can both answer the same stream-JSON confirmation.
+    const claimsApproval =
+      isApproveOutcome(outcome) &&
+      (hasHostInput ||
+        this.config.getInputFormat?.() === InputFormat.STREAM_JSON);
+    if (claimsApproval) this.approvalClaims.add(confirmationDetails);
 
+    const batch = this.activeRequest;
     try {
       await this._handleConfirmationResponseInner(
         callId,
@@ -5539,16 +5547,24 @@ export class CoreToolScheduler {
       // attemptExecutionOfScheduledCalls is NOT covered by this catch
       // (see below). Each sister tool owns and terminalizes failures in
       // executeSingleToolCall, so none can be mis-attributed to A's span.
-      this.failConfirmation(toolCall.request, signal, error);
+      if (
+        this.activeRequest === batch &&
+        (!claimsApproval ||
+          this.isCurrentConfirmation(callId, confirmationDetails))
+      ) {
+        this.failConfirmation(toolCall.request, signal, error);
+      }
       throw error;
     } finally {
       if (claimsAskUserQuestionResponse) {
         this.askUserQuestionResponseClaims.delete(callId);
       }
+      if (claimsApproval) this.approvalClaims.delete(confirmationDetails);
     }
 
     // Execution runs outside the confirmation catch so each sister tool's
     // executeSingleToolCall owns its own terminal response and span.
+    if (this.activeRequest !== batch) return;
     await this.attemptExecutionOfScheduledCalls(signal);
   }
 
@@ -5733,27 +5749,29 @@ export class CoreToolScheduler {
       }
     } else {
       const waitingToolCall = toolCall as WaitingToolCall;
+      const { confirmationDetails } = waitingToolCall;
       if (
         isApproveOutcome(outcome) &&
         waitingToolCall.tool instanceof AskUserQuestionTool &&
-        waitingToolCall.confirmationDetails.type === 'ask_user_question'
+        confirmationDetails.type === 'ask_user_question'
       ) {
         this.config
           .getLlmClient?.()
           ?.recordTrustedUserAnswers(
             callId,
-            waitingToolCall.confirmationDetails.questions,
+            confirmationDetails.questions,
             payload?.answers,
           );
       }
       if (
         payload?.updatedInput &&
-        !(await this.applyHostInput(
+        (!(await this.applyHostInput(
           waitingToolCall,
           payload.updatedInput,
           outcome,
           signal,
-        ))
+        )) ||
+          !this.isCurrentConfirmation(callId, confirmationDetails))
       ) {
         return;
       }
@@ -5781,6 +5799,18 @@ export class CoreToolScheduler {
     // (handleConfirmationResponse, outside its catch) so a sister
     // tool's prelude throw can't be mis-attributed to this callId
     // (#4321 review-9 wenshao Critical).
+  }
+
+  private isCurrentConfirmation(
+    callId: string,
+    details: ToolCallConfirmationDetails,
+  ): boolean {
+    return this.toolCalls.some(
+      (call) =>
+        call.request.callId === callId &&
+        call.status === 'awaiting_approval' &&
+        call.confirmationDetails === details,
+    );
   }
 
   private recordAutoModeFallbackResolution(
@@ -5838,6 +5868,7 @@ export class CoreToolScheduler {
     const shellSandbox = this.config.getShellExecutionSandbox?.();
     if (
       confirmationDetails.type !== 'edit' ||
+      confirmationDetails.skipIdeDiff ||
       !this.config.getIdeMode() ||
       this.config.getExecutionEnvironment?.() ||
       (shellSandbox &&
@@ -5851,7 +5882,12 @@ export class CoreToolScheduler {
       const ideClient = await IdeClient.getInstance({
         sandboxed: Boolean(shellSandbox),
       });
-      if (!ideClient.isDiffingEnabled()) return;
+      if (
+        !ideClient.isDiffingEnabled() ||
+        !this.isCurrentConfirmation(callId, confirmationDetails)
+      ) {
+        return;
+      }
 
       resolution = await ideClient.openDiff(
         confirmationDetails.filePath,
@@ -5866,14 +5902,7 @@ export class CoreToolScheduler {
       return;
     }
 
-    // Guard: skip if the tool was already handled (e.g. by CLI
-    // confirmation).  Without this check, resolveDiffFromCli
-    // triggers this handler AND the CLI's onConfirm, causing a
-    // race where ProceedOnce overwrites ProceedAlways.
-    const still = this.toolCalls.find(
-      (c) => c.request.callId === callId && c.status === 'awaiting_approval',
-    );
-    if (!still) return;
+    if (!this.isCurrentConfirmation(callId, confirmationDetails)) return;
 
     if (resolution.status === 'accepted') {
       // When content is unchanged, skip the inline modify path so that
@@ -5883,20 +5912,12 @@ export class CoreToolScheduler {
       const userEdited =
         resolution.content != null &&
         resolution.content !== confirmationDetails.newContent;
-      await this.handleConfirmationResponse(
-        callId,
-        confirmationDetails.onConfirm,
+      await confirmationDetails.onConfirm(
         ToolConfirmationOutcome.ProceedOnce,
-        signal,
         userEdited ? { newContent: resolution.content } : undefined,
       );
     } else {
-      await this.handleConfirmationResponse(
-        callId,
-        confirmationDetails.onConfirm,
-        ToolConfirmationOutcome.Cancel,
-        signal,
-      );
+      await confirmationDetails.onConfirm(ToolConfirmationOutcome.Cancel);
     }
   }
 
@@ -6441,118 +6462,41 @@ export class CoreToolScheduler {
    * confirms it. Returns false when the call ended instead.
    */
   private async applyHostInput(
-    { request, tool }: WaitingToolCall,
+    { request, tool, confirmationDetails }: WaitingToolCall,
     input: Record<string, unknown>,
     outcome: ToolConfirmationOutcome,
     signal: AbortSignal,
   ): Promise<boolean> {
+    const { callId } = request;
     try {
       const call = this.rebuildWithReplacementInput(request, tool, input);
       if (call?.status !== 'awaiting_approval') return false;
-      const { callId } = call.request;
-      const canonicalName = canonicalToolName(call.request.name);
-      const modeRevision = this.config.getApprovalModeRevision();
-      const denyIfModeChanged = () => {
-        if (this.config.getApprovalModeRevision() === modeRevision) {
-          return false;
-        }
-        this.denyByPermission(
-          call.request,
-          'Approval mode changed before confirmation. Please retry.',
-        );
-        return true;
-      };
-      const { flow, modDecision } = await this.checkPermission(call, signal);
-      if (this.cancelPreExecutionIfAborted(callId, signal)) return false;
-      if (flow.finalPermission === 'deny') {
-        this.denyByPermission(call.request, flow.denyMessage);
+      const approval = await checkHostInputApproval({
+        config: this.config,
+        toolName: call.request.name,
+        invocation: call.invocation,
+        signal,
+        hasExplicitAsk: this.preToolUseAsks.has(callId),
+        checkPermission: () => this.checkPermission(call, signal),
+        evaluateAuto: (flow) => this.evaluateCallInAutoMode(call, flow, signal),
+      });
+      if (!this.isCurrentConfirmation(callId, confirmationDetails)) {
         return false;
       }
-      if (
-        (canonicalName === ToolNames.SHELL ||
-          canonicalName === ToolNames.MONITOR) &&
-        usesPlanShellPolicy(this.config)
-      ) {
-        this.denyByPermission(
-          call.request,
-          'Plan mode requires approval of the original shell input.',
-        );
+      if (approval.kind === 'aborted') {
+        this.cancelPreExecutionIfAborted(callId, signal);
         return false;
       }
-
-      const reviewInAutoMode =
-        !flow.requiresUserInteraction &&
-        !flow.needsRuleOrHook &&
-        shouldRunAutoModeForCall(
-          getToolApprovalMode(this.config, canonicalName),
-          canonicalName,
-        );
-      const needsDetails =
-        flow.finalPermission !== 'allow' ||
-        modDecision?.decision === 'ask' ||
-        this.preToolUseAsks.has(callId) ||
-        (reviewInAutoMode &&
-          (await shouldRequireAutoModeReviewForAllow(
-            call.invocation,
-            flow.pmCtx,
-            canonicalName,
-            this.config,
-            flow.pmExplicitAllow,
-          )));
-      if (this.cancelPreExecutionIfAborted(callId, signal)) return false;
-      if (reviewInAutoMode && needsDetails) {
-        const { decision, actionFingerprint } =
-          await this.evaluateCallInAutoMode(call, flow, signal);
-        if (
-          this.cancelPreExecutionIfAborted(callId, signal) ||
-          denyIfModeChanged()
-        ) {
-          return false;
-        }
-        const review = applyAutoModeDecision(
-          decision,
-          this.config,
-          this.config.getAutoModeDenialState(),
-          actionFingerprint,
-        );
-        if (review.kind === 'blocked') {
-          this.denyByPermission(call.request, review.errorMessage);
-          return false;
-        }
-        if (review.kind === 'fallback' && review.requiresHumanDecision) {
-          this.denyByPermission(
-            call.request,
-            review.message ??
-              'The replacement needs confirmation from a person in AUTO mode.',
-          );
-          return false;
-        }
-      }
-
-      const details = needsDetails
-        ? await call.invocation.getConfirmationDetails(signal)
-        : undefined;
-      if (denyIfModeChanged()) return false;
-      if (
-        details &&
-        isPlanModeBlocked(
-          this.config.getApprovalMode() === ApprovalMode.PLAN,
-          canonicalName === ToolNames.EXIT_PLAN_MODE,
-          canonicalName === ToolNames.ASK_USER_QUESTION,
-          details,
-          canonicalName === ToolNames.ENTER_PLAN_MODE,
-        )
-      ) {
-        this.denyByPermission(
-          call.request,
-          'Plan mode blocked the replacement because it is not read-only.',
-        );
+      if (approval.kind === 'denied') {
+        this.denyByPermission(call.request, approval.message);
         return false;
       }
-      if (details) await details.onConfirm(outcome);
+      if (approval.details) await approval.details.onConfirm(outcome);
       return true;
     } catch (error) {
-      this.failConfirmation(request, signal, error);
+      if (this.isCurrentConfirmation(callId, confirmationDetails)) {
+        this.failConfirmation(request, signal, error);
+      }
       return false;
     }
   }
@@ -6600,37 +6544,18 @@ export class CoreToolScheduler {
     );
   }
 
-  private async evaluateCallInAutoMode(
+  private evaluateCallInAutoMode(
     { request, invocation }: ValidatingToolCall | WaitingToolCall,
-    { pmCtx, pmForcedAsk }: PermissionFlowResult,
+    flow: PermissionFlowResult,
     signal: AbortSignal,
   ) {
-    const toolParams = invocation.params as Record<string, unknown>;
-    const { actionFingerprint, denialState, fallback, ...classifierCtx } =
-      prepareAutoModeEvaluation(
-        this.config,
-        canonicalToolName(request.name),
-        toolParams,
-      );
-    const decision = await this.withToolApiTiming(request, () =>
+    return this.withToolApiTiming(request, () =>
       runInRequestGoalContext(request, () =>
         this.turnTiming.wrapAutoReview(request.callId, () =>
-          evaluateAutoMode({
-            ctx: pmCtx,
-            pmForcedAsk,
-            forceReview: invocation.requiresAutoReviewOnAllow?.() === true,
-            toolParams,
-            ...classifierCtx,
-            config: this.config,
-            signal,
-            skipClassifierReason: fallback.fallback
-              ? fallback.reason
-              : undefined,
-          }),
+          evaluateToolCallInAutoMode(this.config, invocation, flow, signal),
         ),
       ),
     );
-    return { actionFingerprint, denialState, decision };
   }
 
   /** Ids of the session PreToolUse hooks that match the call now. */
