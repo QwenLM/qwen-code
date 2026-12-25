@@ -11,6 +11,7 @@ import {
   readFile,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -591,6 +592,7 @@ describe('local-session-llm-exporter', () => {
     expect(capped.promptId).toHaveLength(512);
     expect(capped.subagentName).toHaveLength(512);
     expect(capped.model).toHaveLength(1024);
+    expect(capped.source).toBe('subagent');
     await capProcessor.shutdown();
     await processor.shutdown();
   });
@@ -607,9 +609,17 @@ describe('local-session-llm-exporter', () => {
       'sess.dotted.jsonl.tmp.12345.1700000000000.2',
     );
     const unsafeName = path.join(dir, '..jsonl.tmp.12345.1700000000000.3');
+    const freshTemp = path.join(
+      dir,
+      'sess-fresh.jsonl.tmp.99999.1700000000000.4',
+    );
+    await writeFile(freshTemp, 'partial', 'utf8');
     await writeFile(orphan, 'partial', 'utf8');
     await writeFile(dottedOrphan, 'partial', 'utf8');
     await writeFile(unsafeName, 'keep', 'utf8');
+    for (const p of [orphan, dottedOrphan]) {
+      await utimes(p, new Date(0), new Date(0));
+    }
     const processor = new LocalSessionLlmSpanProcessor(dir);
     processor.onEnd(
       fakeReadableSpan({
@@ -629,6 +639,7 @@ describe('local-session-llm-exporter', () => {
     await expect(readFile(orphan, 'utf8')).rejects.toThrow();
     await expect(readFile(dottedOrphan, 'utf8')).rejects.toThrow();
     expect(await readFile(unsafeName, 'utf8')).toBe('keep');
+    expect(await readFile(freshTemp, 'utf8')).toBe('partial');
     expect(
       (await readLocalSessionLlmRecords(dir, 'sess-orphan')).records,
     ).toHaveLength(1);

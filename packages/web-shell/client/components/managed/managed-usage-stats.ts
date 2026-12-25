@@ -992,9 +992,10 @@ export function managedDiagnosticStatsToPanelSnapshot(
       return undefined;
     }
     const baseIsWinner = !(incomingTotal >= baseTotal && incomingTotal > 0);
-    const byKind: Record<string, number> = baseIsWinner
-      ? { ...(base?.byKind ?? {}) }
-      : { ...incomingByKind };
+    const byKind: Record<string, number> = Object.assign(
+      Object.create(null) as Record<string, number>,
+      baseIsWinner ? (base?.byKind ?? {}) : incomingByKind,
+    );
     const winnerTotal = baseIsWinner ? baseTotal : incomingTotal;
     const winnerRecent = baseIsWinner ? (base?.recent ?? []) : incomingRecent;
     const loserRecent = baseIsWinner ? incomingRecent : (base?.recent ?? []);
@@ -1036,7 +1037,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     // bound whenever recent can surface loser failures byKind does not explain.
     const byKindComplete =
       (loserTotal === 0 && loserRecent.length === 0) ||
-      (windowCoversWinner &&
+      ((winnerTotal === 0 || winnerExecutionIds.size === winnerTotal) &&
         loserRecent.length === loserIds.size &&
         loserMatchedCount + unmatchedLoserIds.size >= loserTotal);
     const recentByKey = new Map<
@@ -1096,7 +1097,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
             mergedTotalsTimingTruncated = true;
           }
         }
-        const mergedByKind: Record<string, number> = {};
+        const mergedByKind: Record<string, number> = Object.create(null);
         const mergedRecent: Array<{
           executionId?: string;
           at: number;

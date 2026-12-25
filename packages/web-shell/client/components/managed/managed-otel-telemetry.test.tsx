@@ -99,12 +99,7 @@ function makeStats(
         compression: makeBucket(EMPTY_BUCKET_COUNTS),
       },
       models: [
-        {
-          key: MODEL_KEY,
-          name: MODEL,
-          nameTruncated: false,
-          metrics: bucket,
-        },
+        { key: MODEL_KEY, name: MODEL, nameTruncated: false, metrics: bucket },
       ],
       overflow: makeBucket(EMPTY_BUCKET_COUNTS),
       recent: [],
@@ -306,8 +301,18 @@ describe('managed local OTel per-request telemetry integration', () => {
   it('rejects malformed nested telemetry shapes without throwing the panel path', async () => {
     const base = makeTelemetry('sess-1', 1);
     const validAttempt = base.attempts[0]!;
+    const badMin = { ...base.usageHistory.minutes[0]!, startMs: 1e20 };
+    const badTurn = { ...base.usageHistory.turns[0]!, startMs: -1e20 };
+    const badSample = { at: 1e20, ttftMs: 1, generationMs: 1, outputTokens: 1 };
+    const badRecent = { byKind: {}, recent: [{ at: 1e20, kind: 'x' }] };
     for (const malformed of [
       { ...base, attempts: [null] },
+      { ...base, attempts: [{ ...validAttempt, at: 1e20 }] },
+      { ...base, attempts: [{ ...validAttempt, startedAt: -1e20 }] },
+      { ...base, timingSamplesByModel: { [MODEL_KEY]: [badSample] } },
+      { ...base, failuresByModel: { [MODEL_KEY]: badRecent } },
+      { ...base, usageHistory: { ...base.usageHistory, minutes: [badMin] } },
+      { ...base, usageHistory: { ...base.usageHistory, turns: [badTurn] } },
       { ...base, attempts: [{ ...validAttempt, promptId: 123 }] },
       { ...base, attempts: [{ ...validAttempt, subagentName: 42 }] },
       { ...base, attempts: [{ ...validAttempt, modelKey: 7 }] },
@@ -784,18 +789,8 @@ describe('managed local OTel per-request telemetry integration', () => {
       cached: 25_000,
     });
     stats.statistics!.models = [
-      {
-        key: keyA,
-        name: modelA,
-        nameTruncated: false,
-        metrics: modelBucket,
-      },
-      {
-        key: keyB,
-        name: modelB,
-        nameTruncated: false,
-        metrics: modelBucket,
-      },
+      { key: keyA, name: modelA, nameTruncated: false, metrics: modelBucket },
+      { key: keyB, name: modelB, nameTruncated: false, metrics: modelBucket },
     ];
     const multiSnapshot = managedDiagnosticStatsToPanelSnapshot(
       stats,
@@ -993,6 +988,22 @@ describe('managed local OTel per-request telemetry integration', () => {
     });
     expect(partialZeroToolSpans.usageHistory?.turns[0]?.tools).toBeUndefined();
 
+    const notRecorded = makeTimeline('prompt-1', {
+      availability: 'not_recorded',
+    });
+    expect(
+      mergeManagedTimelineIntoPanelSnapshot(panel, {
+        ...notRecorded,
+        spans: [],
+      }).usageHistory?.turns[0]?.tools,
+    ).toBeUndefined();
+    const zeroDurSpan = makeTimeline('prompt-1');
+    zeroDurSpan.spans[0]!.endMs = zeroDurSpan.spans[0]!.startMs;
+    expect(
+      mergeManagedTimelineIntoPanelSnapshot(panel, zeroDurSpan).usageHistory
+        ?.turns[0]?.tools,
+    ).toBeUndefined();
+
     const publicId = 'turn_public_1';
     const windowMatched = mergeManagedTimelineIntoPanelSnapshot(
       panel,
@@ -1079,6 +1090,24 @@ describe('managed local OTel per-request telemetry integration', () => {
       truncated: true,
     });
     expect(partial.models[MODEL_KEY]?.failures?.recent).toHaveLength(22);
+
+    const protoByKind = JSON.parse('{"constructor": 2, "__proto__": 1}');
+    const protoStats = makeStats('sess-proto');
+    protoStats.statistics = { ...protoStats.statistics!, models: [] };
+    const protoModel = { byKind: protoByKind, recent: [] };
+    const protoSnap = managedDiagnosticStatsToPanelSnapshot(
+      protoStats,
+      undefined,
+      {
+        modelTelemetry: {
+          ...makeTelemetry('sess-proto', 1),
+          failuresByModel: { [MODEL_KEY]: protoModel },
+          timingSamplesByModel: {},
+        },
+      },
+    );
+    expect(protoSnap.models.totals?.failures?.byKind?.['constructor']).toBe(2);
+    expect(protoSnap.models.totals?.failures?.byKind?.['__proto__']).toBe(1);
   });
 
   it('accepts interrupted attempts in route telemetry payloads', async () => {

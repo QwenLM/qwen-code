@@ -485,11 +485,7 @@ const makeGenerator = (
   new LoggingContentGenerator(
     createWrappedGenerator(generate, stream),
     config,
-    {
-      model: 'test-model',
-      authType: AuthType.USE_OPENAI,
-      ...overrides,
-    },
+    { model: 'test-model', authType: AuthType.USE_OPENAI, ...overrides },
   );
 
 type RunOptions = {
@@ -3063,9 +3059,7 @@ describe('LoggingContentGenerator', () => {
 
       expect(convertLlmRequestToOpenAISpy).toHaveBeenCalledWith(
         request,
-        expect.objectContaining({
-          useAudioDataUri: expectedUseAudioDataUri,
-        }),
+        expect.objectContaining({ useAudioDataUri: expectedUseAudioDataUri }),
         { cleanOrphanToolCalls: false },
       );
       expect(loggedOpenAIRequest().messages).toEqual([

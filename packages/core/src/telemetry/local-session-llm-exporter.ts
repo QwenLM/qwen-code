@@ -5,7 +5,7 @@
  */
 
 import { constants as fsConstants } from 'node:fs';
-import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Attributes, Context, Link, SpanKind } from '@opentelemetry/api';
 import {
@@ -44,6 +44,7 @@ const MAX_PERSISTED_STRING_LENGTH = 512;
 const MAX_PERSISTED_MODEL_LENGTH = 1024;
 const COMPACTION_TEMP_MARKER = '.jsonl.tmp.';
 const COMPACTION_TEMP_SUFFIX_PATTERN = /^\d+\.\d+\.\d+$/;
+const ORPHAN_TEMP_MIN_AGE_MS = 60 * 60 * 1_000;
 
 function buildCompactionTempFileName(
   sessionId: string,
@@ -113,7 +114,14 @@ function readPositiveSafeIntAttr(
 function resolveRequestSource(
   attrs: Attributes,
   identitySource?: string,
+  subagentName?: string,
 ): OtelLlmRequestSource {
+  if (
+    subagentName !== undefined ||
+    readStringAttr(attrs, 'llm_request.context') === 'subagent'
+  ) {
+    return 'subagent';
+  }
   const explicit =
     readIdentityString(identitySource) ??
     readStringAttr(attrs, 'llm_request.source');
@@ -127,7 +135,6 @@ function resolveRequestSource(
     return explicit;
   }
   const context = readStringAttr(attrs, 'llm_request.context');
-  if (context === 'subagent') return 'subagent';
   if (context === 'interaction') return 'main';
   return 'other';
 }
@@ -255,7 +262,7 @@ export function spanToOtelLlmRequestRecord(
     executionId,
     sessionId,
     ...(promptId ? { promptId } : {}),
-    source: resolveRequestSource(attrs, identity?.source),
+    source: resolveRequestSource(attrs, identity?.source, subagentName),
     ...(subagentName ? { subagentName } : {}),
     model,
     ...(requestModel && requestModel !== model
@@ -464,7 +471,13 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
         if (!entry.isFile() || !isOrphanCompactionTempFile(entry.name)) {
           return;
         }
-        await unlink(path.join(this.dir, entry.name)).catch(() => undefined);
+        const filePath = path.join(this.dir, entry.name);
+        // Never sweep a temp file another writer is actively writing.
+        const info = await stat(filePath).catch(() => undefined);
+        if (!info || Date.now() - info.mtimeMs < ORPHAN_TEMP_MIN_AGE_MS) {
+          return;
+        }
+        await unlink(filePath).catch(() => undefined);
       }),
     );
   }
@@ -557,8 +570,14 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
       await unlink(tempPath).catch(() => undefined);
       throw error;
     }
-    await handle.close();
-    await rename(tempPath, filePath);
+    try {
+      await handle.close();
+      await rename(tempPath, filePath);
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      await unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
     return lines.length;
   }
 }

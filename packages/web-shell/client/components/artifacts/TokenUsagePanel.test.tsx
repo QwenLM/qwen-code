@@ -959,13 +959,7 @@ describe('TokenUsagePanel', () => {
       stats.models = {
         model: {
           api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 10 },
-          tokens: {
-            prompt: 40,
-            candidates,
-            total: 0,
-            cached: 5,
-            thoughts,
-          },
+          tokens: { prompt: 40, candidates, total: 0, cached: 5, thoughts },
         },
       };
       const container = await renderLoaded(stats);

@@ -475,13 +475,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
     const bucketO = {
       ...bucket,
       requests: { ...bucket.requests, total: 2, success: 1, error: 1 },
-      tokens: {
-        prompt: 50,
-        candidates: 5,
-        total: 55,
-        cached: 10,
-        thoughts: 0,
-      },
+      tokens: { prompt: 50, candidates: 5, total: 55, cached: 10, thoughts: 0 },
       failures: { http: 0, transport: 0, timeout: 1, other: 0 },
     };
     const sessionTotals = {
@@ -515,12 +509,7 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
             nameTruncated: true,
             metrics: bucketA,
           },
-          {
-            key: keyB,
-            name: null,
-            nameTruncated: false,
-            metrics: bucketB,
-          },
+          { key: keyB, name: null, nameTruncated: false, metrics: bucketB },
         ],
         overflow: bucketO,
         recent: [

@@ -28,9 +28,7 @@ const mockState = vi.hoisted(() => ({
   activeOtelContext: undefined as unknown,
 }));
 
-const mockMetrics = vi.hoisted(() => ({
-  recordApiRequestBreakdown: vi.fn(),
-}));
+const mockMetrics = vi.hoisted(() => ({ recordApiRequestBreakdown: vi.fn() }));
 
 vi.mock('./sdk.js', () => ({
   isTelemetrySdkInitialized: () => mockState.sdkInitialized,
@@ -127,11 +125,7 @@ vi.mock('@opentelemetry/api', async () => {
     mockSpans.push(record);
     const spanId = Math.random().toString(16).slice(2, 18).padEnd(16, '0');
     return Object.assign(record, {
-      spanContext: () => ({
-        spanId,
-        traceId: '0'.repeat(32),
-        traceFlags: 0,
-      }),
+      spanContext: () => ({ spanId, traceId: '0'.repeat(32), traceFlags: 0 }),
       setAttributes: (attrs: Record<string, unknown>) => {
         if (mockState.throwOnSetAttributes) {
           throw new Error('setAttributes failed');
@@ -1304,7 +1298,7 @@ describe('session-tracing', () => {
         'error.type': undefined,
         error_status_code: undefined,
       });
-      expect(llm.statuses[0]?.code).toBe(SpanStatusCode.ERROR);
+      expect(llm.statuses).toEqual([]);
     });
 
     it('endLLMRequestSpan emits all new attributes together', () => {

@@ -138,6 +138,11 @@ function isOptionalFiniteNumber(value: unknown): boolean {
   return value === undefined || isFiniteNumber(value);
 }
 
+// Reject finite numbers outside ECMAScript TimeClip so date formatters never throw.
+function isValidEpochMs(value: unknown): boolean {
+  return isFiniteNumber(value) && Math.abs(value) <= 8.64e15;
+}
+
 function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === 'string';
 }
@@ -156,8 +161,8 @@ function isValidAttempt(value: unknown): boolean {
     isOptionalString(value['failureReason']) &&
     (value['timingExcluded'] === undefined ||
       typeof value['timingExcluded'] === 'boolean') &&
-    isFiniteNumber(value['startedAt']) &&
-    isFiniteNumber(value['at']) &&
+    isValidEpochMs(value['startedAt']) &&
+    isValidEpochMs(value['at']) &&
     isFiniteNumber(value['durationMs']) &&
     value['durationMs'] >= 0 &&
     (value['source'] === 'main' ||
@@ -184,7 +189,7 @@ function isValidAttempt(value: unknown): boolean {
 function isValidTimingSample(value: unknown): boolean {
   return (
     isPlainRecord(value) &&
-    isFiniteNumber(value['at']) &&
+    isValidEpochMs(value['at']) &&
     isFiniteNumber(value['ttftMs']) &&
     isFiniteNumber(value['generationMs']) &&
     isFiniteNumber(value['outputTokens']) &&
@@ -206,7 +211,7 @@ function isValidTimingSamplesByModel(value: unknown): boolean {
 function isValidFailureRecentItem(value: unknown): boolean {
   return (
     isPlainRecord(value) &&
-    isFiniteNumber(value['at']) &&
+    isValidEpochMs(value['at']) &&
     typeof value['kind'] === 'string' &&
     (value['executionId'] === undefined ||
       typeof value['executionId'] === 'string') &&
@@ -245,9 +250,10 @@ const USAGE_HISTORY_MINUTE_NUMERIC_FIELDS = [
 function isValidUsageHistoryMinute(value: unknown): boolean {
   return (
     isPlainRecord(value) &&
-    USAGE_HISTORY_MINUTE_NUMERIC_FIELDS.every((field) =>
-      isFiniteNumber(value[field]),
-    ) &&
+    isValidEpochMs(value['startMs']) &&
+    USAGE_HISTORY_MINUTE_NUMERIC_FIELDS.filter(
+      (field) => field !== 'startMs',
+    ).every((field) => isFiniteNumber(value[field])) &&
     isOptionalFiniteNumber(value['contextTokens'])
   );
 }
@@ -256,7 +262,7 @@ function isValidUsageHistoryTurn(value: unknown): boolean {
   return (
     isPlainRecord(value) &&
     typeof value['turnId'] === 'string' &&
-    isFiniteNumber(value['startMs']) &&
+    isValidEpochMs(value['startMs']) &&
     isFiniteNumber(value['requests']) &&
     isFiniteNumber(value['errors']) &&
     isFiniteNumber(value['slowestMs']) &&

@@ -1176,7 +1176,12 @@ export function endLLMRequestSpan(
       );
     }
 
-    if (metadata !== undefined && !metadata.success && !metadata.cancelled) {
+    if (
+      metadata !== undefined &&
+      !metadata.success &&
+      !metadata.cancelled &&
+      !metadata.interrupted
+    ) {
       spanCtx.span.setStatus({
         code: SpanStatusCode.ERROR,
         message: metadata.error

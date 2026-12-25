@@ -497,11 +497,7 @@ describe('Managed standalone application', () => {
     ).toBeNull();
 
     fetch.mockResolvedValueOnce(
-      Response.json({
-        ...BOOT,
-        managedOnly: true,
-        localOpsAvailable: false,
-      }),
+      Response.json({ ...BOOT, managedOnly: true, localOpsAvailable: false }),
     );
     await act(async () =>
       root.render(
@@ -518,11 +514,7 @@ describe('Managed standalone application', () => {
 
     fetch
       .mockResolvedValueOnce(
-        Response.json({
-          ...BOOT,
-          managedOnly: true,
-          localOpsAvailable: true,
-        }),
+        Response.json({ ...BOOT, managedOnly: true, localOpsAvailable: true }),
       )
       .mockResolvedValueOnce(
         Response.json({
