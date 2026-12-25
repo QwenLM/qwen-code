@@ -19,6 +19,7 @@ import { AgentStatus } from '../runtime/agent-types.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
 import {
   SwarmManager,
+  validateSwarmMemberName,
   type SwarmWorkerFactory,
   type SwarmWorkerSpawnRequest,
 } from './swarm-manager.js';
@@ -43,6 +44,7 @@ interface MockWorkerRecord {
         hadToolFailure: boolean;
       }) => string | null | undefined | Promise<string | null | undefined>)
     | null;
+  lastSwitchOpts?: { notice?: string; runtimeView?: unknown };
   agent: AgentInteractive;
 }
 
@@ -77,11 +79,15 @@ function createMockWorkerFactory(): {
           timestamp: Date.now(),
         });
       },
-      switchModel: async (newModel: string, opts?: { notice?: string }) => {
+      switchModel: async (
+        newModel: string,
+        opts?: { notice?: string; runtimeView?: unknown },
+      ) => {
         if (record.status === AgentStatus.RUNNING) {
           throw new Error('Cannot switch model while running');
         }
         record.model = newModel;
+        record.lastSwitchOpts = opts;
         if (opts?.notice) {
           record.enqueued.push(opts.notice);
         }
@@ -698,6 +704,95 @@ describe('SwarmManager', () => {
     agent.abort();
     await expect(agent.switchModel('qwen3-coder-plus')).rejects.toThrow(
       /terminal state/i,
+    );
+  });
+
+  it('keeps posts the default board window skipped unread and does not publish a synthetic worker session', async () => {
+    const { factory } = createMockWorkerFactory();
+    const manager = await SwarmManager.create(createMinimalConfig(tmpDir), {
+      baseDir,
+      workerFactory: factory,
+      stallThresholdMs: 0,
+    });
+    await manager.add(SWARM_COORDINATOR_NAME, {
+      name: 'dev',
+      brief: 'Own dev',
+    });
+
+    // `agentId` is a synthetic swarm identifier, not a daemon session, so it
+    // must not be published as a conversation that UIs would try to open.
+    const dev = (await manager.status()).members.find((m) => m.name === 'dev');
+    expect(dev?.agentId).toMatch(/^swarm-/);
+    expect(dev).not.toHaveProperty('conversationId');
+
+    for (let i = 1; i <= 25; i += 1) {
+      await manager.postMessage(SWARM_COORDINATOR_NAME, { text: `post ${i}` });
+    }
+
+    // The default window is the latest 20 posts. The six it skipped were never
+    // returned, so the cursor must not claim them as read.
+    const latest = await manager.readBoard(SWARM_COORDINATOR_NAME);
+    expect(latest.messages).toHaveLength(20);
+    expect(latest.messages[0]?.seq).toBeGreaterThan(1);
+    expect(latest.lastReadSeq).toBe(0);
+    expect(latest.unread).toBe(latest.head);
+
+    const paged = await manager.readBoard(SWARM_COORDINATOR_NAME, { since: 0 });
+    expect(paged.messages[0]?.seq).toBe(1);
+    expect(paged.lastReadSeq).toBe(20);
+
+    await manager.dispose();
+  });
+
+  it('clears a worker runtime view when switching back to the config model', async () => {
+    const { factory, workers } = createMockWorkerFactory();
+    const manager = await SwarmManager.create(createMinimalConfig(tmpDir), {
+      baseDir,
+      workerFactory: factory,
+      stallThresholdMs: 0,
+    });
+    await manager.add(SWARM_COORDINATOR_NAME, {
+      name: 'dev',
+      brief: 'Own dev',
+      model: 'qwen3-max',
+    });
+
+    const dev = workers.get('dev')!;
+    dev.status = AgentStatus.IDLE;
+    dev.emitter.emit(AgentEventType.STATUS_CHANGE, {
+      agentId: dev.request.member.agentId,
+      previousStatus: AgentStatus.RUNNING,
+      newStatus: AgentStatus.IDLE,
+      timestamp: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const switched = await manager.switchModel(SWARM_COORDINATOR_NAME, {
+      name: 'dev',
+      model: 'qwen3-coder-plus',
+    });
+    expect(switched.switched[0]?.newModel).toBe('qwen3-coder-plus');
+    // AgentCore and AgentInteractive only replace the runtime view when the key
+    // is present, so omitting it would leave the previous model's view behind.
+    expect(dev.lastSwitchOpts).toHaveProperty('runtimeView');
+    expect(dev.lastSwitchOpts?.runtimeView).toBeUndefined();
+
+    await manager.dispose();
+  });
+
+  it('rejects member names the board mention syntax cannot address', () => {
+    // `-` and `_` are not word characters, so a name ending in one could never
+    // be parsed back out of an `@name-` mention.
+    expect(() => validateSwarmMemberName('alpha-')).toThrow(
+      /Invalid swarm member name/i,
+    );
+    expect(() => validateSwarmMemberName('alpha_')).toThrow(
+      /Invalid swarm member name/i,
+    );
+    expect(() => validateSwarmMemberName('pair-1')).not.toThrow();
+    expect(() => validateSwarmMemberName('a'.repeat(24))).not.toThrow();
+    expect(() => validateSwarmMemberName('a'.repeat(25))).toThrow(
+      /Invalid swarm member name/i,
     );
   });
 });

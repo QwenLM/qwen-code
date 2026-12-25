@@ -534,7 +534,9 @@ export class SwarmManager {
         role,
         addedBy: callerName,
         agentId,
-        conversationId: agentId,
+        // No conversationId: `agentId` is a synthetic swarm identifier, not a
+        // daemon session, so publishing it would make UIs open a session that
+        // does not exist. Members without one fall back to filtering the board.
         transcriptPath: this.store.getTranscriptPath(target.name),
         color,
         ...(targetModel ? { model: targetModel } : {}),
@@ -771,9 +773,11 @@ export class SwarmManager {
           : undefined;
 
       if (runtime) {
+        // Always present so switching back to the config model clears a
+        // previously set dedicated view instead of leaving it stale.
         const runtimeView = await this.buildModelRuntimeView(targetModel);
         await runtime.agent.switchModel(targetModel, {
-          ...(runtimeView ? { runtimeView } : {}),
+          runtimeView,
           ...(notice ? { notice } : {}),
         });
       }
@@ -956,7 +960,7 @@ export class SwarmManager {
         message: appended.message,
       });
       this.emitUpdated(appended.head, appended.revision, 'board');
-      await this.wakeEngine.flush(appended.message);
+      await this.wakeEngine.flush();
     }
 
     return {
@@ -996,21 +1000,13 @@ export class SwarmManager {
       selected = allMessages.slice(-Math.max(1, limit));
     }
 
-    // Advance lastReadSeq monotonically across contiguous seen sequences.
+    // Advance lastReadSeq only across sequences this call actually returned.
+    // The default window is the *latest* N posts, so jumping the cursor to the
+    // newest one would silently mark the skipped earlier posts read.
     let newLastRead = member.lastReadSeq;
-    if (selected.length > 0) {
-      if (params.seqs && params.seqs.length > 0) {
-        // Only advance contiguously from current lastReadSeq for random-access seqs.
-        const seenSeqs = new Set(selected.map((m) => m.seq));
-        while (seenSeqs.has(newLastRead + 1)) {
-          newLastRead += 1;
-        }
-      } else {
-        const maxReturned = selected[selected.length - 1]!.seq;
-        if (maxReturned > newLastRead) {
-          newLastRead = maxReturned;
-        }
-      }
+    const seenSeqs = new Set(selected.map((m) => m.seq));
+    while (seenSeqs.has(newLastRead + 1)) {
+      newLastRead += 1;
     }
 
     if (newLastRead > member.lastReadSeq) {

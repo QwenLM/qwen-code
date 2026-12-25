@@ -9,9 +9,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SwarmStore } from './swarm-store.js';
-import { SwarmWakeEngine } from './swarm-wake-engine.js';
+import {
+  formatWorkerWakePrompt,
+  SwarmWakeEngine,
+} from './swarm-wake-engine.js';
 import {
   SWARM_COORDINATOR_NAME,
+  type SwarmBoardMessage,
   type SwarmCoordinatorWakeEvent,
 } from './types.js';
 
@@ -78,34 +82,34 @@ describe('SwarmWakeEngine', () => {
     });
 
     // Mention only worker-a; worker-b has waitMentionsOnly=false so it wakes too.
-    const post1 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@worker-a please inspect module X',
     });
-    await engine.flush(post1.message);
+    await engine.flush();
 
     expect(woken.map((w) => w.member).sort()).toEqual(['worker-a', 'worker-b']);
 
-    // Flushing the same message again must NOT duplicate wakes because lastNudgedSeq advanced.
+    // Flushing again must NOT duplicate wakes because lastNudgedSeq advanced.
     woken.length = 0;
-    await engine.flush(post1.message);
+    await engine.flush();
     expect(woken).toEqual([]);
 
     // Non-mention post does not wake worker-a (mentionsOnly=true) but wakes worker-b (mentionsOnly=false).
-    const post2 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: 'general note without mention',
     });
-    await engine.flush(post2.message);
+    await engine.flush();
     expect(woken.map((w) => w.member)).toEqual(['worker-b']);
 
     // @all wakes both.
     woken.length = 0;
-    const post3 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@all stop and sync',
     });
-    await engine.flush(post3.message);
+    await engine.flush();
     expect(woken.map((w) => w.member).sort()).toEqual(['worker-a', 'worker-b']);
 
     engine.dispose();
@@ -120,7 +124,7 @@ describe('SwarmWakeEngine', () => {
       stallThresholdMs: 0,
     });
 
-    const p1 = await store.appendPost({
+    await store.appendPost({
       agent: 'worker-a',
       text: '@coordinator done part 1',
     });
@@ -129,8 +133,8 @@ describe('SwarmWakeEngine', () => {
       text: '@coordinator done part 2',
     });
 
-    await engine.flush(p1.message);
-    await engine.flush(p2.message);
+    await engine.flush();
+    await engine.flush();
     // Let microtask coalescer fire.
     await new Promise((r) => setTimeout(r, 0));
 
@@ -225,11 +229,11 @@ describe('SwarmWakeEngine', () => {
         { id: 'item-1', title: 'Task 1', owners: ['worker-a'], status: 'done' },
       ],
     });
-    const post = await store.appendPost({
+    await store.appendPost({
       agent: 'worker-a',
       text: 'finished',
     });
-    await engine.flush(post.message);
+    await engine.flush();
     fakeNow += 20_000;
     expect(await engine.checkStall()).toBe(false);
 
@@ -253,11 +257,11 @@ describe('SwarmWakeEngine', () => {
     });
 
     // Mention arrives while worker-a is still 'working'; flush skips worker-a.
-    const post = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@worker-a missed during working->waiting race',
     });
-    await engine.flush(post.message);
+    await engine.flush();
     expect(woken).not.toContain('worker-a');
 
     // Advance time without resetting board activity, then settle worker-a to waiting.
@@ -271,6 +275,56 @@ describe('SwarmWakeEngine', () => {
     expect(await engine.flushMemberOnIdle('worker-a')).toBe(false);
     fakeNow += 1_500;
     expect(await engine.checkStall()).toBe(true);
+
+    engine.dispose();
+  });
+
+  it('points read_board below the oldest announced post even when seqs have gaps', () => {
+    const msg = (seq: number): SwarmBoardMessage => ({
+      seq,
+      agent: SWARM_COORDINATOR_NAME,
+      text: `post ${seq}`,
+      mentions: ['worker-a'],
+      all: false,
+      refs: [],
+      ts: 0,
+    });
+
+    const prompt = formatWorkerWakePrompt('worker-a', [msg(2), msg(4)], 4);
+
+    expect(prompt).toContain('#2, #4');
+    expect(prompt).toContain('read_board(since=1)');
+  });
+
+  it('delivers every unseen mention when a busy worker becomes wakeable again', async () => {
+    let workerAState: 'working' | 'waiting' = 'working';
+    const woken: Array<{ member: string; prompt: string }> = [];
+    const engine = new SwarmWakeEngine({
+      store,
+      onWakeWorker: async (member, prompt) => {
+        woken.push({ member, prompt });
+      },
+      getLiveMemberState: (name) =>
+        name === 'worker-a' ? workerAState : 'working',
+      stallThresholdMs: 0,
+    });
+
+    for (const text of ['@worker-a first', '@worker-a second']) {
+      await store.appendPost({ agent: SWARM_COORDINATOR_NAME, text });
+      await engine.flush();
+      expect(woken).toEqual([]);
+    }
+
+    workerAState = 'waiting';
+    await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@worker-a third',
+    });
+    await engine.flush();
+
+    expect(woken.map((w) => w.member)).toEqual(['worker-a']);
+    expect(woken[0]?.prompt).toContain('#1, #2, #3');
+    expect(woken[0]?.prompt).toContain('read_board(since=0)');
 
     engine.dispose();
   });

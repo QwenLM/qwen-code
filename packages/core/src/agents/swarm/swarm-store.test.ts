@@ -244,6 +244,45 @@ describe('SwarmStore', () => {
     });
   });
 
+  it('invalidates the snapshot etag when only read cursors move', async () => {
+    const store = await SwarmStore.create({
+      sessionId: 'sess-etag',
+      swarmId: 'swarm-etag',
+      workspacePath: tmpDir,
+      baseDir: tmpDir,
+    });
+    await store.appendPost({ agent: SWARM_COORDINATOR_NAME, text: 'post 1' });
+
+    const before = await readSwarmSnapshot(
+      'sess-etag',
+      {},
+      { baseDir: tmpDir },
+    );
+    expect(before.state).toBe('persisted');
+    expect(before.unchanged).toBe(false);
+    // Guard is for narrowing only; both branches are already asserted above.
+    if (before.state === 'not_found' || before.unchanged) return;
+    const etag = before.etag;
+
+    // markRead/markNudged persist with `bumpRevision: false`, so the digest is
+    // the only thing that can tell a cached client the cursors moved.
+    await store.markRead(SWARM_COORDINATOR_NAME, 1);
+    const afterRead = await readSwarmSnapshot(
+      'sess-etag',
+      { swarmId: 'swarm-etag', etag },
+      { baseDir: tmpDir },
+    );
+    expect(afterRead.unchanged).toBe(false);
+
+    await store.markNudged(SWARM_COORDINATOR_NAME, 1);
+    const afterNudge = await readSwarmSnapshot(
+      'sess-etag',
+      { swarmId: 'swarm-etag', etag },
+      { baseDir: tmpDir },
+    );
+    expect(afterNudge.unchanged).toBe(false);
+  });
+
   it('performs atomic partial plan upserts keeping submissionState and verificationState independent', async () => {
     const store = await SwarmStore.create({
       sessionId: 'sess-5',
