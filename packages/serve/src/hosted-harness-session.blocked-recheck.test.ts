@@ -43,7 +43,9 @@ const RUNTIME = {
   workspaceGeneration: '1',
 };
 
-async function outcome() {
+const LATER_PROMPT_ID = '77777777-7777-4777-8777-777777777777';
+
+async function outcome(promptId = PROMPT_ID) {
   const { events } = await LocalJsonlManagedSessionJournalStore.read({
     transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
     runtimeBaseDir: state.root,
@@ -55,7 +57,7 @@ async function outcome() {
   });
   return events.find(
     (event) =>
-      event.kind === 'turn.settled' && event.payload['turnId'] === PROMPT_ID,
+      event.kind === 'turn.settled' && event.payload['turnId'] === promptId,
   )?.payload['outcome'];
 }
 
@@ -146,15 +148,18 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       })
       .expect(200);
     let clientId = created.body.clientId as string;
-    const prompt = [{ type: 'text', text: 'hello' }];
-    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
-      .set('X-Qwen-Client-Id', clientId)
-      .send({
-        prompt,
-        promptId: PROMPT_ID,
-        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-      })
-      .expect(202);
+    const prompt = async (promptId: string) => {
+      const input = [{ type: 'text', text: 'hello' }];
+      await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          prompt: input,
+          promptId,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(input)).digest('hex')}`,
+        })
+        .expect(202);
+    };
+    await prompt(PROMPT_ID);
     const status = async () =>
       (
         await headers(supertest(server).get(`/session/${SESSION_ID}/status`))
@@ -192,7 +197,7 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     const restart = async () => {
       server = await app(true);
     };
-    return { blocks, load, recheck, restart };
+    return { blocks, load, prompt, recheck, restart };
   }
 
   const hooked = { toolProfile: FILE_PROFILE, hookCatalog: hookPin };
@@ -509,6 +514,14 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       };
     }
 
+    const cancel = (load: () => supertest.Test, target = {}) =>
+      load().send({
+        driveRuntimeRecovery: undefined,
+        passiveManagedRuntimeRecovery: true,
+        cancellationTakeover: true,
+        ...target,
+      });
+
     it('continues the Turn with a new writer', async () => {
       state.model.mockImplementationOnce(refuseAnswer());
       const { recheck } = await blockTurn();
@@ -521,26 +534,66 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       expect(state.model).toHaveBeenCalledTimes(2);
     });
 
-    it('answers a recheck that cannot read the history', async () => {
+    it('continues a Turn that a takeover already took up', async () => {
+      state.model.mockRejectedValueOnce(
+        new HostedToolRecoveryRequiredError(new Error('unknown outcome')),
+      );
+      const { blocks, recheck, restart } = await blockTurn();
+      await restart();
       state.model.mockImplementationOnce(refuseAnswer());
-      const { load, recheck } = await blockTurn();
-      state.appendFault = undefined;
-
-      vi.spyOn(
-        ManagedSessionRecordSink.prototype,
-        'project',
-      ).mockRejectedValueOnce(new Error('store gone'));
-      await load().expect(503);
       expect(await recheck()).toBe(true);
+      await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
+      await blocks();
+
+      state.appendFault = undefined;
+      expect(await recheck()).toBe(true);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.model).toHaveBeenCalledTimes(3);
     });
 
-    const cancel = (load: () => supertest.Test, target = {}) =>
-      load().send({
-        driveRuntimeRecovery: undefined,
-        passiveManagedRuntimeRecovery: true,
-        cancellationTakeover: true,
-        ...target,
+    it('gives a later Turn a new writer of its own', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { blocks, prompt, recheck } = await blockTurn();
+      state.appendFault = undefined;
+      expect(await recheck()).toBe(true);
+      const completes = (promptId?: string) =>
+        vi.waitFor(
+          async () => expect(await outcome(promptId)).toBe('completed'),
+          { timeout: settleTimeoutMs() },
+        );
+      await completes();
+
+      state.model.mockImplementationOnce(refuseAnswer());
+      await vi.waitFor(() => prompt(LATER_PROMPT_ID));
+      await blocks();
+      state.appendFault = undefined;
+      expect(await recheck()).toBe(true);
+      await completes(LATER_PROMPT_ID);
+    });
+
+    it('continues a Turn with Hooks that a recheck already took up', async () => {
+      unknown = HookEventName.PostToolUse;
+      const execute = runsOneTool();
+      const { blocks, recheck } = await blockTurn({
+        ...hooked,
+        approvalMode: 'yolo',
       });
+      unknown = undefined;
+      state.model.mockImplementationOnce(refuseAnswer());
+      expect(await recheck()).toBe(true);
+      await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
+      await blocks();
+
+      state.appendFault = undefined;
+      expect(await recheck()).toBe(true);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(execute).toHaveBeenCalledOnce();
+      expect(state.model).toHaveBeenCalledTimes(3);
+    });
 
     it.each([false, true])(
       'repeats a model call without progress only once (held: %s)',
@@ -554,6 +607,11 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
         await blocks();
         state.appendFault = undefined;
         expect(await recheck()).toBe(false);
+        vi.spyOn(
+          ManagedSessionRecordSink.prototype,
+          'project',
+        ).mockRejectedValueOnce(new Error('store gone'));
+        await load().expect(503);
         expect(state.model).toHaveBeenCalledTimes(2);
 
         await cancel(load).expect(200);

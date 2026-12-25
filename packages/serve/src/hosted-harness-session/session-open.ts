@@ -901,6 +901,7 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
     let resident = sessions.get(sessionId);
+    let replacedWriter = false;
     if (
       resident &&
       resident.externalPackageChildren !== externalPackageChildren
@@ -1508,6 +1509,9 @@ export function registerHostedSessionOpenRoutes({
       try {
         recheck = await recheckBlockedTurn(resident);
       } catch (cause) {
+        writeStderrLineSafe(
+          `qwen serve: Hosted Session ${sessionId} recheck failed: ${sanitizeDaemonLogLine(String(cause))}`,
+        );
         return sessionOpenFailed(res, cause);
       }
       if (sessions.get(sessionId) !== resident)
@@ -1522,6 +1526,7 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       if (recheck === 'rebuild') {
+        replacedWriter = resident.managed.authority.writesStopped;
         const refusal = await dropForReopen(
           sessionId,
           resident,
@@ -1650,7 +1655,11 @@ export function registerHostedSessionOpenRoutes({
               approval,
               model,
             );
-            resident.recheckedProgress = progress;
+            resident.takenUp = {
+              promptId: parked,
+              progress,
+              replacedWriter: false,
+            };
             if (sessions.get(sessionId) !== resident) {
               noteOwedAdoption(resident, sessionId);
               return error(res, 404, 'hosted_session_not_found');
@@ -3723,7 +3732,11 @@ export function registerHostedSessionOpenRoutes({
       )
         session.blocked = true;
       if (unsettled && takeoverFlags)
-        session.recheckedProgress = await turnProgress(session, unsettled);
+        session.takenUp = {
+          promptId: unsettled,
+          progress: await turnProgress(session, unsettled),
+          replacedWriter,
+        };
       if (!session.lifecycle) await settleCancelledHookTurn(session);
       if (resume)
         await startHostedRecoveredTurn(
@@ -4170,7 +4183,8 @@ async function waitsForSkillsOnly(
  * Looks for new evidence about the blocked Turn of a resident Session.
  * `drive` leaves it to the resident recovery, and `rebuild` asks for a cold
  * load, as after a crash. A Turn that made no progress since it was last taken
- * up stays blocked, so a block that comes back cannot repeat model calls.
+ * up stays blocked, except for one new writer, so a block that comes back cannot
+ * repeat model calls.
  */
 async function recheckBlockedTurn(
   session: HostedSession,
@@ -4182,13 +4196,17 @@ async function recheckBlockedTurn(
     session.active === undefined &&
     unsettledPromptId(session) === promptId;
   if (promptId === undefined || !parked()) return 'drive';
+  const takenUp =
+    session.takenUp?.promptId === promptId ? session.takenUp : undefined;
   const progressed = async () =>
-    (await turnProgress(session, promptId)) > (session.recheckedProgress ?? -1);
-  // Only a new writer can commit again. A cancellation reopens it by itself.
+    (await turnProgress(session, promptId)) > (takenUp?.progress ?? -1);
+  // Only a new writer can commit again. A Turn without progress gets one, and
+  // not another, because each may repeat a model call. A cancellation reopens
+  // the Session by itself.
   if (managed.authority.writesStopped)
     return session.recoveryCancelPromptId !== promptId &&
       !session.hooksBusy &&
-      (await progressed()) &&
+      (!takenUp?.replacedWriter || (await progressed())) &&
       parked()
       ? 'rebuild'
       : 'blocked';
