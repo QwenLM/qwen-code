@@ -493,6 +493,52 @@ describe('registerDaemonLogsRoutes', () => {
     expect(directPem).toContain('[REDACTED]');
   });
 
+  it('redacts URL userinfo with embedded @ and Cookie values after space-after-equals', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'userinfo-cookie-space.log');
+    const lines = [
+      '2026-12-18T00:00:01.000Z [WARN] [DAEMON] db=postgres://appuser:PgAtSecretA1b2@ssw0rdZ9@db.internal:5432/prod',
+      '2026-12-18T00:00:02.000Z [WARN] [DAEMON] uri=https://user@corp:S3cr3tAtHostSecret9@example.com path=/x',
+      '2026-12-18T00:00:03.000Z [WARN] [DAEMON] Cookie: session= sessCookieSecretAaBb12 status=200',
+      '2026-12-18T00:00:04.000Z [WARN] [DAEMON] Set-Cookie: sid= setCookieSecretCcDd34; Path=/; HttpOnly',
+      '2026-12-18T00:00:05.000Z [WARN] [DAEMON] headers="Cookie: session= quotedCookieSecretEeFf56" status=503',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    for (const secret of [
+      'PgAtSecretA1b2',
+      'ssw0rdZ9',
+      'user@corp',
+      'S3cr3tAtHostSecret9',
+      'sessCookieSecretAaBb12',
+      'setCookieSecretCcDd34',
+      'quotedCookieSecretEeFf56',
+    ]) {
+      expect(combined).not.toContain(secret);
+      const probe = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+    expect(body.entries[0]?.raw).toContain(
+      'postgres://[REDACTED]:[REDACTED]@db.internal:5432/prod',
+    );
+    expect(body.entries[1]?.raw).toContain(
+      'https://[REDACTED]:[REDACTED]@example.com path=/x',
+    );
+    expect(body.entries[2]?.raw).toContain('Cookie: [REDACTED] status=200');
+    expect(body.entries[3]?.raw).toContain('Set-Cookie: [REDACTED]');
+    expect(body.entries[4]?.raw).toContain(
+      'headers="Cookie: [REDACTED]" status=503',
+    );
+  });
+
   it('redacts trailing-backslash unclosed quotes, secret_key aliases, PGP blocks, and second same-line PEM blocks', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'more-secrets.log');
@@ -1122,6 +1168,8 @@ describe('registerDaemonLogsRoutes', () => {
       `api${' '.repeat(50_000)}key${' '.repeat(50_000)}novalue`,
       String.raw`password=\"${'a'.repeat(50_000)}`,
       `"token":${'a'.repeat(50_000)}`,
+      `https://${'user:pass@'.repeat(5_000)}host/${'a:b'.repeat(5_000)}`,
+      `Cookie: ${'k=   '.repeat(5_000)}v`,
     ].join('\n');
 
     const started = performance.now();

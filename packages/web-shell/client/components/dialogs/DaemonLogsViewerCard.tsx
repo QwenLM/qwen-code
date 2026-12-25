@@ -75,7 +75,7 @@ function readErrorCode(error: unknown): string | undefined {
 function classifyLogsError(error: unknown): LogsErrorState {
   const status = readErrorStatus(error);
   const code = readErrorCode(error);
-  if (status === 404) {
+  if (status === 404 || code === 'unsupported_operation') {
     return { kind: 'unsupported' };
   }
   if (status === 403 && code === 'log_path_rejected') {

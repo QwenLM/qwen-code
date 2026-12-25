@@ -275,6 +275,20 @@ describe('DaemonLogsViewerCard', () => {
     ).not.toBeNull();
     expect(container.textContent).toContain('primary daemon connection');
 
+    // 3b. Sandboxed daemon rejects with 400 unsupported_operation (no retry loop)
+    const errSandbox = Object.assign(new Error('Unsupported operation'), {
+      status: 400,
+      body: { code: 'unsupported_operation' },
+    });
+    await render(
+      <DaemonLogsViewerCard
+        client={{ getDaemonLogs: vi.fn().mockRejectedValue(errSandbox) }}
+      />,
+    );
+    expect(
+      container.querySelector('[data-daemon-logs-state="unsupported"]'),
+    ).not.toBeNull();
+
     // 4. stderr-only structured 200 response
     await render(
       <DaemonLogsViewerCard

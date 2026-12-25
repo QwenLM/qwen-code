@@ -54,9 +54,11 @@ const ESCAPED_QUOTED_VALUE =
   '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
 const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
-// linear even on adversarial hyphenated text with no `://`.
+// linear. The username charset excludes ':' while the greedy password charset
+// allows '@', so both userinfo fields stay linear and an embedded '@' in the
+// password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*):([^/\s]+)@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE =
   /["']?(?:proxy-)?authorization["']?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
 
@@ -683,6 +685,7 @@ function findUnquotedCookieHeaderEnd(
   let inPlainQuote: string | null = null;
   let openEscaped: EscapedQuoteToken | null = null;
   let segmentHasEquals = false;
+  let afterEquals = false;
   let inKey = true;
   let keyChars = 0;
   let keyPendingSpace = false;
@@ -720,6 +723,7 @@ function findUnquotedCookieHeaderEnd(
       if (isUnescapedQuote(line, i, ch)) {
         inPlainQuote = ch;
         inKey = false;
+        afterEquals = false;
       }
       i += 1;
       continue;
@@ -730,11 +734,13 @@ function findUnquotedCookieHeaderEnd(
         inKey = false;
       }
       segmentHasEquals = true;
+      afterEquals = true;
       i += 1;
       continue;
     }
     if (ch === ';') {
       segmentHasEquals = false;
+      afterEquals = false;
       inKey = true;
       keyChars = 0;
       keyPendingSpace = false;
@@ -757,6 +763,8 @@ function findUnquotedCookieHeaderEnd(
             continue;
           }
           return { end: i, spacedKey };
+        } else if (afterEquals) {
+          spacedKey = true;
         }
       } else if (inKey && keyChars > 0) {
         keyPendingSpace = true;
@@ -770,6 +778,7 @@ function findUnquotedCookieHeaderEnd(
       i += 1;
       continue;
     }
+    afterEquals = false;
     if (inKey) {
       if (keyPendingSpace && keyChars > 0) spacedKey = true;
       keyChars += 1;
@@ -794,7 +803,7 @@ function hasSpacedCookieHeaderPair(
   end: number,
 ): boolean {
   if (end <= start) return false;
-  return /(?:^|;)[ \t]*(?:[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+[ \t]*=|[^\s,;="'&}\]]+[ \t]+=)/.test(
+  return /(?:^|;)[ \t]*(?:[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+[ \t]*=|[^\s,;="'&}\]]+[ \t]+=|[^\s,;="'&}\]]+=[ \t]+(?=\S))/.test(
     line.slice(start, end),
   );
 }
