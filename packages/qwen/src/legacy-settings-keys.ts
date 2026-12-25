@@ -405,6 +405,8 @@ export function storePreferences(
         ? preferenceKey
         : undefined;
     if (legacyKey === undefined || (entry !== undefined && !isRecord(entry))) {
+      // Unchanged, and perhaps still under the 0.28 key of a deleted model.
+      if (isDeepStrictEqual(before[key], entry)) continue;
       if (entry === undefined) delete result[key];
       else result[key] = entry;
       continue;

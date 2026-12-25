@@ -811,7 +811,10 @@ describe('values that exist only in memory', () => {
     });
     session.settings.setValue('user', 'ui.language', 'en');
     expect(session.text()).not.toMatch(/sk-|undeclared/);
-    expect(session.text()).toContain('${KEY_A}');
+    expect(at(session.disk(), 'modelProviders')).toEqual(
+      providers.modelProviders,
+    );
+    expect(session.disk()).not.toHaveProperty('providers');
     expect(at(session.disk(), 'general.outputStyle')).toBe('${STYLE}');
   });
 
