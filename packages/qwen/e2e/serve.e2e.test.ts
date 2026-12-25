@@ -129,6 +129,7 @@ async function startServe(sandbox: Sandbox, args: string[]) {
   });
   return {
     url,
+    child,
     output: () => output,
     async stop() {
       const tree = processTree(child.pid!);
@@ -157,12 +158,14 @@ describe('qwen serve', () => {
       expect(created.status).toBe(200);
       expect(await created.json()).toMatchObject({ sessionId: ID });
 
-      // The executable does not embed Web Shell yet.
-      if (!EXECUTABLE) {
-        const home = await fetch(url, { headers: { accept: 'text/html' } });
-        expect(home.status).toBe(200);
-        expect(await home.text()).toContain('<html');
-      }
+      const home = await fetch(url, { headers: { accept: 'text/html' } });
+      expect(home.status).toBe(200);
+      const html = await home.text();
+      expect(html).toContain('<html');
+      const [script] = /\/assets\/[^"]+\.js/.exec(html)!;
+      const asset = await fetch(new URL(script, url));
+      expect(asset.status).toBe(200);
+      expect((await asset.text()).length).toBeGreaterThan(0);
 
       const abort = new AbortController();
       const events = await fetch(`${url}/session/${ID}/events`, {
@@ -374,9 +377,137 @@ describe('qwen serve', () => {
   });
 
   it('runs a worker the daemon starts instead of the kernel', async () => {
-    const r = await runQwen({ args: ['managed-runtime-bootstrap', '--help'] });
-    expect(r.exitCode).toBe(0);
-    expect(JSON.parse(r.stdout)).toHaveProperty('protocolVersion');
+    const r = await runQwen({ args: ['agents', 'session-send-mcp'] });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('Usage: qwen agents session-send-mcp');
+    const managed = await runQwen({
+      args: ['managed-runtime-bootstrap', '--help'],
+    });
+    if (EXECUTABLE) {
+      expect(managed.exitCode).toBe(1);
+      expect(managed.stderr).toContain('single-file executable');
+    } else {
+      expect(managed.exitCode).toBe(0);
+      expect(JSON.parse(managed.stdout)).toHaveProperty('protocolVersion');
+    }
+  });
+
+  it('opens a terminal in Web Shell', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    const { url, stop } = await startServe(sandbox, []);
+    // The runtime that serves the terminal is up once a session can start.
+    expect((await createSession(url)).status).toBe(200);
+    const target = new URL('/terminal', url.replace(/^http/, 'ws'));
+    target.search = new URLSearchParams({
+      terminalId: ID,
+      cwd: sandbox.project,
+      replay: '1',
+    }).toString();
+    const ws = new WebSocket(target);
+    onTestFinished(() => ws.close());
+    ws.binaryType = 'arraybuffer';
+    let output = '';
+    ws.addEventListener('message', ({ data }) => {
+      output +=
+        typeof data === 'string'
+          ? data
+          : new TextDecoder().decode(data as ArrayBuffer);
+    });
+    await new Promise((resolve) => ws.addEventListener('open', resolve));
+    ws.send(new TextEncoder().encode('echo answer=$((6 * 7)); tty\r'));
+    await until('the output of the terminal', () => {
+      expect(output).not.toContain('PTY not available');
+      return /answer=42/.test(output) && /\/dev\/(ttys|pts\/)\d+/.test(output)
+        ? true
+        : undefined;
+    });
+    ws.close();
+    await stop();
+  });
+
+  it.runIf(EXECUTABLE)(
+    'unpacks Web Shell once for two daemons and repairs it',
+    async () => {
+      const sandbox = await newSandbox();
+      await sandbox.writeUserSettings({});
+      const cache = path.join(sandbox.home, '.qwen', 'cache');
+      const page = async (url: string) =>
+        (await fetch(url, { headers: { accept: 'text/html' } })).text();
+      const files = async () =>
+        (await fs.readdir(cache, { recursive: true })).sort();
+
+      const both = await Promise.all([
+        startServe(sandbox, []),
+        startServe(sandbox, []),
+      ]);
+      const pages = await Promise.all(both.map(({ url }) => page(url)));
+      expect(pages[0]).toContain('<html');
+      expect(pages[1]).toBe(pages[0]);
+      // A page of another version than the daemon keeps asking for a reload.
+      const { stdout } = await runQwen({ args: ['--version'] });
+      const worker = await fetch(`${both[0]!.url}/sw.js`);
+      expect(await worker.text()).toContain(stdout.trim());
+      const unpacked = await files();
+      expect(readdirSync(cache)).toHaveLength(1);
+      expect(unpacked.filter((file) => file.endsWith('.tmp'))).toEqual([]);
+      for (const { child } of both) {
+        const tree = processTree(child.pid!);
+        child.kill('SIGTERM');
+        await expectAllGone(tree);
+      }
+
+      const index = path.join(cache, readdirSync(cache)[0]!, 'index.html');
+      await fs.rm(index);
+      const { url, child } = await startServe(sandbox, []);
+      expect(await page(url)).toBe(pages[0]);
+      expect(await files()).toEqual(unpacked);
+      const tree = processTree(child.pid!);
+      child.kill('SIGTERM');
+      await expectAllGone(tree);
+    },
+  );
+
+  it.runIf(EXECUTABLE)(
+    'serves the API only when Web Shell cannot be unpacked',
+    async () => {
+      const sandbox = await newSandbox();
+      await sandbox.writeUserSettings({});
+      await fs.writeFile(path.join(sandbox.home, '.qwen', 'cache'), '');
+      const { url, output, child } = await startServe(sandbox, []);
+      expect(output()).toContain('cannot unpack Web Shell');
+      expect((await fetch(`${url}/health`)).status).toBe(200);
+      const tree = processTree(child.pid!);
+      child.kill('SIGTERM');
+      await expectAllGone(tree);
+    },
+  );
+
+  it.runIf(EXECUTABLE)('refuses --profile hosted-harness', async () => {
+    const r = await runQwen({
+      args: ['serve', '--port=0', '--profile=hosted-harness'],
+    });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('single-file executable');
+  });
+
+  it.runIf(EXECUTABLE)('finds the embedded ripgrep', async () => {
+    const sandbox = await newSandbox();
+    sandbox.env['PATH'] = '/usr/bin:/bin';
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    const { url, stop } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    const preflight = await fetch(`${url}/workspace/preflight`);
+    expect(((await preflight.json()) as { cells: unknown[] }).cells).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'ripgrep', status: 'ok' }),
+      ]),
+    );
+    await stop();
   });
 
   it('asks for the command name first when an option precedes it', async () => {
@@ -567,7 +698,7 @@ describe('messages queued in Web Shell during a turn', () => {
   });
 });
 
-it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
+it('`qwen daemon` starts, lists, logs, restarts and stops this CLI', async () => {
   const sandbox = await newSandbox();
   const settings = fakeProviderSettings('http://127.0.0.1:9/v1');
   const daemon = (...args: string[]) =>
@@ -597,9 +728,30 @@ it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
   expect(logs.exitCode).toBe(0);
   expect(logs.stdout).toContain('daemon started');
 
+  const command = (of: number) =>
+    execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(of)], {
+      encoding: 'utf8',
+    });
+  expect(command(pid)).toContain(' serve ');
+  // The virtual path of a script inside the executable.
+  expect(command(pid)).not.toContain('$bunfs');
+
+  const restarted = await daemon('restart', `--port=${port}`);
+  expect(restarted.exitCode, restarted.stderr).toBe(0);
+  await expectAllGone(tree);
+  const next = JSON.parse((await daemon('status', '--json')).stdout) as {
+    pid: number;
+  };
+  onTestFinished(() => {
+    if (alive(next.pid)) killAll(processTree(next.pid));
+  });
+  expect(next).toMatchObject({ status: 'running', port });
+  expect(command(next.pid)).not.toContain('$bunfs');
+  const nextTree = processTree(next.pid);
+
   const stopped = await daemon('stop', `--port=${port}`);
   expect(stopped.exitCode, stopped.stderr).toBe(0);
-  await expectAllGone(tree);
+  await expectAllGone(nextTree);
 });
 
 // V8 writes one coverage file per process, naming every script it loaded. An

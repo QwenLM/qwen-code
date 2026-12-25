@@ -105,6 +105,29 @@ function installBun(target: string, dir: string): string {
   return path.join(dir, 'package', 'bin', 'bun');
 }
 
+/**
+ * Web Shell asks for a reload when its version is not the one of the daemon, so
+ * the executable needs a page built for its own version.
+ */
+function buildWebShell(version: string): void {
+  execFileSync(
+    'npx',
+    [
+      ...['vite', 'build', '--logLevel', 'warn'],
+      ...['--outDir', path.join(root, 'packages/qwen/dist/web-shell')],
+    ],
+    {
+      cwd: path.join(root, 'packages/web-shell'),
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--max-old-space-size=4096',
+        QWEN_WEB_SHELL_VERSION: version,
+      },
+      stdio: 'inherit',
+    },
+  );
+}
+
 function minimalPdf(): string {
   const content = '0 0 1 rg 72 600 200 100 re f';
   const objects = [
@@ -165,6 +188,7 @@ function main(): void {
   );
   try {
     const bun = installBun(target, dir);
+    buildWebShell(version);
     console.log(`Compiling qwen ${version} for ${target}...`);
     mkdirSync(path.dirname(outfile), { recursive: true });
     execFileSync(

@@ -36,7 +36,7 @@ interface PluginBuild {
     options: { filter: RegExp; namespace?: string },
     callback: (
       args: LoadArgs,
-    ) => { contents: string; loader: 'js' } | undefined,
+    ) => { contents: string; loader: 'js' | 'ts' } | undefined,
   ): void;
 }
 declare const Bun: {
@@ -52,7 +52,10 @@ const core = path.join(harness, 'core');
 const cli = path.join(harness, 'cli');
 const coreDist = path.join(core, 'dist', 'src');
 const cliDist = path.join(cli, 'dist', 'src');
+const legacyCore = path.join(root, 'packages', 'core');
 const qwenDist = path.join(root, 'packages', 'qwen', 'dist');
+// scripts/build-qwen-aot.ts builds it there.
+const webShellDist = path.join(qwenDist, 'web-shell');
 const WORKER = path.join(coreDist, 'codemode', 'worker.js');
 
 /** Finds an installed package as Node would from `from`, whatever its exports. */
@@ -86,13 +89,13 @@ interface NativeFile {
  */
 export function collectNatives(target: string): Map<string, NativeFile> {
   const [platform, arch] = target.split('-');
-  const nodePty = findPackage('@lydell/node-pty', core);
   const sharp = findPackage('sharp', core);
   const packages = new Map([
-    ['@lydell/node-pty', nodePty],
+    // For the Web Shell terminal of the daemon, which needs the version of the
+    // 0.x core; the kernel's own terminal is replaced below.
     [
       `@lydell/node-pty-${target}`,
-      findPackage(`@lydell/node-pty-${target}`, nodePty),
+      findPackage(`@lydell/node-pty-${target}`, legacyCore),
     ],
     [`@img/sharp-${target}`, findPackage(`@img/sharp-${target}`, sharp)],
     [
@@ -134,7 +137,7 @@ export function collectNatives(target: string): Map<string, NativeFile> {
   }
   const rg = `vendor/ripgrep/${arch}-${platform}/rg`;
   natives.set(rg, {
-    source: path.join(root, 'packages', 'core', rg),
+    source: path.join(legacyCore, rg),
     mode: 0o755,
   });
   return natives;
@@ -168,17 +171,17 @@ export function patchOnce(source: string, from: string, to: string): string {
   return source.replace(from, () => to);
 }
 
-/** Changes when the contents of an embedded native file do. */
-export function digestNatives(natives: Map<string, NativeFile>): string {
+/** Changes when the contents of an embedded file do. */
+export function digestFiles(files: Iterable<[string, string]>): string {
   const hash = createHash('sha256');
-  for (const [key, { source }] of natives) {
+  for (const [key, source] of files) {
     const contents = createHash('sha256').update(readFileSync(source));
     hash.update(`${key}\0${contents.digest('hex')}\n`);
   }
   return hash.digest('hex');
 }
 
-/** Harness modules with other contents in the executable, by path. */
+/** Modules with other contents in the executable, by path. */
 function createReplacements(
   version: string,
   natives: Map<string, NativeFile>,
@@ -197,6 +200,11 @@ export const ${name} = Object.fromEntries(
     .map(([key, entry]) => [key, ${value}]),
 );`;
   const relative = (file: string) => path.relative(generated, file);
+  const bootstrap = path.join(coreDist, 'bootstrap', 'bunNativesBootstrap.js');
+  const importRepair = `import { repairBunNativesRuntime } from ${JSON.stringify(bootstrap)};`;
+  const nativesDigest = digestFiles(
+    [...natives].map(([key, { source }]) => [key, source]),
+  );
   const patched = (
     file: string,
     ...edits: Array<[from: string, to: string]>
@@ -261,12 +269,12 @@ export const ${name} = Object.fromEntries(
       "'--internal-stdio-guard'",
     ]),
     patched(
-      path.join(coreDist, 'bootstrap', 'bunNativesBootstrap.js'),
+      bootstrap,
       // The kernel's key covers the paths only, so a rebuild of one version
       // would keep using the files an earlier build unpacked.
       [
         "const hash = createHash('sha256');",
-        `const hash = createHash('sha256').update('${digestNatives(natives)}');`,
+        `const hash = createHash('sha256').update('${nativesDigest}');`,
       ],
       // A native package that was not unpacked must not be looked up in the
       // node_modules of the directory qwen is started in.
@@ -295,6 +303,30 @@ export const ${name} = Object.fromEntries(
       [
         'const npmRipgrepCommand = resolveNpmRipgrepBinary();',
         'const npmRipgrepCommand = null;',
+      ],
+    ),
+    // The daemon gets the unpacked terminal addon and ripgrep, too. The resolver
+    // of the kernel cannot read the package of the addon, whose `exports` is a
+    // string, and the daemon looks for ripgrep beside the executable and above
+    // it. The tsconfig paths of packages/serve lead to the sources of the 0.x
+    // core.
+    patched(
+      path.join(legacyCore, 'src', 'utils', 'bun-pty.ts'),
+      [
+        "import { aotBundleDir } from './bundlePaths.js';",
+        `import { aotBundleDir } from './bundlePaths.js';\n${importRepair}`,
+      ],
+      [
+        'require.resolve(platformPackage);',
+        "path.join(repairBunNativesRuntime() ?? '/dev/null', 'node_modules', platformPackage, 'lib/index.js');",
+      ],
+    ),
+    patched(
+      path.join(legacyCore, 'src', 'utils', 'ripgrepUtils.ts'),
+      ['const __filename = ', `${importRepair}\nconst __filename = `],
+      [
+        "const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';",
+        "const dir = repairBunNativesRuntime();\n    return dir && path.join(dir, 'vendor', 'ripgrep', `${arch}-${platform}`, 'rg');\n    const binaryName = 'rg';",
       ],
     ),
     [
@@ -367,7 +399,8 @@ function createPlugin(replacements: Map<string, string>, loaded: Set<string>) {
         )}", "base64"));`,
         loader: 'js',
       }));
-      build.onLoad({ filter: /[\\/]packages[\\/]harness[\\/]/ }, (args) => {
+      const patchable = /[\\/]packages[\\/](harness|core[\\/]src)[\\/]/;
+      build.onLoad({ filter: patchable }, (args) => {
         if (isHarnessSource(args.path)) {
           throw new Error(
             `${args.path} is a source file of harness; only its dist may be bundled.`,
@@ -375,7 +408,9 @@ function createPlugin(replacements: Map<string, string>, loaded: Set<string>) {
         }
         loaded.add(args.path);
         const contents = replacements.get(args.path);
-        return contents === undefined ? undefined : { contents, loader: 'js' };
+        return contents === undefined
+          ? undefined
+          : { contents, loader: args.path.endsWith('.ts') ? 'ts' : 'js' };
       });
     },
   };
@@ -385,6 +420,18 @@ async function compile(version: string, outfile: string): Promise<void> {
   const natives = collectNatives(`${process.platform}-${process.arch}`);
   const assets = collectAssets();
   const replacements = createReplacements(version, natives, assets);
+  const webShell = new Map(
+    filesUnder(webShellDist).map((file) => [
+      path.relative(webShellDist, file),
+      file,
+    ]),
+  );
+  const embeddedWebShell = JSON.stringify({
+    key: `${version}-${digestFiles(webShell).slice(0, 16)}`,
+    files: Object.fromEntries(
+      [...webShell].map(([file, source]) => [file, statSync(source).size]),
+    ),
+  });
   const loaded = new Set<string>();
   const result = await Bun.build({
     root,
@@ -399,6 +446,8 @@ async function compile(version: string, outfile: string): Promise<void> {
       'process.env.DEV': '"false"',
       'process.env.CLI_VERSION': JSON.stringify(version),
       __QWEN_VERSION__: JSON.stringify(version),
+      // A string, so that the compiler does not see the paths in it.
+      __QWEN_WEB_SHELL__: JSON.stringify(embeddedWebShell),
       __CODE_MODE_WORKER__: '"embedded"',
       __PDF_PROCESS__: '"embedded"',
     },
@@ -415,6 +464,7 @@ async function compile(version: string, outfile: string): Promise<void> {
       assets: [
         ...[...natives.values()].map(({ source }) => source),
         ...assets.values(),
+        ...webShell.values(),
       ],
     },
   });
