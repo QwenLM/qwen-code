@@ -745,6 +745,8 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`{"authorization":"OAuth o","status":502,"note":"keepme"} Bearer "Zq9PlainKeyBearerSecret" tail=1`,
         String.raw`{"authorization":"OAuth o"} Basic "Zq9PlainKeyBasicSecret" status=502`,
         String.raw`error="\u0022authorization\u0022:\u0022OAuth o\u0022,\u0022note\u0022:\u0022keepme\u0022} Bearer \u0022Zq9UniKeySecret\u0022"`,
+        String.raw`{"x_authorization":"OAuth o"} Bearer "Zq9PrefixedKeySecret"`,
+        String.raw`{"myauthorization":"OAuth o"} Bearer "Zq9SuffixKeySecret"`,
       ].join('\n'),
     );
     for (const secret of [
@@ -755,6 +757,8 @@ describe('daemon log redaction escape boundaries', () => {
       'Zq9PlainKeyBearerSecret',
       'Zq9PlainKeyBasicSecret',
       'Zq9UniKeySecret',
+      'Zq9PrefixedKeySecret',
+      'Zq9SuffixKeySecret',
     ]) {
       expect(jsonKeyAuthorizationFixtures).not.toContain(secret);
     }
@@ -776,6 +780,19 @@ describe('daemon log redaction escape boundaries', () => {
     expect(jsonKeyAuthorizationFixtures).toContain(
       String.raw`\u0022note\u0022:\u0022keepme\u0022} Bearer \u0022[REDACTED]\u0022"`,
     );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      '{"x_authorization":"[REDACTED]"} Bearer "[REDACTED]"',
+    );
+    expect(jsonKeyAuthorizationFixtures).toContain(
+      '{"myauthorization":"[REDACTED]"} Bearer "[REDACTED]"',
+    );
+    const nonPreservedJsonSiblingFixture = redactDaemonLogText(
+      String.raw`authorization: Bearer abcdef123 {"note":"keepme","x":"Bearer \"Zq9NonPreservedKeySecret\""}`,
+    );
+    expect(nonPreservedJsonSiblingFixture).not.toContain(
+      'Zq9NonPreservedKeySecret',
+    );
+    expect(nonPreservedJsonSiblingFixture).not.toContain('"x":"Bearer');
     const escapedWhitespaceSpaceFixtures = redactDaemonLogText(
       [
         String.raw`error="{\"msg\":\"authorization: OAuth o\"}" Bearer\t \t\"Zq9SpaceBetweenBearerSecret\" tail`,
@@ -797,6 +814,20 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(escapedWhitespaceSpaceFixtures).toContain(
       String.raw`Digest\\\t \\\t\\\"[REDACTED]\\\" tail`,
+    );
+    const manyAuthMentionsOut = expectLinearRedaction(
+      (repeat) => 'authorization: Bearer x '.repeat(repeat),
+      500,
+      2000,
+    );
+    expect(manyAuthMentionsOut).toContain('authorization: [REDACTED]');
+    const manyProxyAuthMentionsOut = expectLinearRedaction(
+      (repeat) => 'proxy-authorization: Bearer x '.repeat(repeat),
+      500,
+      2000,
+    );
+    expect(manyProxyAuthMentionsOut).toContain(
+      'proxy-authorization: [REDACTED]',
     );
     const cookieWhitespaceSemiOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'x=1; y=2',

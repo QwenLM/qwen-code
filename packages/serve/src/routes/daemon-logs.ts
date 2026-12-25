@@ -57,10 +57,89 @@ const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 // linear even on adversarial hyphenated text with no `://`.
 const URL_USERINFO_RE =
   /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
-const AUTH_HEADER_QUOTED_RE = new RegExp(
-  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?(?:[^\\s"'\\r\\n]+[ \\t]+)*)${ESCAPED_QUOTED_VALUE}`,
-  'gi',
-);
+const AUTH_HEADER_QUOTED_PREFIX_RE =
+  /["']?(?:proxy-)?authorization["']?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
+
+function escapedQuotedValueEnd(line: string, quoteIndex: number): number {
+  const quote = line[quoteIndex]!;
+  let i = quoteIndex + 1;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      if (i + 1 >= line.length) return line.length;
+      const next = line[i + 1]!;
+      if (next === '\r' || next === '\n') return -1;
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    if (ch === '\r' || ch === '\n') return -1;
+    i += 1;
+  }
+  return line.length;
+}
+
+function firstPositionAtOrAfter(positions: number[], target: number): number {
+  let lo = 0;
+  let hi = positions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (positions[mid]! < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < positions.length ? positions[lo]! : -1;
+}
+
+// Linear-time replacement for the former nested-quantifier auth-quoted rule:
+// jump straight to the next quote with O(1) boundary checks instead of
+// re-scanning unquoted tokens to end-of-line for every authorization mention.
+function redactAuthorizationHeaderQuotedValue(line: string): string {
+  let quotes: number[] | null = null;
+  let foreignWhitespace: number[] | null = null;
+  let out = '';
+  let lastCopied = 0;
+  let cursor = 0;
+  let changed = false;
+  while (cursor < line.length) {
+    AUTH_HEADER_QUOTED_PREFIX_RE.lastIndex = cursor;
+    const match = AUTH_HEADER_QUOTED_PREFIX_RE.exec(line);
+    if (!match) break;
+    const prefixEnd = match.index + match[0].length;
+    if (quotes === null || foreignWhitespace === null) {
+      quotes = [];
+      foreignWhitespace = [];
+      for (let index = 0; index < line.length; index += 1) {
+        const ch = line[index]!;
+        if (ch === '"' || ch === "'") quotes.push(index);
+        else if (ch !== ' ' && ch !== '\t' && /\s/.test(ch)) {
+          foreignWhitespace.push(index);
+        }
+      }
+    }
+    const quoteIndex = firstPositionAtOrAfter(quotes, prefixEnd);
+    if (quoteIndex < 0) break;
+    const foreignIndex = firstPositionAtOrAfter(foreignWhitespace, prefixEnd);
+    const clean = foreignIndex < 0 || foreignIndex >= quoteIndex;
+    const boundary =
+      quoteIndex === prefixEnd ||
+      line[quoteIndex - 1] === ' ' ||
+      line[quoteIndex - 1] === '\t';
+    if (clean && boundary) {
+      const valueEnd = escapedQuotedValueEnd(line, quoteIndex);
+      if (valueEnd > quoteIndex) {
+        out += line.slice(lastCopied, quoteIndex) + '"[REDACTED]"';
+        lastCopied = valueEnd;
+        cursor = valueEnd;
+        changed = true;
+        continue;
+      }
+    }
+    cursor = match.index + 1;
+  }
+  if (!changed) return line;
+  out += line.slice(lastCopied);
+  return out;
+}
 const DIGEST_AUTH_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
 const AUTH_HEADER_UNQUOTED_RE =
@@ -868,7 +947,7 @@ function gluedChunkEnd(line: string, start: number): number {
 }
 
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
-  /(?:\b|(?<=u002[27]))(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
+  /(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
 
 // Diagnostic fields stay readable on a log line that also carries an
 // authorization header; only credential-looking quoted values redact.
@@ -1482,11 +1561,11 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
 
 function redactSingleLogLine(line: string): string {
   const withAuth = redactAuthorizationQuotedValues(
-    redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
-      .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
-      .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
-      .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
-      .replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
+    redactAuthorizationHeaderQuotedValue(
+      redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
+        .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
+        .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@'),
+    ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
   );
   return redactUnknownSchemeAuthHeaders(withAuth)
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
