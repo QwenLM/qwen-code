@@ -18,6 +18,7 @@ import {
 } from '../test-utils/mcp-fake-sdk.js';
 import {
   add,
+  delayTransports,
   entriesOf,
   promptsOf,
   remove,
@@ -75,6 +76,8 @@ describe('any order of requests', () => {
       ? null
       : targetOf(session.config.getMcpServers()?.['srv']);
 
+  let transportTurns = () => 0;
+
   async function sequence(seed: number): Promise<string[]> {
     let state = (seed * 2654435761) >>> 0 || 1;
     const random = (n: number) => {
@@ -97,6 +100,8 @@ describe('any order of requests', () => {
     /** Sessions whose last request was one that connects what they want. */
     const asked = new Set<Session>();
     let connects = 0;
+    let transports = 0;
+    transportTurns = () => (seed * 13 + ++transports * 7) % 4;
     fake.plan = () => {
       connects += 1;
       const roll = (seed * 31 + connects * 7919) % 97;
@@ -228,6 +233,7 @@ describe('any order of requests', () => {
 
     // Nothing left over keeps a session from getting what it asks for.
     fake.plan = () => ({ ticks: 0, fail: false });
+    transportTurns = () => 0;
     for (const session of live) {
       await session.manager.discoverAllMcpToolsIncremental(session.config);
     }
@@ -260,6 +266,7 @@ describe('any order of requests', () => {
   }
 
   it('leaves every session with what it last asked for', async () => {
+    delayTransports(() => transportTurns());
     const problems: string[] = [];
     for (let seed = 1; seed <= 300; seed++) {
       problems.push(...(await sequence(seed)));

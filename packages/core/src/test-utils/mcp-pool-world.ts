@@ -9,6 +9,7 @@ import type { Config } from '../config/config.js';
 import { MCPServerConfig } from '../config/config.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
+import { McpClient } from '../tools/mcp-client.js';
 import { McpTransportPool } from '../tools/mcp-transport-pool.js';
 import { WorkspaceMcpBudget } from '../tools/mcp-workspace-budget.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
@@ -30,6 +31,24 @@ export async function settle() {
     for (let j = 0; j < 12; j++) await tick();
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
+}
+
+/**
+ * Makes creating a transport take `turns()` turns of the event loop, as it
+ * does when a token has to be refreshed first. Until the transport exists an
+ * attempt has nothing that could be closed. Undone by `vi.restoreAllMocks`.
+ */
+export function delayTransports(turns: () => number) {
+  const client = McpClient.prototype as unknown as {
+    createTransport(): Promise<unknown>;
+  };
+  const create = client.createTransport;
+  vi.spyOn(client, 'createTransport').mockImplementation(async function (
+    this: unknown,
+  ) {
+    for (let i = turns(); i > 0; i--) await tick();
+    return create.call(this);
+  });
 }
 
 export const stdio = (target: string) => new MCPServerConfig(target);
