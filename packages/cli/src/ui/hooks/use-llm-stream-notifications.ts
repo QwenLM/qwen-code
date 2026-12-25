@@ -16,6 +16,8 @@ import {
   backgroundNoticePolicy,
   interimTurnWaitMs,
 } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { SwarmManager } from '@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js';
 import type { SwarmCoordinatorWakeEvent } from '@qwen-code/qwen-code-core/agents/swarm/types.js';
 
 /**
@@ -110,6 +112,53 @@ export function formatSwarmCoordinatorWakeNotification(
     persisted: true,
     taskId: `swarm:${event.swarmId}`,
     coalesceKey: `swarm:${event.swarmId}`,
+  };
+}
+
+/**
+ * Subscribe to the session's SwarmManager Coordinator wake callback and forward
+ * wakes into the shared BackgroundNotification queue as protected, per-swarm
+ * coalesced `kind: 'peer'`, `persisted: true` notifications.
+ */
+export function subscribeSwarmCoordinatorWakes(
+  config: Config,
+  admitNotification: (item: QueuedNotification) => void,
+): () => void {
+  let detachWake: (() => void) | null = null;
+  const handleSwarmManagerChange = (manager: SwarmManager | null) => {
+    detachWake?.();
+    detachWake = null;
+    if (!manager) return;
+    detachWake = manager.onCoordinatorWake((event) => {
+      admitNotification(formatSwarmCoordinatorWakeNotification(event));
+    });
+  };
+
+  const subscribe = (
+    config as {
+      onSwarmManagerChange?: (
+        cb: ((m: SwarmManager | null) => void) | null,
+        prev?: (m: SwarmManager | null) => void,
+      ) => void;
+    }
+  ).onSwarmManagerChange;
+
+  const getManager = (config as { getSwarmManager?: () => SwarmManager | null })
+    .getSwarmManager;
+
+  if (typeof subscribe === 'function') {
+    subscribe.call(config, handleSwarmManagerChange);
+  }
+  if (typeof getManager === 'function') {
+    handleSwarmManagerChange(getManager.call(config) ?? null);
+  }
+
+  return () => {
+    if (typeof subscribe === 'function') {
+      subscribe.call(config, null, handleSwarmManagerChange);
+    }
+    detachWake?.();
+    detachWake = null;
   };
 }
 

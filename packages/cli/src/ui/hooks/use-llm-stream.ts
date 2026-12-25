@@ -102,12 +102,12 @@ import {
   type QueuedNotification,
   coalesceNotificationInQueue,
   createVideoNotifier,
-  formatSwarmCoordinatorWakeNotification,
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
   pruneCancelledCronNotifications,
   restoreNotifications,
+  subscribeSwarmCoordinatorWakes,
 } from './use-llm-stream-notifications.js';
 import type {
   AgentLoopRound,
@@ -8136,59 +8136,10 @@ export const useLlmStream = (
     };
   }, [admitNotification, config]);
 
-  // Subscribe to SwarmManager's Coordinator wake callback and deliver as a
-  // protected, per-swarm coalesced BackgroundNotification (`kind: 'peer'`,
-  // `persisted: true`) so board `@coordinator` mentions automatically wake
-  // the root session when idle without blocking user input.
-  useEffect(() => {
-    let detachWake: (() => void) | null = null;
-    const handleSwarmManagerChange = (
-      manager: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
-    ) => {
-      detachWake?.();
-      detachWake = null;
-      if (!manager) return;
-      detachWake = manager.onCoordinatorWake((event) => {
-        admitNotification(formatSwarmCoordinatorWakeNotification(event));
-      });
-    };
-
-    const subscribe = (
-      config as {
-        onSwarmManagerChange?: (
-          cb: ((
-            m: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
-          ) => void) | null,
-          prev?: (
-            m: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
-          ) => void,
-        ) => void;
-      }
-    ).onSwarmManagerChange;
-
-    const getManager = (
-      config as {
-        getSwarmManager?: () =>
-          | import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager
-          | null;
-      }
-    ).getSwarmManager;
-
-    if (typeof subscribe === 'function') {
-      subscribe.call(config, handleSwarmManagerChange);
-    }
-    if (typeof getManager === 'function') {
-      handleSwarmManagerChange(getManager.call(config) ?? null);
-    }
-
-    return () => {
-      if (typeof subscribe === 'function') {
-        subscribe.call(config, null, handleSwarmManagerChange);
-      }
-      detachWake?.();
-      detachWake = null;
-    };
-  }, [admitNotification, config]);
+  useEffect(
+    () => subscribeSwarmCoordinatorWakes(config, admitNotification),
+    [admitNotification, config],
+  );
 
   // When idle, batch-drain all contiguous same-type notifications from the
   // front of the queue into a single API call. This reduces token waste: N
