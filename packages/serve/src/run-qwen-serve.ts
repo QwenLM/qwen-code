@@ -594,6 +594,7 @@ export function createBoundChannelDeliveryHandler(
           channelName: target.channelName,
           target: { type: target.type, id: target.id },
           text: info.text,
+          ...(info.replyStarts ? { replyStarts: info.replyStarts } : {}),
         });
         return { status: 'delivered' };
       } catch (err) {
@@ -2312,6 +2313,7 @@ function createBootstrapCapabilities(input: {
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
+    sessionCloseRequireIdle: true,
     protocolVersions: getServeProtocolVersions(),
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }

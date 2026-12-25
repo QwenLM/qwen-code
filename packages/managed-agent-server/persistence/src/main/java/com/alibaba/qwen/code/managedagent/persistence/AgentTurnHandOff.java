@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -22,6 +23,12 @@ final class AgentTurnHandOff {
     // A pull holder keeps its Turn instead and receives the cancel through its poll.
     static final String HARNESS_HELD_CANCEL = "(status = 'CANCELLING' AND " + HARNESS_HELD
             + " AND NOT " + PULL_HELD + ")";
+    // A block belongs to the Harness that reported it, so a successor's recovery admission drops it. MySQL assigns
+    // from left to right: the message is decided before the code changes.
+    static final String CLEAR_HARNESS_BLOCK = " error_message = CASE WHEN error_code = '"
+            + AgentStateStore.HARNESS_RECOVERY_BLOCKED + "' THEN NULL ELSE error_message END,"
+            + " error_code = CASE WHEN error_code = '" + AgentStateStore.HARNESS_RECOVERY_BLOCKED
+            + "' THEN NULL ELSE error_code END,";
     private final AgentTurnExecution turnExecution;
     private final AgentStoreRows storeRows;
     private final JdbcTemplate jdbc;
@@ -32,6 +39,15 @@ final class AgentTurnHandOff {
         this.storeRows = storeRows;
         this.jdbc = jdbc;
         this.clock = clock;
+    }
+
+    /** For an admission that moves no cursor: the Harness that reported the block took its own Turn back. */
+    static void clearHarnessBlock(JdbcTemplate jdbc, TurnRecord turn, long now) {
+        // The waits of the blocked Turn were not charged. Without the block they would count against its budget.
+        jdbc.update("UPDATE ma_turn SET" + CLEAR_HARNESS_BLOCK + " consecutive_failures = 0,"
+                        + " budget_exempt_failures = 0, gmt_modified = ?, version = version + 1 WHERE tenant_id = ?"
+                        + " AND session_id = ? AND turn_id = ? AND error_code = ?",
+                now, turn.tenantId(), turn.sessionId(), turn.turnId(), AgentStateStore.HARNESS_RECOVERY_BLOCKED);
     }
 
     boolean recordAdmissionHandOff(String tenantId, String sessionId,
