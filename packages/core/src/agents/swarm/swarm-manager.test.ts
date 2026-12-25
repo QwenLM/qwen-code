@@ -229,6 +229,36 @@ describe('SwarmManager', () => {
     await manager.dispose();
   });
 
+  it('rolls back roster entries when a multi-worker add fails mid-launch', async () => {
+    const { factory, workers } = createMockWorkerFactory();
+    const failingFactory: SwarmWorkerFactory = (request) => {
+      if (request.member.name === 'pair-2') {
+        throw new Error('launch failed');
+      }
+      return factory(request);
+    };
+    const manager = await SwarmManager.create(createMinimalConfig(tmpDir), {
+      baseDir,
+      title: 'Rollback Swarm',
+      workerFactory: failingFactory,
+      stallThresholdMs: 0,
+    });
+    await expect(
+      manager.add(SWARM_COORDINATOR_NAME, {
+        name: 'pair',
+        brief: 'Split work',
+        n: 2,
+      }),
+    ).rejects.toThrow(/launch failed/);
+    const status = await manager.status();
+    for (const name of ['pair-1', 'pair-2']) {
+      expect(status.members.find((m) => m.name === name)?.state).toBe('killed');
+    }
+    expect(workers.get('pair-1')?.aborted).toBe(true);
+    expect(workers.has('pair-2')).toBe(false);
+    await manager.dispose();
+  });
+
   it('rejects share/branch workspace in non-git dirs and creates + cleans up git worktrees in git repos', async () => {
     const { factory } = createMockWorkerFactory();
 

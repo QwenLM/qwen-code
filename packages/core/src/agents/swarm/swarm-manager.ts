@@ -559,31 +559,43 @@ export class SwarmManager {
     });
 
     const briefPosts: SwarmBoardMessage[] = [];
-    for (let i = 0; i < targets.length; i++) {
-      const target = targets[i]!;
-      const rec = addedRecords[i]!;
-      const briefBody = `@${rec.name} ${target.briefText}`;
-      const posted = await this.store.appendPost({
-        agent: callerName,
-        text: briefBody,
-        kind: 'brief',
-        ts: this.now(),
-      });
-      briefPosts.push(posted.message);
-      this.events.emit(SwarmEventType.SWARM_BOARD_MESSAGE, {
-        swarmId: this.store.swarmId,
-        sessionId: this.store.sessionId,
-        message: posted.message,
-      });
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i]!;
+        const rec = addedRecords[i]!;
+        const briefBody = `@${rec.name} ${target.briefText}`;
+        const posted = await this.store.appendPost({
+          agent: callerName,
+          text: briefBody,
+          kind: 'brief',
+          ts: this.now(),
+        });
+        briefPosts.push(posted.message);
+        this.events.emit(SwarmEventType.SWARM_BOARD_MESSAGE, {
+          swarmId: this.store.swarmId,
+          sessionId: this.store.sessionId,
+          message: posted.message,
+        });
 
-      // Mark the initial brief as already nudged since we pass it directly as
-      // initialTask to avoid double-delivering it on flush.
-      await this.store.markNudged(rec.name, posted.message.seq);
-      await this.launchWorker(rec, {
-        briefText: briefBody,
-        initialHistory: forkHistory,
-        initialTask: briefBody,
-      });
+        // Mark the initial brief as already nudged since we pass it directly as
+        // initialTask to avoid double-delivering it on flush.
+        await this.store.markNudged(rec.name, posted.message.seq);
+        await this.launchWorker(rec, {
+          briefText: briefBody,
+          initialHistory: forkHistory,
+          initialTask: briefBody,
+        });
+      }
+    } catch (err) {
+      // A member left `working` without a live runtime would never qualify
+      // for wake flushing, so tear the whole batch down instead of leaving
+      // half-added roster entries behind.
+      for (const rec of addedRecords) {
+        await this.kill(SWARM_COORDINATOR_NAME, { name: rec.name }).catch(
+          () => {},
+        );
+      }
+      throw err;
     }
 
     const latestRoster = await this.store.readRoster();
