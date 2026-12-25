@@ -393,6 +393,14 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
 
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       requestedPaths.push(`${init?.method ?? 'GET'} ${path}`);
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: {
+            enabled: true,
+            publicUrl: 'https://gw.example.com/',
+          },
+        });
+      }
       const body =
         typeof init?.body === 'string'
           ? (JSON.parse(init.body) as Record<string, unknown>)
@@ -427,7 +435,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     await renderWithShell(
       <RemoteComputeNodesCard
         request={request}
-        gatewayOrigin="https://gw.example.com"
+        gatewayOrigin="http://127.0.0.1:4170"
       />,
     );
     await vi.waitFor(() => {

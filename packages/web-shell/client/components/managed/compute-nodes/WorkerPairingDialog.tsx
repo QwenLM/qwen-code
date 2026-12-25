@@ -151,7 +151,8 @@ export const WorkerPairingDialog = React.forwardRef<
     }
   };
 
-  const resolvedOrigin = gatewayOrigin || client.baseUrl || undefined;
+  const resolvedOrigin =
+    enrollment?.gatewayOrigin || gatewayOrigin || client.baseUrl || undefined;
   const enrollCommand = enrollment
     ? buildWorkerEnrollCommand(enrollment.enrollmentToken, resolvedOrigin)
     : '';

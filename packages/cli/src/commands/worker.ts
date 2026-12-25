@@ -5,6 +5,7 @@
  */
 
 import os from 'node:os';
+import { addAbortSignal } from 'node:stream';
 import type { Argv, CommandModule } from 'yargs';
 import { delay } from '@qwen-code/qwen-code-core/utils/retry.js';
 import { getCliVersion } from '../utils/version.js';
@@ -40,6 +41,27 @@ export interface ConnectPersonalWorkerOptions {
   signal?: AbortSignal;
 }
 
+async function readEnrollmentToken(signal: AbortSignal): Promise<string> {
+  if (process.stdin.isTTY) {
+    throw new Error('Pipe the enrollment token to --token-stdin.');
+  }
+  let input = '';
+  let bytes = 0;
+  const stdin = process.stdin.setEncoding('utf8');
+  for await (const chunk of addAbortSignal(signal, stdin)) {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 4096) {
+      throw new Error('--token-stdin input exceeds 4096 bytes.');
+    }
+    input += chunk;
+  }
+  const token = input.trim();
+  if (!token) {
+    throw new Error('--token-stdin requires a non-empty enrollment token.');
+  }
+  return token;
+}
+
 function assertPairingNotCancelled(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new Error('Personal worker pairing cancelled.');
@@ -73,19 +95,16 @@ export async function connectPersonalWorker(
   let nodeId: string;
   let deviceToken: string;
   let resolvedDisplayName = displayName;
+  let pairingSecret = options.enrollmentToken?.trim();
 
   try {
-    if (options.enrollmentToken?.trim()) {
-      const enrolled = await enrollWithToken(
-        normalizedUrl,
-        options.enrollmentToken.trim(),
-        {
-          displayName,
-          clientVersion,
-          fetchImpl: options.fetchImpl,
-          signal: options.signal,
-        },
-      );
+    if (pairingSecret) {
+      const enrolled = await enrollWithToken(normalizedUrl, pairingSecret, {
+        displayName,
+        clientVersion,
+        fetchImpl: options.fetchImpl,
+        signal: options.signal,
+      });
       nodeId = enrolled.nodeId;
       deviceToken = enrolled.deviceToken;
       resolvedDisplayName = enrolled.displayName || displayName;
@@ -97,6 +116,7 @@ export async function connectPersonalWorker(
         signal: options.signal,
       });
       assertPairingNotCancelled(options.signal);
+      pairingSecret = started.deviceCode;
       const baseOrigin = new URL(normalizedUrl).origin;
       const rawVerificationPath =
         typeof started.verificationPath === 'string' &&
@@ -109,6 +129,13 @@ export async function connectPersonalWorker(
         candidateUrl.origin === baseOrigin
           ? candidateUrl.toString()
           : `${normalizedUrl}/personal-workers/pair`;
+      if (
+        pairingSecret &&
+        (verificationUrl.includes(pairingSecret) ||
+          started.userCode.includes(pairingSecret))
+      ) {
+        throw new Error('Personal worker enrollment failed.');
+      }
       onLog(`Approve this Personal Worker in your browser:`);
       onLog(`  URL:  ${verificationUrl}`);
       onLog(`  Code: ${started.userCode}`);
@@ -164,10 +191,34 @@ export async function connectPersonalWorker(
     }
   } catch (error) {
     assertPairingNotCancelled(options.signal);
+    if (pairingSecret && String(error).includes(pairingSecret)) {
+      throw new Error('Personal worker enrollment failed.');
+    }
     throw error;
   }
 
   assertPairingNotCancelled(options.signal);
+  if (typeof deviceToken !== 'string' || typeof nodeId !== 'string') {
+    throw new Error('Personal worker enrollment failed.');
+  }
+  deviceToken = deviceToken.trim();
+  const exposesCredential = (value: string) =>
+    value.includes(deviceToken) ||
+    (!!pairingSecret && value.includes(pairingSecret));
+  if (
+    !deviceToken ||
+    !nodeId.trim() ||
+    exposesCredential(nodeId) ||
+    (pairingSecret && deviceToken.includes(pairingSecret))
+  ) {
+    throw new Error('Personal worker enrollment failed.');
+  }
+  if (
+    typeof resolvedDisplayName !== 'string' ||
+    exposesCredential(resolvedDisplayName)
+  ) {
+    resolvedDisplayName = exposesCredential(displayName) ? nodeId : displayName;
+  }
   const config: PersonalWorkerConfig = {
     version: 1,
     serverUrl: normalizedUrl,
@@ -215,6 +266,12 @@ export const workerCommand: CommandModule = {
               describe:
                 'One-time enrollment token (skips interactive Device Flow)',
             })
+            .option('token-stdin', {
+              type: 'boolean',
+              describe:
+                'Read a one-time enrollment token from stdin (max 4096 bytes)',
+            })
+            .conflicts('token-stdin', 'token')
             .option('shell', {
               type: 'boolean',
               default: true,
@@ -252,11 +309,16 @@ export const workerCommand: CommandModule = {
               serverUrl: argv.server,
               roots,
               displayName: argv.name,
-              enrollmentToken: argv.token,
+              enrollmentToken: argv.tokenStdin
+                ? await readEnrollmentToken(sig.signal)
+                : argv.token,
               allowShell: argv.shell,
               allowUnsafeRoot: argv.allowUnsafeRoot,
               allowInsecureHttp: argv.allowInsecureHttp,
               configPath: argv.config,
+              onLog: argv.tokenStdin
+                ? () => process.stdout.write('Personal worker paired.\n')
+                : undefined,
               signal: sig.signal,
             });
             paired = true;

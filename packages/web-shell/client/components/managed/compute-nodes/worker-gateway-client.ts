@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isLoopbackHostname } from '../../../config/daemon';
+
 export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
 export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
 export type WorkspaceIsolationClass = 'session' | 'workspace';
@@ -68,6 +70,7 @@ export interface DeviceCodeDenyResponse {
 }
 
 export interface EnrollmentTokenResponse {
+  readonly gatewayOrigin?: string;
   readonly pairingId: string;
   readonly enrollmentToken: string;
   readonly displayName: string;
@@ -605,7 +608,32 @@ export function createWorkerGatewayClient(
     },
 
     async createEnrollmentToken(displayName, signal) {
-      return requestJson<EnrollmentTokenResponse>(
+      let gatewayOrigin: string | undefined;
+      if (options.request && !baseUrl) {
+        const status = await requestJson<{
+          workerGateway?: { enabled: boolean; publicUrl: string };
+        }>('/managed/local/ops/status', { method: 'GET', signal });
+        const gateway = status?.workerGateway;
+        const url =
+          gateway?.enabled && URL.canParse(gateway.publicUrl)
+            ? new URL(gateway.publicUrl)
+            : null;
+        if (
+          !url ||
+          (url.protocol !== 'https:' &&
+            !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) ||
+          !/^[\w.:[\]-]+$/.test(url.host) ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          url.pathname !== '/'
+        ) {
+          throw new Error('Worker gateway address unavailable');
+        }
+        gatewayOrigin = url.origin;
+      }
+      const issued = await requestJson<EnrollmentTokenResponse>(
         `${API_BASE_PATH}/enrollment-tokens`,
         {
           method: 'POST',
@@ -613,6 +641,7 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      return { ...issued, gatewayOrigin };
     },
 
     async listNodes(listOptions = {}) {

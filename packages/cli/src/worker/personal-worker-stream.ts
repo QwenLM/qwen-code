@@ -72,6 +72,7 @@ export interface StreamSessionOptions {
     | undefined
     | Promise<RuntimeTerminalEndpoint | undefined>;
   onLog: (message: string) => void;
+  onGatewayAck?: () => void;
   signal?: AbortSignal;
   welcomeTimeoutMs?: number;
   heartbeatIntervalMs?: number;
@@ -116,6 +117,8 @@ export async function runPersonalWorkerStreamSession(
     let settled = false;
     let welcomed = false;
     let awaitingHeartbeat = false;
+    let gatewayWelcomed = false;
+    let pendingGatewayAck = false;
     let welcomeTimer: ReturnType<typeof setTimeout> | undefined;
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
     const localTerminals = new Map<string, LocalTerminalBridge>();
@@ -498,7 +501,7 @@ export async function runPersonalWorkerStreamSession(
           });
           return;
         }
-        sendFrame(buildPresencePayload('heartbeat'));
+        pendingGatewayAck = sendFrame(buildPresencePayload('heartbeat'));
         if (ws.readyState === WebSocket.OPEN) {
           awaitingHeartbeat = true;
           try {
@@ -525,6 +528,15 @@ export async function runPersonalWorkerStreamSession(
       const frame = parsed as Record<string, unknown>;
       const type = typeof frame['type'] === 'string' ? frame['type'] : '';
       if (type === 'welcome') {
+        if (
+          !settled &&
+          !welcomed &&
+          frame['connectionId'] === options.connectionId &&
+          frame['nodeId'] === options.config.nodeId
+        ) {
+          gatewayWelcomed = true;
+          options.onGatewayAck?.();
+        }
         welcomed = true;
         awaitingHeartbeat = false;
         if (welcomeTimer) {
@@ -537,6 +549,10 @@ export async function runPersonalWorkerStreamSession(
         return;
       }
       if (type === 'heartbeat.ack') {
+        if (!settled && gatewayWelcomed && pendingGatewayAck) {
+          pendingGatewayAck = false;
+          options.onGatewayAck?.();
+        }
         awaitingHeartbeat = false;
         return;
       }

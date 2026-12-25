@@ -51,6 +51,23 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('worker-gateway-client', () => {
+  it.each([undefined, 'http://remote.example', 'https://gw.example/?x=1'])(
+    'does not issue a token without a trusted managed gateway origin (%s)',
+    async (publicUrl) => {
+      const request = vi.fn(async () =>
+        jsonResponse({ workerGateway: { enabled: true, publicUrl } }),
+      );
+      await expect(
+        createWorkerGatewayClient({ request }).createEnrollmentToken(),
+      ).rejects.toThrow('Worker gateway address unavailable');
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(
+        '/managed/local/ops/status',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    },
+  );
+
   it('calls device-code approve/deny and enrollment token endpoints with expected payloads and headers without exposing browser device-code start or poll', async () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {

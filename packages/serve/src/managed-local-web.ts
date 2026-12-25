@@ -12,6 +12,9 @@ import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
+import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
+import { mountManagedLocalWorkerRoutes } from './managed-local-worker-routes.js';
+import type { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
 import type { ManagedLocalWorkerGatewayStatus } from './managed-local-worker-gateway.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
@@ -60,6 +63,11 @@ export interface ManagedLocalWebOptions {
     modelId?: string;
   }>;
   localOps?: ManagedLocalOpsRuntimeContext;
+  workerManagement?: Parameters<typeof mountManagedLocalWorkerManagement>[1];
+  personalWorker?: {
+    controller: ManagedLocalPersonalWorker;
+    authorized: (req: express.Request) => boolean;
+  };
 }
 
 const MANAGED_TERMINAL_UPGRADE_PATH =
@@ -335,7 +343,17 @@ export function mountManagedLocalWeb(
         : {}),
     });
   });
+  if (options.workerManagement) {
+    mountManagedLocalWorkerManagement(app, options.workerManagement);
+  }
   if (options.dataDirectory) {
+    if (options.personalWorker) {
+      mountManagedLocalWorkerRoutes(
+        app,
+        options.dataDirectory,
+        options.personalWorker,
+      );
+    }
     mountManagedLocalAssetsBridgeRoutes(app, {
       dataDirectory: options.dataDirectory,
       tenantId: options.tenantId,
