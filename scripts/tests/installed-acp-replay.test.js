@@ -28,10 +28,13 @@ describe.skipIf(process.platform === 'win32')('installed-acp replay', () => {
   // Stands in for the installed CLI: answers ACP over stdio and asks the
   // harness's own model server for the reply, so the harness counts the
   // request and records the answer exactly as it does for a real candidate.
-  function stubAgent(stopReason, { stream = false } = {}) {
+  function stubAgent(
+    stopReason,
+    { stream = false, incrementalMemory = false } = {},
+  ) {
     const bin = join(
       root,
-      `acp-agent-${stopReason}-${stream ? 'sse' : 'json'}.mjs`,
+      `acp-agent-${stopReason}-${stream ? 'sse' : 'json'}-${incrementalMemory ? 'mem' : 'nomem'}.mjs`,
     );
     writeFileSync(
       bin,
@@ -39,20 +42,20 @@ describe.skipIf(process.platform === 'win32')('installed-acp replay', () => {
 import { createInterface } from 'node:readline';
 const send = (row) => process.stdout.write(JSON.stringify(row) + '\\n');
 const stream = ${JSON.stringify(stream)};
+const incrementalMemory = ${JSON.stringify(incrementalMemory)};
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
   if (request.method === 'session/new') {
     send({ jsonrpc: '2.0', id: request.id, result: { sessionId: 'stub' } });
   } else if (request.method === 'session/prompt') {
+    const userText = request.params.prompt.at(-1).text;
     const response = await fetch(
       process.env.OPENAI_BASE_URL + '/chat/completions',
       {
         method: 'POST',
         body: JSON.stringify({
           stream,
-          messages: [
-            { role: 'user', content: request.params.prompt.at(-1).text },
-          ],
+          messages: [{ role: 'user', content: userText }],
         }),
       },
     );
@@ -66,6 +69,36 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       const completion = await response.json();
       text = completion.choices[0].message.content;
+    }
+    if (incrementalMemory) {
+      const memResponse = await fetch(
+        process.env.OPENAI_BASE_URL + '/chat/completions',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            stream: false,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'incremental-memory-extractor. Return changes only.',
+              },
+              {
+                role: 'user',
+                content: JSON.stringify({
+                  statements: [userText],
+                  existing: [],
+                }),
+              },
+            ],
+          }),
+        },
+      );
+      const memBody = await memResponse.json();
+      const parsed = JSON.parse(memBody.choices[0].message.content);
+      if (!Array.isArray(parsed.changes)) {
+        throw new Error('Expected changes array from memory stub');
+      }
     }
     send({
       jsonrpc: '2.0',
@@ -137,5 +170,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain('did not complete');
     expect(run.rows.some((row) => row.type === 'turn')).toBe(false);
+  });
+
+  it('ignores background incremental memory extraction queries repeating the turn token', () => {
+    const run = replay('end_turn', { stream: true, incrementalMemory: true });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.rows.find((row) => row.type === 'turn')).toMatchObject({
+      turn: 1,
+      reply: 'ACK_1',
+      stopReason: 'end_turn',
+    });
+    expect(run.rows.find((row) => row.type === 'summary')).toMatchObject({
+      turns: 1,
+      unexpected: 0,
+      cancelledMemory: 0,
+    });
   });
 });

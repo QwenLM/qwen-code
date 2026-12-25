@@ -404,10 +404,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 45 is the current field
+        // exceptions would go unchecked. 44 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(45);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(44);
     }
 
     @Test
@@ -667,25 +667,6 @@ public class ManagedAgentPropertiesTest {
         assertThatThrownBy(negative::validateWorkspaceFiles)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("delta-materialize-delay");
-    }
-
-    @Test
-    public void harnessHeartbeatIntervalAcceptsZeroAndRejectsNegative() {
-        ManagedAgentProperties zero = new ManagedAgentProperties();
-        zero.getHarness().setHeartbeatInterval(java.time.Duration.ZERO);
-        assertThatCode(zero::validateWorkspaceFiles).doesNotThrowAnyException();
-
-        ManagedAgentProperties positive = new ManagedAgentProperties();
-        positive.getHarness().setHeartbeatInterval(java.time.Duration.ofSeconds(30));
-        assertThatCode(positive::validateWorkspaceFiles).doesNotThrowAnyException();
-
-        // Pull channels hard-disable the heartbeat, so nothing else reads this
-        // value; startup validation is the only place left that can refuse it.
-        ManagedAgentProperties negative = new ManagedAgentProperties();
-        negative.getHarness().setHeartbeatInterval(java.time.Duration.ofSeconds(-30));
-        assertThatThrownBy(negative::validateWorkspaceFiles)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("heartbeat-interval");
     }
 
     @Test

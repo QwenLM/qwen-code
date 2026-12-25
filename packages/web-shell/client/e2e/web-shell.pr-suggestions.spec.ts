@@ -23,7 +23,7 @@ for (const { width, lifecycle, keyboard, details } of [
     : details
       ? 'PR header details send the edited prompt and preserve the draft'
       : `PR suggestion bar fills the composer without sending at ${width}px`;
-  test(`${title} @smoke`, async ({ page }, testInfo) => {
+  test(title, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     if (lifecycle) await page.clock.install();
     const sessionId = 'pr-suggestions';
@@ -279,7 +279,7 @@ for (const { width, lifecycle, keyboard, details } of [
   });
 }
 
-test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and surfaces HTTP 409 watch errors @smoke', async ({
+test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and surfaces HTTP 409 watch errors', async ({
   browser,
 }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);
@@ -633,7 +633,7 @@ test('PR suggestion bar replaces switched drafts, splits multi-issue dropdown, r
   await expect(bar).toHaveCount(0);
 });
 
-test('stale behind PR bar keeps full number and visible reason on narrow touch viewports with Update branch @smoke', async ({
+test('stale behind PR bar keeps full number and visible reason on narrow touch viewports with Update branch', async ({
   browser,
 }, testInfo) => {
   const baseURL = String(testInfo.project.use.baseURL);

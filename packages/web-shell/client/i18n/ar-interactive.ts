@@ -4327,6 +4327,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sources.attachmentsLoadFailed': (v) =>
     `فشل تحميل الملفات المرفوعة: ${v?.['error'] ?? 'خطأ غير معروف'}`,
   'sources.openOriginal': 'فتح الأصل',
+  'sources.openSession': 'فتح الجلسة',
+  'sources.displayOnly': 'للعرض فقط',
+  'sources.details': 'تفاصيل المصدر',
   'sources.unavailable': 'لم يعد هذا المرجع متاحًا في مساحة العمل هذه.',
   'environment.attachments': 'المرفقات',
   'environment.artifacts': 'المخرجات',

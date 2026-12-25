@@ -26,7 +26,10 @@ import { INBOX_PROMPT_MAX_BYTES } from './conversation-model.js';
 import type { TriageEvent } from './triage.js';
 
 export type InboxPlaybookId = (typeof INBOX_AGENT_PLAYBOOK_IDS)[number];
-export type ManualInboxPlaybookId = Exclude<InboxPlaybookId, 'maintain_pr'>;
+export type ManualInboxPlaybookId = Exclude<
+  InboxPlaybookId,
+  'maintain_pr' | 'diagnose_pr_readonly'
+>;
 
 export type InboxActionKind =
   | 'archive_session'
@@ -87,7 +90,8 @@ const MAX_REPLY_CHARS = 64_000;
 
 export const playbookIdSchema = z.enum(INBOX_AGENT_PLAYBOOK_IDS);
 export const MANUAL_INBOX_PLAYBOOK_IDS = INBOX_AGENT_PLAYBOOK_IDS.filter(
-  (id): id is ManualInboxPlaybookId => id !== 'maintain_pr',
+  (id): id is ManualInboxPlaybookId =>
+    id !== 'maintain_pr' && id !== 'diagnose_pr_readonly',
 ) as [ManualInboxPlaybookId, ...ManualInboxPlaybookId[]];
 const manualPlaybookIdSchema = z.enum(MANUAL_INBOX_PLAYBOOK_IDS);
 

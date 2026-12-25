@@ -66,6 +66,7 @@ interface RegisterCapabilitiesRoutesDeps {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
   hostedHarness?: HostedHarnessCapabilities;
+  executionSandboxEnabled?: boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -149,6 +150,16 @@ export function registerCapabilitiesRoutes(
         codexDiagnostics:
           activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
         workspaceGeneration: activeRuntime?.generationGuard?.id,
+        scopedFiles: Boolean(
+          trusted &&
+            !deps.hostedHarness &&
+            !deps.executionSandboxEnabled &&
+            features.includes('workspace_file_write') &&
+            activeRuntime?.generationGuard?.id &&
+            activeRuntime.provenance !== 'live-conversation' &&
+            activeRuntime.routeFileSystemFactory.forFileScope &&
+            !activeRuntime.routeFileSystemFactory.sshWorkspace,
+        ),
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
@@ -202,6 +213,7 @@ export function registerCapabilitiesRoutes(
         snapshot.trusted,
         snapshot.codexDiagnostics,
         snapshot.workspaceGeneration ?? null,
+        snapshot.scopedFiles,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
@@ -292,6 +304,7 @@ export function registerCapabilitiesRoutes(
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
             : {}),
+          ...(snapshot.scopedFiles ? { scopedFiles: true } : {}),
           ...(snapshot.crossWorkspaceSessionReferences
             ? { crossWorkspaceSessionReferences: true }
             : {}),
