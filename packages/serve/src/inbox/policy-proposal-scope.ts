@@ -202,21 +202,23 @@ function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
     );
   if (playbook === 'summarize_sub_session')
     return scope.eventKind === 'sub_session_completed';
-  if (playbook === 'post_merge_worktree_cleanup')
-    return scope.eventKind === 'pr_merged_cleanup';
   if (scope.eventKind !== 'pr_attention') return false;
   switch (playbook) {
     case 'investigate_pr_ci':
-      return scope.signals.includes('failingCi');
+      return scope.signals.length === 1 && scope.signals[0] === 'failingCi';
     case 'address_pr_review':
       return (
-        scope.signals.includes('changesRequested') ||
-        scope.signals.includes('unresolvedThreads')
+        scope.signals.length === 1 &&
+        (scope.signals[0] === 'changesRequested' ||
+          scope.signals[0] === 'unresolvedThreads')
       );
     case 'resolve_pr_conflict':
-      return scope.signals.includes('conflict');
+      return scope.signals.length === 1 && scope.signals[0] === 'conflict';
     case 'maintain_pr':
-      return scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal));
+      return (
+        scope.signals.length > 0 &&
+        scope.signals.every((signal) => ACTIONABLE_SIGNALS.has(signal))
+      );
     default:
       return false;
   }

@@ -683,7 +683,7 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       'conflict',
     ]);
   });
-  it('requires re-confirmation when baseline settings change a pending replay', async () => {
+  it('rejects pending create_session acceptance when session strategy makes it unusable', async () => {
     const h = createHarness({
       initialSettings: makeSettings({
         session: {
@@ -719,12 +719,10 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       choice: 'accept' as const,
       settingsRevision: updated.revision,
     };
-    expectStatus(() => h.service.decide(proposal!.id, accept), 409);
+    expectStatus(() => h.service.decide(proposal!.id, accept), 403);
     const refreshed = h.service.get(proposal!.id);
     expect(refreshed.status).toBe('pending');
-    expect(refreshed.replaySummary.exactActionMatchCount).toBe(0);
-    const accepted = h.service.decide(proposal!.id, accept);
-    expect(accepted.proposal.replaySummary.exactActionMatchCount).toBe(0);
+    expect(refreshed.replaySummary.exactActionMatchCount).toBe(3);
   });
   it('requires re-confirmation when backfilled evidence changes a pending replay', async () => {
     const h = createHarness();
