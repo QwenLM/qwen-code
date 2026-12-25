@@ -173,6 +173,29 @@ function mapCallbackError(
   return 'provider_error';
 }
 
+const MAX_LOGGED_OAUTH_ERROR_LENGTH = 200;
+
+// Provider error parameters and thrown provider messages can contain caller
+// controlled CR/LF sequences; keep each log record on a single bounded line.
+function sanitizeLoggedOAuthError(value: string): string {
+  let sanitized = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      if (!sanitized.endsWith(' ')) {
+        sanitized += ' ';
+      }
+    } else {
+      sanitized += value[i];
+    }
+  }
+  sanitized = sanitized.trim();
+  if (sanitized.length === 0) return '(empty)';
+  return sanitized.length > MAX_LOGGED_OAUTH_ERROR_LENGTH
+    ? `${sanitized.slice(0, MAX_LOGGED_OAUTH_ERROR_LENGTH)}…`
+    : sanitized;
+}
+
 function extractCallbackCode(
   provider: ResolvedRemoteOAuthProvider,
   query: Request['query'],
@@ -449,9 +472,9 @@ export function registerRemoteOAuthPreAuthRoutes(
           runtime.alertMonitor.recordProviderError(provider.id);
         }
         options?.daemonLog?.warn?.(
-          `OAuth login initiation failed for provider "${provider.id}": ${
-            err instanceof Error ? err.message : String(err)
-          }`,
+          `OAuth login initiation failed for provider "${provider.id}": ${sanitizeLoggedOAuthError(
+            err instanceof Error ? err.message : String(err),
+          )}`,
           {
             event: 'oauth.login.failed',
             providerId: provider.id,
@@ -546,7 +569,7 @@ export function registerRemoteOAuthPreAuthRoutes(
         } else {
           runtime.alertMonitor.recordProviderError(provider.id);
           options?.daemonLog?.warn?.(
-            `OAuth callback returned error="${rawError}" for provider "${provider.id}".`,
+            `OAuth callback returned error="${sanitizeLoggedOAuthError(rawError)}" for provider "${provider.id}".`,
             {
               event: 'oauth.login.failed',
               providerId: provider.id,
@@ -655,9 +678,9 @@ export function registerRemoteOAuthPreAuthRoutes(
             runtime.alertMonitor.recordProviderError(provider.id);
           }
           options?.daemonLog?.warn?.(
-            `OAuth callback failed for provider "${provider.id}" (${errorCode}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
+            `OAuth callback failed for provider "${provider.id}" (${errorCode}): ${sanitizeLoggedOAuthError(
+              err instanceof Error ? err.message : String(err),
+            )}`,
             {
               event: 'oauth.login.failed',
               providerId: provider.id,

@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   OAUTH_ALERT_LONG_WINDOW_MS,
+  OAUTH_ALERT_MAX_RETAINED_TIMESTAMPS,
   OAUTH_ALERT_PROBE_WINDOW_MS,
   OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
   OAUTH_CALLBACK_PROBE_SPIKE_THRESHOLD,
@@ -206,5 +207,67 @@ describe('OAuthAlertMonitor', () => {
     expect(monitor.getSnapshot().alerts.map((a) => a.code)).toEqual([
       'oauth_probe_spike',
     ]);
+  });
+
+  it('pins the production window, threshold, and retention constants', () => {
+    expect(OAUTH_ALERT_LONG_WINDOW_MS).toBe(86_400_000);
+    expect(OAUTH_ALERT_PROBE_WINDOW_MS).toBe(900_000);
+    expect(OAUTH_CALLBACK_PROBE_SPIKE_THRESHOLD).toBe(5);
+    expect(OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD).toBe(20);
+    expect(OAUTH_ALERT_MAX_RETAINED_TIMESTAMPS).toBe(512);
+  });
+
+  it('keeps long-window categories after the 15m probe window and decays them after 24h', () => {
+    const start = 1_700_000_000_000;
+    let now = start;
+    const monitor = new OAuthAlertMonitor({
+      knownProviderIds: new Set(['github']),
+      now: () => now,
+    });
+
+    monitor.recordUnauthorizedAttempt('github');
+    monitor.recordProviderError('github');
+    monitor.recordSessionEvicted('github');
+    for (let i = 0; i < 5; i += 1) {
+      monitor.recordCallbackProbe();
+    }
+    for (let i = 0; i < 20; i += 1) {
+      monitor.recordAuthRejection();
+    }
+    expect(monitor.getSnapshot().alerts.map((a) => a.code)).toEqual([
+      'oauth_unauthorized_attempt',
+      'oauth_probe_spike',
+      'oauth_provider_error',
+      'oauth_session_evicted',
+    ]);
+
+    // Long-window categories must still be present after the 15m probe window.
+    now = start + 900_000 + 1;
+    expect(monitor.getSnapshot().alerts.map((a) => a.code)).toEqual([
+      'oauth_unauthorized_attempt',
+      'oauth_provider_error',
+      'oauth_session_evicted',
+    ]);
+
+    // They decay only once the 24h window elapses.
+    now = start + 86_400_000 + 1;
+    expect(monitor.getSnapshot().alerts).toEqual([]);
+  });
+
+  it('binds the default 512-timestamp cap under a flood', () => {
+    const monitor = new OAuthAlertMonitor({
+      now: () => 1_700_000_000_000,
+    });
+    for (let i = 0; i < 620; i += 1) {
+      monitor.recordAuthRejection();
+    }
+    const alerts = monitor.getSnapshot().alerts;
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      code: 'oauth_probe_spike',
+      count: 512,
+      capped: true,
+    });
+    expect(alerts[0]!.message).toContain('512+');
   });
 });

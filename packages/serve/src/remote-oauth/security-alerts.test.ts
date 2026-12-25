@@ -831,4 +831,63 @@ describe('remote OAuth security alerts and structured logging', () => {
       count: OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
     });
   });
+
+  it('sanitizes untrusted OAuth error text before logging while keeping rejected identity details host-log only', async () => {
+    const fakeProvider = await startFakeGitHubProvider({
+      subject: '999999',
+      login: 'evil\n2026-01-01T00:00:00.000Z [WARN] [DAEMON] forged\tlogin',
+    });
+    providerClose = fakeProvider.close;
+    const { app, runtime, records } = mountOAuthApp({
+      providerBaseUrl: fakeProvider.baseUrl,
+    });
+
+    // Untrusted callback error query parameter containing CR/LF and excess length.
+    const login1 = await request(app).get('/auth/oauth/login/github');
+    const tx1 = extractTxCookieAndState(login1);
+    const rawError = `bad\nforged-line\r${'x'.repeat(400)}`;
+    const cb1 = await request(app)
+      .get(
+        `/auth/oauth/callback/github?state=${tx1.state}&error=${encodeURIComponent(rawError)}`,
+      )
+      .set('Cookie', tx1.txCookie);
+    expect(cb1.status).toBe(302);
+
+    // Provider rejection message carrying a caller-controlled login with CR/LF.
+    const login2 = await request(app).get('/auth/oauth/login/github');
+    const tx2 = extractTxCookieAndState(login2);
+    const cb2 = await request(app)
+      .get(`/auth/oauth/callback/github?state=${tx2.state}&code=denied-code`)
+      .set('Cookie', tx2.txCookie);
+    expect(cb2.status).toBe(302);
+    expect(cb2.headers['location']).toContain('oauth_error=not_authorized');
+
+    const failedLogs = records.filter(
+      (r) => r.context?.['event'] === 'oauth.login.failed',
+    );
+    expect(failedLogs.length).toBeGreaterThanOrEqual(2);
+    for (const record of failedLogs) {
+      expect(record.message).not.toMatch(/[\r\n]/);
+      expect(record.message.length).toBeLessThan(400);
+    }
+    expect(failedLogs.some((r) => r.message.includes('bad forged-line'))).toBe(
+      true,
+    );
+    const identityLog = failedLogs.find((r) =>
+      r.message.includes('not_authorized'),
+    );
+    expect(identityLog?.message).toContain('evil 2026-01-01T00:00:00.000Z');
+    expect(identityLog?.message).not.toContain('forged\tlogin');
+
+    // Rejected identity details never surface in alert/session API payloads.
+    const sessionRes = await request(app)
+      .get(OAUTH_SESSION_PATH)
+      .set('Authorization', 'Bearer daemon-token');
+    expect(sessionRes.status).toBe(200);
+    expect(JSON.stringify(sessionRes.body.alerts)).not.toContain('999999');
+    expect(JSON.stringify(sessionRes.body.alerts)).not.toContain('evil');
+    expect(runtime.alertMonitor.getSnapshot().alerts[0]?.code).toBe(
+      'oauth_unauthorized_attempt',
+    );
+  });
 });

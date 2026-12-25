@@ -58,9 +58,12 @@ security feedback loops:
   behind a reverse proxy would mislead operators.
 - **No third-party PII in status or alert APIs**: Rejected external subjects,
   `unionId` values, emails, and raw user agents stay in host-side `0600`
-  `daemonLog` files and are never returned by `/daemon/status` or the OAuth
-  alert snapshot. Active OAuth session rows keep the pre-existing sanitized
-  `userAgent` label returned by `/auth/oauth/session`.
+  `daemonLog` files and are never returned by `/daemon/status`, OAuth alert
+  snapshots, or the OAuth session list's alert data. Rejected-identity details
+  (for example the provider login/subject in `not_authorized`) may appear only
+  in that host-local `0600` daemon log for allowlist troubleshooting. Active
+  OAuth session rows keep the pre-existing sanitized `userAgent` label returned
+  by `/auth/oauth/session`.
 - **No duplication of existing diagnostics**: `--rate-limit` (`rate_limit_hits`)
   and remote-access cross-origin diagnostics (`rejectedOrigins`) remain
   unchanged.
@@ -132,6 +135,10 @@ Both leave the alerts and `acknowledgedAt` unchanged.
 - When the primary HTTP/WS rejection count reaches 20 in 15 minutes, the
   runtime logs one `oauth.probe_spike` warning with `count` and `windowMs`.
   Further rejections above the threshold do not repeat the warning.
+- Untrusted callback error parameters and thrown provider error messages are
+  stripped of control characters (including CR/LF) and length-bounded before
+  interpolation into a `daemonLog.warn` message, so they cannot forge extra log
+  lines. Rejected identity details remain host-log-only (see non-goals).
 - `registerRemoteOAuthPreAuthRoutes` logs:
   - `oauth.login.succeeded` (`info`): `providerId`, `providerType`, `sessionId`, `subject`.
   - `oauth.login.cancelled` (`info`): `providerId`, `providerType`, `code: 'access_denied'`.

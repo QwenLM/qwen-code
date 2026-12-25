@@ -219,6 +219,14 @@ describe('remote OAuth WS upgrade auth-rejection counting', () => {
       fixture.credentials.recordAuthRejection({ kind: 'primary' });
     }
     expect(warn).toHaveBeenCalledTimes(1);
+    const flooded = fixture.runtime.alertMonitor.getSnapshot().alerts;
+    expect(flooded).toHaveLength(1);
+    expect(flooded[0]).toMatchObject({
+      code: 'oauth_probe_spike',
+      count: 512,
+      capped: true,
+    });
+    expect(flooded[0]!.message).toContain('512+');
     fixture.runtime.alertMonitor.acknowledge('oauth_probe_spike');
     for (let i = 0; i < 20; i++) {
       fixture.credentials.recordAuthRejection({ kind: 'primary' });
