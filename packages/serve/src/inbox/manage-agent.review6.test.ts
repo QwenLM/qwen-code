@@ -44,8 +44,6 @@ function statusError(status: number) {
 
 describe('createInboxManageAgent - sixth review regressions', () => {
   it('blocks disabling or narrowing rules that unlock creation after behind clears', async () => {
-    const h = createApplyHarness();
-    h.episodeStore.clear('ws-a');
     const behind = makePolicy({
       id: 'p-behind',
       eventKinds: ['pr_attention'],
@@ -55,48 +53,56 @@ describe('createInboxManageAgent - sixth review regressions', () => {
       allowedActions: ['defer'],
       allowedPlaybooks: [],
     });
-    const ciBehind = makePolicy({
-      id: 'p-ci-behind',
-      eventKinds: ['pr_attention'],
-      prSignals: ['failingCi', 'behind'],
-      instructions: '',
-      mode: 'automatic',
-      allowedActions: ['defer', 'create_session'],
-      allowedPlaybooks: [],
-    });
-    h.state.settings.mode = 'automatic';
-    h.state.settings.instructions = '';
-    h.state.settings.session = {
-      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
-      strategy: 'new_per_case',
-      allowCreate: true,
-      useWorktree: false,
-      archive: 'never',
-    };
-    h.state.settings.policies = [behind, ciBehind];
-    h.state.revision++;
-    await expect(
-      h.propose(
-        {
-          kind: 'proposal',
-          operation: 'disable_policy',
-          summary: 'Disable behind rule',
-          payload: { policyId: 'p-behind' },
-        },
-        'ws-a',
-      ),
-    ).rejects.toMatchObject(statusError(403));
-    await expect(
-      h.propose(
-        {
-          kind: 'proposal',
-          operation: 'upsert_policy',
-          summary: 'Disable behind rule via upsert',
-          payload: { policy: { ...behind, enabled: false } },
-        },
-        'ws-a',
-      ),
-    ).rejects.toMatchObject(statusError(403));
+    for (const signal of [
+      'failingCi',
+      'changesRequested',
+      'unresolvedThreads',
+    ] as const) {
+      const h = createApplyHarness();
+      h.episodeStore.clear('ws-a');
+      const overlapping = makePolicy({
+        id: 'p-overlap',
+        eventKinds: ['pr_attention'],
+        prSignals: [signal, 'behind'],
+        instructions: '',
+        mode: 'automatic',
+        allowedActions: ['defer', 'create_session'],
+        allowedPlaybooks: [],
+      });
+      h.state.settings.mode = 'automatic';
+      h.state.settings.instructions = '';
+      h.state.settings.session = {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        strategy: 'new_per_case',
+        allowCreate: true,
+        useWorktree: false,
+        archive: 'never',
+      };
+      h.state.settings.policies = [behind, overlapping];
+      h.state.revision++;
+      await expect(
+        h.propose(
+          {
+            kind: 'proposal',
+            operation: 'disable_policy',
+            summary: 'Disable behind rule',
+            payload: { policyId: 'p-behind' },
+          },
+          'ws-a',
+        ),
+      ).rejects.toMatchObject(statusError(403));
+      await expect(
+        h.propose(
+          {
+            kind: 'proposal',
+            operation: 'upsert_policy',
+            summary: 'Disable behind rule via upsert',
+            payload: { policy: { ...behind, enabled: false } },
+          },
+          'ws-a',
+        ),
+      ).rejects.toMatchObject(statusError(403));
+    }
 
     const hr = createApplyHarness();
     hr.episodeStore.clear('ws-a');

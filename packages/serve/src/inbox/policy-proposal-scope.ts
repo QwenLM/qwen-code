@@ -207,10 +207,18 @@ function prScopeVariants(
   const earliest = PRIMARY_PR_SIGNAL_ORDER.find((signal) =>
     signals.includes(signal),
   );
-  if (earliest && earliest !== 'behind') {
-    add([earliest]);
-    if (signals.includes('behind'))
-      add(signals.filter((signal) => signal !== 'behind'));
+  if (earliest && earliest !== 'behind') add([earliest]);
+  if (signals.includes('behind')) {
+    const cleared: readonly InboxAgentPrSignal[] = signals.filter(
+      (signal) => signal !== 'behind',
+    );
+    if (cleared.length) {
+      add(cleared);
+      const clearedEarliest = PRIMARY_PR_SIGNAL_ORDER.find((signal) =>
+        cleared.includes(signal),
+      );
+      if (clearedEarliest) add([clearedEarliest]);
+    }
   }
   return variants.map((refreshSignals) => ({
     eventKind: 'pr_attention' as const,
