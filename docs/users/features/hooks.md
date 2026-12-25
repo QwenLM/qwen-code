@@ -172,7 +172,7 @@ When `args` is set, the hook runs in exec form: `command` is the executable, loo
 
 In exec form, `${QWEN_PROJECT_DIR}`, `${CLAUDE_PROJECT_DIR}` and `${GEMINI_PROJECT_DIR}` in `command` and in each element of `args` are replaced with the current project directory as plain text, even when Qwen Code inherited the same variables from another process. A path with spaces needs no quoting. Settings still resolve other `${VAR}` and `$VAR` references from the startup environment or the user-level `.env` file. The project directory variables are exported to the hook's environment in both forms.
 
-For an exec hook in `settings.json` or inline in `qwen-extension.json`, double the dollar sign before an environment variable to keep its name literal in `command` or `args`. For example, `"command": "/opt/$$HOME/tool"` runs `/opt/$HOME/tool` even when `HOME` is set. Likewise, `$${HOME}` passes the literal text `${HOME}`. This escape applies only to environment expansion. Project and plugin directory placeholders still resolve separately. Shell hooks keep their existing syntax.
+For an exec hook in `settings.json` or inline in `qwen-extension.json`, double the dollar sign before an environment variable to keep its name literal in `command` or `args`. For example, `"command": "/opt/$$HOME/tool"` runs `/opt/$HOME/tool` even when `HOME` is set. Likewise, `$${HOME}` passes the literal text `${HOME}`. This escape applies only to environment expansion. Project and plugin directory placeholders still resolve separately. Reserved session, internal-secret, and project-directory placeholders do not use this escape. Shell hooks keep their existing syntax.
 
 To keep shell execution for an existing hook that uses `args: []`, remove the `args` field.
 

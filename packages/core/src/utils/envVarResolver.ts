@@ -39,6 +39,9 @@ export interface ResolveEnvVarsOptions {
  * @param value - The string that may contain environment variable placeholders
  * @param customEnv - Variables consulted before `process.env`
  * @param options - Whether `process.env` is consulted at all
+ * @param execHook - Enables exec-hook semantics: `$$NAME` / `$${NAME}`
+ * collapse to literal `$NAME` / `${NAME}`, and project-directory placeholders
+ * are left for the executor
  * @returns The string with environment variables resolved
  *
  * @example
