@@ -1493,6 +1493,13 @@ export class SwarmManager {
 
       if (!mapped) return;
       void this.transitionWorkerState(member.name, mapped);
+      if (mapped === 'stopped') {
+        // A terminal agent runs no further round and rejects switchModel; drop
+        // it so the next wake or switch revives from the transcript instead.
+        this.activeWorkers.delete(member.name);
+        agent.setOnTurnSettled(null);
+        runtime.cleanup();
+      }
     });
   }
 
