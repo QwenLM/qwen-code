@@ -126,7 +126,7 @@ public class WorkspaceCreationStore {
                         if (existing == null) {
                             Path root = localDirectories.root(project);
                             String relative = new WorkspaceSelection("workspace-" + receiptKey,
-                                    root.relativize(project).toString()).cwdRelative();
+                                    root.equals(project) ? "." : root.relativize(project).toString()).cwdRelative();
                             details = new Details("workspace-" + receiptKey, WorkspaceCreationRoots.IMPORTED_PREFIX + receiptKey, name,
                                     UUID.randomUUID().toString(), null, null, relative,
                                     guard.identity(root));

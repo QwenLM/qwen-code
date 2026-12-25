@@ -413,6 +413,20 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void importsPlainDirectoryBesidePrivateStateWithoutRegisteringItsParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path project = Files.createDirectory(temp.resolve("Work")).toRealPath();
+        var created = importProject(project, "work");
+        String storage = storage(created.workspaceId());
+        assertThat(created.defaultCwdRelative()).isEqualTo(".");
+        assertThat(new WorkspaceCreationRoots(jdbc, properties).resolve("tenant", storage, false)).isEqualTo(project);
+        guard.verify(new ContextBinding("tenant", created.workspaceId(), 1, storage, ".", "config", 1));
+        assertThat(importProject(project, "work")).isEqualTo(created);
+        assertThatThrownBy(() -> importProject(project.getParent(), "parent"))
+                .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+    }
+
+    @Test
     void importsASecondProjectWithoutRegisteringHeldParentAgain() throws Exception {
         Path first = localProject("first");
         Path second = localProject("second");
