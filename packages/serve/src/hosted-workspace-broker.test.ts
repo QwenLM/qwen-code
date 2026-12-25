@@ -633,6 +633,7 @@ it('reserves a Tool v3 original under the logical turn id and the mapped Runtime
     `sha256:${'a'.repeat(64)}`,
     'publication',
     'arun_x:input',
+    new AbortController().signal,
   );
   expect(requests).toHaveLength(1);
   // The publication store compares the persisted execution's turn id
