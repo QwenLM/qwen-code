@@ -6,10 +6,10 @@
 
 import {
   getSessionIdentity,
-  isLiveVoiceCard,
   type OverviewDisplayRow,
   type SessionCard,
 } from './overview-model';
+import { canEmbedCardInSidePane } from '../side-session/side-pane-shared';
 
 export const OVERVIEW_SIDE_PANEL_STORAGE_KEY =
   'qwen-web-shell-session-overview-side-panel';
@@ -24,6 +24,7 @@ export const OVERVIEW_MIN_SPLIT_RATIO = 0.3;
 export const OVERVIEW_MAX_SPLIT_RATIO = 0.65;
 export const OVERVIEW_COMPACT_COLUMN_VISIBILITY: Record<string, boolean> = {
   status: false,
+  model: false,
   updatedAt: false,
   actions: false,
 };
@@ -107,9 +108,7 @@ export function writeOverviewSplitRatio(ratio: number): void {
 export function canOpenCardInSidePane(
   card: Pick<SessionCard, 'sourceType' | 'sourceId' | 'worktree'>,
 ): boolean {
-  if (isLiveVoiceCard(card)) return false;
-  if (card.worktree?.worktreeRemoved !== undefined) return false;
-  return true;
+  return canEmbedCardInSidePane(card).ok;
 }
 
 export interface OverviewSideSessionQueueAnchor {

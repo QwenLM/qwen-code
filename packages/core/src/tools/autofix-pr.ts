@@ -122,6 +122,7 @@ export interface AutofixPrParams {
   again?: boolean;
   attempt?: string;
   snapshot_round?: string;
+  adopt?: boolean;
 }
 
 type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
@@ -140,7 +141,7 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   ],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
-  push: ['task', 'snapshot_round'],
+  push: ['task', 'snapshot_round', 'adopt'],
   sync: ['discard', 'task'],
   reply: ['plan', 'plan_data', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
@@ -150,6 +151,7 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
     'plan_data',
     'task',
     'snapshot_round',
+    'adopt',
     'skip_push',
     'discard',
     'no_post',
@@ -191,6 +193,7 @@ const BOOLEAN_OPTIONS = new Set<OptionName>([
   'no_reply',
   'instructions',
   'again',
+  'adopt',
 ]);
 
 const INTEGER_OPTIONS = new Set<OptionName>(['lines', 'every']);
@@ -353,6 +356,16 @@ export function validateAutofixPrParams(
   ) {
     return '"discard" needs "skip_push" on "round-finish".';
   }
+  if (
+    command === 'round-finish' &&
+    params.adopt === true &&
+    params.skip_push === true
+  ) {
+    return '"adopt" cannot be combined with "skip_push" on "round-finish".';
+  }
+  if (params.adopt === true && params.snapshot_round === undefined) {
+    return '"adopt" needs "snapshot_round".';
+  }
   return null;
 }
 
@@ -412,6 +425,7 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   flag('no-resolve', params.no_resolve);
   flag('instructions', params.instructions);
   flag('again', params.again);
+  flag('adopt', params.adopt);
   return args;
 }
 
@@ -1028,8 +1042,22 @@ class AutofixPrInvocation extends BaseToolInvocation<
             pr: p.pr,
             task: p.task,
             snapshot_round: p.snapshot_round,
+            adopt: p.adopt,
           },
         );
+        // When `snapshot_round` is set, `round-finish` auto-escalates to
+        // `push --adopt` if `sync` reports `alreadyOnRemote: true`, so match
+        // the `--adopt` shell variant too (as `round-begin` does for
+        // `sync --discard`).
+        if (p.adopt !== true && p.snapshot_round !== undefined) {
+          inner.push({
+            command: 'push',
+            pr: p.pr,
+            task: p.task,
+            snapshot_round: p.snapshot_round,
+            adopt: true,
+          });
+        }
       } else if (p.discard === true) {
         inner.push({
           command: 'sync',
@@ -2187,6 +2215,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'string',
             description:
               'push / round-finish --snapshot-round (the roundId from the initiating snapshot, round-begin, or fix-end).',
+          },
+          adopt: {
+            type: 'boolean',
+            description:
+              'push / round-finish --adopt (fail-closed adoption of a commit already pushed to the PR outside autofix-pr; requires snapshot_round).',
           },
         },
         required: ['command'],

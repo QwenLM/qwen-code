@@ -120,7 +120,7 @@ export function parseGitConfigHooksPath(
       ) {
         return { kind: 'fallback' };
       }
-      parsed = rawValue.slice(1, closingQuote).trim();
+      parsed = rawValue.slice(1, closingQuote);
     } else {
       const commentIdx = rawValue.search(/[#;]/);
       parsed = (
@@ -194,27 +194,27 @@ async function resolveWorktreeGitDirsFast(
  */
 export async function readLocalGitHooksPathFast(
   worktreePath: string,
-): Promise<{ value: string | null; commonDir: string | null }> {
+): Promise<string | null> {
   const dirs = await resolveWorktreeGitDirsFast(worktreePath);
   if (!dirs) {
-    return { value: null, commonDir: null };
+    return null;
   }
   try {
     const configPath = path.join(dirs.commonDir, 'config');
     const stat = await fs.stat(configPath);
     if (!stat.isFile() || stat.size > LOCAL_GIT_CONFIG_FAST_MAX_BYTES) {
-      return { value: null, commonDir: dirs.commonDir };
+      return null;
     }
     const content = await fs.readFile(configPath, 'utf8');
     const parsed = parseGitConfigHooksPath(content);
     if (parsed.kind === 'found') {
-      return { value: parsed.value, commonDir: dirs.commonDir };
+      return parsed.value;
     }
     if (parsed.kind === 'unset') {
-      return { value: '', commonDir: dirs.commonDir };
+      return '';
     }
-    return { value: null, commonDir: dirs.commonDir };
+    return null;
   } catch {
-    return { value: null, commonDir: dirs.commonDir };
+    return null;
   }
 }

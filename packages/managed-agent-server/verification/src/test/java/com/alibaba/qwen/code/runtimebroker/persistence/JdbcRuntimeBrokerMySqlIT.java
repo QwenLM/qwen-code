@@ -52,9 +52,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JdbcRuntimeBrokerMySqlIT {
     @Test
+    void fencesDetachAcrossBrokerReplicas() throws Exception {
+        inIsolatedSchema("mount_replicas_", source -> {
+            var fixture = new RuntimeObservationPullerTest();
+            try {
+                fixture.setUp(source);
+                fixture.detachCannotStopOrHandBackTheSuccessorAcrossBrokers();
+            } finally {
+                fixture.tearDown();
+            }
+        });
+    }
+
+    @Test
     void externalFileHistoryReachesTheOriginalRuntimeAcrossBrokerReplicas() throws Exception {
         inIsolatedSchema("broker_file_history_",
                 RuntimeBrokerHttpControllerTest::verifyExternalFileHistoryAcrossBrokerReplicas);
+    }
+
+    @Test
+    void aHookRefusedDuringAnotherRecoveryNeverReachesTheWorker() throws Exception {
+        for (boolean warmUp : List.of(false, true)) {
+            inIsolatedSchema("broker_hook_recovery_", source ->
+                    RuntimeBrokerHttpControllerTest.verifyHooksDuringRecoveryAcrossBrokerReplicas(source, warmUp));
+        }
     }
 
     @Test

@@ -15,15 +15,18 @@ import {
   type WebShellSettingsOptions,
 } from '../settings';
 import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
+import { hasManagedAppMarker } from '../utils/managed-app-marker';
 
 export function resolveSettingsCrossLinkGates({
   settingsAvailable,
   managedMode,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
+  managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
 }): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
@@ -34,8 +37,44 @@ export function resolveSettingsCrossLinkGates({
       settingsAvailable &&
       footerAllowed('settings') &&
       isItemVisible('builtin:local-control', settingsPresentation),
-    canOpenDaemonStatus: !managedMode && footerAllowed('daemonStatus'),
+    canOpenDaemonStatus:
+      (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
   };
+}
+
+export function reloadModelCatalogs(args: {
+  includeSettings: boolean;
+  includeSecondary: boolean;
+  reloadModelConfigurations: () => Promise<unknown>;
+  reloadProviders: () => Promise<unknown>;
+  reloadWorkspaceSettings: () => Promise<unknown>;
+  reloadSecondaryModelConfigurations: () => Promise<unknown>;
+  reloadSecondaryProviders: () => Promise<unknown>;
+  reloadSecondarySettings?: () => Promise<unknown>;
+  bumpCatalogVersion: () => void;
+}) {
+  const tasks: Array<Promise<unknown>> = [
+    args.reloadModelConfigurations(),
+    args.reloadProviders(),
+    ...(args.includeSettings ? [args.reloadWorkspaceSettings()] : []),
+    ...(args.includeSecondary
+      ? [
+          args.reloadSecondaryModelConfigurations(),
+          args.reloadSecondaryProviders(),
+          ...(args.reloadSecondarySettings
+            ? [args.reloadSecondarySettings()]
+            : []),
+        ]
+      : []),
+  ];
+  args.bumpCatalogVersion();
+  return Promise.allSettled(
+    tasks.map((task) =>
+      task.catch((err: unknown) => {
+        console.warn('[web-shell] failed to reload model catalogs', err);
+      }),
+    ),
+  );
 }
 
 export interface SettingsNavigationSyncController {
@@ -74,7 +113,7 @@ export function dispatchSettingsSubDialog(
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
     setModelDialogMode: (
-      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+      mode: 'advisor' | 'compaction' | 'video' | 'image' | 'fast' | 'vision',
     ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
@@ -92,7 +131,7 @@ export function dispatchSettingsSubDialog(
   if (key !== 'voiceModel') {
     deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
   }
-  if (key === 'advisorModel' || key === 'imageModel') {
+  if (key === 'advisorModel' || key === 'imageModel' || key === 'videoModel') {
     if (key === 'advisorModel') {
       // Advisor is user-only, so it always reads the session catalogs and must
       // refresh them even when a Settings workspace is selected.
@@ -100,7 +139,13 @@ export function dispatchSettingsSubDialog(
       void deps.reloadProviders();
     }
     deps.setModelSettingScope(scope);
-    deps.setModelDialogMode(key === 'advisorModel' ? 'advisor' : 'image');
+    deps.setModelDialogMode(
+      key === 'advisorModel'
+        ? 'advisor'
+        : key === 'videoModel'
+          ? 'video'
+          : 'image',
+    );
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
@@ -217,6 +262,11 @@ export function useSettingsPanelNavigation({
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenModelSettings = useCallback(() => {
+    setSettingsInitialCategory('Model');
+    openPanel('settings', { category: 'Model' });
+  }, [openPanel]);
+
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
@@ -232,6 +282,7 @@ export function useSettingsPanelNavigation({
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
     handleOpenDaemonStatus,
   };
 }

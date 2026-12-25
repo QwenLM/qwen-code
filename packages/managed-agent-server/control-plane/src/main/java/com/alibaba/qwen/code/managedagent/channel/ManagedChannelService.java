@@ -539,9 +539,8 @@ public class ManagedChannelService {
         if (!enabled) {
             return;
         }
-        long before = clock.get() - claimLease.toMillis();
-        for (ChannelClaim claim : instances.findExpiredClaims(before,
-                RECONCILE_LIMIT)) {
+        for (ChannelClaim claim : instances.findExpiredClaims(
+                claimLease.toMillis(), RECONCILE_LIMIT)) {
             try {
                 deliverSpan("reconcile", claim.tenantId(), claim.channelId(),
                         claim.deliveryId(), claim.sessionId()).root()

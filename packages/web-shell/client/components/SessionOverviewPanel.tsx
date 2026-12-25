@@ -87,7 +87,8 @@ import {
 import { ErrorBoundary } from './ErrorBoundary';
 import {
   BindSessionPrDialog,
-  type BindSessionPrPayload,
+  SESSION_PR_UNBIND_FEATURE,
+  useSessionPrBindController,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
@@ -130,7 +131,7 @@ import {
   isCurrentSession,
   isLiveVoiceCard,
   isStackBlockingCard,
-  matchesOverviewFilter,
+  matchesOverviewFilters,
   openSessionContext,
   readOverviewGroupingPreference,
   writeOverviewGroupingPreference,
@@ -149,7 +150,10 @@ import {
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
 import { OverviewStackBadge } from './overview/OverviewStackBadge';
-import { OverviewWithSideSession } from './overview/OverviewSplitShell';
+import {
+  overviewViewport,
+  OverviewWithSideSession,
+} from './overview/OverviewSplitShell';
 import {
   OVERVIEW_COMPACT_COLUMN_VISIBILITY,
   OVERVIEW_FULL_COLUMN_VISIBILITY,
@@ -180,6 +184,10 @@ import {
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import {
+  OverviewPrSubFilterBar,
+  useOverviewPrSubFilter,
+} from './overview/OverviewPrSubFilterBar';
 import { OverviewDesktopToolbar } from './overview/OverviewDesktopToolbar';
 import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
 import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
@@ -215,7 +223,10 @@ import {
   SubSessionsOverview,
   type SubSessionOpenTarget,
 } from './overview/SubSessionsOverview';
+import { SessionSupervisor } from './overview/SessionSupervisor';
 import styles from './SessionOverviewPanel.module.css';
+
+const overviewViews = ['sessions', 'subSessions', 'supervisor'] as const;
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
 
@@ -332,6 +343,8 @@ function SessionOverviewPanelInner({
     connection.capabilities?.features?.includes('session_archive') ?? false;
   const sessionPrCapabilityFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
+  const sessionPrUnbindEnabled =
+    sessionPrCapabilityFeatures?.includes(SESSION_PR_UNBIND_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -643,9 +656,11 @@ function SessionOverviewPanelInner({
     useState<SessionOverviewFilter>('all');
   const [triageFilter, setTriageFilter] = useState<TriageFilter | null>(null);
   const [sorting, setSorting] = useState<SortingState>([]);
-  const [overviewViewState, setOverviewViewState] = useState<
-    'sessions' | 'subSessions'
-  >('sessions');
+  const [overviewViewState, setOverviewViewState] =
+    useState<(typeof overviewViews)[number]>('sessions');
+  const [pendingTabFocus, setPendingTabFocus] = useState<
+    (typeof overviewViews)[number] | null
+  >(null);
   const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
   const [grouping, setGrouping] = useState<OverviewGrouping>(() =>
     readOverviewGroupingPreference(),
@@ -683,8 +698,6 @@ function SessionOverviewPanelInner({
     mutation: OverviewControlMutation;
     cards: SessionCard[];
   } | null>(null);
-  const [bindPrTarget, setBindPrTarget] = useState<SessionCard | null>(null);
-  const [bindPrError, setBindPrError] = useState<string | undefined>();
   const [batchBusy, setBatchBusy] = useState(false);
   const [footerSticky, setFooterSticky] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -823,6 +836,13 @@ function SessionOverviewPanelInner({
   useEffect(() => {
     if (managed.providerFilter === 'managed') setOverviewViewState('sessions');
   }, [managed.providerFilter]);
+  useEffect(() => {
+    if (!pendingTabFocus) return;
+    document
+      .getElementById(`sessions-overview-tab-${pendingTabFocus}`)
+      ?.focus();
+    setPendingTabFocus(null);
+  }, [pendingTabFocus, overviewView]);
   const activeCardsView =
     effectiveViewMode === 'cards' && overviewView === 'sessions';
   // Status filter pills only render in the Sessions list view; while cards
@@ -833,15 +853,20 @@ function SessionOverviewPanelInner({
     () => deriveOverviewTriage(stackScopedCards),
     [stackScopedCards],
   );
+  const prSub = useOverviewPrSubFilter(
+    stackScopedCards,
+    statusFilter,
+    triageFilter,
+  );
   const filteredCards = useMemo(() => {
     let list = stackScopedCards.filter((card) =>
-      matchesOverviewFilter(card, statusFilter),
+      matchesOverviewFilters(card, statusFilter, prSub.value),
     );
     if (triageFilter === null) return list;
     list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
     if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
     return list;
-  }, [stackScopedCards, statusFilter, triageFilter, sorting]);
+  }, [stackScopedCards, statusFilter, prSub.value, triageFilter, sorting]);
   const handleGroupByParentChange = useCallback((enabled: boolean) => {
     setGrouping((prev) => {
       const next: OverviewGrouping = enabled
@@ -871,11 +896,15 @@ function SessionOverviewPanelInner({
   }, []);
   const handleStatusFilterChange = (next: SessionOverviewFilter) => {
     setStatusFilter(next);
+    prSub.reset();
     setTriageFilter(null);
   };
   const handleTriageFilterChange = (next: TriageFilter | null) => {
     setTriageFilter(next);
-    if (next !== null) setStatusFilter('all');
+    if (next !== null) {
+      setStatusFilter('all');
+      prSub.reset();
+    }
   };
   useLayoutEffect(() => {
     if (!isNarrowOverview || !localSessionsView) {
@@ -1471,7 +1500,8 @@ function SessionOverviewPanelInner({
   const openSession = useCallback(
     (card: SessionCard) => {
       if (card.worktree?.worktreeRemoved === undefined) {
-        const hostScrollTop = panelRef.current?.parentElement?.scrollTop ?? 0;
+        const hostScrollTop =
+          overviewViewport(panelRef.current)?.scrollTop ?? 0;
         if (tryOpenInSidePane(card, hostScrollTop)) {
           return;
         }
@@ -1613,78 +1643,50 @@ function SessionOverviewPanelInner({
     workspace.client,
   ]);
 
-  const startBindPr = useCallback((card: SessionCard) => {
-    setActionError(null);
-    setBindPrError(undefined);
-    setBindPrTarget(card);
-  }, []);
-
-  // Supplementary PR registration — mirrors saveRename's workspace routing
-  // (current session → own session actions; other sessions → the owning
-  // workspace's metadata route; cwd-less cards → the global route). Standalone
-  // cards are excluded by the button gate (openSessionContext), not by
-  // canRenameCard — which is true for them — since their metadata route only
-  // accepts displayName.
-  const bindPrTargetRef = useRef(bindPrTarget);
-  bindPrTargetRef.current = bindPrTarget;
-  const submitBindPr = useCallback(
-    (pr: BindSessionPrPayload) => {
-      const card = bindPrTarget;
-      if (!card || batchBusy) return;
-      const ownerCwd = card.workspaceCwd || primaryCwd;
-      void runBusy(card, async () => {
-        setBindPrError(undefined);
-        try {
-          if (isCurrentCard(card)) {
-            await actions.bindSessionPr(pr);
-          } else if (card.workspaceCwd) {
-            await workspace.client
-              .workspaceByCwd(card.workspaceCwd)
-              .updateSessionMetadata(card.sessionId, { pr });
-          } else {
-            await workspace.client.updateSessionMetadata(card.sessionId, {
-              pr,
-            });
-          }
-          // A late completion must not close a dialog the user has since
-          // opened for another card.
-          if (bindPrTargetRef.current === card) {
-            setBindPrTarget(null);
-          }
-          if (ownerCwd) {
-            sessionCatalogController.refreshWorkspace(ownerCwd);
-          }
-          await reloadData();
-        } catch (err) {
-          if (ownerCwd) {
-            sessionCatalogController.refreshWorkspace(ownerCwd);
-          }
-          const message =
-            err instanceof Error
-              ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
-              : t('sessionsOverview.bindPrFailed');
-          // Surface the failure on the still-open dialog, or on the panel's
-          // error row if the user already dismissed it.
-          if (bindPrTargetRef.current === card) {
-            setBindPrError(message);
-          } else {
-            setActionError(message);
-          }
-        }
-      });
+  const getCardWorkspaceCwd = useCallback(
+    (card: SessionCard) => card.workspaceCwd,
+    [],
+  );
+  const onBindPrSuccessRefresh = useCallback(
+    async (workspaceCwd?: string) => {
+      const ownerCwd = workspaceCwd || primaryCwd;
+      if (ownerCwd) sessionCatalogController.refreshWorkspace(ownerCwd);
+      await reloadData();
     },
-    [
-      actions,
-      batchBusy,
-      bindPrTarget,
-      isCurrentCard,
-      primaryCwd,
-      reloadData,
-      runBusy,
-      sessionCatalogController,
-      t,
-      workspace.client,
-    ],
+    [primaryCwd, reloadData, sessionCatalogController],
+  );
+  const onBindPrErrorRefresh = useCallback(
+    (workspaceCwd?: string) => {
+      const ownerCwd = workspaceCwd || primaryCwd;
+      if (ownerCwd) sessionCatalogController.refreshWorkspace(ownerCwd);
+    },
+    [primaryCwd, sessionCatalogController],
+  );
+  const wrapBindPrMutation = useCallback(
+    (card: SessionCard, run: () => Promise<void>) => {
+      void runBusy(card, run);
+    },
+    [runBusy],
+  );
+  const bindPrController = useSessionPrBindController<SessionCard>({
+    isCurrentSession: isCurrentCard,
+    getWorkspaceCwd: getCardWorkspaceCwd,
+    client: workspace.client,
+    actions,
+    canMutate: !batchBusy,
+    wrapMutation: wrapBindPrMutation,
+    onSuccessRefresh: onBindPrSuccessRefresh,
+    onErrorRefresh: onBindPrErrorRefresh,
+    onSupersededError: setActionError,
+    t,
+  });
+  const openBindPr = bindPrController.open;
+  const startBindPr = useCallback(
+    (card: SessionCard) => {
+      setActionError(null);
+      openBindPr(card);
+    },
+    [openBindPr],
   );
 
   const editingNameRef = useRef(editingName);
@@ -2365,6 +2367,9 @@ function SessionOverviewPanelInner({
                 <SessionPrBadge
                   prs={card.prs ?? []}
                   sessionId={card.sessionId}
+                  workspaceCwd={
+                    openSessionContext(card) ? undefined : card.workspaceCwd
+                  }
                 />
               </div>
               {modelEnabled && row.original.groupMembers && (
@@ -2962,23 +2967,34 @@ function SessionOverviewPanelInner({
     !features?.includes('session_set_model') ||
     typeof workspace.client.setSessionModel !== 'function';
   const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
-  const modelSwitchControls = modelEnabled ? (
-    <OverviewModelControls
-      {...modelControls}
-      rows={modelRowValues}
-      selected={selectedCards.map((card) => {
-        const row = modelRows.get(getSessionIdentity(card))!;
-        if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
-          return { card, status: 'unsupported' as const, routes: [] };
+  const modelSwitchControls =
+    modelEnabled || (!managedOnly && selectedCards.length > 0) ? (
+      <OverviewModelControls
+        {...modelControls}
+        rows={modelRowValues}
+        selected={selectedCards.map((card) => {
+          const row = modelRows.get(getSessionIdentity(card)) ?? {
+            card,
+            status: 'ready' as const,
+            routes: [],
+          };
+          if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
+            return { card, status: 'unsupported' as const, routes: [] };
+          }
+          return cardHasLiveWork(card) && row.status === 'ready'
+            ? { ...row, status: 'busy' as const }
+            : row;
+        })}
+        disabled={modelControlsDisabled}
+        modelsEnabled={modelEnabled}
+        prBatchDisabled={batchBusy || !available}
+        switchOnly={isNarrowOverview}
+        isManagedOnly={managedOnly}
+        isRestrictedCard={(c) =>
+          isAmbiguousLiveCard(c) || !canControlOwnerWorkspace(c)
         }
-        return cardHasLiveWork(card) && row.status === 'ready'
-          ? { ...row, status: 'busy' as const }
-          : row;
-      })}
-      disabled={modelControlsDisabled}
-      switchOnly={isNarrowOverview}
-    />
-  ) : null;
+      />
+    ) : null;
 
   const handleOverviewTabKeyDown = (event: {
     key: string;
@@ -2994,20 +3010,18 @@ function SessionOverviewPanelInner({
       return;
     }
     event.preventDefault();
+    const count = overviewViews.length;
+    const delta = event.key === 'ArrowLeft' ? -1 : 1;
     const next =
-      event.key === 'Home'
-        ? 'sessions'
-        : event.key === 'End'
-          ? 'subSessions'
-          : overviewView === 'sessions'
-            ? 'subSessions'
-            : 'sessions';
+      overviewViews[
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? count - 1
+            : (overviewViews.indexOf(overviewView) + delta + count) % count
+      ]!;
     setOverviewViewState(next);
-    event.currentTarget.parentElement
-      ?.querySelector<HTMLButtonElement>(
-        `[data-web-shell-overview-view="${next}"]`,
-      )
-      ?.focus();
+    setPendingTabFocus(next);
   };
 
   const overviewContent = (
@@ -3146,36 +3160,27 @@ function SessionOverviewPanelInner({
             aria-label={t('sessionsOverview.view.switchLabel')}
             data-web-shell-overview-view-switch
           >
-            <Button
-              id="sessions-overview-tab-sessions"
-              type="button"
-              role="tab"
-              size="sm"
-              variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
-              aria-selected={overviewView === 'sessions'}
-              aria-controls="sessions-overview-panel"
-              tabIndex={overviewView === 'sessions' ? 0 : -1}
-              data-web-shell-overview-view="sessions"
-              onKeyDown={handleOverviewTabKeyDown}
-              onClick={() => setOverviewViewState('sessions')}
-            >
-              {t('sessionsOverview.view.sessions')}
-            </Button>
-            <Button
-              id="sessions-overview-tab-subSessions"
-              type="button"
-              role="tab"
-              size="sm"
-              variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
-              aria-selected={overviewView === 'subSessions'}
-              aria-controls="sessions-overview-panel"
-              tabIndex={overviewView === 'subSessions' ? 0 : -1}
-              data-web-shell-overview-view="subSessions"
-              onKeyDown={handleOverviewTabKeyDown}
-              onClick={() => setOverviewViewState('subSessions')}
-            >
-              {t('sessionsOverview.view.subSessions')}
-            </Button>
+            {overviewViews.map((view) => (
+              <Button
+                key={view}
+                id={`sessions-overview-tab-${view}`}
+                type="button"
+                role="tab"
+                size="sm"
+                variant={overviewView === view ? 'secondary' : 'ghost'}
+                aria-selected={overviewView === view}
+                aria-controls="sessions-overview-panel"
+                tabIndex={overviewView === view ? 0 : -1}
+                data-web-shell-overview-view={view}
+                onKeyDown={handleOverviewTabKeyDown}
+                onClick={() => {
+                  setOverviewViewState(view);
+                  setPendingTabFocus(view);
+                }}
+              >
+                {t(`sessionsOverview.view.${view}`)}
+              </Button>
+            ))}
           </div>
           {!isNarrowOverview && sideSession.supported && (
             <OverviewSidePanelToggle
@@ -3193,6 +3198,7 @@ function SessionOverviewPanelInner({
             statusFilter={statusFilter}
             onStatusFilterChange={handleStatusFilterChange}
             filterCounts={filterCounts}
+            prSub={prSub}
             groupByParent={groupByParent}
             onGroupByParentChange={toggleGroupByParent}
             groupByStack={groupByStack}
@@ -3207,6 +3213,15 @@ function SessionOverviewPanelInner({
             }
           />
         )}
+      <OverviewPrSubFilterBar
+        visible={
+          isNarrowOverview &&
+          localSessionsView &&
+          effectiveViewMode === 'list' &&
+          (statusFilter === 'prAttention' || prSub.value !== 'all')
+        }
+        state={prSub}
+      />
 
       {popupBlocked && (
         <div className={styles.notice} role="alert">
@@ -3237,13 +3252,26 @@ function SessionOverviewPanelInner({
         role="tabpanel"
         aria-labelledby={
           managed.providerFilter !== 'managed'
-            ? overviewView === 'subSessions'
-              ? 'sessions-overview-tab-subSessions'
-              : 'sessions-overview-tab-sessions'
+            ? `sessions-overview-tab-${overviewView}`
             : undefined
         }
         className={styles.viewPanel}
       >
+        {overviewView === 'supervisor' && (
+          <SessionSupervisor
+            key={JSON.stringify([
+              workspaceCwd,
+              searchQuery,
+              model,
+              channel,
+              ...excludedWorkspaceCwds,
+            ])}
+            workspaces={visibleWorkspaces ?? []}
+            cards={searchedCards}
+            unavailable={!available || !!error}
+            onOpen={openSession}
+          />
+        )}
         {overviewView === 'subSessions' && (
           <SubSessionsOverview
             cards={cards}
@@ -3744,13 +3772,21 @@ function SessionOverviewPanelInner({
         </AlertDialogContent>
       </AlertDialog>
 
-      {bindPrTarget && (
+      {bindPrController.candidate && (
         <BindSessionPrDialog
-          workspaceCwd={bindPrTarget.workspaceCwd ?? ''}
-          busy={busyIds.has(getSessionIdentity(bindPrTarget))}
-          error={bindPrError}
-          onSubmit={submitBindPr}
-          onClose={() => setBindPrTarget(null)}
+          workspaceCwd={bindPrController.candidate.workspaceCwd ?? ''}
+          busy={
+            bindPrController.submitting ||
+            busyIds.has(getSessionIdentity(bindPrController.candidate))
+          }
+          error={bindPrController.error}
+          boundPrs={bindPrController.candidate.prs}
+          unbindingPrNumber={bindPrController.unbindingPrNumber}
+          onSubmit={bindPrController.submitBind}
+          onUnbind={
+            sessionPrUnbindEnabled ? bindPrController.submitUnbind : undefined
+          }
+          onClose={bindPrController.close}
         />
       )}
     </div>
@@ -3758,9 +3794,10 @@ function SessionOverviewPanelInner({
 
   return (
     <OverviewWithSideSession
+      preserveList={overviewView === 'supervisor'}
       sideSession={sideSession}
       host={sideSessionHost}
-      displayRows={sideDisplayRows}
+      displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
       cardsById={cardsById}
       sessionByIdentity={sessionByIdentity}
       registeredWorkspaces={registeredWorkspaces}

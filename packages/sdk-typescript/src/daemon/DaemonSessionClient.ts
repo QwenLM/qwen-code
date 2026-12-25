@@ -22,6 +22,7 @@ import {
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
 import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -87,13 +88,16 @@ import type {
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
   RateSessionTurnResult,
   SetModelResult,
   SessionMetadataResult,
-  DaemonSessionPrInfo,
 } from './types.js';
 import type {
   CreateStandaloneSessionOptions,
@@ -168,6 +172,8 @@ export interface DaemonSessionClientOptions {
   replayDegraded?: boolean;
   /** Restored artifact snapshot embedded in the load/resume response. */
   restoredArtifacts?: DaemonSessionArtifact[];
+  /** Persisted follow-up suggestion embedded in an idle load response. */
+  restoredFollowupSuggestion?: DaemonFollowupSuggestionData;
   /**
    * Local per-session prompt cap. The counter is shared with the parent
    * `DaemonClient`; other session clients using the same parent instance
@@ -237,6 +243,7 @@ function createStandaloneRestoredClient(
     lastEventId,
     eventEpoch,
     artifacts,
+    followupSuggestion,
     ...session
   } = restored;
   return new DaemonSessionClient({
@@ -247,6 +254,7 @@ function createStandaloneRestoredClient(
     lastEventId: lastEventId ?? 0,
     eventEpoch,
     restoredArtifacts: artifacts,
+    restoredFollowupSuggestion: followupSuggestion,
     ...(includeReplay
       ? {
           replaySnapshot: {
@@ -318,6 +326,8 @@ export class DaemonSessionClient {
   readonly replayDegraded: boolean;
   /** Restored artifact snapshot from the load/resume response, if embedded. */
   readonly restoredArtifacts?: DaemonSessionArtifact[];
+  /** Persisted follow-up suggestion from an idle load response, if embedded. */
+  readonly restoredFollowupSuggestion?: DaemonFollowupSuggestionData;
   private lastSeenEventId: number | undefined;
   /**
    * Epoch token paired with {@link lastSeenEventId}. Seeded from the
@@ -383,6 +393,7 @@ export class DaemonSessionClient {
     this.replayProjectionWatermark = opts.replayProjectionWatermark;
     this.replayDegraded = opts.replayDegraded ?? false;
     this.restoredArtifacts = opts.restoredArtifacts;
+    this.restoredFollowupSuggestion = opts.restoredFollowupSuggestion;
     this.replaySnapshot = opts.replaySnapshot ?? {
       compactedReplay: [],
       liveJournal: [],
@@ -592,6 +603,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId,
       eventEpoch,
       artifacts,
+      followupSuggestion,
       ...session
     } = restored;
     const result = new DaemonSessionClient({
@@ -602,6 +614,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
       restoredArtifacts: artifacts,
+      restoredFollowupSuggestion: followupSuggestion,
       replaySnapshot: {
         compactedReplay: compactedReplay ?? [],
         liveJournal: liveJournal ?? [],
@@ -1139,8 +1152,14 @@ export class DaemonSessionClient {
     return this.client.heartbeat(this.sessionId, this.clientId);
   }
 
-  listSources(): Promise<SessionSourcesResult> {
-    return this.client.listSessionSources(this.sessionId, this.clientId);
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult> {
+    return this.client.listSessionSources(
+      this.sessionId,
+      this.clientId,
+      options,
+    );
   }
 
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult> {
@@ -1362,6 +1381,8 @@ export class DaemonSessionClient {
       eventDetailMode?: 'full' | 'summary';
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     return this.client.enqueueMidTurnMessage(this.sessionId, message, {
@@ -1372,6 +1393,10 @@ export class DaemonSessionClient {
       ...(opts?.messageId ? { messageId: opts.messageId } : {}),
       ...(opts?.content && opts.content.length > 0
         ? { content: opts.content }
+        : {}),
+      ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+      ...(opts?.promptLinkEdited !== undefined
+        ? { promptLinkEdited: opts.promptLinkEdited }
         : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1700,12 +1725,38 @@ export class DaemonSessionClient {
     );
   }
 
+  retryVideoDownload(taskId: string): Promise<{ retried: boolean }> {
+    return this.client.retryVideoDownload(
+      this.sessionId,
+      taskId,
+      this.clientId,
+    );
+  }
+
   clearGoal(): Promise<{ cleared: boolean; condition?: string }> {
     return this.client.sessionGoalClear(this.sessionId, this.clientId);
   }
 
   goal(): Promise<GoalStateResponse> {
     return this.client.sessionGoal(this.sessionId, this.clientId);
+  }
+
+  goalStages(): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.sessionGoalStages(this.sessionId, this.clientId);
+  }
+
+  team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
+    return this.client.sessionTeam(this.sessionId, query, this.clientId);
+  }
+
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.acknowledgeSessionGoalStage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
   }
 
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse> {
@@ -1751,12 +1802,9 @@ export class DaemonSessionClient {
     return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
-  async updateMetadata(metadata: {
-    displayName?: string;
-    /** Best-effort initial title for a session without a custom title. */
-    initialDisplayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
-  }): Promise<SessionMetadataResult> {
+  async updateMetadata(
+    metadata: import('./session-pr.js').SessionMetadataInput,
+  ): Promise<SessionMetadataResult> {
     const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,

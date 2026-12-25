@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import ts from 'typescript';
+import packageJson from '../package.json';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages';
 import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
@@ -99,12 +100,68 @@ function hasDescendantWildcardAfterHas(selector: string): boolean {
       else if (selector[cursor] === ')') depth -= 1;
       cursor += 1;
     }
-    if (depth === 0 && /^\s*\*/.test(selector.slice(cursor))) {
+    // A bare :not(...) filters a universal subject. Both it and > * can
+    // invalidate an entire subtree in hosts with their own :has() rules.
+    const tail = selector.slice(cursor);
+    if (
+      depth === 0 &&
+      (/^\s*\*/.test(tail) ||
+        /^[^,]*>\s*(?:\*|:not\([^()]+\))(?=,|$)/.test(tail))
+    ) {
       return true;
     }
     index = selector.indexOf(':has(', index + 1);
   }
   return false;
+}
+
+function findLastTopLevelCombinator(selector: string): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let last = -1;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      (ch === ' ' || ch === '>' || ch === '+' || ch === '~')
+    ) {
+      last = i;
+    }
+  }
+  return last;
+}
+
+function hasBroadHasInvalidation(selector: string): string | null {
+  if (!selector.includes(':has(')) return null;
+  if (/:not\(\s*:has\(/.test(selector)) return 'negated :has()';
+  if (/:has\(\s*\+\s*\*/.test(selector)) return 'universal sibling :has(+ *)';
+  if (/(?:^|[\s>+~])(?:\*|:where\(:scope\))?:has\(/.test(selector)) {
+    return 'universal subject :has()';
+  }
+  if (/(?:^|[\s>+~])(?:div|button)(?::where\(:scope\))?:has\(/.test(selector)) {
+    return 'bare tag subject :has()';
+  }
+  const lastCombinator = findLastTopLevelCombinator(selector);
+  if (
+    lastCombinator !== -1 &&
+    selector.lastIndexOf(':has(', lastCombinator) !== -1
+  ) {
+    const subject = selector.slice(lastCombinator + 1).trim();
+    if (
+      /^(?:(?:svg|span|button|div|a)\b|:where\([^)]*\b(?:svg|span|button|div|a)\b[^)]*\)|:is\([^)]*\b(?:svg|span|button|div|a)\b[^)]*\)|\[data-slot=[^\]]+\]|\[role=[^\]]+\])(?:$|:|\[)/.test(
+        subject,
+      ) &&
+      !subject.replace(/:not\([^)]*\)/g, '').includes('.')
+    ) {
+      return 'non-subject :has() ending in broad tag/attr';
+    }
+  }
+  return null;
 }
 
 const EXPECTED_SCOPE_ROOTS = [
@@ -120,6 +177,27 @@ function hasWebShellScope(scopeParams: string | undefined): boolean {
 }
 
 describe('build artifact — package boundary', () => {
+  it('emits public declarations without test helpers', () => {
+    const publicEntries = Object.values(packageJson.exports).map(
+      ({ types }) => types,
+    );
+    expect(
+      publicEntries.filter(
+        (file) => !existsSync(resolve(DIST_DIR, '..', file)),
+      ),
+    ).toEqual([]);
+
+    const testHelpers = [
+      'voice/useVoiceCapture.test-helpers',
+      'components/overview/overview-monitor-view.harness',
+    ];
+    expect(
+      testHelpers.filter((file) =>
+        existsSync(resolve(DIST_DIR, `types/${file}.d.ts`)),
+      ),
+    ).toEqual([]);
+  });
+
   it('keeps Generated UI retention out of the read-only transcript runtime', () => {
     const withoutCss = (javascript: string) =>
       javascript.replace(/^const __qwenWebShellCss=.*\n/gm, '');
@@ -317,6 +395,7 @@ describe('build artifact — package boundary', () => {
       const unscoped: string[] = [];
       const legacyWhereScoped: string[] = [];
       const descendantHasWildcards: string[] = [];
+      const broadHasInvalidations: string[] = [];
       const nestedGlobals: string[] = [];
 
       root.walkRules((rule) => {
@@ -343,6 +422,12 @@ describe('build artifact — package boundary', () => {
         if (hasDescendantWildcardAfterHas(rule.selector)) {
           descendantHasWildcards.push(rule.selector);
         }
+        for (const sel of rule.selectors) {
+          const broadHasReason = hasBroadHasInvalidation(sel);
+          if (broadHasReason) {
+            broadHasInvalidations.push(`${broadHasReason}: ${sel}`);
+          }
+        }
       });
 
       root.walkAtRules((atRule) => {
@@ -360,6 +445,7 @@ describe('build artifact — package boundary', () => {
       expect(unscoped).toEqual([]);
       expect(legacyWhereScoped).toEqual([]);
       expect(descendantHasWildcards).toEqual([]);
+      expect(broadHasInvalidations).toEqual([]);
       expect(nestedGlobals).toEqual([]);
     }
   });
@@ -1354,6 +1440,15 @@ describe('build artifact — transcript entry (#11031)', () => {
     const interactive = readPackageJavascript();
     expect(interactive).toContain('搜索表格…');
     expect(interactive).toContain('Нет строк, соответствующих поиску.');
+  });
+
+  it('keeps image-proxy-auth stubbed in the transcript bundle so tldts stays in interactive only', () => {
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toContain('evervault');
+    expect(transcript).not.toContain('allowPrivateDomains');
+
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('allowPrivateDomains');
   });
 
   it('keeps all eight CI zero-daemon bundle-gate markers alive in the built daemon package', () => {

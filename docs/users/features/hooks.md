@@ -472,7 +472,7 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 | `PreCompact`          | Before conversation compaction                                               | Trigger (`manual`, `auto`)                                       |
 | `PostCompact`         | After conversation compaction succeeds                                       | Trigger (`manual`, `auto`)                                       |
 | `Notification`        | When notifications are sent                                                  | Type (`permission_prompt`, `idle_prompt`, `auth_success`)        |
-| `PermissionRequest`   | When permission dialog is shown                                              | Tool id                                                          |
+| `PermissionRequest`   | When a tool call needs approval                                              | Tool id                                                          |
 | `PermissionDenied`    | When AUTO-mode classification denies a tool call                             | Tool id                                                          |
 | `TodoCreated`         | When a new todo item is created                                              | None (always fires)                                              |
 | `TodoCompleted`       | When a todo item is marked as completed                                      | None (always fires)                                              |
@@ -657,7 +657,7 @@ On the shared agent loop, `continue: false` on `PreToolUse`, `PostToolUse`, `Pos
 
 Interactive terminals and ACP clients show `stopReason` (or `reason`). Headless text mode prints the notice to stderr. Headless `json` and `stream-json` finish the turn without a stop notice.
 
-When the same hook output also blocks (`decision: "block"` or `"deny"`, a PreToolUse `permissionDecision: "deny"`, or exit code 2), the blocking decision takes precedence and the turn can continue. The turn can also continue on legacy loops (`experimental.unifiedAgentLoop: false`), in the Hosted Harness, and for an ACP `ask_user_question` call restored after a daemon restart. Those paths have their own continuation handling.
+When the same hook output also blocks (`decision: "block"` or `"deny"`, a PreToolUse `permissionDecision: "deny"`, or exit code 2), the blocking decision takes precedence and the turn can continue. The turn can also continue in the Hosted Harness and for an ACP `ask_user_question` call restored after a daemon restart. Those paths have their own continuation handling.
 
 If a tool uses an Omni media policy while running or preparing its result, a hook on the policy's tool call can end the enclosing turn after the batch. A policy can also run while expanding a user's `@file` or retrying a provider request, before any tool batch owns the call. In those cases, a stop on the policy call follows the policy's failure handling.
 
@@ -718,7 +718,7 @@ The `permissionDecision` value controls whether the tool runs:
 
 For `"ask"`, the TUI displays `permissionDecisionReason` as literal text rather than interpreting inline Markdown. This keeps formatting markers and link targets visible to the user.
 
-With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the tool result if the user confirms, and dropped if the user declines or the call is cancelled. In ACP sessions (IDE integrations), `"ask"` is currently treated as `"deny"`, and the context is delivered with the denial.
+With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the tool result if the user confirms, and dropped if the user declines or the call is cancelled. In ACP sessions (IDE integrations), the client is asked through its permission request.
 
 `additionalContext` goes into the tool result. It does not change the tool input, the approval prompt, the error shown while the tool runs, or the user's prompt. Because it becomes part of the tool result, it is saved in the session transcript with it and can appear wherever the full tool output is shown, such as the Ctrl+O detail view or a resumed session; it is not marked apart from the tool's own output.
 
@@ -750,7 +750,6 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - If a skill registers a PreToolUse hook while other calls from the same turn are still waiting to run, those calls are not run, because their hooks ran without it; the model is told to call the tool again.
 - Changes the user makes in the approval prompt (for example, modifying the content in an editor) come after the hooks ran.
 - `updatedInput` from an async hook is ignored.
-- In ACP sessions, `"ask"` is still treated as `"deny"` even with a replacement.
 - Tool calls run through a managed tool runtime, and fixed-policy calls made by an orchestrator, do not support `updatedInput` yet. A replacement stops the call with an error instead of running either input.
 
 A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead. In AUTO mode, a replacement is reviewed again before it runs.
@@ -1444,7 +1443,15 @@ To keep a session from being compacted while a long-running task is in progress:
 
 #### PermissionRequest
 
-**Purpose**: Executed when permission dialogs are displayed to automate decisions or update permissions.
+**Purpose**: Executed when a tool call needs approval, to automate the decision or update permissions. In an interactive session the hook runs before the permission dialog is shown.
+
+One-shot runs (`qwen -p`) cannot show a dialog. The hook runs at the same point, and a call that no hook approves is declined. The hook also decides about file edits that no allow rule covers, about writes inside a Shell command when rules allow the command but not the file tools, and about calls inside subagents. In a one-shot run the hook does not run for:
+
+- any call in AUTO mode, where the run declines what the classifier does not approve;
+- a call that a deny rule blocks;
+- a call that Plan mode blocks, such as a file edit or a command that it does not recognize as read-only, also when a subagent with its own approval mode makes the call;
+- a tool that the run does not offer, such as Shell without an allow rule;
+- calls inside a subagent that runs an external program, such as `codex`, because that program handles its own tool calls.
 
 **Event-specific fields**:
 
@@ -2124,7 +2131,7 @@ sys.exit(0)
 
 ### Example 4: A Repeated-Call Guard
 
-Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. Legacy loops can continue. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
+Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
 
 **repeat_guard.py**
 

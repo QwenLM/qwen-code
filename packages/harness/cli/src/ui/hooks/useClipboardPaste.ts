@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import {
   type Config,
   type PastedContent,
-  isVisionSupportedModel,
+  isVisionSupportedWithFallback,
   runLogger,
   escapePath,
   preparePastedImage,
@@ -24,7 +24,6 @@ import {
 import { startClipboardImageCapture } from '../utils/clipboardImageCapture.js';
 import { escapeAtSymbols } from '../utils/atMentionUtils.js';
 import { useSettings } from '../contexts/SettingsContext.js';
-import { useModel } from '../contexts/ConfigContext.js';
 import { useUIActions } from '../contexts/UIActionsContext.js';
 import { useUIState } from '../contexts/UIStateContext.js';
 import type { TextBuffer } from '../components/shared/text-buffer.js';
@@ -42,6 +41,31 @@ export interface UseClipboardPasteParams {
 export interface ClipboardPasteOptions {
   imageOnly?: boolean;
   silentIfNoImage?: boolean;
+}
+
+/** Returns undefined when the lookup outlives its model or session. */
+export async function checkImageInputSupport(
+  config: Config,
+  modelKey: string,
+): Promise<boolean | undefined> {
+  const selectedModel = config.getModel();
+  const identity = config.getModelRequestIdentity();
+  const sessionId = config.getSessionId();
+  let supported = false;
+  try {
+    const model = await config.getModelProviderManager().getModel(selectedModel || modelKey);
+    supported = await isVisionSupportedWithFallback(model, config);
+  } catch (error) {
+    runLogger.warn('Image input vision fallback lookup failed', error);
+  }
+  if (
+    config.getModel() !== selectedModel ||
+    config.getModelRequestIdentity() !== identity ||
+    config.getSessionId() !== sessionId
+  ) {
+    return undefined;
+  }
+  return supported;
 }
 
 function getClipboardPasteUnavailableMessage(): string {
@@ -145,7 +169,6 @@ export function useClipboardPaste({
   const { merged: settings } = useSettings();
   const { setShortcutsHelpVisible } = useUIActions();
   const { shortcutsHelpVisible, currentModel } = useUIState();
-  const listed = useModel(config, currentModel);
 
   return useCallback(
     async (options: ClipboardPasteOptions = {}) => {
@@ -153,11 +176,15 @@ export function useClipboardPaste({
         setShortcutsHelpVisible(false);
       }
       try {
-        const pasteImage = () => {
+        const pasteImage = async () => {
           // Gate: reject image paste when the current model lacks vision support.
           // When model is not yet determined (empty string), allow the paste
           // through — consistent with read-file.ts visionGateOrNull behaviour.
-          if (currentModel && !isVisionSupportedModel(listed)) {
+          const supported = currentModel
+            ? await checkImageInputSupport(config, currentModel)
+            : true;
+          if (supported === undefined) return;
+          if (!supported) {
             appEvents.emit(AppEvent.TransientMessage, {
               message:
                 'The current model does not support image input. Please switch to a vision-capable model.',
@@ -195,7 +222,7 @@ export function useClipboardPaste({
 
         if (options.imageOnly) {
           if (await clipboardHasImage()) {
-            pasteImage();
+            await pasteImage();
           } else if (!options.silentIfNoImage) {
             appEvents.emit(AppEvent.TransientMessage, {
               message: 'Failed to read clipboard image.',
@@ -206,7 +233,7 @@ export function useClipboardPaste({
         }
 
         if (await clipboardHasImage()) {
-          pasteImage();
+          await pasteImage();
           return;
         }
 
@@ -240,7 +267,6 @@ export function useClipboardPaste({
       stdout,
       settings,
       currentModel,
-      listed,
       shortcutsHelpVisible,
       setShortcutsHelpVisible,
     ],

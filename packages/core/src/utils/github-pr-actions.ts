@@ -295,7 +295,7 @@ export function classifyGhFailure(
     };
   }
   if (
-    /\bHTTP 405\b|\bHTTP 422\b|unprocessable|not open|not mergeable|already (?:been )?(?:dismissed|merged)|cannot dismiss|auto-merge is not allowed|unstable status|clean status|is a draft|base branch policy prohibits|required status check/i.test(
+    /\bHTTP 405\b|\bHTTP 422\b|unprocessable|not open|not mergeable|already (?:been )?(?:dismissed|merged)|cannot dismiss|auto-merge is not allowed|unstable status|clean status|has[_ ]hooks status|is a draft|base branch policy prohibits|required status check/i.test(
       message,
     )
   ) {

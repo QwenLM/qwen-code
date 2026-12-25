@@ -8,6 +8,49 @@
 import { existsSync } from 'node:fs';
 
 const COMMAND_NAME_RE = /^[a-zA-Z0-9:_-]+$/;
+const DIRECTORY_COMMAND_RE =
+  /^(?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+:[a-zA-Z0-9:_-]+$/;
+
+/** Check the catalog before consuming what could be ordinary command arguments. */
+export function getSlashCommandCandidate(
+  text: string,
+  isDirectorySkill?: (name: string) => boolean,
+): string | undefined {
+  const trimmed = text.trimStart();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('/*') ||
+    trimmed.startsWith('//')
+  )
+    return undefined;
+  const qualified =
+    trimmed.includes(':') &&
+    /^\/([^\s/:][^/:\r\n]*(?:\/[^/:\r\n]+)*:[^\s/]+)(?=\s|$)/u.exec(
+      trimmed,
+    )?.[1];
+  if (qualified) return resolveSlashCommandName(qualified, isDirectorySkill);
+  const first = firstSlashToken(trimmed);
+  return first && !first.includes('/') ? first : undefined;
+}
+
+/** Resolve an already parsed name against the catalog or the actual dispatch. */
+export function resolveSlashCommandName(
+  candidate: string,
+  isDirectorySkill?: (name: string) => boolean,
+): string {
+  // "/web admin:deploy" and "/review status:ok" are lexically ambiguous.
+  const first = candidate.split(/\s+/, 1)[0];
+  return first.includes('/') ||
+    (candidate.includes(' ') && isDirectorySkill?.(candidate))
+    ? candidate
+    : first;
+}
+
+function isDirectoryCommand(token: string): boolean {
+  // A pasted source location such as /src/app.ts:42:8 belongs in the prompt.
+  // A registered command with that spelling still wins during catalog lookup.
+  return DIRECTORY_COMMAND_RE.test(token) && !/:\d+$/.test(token);
+}
 
 export interface SlashCommandStyleOptions {
   /** Whether the current command catalog resolves this input. */
@@ -21,7 +64,7 @@ export interface SlashCommandStyleOptions {
 }
 
 function firstSlashToken(text: string): string {
-  return text.trim().slice(1).split(/\s+/)[0] ?? '';
+  return text.slice(1).split(/\s+/, 1)[0] ?? '';
 }
 
 /**
@@ -41,7 +84,7 @@ export function isPathLikeCommandStyleText(text: string): boolean {
     return false;
   }
 
-  if (firstToken.includes('/')) {
+  if (firstToken.includes('/') && !isDirectoryCommand(firstToken)) {
     return true;
   }
 
@@ -51,10 +94,8 @@ export function isPathLikeCommandStyleText(text: string): boolean {
 /**
  * Classifies slash-prefixed user text for routing and queue admission.
  *
- * Known commands win over path names. Nested paths and source-code comments
- * are unambiguous plain text. An existing root path is plain text only after
- * command discovery has settled, so a command that shares the path name can
- * still resolve.
+ * Known commands win over paths. A nested token may be a directory-qualified
+ * Skill. Keep non-ASCII candidates until the catalog has had a chance to match.
  */
 export function isSlashCommandStyleUserPromptText(
   text: string,
@@ -74,19 +115,16 @@ export function isSlashCommandStyleUserPromptText(
   }
 
   const firstToken = firstSlashToken(trimmed);
-  if (firstToken.includes('/')) {
-    return false;
-  }
-
   if (options.commandCatalogReady === false) {
-    return true;
+    if (firstToken.includes('/') && /:\d+$/.test(firstToken)) return false;
+    return !firstToken || getSlashCommandCandidate(trimmed) !== undefined;
   }
 
-  if (firstToken && existsSync(`/${firstToken}`)) {
-    return false;
-  }
-
-  return firstToken === '' || COMMAND_NAME_RE.test(firstToken);
+  if (!firstToken) return true;
+  const plausible = firstToken.includes('/')
+    ? isDirectoryCommand(firstToken)
+    : COMMAND_NAME_RE.test(firstToken);
+  return plausible && !existsSync(`/${firstToken}`);
 }
 
 /**

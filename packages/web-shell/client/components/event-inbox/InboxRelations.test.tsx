@@ -90,6 +90,7 @@ it('only retries the exact adjacent plain user turn; rejects stale or partial re
     [user, { ...error, promptId: 'q' }],
     [user, { ...error, promptId: undefined }],
     [user, { ...error, errorKind: 'loop_detected' as const }],
+    [user, { ...error, code: 'goal_subscription_quota' }],
     [{ ...user, text: '!command' }, error],
     [{ ...user, meta: { source: 'background_notification' } }, error],
     [{ ...user, images: [{ data: 'x', mimeType: 'image/png' }] }, error],

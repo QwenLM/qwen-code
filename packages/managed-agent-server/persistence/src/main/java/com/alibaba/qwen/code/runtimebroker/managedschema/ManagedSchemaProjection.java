@@ -118,6 +118,7 @@ public enum ManagedSchemaProjection {
             "scope_id, runtime_session_id, tenant_id, workspace_id, workspace_generation, "
                     + "canonical_cwd, capability_digest, isolation_class, harness_session_id, turn_kind, "
                     + "binding_id, runtime_generation, session_state, record_version, last_active_at, "
+                    + "mount_claim_hash, mount_operation_id, mount_operation_until, "
                     + "execution_storage_id, is_rewind_pending"),
     RUNTIME_SLOT(
             "request_id, tenant_id, workspace_id, workspace_generation, canonical_cwd, "
@@ -149,7 +150,8 @@ public enum ManagedSchemaProjection {
                     + "model_config_digest, model_config_key_id, model_config_ciphertext, "
                     + "selected_approval_mode, approval_revision, is_plan_enabled, permission_rules_json, public_child_agents_version, external_package_child_proof_json, harness_instance_id, "
                     + "harness_owner_boot_id, harness_placement_epoch, harness_placement_state, "
-                    + "harness_claim_requested_at, harness_claim_reserved_until, is_harness_pull_held"),
+                    + "harness_claim_requested_at, harness_claim_reserved_until, is_harness_pull_held, "
+                    + "reasoning_effort, is_model_config_reasoning"),
     SESSION_HEAD(
             "tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, "
                     + "writer_id, writer_lease_until, writer_boot_epoch, lease_token_hash, journal_revision, "
@@ -168,7 +170,9 @@ public enum ManagedSchemaProjection {
                     + "last_sequence, event_count, events_digest, previous_commit_digest, commit_digest, "
                     + "writer_generation, writer_id, writer_token_hash, activation_epoch, "
                     + "latest_checkpoint_resource_id, record_encoding, record_bytes, byte_length, "
-                    + "record_digest, activation_lease_until, activation_renewal_seq, is_activation_record, gmt_create"),
+                    + "record_digest, activation_id, activation_event_epoch, activation_worker_id, "
+                    + "activation_initial_renewal_seq, activation_initial_expires_at, "
+                    + "activation_lease_until, activation_renewal_seq, is_activation_record, gmt_create"),
     SESSION_RECORD(
             "tenant_id, workspace_id, session_id, domain, "
                     + "record_id, operation_id, revision, record_resource_id, task_kind, task_state, "
@@ -196,7 +200,8 @@ public enum ManagedSchemaProjection {
                     + "execution_state, execution_status, result_json, last_sequence, is_cancel_requested, "
                     + "dispatch_owner, dispatch_lease_until, dispatch_generation, record_version, "
                     + "settled_at, abandoned_at, loss_evidence_id, authorized_dispatch_generation, "
-                    + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class"),
+                    + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class, "
+                    + "phase_timings_json"),
     TURN(
             "tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, "
                     + "is_submission_attempted, harness_event_epoch, harness_last_event_id, "
@@ -205,7 +210,7 @@ public enum ManagedSchemaProjection {
                     + "completed_at, version, retry_count, consecutive_failures, "
                     + "budget_exempt_failures, retry_after, model_id, model_revision, "
                     + "approval_mode, approval_revision, is_plan_enabled, permission_rules_json, "
-                    + "traceparent, tracestate");
+                    + "traceparent, tracestate, phase_timings_json, reasoning_effort");
 
     private final String columns;
 
