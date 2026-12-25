@@ -11,6 +11,33 @@ import { describe, expect, it } from 'vitest';
 import { initDaemonLogger } from '../daemon-logger.js';
 import { redactDaemonLogText } from './daemon-logs.js';
 
+function expectLinearRedaction(
+  makeLine: (repeat: number) => string,
+  smallRepeat: number,
+  largeRepeat: number,
+): string {
+  const small = makeLine(smallRepeat);
+  const large = makeLine(largeRepeat);
+  const smallTimes: number[] = [];
+  const largeTimes: number[] = [];
+  let largeOutput = '';
+  for (let round = 0; round < 3; round += 1) {
+    const smallStart = performance.now();
+    redactDaemonLogText(small);
+    smallTimes.push(performance.now() - smallStart);
+    const largeStart = performance.now();
+    largeOutput = redactDaemonLogText(large);
+    largeTimes.push(performance.now() - largeStart);
+  }
+  const smallMs = Math.max(Math.min(...smallTimes), 0.05);
+  const largeMs = Math.min(...largeTimes);
+  // Linear growth over a 4x input is ~4x time; quadratic blowups are ~16x.
+  // Comparing both sizes in one process keeps the bound stable under heavy
+  // machine load, unlike an absolute millisecond ceiling.
+  expect(largeMs).toBeLessThan(Math.max(smallMs * 8, 50));
+  return largeOutput;
+}
+
 describe('daemon log redaction escape boundaries', () => {
   it('redacts deeper-run inner quotes before structural tails and escaped header values', async () => {
     const bs = (n: number) => '\\'.repeat(n);
@@ -537,11 +564,11 @@ describe('daemon log redaction escape boundaries', () => {
     expect(m09GlueFixture).not.toContain('probeM09');
     expect(m09GlueFixture).not.toContain('gluedTail');
     expect(r35Regressions).not.toContain('/foo');
-    const cookieWhitespaceRun =
-      'Cookie: sid=fixture' + ' '.repeat(32000) + 'prose words';
-    const cookieWhitespacePerfStart = performance.now();
-    const cookieWhitespaceOut = redactDaemonLogText(cookieWhitespaceRun);
-    expect(performance.now() - cookieWhitespacePerfStart).toBeLessThan(500);
+    const cookieWhitespaceOut = expectLinearRedaction(
+      (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'prose words',
+      8000,
+      32000,
+    );
     expect(cookieWhitespaceOut).toContain('prose words');
     const paddedCookieFields = redactDaemonLogText(
       [
@@ -654,25 +681,78 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(jsonPaddedCookieFixture).toContain('"status":502');
     expect(jsonPaddedCookieFixture).toContain('"host":"billing.example"');
-    const cookieWhitespaceSemi =
-      'Cookie: sid=fixture' + ' '.repeat(131072) + 'x=1; y=2';
-    const cookieWhitespaceSemiStart = performance.now();
-    const cookieWhitespaceSemiOut = redactDaemonLogText(cookieWhitespaceSemi);
-    expect(performance.now() - cookieWhitespaceSemiStart).toBeLessThan(500);
-    expect(cookieWhitespaceSemiOut).toContain('Cookie: [REDACTED]');
-    const cookieWhitespaceSemiTabs =
-      'Cookie: sid=fixture' + '\t'.repeat(131072) + 'x=1; y=2';
-    const cookieWhitespaceSemiTabsStart = performance.now();
-    const cookieWhitespaceSemiTabsOut = redactDaemonLogText(
-      cookieWhitespaceSemiTabs,
+    const jsonSiblingCredentialFixture = redactDaemonLogText(
+      [
+        String.raw`error="upstream rejected {\"msg\":\"authorization: OAuth o\"} sent Bearer \"Zq9LeakWriterSecret\""`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\",\"note\":\"x\"}" Bearer\\\"Zq9LeakBearerSecret\\\"" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\",\"note\":\"x\"}" Basic\\\"Zq9LeakBasicSecret\\\"" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\",\"note\":\"x\"}" Token\\\"Zq9LeakTokenSecret\\\"" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\",\"note\":\"x\"}" Digest\\\"Zq9LeakDigestSecret\\\"" tail`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\",\"note\":\"x\"}" Bearer \"Zq9LeakSpacedSecret\"" tail`,
+      ].join('\n'),
     );
-    expect(performance.now() - cookieWhitespaceSemiTabsStart).toBeLessThan(500);
+    for (const secret of [
+      'Zq9LeakWriterSecret',
+      'Zq9LeakBearerSecret',
+      'Zq9LeakBasicSecret',
+      'Zq9LeakTokenSecret',
+      'Zq9LeakDigestSecret',
+      'Zq9LeakSpacedSecret',
+    ]) {
+      expect(jsonSiblingCredentialFixture).not.toContain(secret);
+    }
+    expect(jsonSiblingCredentialFixture).toContain(
+      String.raw`upstream rejected {\"msg\":\"authorization: [REDACTED]\"} sent Bearer \"[REDACTED]\"`,
+    );
+    expect(jsonSiblingCredentialFixture).toContain(
+      String.raw`Bearer\\\"[REDACTED]\\\"`,
+    );
+    expect(jsonSiblingCredentialFixture).toContain(
+      String.raw`Bearer \"[REDACTED]\"`,
+    );
+    const jsonStructuralBoundaryFixture = redactDaemonLogText(
+      [
+        String.raw`{"headers":"Cookie: sid=bracePadSecret=="}"status":502}`,
+        String.raw`{"headers":"Cookie: sid=bracketPadSecret=="]"status":502}`,
+        String.raw`[{"headers":"Cookie: sid=arrayPadSecret=="},{"host":"a.example"}]`,
+        String.raw`{"headers":"Cookie: sid=parenPadSecret==")"tail":777}`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'bracePadSecret',
+      'bracketPadSecret',
+      'arrayPadSecret',
+      'parenPadSecret',
+    ]) {
+      expect(jsonStructuralBoundaryFixture).not.toContain(secret);
+    }
+    expect(jsonStructuralBoundaryFixture).toContain(
+      String.raw`{"headers":"Cookie: [REDACTED]"}"status":502}`,
+    );
+    expect(jsonStructuralBoundaryFixture).toContain(
+      String.raw`{"headers":"Cookie: [REDACTED]"]"status":502}`,
+    );
+    expect(jsonStructuralBoundaryFixture).toContain(
+      String.raw`[{"headers":"Cookie: [REDACTED]"},{"host":"a.example"}]`,
+    );
+    expect(jsonStructuralBoundaryFixture).not.toContain('"tail":777');
+    const cookieWhitespaceSemiOut = expectLinearRedaction(
+      (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'x=1; y=2',
+      32768,
+      131072,
+    );
+    expect(cookieWhitespaceSemiOut).toContain('Cookie: [REDACTED]');
+    const cookieWhitespaceSemiTabsOut = expectLinearRedaction(
+      (repeat) => 'Cookie: sid=fixture' + '\t'.repeat(repeat) + 'x=1; y=2',
+      32768,
+      131072,
+    );
     expect(cookieWhitespaceSemiTabsOut).toContain('Cookie: [REDACTED]');
-    const cookieWhitespaceTabs =
-      'Cookie: sid=fixture' + '\t'.repeat(32000) + 'prose words';
-    const cookieWhitespaceTabsStart = performance.now();
-    const cookieWhitespaceTabsOut = redactDaemonLogText(cookieWhitespaceTabs);
-    expect(performance.now() - cookieWhitespaceTabsStart).toBeLessThan(500);
+    const cookieWhitespaceTabsOut = expectLinearRedaction(
+      (repeat) => 'Cookie: sid=fixture' + '\t'.repeat(repeat) + 'prose words',
+      8000,
+      32000,
+    );
     expect(cookieWhitespaceTabsOut).toContain('prose words');
     const boundaryGuardFixtures = redactDaemonLogText(
       [

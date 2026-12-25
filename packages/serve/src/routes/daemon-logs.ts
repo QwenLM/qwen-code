@@ -1053,30 +1053,34 @@ function redactAuthorizationQuotedValues(line: string): string {
       lastEscapedTokenEnd = j;
       if (escapedFieldClosed && openEscaped === null) {
         if (siblingString === null) {
-          siblingString = { run, unicode, char: quoteChar };
-          chunks.push(syn);
-          i = j;
-          continue;
-        }
-        const sameKind =
-          siblingString.run === run &&
-          siblingString.unicode === unicode &&
-          siblingString.char === quoteChar;
-        if (sameKind) {
-          const next = line[j];
-          const structural =
-            next === undefined ||
-            next === '}' ||
-            next === ']' ||
-            next === ',' ||
-            next === ':' ||
-            next === ' ' ||
-            next === '\t';
-          if (structural) {
-            siblingString = null;
+          if (!isEscapedCredentialSlot(line, previousTokenEnd, i)) {
+            siblingString = { run, unicode, char: quoteChar };
             chunks.push(syn);
             i = j;
             continue;
+          }
+        }
+        if (siblingString !== null) {
+          const sameKind =
+            siblingString.run === run &&
+            siblingString.unicode === unicode &&
+            siblingString.char === quoteChar;
+          if (sameKind) {
+            const next = line[j];
+            const structural =
+              next === undefined ||
+              next === '}' ||
+              next === ']' ||
+              next === ',' ||
+              next === ':' ||
+              next === ' ' ||
+              next === '\t';
+            if (structural) {
+              siblingString = null;
+              chunks.push(syn);
+              i = j;
+              continue;
+            }
           }
         }
       }
