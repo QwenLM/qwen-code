@@ -724,4 +724,149 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     expect(second.skippedExisting).toBe(1);
     expect(h.service.get(old!.id).status).toBe('superseded');
   });
+  it('preserves planner-supported non-PR runtime playbooks and turn_errored archive on tighten', async () => {
+    const settings = makeSettings({
+      session: {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        archive: 'on_completion',
+      },
+    });
+    const cases = [
+      {
+        eventKind: 'turn_errored',
+        action: 'dispatch_playbook',
+        playbooks: ['retry_transient_error'],
+      },
+      {
+        eventKind: 'sub_session_failed',
+        action: 'dispatch_playbook',
+        playbooks: ['retry_transient_error'],
+      },
+      {
+        eventKind: 'sub_session_completed',
+        action: 'dispatch_playbook',
+        playbooks: ['summarize_sub_session'],
+      },
+      {
+        eventKind: 'pr_merged_cleanup',
+        action: 'dispatch_playbook',
+        playbooks: ['post_merge_worktree_cleanup'],
+      },
+      {
+        eventKind: 'turn_errored',
+        action: 'archive_session',
+        playbooks: [],
+      },
+    ] as const;
+    for (const item of cases) {
+      const target = makePolicy({
+        id: 'p',
+        eventKinds: [item.eventKind],
+        prSignals: undefined,
+        allowedActions: ['defer', item.action],
+        allowedPlaybooks: [...item.playbooks],
+      });
+      expect(() =>
+        assertDraftPolicyNoEscalation({
+          kind: 'tighten_policy',
+          workspaceId: 'ws-a',
+          draftPolicy: { ...target, allowedActions: [item.action] },
+          currentSettings: { ...settings, policies: [target] },
+          isWorkspaceVisible: () => true,
+          targetPolicy: target,
+        }),
+      ).not.toThrow();
+    }
+    const p = makePolicy({
+      id: 'p-sum',
+      eventKinds: ['sub_session_completed'],
+      prSignals: undefined,
+      allowedActions: ['dismiss_event', 'dispatch_playbook'],
+      allowedPlaybooks: ['summarize_sub_session'],
+    });
+    const h = harnessWith([p], {
+      session: {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        archive: 'on_completion',
+      },
+    });
+    h.addEpisodes(2, {
+      ...dismissTurn,
+      eventKind: 'sub_session_completed',
+      proposedAction: 'dismiss_event',
+      humanAction: 'reject',
+      outcome: 'escalated',
+      policyIds: ['p-sum'],
+    });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.kind).toBe('tighten_policy');
+    expect(proposal!.draftPolicy?.allowedActions).toEqual([
+      'dispatch_playbook',
+    ]);
+    expect(proposal!.draftPolicy?.allowedPlaybooks).toEqual([
+      'summarize_sub_session',
+    ]);
+    expect(proposal!.draftPolicy?.mode).toBe('assist');
+  });
+  it('accepts edited tightens retaining non-PR runtime playbooks or turn_errored archive', async () => {
+    const archiveSession = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+      archive: 'on_completion' as const,
+    };
+    const cases = [
+      {
+        eventKind: 'turn_errored' as const,
+        action: 'dispatch_playbook' as const,
+        playbooks: ['retry_transient_error'] as const,
+        template: {
+          ...dismissTurn,
+          eventKind: 'turn_errored' as const,
+          proposedAction: 'dispatch_playbook' as const,
+          proposedPlaybook: 'retry_transient_error' as const,
+          humanAction: 'reject' as const,
+          outcome: 'escalated' as const,
+        },
+      },
+      {
+        eventKind: 'turn_errored' as const,
+        action: 'archive_session' as const,
+        playbooks: [] as const,
+        template: {
+          ...dismissTurn,
+          eventKind: 'turn_errored' as const,
+          sessionOwnership: 'agent_private' as const,
+          proposedAction: 'archive_session' as const,
+          humanAction: 'reject' as const,
+          outcome: 'completed' as const,
+        },
+      },
+    ];
+    for (const item of cases) {
+      const p = makePolicy({
+        id: 'p',
+        eventKinds: [item.eventKind],
+        prSignals: undefined,
+        allowedActions: ['defer', item.action],
+        allowedPlaybooks: [...item.playbooks],
+      });
+      const h = harnessWith([p], { session: archiveSession });
+      h.addEpisodes(2, { ...item.template, policyIds: ['p'] });
+      const [proposal] = (await h.service.mine()).created;
+      expect(proposal!.kind).toBe('tighten_policy');
+      const accepted = h.service.decide(proposal!.id, {
+        choice: 'accept',
+        settingsRevision: h.state.revision,
+        editedPolicy: {
+          ...proposal!.draftPolicy!,
+          allowedActions: [item.action],
+          allowedPlaybooks: [...item.playbooks],
+          mode: 'assist',
+        },
+      });
+      expect(accepted.proposal.status).toBe('accepted');
+      expect(
+        accepted.settingsView?.settings.policies[0]?.allowedActions,
+      ).toEqual([item.action]);
+    }
+  });
 });

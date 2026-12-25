@@ -195,6 +195,15 @@ const ACTIONABLE_SIGNALS = new Set([
   'unresolvedThreads',
 ]);
 function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
+  if (playbook === 'retry_transient_error')
+    return (
+      scope.eventKind === 'turn_errored' ||
+      scope.eventKind === 'sub_session_failed'
+    );
+  if (playbook === 'summarize_sub_session')
+    return scope.eventKind === 'sub_session_completed';
+  if (playbook === 'post_merge_worktree_cleanup')
+    return scope.eventKind === 'pr_merged_cleanup';
   if (scope.eventKind !== 'pr_attention') return false;
   switch (playbook) {
     case 'investigate_pr_ci':
@@ -237,12 +246,7 @@ function scopeActionApplicable(
         scope.eventKind === 'sub_session_completed'
       );
     case 'archive_session':
-      return (
-        session?.archive === 'on_completion' &&
-        (scope.eventKind === 'pr_merged_cleanup' ||
-          scope.eventKind === 'turn_completed' ||
-          scope.eventKind === 'sub_session_completed')
-      );
+      return session?.archive === 'on_completion';
     case 'create_session':
       return (
         actionablePrSignal(scope) &&
@@ -252,7 +256,7 @@ function scopeActionApplicable(
       );
     case 'dispatch_playbook':
       return (
-        actionablePrSignal(scope) &&
+        (scope.eventKind !== 'pr_attention' || actionablePrSignal(scope)) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
@@ -286,7 +290,7 @@ function scopeActionStaticallyApplicable(
       return actionablePrSignal(scope);
     case 'dispatch_playbook':
       return (
-        actionablePrSignal(scope) &&
+        (scope.eventKind !== 'pr_attention' || actionablePrSignal(scope)) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
@@ -353,8 +357,8 @@ function episodeActionApplicable(
       );
     case 'dispatch_playbook':
       return (
-        actionablePr &&
-        episode.sessionOwnership === 'agent_private' &&
+        (episode.eventKind !== 'pr_attention' ||
+          (actionablePr && episode.sessionOwnership === 'agent_private')) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
