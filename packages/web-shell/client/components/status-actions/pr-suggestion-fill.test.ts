@@ -272,6 +272,92 @@ describe('isDerivedFromPrSuggestionFill', () => {
         fixCiRecord,
       ),
     ).toBe(true);
+    // Shorthand references to a different PR must not match either.
+    for (const shorthand of ['#99', 'PR 99', 'org/repo#99', 'pull/99']) {
+      expect(
+        isDerivedFromPrSuggestionFill(
+          fixCiRecord.prompt.replaceAll(PR_URL, shorthand),
+          fixCiRecord,
+        ),
+      ).toBe(false);
+    }
+    // A same-PR shorthand still matches.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, '#42'),
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    // Appending another PR to an intact prompt still handles the filled PR.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `${fixCiRecord.prompt}\nAlso look at https://github.com/org/repo/pull/99`,
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    // A different repo with the same PR number must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, 'https://github.com/x/y/pull/42'),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, 'x/y#42'),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+    // Prose and hyphenated references to a different PR must not match.
+    for (const prose of ['pull request 99', 'PR-99', 'merge request 99']) {
+      expect(
+        isDerivedFromPrSuggestionFill(
+          fixCiRecord.prompt.replaceAll(PR_URL, prose),
+          fixCiRecord,
+        ),
+      ).toBe(false);
+    }
+    // Host-less path references to a different PR must not match either.
+    for (const hostless of [
+      'org/repo/pull/99',
+      'x/y/pull/99',
+      'repo/pull/99',
+      '/pull/99',
+    ]) {
+      expect(
+        isDerivedFromPrSuggestionFill(
+          fixCiRecord.prompt.replaceAll(PR_URL, hostless),
+          fixCiRecord,
+        ),
+      ).toBe(false);
+    }
+    // Host-less same-number paths to a different repo must not match.
+    for (const crossRepo of ['x/y/pull/42', 'org/other/pull/42']) {
+      expect(
+        isDerivedFromPrSuggestionFill(
+          fixCiRecord.prompt.replaceAll(PR_URL, crossRepo),
+          fixCiRecord,
+        ),
+      ).toBe(false);
+    }
+    // A different-PR reference on another forge must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(
+          PR_URL,
+          'https://gitlab.com/org/repo/-/merge_requests/99',
+        ),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+  });
+
+  it('does not freeze on a large slash-free paste', () => {
+    const started = performance.now();
+    expect(
+      isDerivedFromPrSuggestionFill('a'.repeat(100_000), fixCiRecord),
+    ).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 

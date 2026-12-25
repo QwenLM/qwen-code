@@ -217,6 +217,44 @@ export function matchesPrFillScope(
   return true;
 }
 
+function prFillReferenceInfo(text: string): {
+  numbers: number[];
+  repos: string[];
+} {
+  const numbers: number[] = [];
+  const repos: string[] = [];
+  const pushNumber = (value: string | undefined) => {
+    if (value) numbers.push(Number(value));
+  };
+  for (const m of text.matchAll(/\bpull\/(\d+)/g)) pushNumber(m[1]);
+  for (const m of text.matchAll(/\b(?:pulls|merge_requests)\/(\d+)/g)) {
+    pushNumber(m[1]);
+  }
+  for (const m of text.matchAll(/#(\d+)/g)) pushNumber(m[1]);
+  for (const m of text.matchAll(/\bPR\s*#?(\d+)|\bPR-(\d+)/gi)) {
+    pushNumber(m[1] ?? m[2]);
+  }
+  for (const m of text.matchAll(
+    /\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi,
+  )) {
+    pushNumber(m[1]);
+  }
+  for (const m of text.matchAll(
+    /(?:https?:\/\/)?(?:www\.)?[^\s/]{1,255}\/([^\s/]{1,255})\/([^\s/]{1,255})\/pull\/\d+/gi,
+  )) {
+    repos.push(`${m[1]}/${m[2]}`.toLowerCase());
+  }
+  for (const m of text.matchAll(
+    /([\w.-]{1,255})\/([\w.-]{1,255})\/pull\/\d+/g,
+  )) {
+    repos.push(`${m[1]}/${m[2]}`.toLowerCase());
+  }
+  for (const m of text.matchAll(/([\w.-]{1,255})\/([\w.-]{1,255})#\d+/g)) {
+    repos.push(`${m[1]}/${m[2]}`.toLowerCase());
+  }
+  return { numbers, repos };
+}
+
 export function isDerivedFromPrSuggestionFill(
   submittedText: string,
   record: PrSuggestionFillRecord,
@@ -224,23 +262,28 @@ export function isDerivedFromPrSuggestionFill(
   const trimmed = submittedText.trim();
   if (!trimmed || /^[!/]/.test(trimmed)) return false;
   if (!record.prompt.trim()) return false;
-  if (submittedText.includes(record.prompt)) return true;
-  if (record.prUrl) {
-    const linkedPrs =
-      submittedText.match(
-        /(?:https?:\/\/)?(?:www\.)?[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/gi,
-      ) ?? [];
-    const normalize = (url: string) =>
-      url
-        .toLowerCase()
-        .replace(/^https?:\/\//, '')
-        .replace(/^www\./, '')
-        .replace(/\/+$/, '');
-    const recordUrl = normalize(record.prUrl);
-    if (linkedPrs.some((url) => normalize(url) !== recordUrl)) {
-      return false;
-    }
+  // A very large paste is not a derived fill; avoid scanning it with regexes.
+  if (submittedText.length > 50_000) {
+    return submittedText.includes(record.prompt);
   }
+  if (record.prUrl) {
+    const recordMatch = /([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/.exec(record.prUrl);
+    const recordNumber = recordMatch ? Number(recordMatch[3]) : NaN;
+    const recordRepo = recordMatch
+      ? `${recordMatch[1]}/${recordMatch[2]}`.toLowerCase()
+      : undefined;
+    const { numbers, repos } = prFillReferenceInfo(submittedText);
+    const otherRepo =
+      recordRepo !== undefined && repos.some((repo) => repo !== recordRepo);
+    const mentionsRecord =
+      submittedText.includes(record.prUrl) ||
+      (numbers.includes(recordNumber) && !otherRepo);
+    const mentionsOther = otherRepo || numbers.some((n) => n !== recordNumber);
+    // The draft is about a different PR only when it references another PR
+    // without still referencing the filled one (intact prompt or kept URL).
+    if (mentionsOther && !mentionsRecord) return false;
+  }
+  if (submittedText.includes(record.prompt)) return true;
   const promptLines = record.prompt
     .split('\n')
     .map((line) => line.trim())
