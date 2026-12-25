@@ -97,6 +97,7 @@ export function useSessionSourceNavigation({
   parentSessionId,
   view: [mainView, activePanel, managedMode, routeRevision],
   settingsView,
+  settingsWorkspace,
   context: { owner, connectionRef, workspaceCapabilitiesRef },
   prepareSessionLoad,
   openSession,
@@ -116,6 +117,7 @@ export function useSessionSourceNavigation({
     routeRevision: number | undefined,
   ];
   settingsView: readonly [string | undefined, SettingsScope | undefined];
+  settingsWorkspace: string | undefined;
   context: SessionSourceContext;
   prepareSessionLoad: DaemonSessionActions['prepareSessionLoad'];
   openSession: (
@@ -138,6 +140,8 @@ export function useSessionSourceNavigation({
   );
   const [settingsCategory, settingsScope] =
     activePanel === 'settings' ? settingsView : [];
+  const settingsWorkspaceCwd =
+    activePanel === 'settings' ? settingsWorkspace : undefined;
   useLayoutEffect(
     () => () => {
       latest.current = undefined;
@@ -149,6 +153,7 @@ export function useSessionSourceNavigation({
       routeRevision,
       settingsCategory,
       settingsScope,
+      settingsWorkspaceCwd,
     ],
   );
 

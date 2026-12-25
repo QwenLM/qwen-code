@@ -236,15 +236,18 @@ describe('delegated sessions in Sources', () => {
       page,
       category,
       scope,
+      workspace,
     }: {
       page: 'chat' | 'settings';
       category?: string;
       scope?: SettingsScope;
+      workspace?: string;
     }) {
       const resolve = useSessionSourceNavigation({
         parentSessionId: 'parent',
         view: ['chat', page === 'settings' ? page : null, false, undefined],
         settingsView: [category, scope],
+        settingsWorkspace: workspace,
         context: {
           owner: { isCurrent: () => true },
           connectionRef: { current: { workspaceCwd: '/parent' } },
@@ -273,10 +276,16 @@ describe('delegated sessions in Sources', () => {
       page: 'chat' | 'settings',
       category?: string,
       scope?: SettingsScope,
+      workspace?: string,
     ) =>
       act(() =>
         root!.render(
-          <LocalSource page={page} category={category} scope={scope} />,
+          <LocalSource
+            page={page}
+            category={category}
+            scope={scope}
+            workspace={workspace}
+          />,
         ),
       );
     renderView('chat');
@@ -375,18 +384,19 @@ describe('delegated sessions in Sources', () => {
   });
 
   it.each([
-    ['Advanced', 'workspace'],
-    ['Model', 'user'],
+    ['Advanced', 'workspace', '/parent'],
+    ['Model', 'user', '/parent'],
+    ['Model', 'workspace', '/settings-secondary'],
   ] as const)(
-    'discards a load after switching Settings to %s (%s)',
-    async (category, scope) => {
+    'discards a load after switching Settings to %s (%s, %s)',
+    async (category, scope, workspace) => {
       const load = Promise.withResolvers<PreparedSourceLoad>();
       const { button, openSession, renderView } = renderPreparedLocal(
         () => load.promise,
       );
-      renderView('settings', 'Model', 'workspace');
+      renderView('settings', 'Model', 'workspace', '/parent');
       act(() => button.click());
-      renderView('settings', category, scope);
+      renderView('settings', category, scope, workspace);
 
       const session = { sessionId: local.sessionId } as DaemonSessionClient;
       const discard = vi.fn(async () => {});

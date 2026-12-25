@@ -20688,6 +20688,7 @@ export function App({
     parentSessionId: connection.sessionId,
     view: [mainView, activePanel, managedMode, navigation?.revision],
     settingsView: [settingsInitialCategory, settingsInitialScope],
+    settingsWorkspace: secondarySettingsWorkspaceCwd ?? uiLanguageWorkspaceCwd,
     context: {
       owner: sourcesState.owner,
       connectionRef,
