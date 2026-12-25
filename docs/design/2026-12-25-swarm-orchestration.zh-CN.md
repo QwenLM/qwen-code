@@ -253,7 +253,7 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
    - 即使未退役的 Worker 忘了显式调用 `swarm_wait` 就结束了回合，也默认结算为 `state = 'waiting'`（零 token 消耗，`waitMentionsOnly` 默认 `true`），保证不会因为漏调 `swarm_wait` 而失联。
    - Coordinator 结束回合后输入框正常释放给用户，用户随时可以追问或调整方向，后台 Swarm 照常推进。
 2. **双向事件驱动唤醒：** 每次 `board.jsonl` 追加成功后：
-   - **唤醒 Worker：** 对除发送者外的每个未退役 Worker 判定是否命中条件（`@member`、`@all`，或 `waitMentionsOnly === false`）。仅当 `seq > member.lastNudgedSeq`、且 `seq > member.lastReadSeq`、且处于 `waiting` 或 `stopped` 时触发唤醒：推进 `lastNudgedSeq = seq`，若为 `stopped` 则先从持久化转录本复活，再切回 `working` 并向其 `AgentInteractive` 队列投递精简内部唤醒信号（不把板帖重复写回 `board.jsonl`）。
+   - **唤醒 Worker：** 对除发送者外的每个未退役 Worker 判定是否命中条件（`@member`、`@all`，或 `waitMentionsOnly === false`）。仅当 `seq > member.lastNudgedSeq`、且 `seq > member.lastReadSeq`、且处于 `waiting` 或 `stopped` 时触发唤醒：若为 `stopped` 则先从持久化转录本复活，再切回 `working` 并向其 `AgentInteractive` 队列投递精简内部唤醒信号（不把板帖重复写回 `board.jsonl`）；只有投递成功后才推进 `lastNudgedSeq = seq`，因此唤醒被拒时该提及仍可重试，而不会被永久跳过。
    - **唤醒 Coordinator（根会话）：** 当 Worker 提及 `@coordinator`（或 `@all`，或 Coordinator 设了 `waitMentionsOnly === false`）时，推进 Coordinator 的 `lastNudgedSeq = seq`，并向所属 CLI TUI 或 ACP `Session.enqueueBackgroundNotification()` 投递一条**受保护、可合并的 `BackgroundNotification`**（`kind: 'peer'`、`persisted: true`，受保护不被 `MAX_BACKGROUND_NOTIFICATION_QUEUE = 20` 挤出）。Coordinator 忙碌期间到达的多条板帖合并为一条携带最新 `head` 的唤醒项，待当前回合空闲后自动拉起新一轮汇总。
 3. **内置零 LLM 停滞看门狗：** 不强制依赖常驻定时烧 token 的 `monitor` Worker；由 `SwarmWakeEngine` 在 Swarm 活跃期间维护轻量进程内定时器：当所有活跃非 Coordinator 成员均空闲、无待审批请求（`awaitingApproval` 全为 `false`）、且超过可配置阈值（如 90 秒）无新板帖而仍有未完成工作项时，向 Coordinator 发一次停滞提醒唤醒（每次停滞周期仅触发一次，绝不刷屏）。若需要定制巡检逻辑，仍允许按需显式添加 `monitor` 角色。
 

@@ -274,7 +274,11 @@ export class SwarmWakeEngine {
     const candidates = await this.store.readBoardMessages();
     if (candidates.length === 0) return;
 
-    const workerWakes: Array<{ memberName: string; prompt: string }> = [];
+    const workerWakes: Array<{
+      memberName: string;
+      seq: number;
+      prompt: string;
+    }> = [];
 
     for (const member of Object.values(roster.members)) {
       if (member.state === 'killed') continue;
@@ -342,9 +346,9 @@ export class SwarmWakeEngine {
       if (qualifying.length === 0) continue;
 
       const latest = qualifying[qualifying.length - 1]!;
-      await this.store.markNudged(member.name, latest.seq);
       workerWakes.push({
         memberName: member.name,
+        seq: latest.seq,
         prompt: formatWorkerWakePrompt(member.name, qualifying, roster.head),
       });
     }
@@ -352,6 +356,9 @@ export class SwarmWakeEngine {
     for (const wake of workerWakes) {
       try {
         await this.onWakeWorker(wake.memberName, wake.prompt);
+        // `markNudged` only ever moves forward, so advancing it before delivery
+        // would strand the mention forever when the wake rejects.
+        await this.store.markNudged(wake.memberName, wake.seq);
       } catch (err) {
         debugLogger.warn(
           `Failed to wake swarm worker "${wake.memberName}":`,
@@ -399,13 +406,11 @@ export class SwarmWakeEngine {
     if (qualifying.length === 0) return false;
 
     const latest = qualifying[qualifying.length - 1]!;
-    await this.store.markNudged(memberName, latest.seq);
     try {
       await this.onWakeWorker(
         memberName,
         formatWorkerWakePrompt(memberName, qualifying, roster.head),
       );
-      return true;
     } catch (err) {
       debugLogger.warn(
         `Failed to wake swarm worker "${memberName}" on idle:`,
@@ -413,6 +418,8 @@ export class SwarmWakeEngine {
       );
       return false;
     }
+    await this.store.markNudged(memberName, latest.seq);
+    return true;
   }
 
   /** Starts the built-in zero-LLM stall watchdog timer. */

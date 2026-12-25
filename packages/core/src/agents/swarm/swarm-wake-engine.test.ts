@@ -255,4 +255,44 @@ describe('SwarmWakeEngine', () => {
     expect(await engine.checkStall()).toBe(false);
     engine.dispose();
   });
+
+  it('keeps an undelivered mention retryable when the wake rejects', async () => {
+    const delivered: string[] = [];
+    let failWorkerA = true;
+    const engine = new SwarmWakeEngine({
+      store,
+      onWakeWorker: async (member) => {
+        if (member === 'worker-a' && failWorkerA) {
+          failWorkerA = false;
+          throw new Error('revival failed');
+        }
+        delivered.push(member);
+      },
+      stallThresholdMs: 0,
+    });
+
+    await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@worker-a inspect X',
+    });
+
+    await engine.flush();
+    expect(delivered).toEqual(['worker-b']);
+
+    await engine.flush();
+    expect(delivered).toEqual(['worker-b', 'worker-a']);
+
+    // Once delivered, the advanced cursor keeps the same mention from re-waking.
+    await engine.flush();
+    expect(delivered).toEqual(['worker-b', 'worker-a']);
+
+    failWorkerA = true;
+    await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@worker-a inspect Y',
+    });
+    expect(await engine.flushMemberOnIdle('worker-a')).toBe(false);
+    expect(await engine.flushMemberOnIdle('worker-a')).toBe(true);
+    engine.dispose();
+  });
 });
