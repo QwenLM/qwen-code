@@ -63,8 +63,8 @@ final class AgentTurnExecution {
 
     List<DispatchTarget> findDispatchable(int limit) {
         // Workflow/Runtime parks have separate settlement paths. A due
-        // Harness park enters only the coordinator's read-only observation
-        // branch; cancellation still uses the normal dispatch lane.
+        // Harness park is only observed while the Harness that reported it
+        // holds the Session; cancellation uses the normal dispatch lane.
         return jdbc.query(
                 "SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND (dispatch_lease_until IS NULL OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR error_code IS NULL OR error_code NOT IN ('" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "', '" + AgentStateStore.RUNTIME_RECOVERY_BLOCKED + "')) AND (status = 'CANCELLING' OR NOT EXISTS (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id AND w.session_id = ma_turn.session_id AND w.state <> 'READY')) ORDER BY gmt_modified ASC LIMIT ?",
                 (result, row) -> new DispatchTarget(
@@ -359,9 +359,9 @@ final class AgentTurnExecution {
                 || !storeRows.holdsTurnLease(turn, owner)) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
-        if (eventEpoch.equals(turn.harnessEventEpoch())
-                && turn.harnessLastEventId() != null
+        if (eventEpoch.equals(turn.harnessEventEpoch()) && turn.harnessLastEventId() != null
                 && turn.harnessLastEventId() >= lastEventId) {
+            AgentTurnHandOff.clearHarnessBlock(jdbc, turn, now);
             return;
         }
         if (!turn.submissionAttempted()
@@ -378,7 +378,7 @@ final class AgentTurnExecution {
         // round 8, R8-3).
         int updated = jdbc.update("UPDATE ma_turn SET status ="
                         + " CASE WHEN status = 'CANCELLING' THEN status ELSE"
-                        + " 'RUNNING' END, harness_event_epoch = ?,"
+                        + " 'RUNNING' END," + AgentTurnHandOff.CLEAR_HARNESS_BLOCK + " harness_event_epoch = ?,"
                         + " harness_last_event_id = ?, harness_last_delta_id = 0,"
                         + " consecutive_failures = 0,"
                         + " budget_exempt_failures = 0,"

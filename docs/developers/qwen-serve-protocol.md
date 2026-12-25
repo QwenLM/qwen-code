@@ -339,6 +339,8 @@ When a workspace runtime has more than one execution engine, `runtimeLive` and `
 
 `restart_recovery_dismiss` independently advertises `POST /sessions/recovery/dismiss`, which appends a non-terminal `recovery_dismissed` watermark to each selected session's existing prompt ledger without loading the transcript or forging a prompt outcome. Released daemons can advertise `restart_recovery` without implementing dismissal, so clients must pre-flight `restart_recovery_dismiss` before offering persistent dismiss controls.
 
+The optional top-level `/capabilities` field `sessionCloseRequireIdle` is `true` when single-session `DELETE /session/:id?requireIdle=true` and ACP `session/close { requireIdle: true }` enforce an idle check before closing. Older daemons omit it and ignore the option; SDK conditional close and clients that require conditional close refuse the action before sending the request when this field is absent. REST rejects repeated or non-`true`/`false` values with 400, ACP rejects non-boolean values as invalid params before removing ownership, and ACP maps a busy refusal to HTTP-equivalent 409 `session_busy` and a successful close to 204.
+
 The optional top-level `/capabilities` field `sessionLiveStatePollIntervalMs` advertises the daemon-wide live-state polling interval in milliseconds. It is resolved once from the startup environment variable `QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS`, independently of workspace environment overlays. Integer values from `1000` to `2147483647` are accepted; missing or invalid values use `5000`. Web Shell consumes this hint for all workspace live-state polling and also falls back to `5000` for an absent or invalid field from an older or incompatible daemon. This field does not change the route's snapshot semantics, immediate local/visibility refreshes, or full-catalog polling. SDK clients remain responsible for their own timers.
 
 The optional top-level `/capabilities` field `shell` reports the host shell the daemon executes shell commands with: `bash`, `powershell`, or `cmd`. It is additive to `v=1`; older daemons omit it, and clients must not assume a shell-specific quoting contract when it is absent. Web Shell keeps shell-mode `@` path completion closed when the field is missing rather than guessing POSIX quoting, and uses it to choose shell-specific quoting for inserted paths when present. `cmd` paths containing paired `%VAR%` references are treated as unsafe and not inserted, because `cmd.exe` expands variables even inside double quotes (the core `escapeShellArg` cmd contract; the client refuses those paths instead of promising neutralization).
@@ -814,8 +816,7 @@ store cannot be listed, and never selects or falls back to a workspace runtime.
 | `external_tool_guard`                    | `qwen serve` completed the startup handshake for `--external-tool-guard-mode=required`; every spawned ACP channel must acknowledge the installed callback before Session creation, and every supported top-level managed ACP tool invocation that reaches the final execution boundary must receive one external pre-execution allow. Earlier permission/hook denials make no provider request. Nested AgentCore execution is outside v1 and is rejected while this external provider mode is active. The tag reflects only the external provider: independently of it, every daemon applies the built-in Git relocation guard to the managed tools that carry a shell command line (`run_shell_command` and `monitor`), so the absence of this tag does not mean no pre-execution denials.                                                                                                                                                                                                                                                                    |
 | `allow_origin`                           | T2.4 ([#4514](https://github.com/QwenLM/qwen-code/issues/4514)). The daemon was started with at least one `--allow-origin <pattern>` (or `allowOrigins: [...]` via the embedded API). Cross-origin requests from matched origins receive proper CORS response headers; unmatched origins still get the default 403. The configured pattern list is intentionally NOT echoed in `/capabilities` to avoid leaking the trusted-origin set to unauthenticated readers — a browser client already knows its own origin.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `prompt_absolute_deadline`               | `--prompt-deadline-ms` / `QWEN_SERVE_PROMPT_DEADLINE_MS` / `ServeOptions.promptDeadlineMs` is set to a positive integer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `turn_skill_file_snapshot`               | A trusted local session runtime supports retaining managed Skill files until its turn settles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `turn_skill_session_effects_check`       | A caller may require a pre-admission check on the captured managed Skills for session-level hooks and grants.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `turn_extension_lease_only`              | Reserve a managed extension generation independently of Skill file snapshots.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `turn_extension_store_lease`             | A trusted local runtime can hold a verified managed extension generation while a turn executes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `session_retire_if_idle`                 | A trusted local runtime is available for generation-fenced, durable source session retirement.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `writer_idle_timeout`                    | `--writer-idle-timeout-ms` / `QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS` / `ServeOptions.writerIdleTimeoutMs` is set to a positive integer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -835,6 +836,7 @@ store cannot be listed, and never selects or falls back to a workspace runtime.
 | `workspace_artifact_library`             | Persisted workspace-wide artifact queries, batch session queries and explicit-pair removal via `/workspaces/:workspace/artifact-library`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `workspace_artifact_library_stream`      | Session metadata on all artifact-library reads and opt-in finite SSE for full and selected-session queries; requires artifact persistence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `session_sources`                        | session source persistence is wired for the runtime. Registers metadata-only workspace files, uploaded attachments, and HTTP(S) links through the live session owner.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `session_source_sessions`                | Session persistence supports delegated sessions. Request `GET /session/:id/sources?includeSessions=true` to include them. Without this flag clients receive only the three original locator types at the same revision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `generated_ui_state`                     | Generated UI cards can save and read view state through `/session/:id/generated-ui/state/:cardId` on the live session owner.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `session_generation`                     | session generation helpers are available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `session_btw_stream`                     | Every registered runtime bridge supports resumable BTW streaming. Clients must check this flag before calling `/session/:id/btw/stream`; otherwise use the existing JSON BTW interface.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -1347,6 +1349,9 @@ Response shape:
       "activePrompts": 0,
       "pendingPrompts": 0,
       "queuedPrompts": 0,
+      "runningBackgroundTaskSessions": 0,
+      "backgroundOnlySessions": 0,
+      "hasInspectableBackgroundSessions": false,
       "lastActivityAt": null,
       "idleSinceMs": null
     }
@@ -1377,7 +1382,9 @@ mounted, `/daemon/status` may report `daemon_runtime_starting`; if the async
 runtime mount fails, it reports `daemon_runtime_failed` while non-status
 runtime routes return `503`.
 
-`runtime.activity` reports daemon-wide prompt activity. `activePrompts` counts sessions with an in-flight prompt. `pendingPrompts` counts all accepted prompts that have not settled yet, including the running prompt and FIFO-waiting prompts. `queuedPrompts` counts FIFO-waiting prompts that have been accepted but not dispatched. `lastActivityAt` is the ISO 8601 timestamp of the last prompt start/end or session spawn; `null` when the daemon has never processed any activity since boot. `idleSinceMs` is computed from `lastActivityAt` at response generation time.
+`runtime.activity.runningBackgroundTaskSessions` counts sessions reporting at least one running background task. `backgroundOnlySessions` counts the subset with no active prompt. These are session counts from the same in-memory snapshots as the status report, not counts of individual tasks. `hasInspectableBackgroundSessions` is true if at least one such session is eligible for `full.sessions`; internal runtimes count toward the totals but do not expose rows. Older daemons may omit these fields.
+
+`runtime.activity` also reports daemon-wide prompt activity. `activePrompts` counts sessions with an in-flight prompt. `pendingPrompts` counts all accepted prompts that have not settled yet, including the running prompt and FIFO-waiting prompts. `queuedPrompts` counts FIFO-waiting prompts that have been accepted but not dispatched. `lastActivityAt` is the ISO 8601 timestamp of the last prompt start/end or session spawn; `null` when the daemon has never processed any activity since boot. `idleSinceMs` is computed from `lastActivityAt` at response generation time.
 
 `limits.memory` is additive and reports the daemon's resolved memory figures: a required `enforced: false`, a `childHeap` object (`mode`: `off`, `observe`, or `admit`; `admissionEnforced`, true only for managed `admit`; `maxConcurrentChildren` and `perChildCeilingMb`, both `null` under `mode: 'off'`, which models nothing — and `perChildCeilingMb` additionally `null` wherever no partition can be modeled within `modeled.minChildHeapMb` — either the pool cannot cover one child at that floor, or the ceiling would land under it once capped at `modeled.legacyChildCeilingMb`, which is `floor(available / 2)` and so drops under the floor on a host below 1024 MB. It is never 0, and `maxConcurrentChildren` is `0` in those cases, since a host that models no partition is a computed answer rather than an absent model; and `refusals`, the spawns that would have exceeded the modeled limit), `configuredBudgetMb`, `effectiveBudgetMb` (the configured value capped at resolved cgroup/host memory), `budgetSource` (`flag` / `derived`), `availableMemoryMb`, `availableMemorySource` (`constrained` / `host`), `insufficientMemory`, and a `modeled` object holding `rootReserveMb`, `childPoolMb`, `minChildHeapMb`, `maxChildHeapMb`, and `legacyChildCeilingMb` (a conservative model of the ceiling an ACP child receives today, which can sit below the real figure). `runtime.memory` additionally reports `registeredWorkspaces` (the registration count — non-removed workspace entries, including draining, transitioning, or blocked ones; not a live-child count), `activeAcpChildren` (daemon-managed ACP children with a live, non-dying channel — includes transitioning or blocked entries, but excludes a workspace whose kill has started even if the child has not exited; not channel workers, MCP descendants, or unattached spawn reservations), `childRssCoverage` (`active_children` — every ACP child with a live channel, which is the set `activeAcpChildren` counts; older daemons send `primary_only`), a `children` object described below, and a `modeled` object holding `recommendedShareAtRegisteredMb` (`null` when no workspace is registered) and `recommendedShareAtActiveMb` (`null` when no child is active). Each share is capped at the legacy child ceiling, and floored at the minimum child heap only when the ceiling allows — on a small host the ceiling sits below the floor, so share × count can exceed the child pool. Read a share as advisory, not a partition of the pool. Child heap sizing remains advisory: no child spawn argument derives from these values. Opt-in `admit` enforces the modeled concurrent child count, while the default `observe` only records would-be refusals. `runtime.memory.committedAcpChildren` counts managed ACP reservations and attached children, including terminating children until registry release; it is `null` when the managed registry is unavailable. `childHeap` models a fixed partition of `modeled.childPoolMb` — every child would receive the same `perChildCeilingMb`, so the modeled total stays inside the pool rather than accumulating as a per-spawn share would. Read `refusals` as admission pressure only: a count of 0 does **not** mean the partition is safe to apply, because children run on the much larger host-derived ceiling, so a workload needing more old space than `perChildCeilingMb` is healthy here and would only fail once the partition were applied. Two further reasons a nonzero count need not mean capacity pressure: the admission decision counts a terminating child until it exits, so on a daemon already at `maxConcurrentChildren` every channel replacement books a refusal during the overlap window; and on a host too small to model a partition `maxConcurrentChildren` is `0`, so `refusals` equals the total ACP spawn count, with `insufficientMemory` as the field that explains it. In `admit`, a zero-slot model fails startup. A fully managed daemon facing capacity exhaustion may reclaim one least-recently-used empty ACP with no live sessions or pending work, wait for tracked release, then retry admission once before spawning. Loaded sessions remain protected; workspace registration and saved history are retained. The `refusals` counter counts rejected admission attempts, including an initial rejection followed by successful reclamation, not final user-visible failures. Exhausted capacity returns REST HTTP 503 with `code: "acp_child_capacity_exhausted"`, `maxConcurrentChildren`, and `committedAcpChildren` (excluding the rejected reservation), without `Retry-After`. ACP JSON-RPC uses `-32603` with `data.errorKind` carrying that code, `data.httpStatus: 503`, and the same counters. A verified pre-dispatch standalone creation rollback retains `standalone_creation_rolled_back`, its session ID and retryability, and nests the capacity code and counters under `capacity`; uncertain creation outcomes retain their existing recovery semantics. Clients should stop automatic capacity retries and preserve the draft or selected session for manual retry. On the normal `runQwenServe` path the budget is resolved before the bootstrap app is created, so `limits.memory` is already populated during the bootstrap window. It is `null` only on paths that resolve no budget (such as direct-embed bypassing `runQwenServeImpl`). The SDK type allows `null`, so correct clients cope.
 
@@ -2028,6 +2035,14 @@ Use `channelName` when present to associate a result with a Channel. Older
 daemons, single-destination deliveries, and run-level failures can omit it.
 When a batch fails authorization, the daemon warning omits the structured
 `taskId`, `firedAt`, and `channelName` fields.
+
+A run whose first turn ends while work it started is still running delivers at
+most twice: that turn's final text at once, and the run's last final text after
+the work has settled. There is no second delivery, and no second set of result
+events, when no later turn ends with a reply. Both sets carry the same `taskId`
+and `firedAt`. For a single destination the second `deliveryId` is the first
+one with a `:final` suffix. The daemon rejects the second delivery if the task
+was deleted, or its destinations changed, in the meantime.
 
 ### `GET /capabilities`
 
@@ -4073,6 +4088,37 @@ Return aggregate persisted session counts for the selected workspace without cha
 
 The TypeScript daemon SDK exposes the plural route through `workspaceById(...)` or `workspaceByCwd(...)`, followed by `getWorkspaceSessionInfo()`.
 
+### Delegated sessions in Sources
+
+When `session_source_sessions` is advertised, the daemon records accepted workspace delegations on the calling session. Use `GET /session/:id/sources?includeSessions=true` or the TypeScript SDK's `session.listSources({ includeSessions: true })` and refresh on `source_changed` or reconnect. The default list keeps the same revision and only returns files, attachments and URLs.
+
+For linked first turns, the `accepted` event opens the stream even if the prompt is still queued. The caller records the source after the target sends `dispatched` on write confirmation. With an older target, a completed first turn also confirms the write. A `sent` follow-up is accepted on enqueue.
+
+Session entries have `kind: "session"` and a `locator` with `type: "session"`, a target `sessionId` and one of the following scopes.
+
+- `local` carries the target `workspaceCwd`.
+- `remote` carries `daemonLink`, `workspaceId` and `workspaceGeneration`. Verify the current binding before opening. A new accepted follow-up can refresh the generation without creating another entry.
+- `external` carries an opaque `targetKey`. Leading and trailing whitespace is rejected. The host decides whether the viewer may open this session. Display the entry without a link when no authorized opener is available.
+
+Hosts may register an accepted external session through `POST /session/:id/sources` using the **parent’s** bound `X-Qwen-Client-Id`. Only the daemon can register local and remote sessions. Use a stable target key and a distinct session ID for each conversation. Send the original UTC `acceptedAt` timestamp on retries and a newer timestamp on follow-ups. Omit credentials and navigation URLs.
+
+```json
+{
+  "title": "Code review",
+  "locator": {
+    "type": "session",
+    "scope": "external",
+    "targetKey": "reviewer",
+    "sessionId": "review-42"
+  },
+  "acceptedAt": "2026-01-01T12:00:00.000Z"
+}
+```
+
+All entries share the 200-source limit. Existing entries can still be updated at capacity. Automatic registration runs in the background. A failed write never resends the task. Forking a session omits delegated sessions because the new parent has no verified binding to them.
+
+Mixed source snapshots use version 2. Registration is enabled by default. The temporary rollout switch `QWEN_DISABLE_SESSION_SOURCE_SESSIONS=1` hides the capability and session entries and pauses registration. Set it on new daemons before sharing transcripts with version 1 readers. Remove it once all readers and rollback builds support version 2. Disabling registration preserves existing references during ordinary edits and does not convert mixed snapshots back to version 1.
+
 ### Session artifact turn attribution
 
 `POST /session/:id/artifacts` accepts an optional `turnId`. When omitted, a
@@ -4850,66 +4896,40 @@ configured server deadline. Expiry emits a correlated `turn_error` with
 killing the agent; if the agent later settles, turn-status polls for that
 `promptId` return the settled transcript outcome instead of the deadline error.
 
-A daemon that advertises `turn_skill_file_snapshot` supports opt-in file
-snapshots for sessions on compatible trusted local runtimes. Send
-`"pinSkills": true` and optionally `"expectedSkillDigest"` with a lowercase
-64-character SHA-256 value from a previous admission. The `202` includes
-`skillDigest` in addition to the usual prompt ID and event cursor.
+#### Managed extension generations
+
+For a trusted local session, check for both `turn_extension_store_lease` and
+`turn_extension_lease_only`. Read the workspace extension catalog, verify the
+active generation and artifacts, then submit a nonblocking prompt.
 
 ```json
 {
-  "prompt": [{ "type": "text", "text": "Use the reporting skill." }],
-  "pinSkills": true,
-  "idempotencyKey": "report-2026-11-23"
+  "pinExtensions": true,
+  "expectedExtensionGeneration": 7,
+  "idempotencyKey": "live-7",
+  "prompt": [{ "type": "text", "text": "Review" }]
 }
 ```
 
-Retry the same prompt under the same key to recover its admission receipt
-within the daemon's bounded in-memory idempotency window. A repeat returns the
-same `promptId`, `skillDigest`, and pre-admission event cursor with `deduplicated: true`, so the caller can replay an already published terminal event. If the live event epoch changed, the old receipt cannot attest to a turn in the new session generation. An incompatible
-retry receives `409 turn_skill_receipt_conflict`, a new request whose expected
-digest differs receives `409 turn_skill_digest_mismatch`, and an unsupported
-runtime responds with `409 turn_skill_snapshot_unavailable`. These receipts
-do not promise recovery across a daemon restart.
+Verify `extensionGeneration` in the HTTP 202 response. A matching retry
+returns the original receipt and replay cursor. Reusing a key for a different
+generation or prompt returns HTTP 409 `turn_extension_receipt_conflict`.
+If the generation cannot be acquired, HTTP 409
+`turn_extension_generation_unavailable` includes the session ID and
+`definitivelyNotStarted: true`. Refresh the catalog before resubmitting.
 
-Skill copies use a private temporary directory. The owning runtime removes
-the directory after the turn and tracked work release it. An abrupt process
-exit can leave files behind until the host cleans its temporary directory.
+Skills run from their installed paths. A script can change after its
+instructions have loaded, including during approval. The lease coordinates
+managed extension writes only. Normal trust, permission and hook rules apply.
 
-The snapshot covers each selected `SKILL.md` and regular files under its skill
-directory, including skills provided by extensions. Bundled system Skills
-resolve through their existing installed definitions and do not affect this
-digest. A configured Skill with the same name takes precedence as usual.
-Path references to files outside those directories, session-scoped hooks and permission grants,
-process-wide tool registrations, MCP server processes, and external executable
-dependencies have their existing behavior. An unused skill that declares session-level hooks or allow rules does not block admission. If invoked, a pinned skill requiring such side effects fails at the tool boundary with `turn_skill_session_effects_unavailable` before applying either its hooks or grants. This keeps its security behavior intact.
-Hosts that need every managed skill in the turn to be usable can negotiate
-`turn_skill_session_effects_check` and send `"requireSessionSkillEffects": true`
-alongside `"pinSkills": true`. The runtime checks the same immutable files it
-reserves for this prompt. A skill declaring a session hook or allow rule
-produces HTTP 409 with `code: "turn_skill_session_effects_unavailable"`,
-`sessionId` and `definitivelyNotStarted: true`, even if the prompt might never
-invoke that skill. A negotiated daemon backed by an older native child that
-cannot verify the files also declines. Older daemons may ignore unknown fields;
-callers must check the advertised capability before posting.
-A successful 202 includes `sessionSkillEffectsChecked: true`; retries with the
-same key must request the same guarantee. Hosts can use an explicitly safe
-alternative only after a confirmed pre-admission decline. A lost receipt or a
-tool failure in an accepted turn must never trigger a replay on another runtime.
-
-Requests without `pinSkills` keep the ordinary prompt contract.
-
-#### Managed extension generations
-
-With `turn_extension_store_lease`, read the workspace extension catalog and
-verify its desired and applied generations and active artifacts. To reserve
-that generation on the native session, submit the nonblocking prompt with
-`{"pinSkills":true,"pinExtensions":true,"expectedExtensionGeneration":7,"idempotencyKey":"task-7","prompt":[{"type":"text","text":"Review"}]}`.
-The 202 includes `extensionGeneration: 7`; require the receipt. A matching
-retry gets the same prompt, even after an upgrade. If the native runtime
-cannot reserve the selected generation, the server returns HTTP 409 with
-`code: "turn_extension_generation_unavailable"`, `sessionId` and
-`definitivelyNotStarted: true`.
+**Migration.** Serve no longer advertises `turn_skill_file_snapshot` or
+`turn_skill_session_effects_check`. Remove `pinSkills`, `expectedSkillDigest`
+and `requireSessionSkillEffects` from prompt requests. Requests that require
+these guarantees fail before admission with HTTP 400
+`invalid_turn_skill_options`. Neither `skillDigest` nor
+`sessionSkillEffectsChecked` is returned. Clients that require immutable
+Skill files must stop if the capability is absent. Upgrade clients before
+upgrading the daemon and drain existing pinned turns before restarting.
 
 An unverified transaction journal, including a quarantined corrupt record,
 prevents admission of a new protected generation. Inspect the Store recovery

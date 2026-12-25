@@ -132,18 +132,12 @@ export {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+export { MOD_ROWS_CLIENT_CAPABILITY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
 } from './session/model-route-health-notification.js';
-
-/**
- * The client capability (`clientCapabilities._meta`) naming the Mod row
- * sites a client draws. The child then runs each session's Mods on the
- * `desktop` surface and answers `sessionModRow` for those sites.
- */
-export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
 
 /** The Mod row sites the Web Shell draws, which the bridge declares. */
 export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
@@ -161,6 +155,21 @@ export type BridgeModRowAnswer =
   | { status: 'unhooked' }
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
+
+/**
+ * Which of a scheduled run's two messages a delivery is. A run whose work
+ * settles within its first turn sends one message and names no stage.
+ */
+export type ScheduledDeliveryStage = 'interim' | 'final';
+
+export function scheduledDeliveryId(
+  taskId: string,
+  firedAt: number,
+  stage?: ScheduledDeliveryStage,
+): string {
+  const fireId = `${taskId}:${firedAt}`;
+  return stage === 'final' ? `${fireId}:final` : fireId;
+}
 
 export type ServeStatus =
   | 'ok'
@@ -1134,6 +1143,8 @@ export interface ServeSessionTasksStatus {
   sessionId: string;
   now: number;
   videoTasks?: VideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   tasks: ServeSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: ServeSessionScheduledTaskStatus[];

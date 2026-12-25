@@ -18,6 +18,34 @@ const link = {
 };
 
 describe('session source bridge', () => {
+  it('registers native receipts without a client and rejects other kinds on this path', async () => {
+    const handle = makeChannel({ extMethodImpl: () => ({}) });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    try {
+      const input = {
+        title: 'Review',
+        locator: {
+          type: 'session',
+          scope: 'local',
+          workspaceCwd: path.resolve('/review'),
+          sessionId: 'child',
+        },
+      } as const;
+      await bridge.registerSessionSource!(sessionId, input);
+      await expect(
+        bridge.registerSessionSource!(sessionId, link),
+      ).rejects.toMatchObject({ code: 'invalid_source' });
+      expect(
+        handle.agent.extMethodCalls.filter(
+          (call) => call.method === 'qwen/session/sources/upsert',
+        ),
+      ).toMatchObject([{ params: { sessionId, input } }]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('blocks all source operations before standalone workspace activation', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({ channelFactory: async () => handle.channel });

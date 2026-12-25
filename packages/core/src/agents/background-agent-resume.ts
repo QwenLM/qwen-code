@@ -42,6 +42,7 @@ import {
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import type { PermissionMode, StopHookOutput } from '../hooks/types.js';
 import { approvalModeToPermissionMode } from '../hooks/permission-mode.js';
+import { resolveInteractionMode } from '../core/prompts.js';
 import { applySubagentStartHook } from './subagent-start-hook.js';
 import {
   appendStopHookBlockingCapWarning,
@@ -1003,14 +1004,18 @@ export class BackgroundAgentResumeService {
         this.config.getApprovalMode() as ApprovalModeValue,
         'default',
       );
-      const resolvedApprovalMode = reconcileResumedApprovalMode(
-        normalizeApprovalMode(
-          meta.resolvedApprovalMode ?? meta.persistedCliFlags?.approvalMode,
-          parentApprovalMode,
-        ),
-        parentApprovalMode,
-        this.config.isTrustedFolder(),
-      );
+      const resolvedApprovalMode =
+        resolveInteractionMode(this.config) === 'headless'
+          ? parentApprovalMode
+          : reconcileResumedApprovalMode(
+              normalizeApprovalMode(
+                meta.resolvedApprovalMode ??
+                  meta.persistedCliFlags?.approvalMode,
+                parentApprovalMode,
+              ),
+              parentApprovalMode,
+              this.config.isTrustedFolder(),
+            );
       // Always wrap, even when the resolved approval mode matches the
       // parent's. The wrapper rebuilds the tool registry on the
       // override Config so bound `EditTool` / `WriteFileTool` /
@@ -1786,6 +1791,10 @@ export class BackgroundAgentResumeService {
       ...latest,
       isBackgrounded: true,
       status: 'paused',
+      // A completed agent starts a new instruction. Let register() take
+      // the caller's chain, keeping the old one only for interrupted work.
+      todoWorkChainId:
+        latest.status === 'completed' ? undefined : latest.todoWorkChainId,
       abortController: new AbortController(),
       endTime: undefined,
       result: undefined,

@@ -36,6 +36,7 @@ import { SESSION_STACK_MESSAGES_JA } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_JA } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_JA } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_JA } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
@@ -2122,7 +2123,7 @@ ${v.url}`
   'daemon.usage.loading': '使用状況を読み込み中…',
   'daemon.usage.failed': '使用量の読み込みに失敗しました',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 日',
   'daemon.usage.rangeWordMonth': '30 日',
@@ -5185,6 +5186,7 @@ ${v.url}`
   'tasks.failed': '失敗',
   'tasks.cancelled': '停止済み',
   'tasks.paused': '一時停止中',
+  'tasks.starting': '起動中',
   'tasks.kind.shell': 'シェル',
   'tasks.kind.monitor': 'モニター',
   'tasks.kind.mcpEvents': 'MCP イベント',
@@ -5483,6 +5485,13 @@ ${v?.facts ?? ''}`,
     'メッセージを送信してセッションを開始し、ここでステータスを追跡します。',
   'changeOverview.emptyUncommitted':
     'ワークスペースのファイルを編集した後は、更新して未コミットの変更を確認してください。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'ターン',
+        'changes.unifiedDescription':
+          'ターンの差分、未コミットの変更、PR を表示します。',
+      }),
   'sessionsOverview.loadFailed': 'セッションの読み込みに失敗しました',
   'sessionsOverview.loading': 'セッションを読み込み中…',
   'sessionsOverview.noData': '一致するセッションがありません',
@@ -6286,6 +6295,7 @@ ${v?.facts ?? ''}`,
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_JA),
   ...WORKSPACE_PAGINATION_MESSAGES_JA,
+  ...WORKING_FOLD_MESSAGES_JA,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_JA,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,

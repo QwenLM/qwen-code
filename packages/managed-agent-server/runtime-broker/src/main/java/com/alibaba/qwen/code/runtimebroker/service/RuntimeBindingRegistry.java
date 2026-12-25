@@ -35,6 +35,7 @@ final class RuntimeBindingRegistry {
     private final ConcurrentMap<String, LiveBinding> liveBindings = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<BindingContext>> bindingOperations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<SessionContext>> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> observationClaims = new ConcurrentHashMap<>();
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeProvisioner provisioner;
     private final RuntimeSessionRepository sessionRepository;
@@ -295,8 +296,30 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    /** Marks a claim whose operation only observes the Worker, so close() may free it at any point. */
+    void trackObservationClaim(RuntimeBindingRecord claimed) {
+        observationClaims.put(claimed.getBindingId(), claimed.getOperationGeneration());
+    }
+
+    /** The operation may change the Worker from here on, so close() must leave its claim to lapse. */
+    void untrackObservationClaim(String bindingId) {
+        observationClaims.remove(bindingId);
+    }
+
+    void releaseObservationClaims() {
+        for (var claim : observationClaims.entrySet()) {
+            try {
+                bindingRepository.releaseOperation(claim.getKey(), brokerOwnerId, claim.getValue());
+            } catch (RuntimeException ignored) {
+                // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+                return;
+            }
+        }
+    }
+
     void releaseOperationQuietly(String bindingId,
             long operationGeneration) {
+        observationClaims.remove(bindingId, operationGeneration);
         try {
             bindingRepository.releaseOperation(bindingId, brokerOwnerId,
                     operationGeneration);

@@ -8,9 +8,11 @@ import {
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { TooltipProvider } from '../ui/tooltip';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
 import {
   TableComposerProvider,
+  TableSelectionAction,
   type TableComposer,
 } from './TableSelectionAction';
 
@@ -165,6 +167,28 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
+  it('omits a stale Markdown message row when no current message owns the action', async () => {
+    await render(
+      <TooltipProvider>
+        <TableSelectionAction
+          selection={{
+            source: 'Markdown',
+            messageRow: 'msg:stale',
+            columns: [0],
+            rowCount: 1,
+            heading: () => 'City',
+            sourceRow: () => 1,
+            value: () => 'East',
+          }}
+        />
+      </TooltipProvider>,
+    );
+    act(() => button()!.click());
+    const tag = snapshot();
+    expect(tag).toMatchObject({ source: 'Markdown' });
+    expect(tag).not.toHaveProperty('messageRow');
+  });
+
   it('keeps the originating message row when adding from a fullscreen Markdown table', async () => {
     await render(markdown);
     const fullscreen = container.querySelector<HTMLButtonElement>(
@@ -231,6 +255,52 @@ describe('table draft references', () => {
     container.hidden = true;
     act(() => button()!.click());
     expect(editor.addTags).not.toHaveBeenCalled();
+    container.hidden = false;
+    container.dataset.paneHidden = '';
+    act(() => button()!.click());
+    expect(editor.addTags).not.toHaveBeenCalled();
+    delete container.dataset.paneHidden;
+    act(() => button()!.click());
+    expect(editor.addTags).toHaveBeenCalledOnce();
+  });
+
+  it('does not add from a shadow host that is inert or hidden', async () => {
+    await render(file);
+    search('ok');
+    const wrapper = document.createElement('div');
+    document.body.append(wrapper);
+    const shadow = wrapper.attachShadow({ mode: 'open' });
+    shadow.append(container);
+    try {
+      wrapper.setAttribute('inert', '');
+      act(() => button()!.click());
+      expect(editor.addTags).not.toHaveBeenCalled();
+      wrapper.removeAttribute('inert');
+      wrapper.hidden = true;
+      act(() => button()!.click());
+      expect(editor.addTags).not.toHaveBeenCalled();
+      wrapper.hidden = false;
+      act(() => button()!.click());
+      expect(editor.addTags).toHaveBeenCalledOnce();
+    } finally {
+      wrapper.remove();
+    }
+  });
+
+  it('does not add when the visibility fallback hides the button', async () => {
+    await render(file);
+    search('ok');
+    const addButton = button()!;
+    Object.defineProperty(addButton, 'checkVisibility', {
+      configurable: true,
+      value: undefined,
+    });
+    addButton.style.visibility = 'hidden';
+    act(() => addButton.click());
+    expect(editor.addTags).not.toHaveBeenCalled();
+    addButton.style.visibility = '';
+    act(() => addButton.click());
+    expect(editor.addTags).toHaveBeenCalledOnce();
   });
 
   it('references sorted TSV records, not ranks; extends with Shift and drops a hidden selection', async () => {

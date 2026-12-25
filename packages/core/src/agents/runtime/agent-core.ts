@@ -1274,8 +1274,13 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text, the round count, the time limit
-        // (true once it has passed) and the token usage, in that order.
+        // After the round's stream: its text and the round count, then the
+        // time limit is captured, any reported usage is recorded, and the
+        // captured decision is returned. The usage is counted even when the
+        // round's answer ends the run, because the request was answered; the
+        // limit is captured first because recording runs the usage listeners
+        // synchronously, and an answer that arrived in time stays accepted
+        // whatever they do to the clock.
         const finishModelRound = (
           text: string,
           thoughtText: string,
@@ -1296,13 +1301,12 @@ export class AgentCore {
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
           const minutes = (Date.now() - startTime) / (1000 * 60);
-          if (options?.maxTimeMinutes && minutes >= options.maxTimeMinutes) {
-            return true;
-          }
+          const reachedTimeLimit =
+            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (usage) {
             this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
           }
-          return false;
+          return reachedTimeLimit;
         };
         const sharedRound = await this.runSharedRound({
           chat,

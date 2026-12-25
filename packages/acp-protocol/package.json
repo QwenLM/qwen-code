@@ -10,15 +10,17 @@
   },
   "type": "module",
   "exports": {
+    "./conformance/*": "./conformance/*",
     "./*": "./dist/*"
   },
   "scripts": {
     "build": "node ../../scripts/build_package.js",
     "test": "vitest run",
     "test:ci": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p conformance"
   },
   "devDependencies": {
+    "@agentclientprotocol/sdk": "^0.22.1",
     "typescript": "^5.0.0",
     "vitest": "^3.1.1"
   }
