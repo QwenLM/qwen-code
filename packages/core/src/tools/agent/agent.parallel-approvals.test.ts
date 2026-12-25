@@ -118,9 +118,11 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     const responds = [ask('a'), ask('b')];
     for (const callId of ['a', 'b']) {
       expect(display.pendingConfirmation?.title).toBe(callId);
+      expect(display.pendingConfirmationCallId).toBe(callId);
       await settle(callId);
     }
     expect(display.pendingConfirmation).toBeUndefined();
+    expect(display.pendingConfirmationCallId).toBeUndefined();
     for (const respond of responds) {
       expect(respond).toHaveBeenCalledTimes(answers);
     }
@@ -132,10 +134,21 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
       const { respond, settle } = slowAnswer();
       ask('a', respond);
       ask('b');
+      emitter.emit(AgentEventType.TOOL_CALL, {
+        ...event('unrelated'),
+        args: {},
+        description: 'true',
+      });
       const answered = answer(ToolConfirmationOutcome.ProceedAlways);
       finish('unrelated');
       ask('c');
       expect(shown).toEqual(['a', undefined]);
+      expect(display.toolCalls).toMatchObject([
+        { callId: 'a', status: 'executing' },
+        { callId: 'b', status: 'awaiting_approval' },
+        { callId: 'unrelated', status: 'success' },
+        { callId: 'c', status: 'awaiting_approval' },
+      ]);
 
       settle(error);
       await (error
@@ -152,9 +165,23 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     ask('c');
     const answered = answer(ToolConfirmationOutcome.ProceedAlways);
     resolve('b');
+    expect(shown).toEqual(['a', undefined]);
     settle();
     await answered;
     expect(shown).toEqual(['a', undefined, 'c']);
+  });
+
+  it('shows the approval of a call that the answered call makes', async () => {
+    const { respond, settle } = slowAnswer();
+    ask('a', respond);
+    const answered = answer();
+    resolve('a');
+    ask('a:code:1');
+    ask('a:code:2');
+    expect(shown).toEqual(['a', undefined, 'a:code:1']);
+    settle();
+    await answered;
+    expect(shown).toEqual(['a', undefined, 'a:code:1']);
   });
 
   it('keeps the other prompts when one is declined', async () => {

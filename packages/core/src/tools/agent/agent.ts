@@ -1809,10 +1809,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     // arrival order, so none is left without a prompt.
     const pendingConfirmations = new Map<string, ToolCallConfirmationDetails>();
     // An answer can settle queued calls too ("always allow"), so show the next
-    // prompt only once the scheduler has taken it.
-    let answersInFlight = 0;
+    // prompt only once the scheduler has taken it. Do not wait for the answered
+    // call to finish: a call that it makes can need approval too.
+    const untakenAnswers = new Set<string>();
     const nextPendingConfirmation = () => {
-      const next = answersInFlight
+      const next = untakenAnswers.size
         ? undefined
         : pendingConfirmations.entries().next().value;
       return {
@@ -1970,7 +1971,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             // Clear the inline prompt immediately
             // and optimistically mark the tool as executing for proceed outcomes.
             pendingConfirmations.delete(event.callId);
-            answersInFlight++;
+            untakenAnswers.add(event.callId);
             this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
@@ -2003,9 +2004,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             try {
               await event.respond(outcome, payload);
             } finally {
-              // Also on failure: the scheduler ends this call with an error.
-              answersInFlight--;
-              if (pendingConfirmations.size) {
+              // For an answer that the scheduler did not take.
+              if (
+                untakenAnswers.delete(event.callId) &&
+                pendingConfirmations.size
+              ) {
                 this.updateDisplay(nextPendingConfirmation(), updateOutput);
               }
             }
@@ -2023,13 +2026,14 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       },
     );
 
-    // Covers calls that leave awaiting_approval without their prompt being
+    // Also covers calls that leave awaiting_approval without their prompt being
     // answered, e.g. auto-approved by a sibling's "always allow".
     eventEmitter.on(
       AgentEventType.TOOL_APPROVAL_RESOLVED,
       (...args: unknown[]) => {
         const event = args[0] as AgentApprovalResolvedEvent;
-        if (!pendingConfirmations.delete(event.callId)) return;
+        const answered = untakenAnswers.delete(event.callId);
+        if (!pendingConfirmations.delete(event.callId) && !answered) return;
         this.updateDisplay(nextPendingConfirmation(), updateOutput);
       },
     );
