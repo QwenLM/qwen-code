@@ -952,9 +952,10 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         commit?.();
         return true;
       });
+      const parkedFill = vi.fn(() => true);
       const buildOptions = (): PrSuggestionOptions => ({
         watch: null,
-        fill: vi.fn(() => true),
+        fill: parkedFill,
         submit,
         submitBlocked: composerBlocked,
         clear: vi.fn(),
@@ -1021,6 +1022,15 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         await vi.advanceTimersByTimeAsync(30_000);
       });
       expect(submit).toHaveBeenCalledTimes(4);
+
+      const parkedBarAction = screen
+        .getByTestId('bar')
+        .querySelector<HTMLButtonElement>(
+          'button[data-web-shell-pr-suggestion-action="conflict"]',
+        );
+      expect(parkedBarAction).not.toBeNull();
+      fireEvent.click(parkedBarAction!);
+      expect(parkedFill).not.toHaveBeenCalled();
 
       composerBlocked = true;
       for (let index = 0; index < 4; index += 1) {

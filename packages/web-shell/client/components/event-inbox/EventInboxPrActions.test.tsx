@@ -252,9 +252,12 @@ describe('inbox PR owner and freshness', () => {
       send.click();
     });
     expect(sendPrompt).toHaveBeenCalledTimes(1);
-    expect(sendPrompt).toHaveBeenCalledWith(
-      expect.stringMatching(/acme\/tools\/pull\/42.*conflict/i),
-    );
+    const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+    expect(sentPrompt).toContain('https://github.com/acme/tools/pull/42');
+    expect(sentPrompt).toMatch(/conflict/i);
+    expect(sentPrompt).toContain("Verify the PR's base repository");
+    expect(sentPrompt).toContain('git diff --name-only --diff-filter=U');
+    expect(sentPrompt).toContain('Do not auto-merge the PR');
     expect(screen.queryByTestId('event-inbox-pr-fix')).toBeNull();
     await act(async () => {
       request.resolve();

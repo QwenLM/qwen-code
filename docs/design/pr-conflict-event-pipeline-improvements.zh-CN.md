@@ -37,7 +37,7 @@
 
 ### C1：Worktree 默认基线新鲜度（`packages/serve/src/routes/session/worktree-default-base.ts`）
 
-- `inspectWorktreeBaseFreshness(workspaceCwd)` 仅用本地 git 探测（`--no-optional-locks`、`NO_EXEC_CONFIG`、在环境净化之后强制 `GIT_NO_LAZY_FETCH=1`、5s 超时、fail-open）解析 `refs/remotes/origin/HEAD`（依次回退 `origin/main`、`origin/master`），计算 `behindCount` / `aheadCount`，并识别 `isShallow` / `unrelatedHistories`。
+- `inspectWorktreeBaseFreshness(workspaceCwd)` 仅用本地 git 探测（`--no-optional-locks`、`NO_EXEC_CONFIG`、在环境净化之后强制 `GIT_NO_LAZY_FETCH=1`、5s 超时、fail-open）解析 `refs/remotes/origin/HEAD`（依次回退 `origin/main`、`origin/master`），计算 `behindCount` / `aheadCount`，并识别 `isShallow` / `unrelatedHistories`。旧版 Git（< 2.45）下的部分/promisor 克隆保持本地 HEAD fail-open，不执行可能读对象的保鲜探测（仍通过安全的 shallow 文件探测报告 `isShallow`）。
 - `resolveDefaultWorktreeBase(args)` **仅在同时满足四条安全不变量** 时升级至 `remoteDefaultCommit`（并置 `carryDirtyState: false`）：
   1. 调用方未显式传 `worktree.baseRef` 与 `worktree.branch`。
   2. 主工作区位于默认分支（`refs/heads/<default>`）、分离检出本地默认分支顶端，或分离检出远端默认分支第一父链上不早于本地默认分支的提交。仅因侧分支已合入不足以升级。

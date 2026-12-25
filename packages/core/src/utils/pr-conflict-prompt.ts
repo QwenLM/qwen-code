@@ -127,6 +127,16 @@ function shellSafeRefToken(token: string): string | undefined {
   return trimmed;
 }
 
+function safeDisplayRefLabel(
+  token: string | undefined,
+  placeholder: string,
+): string | undefined {
+  if (!token) return undefined;
+  return !token.startsWith('-') && /^[A-Za-z0-9._/ -]+$/.test(token)
+    ? token
+    : placeholder;
+}
+
 function parseRemoteBranch(
   baseRefToken: string,
 ): { remote: string; branch: string } | undefined {
@@ -463,12 +473,22 @@ export function buildPrConflictResolutionPrompt(
       ? baseRef
       : undefined
     : undefined;
-  const baseRefLabel = resolvedBaseRef ?? baseRef ?? copy.defaultBaseRefLabel;
-  const baseRefToken = resolvedBaseRef ?? '<base-ref>';
+  const resolvedBaseToken = resolvedBaseRef
+    ? shellSafeRefToken(resolvedBaseRef)
+    : undefined;
+  const displayHeadRef = safeDisplayRefLabel(headRef, '<head-ref>');
+  const displayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
+  const baseRefLabel =
+    resolvedBaseToken ?? displayBaseRef ?? copy.defaultBaseRefLabel;
+  const baseRefToken = resolvedBaseToken ?? '<base-ref>';
 
   const lines: string[] = [copy.title(prRef)];
 
-  const branchLine = copy.branchContext({ headRef, baseRef, behindCount });
+  const branchLine = copy.branchContext({
+    headRef: displayHeadRef,
+    baseRef: displayBaseRef,
+    behindCount,
+  });
   if (branchLine) lines.push(branchLine);
 
   if (files.length > 0) {
@@ -478,7 +498,7 @@ export function buildPrConflictResolutionPrompt(
   if (input.shallowUnrelatedHistories === true) {
     const { fetchCommand, mergeBaseRef } = buildShallowFetchCommand(
       baseRefToken,
-      headRef,
+      displayHeadRef,
       Boolean(partialCloneFilter),
     );
     lines.push(
@@ -490,8 +510,8 @@ export function buildPrConflictResolutionPrompt(
     );
   }
 
-  if (!resolvedBaseRef) {
-    lines.push(copy.verifyBaseRef(baseRef));
+  if (!resolvedBaseToken) {
+    lines.push(copy.verifyBaseRef(displayBaseRef));
   }
 
   lines.push(...copy.guardrails(baseRefLabel));

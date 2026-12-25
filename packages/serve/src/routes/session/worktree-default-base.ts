@@ -333,9 +333,14 @@ export async function inspectWorktreeBaseFreshness(
   const gitOpts: GitRunOptions = { env: options.env };
   const suppliedHead = options.headCommit?.trim();
   if (await hasUnsafePartialCloneLazyFetch(workspaceCwd, gitOpts)) {
+    const shallowRes = await runGit(
+      workspaceCwd,
+      ['rev-parse', '--is-shallow-repository'],
+      gitOpts,
+    );
     return {
       ...(suppliedHead ? { headCommit: suppliedHead } : {}),
-      isShallow: false,
+      isShallow: shallowRes.ok && shallowRes.stdout.trim() === 'true',
       unrelatedHistories: false,
       stale: false,
     };

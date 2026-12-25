@@ -37,7 +37,7 @@ Live profiling of a real PR conflict event in Daemon Web Shell (`session 67aa096
 
 ### C1: Worktree Default Base Freshness (`packages/serve/src/routes/session/worktree-default-base.ts`)
 
-- `inspectWorktreeBaseFreshness(workspaceCwd)` runs local-only git probes (`--no-optional-locks`, `NO_EXEC_CONFIG`, `GIT_NO_LAZY_FETCH=1` applied after env sanitization, 5s timeout, fail-open) to resolve `refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`), compute `behindCount` / `aheadCount`, and detect `isShallow` / `unrelatedHistories`.
+- `inspectWorktreeBaseFreshness(workspaceCwd)` runs local-only git probes (`--no-optional-locks`, `NO_EXEC_CONFIG`, `GIT_NO_LAZY_FETCH=1` applied after env sanitization, 5s timeout, fail-open) to resolve `refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`), compute `behindCount` / `aheadCount`, and detect `isShallow` / `unrelatedHistories`. On Git < 2.45, partial/promisor clones fail open to the local HEAD without running object-reading freshness probes (while still reporting `isShallow` from the shallow-file probe).
 - `resolveDefaultWorktreeBase(args)` upgrades the base commit to `remoteDefaultCommit` (setting `carryDirtyState: false`) **only** when all four safety invariants hold:
   1. No explicit `worktree.baseRef` or `worktree.branch` was requested.
   2. The main checkout is on the default branch (`refs/heads/<default>`), detached at its local tip, or detached on the remote default's first-parent history without rewinding the local default. A merged side commit alone does not qualify.

@@ -141,6 +141,17 @@ describe('buildPrConflictResolutionPrompt', () => {
     expect(shallowOriginOptionLike).not.toContain('origin --all');
     expect(shallowOriginOptionLike).toContain('<remote> <base-branch>');
 
+    const shellInjection = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'origin/main;$(id)',
+      baseRefResolved: true,
+      headRefName: 'feat/x',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shellInjection).not.toContain('$(id)');
+    expect(shellInjection).toContain('<base-ref>');
+    expect(shellInjection).not.toContain('git merge-base origin/main;');
+
     const shallowSlashedRemote = buildPrConflictResolutionPrompt({
       number: 12,
       baseRefName: 'upstream/qwen/main',

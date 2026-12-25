@@ -142,6 +142,16 @@ function shellSafeRefToken(token: string): string | undefined {
   return trimmed;
 }
 
+function safeDisplayRefLabel(
+  token: string | undefined,
+  placeholder: string,
+): string | undefined {
+  if (!token) return undefined;
+  return !token.startsWith('-') && /^[A-Za-z0-9._/ -]+$/.test(token)
+    ? token
+    : placeholder;
+}
+
 function parseRemoteBranch(
   baseRefToken: string,
 ): { remote: string; branch: string } | undefined {
@@ -1175,14 +1185,19 @@ function formatConflictGuidance(
       ? baseRef
       : undefined
     : undefined;
+  const resolvedBaseToken = resolvedBaseRef
+    ? shellSafeRefToken(resolvedBaseRef)
+    : undefined;
+  const displayHeadRef = safeDisplayRefLabel(headRef, '<head-ref>');
+  const displayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
   const baseRefLabel =
-    resolvedBaseRef ?? baseRef ?? text.conflict.defaultBaseRef;
-  const baseRefToken = resolvedBaseRef ?? '<base-ref>';
+    resolvedBaseToken ?? displayBaseRef ?? text.conflict.defaultBaseRef;
+  const baseRefToken = resolvedBaseToken ?? '<base-ref>';
 
   const lines: string[] = [];
   const branchLine = text.conflict.branchContext({
-    headRef,
-    baseRef,
+    headRef: displayHeadRef,
+    baseRef: displayBaseRef,
     behindCount,
   });
   if (branchLine) lines.push(branchLine);
@@ -1192,7 +1207,7 @@ function formatConflictGuidance(
   if (details?.shallowUnrelatedHistories === true) {
     const { fetchCommand, mergeBaseRef } = buildShallowFetchCommand(
       baseRefToken,
-      headRef,
+      displayHeadRef,
       Boolean(partialCloneFilter),
     );
     lines.push(
@@ -1203,8 +1218,8 @@ function formatConflictGuidance(
       }),
     );
   }
-  if (!resolvedBaseRef) {
-    lines.push(text.conflict.verifyBaseRef(baseRef));
+  if (!resolvedBaseToken) {
+    lines.push(text.conflict.verifyBaseRef(displayBaseRef));
   }
   lines.push(...text.conflict.guardrails(baseRefLabel));
   return lines;
