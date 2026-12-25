@@ -877,3 +877,51 @@ qwen mcp add keenable \
 
 Replace `${KEENABLE_API_KEY}` with your actual Keenable API key, or set it as an environment variable.
 Without an API key, use Method 1 or Method 2 and omit the `X-API-Key` header; sending an invalid or unset `X-API-Key` header returns HTTP 401. If a client fails on OAuth discovery without a key, use `https://api.keenable.ai/mcp-public` instead.
+
+---
+
+### Olostep
+
+Olostep's hosted MCP server, with web search, page reading as Markdown, answers with sources, site maps, crawls and batch scraping. Search queries, the URLs you ask it to read, map or crawl, and the questions you send to `answers` are sent to Olostep. See Olostep's [Privacy Policy](https://www.olostep.com/privacy-policy) and [Terms of Service](https://www.olostep.com/terms) for data handling details.
+
+- **Documentation:** https://docs.olostep.com/integrations/mcp-server
+- **Cost:** Paid (new accounts get 500 free credits, no credit card required)
+- **Get API Key:** https://www.olostep.com/dashboard/api-keys
+- **Best for:** Searching and then reading the result pages as Markdown with one server, including pages that only render their text with JavaScript
+
+#### Available Tools
+
+- `search_web` — Web search with up to 25 results (URL, title, description), with optional domain filters and an option to return each result page as Markdown
+- `scrape_website` — Read one URL as Markdown, HTML, text or JSON, after rendering JavaScript
+- `answers` — Answer a question from the live web with its source URLs, optionally as JSON
+- `create_map` — List the URLs on a website without their content
+
+The server also exposes `create_crawl` and `get_crawl_results` for reading a whole site or section, and `batch_scrape_urls` and `get_batch_results` for scraping a list of up to 100k URLs.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add olostep \
+  -t http \
+  "https://mcp.olostep.com/mcp" \
+  -H "Authorization: Bearer ${OLOSTEP_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "olostep": {
+      "httpUrl": "https://mcp.olostep.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${OLOSTEP_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${OLOSTEP_API_KEY}` with your actual API key, or set it as an environment variable.

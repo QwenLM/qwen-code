@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';
 import {
   ManagedToolExecutor,
@@ -22,8 +22,10 @@ import {
   constants,
   promises as fs,
   mkdirSync,
+  readdirSync,
   type BigIntStats,
 } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type express from 'express';
 import type { Application, Response } from 'express';
@@ -42,10 +44,18 @@ import {
   type ManagedContextOutcome,
 } from './managed-context-envelope.js';
 import { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { RemoteShellResultPublisher } from './remote-shell-result-publication.js';
 import type { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
-import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
-import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
+import type { ManagedExtensionProcessOwners } from './managed-extension-process.js';
+import {
+  ManagedRuntimeLedger,
+  processNamespace,
+} from './managed-runtime-ledger.js';
+import {
+  registerManagedRuntimeFenceRoute,
+  registerManagedRuntimeToolRoutes,
+} from './managed-runtime-tool-routes.js';
 import { registerManagedRuntimeToolV3Routes } from './managed-runtime-tool-v3-routes.js';
 import { registerManagedRuntimeToolV4Routes } from './managed-runtime-tool-v4-routes.js';
 import {
@@ -201,6 +211,11 @@ export async function prepareManagedContextDependencies(
     hookManifestPath,
   };
 }
+
+const debugLogger = createDebugLogger('MANAGED_CONTEXT_WORKER');
+
+/** `ledger.json` is the name that workers used before they kept one each. */
+const WORKER_LEDGER_FILE = /^ledger(-[0-9a-f-]+)?\.json$/u;
 
 const REFUSAL_MESSAGES = Object.freeze({
   managed_runtime_attestation_invalid:
@@ -555,19 +570,36 @@ export function registerManagedContextRoutes(
           .digest('hex'),
       )
     : undefined;
+  // An external worker can be restarted in place on the same boot document, so
+  // each of its processes keeps a ledger that the next one can account for.
+  const restartable = transport === 'external';
+  // Background commands run in units that the ledger does not name.
+  const accountable =
+    restartable && !process.env['QWEN_MANAGED_HOOK_CGROUP_ROOT'];
+  let predecessors: string[] = [];
   if (extensionConfiguration && !ledger && processDirectory) {
     mkdirSync(processDirectory, { recursive: true, mode: 0o700 });
+    if (restartable)
+      predecessors = readdirSync(processDirectory)
+        .filter((file) => WORKER_LEDGER_FILE.test(file))
+        .map((file) => path.join(processDirectory, file));
     const pgid = readCurrentProcessGroupId();
     if (!Number.isSafeInteger(pgid) || pgid < 2)
       throw new Error('Worker process group is unavailable.');
     ledger = ManagedRuntimeLedger.create({
-      workFile: path.join(processDirectory, 'ledger.json'),
+      workFile: path.join(
+        processDirectory,
+        restartable ? `ledger-${randomUUID()}.json` : 'ledger.json',
+      ),
       worker: {
         pid: process.pid,
         pgid,
         groupOwned: false,
         incarnation: boot.runtimeIncarnation,
         startedAt: Date.now(),
+        ...(accountable
+          ? { uptimeMs: os.uptime() * 1000, namespace: processNamespace() }
+          : {}),
       },
     });
   }
@@ -1142,6 +1174,14 @@ export function registerManagedContextRoutes(
   if (publisher) {
     registerManagedRuntimeToolV3Routes(app, boot, executor);
   }
+  if (restartable && extensionProcesses) {
+    registerManagedRuntimeFenceRoute(
+      app,
+      boot,
+      executor,
+      settlePredecessors(predecessors, extensionProcesses),
+    );
+  }
   remotePublishers?.register(
     app,
     boot,
@@ -1153,6 +1193,38 @@ export function registerManagedContextRoutes(
       installations.installed(sessionId) !== undefined,
   );
   return executor;
+}
+
+/**
+ * Stops what earlier processes of this worker left running. Resolves to the
+ * identity of that evidence, or to undefined when there was no earlier process
+ * or something of it may still run.
+ */
+async function settlePredecessors(
+  ledgers: readonly string[],
+  owners: ManagedExtensionProcessOwners,
+): Promise<string | undefined> {
+  if (ledgers.length === 0) return undefined;
+  try {
+    const settled = await Promise.all(
+      ledgers.map((ledger) => ManagedRuntimeLedger.settlePredecessor(ledger)),
+    );
+    // Extension processes have their own records, so an unproven ledger does not
+    // keep them running, unless its worker may still use them.
+    const exited = ledgers.every(
+      (ledger, index) =>
+        settled[index] || ManagedRuntimeLedger.predecessorExited(ledger),
+    );
+    if (exited && (await owners.stopRecovered()) && settled.every(Boolean))
+      return `external-worker-restart:${randomUUID()}`;
+  } catch (error) {
+    debugLogger.warn(
+      `Managed Runtime worker could not settle its predecessor: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  return undefined;
 }
 
 /**

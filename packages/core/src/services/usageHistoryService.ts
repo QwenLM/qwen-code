@@ -80,17 +80,9 @@ import {
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
 import {
-  preferEqualTimestampRecord,
-  rebuildCoversRun,
-  shadowPruneCovers,
-} from './usage-history-dedup.js';
-import {
-  checkUsageCoverageSync,
-  hasAuthoritativeLegacyCoverage,
-  isUsageCoveredAsync,
-  readTranscriptHeaderIdentityForSalvage,
-  recordUsageCommittedInCoverageCache,
-  resetUsageCoverageIndexForTesting,
+  isTranscriptAlreadyCovered,
+  isTranscriptCoveredInUsageHistoryAsync,
+  isTranscriptCoveredInUsageHistorySync,
 } from './usage-coverage-index.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
@@ -182,8 +174,6 @@ export interface UsageSummaryRecord {
   successfulRequestExecutionIds?: string[];
   /** Ephemeral identified activity after known runs, not a fresh run write. */
   transcriptSupplement?: boolean;
-  /** Salvage appended while coverage could not be verified; must not shadow an existing covering record. */
-  salvageUnverified?: boolean;
 }
 
 export interface PreparedUsageBeforeTranscriptDeletion {
@@ -1069,54 +1059,26 @@ async function summarizeTranscriptFile(
   };
 }
 
-/**
- * A run can replace a transcript only when its window covers the entire
- * transcript. Ordinary cumulative records retain their legacy authority.
- */
-function isTranscriptAlreadyCovered(
-  existing: UsageSummaryRecord,
-  rebuilt: UsageSummaryRecord,
-): boolean {
-  if (
-    existing.sessionId !== rebuilt.sessionId ||
-    existing.project !== rebuilt.project
-  )
-    return false;
-  if (existing.runScoped !== true && existing.transcriptRebuild !== true)
-    return true;
-  return (
-    existing.startTime <= rebuilt.startTime &&
-    existing.timestamp >= rebuilt.timestamp
-  );
-}
-
 export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
   try {
-    const usagePath = getUsageHistoryPath();
-    const header = await readTranscriptHeaderIdentityForSalvage(
-      transcriptPath,
-      retainTranscriptRows,
-    );
-    if (header.kind === 'skip') return null;
-    if (
-      header.kind === 'header' &&
-      (await hasAuthoritativeLegacyCoverage(
-        usagePath,
-        header.sessionId,
-        header.project,
-      ))
-    ) {
-      return null;
-    }
-
     const summarized = await summarizeTranscriptFile(transcriptPath);
     const rebuilt = summarized?.record;
     if (!rebuilt) return null;
 
-    if (await isUsageCoveredAsync(usagePath, rebuilt)) {
-      return null;
+    const usagePath = getUsageHistoryPath();
+    try {
+      if (await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt)) {
+        return null;
+      }
+    } catch (e) {
+      // Unreadable history: write anyway — the read side dedupes by
+      // sessionId (last-wins), so a duplicate is bounded and preferable to
+      // silently losing the session's usage.
+      debugLogger.debug(
+        `persistUsageBeforeTranscriptDeletion: cannot read history: ${e}`,
+      );
     }
     return { usagePath, record: rebuilt };
   } catch (e) {
@@ -1129,19 +1091,12 @@ export function commitUsageBeforeTranscriptDeletion(
   prepared: PreparedUsageBeforeTranscriptDeletion,
 ): boolean {
   try {
-    const coverage = checkUsageCoverageSync(
-      prepared.usagePath,
-      prepared.record,
-    );
-    if (coverage === 'covered') {
+    if (
+      isTranscriptCoveredInUsageHistorySync(prepared.usagePath, prepared.record)
+    ) {
       return false;
     }
-    const record =
-      coverage === 'unverified'
-        ? { ...prepared.record, salvageUnverified: true as const }
-        : prepared.record;
-    appendUsageRecordsLockedSync(prepared.usagePath, [record]);
-    recordUsageCommittedInCoverageCache(prepared.usagePath);
+    appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
     return true;
   } catch (e) {
     debugLogger.debug(`commitUsageBeforeTranscriptDeletion: ${e}`);
@@ -1789,7 +1744,6 @@ export function _resetReplayCacheForTest(): void {
   resetSidecarDirIndexCache();
   _resetWorktreeTranscriptIndexCacheForTest();
   resetPersistedUsageHistoryCacheForTesting();
-  resetUsageCoverageIndexForTesting();
 }
 
 /** Test-only: inspect retained replay and persisted-snapshot root counts. */
@@ -3596,64 +3550,70 @@ function withCoveredRunSkills(
   };
 }
 
-function isShadowedSalvageUnverified(
-  record: UsageSummaryRecord,
-  group: readonly UsageSummaryRecord[],
+// Model execution identity does not prove best-effort tool/file telemetry survived.
+function toolsAndFilesCoverRun(
+  rebuilt: UsageSummaryRecord,
+  run: UsageSummaryRecord,
 ): boolean {
-  if (record.salvageUnverified !== true) return false;
-  return group.some((other) => {
-    if (
-      other === record ||
-      other.salvageUnverified === true ||
-      other.transcriptSupplement === true
-    ) {
-      return false;
-    }
-    const legacyAuthoritative =
-      other.runScoped !== true && other.transcriptRebuild !== true;
-    const coversWindow =
-      Number.isFinite(other.startTime) &&
-      Number.isFinite(other.timestamp) &&
-      other.startTime <= record.startTime &&
-      other.timestamp >= record.timestamp;
-    if (!legacyAuthoritative && !coversWindow) return false;
-    const otherIds = other.requestExecutionIds;
-    const recordIds = record.requestExecutionIds;
-    if (
-      Array.isArray(otherIds) &&
-      otherIds.length > 0 &&
-      Array.isArray(recordIds) &&
-      recordIds.length > 0
-    ) {
-      if (requestIdsOverlap(other, record) === false) return false;
-      const otherSet = new Set(otherIds);
+  if (
+    !rebuilt.tools?.byName ||
+    !run.tools?.byName ||
+    !rebuilt.files ||
+    !run.files
+  ) {
+    return false;
+  }
+  return (
+    rebuilt.tools.totalCalls >= run.tools.totalCalls &&
+    rebuilt.tools.totalSuccess >= run.tools.totalSuccess &&
+    rebuilt.tools.totalFail >= run.tools.totalFail &&
+    Object.entries(run.tools.byName).every(([name, counters]) => {
+      const full = rebuilt.tools.byName[name];
       return (
-        recordIds.every((id) => otherSet.has(id)) &&
-        shadowPruneCovers(other, record)
+        full &&
+        full.count >= counters.count &&
+        full.success >= counters.success &&
+        full.fail >= counters.fail
       );
-    }
-    return shadowPruneCovers(other, record);
-  });
+    }) &&
+    rebuilt.files.linesAdded >= run.files.linesAdded &&
+    rebuilt.files.linesRemoved >= run.files.linesRemoved
+  );
 }
 
-export function pruneShadowedSalvageUnverified(
-  records: readonly UsageSummaryRecord[],
-): UsageSummaryRecord[] {
-  const groups = new Map<string, UsageSummaryRecord[]>();
-  for (const record of records) {
-    const key = projectSessionKey(record);
-    const group = groups.get(key);
-    if (group) group.push(record);
-    else groups.set(key, [record]);
-  }
-  const dropped = new Set<UsageSummaryRecord>();
-  for (const group of groups.values()) {
-    for (const record of group) {
-      if (isShadowedSalvageUnverified(record, group)) dropped.add(record);
+function rebuildCoversRun(
+  rebuilt: UsageSummaryRecord,
+  run: UsageSummaryRecord,
+  allowLaterStart = false,
+): boolean {
+  // Exit/persist is a separate clock from the last transcript event.
+  if (!allowLaterStart && rebuilt.startTime > run.startTime) return false;
+  if (run.requestExecutionIds && rebuilt.requestExecutionIds) {
+    const rebuiltIds = new Set(rebuilt.requestExecutionIds);
+    if (!run.requestExecutionIds.every((id) => rebuiltIds.has(id))) {
+      return false;
     }
   }
-  if (dropped.size === 0) return [...records];
-  return records.filter((record) => !dropped.has(record));
+  if (!!run.requestExecutionIds !== !!rebuilt.requestExecutionIds) return false;
+  const fields = [
+    'requests',
+    'errors',
+    'inputTokens',
+    'outputTokens',
+    'cachedTokens',
+    'thoughtsTokens',
+    'totalTokens',
+  ] as const;
+  if (!run.models || !rebuilt.models) return false;
+  return (
+    Object.entries(run.models).every(([model, counters]) => {
+      const full = rebuilt.models[model];
+      return (
+        full &&
+        fields.every((field) => (full[field] ?? 0) >= (counters[field] ?? 0))
+      );
+    }) && toolsAndFilesCoverRun(rebuilt, run)
+  );
 }
 
 export function dedupBySessionId(
@@ -3668,11 +3628,7 @@ export function dedupBySessionId(
   }
 
   const out: UsageSummaryRecord[] = [];
-  for (const rawGroup of groups.values()) {
-    const group = rawGroup.filter(
-      (record) => !isShadowedSalvageUnverified(record, rawGroup),
-    );
-    if (group.length === 0) continue;
+  for (const group of groups.values()) {
     const runs = group.filter((r) => r.runScoped === true);
     const rebuilt = group.filter(
       (r) => r.transcriptRebuild === true && r.transcriptSupplement !== true,
@@ -3682,11 +3638,7 @@ export function dedupBySessionId(
       const last = group[group.length - 1]!;
       const newestRebuild = rebuilt.length
         ? rebuilt.reduce((latest, record) =>
-            record.timestamp > latest.timestamp ||
-            (record.timestamp === latest.timestamp &&
-              preferEqualTimestampRecord(record, latest))
-              ? record
-              : latest,
+            record.timestamp > latest.timestamp ? record : latest,
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
@@ -3703,10 +3655,7 @@ export function dedupBySessionId(
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
-        (newestRebuild.timestamp > last.timestamp ||
-          coversSupplement ||
-          (newestRebuild.timestamp === last.timestamp &&
-            preferEqualTimestampRecord(newestRebuild, last)))
+        (newestRebuild.timestamp > last.timestamp || coversSupplement)
       ) {
         out.push(newestRebuild);
       } else {

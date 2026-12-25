@@ -17,7 +17,6 @@ import {
   loadPersistedUsageHistory,
   loadUsageHistoryWithLive,
   projectKeysFromRecords,
-  pruneShadowedSalvageUnverified,
   withTranscriptScope,
   type TimeRange,
   type TranscriptScope,
@@ -1961,10 +1960,7 @@ export async function loadUsageDashboardSources(
       onProgress: onRootScanProgress,
     });
     const ledgerDaily = ledgerDailyByRoot.get(root)!;
-    const inputRecords = pruneShadowedSalvageUnverified([
-      ...rebuiltRecords,
-      ...endedDurableRecords,
-    ]);
+    const inputRecords = [...rebuiltRecords, ...endedDurableRecords];
     const conflicts = identityConflicts(inputRecords);
     const records = dedupBySessionId(
       inputRecords.filter((record) => !conflicts.has(record)),
@@ -2079,10 +2075,9 @@ export async function loadUsageDashboardSources(
       appended = true;
     }
     if (appended) {
-      const pruned = pruneShadowedSalvageUnverified(scope.records);
-      const conflicts = identityConflicts(pruned);
+      const conflicts = identityConflicts(scope.records);
       const records = dedupBySessionId(
-        pruned.filter((record) => !conflicts.has(record)),
+        scope.records.filter((record) => !conflicts.has(record)),
       );
       scope.records.splice(0, scope.records.length, ...records, ...conflicts);
     }
