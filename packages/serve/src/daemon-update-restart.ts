@@ -19,7 +19,83 @@ import {
   DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
   formatExecveProcessStartedAt,
 } from './daemon-identity.js';
+import { findWorkspaceConflict } from './serve-option-validation.js';
 import { normalizeServeFastPathArgv } from './support/utils/serve-fast-path-argv.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
+
+function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if ('code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+  }
+  if (error instanceof Error) {
+    return (
+      error.message.includes(': directory does not exist.') ||
+      error.message.includes(': exists but is not a directory.')
+    );
+  }
+  return false;
+}
+
+function resolveRestartWorkspaceArgs(options: {
+  argvWorkspaces: readonly string[];
+  hasWorkspaceFlag: boolean;
+  getStartupWorkspaces?: () => readonly string[] | undefined;
+  validateWorkspace?: (rawWorkspace: string) => string;
+  logWarning: (message: string) => void;
+}): string[] {
+  const liveStartupWorkspaces = options.getStartupWorkspaces?.();
+  const candidates =
+    liveStartupWorkspaces !== undefined && liveStartupWorkspaces.length > 0
+      ? [...liveStartupWorkspaces]
+      : [...options.argvWorkspaces];
+  if (candidates.length === 0) return [];
+
+  if (!options.validateWorkspace) {
+    if (!options.hasWorkspaceFlag) return [];
+    return candidates.flatMap((workspace) => ['--workspace', workspace]);
+  }
+
+  // Primary workspace failure must abort before `close()` so the live daemon
+  // stays up and surfaces the error instead of execve-ing into an immediate crash.
+  const canonicalPrimary = options.validateWorkspace(candidates[0]!);
+  const surviving = [canonicalPrimary];
+
+  for (const candidate of candidates.slice(1)) {
+    let canonical: string;
+    try {
+      canonical = options.validateWorkspace(candidate);
+    } catch (error) {
+      if (isMissingOrNotDirectoryWorkspaceError(error)) {
+        options.logWarning(
+          `qwen serve: dropping unavailable secondary --workspace ${JSON.stringify(candidate)} on update restart: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        continue;
+      }
+      throw error;
+    }
+    const conflict = findWorkspaceConflict([...surviving, canonical]);
+    if (conflict) {
+      const detail =
+        conflict.kind === 'duplicate'
+          ? `resolves to the same directory as ${JSON.stringify(conflict.workspace)}`
+          : `${JSON.stringify(conflict.child)} is nested inside ${JSON.stringify(conflict.parent)}`;
+      options.logWarning(
+        `qwen serve: dropping conflicting secondary --workspace ${JSON.stringify(candidate)} on update restart: ${detail}`,
+      );
+      continue;
+    }
+    surviving.push(canonical);
+  }
+
+  if (!options.hasWorkspaceFlag && surviving.length === 1) {
+    return [];
+  }
+  return surviving.flatMap((workspace) => ['--workspace', workspace]);
+}
 
 function formatCloseError(error: unknown): string {
   if (error instanceof AggregateError && error.errors.length > 0) {
@@ -145,6 +221,20 @@ export function createDaemonUpdateRestarter(options: {
    */
   processStartedAt?: string;
   getPort: () => number;
+  /**
+   * Live startup workspaces currently registered with the daemon (primary
+   * first). When provided alongside or independently of `validateWorkspace`,
+   * `--workspace` arguments are rebuilt from this live set at restart time
+   * instead of replaying stale boot argv.
+   */
+  getStartupWorkspaces?: () => readonly string[] | undefined;
+  /**
+   * Validates and canonicalizes each candidate `--workspace` before `close()`.
+   * An invalid primary aborts before closing; missing/non-directory or
+   * conflicting secondaries are dropped with a warning.
+   */
+  validateWorkspace?: (rawWorkspace: string) => string;
+  logWarning?: (message: string) => void;
   close: () => Promise<void>;
 }): ((launcher: string) => Promise<void>) | undefined {
   const execve = (
@@ -198,7 +288,12 @@ export function createDaemonUpdateRestarter(options: {
       options.processStartedAt,
     );
   }
+  const manageWorkspaces = Boolean(
+    options.getStartupWorkspaces || options.validateWorkspace,
+  );
   const args: string[] = [];
+  let hasWorkspaceFlag = false;
+  const argvWorkspaces: string[] = [];
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     const name = arg.split('=', 1)[0];
@@ -208,6 +303,21 @@ export function createDaemonUpdateRestarter(options: {
       name === '--managed-db-password'
     ) {
       if (!arg.includes('=')) index++;
+      continue;
+    }
+    if (manageWorkspaces && name === '--workspace') {
+      hasWorkspaceFlag = true;
+      if (arg.includes('=')) {
+        argvWorkspaces.push(arg.slice('--workspace='.length));
+      } else {
+        // yargs configures `--workspace` as `array: true` without `nargs: 1`,
+        // so `--workspace /a /b --port 4170` consumes consecutive non-flag
+        // tokens into the workspace array; strip them so no stray positional
+        // args survive rewrite.
+        while (index + 1 < argv.length && !argv[index + 1]!.startsWith('-')) {
+          argvWorkspaces.push(argv[++index]!);
+        }
+      }
       continue;
     }
     if (
@@ -223,6 +333,7 @@ export function createDaemonUpdateRestarter(options: {
     }
     args.push(arg);
   }
+  const logWarning = options.logWarning ?? writeStderrLine;
   const execArgv = [...process.execArgv];
   return async (launcher) => {
     if (!isAbsolute(launcher))
@@ -248,7 +359,21 @@ export function createDaemonUpdateRestarter(options: {
         throw new Error('Updated launcher did not report a valid version');
       }
     }
-    const cliArgs = [...args, '--port', String(options.getPort())];
+    const workspaceArgs = manageWorkspaces
+      ? resolveRestartWorkspaceArgs({
+          argvWorkspaces,
+          hasWorkspaceFlag,
+          getStartupWorkspaces: options.getStartupWorkspaces,
+          validateWorkspace: options.validateWorkspace,
+          logWarning,
+        })
+      : [];
+    const cliArgs = [
+      ...args,
+      ...workspaceArgs,
+      '--port',
+      String(options.getPort()),
+    ];
     await options.close();
     // Reap any remaining tracked `gh`/`git` subprocesses before replacing the
     // process image: execve() keeps this PID while resetting libuv's handle

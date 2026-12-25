@@ -613,7 +613,9 @@ export async function runManagedLocalServe(
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
   let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
-  let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
+  let frontDoor:
+    | Pick<RunHandle, 'url' | 'server' | 'close' | 'getStartupWorkspaces'>
+    | undefined;
   let ready = false;
   let failure: Error | undefined;
   let harnessStartupFailure: Error | undefined;
@@ -1468,6 +1470,19 @@ export async function runManagedLocalServe(
         managedLocalDbPassword: options.databasePassword,
         processStartedAt,
         getPort: () => resolvedFrontDoorPort,
+        ...(!options.managedOnly
+          ? {
+              getStartupWorkspaces: () => {
+                const live = frontDoor?.getStartupWorkspaces?.();
+                if (live && live.length > 0) return live;
+                return Array.isArray(validated.workspace)
+                  ? validated.workspace
+                  : [validated.workspace];
+              },
+              validateWorkspace: validateAndCanonicalizeWorkspaceInput,
+              logWarning: writeStderrLine,
+            }
+          : {}),
         close: async () => {
           if (closing) {
             throw new Error('Managed server is already shutting down');

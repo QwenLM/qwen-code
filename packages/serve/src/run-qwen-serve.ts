@@ -447,6 +447,7 @@ import {
   daemonDiscoveryUrl,
   discoveryWorkspaceCwds,
   resolveDaemonDiscoveryDir,
+  startupWorkspaceCwds,
 } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 
@@ -1732,6 +1733,8 @@ export interface RunHandle {
   runtimeReady: Promise<void>;
   /** Current primary runtime for callers that must inherit its trust lifetime. */
   getPrimaryWorkspaceRuntime(): WorkspaceRuntime | undefined;
+  /** Live startup workspaces currently registered (primary first). */
+  getStartupWorkspaces?(): readonly string[];
   /**
    * The Local Control service, once the runtime app exists.
    *
@@ -4645,6 +4648,13 @@ async function runQwenServeImpl(
   // restarted timer re-adopts it and no second process can overlap.
   let stopPrWatchOnShutdown: (() => Promise<void>) | undefined;
   let diskRegistry: WorkspaceRegistry | undefined;
+  const getCurrentStartupWorkspaces = (): string[] => {
+    const registry =
+      (runtimeApp?.locals?.['workspaceRegistry'] as
+        | WorkspaceRegistry
+        | undefined) ?? diskRegistry;
+    return registry ? startupWorkspaceCwds(registry) : [];
+  };
   const diskSpace = createManagedDiskSpaceSource(
     deps.getDiskSpaceSnapshot,
     boundWorkspace,
@@ -7823,6 +7833,17 @@ async function runQwenServeImpl(
               processStartedAt:
                 inheritedProcessStartedAt ?? startup.processStartedAt,
               getPort: () => actualPort,
+              getStartupWorkspaces: getCurrentStartupWorkspaces,
+              validateWorkspace: (raw) => {
+                const canonical = validateAndCanonicalizeWorkspaceInput(raw);
+                if (isReservedConversationWorkspace(canonical)) {
+                  throw new Error(
+                    `Workspace ${JSON.stringify(raw)} is reserved for Conversations.`,
+                  );
+                }
+                return canonical;
+              },
+              logWarning: writeStderrLine,
               close: () =>
                 closeDaemonForUpdateRestart({
                   lifecycle: serveAppLifecycle,
@@ -11219,6 +11240,7 @@ async function runQwenServeImpl(
           const entry = registry?.primaryEntry;
           return entry?.state === 'active' ? entry.current?.runtime : undefined;
         },
+        getStartupWorkspaces: getCurrentStartupWorkspaces,
         getLocalControl: () =>
           (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
             'localControlService'
