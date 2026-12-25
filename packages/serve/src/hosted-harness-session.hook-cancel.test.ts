@@ -30,11 +30,16 @@ import supertest from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import type {
   ManagedHookControl,
   ManagedHookOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
-import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerExecutionUnresolved,
+} from './hosted-workspace-broker.js';
 
 const NEXT_PROMPT_ID = '44444444-4444-4444-8444-444444444444';
 const EXECUTION_ID = '66666666-6666-4666-8666-666666666666';
@@ -151,9 +156,11 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
   async function loseTurn(
     reached: () => void | Promise<void>,
     {
-      claimable = true,
+      claim = 'attach' as 'attach' | 'cancel' | 'recover',
       approvalMode = 'yolo',
       toolProfile = FILE_PROFILE as string,
+      deadlineMs = undefined as number | undefined,
+      instanceId = undefined as string | undefined,
     } = {},
   ) {
     const server = await app(true);
@@ -169,28 +176,43 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
       .expect(200);
     await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
       .set('X-Qwen-Client-Id', created.body.clientId)
-      .send(promptBody(PROMPT_ID))
+      .send({ ...promptBody(PROMPT_ID), deadlineMs })
       .expect(202);
     await vi.waitFor(reached, { timeout: settleTimeoutMs() });
 
-    const replacement = await replacementApp();
-    const load = (cancellation = true) =>
+    const replacement = await replacementApp(instanceId);
+    const load = (cancellation = true, drive = false, placementEpoch = 1) =>
       replacementHeaders(
         supertest(replacement).post(`/session/${SESSION_ID}/load`),
       ).send({
-        managedSessionStore: storeFor(BOOT_ID_2),
+        managedSessionStore: {
+          ...storeFor(BOOT_ID_2),
+          ...(instanceId && { writerToken: 'a'.repeat(32) }),
+        },
         toolProfile,
         hookCatalog: hookPin,
-        passiveManagedRuntimeRecovery: true,
+        ...(instanceId && {
+          harnessPlacement: {
+            instanceId,
+            bootId: BOOT_ID_2,
+            placementEpoch,
+          },
+        }),
+        ...(drive
+          ? { driveRuntimeRecovery: true }
+          : { passiveManagedRuntimeRecovery: true }),
         ...(cancellation
           ? { cancellationTakeover: true, cancellationPromptId: PROMPT_ID }
           : {}),
       });
+    // Only a load that recovers or cancels may attach a Turn with a tool.
     const claimed = await load(false);
-    expect(claimed.status).toBe(claimable ? 200 : 409);
-    const { clientId } = claimable
-      ? claimed.body
-      : (await load().expect(200)).body;
+    expect(claimed.status).toBe(claim === 'attach' ? 200 : 409);
+    const { clientId } = (
+      claim === 'attach'
+        ? claimed
+        : await load(claim === 'cancel', claim === 'recover').expect(200)
+    ).body;
     const owner = <T extends supertest.Test>(request: T) =>
       replacementHeaders(request).set('X-Qwen-Client-Id', clientId as string);
     const blocked = async () =>
@@ -199,7 +221,7 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
           supertest(replacement).get(`/session/${SESSION_ID}/status`),
         ).expect(200)
       ).body.recoveryBlocked;
-    expect(await blocked()).toBe(true);
+    expect(await blocked()).toBe(claim !== 'recover');
     const takesNextMessage = async () => {
       expect(await blocked()).toBe(false);
       await owner(supertest(replacement).post(`/session/${SESSION_ID}/prompt`))
@@ -286,7 +308,16 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
   async function loseTool(
     name: string,
     args: Record<string, unknown>,
-    options: { claimable?: boolean; toolProfile?: string } = {},
+    options: {
+      claim?: 'cancel' | 'recover';
+      toolProfile?: string;
+      deadlineMs?: number;
+      instanceId?: string;
+    } = {},
+    waited: (
+      id: string,
+      signal: AbortSignal,
+    ) => Promise<ManagedToolResultPayload> = () => new Promise<never>(() => {}),
   ) {
     const call = { ...CALL, name, args };
     let owner: string | undefined;
@@ -307,7 +338,11 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
       });
     const execute = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'execute')
-      .mockImplementation(() => new Promise<never>(() => {}));
+      .mockImplementation((id, _payload, signal) => waited(id, signal))
+      .mockImplementationOnce(() => new Promise<never>(() => {}));
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'observe').mockImplementation(
+      waited,
+    );
     state.model.mockImplementationOnce(
       async ({ toolTurn, signal }) =>
         toolTurn!.execute(
@@ -317,10 +352,10 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
           signal,
         ) as never,
     );
-    const lost = await loseTurn(
-      () => expect(execute).toHaveBeenCalledOnce(),
-      options,
-    );
+    const lost = await loseTurn(() => expect(execute).toHaveBeenCalledOnce(), {
+      claim: 'cancel',
+      ...options,
+    });
     const hooks = executed();
     const release = vi.mocked(HostedWorkspaceBroker.prototype.release);
     release.mockClear();
@@ -348,29 +383,32 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
 
       expect(cancel).toHaveBeenCalledWith(EXECUTION_ID);
       expect(cancel.mock.contexts.map(ownerOf)).toEqual([owner]);
-      expect(execute).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledTimes(
+        options.claim === 'recover' ? 2 : 1,
+      );
       expect(await outcomeOf(PROMPT_ID)).toBe('cancelled');
       expect(executed()).toBe(hooks);
       await lost.takesNextMessage();
     };
     const released = () => release.mock.contexts.map(ownerOf);
-    return { ...lost, cancel, cancelTool, released, owner: () => owner! };
+    return {
+      ...lost,
+      asOwner: lost.owner,
+      cancel,
+      cancelTool,
+      released,
+      owner: () => owner!,
+    };
   }
 
   it.each([
-    ['read_file', { file_path: 'a.txt' }, true],
-    // Its file history is unsettled, so only the cancellation may load it.
-    ['write_file', CALL.args, false],
-  ])(
-    'stops a running %s through the cancel route',
-    async (name, args, claimable) => {
-      const { cancelTool, released, owner } = await loseTool(name, args, {
-        claimable,
-      });
-      await cancelTool();
-      expect(released()).toContain(owner());
-    },
-  );
+    ['read_file', { file_path: 'a.txt' }],
+    ['write_file', CALL.args],
+  ])('stops a running %s through the cancel route', async (name, args) => {
+    const { cancelTool, released, owner } = await loseTool(name, args);
+    await cancelTool();
+    expect(released()).toContain(owner());
+  });
 
   it('keeps an owner that the Hooks of the next load use again', async () => {
     // An extension's Hooks run under the same id in every load.
@@ -413,6 +451,201 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     ).mockResolvedValue(undefined);
     await cancelTool();
     expect(named).toHaveBeenCalledWith(EXECUTION_ID);
+  });
+
+  /** Loses a Turn whose tool runs, then attaches it for the recovery. */
+  async function recoverTool(
+    options: {
+      toolProfile?: string;
+      deadlineMs?: number;
+      instanceId?: string;
+    } = {},
+    name = 'write_file',
+    args: Record<string, unknown> = CALL.args,
+  ) {
+    let finish!: (result: ManagedToolResultPayload) => void;
+    let fail!: (cause: unknown) => void;
+    const outcome = new Promise<ManagedToolResultPayload>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    const waited = vi.fn(async (_id: string, signal: AbortSignal) => {
+      signal.addEventListener('abort', () =>
+        finish({ executionStatus: 'cancelled', responseParts: [] }),
+      );
+      return outcome;
+    });
+    const lost = await loseTool(
+      name,
+      args,
+      { ...options, claim: 'recover' },
+      waited,
+    );
+    // The Session is attached and still waits for the original execution.
+    await vi.waitFor(
+      () => expect(waited.mock.calls.map(([id]) => id)).toEqual([EXECUTION_ID]),
+      { timeout: settleTimeoutMs() },
+    );
+    expect(await outcomeOf(PROMPT_ID)).toBeUndefined();
+    const settles = (expected: string) =>
+      vi.waitFor(
+        async () => expect(await outcomeOf(PROMPT_ID)).toBe(expected),
+        { timeout: settleTimeoutMs() },
+      );
+    return { ...lost, waited, finish, fail, settles };
+  }
+
+  /** The real model loop checks the signal before it asks the model. */
+  const stopsWhenAborted = () =>
+    state.model.mockImplementationOnce(async ({ signal }) => {
+      signal.throwIfAborted();
+      throw new Error('The resumed Turn was not stopped.');
+    });
+
+  it('continues a Turn once its running tool has ended', async () => {
+    const { finish, load, settles, takesNextMessage, waited } =
+      await recoverTool();
+    // The control plane repeats a load whose reply it lost.
+    await load(false, true).expect(200);
+    expect(waited).toHaveBeenCalledOnce();
+    finish({
+      executionStatus: 'success',
+      responseParts: [{ text: 'written by the lost Turn' }],
+    });
+    await settles('completed');
+    expect(state.model).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.stringify(state.model.mock.calls[1]![0].resumeFromToolResults),
+    ).toContain('written by the lost Turn');
+    await takesNextMessage();
+  });
+
+  it('continues a Turn whose Shell lost its output receiver', async () => {
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'registerPublisher',
+    ).mockResolvedValue('1');
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'readSettledShellResult',
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'executionOwner',
+    ).mockImplementation(async () =>
+      ownerOf(
+        vi.mocked(HostedWorkspaceBroker.prototype.prepare).mock.contexts[0],
+      ),
+    );
+    const { cancel, finish, settles } = await recoverTool(
+      { toolProfile: 'hosted-workspace-shell/1' },
+      'run_shell_command',
+      { command: 'sleep 5', is_background: false },
+    );
+    // Nothing may start it again: its receiver is gone.
+    expect(HostedWorkspaceBroker.prototype.execute).toHaveBeenCalledOnce();
+    // The Broker still had it as reserved.
+    expect(cancel).toHaveBeenCalledWith(EXECUTION_ID);
+    finish({
+      executionStatus: 'not_started',
+      responseParts: [{ text: 'never started' }],
+    });
+    await settles('completed');
+    expect(
+      JSON.stringify(state.model.mock.calls[1]![0].resumeFromToolResults),
+    ).toContain('run_shell_command');
+  });
+
+  it('stops the tool when the user cancels during the wait', async () => {
+    const { replacement, asOwner, settles, takesNextMessage } =
+      await recoverTool();
+    stopsWhenAborted();
+    await asOwner(
+      supertest(replacement).post(`/session/${SESSION_ID}/cancel`),
+    ).expect(204);
+    await settles('cancelled');
+    await takesNextMessage();
+  });
+
+  it('keeps a cancel whose request is saved after the tool has ended', async () => {
+    const { replacement, asOwner, settles } = await recoverTool();
+    stopsWhenAborted();
+    const append = LocalManagedSessionAuthority.prototype.appendExecutionEvent;
+    vi.spyOn(
+      LocalManagedSessionAuthority.prototype,
+      'appendExecutionEvent',
+    ).mockImplementation(async function (
+      this: LocalManagedSessionAuthority,
+      ...input
+    ) {
+      if (input[0].operation === 'requestCancel') await settles('cancelled');
+      return append.apply(this, input);
+    });
+    await asOwner(supertest(replacement).post(`/session/${SESSION_ID}/cancel`));
+    await settles('cancelled');
+  });
+
+  it('leaves the tool to the next Harness when this one stops', async () => {
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const { replacement, waited } = await recoverTool({ instanceId: 'pod-b' });
+    await replacementHeaders(
+      supertest(replacement).post('/internal/hosted-harness/v1/instance:drain'),
+    )
+      .send({ operationId: NEXT_PROMPT_ID, expectedBootId: BOOT_ID_2 })
+      .expect(202);
+    await vi.waitFor(() =>
+      expect(log.mock.calls.join()).toContain('was left to the next Harness'),
+    );
+    expect(waited.mock.calls[0]![1].aborted).toBe(false);
+    expect(await outcomeOf(PROMPT_ID)).toBeUndefined();
+  });
+
+  it('leaves the tool running when a newer placement evicts the Session', async () => {
+    const { finish, load, settles, waited } = await recoverTool({
+      instanceId: 'pod-b',
+    });
+    await load(false, true, 2).expect(200);
+    await vi.waitFor(() => expect(waited).toHaveBeenCalledTimes(2), {
+      timeout: settleTimeoutMs(),
+    });
+    expect(waited.mock.calls[0]![1].aborted).toBe(false);
+    finish({ executionStatus: 'success', responseParts: [{ text: 'done' }] });
+    await settles('completed');
+  });
+
+  it('stops the tool at the deadline of its Turn', async () => {
+    const { settles } = await recoverTool({ deadlineMs: 3_000 });
+    stopsWhenAborted();
+    await settles('error');
+    expect(
+      (await journal()).find(({ kind }) => kind === 'turn.settled')?.payload,
+    ).toMatchObject({ stopReason: 'deadline_exceeded' });
+  });
+
+  it('keeps trying while the Broker cannot be reached', async () => {
+    let refusals = 0;
+    spyOnAcquire().mockImplementation(async function (
+      this: HostedWorkspaceBroker,
+    ) {
+      const { mock } = vi.mocked(HostedWorkspaceBroker.prototype.execute);
+      if (mock?.calls.length === 1 && ++refusals === 1)
+        throw new TypeError('fetch failed');
+      this.runtime = RUNTIME;
+    });
+    const { blocked, finish, settles } = await recoverTool();
+    expect(refusals).toBeGreaterThan(1);
+    expect(await blocked()).toBe(false);
+    finish({ executionStatus: 'success', responseParts: [{ text: 'done' }] });
+    await settles('completed');
+  });
+
+  it('blocks the Turn when nobody can prove how the tool ended', async () => {
+    const { fail, blocked, cancelTool } = await recoverTool();
+    fail(new HostedWorkspaceBrokerExecutionUnresolved());
+    await vi.waitFor(async () => expect(await blocked()).toBe(true));
+    expect(await outcomeOf(PROMPT_ID)).toBeUndefined();
+    expect(state.model).toHaveBeenCalledOnce();
+    await cancelTool();
   });
 
   it('ends the approval a lost Turn was waiting for', async () => {

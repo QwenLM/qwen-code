@@ -108,7 +108,7 @@ test('touch fills the collapsed composer and sends only after editing @smoke', a
   });
 });
 
-test('dismiss individual suggestions without collapsing the touch list @smoke', async ({
+test('dismiss individual suggestions without collapsing the touch list', async ({
   page,
 }, info) => {
   const daemon = await openFollowupList(page, info, 'dismiss-option', [
@@ -131,7 +131,7 @@ test('dismiss individual suggestions without collapsing the touch list @smoke', 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('dismiss the collapsed group without sending or clearing the draft @smoke', async ({
+test('dismiss the collapsed group without sending or clearing the draft', async ({
   page,
 }, info) => {
   const daemon = await openFollowupList(page, info, 'dismiss-followup', [
@@ -153,7 +153,7 @@ test('dismiss the collapsed group without sending or clearing the draft @smoke',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('Escape closes the touch slash menu before dismissing the group @smoke', async ({
+test('Escape closes the touch slash menu before dismissing the group', async ({
   page,
 }, info) => {
   const daemon = await openFollowupList(page, info, 'escape-followup', [
@@ -184,7 +184,7 @@ test('Escape closes the touch slash menu before dismissing the group @smoke', as
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('@smoke touch multi-suggestion list expands, collapses and fills the draft', async ({
+test('touch multi-suggestion list expands, collapses and fills the draft', async ({
   page,
 }, info) => {
   const suggestions = [

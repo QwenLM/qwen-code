@@ -658,7 +658,7 @@ for (const { status, failed } of [
   { status: 401, failed: true },
   { status: 503, failed: false },
 ]) {
-  test(`handles retained ${failed ? 'failed ' : ''}App and Worker lifetime after load returns ${status} @smoke`, async ({
+  test(`handles retained ${failed ? 'failed ' : ''}App and Worker lifetime after load returns ${status}`, async ({
     page,
   }, testInfo) => {
     const { app, cards, probe, daemon, scenario } = await openCards(
@@ -803,7 +803,7 @@ for (const { status, failed } of [
   });
 }
 
-test('folding preserves state and returns keyboard focus at narrow width @smoke', async ({
+test('folding preserves state and returns keyboard focus at narrow width', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, scroll, daemon } = await openCards(page, testInfo);
@@ -875,7 +875,7 @@ test('New task parks the same App and Worker and revokes host authority @smoke',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('a missing session leaves the previous App parked without host authority @smoke', async ({
+test('a missing session leaves the previous App parked without host authority', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo);
@@ -911,7 +911,7 @@ test('a missing session leaves the previous App parked without host authority @s
   expect(await probe.snapshot(app())).toEqual(before);
 });
 
-test('a fullscreen artifact panel revokes split-card authority without rebuilding it @smoke', async ({
+test('a fullscreen artifact panel revokes split-card authority without rebuilding it', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon, scenario } = await openCards(
@@ -998,7 +998,7 @@ test('the reply gate automatically releases before the event watchdog', async ({
   expect(await probe.snapshot(app())).toEqual(before);
 });
 
-test('history navigation rebuilds MessageList without rebuilding the live card @smoke', async ({
+test('history navigation rebuilds MessageList without rebuilding the live card', async ({
   page,
 }, testInfo) => {
   const fixture = await openCards(page, testInfo, { history: true });
@@ -1325,7 +1325,7 @@ test('parking never repeats an accepted request', async ({
   expect(daemon.promptRequests()).toHaveLength(1);
 });
 
-test('identical content from different tool calls has separate activations and state @smoke', async ({
+test('identical content from different tool calls has separate activations and state', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo, {
@@ -1375,7 +1375,7 @@ test('the reset menu leaves room for Stop in a saved frame', async ({
   expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
 });
 
-test('a failed card stays failed across parking until an explicit host reset @smoke', async ({
+test('a failed card stays failed across parking until an explicit host reset', async ({
   page,
 }, testInfo) => {
   const fixture = await openCards(page, testInfo, { virtualized: true });
@@ -1508,7 +1508,7 @@ test('epoch reset never reattaches the previous runtime', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('a main card hidden by Settings loses host authority and keeps its runtime @smoke', async ({
+test('a main card hidden by Settings loses host authority and keeps its runtime', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo);
@@ -1561,7 +1561,7 @@ test('a main card hidden by Settings loses host authority and keeps its runtime 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('entering and leaving Split View hands the same card to the visible surface @smoke', async ({
+test('entering and leaving Split View hands the same card to the visible surface', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon, scenario } = await openCards(
@@ -1726,9 +1726,13 @@ test('maximizing another split pane revokes hidden tool RPCs without recreating 
 });
 
 for (const shadowPortals of [false, true]) {
-  test(`retains the subagent App and Worker after panel close with shadow portals ${shadowPortals} @smoke`, async ({
+  test(`retains the subagent App and Worker after panel close with shadow portals ${shadowPortals}`, async ({
     page,
   }, testInfo) => {
+    test.skip(
+      process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+      'Patches unbundled main.tsx source; covered in dev-mode full E2E',
+    );
     let injected = 0;
     await page.route('**/main.tsx', async (route) => {
       const response = await route.fetch();
