@@ -2,7 +2,7 @@
 
 [English](2026-12-24-hosted-hook-turn-recovery.md) | [简体中文](2026-12-24-hosted-hook-turn-recovery.zh-CN.md)
 
-状态：2026-12-24。第 1 步已实现：#22362 覆盖了运行中的 Shell 命令以外的全部情况，这里在 §4.1 中补上 Shell 命令。第 2、3 步为提案，下文标为"原型"的结果来自一个临时构建。本文扩展 [2026-10-09-hosted-g3-step3-recovery](2026-10-09-hosted-g3-step3-recovery.md) 和 [2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)，这两份设计都不包含此类 Session。
+状态：2026-12-24。第 1 步（#22362、#22367）和 §4.4 已实现。第 2、3 步为提案，下文标为"原型"的结果来自一个临时构建。本文扩展 [2026-10-09-hosted-g3-step3-recovery](2026-10-09-hosted-g3-step3-recovery.md) 和 [2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)，这两份设计都不包含此类 Session。
 
 ## 1. 问题与现状
 
@@ -31,6 +31,8 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 改动前后的所有测试中，没有任何 Hook 对同一事件运行两次。
 
 同时带 Hook 和 MCP server 的 Session 现在与只带 Hook 的一致：第一条回复和运行中的 MCP 工具会受阻，MCP 工具之后的回复能够完成。
+
+**在接管之前就自行结束的 Shell 命令，比仍在运行的更糟。** 接管大约在崩溃 8 秒后发生，因此这种情况很常见。Worker 把命令的输出写给 Harness 内的接收端；接收端丢失后，只有被取消的命令才会保留结果。其他情况下，它会丢弃退出码和输出，并回答"未知"。Broker 随后把该执行永久记为 `UNKNOWN`，取消也无法完成，因为它等待的是同一个答案。所有 Session 都存在这个问题，包括没有 Hook 和 MCP server 的 Session。
 
 **受阻的 Turn 无法取消。** "受阻"指状态为 `RUNNING` 且错误码为 `hosted_harness_recovery_blocked`。公开的取消请求会被接受，但 105 秒后 Turn 仍是 `CANCELLING`。发送新消息和关闭 Session 都被 `turn_active` 拒绝。这里试过的公开调用都不能释放该 Session。加上 #22346（限制被拒绝的事件推送的重试次数）之后，结果相同。
 
@@ -72,7 +74,7 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 
 ## 4. 设计
 
-分三步，每步一个 PR，按以下顺序进行。
+分三步，每步一个 PR，按以下顺序进行。§4.4 修复导致取消永远无法完成的另一个原因，与上述顺序无关。
 
 ### 4.1 第 1 步：取消能结束 Turn
 
@@ -109,6 +111,17 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 - Turn 从 prompt 开始，并以相同的 id 再次触发 `SessionStart` 和 `UserPromptSubmit`。已结束的 Hook 直接返回已保存的结果，仍在运行的则等待其结束。两者都不会启动第二次。
 - `SessionStart` 需要一处修正。现在只要它完成过就会跳过，这对之后的 Turn 是对的，但在这里会缺少它补充的上下文。改为只有当它由更早的 Turn 完成时才跳过。原型在没有这处修正时丢失了该上下文，修正后保留了下来。
 
+### 4.4 失去输出接收端后结束的 Shell 命令
+
+对已经结束的前台 Shell 命令，Worker 会保留其结果，包括真实的状态、退出码和交给模型的输出，并把完整输出标为不可用（`producer_lost`）。分两种情况：
+
+- 命令自行结束，并且两条输出管道都已关闭。完整的 capture 依据的是同样的证据。遗留的子进程如果仍占用管道，就可能还在写入 Workspace，因此结果与之前一样保持"未知"。
+- 命令被取消或因自身时限而停止，并且已证明其进程组不再存在。对取消而言，这本来就是现有规则。
+
+新的归属方会为这样的结果写入回执，并保留其真实状态。此前只有被取消的命令才会写入。没有回执，控制面就无法核实输出的去向，也就永远不会关闭该 Session。回执写明完整输出缺失，因此它绝不会被算作完整。
+
+Turn 仍然不会继续。带 Hook 时，Turn 保持受阻，直到用户取消，而取消现在能够完成。没有 Hook 时，恢复流程以 `cancelled` 结束该 Turn。准确的规则见 [managed-restart-cancellation-recovery](managed-restart-cancellation-recovery.zh-CN.md)。
+
 ## 5. 设计决策
 
 | 决策                        | 选择                     | 理由                                                                                              |
@@ -138,6 +151,7 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 - **第 1 步。** 对 §1 中每个受阻的行，取消后 Turn 以 `cancelled` 结束，并且下一条消息能够完成。在取消时 Hook 仍在运行的情况下实测，用时不超过 0.5 秒；在 Shell 命令仍在运行的情况下，用时不超过约 2 秒，之后该命令已不再运行。无法中断的工具会让取消保持未完成，直到工具结束，随后的下一次重复会完成取消，最多再等约一分钟（§4.1）。没有 Hook 或工具再次运行。重复取消得到相同的回复。被拒绝的上报只发送一次。
 - **第 2 步。** Hook 的两行回复场景、Stop 续写，以及带 MCP 的第一条回复，都以一条回复完成，且没有旧文字。`Stop` 或 `MessageDisplay` Hook 已经开始的 Turn 不会重新请求。
 - **第 3 步。** `UserPromptSubmit` Hook 运行中的 Turn 能够完成，每个 Hook 只运行一次，并且请求中包含 `SessionStart` 和 `UserPromptSubmit` 的上下文。
+- **§4.4。** 对于在崩溃之后、接管之前结束的 Shell 命令，取消能够结束 Turn，下一条消息能够完成，Session 能够关闭。没有 Hook 时，Turn 会自行以 `cancelled` 结束。如果命令遗留的子进程仍占用输出，结果保持"未知"。
 - **所有步骤。** 现在能完成的行在 SIGKILL 之后，以及在停止流程到达时限之后，仍然能完成。每个 Turn 的事务数不变。
 
 每个条件都有一个测试，移除该条件时测试会失败。
@@ -147,4 +161,8 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 1. **工具运行中。** 带 Hook 的 Session 可以像其他 Session 一样继续这种 Turn：等待结果，运行 `PostToolUse`，再请求模型。所需的部件都已存在，但 `PostToolUse` 与已保存结果的先后关系需要单独分析。工具调用往往较长，因此这是上述三步之后最有价值的一步。
 2. **`Stop` Hook 运行中。** 该 Hook 保存的输入包含回复的文字，但不包含思考部分。据此结束 Turn 可以省去一次模型调用，但会丢失思考内容。
 3. **`PreToolUse` Hook 运行中。** 如果 journal 中没有该工具的 intent，说明工具从未启动，可以把这一点告诉模型。
-4. **在预留与 journal 之间崩溃。** Harness 先在 Broker 预留一次执行，再把 intent 写入 journal。如果进程恰好在两者之间丢失，就没有任何机制结束这次预留，Runtime Session 会一直处于忙碌状态：带 Hook 的 Session 可以取消，但下一条消息会受阻；不带 Hook 和 MCP 的 Session 则连取消也无法完成。这个窗口只有两次写入之间的时间，但所有 Session 都存在，因此需要单独修复。
+4. **在预留与 journal 之间崩溃。** Harness 先在 Broker 预留一次执行，再把 intent 写入 journal。实测每次工具调用的这段间隔为 14–52 毫秒。在此期间丢失进程的后果取决于 Session：
+   - 只带 Hook 时，没有任何机制结束这次预留。Turn 可以取消，但下一条消息会被拒绝，因为 Runtime Session 一直处于忙碌状态。
+   - 没有 Hook 和 MCP server，或两者都有时，新的 Harness 会沿用这次预留，并运行已批准的命令。在命令结束之前，取消不起作用。
+
+   这需要单独修复。

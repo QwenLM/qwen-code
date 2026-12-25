@@ -201,6 +201,8 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
   private stopRequested = false;
   private readonly offsets = { stdout: 0, stderr: 0 };
   private readonly ended = { stdout: false, stderr: false };
+  /** Whether the pipe itself closed. A leftover child can hold it open. */
+  private readonly closed = { stdout: false, stderr: false };
   // Node may resume paused pipes on exit before prior write ACKs arrive.
   private readonly queues = {
     stdout: Promise.resolve(),
@@ -226,20 +228,29 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
     if (
       this.finalizedResult === undefined ||
       this.finalizedResult !== envelope ||
-      !this.isStoppedCancellation(envelope.executionStatus)
+      !this.hasEnded(envelope.executionStatus)
     )
       return false;
     this.lostCaptureResult = envelope;
     return true;
   }
-  private isStoppedCancellation(
+  /** A command that ended by itself must have closed its output, the proof a
+   * complete capture rests on. One that was stopped, by a cancel or by its own
+   * time limit, needs its process group gone. */
+  private hasEnded(
     executionStatus: ToolResultEnvelope['executionStatus'],
   ): boolean {
     const physical = this.processResult;
+    if (physical === null || physical.promoted) return false;
+    if (!physical.aborted)
+      return (
+        this.started &&
+        this.closed.stdout &&
+        this.closed.stderr &&
+        (executionStatus === 'success' || executionStatus === 'error')
+      );
     return (
-      executionStatus === 'cancelled' &&
-      physical?.aborted === true &&
-      physical.promoted !== true &&
+      (executionStatus === 'cancelled' || executionStatus === 'error') &&
       this.startedPid !== undefined &&
       (physical.pid === undefined
         ? physical.executionMethod === 'child_process'
@@ -310,6 +321,7 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
   ): Promise<void> {
     if (this.ended[stream]) return;
     this.ended[stream] = true;
+    this.closed[stream] = complete;
     try {
       const reply = await rpc(
         this.descriptor,
@@ -374,26 +386,29 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
         ),
       ));
     } catch (cause) {
-      // Capture loss cannot erase a witnessed cancellation, but a leader's
-      // exit alone cannot certify that its original process group stopped.
-      if (
-        !publisherUnreachable(cause) ||
-        !this.isStoppedCancellation(executionStatus)
-      )
+      // Capture loss cannot erase a witnessed ending, but a leader's exit
+      // alone cannot certify that its original process group stopped.
+      if (!publisherUnreachable(cause) || !this.hasEnded(executionStatus))
         throw cause;
       debugLogger.debug(
         `Managed Shell publisher connection refused while finalizing ${this.identity.executionCallId}.`,
         cause,
       );
       return (this.lostCaptureResult = parseToolResultEnvelope({
-        executionStatus: 'cancelled',
+        executionStatus,
         responseParts: preview.parts,
-        error: {
-          ...boundedError,
-          message:
-            boundedError?.message ||
-            'The command was cancelled, but its captured output is unavailable.',
-        },
+        ...(executionStatus === 'cancelled'
+          ? {
+              error: {
+                ...boundedError,
+                message:
+                  boundedError?.message ||
+                  'The command was cancelled, but its captured output is unavailable.',
+              },
+            }
+          : boundedError
+            ? { error: boundedError }
+            : {}),
         capture: {
           captureStatus: 'unavailable',
           captureReason: 'producer_lost',
