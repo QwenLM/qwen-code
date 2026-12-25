@@ -399,7 +399,7 @@ function scopeActionStaticallyApplicable(
       return refreshActionable(scope);
     case 'dispatch_playbook':
       return (
-        refreshActionable(scope) &&
+        (scope.eventKind !== 'pr_attention' || refreshActionable(scope)) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
