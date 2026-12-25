@@ -59,6 +59,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
@@ -69,7 +70,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchMatch;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
@@ -175,6 +175,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     private Function<SessionRecord, WorkspaceRuntimeResolver.ExternalTerminalHints>
             externalTerminalHints = session -> new WorkspaceRuntimeResolver.ExternalTerminalHints(false, false);
     private Predicate<SessionRecord> externalBindingPlacement = session -> false;
+    private volatile com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(
+            com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
 
     @Autowired
     void configureSideQueries(ManagedAgentSettings properties) {
@@ -1211,6 +1218,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         inputPolicy.requireVisibleSession(session);
         inputPolicy.requireSubmitterFacts(session, actorId);
         requireReadyWorktree(session);
+        enforceTenantThrottle(tenantId);
         requireHarness();
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
@@ -1228,6 +1236,25 @@ public class ManagedAgentService implements UserMessagePolicy {
         CommandAdmission body = response(tenantId, admission);
         dispatch(tenantId, admission, session.workspace() != null, !admission.replayed());
         return body;
+    }
+
+    private void enforceTenantThrottle(String tenantId) {
+        var audit = this.opsAuditPort;
+        if (audit == null) {
+            return;
+        }
+        var capOpt = audit.findActiveTenantThrottleCap(tenantId);
+        if (capOpt.isEmpty()) {
+            return;
+        }
+        int cap = capOpt.get();
+        int active = audit.countActiveTurnsForTenant(tenantId);
+        if (active >= cap) {
+            throw new ManagedAgentException(
+                    429,
+                    "tenant_throttled",
+                    "Tenant active Turn admission is temporarily throttled by platform operations.");
+        }
     }
 
     public CommandAdmission cancelTurn(String tenantId, String actorId,
@@ -1726,6 +1753,15 @@ public class ManagedAgentService implements UserMessagePolicy {
     public PublicList<PublicEvent> publicEvents(String tenantId,
             String actorId, String sessionId, long afterSequence,
             int requestedLimit) {
+        var page = sessionEvents(tenantId, actorId, sessionId, afterSequence, requestedLimit);
+        return new PublicList<>("list", page.data().stream().map(this::publicEvent).toList(),
+                page.hasMore(), page.nextCursor());
+    }
+
+    /** The stored events, whose times keep their milliseconds. */
+    public PublicList<EventRecord> sessionEvents(String tenantId,
+            String actorId, String sessionId, long afterSequence,
+            int requestedLimit) {
         requireEventCursor(afterSequence);
         SessionRecord session = requireReadableSession(tenantId, actorId,
                 sessionId);
@@ -1733,8 +1769,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<EventRecord> rows = replayableEvents(session, afterSequence,
                 limit + 1);
         boolean hasMore = rows.size() > limit;
-        List<PublicEvent> events = rows.stream().limit(limit)
-                .map(this::publicEvent).toList();
+        List<EventRecord> events = rows.stream().limit(limit).toList();
         String nextCursor = hasMore
                 ? Long.toString(events.getLast().sequence()) : null;
         return new PublicList<>("list", events, hasMore, nextCursor);
@@ -1756,13 +1791,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                 page.nextCursor(), page.throughSequence());
     }
 
-    public PublicItemHandoffPage listPublicItemsForHandoff(String tenantId, String actorId,
+    public MessageHandoffPage listPublicItemsForHandoff(String tenantId, String actorId,
             String sessionId, String cursor, int requestedLimit) {
         requireReadableSession(tenantId, actorId, sessionId);
-        var page = store.findMessageHandoffPage(tenantId, sessionId, cursor, limit(requestedLimit));
-        return new PublicItemHandoffPage(page.items().stream().map(this::publicItem).toList(),
-                page.hasMore(), page.nextCursor(), page.coveredSequence(), page.throughSequence(),
-                page.lastSequence(), page.activeTurnId(), page.unprojectedTail());
+        return store.findMessageHandoffPage(tenantId, sessionId, cursor, limit(requestedLimit));
     }
 
     public WebShellExportPage exportPage(String tenantId, String actorId,
@@ -2991,14 +3023,5 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     public record SessionMutationResult<T>(T body, boolean replayed) {
-    }
-
-    public record PublicItemHandoffPage(List<PublicItem> data, boolean hasMore,
-            String nextCursor, long coveredSequence, long throughSequence,
-            long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail) {
-        public PublicItemHandoffPage {
-            data = data == null ? List.of() : List.copyOf(data);
-            unprojectedTail = unprojectedTail == null ? UnprojectedTail.EMPTY : unprojectedTail;
-        }
     }
 }
