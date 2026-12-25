@@ -463,6 +463,88 @@ it.skipIf(process.platform === 'win32').each([
   },
 );
 
+it.skipIf(process.platform === 'win32').each([
+  {
+    ending: 'a normal exit',
+    status: 'success' as const,
+    physical: { exitCode: 0, signal: null, aborted: false },
+    // A child that let go of the output may outlive the command.
+    group: 'alive' as const,
+    error: undefined,
+  },
+  {
+    ending: 'a failure',
+    status: 'error' as const,
+    physical: { exitCode: 1, signal: null, aborted: false },
+    group: 'alive' as const,
+    error: { message: 'failed' },
+  },
+  {
+    ending: 'its own time limit',
+    status: 'error' as const,
+    physical: {},
+    group: 'gone' as const,
+    error: { message: 'Command timed out after 10ms.' },
+  },
+])(
+  'keeps the result of a command that ended with $ending after its publisher was lost',
+  async ({ status, physical, group, error }) => {
+    const { registry } = await registryFixture();
+    const { sink, identity } = await registry.prepare(captureRequest);
+    sink.setStarted(recordedPid);
+    sink.setProcessResult({ ...physicalResult(), ...physical });
+    await close(publisher);
+    await Promise.all([
+      sink.finish('stdout', true),
+      sink.finish('stderr', true),
+    ]);
+    groupProbe(group);
+    const result = await sink.finalize(status, [{ text: 'preview' }], error);
+    expect(result).toMatchObject({
+      executionStatus: status,
+      responseParts: [{ text: 'preview' }],
+      capture: {
+        captureStatus: 'unavailable',
+        captureReason: 'producer_lost',
+        manifest: null,
+        deliveryStatus: 'blocked',
+      },
+    });
+    expect(result.error).toEqual(error);
+    await expect(registry.accept(identity, result)).resolves.toMatchObject({
+      deliveryStatus: 'blocked',
+      historyRevision: null,
+    });
+  },
+);
+
+it.skipIf(process.platform === 'win32').each([
+  'timed-out-group-alive',
+  'timed-out-stdout-held-open',
+  'timed-out-stderr-held-open',
+  'never-started',
+  'promoted',
+  // A leftover child holds the pipe and may still write to the Workspace.
+  'stdout-held-open',
+  'stderr-held-open',
+])('does not keep a lost result with %s', async (missing) => {
+  const { registry } = await registryFixture();
+  const { sink } = await registry.prepare(captureRequest);
+  if (missing !== 'never-started') sink.setStarted(recordedPid);
+  sink.setProcessResult({
+    ...physicalResult(),
+    aborted: missing.startsWith('timed-out'),
+    promoted: missing === 'promoted',
+  });
+  await close(publisher);
+  await Promise.all([
+    sink.finish('stdout', !missing.endsWith('stdout-held-open')),
+    sink.finish('stderr', !missing.endsWith('stderr-held-open')),
+  ]);
+  groupProbe(missing.startsWith('timed-out-std') ? 'gone' : 'alive');
+  await expect(sink.finalize('error', [])).rejects.toThrow();
+});
+
 const finalizedFixture: ToolResultEnvelope = {
   executionStatus: 'cancelled',
   responseParts: [{ text: 'fixture preview' }],
