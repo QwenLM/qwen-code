@@ -206,6 +206,72 @@ exec "${real}" "$@"\n`,
     },
   );
 
+  it('serializes materialization behind initialization while the init marker exists', async () => {
+    const worktree = path.join(root, '.qwen/worktrees/blocked-init');
+    await fs.mkdir(path.dirname(worktree), { recursive: true });
+    await fs.appendFile(
+      path.join(root, '.git/info/exclude'),
+      '\n.qwen/worktrees/\n',
+    );
+    git(
+      root,
+      'worktree',
+      'add',
+      '-q',
+      '--detach',
+      '--no-checkout',
+      worktree,
+      base,
+    );
+    const plan = await planLazyCheckout(root, base);
+    expect(typeof plan).toBe('object');
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const bin = path.join(root, '.git/bin-block');
+    const started = path.join(root, '.git/init-started');
+    const release = path.join(root, '.git/init-release');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'git'),
+      `#!/bin/sh
+case "$*" in
+  *'read-tree'*)
+    touch '${started}'
+    while [ ! -f '${release}' ]; do sleep 0.02; done
+    ;;
+esac
+exec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env['PATH'];
+    vi.stubEnv('PATH', `${bin}:${originalPath}`);
+    try {
+      const init = initializeLazyCheckout(worktree, base, plan as LazyPlan);
+      await vi.waitFor(
+        async () => {
+          await fs.access(started);
+        },
+        { timeout: 5_000 },
+      );
+      expect(await isLazyWorktree(worktree)).toBe(true);
+      let materialized = false;
+      const materialize = materializeLazyWorktree(worktree).then(() => {
+        materialized = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(materialized).toBe(false);
+      await fs.writeFile(release, 'go');
+      await Promise.all([init, materialize]);
+      expect(materialized).toBe(true);
+      expect(await fs.readFile(path.join(worktree, 'src/a'), 'utf8')).toBe(
+        'original',
+      );
+      expect(await isLazyWorktree(worktree)).toBe(false);
+    } finally {
+      await fs.writeFile(release, 'go').catch(() => {});
+      vi.stubEnv('PATH', originalPath);
+    }
+  });
+
   async function interrupt(
     stage: 'partial' | 'checkout' | 'index' | 'committed',
   ) {
@@ -631,6 +697,48 @@ exec /bin/sh "$@"\n`,
       `${dir}/_/post-checkout|${'0'.repeat(40)}|${base}|1|${native.worktree!.path}|`,
     );
     expect(records[1]).toBe(records[0].replace(native.worktree!.path, cwd));
+  });
+
+  it('does not repeat an idle Husky hook when recovery resumes after the hook stage', async () => {
+    await installHusky();
+    const log = path.join(root, '.git/probe');
+    vi.stubEnv('HUSKY', '1');
+    const bin = path.join(root, '.git/bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'sh'),
+      `#!/bin/sh
+case "$1" in */.husky/_/post-checkout)
+  printf 'ran\\n' >> '${log}' ;;
+esac
+exec /bin/sh "$@"\n`,
+      { mode: 0o755 },
+    );
+    const originalPath = process.env['PATH'];
+    vi.stubEnv('PATH', `${bin}:${originalPath}`);
+    try {
+      const cwd = await create();
+      const gitFile = (
+        await fs.readFile(path.join(cwd, '.git'), 'utf8')
+      ).trim();
+      const admin = path.resolve(cwd, gitFile.replace(/^gitdir:\s*/, ''));
+      const pending = path.join(admin, 'qwen-lazy');
+      const [worktreeStat, adminStat] = await Promise.all([
+        fs.lstat(cwd, { bigint: true }),
+        fs.lstat(admin, { bigint: true }),
+      ]);
+      await fs.writeFile(
+        pending,
+        `${base} init ${worktreeStat.dev}:${worktreeStat.ino}:${adminStat.dev}:${adminStat.ino}`,
+      );
+      await materializeLazyWorktree(cwd);
+      expect(await isLazyWorktree(cwd)).toBe(false);
+      expect((await fs.readFile(log, 'utf8')).trim().split('\n')).toHaveLength(
+        1,
+      );
+    } finally {
+      vi.stubEnv('PATH', originalPath);
+    }
   });
 
   it('does not treat a linked Husky helper as an idle local wrapper', async () => {

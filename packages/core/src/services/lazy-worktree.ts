@@ -330,26 +330,85 @@ async function runIdleHusky(root: string, cwd: string, base: string) {
   if (code !== 0) throw new Error('Post-checkout hook failed');
 }
 
+interface LazyWorktreeLock {
+  assertHealthy(): void;
+  release(): Promise<void>;
+}
+
+async function acquireLazyWorktreeLock(
+  pending: string,
+): Promise<LazyWorktreeLock> {
+  let compromised: Error | undefined;
+  let released = false;
+  const releaseLock = await lockfile.lock(path.dirname(pending), {
+    lockfilePath: `${pending}.lock`,
+    realpath: true,
+    stale: 30_000,
+    update: 5_000,
+    retries: { retries: 120, minTimeout: 50, maxTimeout: 1000 },
+    onCompromised: (error) => {
+      if (released) return;
+      compromised = error;
+    },
+  });
+  const lock: LazyWorktreeLock = {
+    assertHealthy() {
+      if (compromised)
+        throw new Error(
+          `Lazy worktree lock compromised: ${compromised.message}`,
+        );
+    },
+    async release() {
+      if (released) return;
+      released = true;
+      await releaseLock().catch(() => {});
+    },
+  };
+  if (compromised) {
+    await lock.release();
+    lock.assertHealthy();
+  }
+  return lock;
+}
+
 export async function initializeLazyCheckout(
   cwd: string,
   base: string,
   { deferred, huskyRoot }: LazyPlan,
 ) {
   const pending = pendingPath(cwd)!;
-  await verifyCheckout(cwd, pending, base);
-  if (await exists(pending))
-    throw new Error('Lazy worktree metadata already exists');
-  const identity = await checkoutIdentity(cwd, pending);
-  await atomicWriteFile(
-    pending,
-    `${base} init ${identity}${huskyRoot ? ' husky' : ''}`,
-    { mode: 0o600, noFollow: true },
-  );
-  await runGit(cwd, ['read-tree', base]);
-  await gitPaths(cwd, ['update-index', '--skip-worktree'], deferred);
-  await runGit(cwd, ['checkout-index', '--all']);
-  if (huskyRoot) await runIdleHusky(huskyRoot, cwd, base);
-  await atomicWriteFile(pending, base, { mode: 0o600, noFollow: true });
+  const lock = await acquireLazyWorktreeLock(pending);
+  try {
+    lock.assertHealthy();
+    await verifyCheckout(cwd, pending, base);
+    if (await exists(pending))
+      throw new Error('Lazy worktree metadata already exists');
+    const identity = await checkoutIdentity(cwd, pending);
+    lock.assertHealthy();
+    await atomicWriteFile(
+      pending,
+      `${base} init ${identity}${huskyRoot ? ' husky' : ''}`,
+      { mode: 0o600, noFollow: true },
+    );
+    await runGit(cwd, ['read-tree', base]);
+    lock.assertHealthy();
+    await gitPaths(cwd, ['update-index', '--skip-worktree'], deferred);
+    lock.assertHealthy();
+    await runGit(cwd, ['checkout-index', '--all']);
+    if (huskyRoot) {
+      lock.assertHealthy();
+      await runIdleHusky(huskyRoot, cwd, base);
+      lock.assertHealthy();
+      await atomicWriteFile(pending, `${base} init ${identity}`, {
+        mode: 0o600,
+        noFollow: true,
+      });
+    }
+    lock.assertHealthy();
+    await atomicWriteFile(pending, base, { mode: 0o600, noFollow: true });
+  } finally {
+    await lock.release();
+  }
 }
 
 async function checkoutIdentity(cwd: string, pending: string) {
@@ -572,7 +631,9 @@ async function recoverLazyInitialization(
   root: string,
   pending: string,
   { base, identity, husky }: { base: string; identity: string; husky: boolean },
+  assertHealthy: () => void,
 ) {
+  assertHealthy();
   await verifyCheckout(root, pending, base);
   if ((await checkoutIdentity(root, pending)) !== identity)
     throw new Error('Lazy worktree recovery identity changed');
@@ -594,6 +655,7 @@ async function recoverLazyInitialization(
   }
   const entries = listing.split('\0').filter(Boolean);
   if (entries.length > 0 && entries.every((entry) => entry.startsWith('H '))) {
+    assertHealthy();
     await gitPaths(root, ['update-index', '--skip-worktree'], files);
     listing = await runGit(
       root,
@@ -604,17 +666,26 @@ async function recoverLazyInitialization(
   }
   await verifyLazyIndex(root, pending, listing);
   const missing = await checkStartupFiles(root, initial, files, 'initialize');
-  if (missing.length)
+  if (missing.length) {
+    assertHealthy();
     await gitPaths(
       root,
       ['checkout-index', '--ignore-skip-worktree-bits'],
       missing,
     );
+  }
   await checkStartupFiles(root, initial, files, 'initial');
   if (husky) {
     const repoRoot = path.resolve(path.dirname(pending), '../../..');
+    assertHealthy();
     await runIdleHusky(repoRoot, root, base);
+    assertHealthy();
+    await atomicWriteFile(pending, `${base} init ${identity}`, {
+      mode: 0o600,
+      noFollow: true,
+    });
   }
+  assertHealthy();
   await atomicWriteFile(pending, base, { mode: 0o600, noFollow: true });
 }
 
@@ -638,16 +709,18 @@ export async function materializeLazyWorktree(cwd: string) {
   const root = findLazyWorktreeRoot(cwd);
   const pending = root ? pendingPath(root) : undefined;
   if (!root || !pending || !(await exists(pending))) return;
-  const release = await lockfile.lock(path.dirname(pending), {
-    lockfilePath: `${pending}.lock`,
-    retries: { retries: 120, minTimeout: 50, maxTimeout: 1000 },
-  });
+  const lock = await acquireLazyWorktreeLock(pending);
   try {
+    lock.assertHealthy();
     if (!(await exists(pending))) return;
     const marker = await readFirstLineNoFollow(pending);
     const initializing = marker ? initializationMarker(marker) : undefined;
-    if (initializing)
-      await recoverLazyInitialization(root, pending, initializing);
+    if (initializing) {
+      await recoverLazyInitialization(root, pending, initializing, () =>
+        lock.assertHealthy(),
+      );
+    }
+    lock.assertHealthy();
     const inspect = async () =>
       verifyLazyIndex(
         root,
@@ -672,30 +745,37 @@ export async function materializeLazyWorktree(cwd: string) {
       phase ? 'retry' : 'initial',
     );
     if (phase) await recheck(phase, cleared);
-    const mark = (next: 'checkout' | 'index') =>
-      atomicWriteFile(pending, `${base} ${next} ${identity}`, {
+    const mark = async (next: 'checkout' | 'index') => {
+      lock.assertHealthy();
+      await atomicWriteFile(pending, `${base} ${next} ${identity}`, {
         noFollow: true,
       });
+    };
     if (phase !== 'index') {
       if (!phase) await mark('checkout');
-      if (missing.length)
+      if (missing.length) {
+        lock.assertHealthy();
         await gitPaths(
           root,
           ['checkout-index', '--ignore-skip-worktree-bits'],
           missing,
         );
+      }
       await mark('index');
     } else if (missing.length) {
       throw new Error('Lazy checkout files missing after checkout');
     }
-    if (!cleared)
+    if (!cleared) {
+      lock.assertHealthy();
       await gitPaths(root, ['update-index', '--no-skip-worktree'], files);
+    }
     await recheck('index', true);
     if (phase) await runGit(root, ['diff', '--quiet', '--no-ext-diff', '--']);
     else if (await runGit(root, ['ls-files', '--deleted', '-z']))
       throw new Error('Lazy checkout files missing after checkout');
+    lock.assertHealthy();
     await fs.unlink(pending);
   } finally {
-    await release();
+    await lock.release();
   }
 }
