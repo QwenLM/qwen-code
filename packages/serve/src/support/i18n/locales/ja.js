@@ -1545,6 +1545,8 @@ export default {
   'Context Usage': 'コンテキスト使用量',
   '% used': '% 使用',
   '% context used': '% コンテキスト使用',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'クリップボードのテキストが上限の {{limit}} MiB を超えています。貼り付けるテキストの量を減らしてください。',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'コンテキストが制限を超えています！/compress または /clear を使用して減らしてください。',
   'No API response yet. Send a message to see actual usage.':
