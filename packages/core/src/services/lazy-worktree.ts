@@ -582,7 +582,7 @@ async function verifyExistingFiles(cwd: string, names: string[]) {
         if (
           !a.isFile() ||
           a.nlink !== 1 ||
-          a.mode !== b.mode ||
+          (a.mode & 0o111) !== (b.mode & 0o111) ||
           a.size !== b.size ||
           (await fileDigest(current)) !== (await fileDigest(expected))
         ) {
@@ -687,6 +687,22 @@ async function recoverLazyInitialization(
   }
   assertHealthy();
   await atomicWriteFile(pending, base, { mode: 0o600, noFollow: true });
+}
+
+export async function hasDeferredLazyPath(
+  root: string,
+  targetPath: string,
+): Promise<boolean> {
+  const relative = path.relative(root, path.resolve(targetPath));
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative))
+    return false;
+  const listing = await runGit(
+    root,
+    ['ls-files', '-v', '-z', '--', relative],
+    undefined,
+    16 * 1024 * 1024,
+  );
+  return listing.split('\0').some((entry) => entry.startsWith('S '));
 }
 
 export async function matchesLazyIndex(cwd: string, listing: string) {

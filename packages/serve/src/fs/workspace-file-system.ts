@@ -9,7 +9,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
-import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
+import {
+  findLazyWorktreeRoot,
+  isLazyWorktree,
+} from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import {
   Glob,
   Ignore as GlobIgnore,
@@ -92,7 +95,15 @@ async function materializeLazyWorktreeInput(
   trusted: boolean,
   generationGuard?: Pick<WorkspaceGenerationGuard, 'assertOpen'>,
 ): Promise<void> {
-  if (!trusted || typeof input !== 'string') return;
+  if (
+    !trusted ||
+    typeof input !== 'string' ||
+    input.length === 0 ||
+    input.includes('\0') ||
+    input.split(/[\\/]/).includes('..') ||
+    hasSuspiciousPathPattern(input)
+  )
+    return;
   const absolute = path.resolve(primaryWorkspace, input);
   let workspace: string | undefined;
   for (const candidate of workspaces) {
@@ -1278,21 +1289,6 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       const patternParts = pattern
         .split(/[\\/]+/)
         .filter((part) => part !== '' && part !== '.');
-      if (
-        patternParts[0] === '.qwen' &&
-        patternParts[1] === 'worktrees' &&
-        patternParts[2] &&
-        !/[*?[\]]/.test(patternParts[2])
-      ) {
-        await this.materializeLazyInput(
-          path.join(
-            this.deps.primaryWorkspace,
-            patternParts[0],
-            patternParts[1],
-            patternParts[2],
-          ),
-        );
-      }
       if (opts.cwd === undefined) {
         for (const workspace of this.deps.workspaces) {
           searchRoots.push({ cwd: workspace.path, workspace });
@@ -1331,6 +1327,23 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           );
         }
         searchRoots.push({ cwd: cwdReal, workspace });
+      }
+      if (
+        patternParts[0] === '.qwen' &&
+        patternParts[1] === 'worktrees' &&
+        patternParts[2] &&
+        !/[*?[\]]/.test(patternParts[2])
+      ) {
+        for (const searchRoot of searchRoots) {
+          await this.materializeLazyInput(
+            path.join(
+              searchRoot.cwd,
+              patternParts[0],
+              patternParts[1],
+              patternParts[2],
+            ),
+          );
+        }
       }
       // Prune ignored directories and physical ignored entries during the
       // glob walk itself via `IgnoreLike` (`childrenIgnored` + `ignored`)
@@ -1431,6 +1444,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
               if (!inAnyWorkspace) {
                 return { status: 'escaped' as const };
               }
+              const lazyRoot = findLazyWorktreeRoot(canonical);
+              if (lazyRoot && (await isLazyWorktree(lazyRoot)))
+                return { status: 'lazy' as const };
               // Check the dirent kind so directory ignore rules (`dist/`,
               // `.git/`, `node_modules/`) actually match — `shouldIgnore`
               // probes `<rel>/` for the directory filter, which the
@@ -1469,6 +1485,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
               escapedCount += 1;
               continue;
             }
+            if (entry.status === 'lazy') continue;
             if (seenCanonicals.has(entry.canonical)) continue;
             const verdict = this.ignoreVerdict(
               entry.canonical as ResolvedPath,

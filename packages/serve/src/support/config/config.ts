@@ -1557,7 +1557,7 @@ export async function loadCliConfig(
     if (lspEnabled) reasons.push('lsp');
     if (
       settings.context?.fileName ||
-      settings.context?.fileFiltering?.customIgnoreFiles ||
+      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
       settings.context?.includeDirectories?.length ||
       argv.includeDirectories?.length
     )

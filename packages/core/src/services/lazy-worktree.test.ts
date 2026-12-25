@@ -492,6 +492,43 @@ exec "${real}" "$@"\n`,
     expect(result.success).toBe(true);
     expect(await isLazyWorktree(cwd)).toBe(false);
   });
+
+  it('materializes for a hot-reloaded non-command hook', async () => {
+    const cwd = await create();
+    const runner = new HookRunner();
+    const result = await runner.executeHook(
+      { type: HookType.Prompt, prompt: 'review' },
+      HookEventName.UserPromptSubmit,
+      {
+        cwd,
+        session_id: 'test',
+        transcript_path: '',
+        hook_event_name: HookEventName.UserPromptSubmit,
+        timestamp: new Date().toISOString(),
+      },
+    );
+    expect(result.success).toBe(false);
+    expect(await isLazyWorktree(cwd)).toBe(false);
+  });
+
+  it('accepts startup files created under a different umask', async () => {
+    const original = process.umask(0o077);
+    let cwd: string;
+    try {
+      cwd = await create();
+    } finally {
+      process.umask(original);
+    }
+    const previous = process.umask(0o002);
+    try {
+      await materializeLazyWorktree(cwd);
+    } finally {
+      process.umask(previous);
+    }
+    expect(await isLazyWorktree(cwd)).toBe(false);
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+  });
+
   it('keeps instructions, clean status and a pinned checkout across concurrent readers', async () => {
     const cwd = await create();
     expect((await fs.readdir(cwd)).sort()).toEqual(['.git', 'AGENTS.md']);

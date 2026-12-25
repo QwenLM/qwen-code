@@ -167,5 +167,19 @@ describe.runIf(process.platform === 'linux')(
         expect(await isLazyWorktree(h.worktree)).toBe(false);
       },
     );
+
+    it('rejects an invalid path without materializing', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      await expect(
+        fs.resolve(`${h.worktreeRel}/README.md\0`, 'read'),
+      ).rejects.toThrow();
+      expect(await isLazyWorktree(h.worktree)).toBe(true);
+    });
   },
 );

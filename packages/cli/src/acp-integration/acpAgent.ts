@@ -13775,7 +13775,11 @@ class QwenAgent implements Agent {
           if (
             (error as NodeJS.ErrnoException).code === 'ENOENT' &&
             conversationDirectoryExpectation === undefined &&
-            (await materializeLazyCdTarget(config.getTargetDir(), targetPath))
+            (await materializeLazyCdTarget(
+              config.getTargetDir(),
+              targetPath,
+              allowedRoots,
+            ))
           ) {
             stats = await fs.stat(targetPath).catch(() => undefined);
           }

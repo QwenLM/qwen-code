@@ -919,10 +919,10 @@ export class HookRunner {
     }
 
     try {
-      if (
+      const checkoutExempt =
         hookConfig.type === HookType.Command &&
-        hookConfig.requiresCheckout !== false
-      ) {
+        hookConfig.requiresCheckout === false;
+      if (!checkoutExempt) {
         const pending = lazyWorktreePendingPath(input.cwd);
         if (pending && existsSync(pending)) {
           const { materializeLazyWorktree } = await import(

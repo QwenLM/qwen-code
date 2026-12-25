@@ -332,4 +332,27 @@ describe('readGitHubPullRequestTemplate', () => {
 
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
+
+  it('falls back to the committed template when the working tree file is absent', async () => {
+    const dir = mkTmp();
+    childProcess.execFileSync('git', ['init', '-q'], { cwd: dir });
+    childProcess.execFileSync(
+      'git',
+      ['config', 'user.email', 'test@example.invalid'],
+      { cwd: dir },
+    );
+    childProcess.execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: dir,
+    });
+    childProcess.execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+      cwd: dir,
+    });
+    fs.mkdirSync(path.join(dir, '.github'));
+    const template = path.join(dir, '.github', 'pull_request_template.md');
+    fs.writeFileSync(template, '## Committed\n');
+    childProcess.execFileSync('git', ['add', '.'], { cwd: dir });
+    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: dir });
+    fs.rmSync(template);
+    expect(await readGitHubPullRequestTemplate(dir)).toBe('## Committed');
+  });
 });
