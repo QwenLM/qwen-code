@@ -140,7 +140,7 @@ function isOptionalFiniteNumber(value: unknown): boolean {
 
 // Reject finite numbers outside ECMAScript TimeClip so date formatters never throw.
 function isValidEpochMs(value: unknown): boolean {
-  return isFiniteNumber(value) && Math.abs(value) <= 8.64e15;
+  return isFiniteNumber(value) && value >= 0 && value <= 8.64e15;
 }
 
 function isOptionalString(value: unknown): boolean {

@@ -116,22 +116,19 @@ function resolveRequestSource(
   identitySource?: string,
   subagentName?: string,
 ): OtelLlmRequestSource {
+  const explicit =
+    readIdentityString(identitySource) ??
+    readStringAttr(attrs, 'llm_request.source');
+  if (explicit === 'compression' || explicit === 'hook') {
+    return explicit;
+  }
   if (
     subagentName !== undefined ||
     readStringAttr(attrs, 'llm_request.context') === 'subagent'
   ) {
     return 'subagent';
   }
-  const explicit =
-    readIdentityString(identitySource) ??
-    readStringAttr(attrs, 'llm_request.source');
-  if (
-    explicit === 'main' ||
-    explicit === 'compression' ||
-    explicit === 'hook' ||
-    explicit === 'subagent' ||
-    explicit === 'other'
-  ) {
+  if (explicit === 'main' || explicit === 'subagent' || explicit === 'other') {
     return explicit;
   }
   const context = readStringAttr(attrs, 'llm_request.context');

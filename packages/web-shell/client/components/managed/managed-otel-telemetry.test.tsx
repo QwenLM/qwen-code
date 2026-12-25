@@ -302,13 +302,13 @@ describe('managed local OTel per-request telemetry integration', () => {
     const base = makeTelemetry('sess-1', 1);
     const validAttempt = base.attempts[0]!;
     const badMin = { ...base.usageHistory.minutes[0]!, startMs: 1e20 };
-    const badTurn = { ...base.usageHistory.turns[0]!, startMs: -1e20 };
+    const badTurn = { ...base.usageHistory.turns[0]!, startMs: -1 };
     const badSample = { at: 1e20, ttftMs: 1, generationMs: 1, outputTokens: 1 };
     const badRecent = { byKind: {}, recent: [{ at: 1e20, kind: 'x' }] };
     for (const malformed of [
       { ...base, attempts: [null] },
       { ...base, attempts: [{ ...validAttempt, at: 1e20 }] },
-      { ...base, attempts: [{ ...validAttempt, startedAt: -1e20 }] },
+      { ...base, attempts: [{ ...validAttempt, startedAt: -1 }] },
       { ...base, timingSamplesByModel: { [MODEL_KEY]: [badSample] } },
       { ...base, failuresByModel: { [MODEL_KEY]: badRecent } },
       { ...base, usageHistory: { ...base.usageHistory, minutes: [badMin] } },
@@ -562,11 +562,7 @@ describe('managed local OTel per-request telemetry integration', () => {
       stats,
       transcriptEvents,
       new Map([[0, 0]]),
-      {
-        isLatestPage: true,
-        hasMore: false,
-        modelTelemetry: partialTelemetry,
-      },
+      { isLatestPage: true, hasMore: false, modelTelemetry: partialTelemetry },
     );
     expect(insertions).toHaveLength(7);
   });

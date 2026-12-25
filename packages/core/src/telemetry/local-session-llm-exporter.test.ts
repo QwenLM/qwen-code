@@ -593,6 +593,21 @@ describe('local-session-llm-exporter', () => {
     expect(capped.subagentName).toHaveLength(512);
     expect(capped.model).toHaveLength(1024);
     expect(capped.source).toBe('subagent');
+    const subComp = spanToOtelLlmRequestRecord(
+      fakeReadableSpan({
+        attributes: {
+          'session.id': 's',
+          execution_id: 'e-c',
+          subagent_name: 'Explore',
+          'llm_request.source': 'compression',
+          'llm_request.context': 'subagent',
+          success: true,
+        },
+        startTime: [1, 0],
+        endTime: [1, 1_000_000],
+      }),
+    );
+    expect(subComp?.source).toBe('compression');
     await capProcessor.shutdown();
     await processor.shutdown();
   });
@@ -974,11 +989,7 @@ describe('local-session-llm-exporter', () => {
     const { span } = startLLMRequestSpanWithContext(
       'qwen3-coder-plus',
       'prompt-live-1',
-      {
-        sessionId: 'sess-live-1',
-        executionId: 'exec-live-1',
-        source: 'main',
-      },
+      { sessionId: 'sess-live-1', executionId: 'exec-live-1', source: 'main' },
     );
     expect(span.isRecording()).toBe(true);
     endLLMRequestSpan(span, {
