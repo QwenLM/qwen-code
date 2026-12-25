@@ -514,14 +514,16 @@ describe('createInboxManageAgent - fourth review regressions', () => {
       const h = createApplyHarness();
       const restrict = makePolicy({
         id: 'p-restrict',
-        eventKinds: ['turn_completed'],
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
         instructions: '',
         mode: 'assist',
         allowedActions: ['defer'],
       });
       const wider = makePolicy({
         id: 'p-wider',
-        eventKinds: ['turn_completed'],
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
         instructions: '',
         mode: 'assist',
         allowedActions: ['defer', action],

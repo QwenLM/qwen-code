@@ -258,6 +258,32 @@ describe('createInboxManageAgent - third review regressions', () => {
       strategy: 'prefer_existing',
     };
     h2.state.revision++;
+    await expect(
+      h2.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Prefer-existing cannot create',
+          payload: {
+            policy: makePolicy({
+              id: 'p-create',
+              workspaceIds: ['ws-a'],
+              eventKinds: ['pr_attention'],
+              prSignals: ['failingCi'],
+              instructions: '',
+              mode: 'assist',
+              allowedActions: ['create_session'],
+            }),
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    h2.state.settings.session = {
+      ...h2.state.settings.session,
+      strategy: 'new_per_case',
+    };
+    h2.state.revision++;
     const usable = await h2.propose(
       {
         kind: 'proposal',

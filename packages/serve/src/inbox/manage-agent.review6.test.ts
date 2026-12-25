@@ -227,22 +227,39 @@ describe('createInboxManageAgent - sixth review regressions', () => {
     ).rejects.toMatchObject(statusError(403));
 
     const hPrivate = setup('agent_private');
-    const preview = await hPrivate.propose(
+    await expect(
+      hPrivate.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'New archive-only rule loses active defer',
+          payload: {
+            policy: {
+              ...policy,
+              id: 'p-arch-new',
+              allowedActions: ['archive_session'],
+            },
+          },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject(statusError(403));
+    const safePreview = await hPrivate.propose(
       {
         kind: 'proposal',
         operation: 'upsert_policy',
-        summary: 'New overlapping archive-only rule for private samples',
+        summary: 'New overlapping rule preserving active defer',
         payload: {
           policy: {
             ...policy,
-            id: 'p-arch-new',
-            allowedActions: ['archive_session'],
+            id: 'p-defer-new',
+            allowedActions: ['defer'],
           },
         },
       },
       'ws-a',
     );
-    expect(hPrivate.apply(preview).applied).toBe(true);
+    expect(hPrivate.apply(safePreview).applied).toBe(true);
   });
 
   it('counts complete_case from existing rules when checking new overlap', async () => {

@@ -331,7 +331,7 @@ describe('createInboxManageAgent - fifth review regressions', () => {
       ...h.state.settings.session,
       allowCreate: true,
       useWorktree: false,
-      strategy: 'prefer_existing',
+      strategy: 'new_per_case',
     };
     h.state.revision++;
     const b = makePolicy({
@@ -430,20 +430,48 @@ describe('createInboxManageAgent - fifth review regressions', () => {
       { ...base, allowedActions: ['defer', 'complete_case'] },
     ];
     h3.state.revision++;
+    await expect(
+      h3.propose(
+        {
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Tighten to retained complete_case on an active PR',
+          payload: { policy: { ...base } },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const hPass = createApplyHarness();
+    hPass.episodeStore.clear('ws-a');
+    hPass.state.settings.instructions = '';
+    const turnBase = makePolicy({
+      id: 'p-complete-turn',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      instructions: '',
+      mode: 'assist',
+      allowedActions: ['complete_case'],
+      allowedPlaybooks: [],
+    });
+    hPass.state.settings.policies = [
+      { ...turnBase, allowedActions: ['defer', 'complete_case'] },
+    ];
+    hPass.state.revision++;
     expect(
-      h3.apply(
-        await h3.propose(
+      hPass.apply(
+        await hPass.propose(
           {
             kind: 'proposal',
             operation: 'upsert_policy',
-            summary: 'Tighten to retained complete_case',
-            payload: { policy: { ...base } },
+            summary: 'Tighten to retained complete_case in pass state',
+            payload: { policy: turnBase },
           },
           'ws-a',
         ),
       ).applied,
     ).toBe(true);
-    expect(h3.state.settings.policies[0]?.allowedActions).toEqual([
+    expect(hPass.state.settings.policies[0]?.allowedActions).toEqual([
       'complete_case',
     ]);
 

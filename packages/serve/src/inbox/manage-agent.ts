@@ -523,6 +523,7 @@ function validatePolicyNoEscalation(
         targetPolicy: existing,
         episodes,
         requireEpisodeMatch,
+        requireDefaultRuntime: true,
       });
     }
   } catch (error) {
@@ -1272,6 +1273,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         kind,
         targetPolicy,
         episodes,
+        requireDefaultRuntime: true,
       });
       if (candidate !== draft) {
         assertDraftPolicyNoEscalation({
@@ -1286,6 +1288,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           kind: 'tighten_policy',
           targetPolicy: draft,
           episodes,
+          requireDefaultRuntime: true,
         });
       }
     } catch (error) {
