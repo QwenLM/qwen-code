@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import type {
   AgentEventEmitter,
   AgentStartEvent,
@@ -23,6 +24,7 @@ import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/too
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
 import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
@@ -357,9 +359,13 @@ export class SubAgentTracker {
     agentSignal?: AbortSignal,
   ) => Promise<void> {
     return async (event, agentSignal) => {
-      const abortSignal = agentSignal
-        ? AbortSignal.any([parentSignal, agentSignal])
-        : parentSignal;
+      const { approvalSignal } = event;
+      const abortSignal = AbortSignal.any(
+        [parentSignal, agentSignal, approvalSignal].filter(
+          (signal) => signal !== undefined,
+        ),
+      );
+      const isObsolete = () => agentSignal?.aborted || approvalSignal?.aborted;
       if (abortSignal.aborted) return;
 
       const state = this.toolStates.get(this.toolKey(event));
@@ -455,6 +461,11 @@ export class SubAgentTracker {
           answers = elicitationResult.answers;
         } else {
           stripFallbackQuestionData(params.toolCall, structuredQuestions);
+          if (approvalSignal || agentSignal) {
+            params._meta = {
+              [META_KEYS.childPermissionRequestId]: randomUUID(),
+            };
+          }
           const output = await this.permissionRequester(params, abortSignal);
           ({ outcome, answers } = resolvePermissionOutcome(
             output,
@@ -462,8 +473,7 @@ export class SubAgentTracker {
             fullConfirmationDetails,
           ));
         }
-        // A stopped descendant's runtime has already retired its approval.
-        if (agentSignal?.aborted) return;
+        if (isObsolete()) return;
         await event.respond(outcome, { answers });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
@@ -472,7 +482,7 @@ export class SubAgentTracker {
           this.onPermissionCancel?.();
         }
       } catch (error) {
-        if (agentSignal?.aborted) return;
+        if (isObsolete()) return;
         // If permission request fails, cancel the tool call
         debugLogger.error(
           `Permission request failed for subagent tool ${event.name}:`,

@@ -34,6 +34,8 @@ import type {
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
 
 // Helper to create a mock AgentToolCallEvent with required fields
@@ -761,7 +763,7 @@ describe('SubAgentTracker', () => {
       });
       const emitter = new EventEmitter() as unknown as AgentEventEmitter;
       registry.trackInlineApprovals(agentId, emitter);
-      return (callId: string) => {
+      return (callId: string, approvalSignal?: AbortSignal) => {
         const respond = vi.fn().mockResolvedValue(undefined);
         emitter.emit(
           AgentEventType.TOOL_WAITING_APPROVAL,
@@ -771,6 +773,7 @@ describe('SubAgentTracker', () => {
             callId,
             args: { command: `touch ${callId}` },
             confirmationDetails: createInfoConfirmation(),
+            approvalSignal,
             respond,
           }),
         );
@@ -818,56 +821,90 @@ describe('SubAgentTracker', () => {
       for (const respond of unasked) expect(respond).not.toHaveBeenCalled();
     });
 
-    it('releases the permission queue when a nested agent is stopped', async () => {
-      let replyToStoppedAgent!: (response: RequestPermissionResponse) => void;
-      const firstApproval = new Promise<RequestPermissionResponse>(
-        (resolve) => {
-          replyToStoppedAgent = resolve;
-        },
-      );
-      requestPermissionSpy.mockReturnValueOnce(firstApproval);
-
-      const queue = new SessionPermissionQueue();
-      const onPermissionCancel = vi.fn();
-      tracker = new SubAgentTracker(
-        mockContext,
-        mockClient,
-        'parent-call-123',
-        'root',
-        onPermissionCancel,
-        (params, signal) => queue.run(mockClient, params, signal, () => {}),
-      );
-      const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
-      eventEmitter.emit(AgentEventType.START, {
-        subagentId: 'root',
-        name: 'root',
-        timestamp: 1,
-      } as AgentStartEvent);
-
-      try {
-        const stoppedRespond = waitIn('first', 'root')('first-call');
-        await vi.waitFor(() =>
-          expect(requestPermissionSpy).toHaveBeenCalledOnce(),
-        );
-        registry.cancel('first', { notify: false });
-        const nextRespond = waitIn('second', 'root')('second-call');
-        await vi.waitFor(() =>
-          expect(nextRespond).toHaveBeenCalledExactlyOnceWith(
-            ToolConfirmationOutcome.ProceedOnce,
-            { answers: undefined },
-          ),
+    it.each(['the agent stops', 'its tool leaves approval'] as const)(
+      'withdraws a nested permission when %s',
+      async (reason) => {
+        let replyToObsoleteRequest!: (
+          response: RequestPermissionResponse,
+        ) => void;
+        requestPermissionSpy.mockReturnValueOnce(
+          new Promise<RequestPermissionResponse>((resolve) => {
+            replyToObsoleteRequest = resolve;
+          }),
         );
 
-        replyToStoppedAgent({ outcome: { outcome: 'cancelled' } });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(stoppedRespond).not.toHaveBeenCalled();
-        expect(onPermissionCancel).not.toHaveBeenCalled();
-      } finally {
-        abortController.abort();
-        replyToStoppedAgent({ outcome: { outcome: 'cancelled' } });
-        cleanup();
-      }
-    });
+        const queue = new SessionPermissionQueue();
+        const extNotification = vi.fn().mockResolvedValue(undefined);
+        const onPermissionCancel = vi.fn();
+        tracker = new SubAgentTracker(
+          mockContext,
+          mockClient,
+          'parent-call-123',
+          'root',
+          onPermissionCancel,
+          (params, signal) =>
+            queue.run(
+              { requestPermission: requestPermissionSpy, extNotification },
+              params,
+              signal,
+              () => {},
+            ),
+        );
+        const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
+        eventEmitter.emit(AgentEventType.START, {
+          subagentId: 'root',
+          name: 'root',
+          tools: [],
+          timestamp: 1,
+        });
+
+        try {
+          const firstAgent = waitIn('first', 'root');
+          const approval = new AbortController();
+          const obsoleteRespond = firstAgent('first-call', approval.signal);
+          await vi.waitFor(() =>
+            expect(requestPermissionSpy).toHaveBeenCalledOnce(),
+          );
+          const firstRequest = requestPermissionSpy.mock
+            .calls[0][0] as RequestPermissionRequest;
+          const childRequestId =
+            firstRequest._meta?.[META_KEYS.childPermissionRequestId];
+          expect(childRequestId).toEqual(expect.any(String));
+
+          if (reason === 'the agent stops') {
+            registry.cancel('first', { notify: false });
+          } else {
+            approval.abort();
+          }
+          const nextApproval = new AbortController();
+          const nextAgent =
+            reason === 'the agent stops'
+              ? waitIn('second', 'root')
+              : firstAgent;
+          const nextRespond = nextAgent('second-call', nextApproval.signal);
+          await vi.waitFor(() =>
+            expect(nextRespond).toHaveBeenCalledExactlyOnceWith(
+              ToolConfirmationOutcome.ProceedOnce,
+              { answers: undefined },
+            ),
+          );
+          nextApproval.abort();
+
+          replyToObsoleteRequest({ outcome: { outcome: 'cancelled' } });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(extNotification).toHaveBeenCalledExactlyOnceWith(
+            CHILD_NOTIFICATIONS.permissionCancelled,
+            { sessionId: mockContext.sessionId, childRequestId },
+          );
+          expect(obsoleteRespond).not.toHaveBeenCalled();
+          expect(onPermissionCancel).not.toHaveBeenCalled();
+        } finally {
+          abortController.abort();
+          replyToObsoleteRequest({ outcome: { outcome: 'cancelled' } });
+          cleanup();
+        }
+      },
+    );
 
     it('stamps machine-title provenance on the subagent permission frame', async () => {
       const tool = {
@@ -1215,11 +1252,15 @@ describe('SubAgentTracker', () => {
       );
       tracker.setup(eventEmitter, abortController.signal);
 
-      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const approval = new AbortController();
+      const respondSpy = vi.fn(async () => {
+        approval.abort();
+      });
       const event = createApprovalEvent({
         name: 'shell',
         callId: 'call-shell',
         confirmationDetails: createInfoConfirmation(),
+        approvalSignal: approval.signal,
         respond: respondSpy,
       });
 
