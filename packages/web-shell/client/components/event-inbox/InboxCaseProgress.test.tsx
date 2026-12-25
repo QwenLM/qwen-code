@@ -195,6 +195,32 @@ describe('InboxCaseProgress', () => {
     expect(container.textContent).not.toContain('Delivery uncertain');
   });
 
+  it('keeps unresolved receipt_unknown uncertainty across non-retry boundaries', () => {
+    const history: DaemonInboxCaseDetail['history'] = [
+      { at: 5000, state: 'awaiting_user', reason: 'receipt_unknown' },
+      { at: 6000, state: 'awaiting_user', reason: 'redirect' },
+    ];
+    const { container, rerender } = render(
+      view({ state: 'awaiting_user', decision: undefined }, history),
+    );
+    const summary = () => container.querySelector('strong')?.textContent;
+    expect(summary()).toMatch(/Delivery uncertain/);
+    rerender(
+      view(
+        { ...item, state: 'cancelled', decision: undefined, revision: 7 },
+        history,
+      ),
+    );
+    expect(summary()).toMatch(/Cancelled.*Delivery uncertain/);
+    rerender(
+      view({ state: 'awaiting_user', decision: undefined }, [
+        ...history,
+        { at: 7000, state: 'awaiting_user', reason: 'retry' },
+      ]),
+    );
+    expect(summary()).toBe('Needs decision');
+  });
+
   it('clears uncertain delivery when the same decision records dispatch_failed', () => {
     const awaitingHistory: DaemonInboxCaseDetail['history'] = [
       {

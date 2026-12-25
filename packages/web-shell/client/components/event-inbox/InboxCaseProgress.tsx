@@ -63,7 +63,9 @@ export function InboxCaseProgress({
       isInboxDeliveryBoundary(entry.reason) &&
       (!decision || entry.decisionId === decision.id)
     ) {
-      delivery = undefined;
+      if (entry.reason === 'retry' || delivery?.reason !== 'receipt_unknown') {
+        delivery = undefined;
+      }
       continue;
     }
     if (

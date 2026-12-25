@@ -184,10 +184,15 @@ function isPreferenceTrackingEnabled(
 const row = 'flex flex-wrap items-center gap-1';
 
 function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
+  let boundarySeen = false;
   for (let i = history.length - 1; i >= 0; i--) {
     const reason = history[i]?.reason;
+    if (reason === 'retry') return false;
+    if (isInboxDeliveryBoundary(reason)) {
+      boundarySeen = true;
+      continue;
+    }
     if (
-      isInboxDeliveryBoundary(reason) ||
       reason === 'not_delivered' ||
       reason === 'dispatch_failed' ||
       reason === 'receipt' ||
@@ -195,7 +200,8 @@ function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
       reason === 'late_receipt'
     )
       return false;
-    if (reason === 'intent' || reason === 'receipt_unknown') return true;
+    if (reason === 'receipt_unknown') return true;
+    if (reason === 'intent') return !boundarySeen;
   }
   return false;
 }

@@ -1335,6 +1335,66 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     },
   );
 
+  it('keeps the unconfirmed retry lock for unresolved receipt_unknown across a new event', async () => {
+    const initial = makeCase('receipt-unknown-evidence', {
+      state: 'awaiting_user',
+      decision: undefined,
+      sessionId: 'source-session',
+      title: 'Unresolved Receipt New Event',
+      attempts: 1,
+    });
+    const detail: DaemonInboxCaseDetail = {
+      case: initial,
+      history: [
+        {
+          at: 10_000,
+          state: 'dispatching',
+          reason: 'intent',
+          decisionId: 'dec-old',
+        },
+        {
+          at: 20_000,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId: 'dec-old',
+        },
+        { at: 30_000, state: 'awaiting_user', reason: 'evidence' },
+      ],
+    };
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+    );
+    mockClient.getInboxCase.mockReset();
+    mockClient.decideInboxCase.mockReset();
+    mockClient.getInboxCase.mockResolvedValueOnce(detail);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: /Unresolved Receipt New Event/,
+      }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+    expect(screen.getByText(/Delivery is unconfirmed/)).toBeTruthy();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Retry',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
   it('revalidates workspace visibility after a settings update during recheck', async () => {
     mocks.outerConnection.capabilities = {
       workspaceCwd: '/repo/alpha',
