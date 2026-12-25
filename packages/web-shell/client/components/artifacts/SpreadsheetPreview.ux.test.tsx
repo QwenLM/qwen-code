@@ -43,6 +43,33 @@ vi.mock('../../utils/clipboard', () => ({
 let root: Root;
 let container: HTMLDivElement;
 
+const scopeData = new NodeBlob(['xlsx']) as unknown as Blob;
+const scopeEditor = {
+  addTags: vi.fn(),
+  getText: () => '',
+  isShellMode: () => false,
+  focus: vi.fn(),
+};
+
+async function renderWithSheetScope(scope: string) {
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <TableComposerProvider
+          value={{
+            scope,
+            editor: { current: scopeEditor },
+            enabled: true,
+            isCurrent: () => true,
+          }}
+        >
+          <SpreadsheetPreview data={scopeData} workspacePath="metrics.xlsx" />
+        </TableComposerProvider>
+      </I18nProvider>,
+    );
+  });
+}
+
 async function renderWithSheet(
   sheet: ExcelPreviewSheet,
   language: WebShellLanguage = 'en',
@@ -537,32 +564,7 @@ describe('SpreadsheetPreview UX upgrades', () => {
   });
 
   it('drops the selected cell when the composer scope changes', async () => {
-    const editor = {
-      addTags: vi.fn(),
-      getText: () => '',
-      isShellMode: () => false,
-      focus: vi.fn(),
-    };
-    const data = new NodeBlob(['xlsx']) as unknown as Blob;
-    const renderScope = async (scope: string) => {
-      await act(async () => {
-        root.render(
-          <I18nProvider language="en">
-            <TableComposerProvider
-              value={{
-                scope,
-                editor: { current: editor },
-                enabled: true,
-                isCurrent: () => true,
-              }}
-            >
-              <SpreadsheetPreview data={data} workspacePath="metrics.xlsx" />
-            </TableComposerProvider>
-          </I18nProvider>,
-        );
-      });
-    };
-    await renderScope('one');
+    await renderWithSheetScope('one');
     const worker = workers.at(-1)!;
     act(() =>
       worker.onmessage?.({
@@ -596,9 +598,84 @@ describe('SpreadsheetPreview UX upgrades', () => {
     expect(cell.dataset.selected).toBe('true');
     expect(container.querySelector('[data-table-add]')).not.toBeNull();
 
-    await renderScope('two');
+    await renderWithSheetScope('two');
     expect(container.querySelector('[data-selected="true"]')).toBeNull();
     expect(container.querySelector('[data-table-add]')).toBeNull();
+    await renderWithSheetScope('one');
+    expect(container.querySelector('[data-selected="true"]')).toBeNull();
+    expect(container.querySelector('[data-table-add]')).toBeNull();
+  });
+
+  it('drops a queued keyboard focus when the composer scope changes', async () => {
+    await renderWithSheetScope('one');
+    const worker = workers.at(-1)!;
+    act(() =>
+      worker.onmessage?.({
+        data: { type: 'loaded', workbook: { sheetNames: ['Tall'] } },
+      }),
+    );
+    act(() =>
+      worker.onmessage?.({
+        data: {
+          type: 'sheet',
+          index: 0,
+          sheet: {
+            name: 'Tall',
+            columns: 2,
+            truncated: false,
+            merges: [{ top: 0, left: 0, bottom: 99, right: 0 }],
+            rows: Array.from({ length: 200 }, (_, index) => [
+              index === 0
+                ? { text: 'Merged', style: {} }
+                : index < 100
+                  ? null
+                  : { text: `row ${index + 1}`, style: {} },
+              { text: `B${index + 1}`, style: {} },
+            ]),
+          },
+        },
+      }),
+    );
+    const scroller = container.querySelector<HTMLDivElement>(
+      '[data-web-shell-excel-scroll]',
+    )!;
+    Object.defineProperty(scroller, 'scrollTo', {
+      configurable: true,
+      value: undefined,
+    });
+    const first = container.querySelector<HTMLTableCellElement>(
+      'tr[data-index="0"] td[data-col="0"]',
+    )!;
+    act(() => {
+      first.focus();
+      first.click();
+    });
+    const down = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      first.dispatchEvent(down);
+      await Promise.resolve();
+    });
+    expect(down.defaultPrevented).toBe(true);
+    expect(container.querySelector('tr[data-index="100"]')).toBeNull();
+
+    await renderWithSheetScope('two');
+    act(() => {
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        writable: true,
+        value: 29 * 100,
+      });
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    const destination = container.querySelector<HTMLTableCellElement>(
+      'tr[data-index="100"] td[data-col="0"]',
+    );
+    expect(destination).not.toBeNull();
+    expect(document.activeElement).not.toBe(destination);
   });
 
   it.each([
