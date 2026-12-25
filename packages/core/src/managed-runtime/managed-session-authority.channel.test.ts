@@ -677,7 +677,7 @@ describe('managed session authority channel records', () => {
       policy: await harness.store.publish(
         'managed-channel-policy',
         Buffer.from(
-          JSON.stringify({ ...EMAIL_POLICY, adapter: 'telegram' }),
+          JSON.stringify({ ...EMAIL_POLICY, adapter: 'slack' }),
           'utf8',
         ),
       ),
@@ -697,7 +697,7 @@ describe('managed session authority channel records', () => {
           { domain: 'channel_route', record: route(foreign) },
           TRUSTED,
         ),
-      ).rejects.toThrow(/adapter telegram is not enabled/);
+      ).rejects.toThrow(/adapter slack is not enabled/);
       await expect(
         authority.commitExtensionRecord(
           command('channel_route', 'route-1:1'),
@@ -723,7 +723,7 @@ describe('managed session authority channel records', () => {
           },
           TRUSTED,
         ),
-      ).rejects.toThrow(/adapter telegram is not enabled/);
+      ).rejects.toThrow(/adapter slack is not enabled/);
       expect(authority.committedSequence).toBe(opened);
     });
   });

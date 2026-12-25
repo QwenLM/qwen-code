@@ -28,19 +28,25 @@ export function makeMetafile(outputs) {
       // A healthy bundle compiles the entry module into the entry output.
       'dist/cli.js': output({ inputs: ['packages/cli/src/cli.ts'] }),
       'dist/chunks/fast-path.js': output({
-        inputs: ['packages/cli/src/serve/fast-path.ts'],
+        inputs: ['packages/serve/src/fast-path.ts'],
       }),
       'dist/chunks/fast-path-settings.js': output({
-        inputs: ['packages/cli/src/serve/fast-path-settings.ts'],
+        inputs: ['packages/serve/src/fast-path-settings.ts'],
       }),
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
       }),
       'dist/chunks/acp-agent.js': output({
         inputs: ['packages/cli/src/acp-integration/acpAgent.ts'],
       }),
       'dist/chunks/sdk-impl.js': output({
         inputs: ['packages/core/src/telemetry/sdk-impl.ts'],
+      }),
+      'dist/chunks/managed-runtime-attestation-worker.js': output({
+        inputs: ['packages/serve/src/managed-runtime-attestation-worker.ts'],
+      }),
+      'dist/chunks/managed-runtime-toolset.js': output({
+        inputs: ['packages/serve/src/managed-runtime-toolset.ts'],
       }),
       ...outputs,
     },

@@ -22,7 +22,6 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { OutputStyleDefinition } from '@qwen-code/qwen-code-core/core/output-styles.js';
-import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
@@ -35,8 +34,11 @@ import {
   applyOutputStyleSelection,
   loadSessionOutputStyles,
 } from '../commands/output-style-utils.js';
-import { formatEffortChangeMessage } from '../commands/effort-utils.js';
-import { EFFORT_DESCRIPTIONS } from '../components/EffortDialog.js';
+import {
+  formatEffortChangeMessage,
+  getEffortDisplay,
+} from '../commands/effort-utils.js';
+import { buildEffortPicker } from '../components/EffortDialog.js';
 import {
   formatApprovalModeDescription,
   formatApprovalModeName,
@@ -65,11 +67,9 @@ import {
 } from './dialogs-core.js';
 import { C } from './theme.js';
 import {
-  getReasoningEffortsForConfig,
+  getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
-  getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
-import { formatReasoningEffortBudget } from '../../utils/reasoning-display.js';
 
 interface LabeledItem<T> extends DialogListItem<T> {
   label: string;
@@ -612,26 +612,13 @@ export function OpenTuiEffortDialog(props: {
   availableTerminalHeight?: number;
 }) {
   const { config, settings, onClose, notify } = props;
-  const tiers = config
-    ? [...getReasoningEffortsForConfig(config)]
-    : (REASONING_EFFORT_TIERS as ReasoningEffort[]);
-  // Pre-select the live tier only when this model exposes it; an unset or
-  // out-of-range effort starts at the top (ink EffortDialog parity).
-  const currentEffort = config
-    ? getReasoningEffortForDisplay(config)
-    : undefined;
-  const thinkingStrength = config
-    ? getThinkingStrengthForConfig(config)
-    : undefined;
-  const configuredIndex = currentEffort ? tiers.indexOf(currentEffort) : -1;
-  const items: Array<LabeledItem<ReasoningEffort>> = tiers.map((tier) => {
-    const budget = formatReasoningEffortBudget(tier, thinkingStrength);
-    return {
-      key: tier,
-      value: tier,
-      label: `${tier} — ${t(EFFORT_DESCRIPTIONS[tier])}${budget ? ` (${budget})` : ''}`,
-    };
-  });
+  const display = config && getEffortDisplay(config);
+  const { items, initialIndex, noteText } = buildEffortPicker(
+    display?.currentEffort,
+    config ? getConfiguredModelReasoning(config) : undefined,
+    config ? getThinkingStrengthForConfig(config) : undefined,
+    display?.effortNote,
+  );
   // The frame (4) and the margin rows under the title, the note and the
   // footer hint are the rows no run can wrap into; the title — measured
   // through the two-run dialogTitleRows measurement, since the subtitle
@@ -646,23 +633,16 @@ export function OpenTuiEffortDialog(props: {
     t('(for the current model, within provider limits)'),
     effortContentWidth,
   );
-  const noteText = currentEffort
-    ? t(
-        '{{effort}} is not available for this model — using the model/provider default.',
-        { effort: currentEffort },
-      )
-    : t('No effort configured — using the model/provider default.');
-  const showEffortNote = configuredIndex === -1;
-  const effortFooterText = t('(Use Enter to select, Esc to cancel)');
+  const effortFooterText = items.length
+    ? t('(Use Enter to select, Esc to cancel)')
+    : t('Esc to cancel');
   const tierWindow = regionListWindow(
     regionHeight,
     {
-      fixed: 4 + 1 + (showEffortNote ? 1 : 0) + 1,
+      fixed: 4 + 1 + (noteText ? 1 : 0) + 1,
       measuredRows: effortTitleRows,
       runs: [
-        ...(showEffortNote
-          ? [{ text: noteText, width: effortContentWidth }]
-          : []),
+        ...(noteText ? [{ text: noteText, width: effortContentWidth }] : []),
         { text: effortFooterText, width: effortContentWidth },
       ],
     },
@@ -671,7 +651,7 @@ export function OpenTuiEffortDialog(props: {
   );
   const list = useDialogSelect<LabeledItem<ReasoningEffort>>({
     items,
-    initialIndex: Math.max(0, configuredIndex),
+    initialIndex,
     maxItemsToShow: tierWindow.maxItemsToShow,
     onSelect: (effort) => {
       try {
@@ -693,18 +673,20 @@ export function OpenTuiEffortDialog(props: {
         title={t('Reasoning Effort')}
         subtitle={t('(for the current model, within provider limits)')}
       />
-      <LabeledRows
-        list={list}
-        focused
-        maxItemsToShow={tierWindow.maxItemsToShow}
-        showScrollArrows={tierWindow.showScrollArrows}
-      />
-      {configuredIndex === -1 ? (
+      {items.length > 0 && (
+        <LabeledRows
+          list={list}
+          focused
+          maxItemsToShow={tierWindow.maxItemsToShow}
+          showScrollArrows={tierWindow.showScrollArrows}
+        />
+      )}
+      {noteText ? (
         <box marginTop={1}>
           <text fg={C.dim}>{noteText}</text>
         </box>
       ) : null}
-      <FooterHint text={t('(Use Enter to select, Esc to cancel)')} />
+      <FooterHint text={effortFooterText} />
     </DialogFrame>
   );
 }

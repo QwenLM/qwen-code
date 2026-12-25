@@ -7,6 +7,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import { makeFakeConfig } from '../test-utils/config.js';
 import type { SkillDefinition } from '@qwen-code/resource';
 import type { Message } from '../protocol/transcript/message.js';
 import { createUserMessage } from '../protocol/transcript/conversions.js';
@@ -16,10 +17,15 @@ import {
   buildSkillPromptContent,
   buildSkillTelemetryData,
   activateInlineSkill,
+  resolveInvokedSkillFromActivation,
   type InlineSkillActivationOptions,
 } from './inlineSkillActivation.js';
 
 import { resolveSkillState } from './skillState.js';
+
+function fakeConfig(overrides: Record<string, unknown>): Config {
+  return Object.assign(makeFakeConfig(), overrides);
+}
 
 const skillStateManager = {
   getSkillState: (skill: SkillDefinition) => resolveSkillState(skill, {}),
@@ -133,7 +139,7 @@ describe('activateInlineSkill', () => {
   it('rejects a skill turned off in settings on both caller paths', async () => {
     const activateSkill = vi.fn();
     const disabledSkill = makeSkill({ name: 'simplify', disabled: true });
-    const config = {
+    const config = fakeConfig({
       ...skillStateConfig,
       getSkillManager: () => ({
         ...skillStateManager,
@@ -142,7 +148,7 @@ describe('activateInlineSkill', () => {
         getModelVisibleSkills: () => [],
         activateSkill,
       }),
-    } as unknown as Config;
+    });
 
     for (const options of [undefined, { isSlashCommand: true }]) {
       const outcome = await activateInlineSkill(
@@ -177,7 +183,7 @@ describe('activateInlineSkill', () => {
         ],
       },
     });
-    const config = {
+    const config = fakeConfig({
       ...skillStateConfig,
       getSkillManager: () => ({
         ...skillStateManager,
@@ -191,7 +197,7 @@ describe('activateInlineSkill', () => {
       getModel: () => 'test-model',
       isWorkflowsEnabled: () => true,
       getHookSystem: () => ({ clearSessionHooks, registerSessionHook }),
-    } as unknown as Config;
+    });
 
     await expect(
       activateInlineSkill(config, 'debug'),
@@ -228,7 +234,7 @@ describe('activateInlineSkill', () => {
         ],
       },
     });
-    const config = {
+    const config = fakeConfig({
       ...skillStateConfig,
       getSkillManager: () => ({
         ...skillStateManager,
@@ -246,7 +252,7 @@ describe('activateInlineSkill', () => {
       isSkillShellExecutionDisabled: () => false,
       getSessionId: () => 'session-1',
       getHookSystem: () => hookSystem,
-    } as unknown as Config;
+    });
 
     const first = await activateInlineSkill(config, 'debug');
     if (!first.ok) throw new Error(first.error.errorMessage);
@@ -260,7 +266,7 @@ describe('activateInlineSkill', () => {
 });
 
 describe('inline Skill re-invocation', () => {
-  function setup(skill = makeSkill()) {
+  function setup(skill = makeSkill(), variants: SkillDefinition[] = []) {
     const messages: Message[] = [];
     const renderedBodies = new Map<string, string>();
     const activateSkill = vi.fn(
@@ -269,11 +275,12 @@ describe('inline Skill re-invocation', () => {
       },
     );
     const recordUsage = vi.fn(async () => {});
-    const config = {
+    const config = fakeConfig({
       ...skillStateConfig,
       getSkillManager: () => ({
         ...skillStateManager,
         getSkill: () => skill,
+        getModelVisibleSkills: () => variants,
         getRenderedBody: (_name: string, agentId: string) =>
           renderedBodies.get(agentId),
         activateSkill,
@@ -283,9 +290,12 @@ describe('inline Skill re-invocation', () => {
       isWorkflowsEnabled: () => false,
       isSkillShellExecutionDisabled: () => false,
       getSessionId: () => 'session-1',
-      getToolRegistry: () => ({ getFunctionDeclarations: () => [] }),
+      getToolRegistry: () => ({
+        getFunctionDeclarations: () => [],
+        getSchema: async () => [{ name: 'Skill' }],
+      }),
       getModel: () => 'test-model',
-    } as unknown as Config;
+    });
     const invoke = async (
       args?: string,
       options?: InlineSkillActivationOptions,
@@ -296,6 +306,19 @@ describe('inline Skill re-invocation', () => {
     };
     return { skill, messages, activateSkill, recordUsage, invoke };
   }
+
+  it.each([false, true])('keeps scoped guidance separate from the cached body (slash=%s)', async (isSlashCommand) => {
+    const { messages, invoke } = setup(makeSkill(), [makeSkill({
+      name: 'web:debug', unqualifiedName: 'debug', directoryScope: 'web',
+    })]);
+    const first = await invoke(undefined, { isSlashCommand });
+    expect(first.scopedVariantReminder).toContain('`web:debug`');
+    expect(first.skillBodyContent).not.toContain('<system-reminder>');
+    messages.push(createUserMessage(first.skillBodyContent, { isMeta: true }));
+    const repeated = await invoke(undefined, { isSlashCommand });
+    expect(repeated.dedupTelemetry?.['skill_body_dedup_hit']).toBe(true);
+    expect(repeated.scopedVariantReminder).toBe(first.scopedVariantReminder);
+  });
 
   it('reports the actual net saving including reminder arguments and Unicode', async () => {
     const { messages, invoke } = setup(
@@ -382,19 +405,33 @@ describe('inline Skill re-invocation', () => {
 
   it('reruns dynamic expansion and carries new arguments when its output stays identical', async () => {
     const getBody = vi.fn(async () => 'generated instructions');
-    const { messages, invoke, activateSkill } = setup(makeSkill({ getBody }));
+    const { skill, messages, invoke, activateSkill } = setup(makeSkill({ getBody }));
     const first = await invoke('before');
-    messages.push(createUserMessage(first.skillBodyContent, { isMeta: true }));
+    expect(first.invokedSkill).toEqual({
+      name: 'debug',
+      path: skill.location,
+    });
+    messages.push(
+      createUserMessage(first.skillBodyContent, {
+        isMeta: true,
+        invokedSkill: first.invokedSkill,
+      }),
+    );
 
     const repeated = await invoke('after');
     expect(repeated.skillBodyContent).toContain('instructions unchanged');
     expect(repeated.skillBodyContent).toContain('Arguments: after');
+    expect(repeated.invokedSkill).toBeUndefined();
     expect(getBody).toHaveBeenNthCalledWith(2, 'after', expect.any(Object));
 
     getBody.mockResolvedValue('updated instructions');
     const changed = await invoke('after');
     expect(changed.skillBodyContent).toContain('updated instructions');
     expect(changed.skillBodyContent).not.toContain('instructions unchanged');
+    expect(changed.invokedSkill).toEqual({
+      name: 'debug',
+      path: skill.location,
+    });
     expect(activateSkill).toHaveBeenLastCalledWith('debug', changed.skillBodyContent, 'main');
   });
 
@@ -533,11 +570,11 @@ describe('skill shell consistency during approval', () => {
           expect(shell).toBe(expectedShell);
           return true;
         });
-        const config = {
+        const config = fakeConfig({
           getSessionId: () => 'test',
           isSkillShellExecutionDisabled: () => false,
           getShellExecutionConfig: () => ({}),
-        } as unknown as Config;
+        });
         const body = await prepareSkillBody(
           config,
           makeSkill({ body: '!`Get-Location`', shell }),
@@ -557,4 +594,45 @@ describe('skill shell consistency during approval', () => {
       }
     },
   );
+});
+
+describe('resolveInvokedSkillFromActivation', () => {
+  it('returns name and location when not elided, and omits on dedup hit', () => {
+    const config = fakeConfig({
+      getSkillManager: () => ({
+        getSkill: (name: string) =>
+          name === 'review'
+            ? { location: '/project/.qoder/skills/review/SKILL.md' }
+            : null,
+      }),
+    });
+
+    expect(
+      resolveInvokedSkillFromActivation(config, {
+        skillName: 'review',
+        activationSource: 'slash_command',
+        bodyDedupHit: false,
+      }),
+    ).toEqual({
+      name: 'review',
+      path: '/project/.qoder/skills/review/SKILL.md',
+    });
+
+    expect(
+      resolveInvokedSkillFromActivation(config, {
+        skillName: 'review',
+        activationSource: 'slash_command',
+        bodyDedupHit: true,
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveInvokedSkillFromActivation(config, {
+        skillName: 'missing',
+        activationSource: 'slash_command',
+      }),
+    ).toEqual({ name: 'missing' });
+
+    expect(resolveInvokedSkillFromActivation(config, undefined)).toBeUndefined();
+  });
 });

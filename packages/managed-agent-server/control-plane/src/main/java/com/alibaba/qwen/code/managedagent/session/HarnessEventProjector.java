@@ -27,9 +27,12 @@ public class HarnessEventProjector {
                     && stopReason.toLowerCase(Locale.ROOT).contains("cancel");
             String type = cancelled ? "turn.cancelled" : "turn.completed";
             String status = cancelled ? "CANCELLED" : "COMPLETED";
-            return new ProjectedEvent(type,
-                    stopReason == null ? Map.of()
-                            : Map.of("stopReason", stopReason),
+            Map<String, Object> terminal = new LinkedHashMap<>();
+            if (stopReason != null) {
+                terminal.put("stopReason", stopReason);
+            }
+            putUsage(data, terminal);
+            return new ProjectedEvent(type, Map.copyOf(terminal),
                     true, status, null, null);
         }
         if ("turn_error".equals(event.type())) {
@@ -61,8 +64,11 @@ public class HarnessEventProjector {
                         "Model API request failed. Check the server logs for this session before retrying.";
                 default -> "The Hosted Harness Turn failed.";
             };
-            return new ProjectedEvent("turn.failed", Map.of(
-                    "code", code, "message", message),
+            Map<String, Object> terminal = new LinkedHashMap<>();
+            terminal.put("code", code);
+            terminal.put("message", message);
+            putUsage(data, terminal);
+            return new ProjectedEvent("turn.failed", Map.copyOf(terminal),
                     true, "FAILED", code, message);
         }
         Map<String, Object> data = object(event.data());
@@ -105,6 +111,20 @@ public class HarnessEventProjector {
                     null, null);
         }
         return null;
+    }
+
+    private static void putUsage(Map<String, Object> source, Map<String, Object> target) {
+        Map<String, Object> reported = object(source.get("usage"));
+        Map<String, Object> usage = new LinkedHashMap<>();
+        for (String field : List.of("inputTokens", "outputTokens", "cachedReadTokens")) {
+            if ((reported.get(field) instanceof Integer || reported.get(field) instanceof Long)
+                    && ((Number) reported.get(field)).longValue() >= 0L) {
+                usage.put(field, reported.get(field));
+            }
+        }
+        if (usage.containsKey("inputTokens") && usage.containsKey("outputTokens")) {
+            target.put("usage", Map.copyOf(usage));
+        }
     }
 
     private static ProjectedEvent textEvent(String type, String partType,

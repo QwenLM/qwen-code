@@ -26,6 +26,46 @@ import { sessionFamilyEntries } from '../components/sidebar/session-family-time.
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
+// Bound how long a live-state catalogVersion confirmation may extend a page's
+// freshness past its fetch time so periodic catalog refreshes still detect
+// external disk changes that never advance the bridge revision.
+const LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS = 25_000;
+
+export type SessionCatalogRouteCapabilities = {
+  features?: readonly string[];
+  workspaces?: readonly { cwd: string; trusted: boolean }[];
+};
+
+function normalizeWorkspaceRouteCwd(cwd: string): string {
+  const slashes = cwd.replace(/\\/g, '/');
+  if (slashes.length <= 1) return slashes;
+  if (/^[A-Za-z]:\/$/.test(slashes)) return slashes;
+  return slashes.replace(/\/+$/, '');
+}
+
+export function resolveSessionCatalogRouteKind(
+  client: Pick<DaemonClient, 'workspaceByCwd'> | undefined,
+  capabilities?: SessionCatalogRouteCapabilities,
+  workspaceCwd?: string,
+): SessionCatalogRouteKind {
+  if (
+    !capabilities?.features?.includes('workspace_qualified_rest_core') ||
+    typeof client?.workspaceByCwd !== 'function' ||
+    typeof workspaceCwd !== 'string' ||
+    workspaceCwd.length === 0
+  ) {
+    return 'legacy';
+  }
+  const normalized = normalizeWorkspaceRouteCwd(workspaceCwd);
+  const trusted = capabilities.workspaces?.some(
+    (entry) =>
+      entry?.trusted === true &&
+      typeof entry.cwd === 'string' &&
+      normalizeWorkspaceRouteCwd(entry.cwd) === normalized,
+  );
+  return trusted === true ? 'qualified' : 'legacy';
+}
+
 export interface SessionCatalogQuery {
   routeKind: SessionCatalogRouteKind;
   workspaceCwd: string;
@@ -104,6 +144,7 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
@@ -294,6 +335,8 @@ export class SessionCatalogStore {
    */
   private readonly knownDisplayNamesByWorkspace = new Map<string, string>();
   private readonly knownDisplayNamesBySessionId = new Map<string, string>();
+  private readonly deletedSessionIdsByWorkspace = new Map<string, true>();
+  private readonly deletedSessionIds = new Map<string, true>();
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -397,11 +440,7 @@ export class SessionCatalogStore {
     return this.getOrCreateEntry(query).snapshot;
   }
 
-  private rememberBounded(
-    map: Map<string, string>,
-    key: string,
-    value: string,
-  ): void {
+  private rememberBounded<T>(map: Map<string, T>, key: string, value: T): void {
     map.delete(key);
     map.set(key, value);
     while (map.size > MAX_KNOWN_SESSION_DISPLAY_NAMES) {
@@ -531,6 +570,7 @@ export class SessionCatalogStore {
           : candidate.updatedAt >= best.updatedAt));
     for (const candidate of this.peekIndexFor().get(sessionId) ?? []) {
       const { entry, summary } = candidate;
+      if (this.isSessionDeleted(sessionId, entry.query.workspaceCwd)) continue;
       const ranked: Ranked = {
         summary,
         // The entry remains the source of truth for ranking mutations: its
@@ -550,6 +590,48 @@ export class SessionCatalogStore {
       }
     }
     return (preferred ?? fallback)?.summary;
+  }
+
+  markSessionsDeleted(
+    sessionIds: readonly string[],
+    workspaceCwd?: string,
+  ): void {
+    let changed = false;
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (workspaceCwd) {
+        const key = `${workspaceCwd}\0${sessionId}`;
+        if (!this.deletedSessionIdsByWorkspace.has(key)) {
+          this.rememberBounded(this.deletedSessionIdsByWorkspace, key, true);
+          changed = true;
+        }
+        this.knownDisplayNamesByWorkspace.delete(key);
+      } else {
+        if (!this.deletedSessionIds.has(sessionId)) {
+          this.rememberBounded(this.deletedSessionIds, sessionId, true);
+          changed = true;
+        }
+        this.knownDisplayNamesBySessionId.delete(sessionId);
+      }
+    }
+    if (!changed) return;
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) {
+      listener();
+    }
+  }
+
+  isSessionDeleted(sessionId: string, workspaceCwd?: string): boolean {
+    if (!sessionId) return false;
+    if (this.deletedSessionIds.has(sessionId)) return true;
+    if (
+      workspaceCwd &&
+      this.deletedSessionIdsByWorkspace.has(`${workspaceCwd}\0${sessionId}`)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   getCatalogRevision(): number {
@@ -633,7 +715,17 @@ export class SessionCatalogStore {
         best = candidate;
       }
     }
-    return best?.sessions ?? [];
+    const sessions = best?.sessions ?? [];
+    if (
+      sessions.length === 0 ||
+      (this.deletedSessionIds.size === 0 &&
+        this.deletedSessionIdsByWorkspace.size === 0)
+    ) {
+      return sessions;
+    }
+    return sessions.filter(
+      (session) => !this.isSessionDeleted(session.sessionId, workspaceCwd),
+    );
   }
 
   subscribeWorkspacePages(
@@ -1053,6 +1145,7 @@ export class SessionCatalogStore {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       entry.desiredRevision += 1;
       entry.invalidated = true;
+      entry.liveStateCatalogVerifiedAt = undefined;
       entry.retryAt = undefined;
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
       if (background && hidden) entry.nextPollAt = Date.now();
@@ -1348,10 +1441,64 @@ export class SessionCatalogStore {
    * the turn is still running for the life of the tab (#9487).
    */
   markWorkspaceLiveStateUnavailable(workspaceCwd: string): void {
+    this.clearLiveStateCatalogVerified(workspaceCwd);
     this.clearLiveSessions(workspaceCwd);
   }
 
+  markLiveStateCatalogVerified(
+    workspaceCwd: string,
+    verifiedAt = Date.now(),
+  ): void {
+    const liveSessions = this.liveSessionsByWorkspace.get(workspaceCwd);
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (entry.query.options.archiveState === 'archived') continue;
+      const page = entry.snapshot.page;
+      if (
+        entry.invalidated ||
+        entry.snapshot.stale ||
+        entry.snapshot.error !== undefined ||
+        page === undefined ||
+        page.liveMergeFailed ||
+        entry.acceptedRevision < entry.desiredRevision
+      ) {
+        continue;
+      }
+      if (
+        page.nextCursor !== undefined &&
+        liveSessions !== undefined &&
+        liveSessions.size > 0
+      ) {
+        const pageIds = new Set(
+          page.sessions.map((session) => session.sessionId),
+        );
+        let uncovered = false;
+        for (const sessionId of liveSessions.keys()) {
+          if (!pageIds.has(sessionId)) {
+            uncovered = true;
+            break;
+          }
+        }
+        if (uncovered) {
+          // A live session outside a paged snapshot can still move into the
+          // page when its activity advances; leave freshness to the clock.
+          entry.liveStateCatalogVerifiedAt = undefined;
+          continue;
+        }
+      }
+      entry.liveStateCatalogVerifiedAt = verifiedAt;
+    }
+  }
+
+  clearLiveStateCatalogVerified(workspaceCwd: string): void {
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      entry.liveStateCatalogVerifiedAt = undefined;
+    }
+  }
+
   recordLiveStateFailure(workspaceCwd: string): number {
+    this.clearLiveStateCatalogVerified(workspaceCwd);
     const streak = (this.liveStateFailureStreaks.get(workspaceCwd) ?? 0) + 1;
     this.liveStateFailureStreaks.set(workspaceCwd, streak);
     return streak;
@@ -1920,6 +2067,8 @@ export class SessionCatalogStore {
     this.catalogPageListeners.clear();
     this.knownDisplayNamesByWorkspace.clear();
     this.knownDisplayNamesBySessionId.clear();
+    this.deletedSessionIdsByWorkspace.clear();
+    this.deletedSessionIds.clear();
     this.entries.clear();
     this.peekIndex = null;
     this.queue.length = 0;
@@ -2550,10 +2699,22 @@ export class SessionCatalogStore {
       ) {
         continue;
       }
-      const ageMs = now - snapshot.updatedAt;
+      const liveVerifiedAt =
+        entry.liveStateCatalogVerifiedAt !== undefined &&
+        entry.liveStateCatalogVerifiedAt > snapshot.updatedAt &&
+        entry.query.options.archiveState !== 'archived' &&
+        this.isWorkspaceLiveStateEnabled(workspaceCwd) &&
+        this.liveSessionsByWorkspace.has(workspaceCwd)
+          ? Math.min(
+              entry.liveStateCatalogVerifiedAt,
+              snapshot.updatedAt + LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS,
+            )
+          : snapshot.updatedAt;
+      const freshnessAt = Math.max(snapshot.updatedAt, liveVerifiedAt);
+      const ageMs = now - freshnessAt;
       if (ageMs < 0 || ageMs > maxAgeMs) continue;
-      if (snapshot.updatedAt > bestUpdatedAt) {
-        bestUpdatedAt = snapshot.updatedAt;
+      if (freshnessAt > bestUpdatedAt) {
+        bestUpdatedAt = freshnessAt;
         bestPage = snapshot.page;
       }
     }
@@ -2781,5 +2942,27 @@ export function peekSessionCatalogWorkspaceSessions(
   return getSessionCatalogStore(client).peekWorkspaceSessions(
     workspaceCwd,
     sessionId,
+  );
+}
+
+/** Records permanently deleted sessions so orphan child views drop stale parent links immediately. */
+export function markSessionCatalogDeleted(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+  workspaceCwd?: string,
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).markSessionsDeleted(sessionIds, workspaceCwd);
+}
+
+export function isSessionCatalogDeleted(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  workspaceCwd?: string,
+): boolean {
+  if (!sessionId) return false;
+  return getSessionCatalogStore(client).isSessionDeleted(
+    sessionId,
+    workspaceCwd,
   );
 }

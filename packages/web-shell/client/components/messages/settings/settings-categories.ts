@@ -8,6 +8,7 @@ import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
 import { THEME_SETTING_KEY } from '../../../themeContext';
 import {
+  DICTATION_SETTINGS,
   isItemVisible,
   isSettingVisible,
   type WebShellSettingsOptions,
@@ -18,6 +19,7 @@ import {
   matchesLocalSettingQuery,
   matchesSectionCardQuery,
   matchesSettingQuery,
+  type ModelManagementSearchMatch,
 } from '../settings-search';
 import {
   formatSettingCategory,
@@ -29,6 +31,7 @@ import {
   LIVE_SETTING_KEYS,
   LOCAL_SETTING_IDS,
   scopeHasValue,
+  SESSION_DEFAULT_MODEL_KEYS,
   SUB_DIALOG_KEYS,
   type LocalSettingItem,
   type Scope,
@@ -39,7 +42,9 @@ import {
 
 export interface SettingsCategoryView {
   activeRows: SettingsPageItem[];
+  sessionDefaultRows: SettingsPageItem[];
   auxiliaryRows: SettingsPageItem[];
+  splitModelSections: boolean;
   advancedRows: SettingsPageItem[];
   showModelManagement: boolean;
   modelPreferencesCwd: string | undefined;
@@ -66,16 +71,29 @@ export function selectSettingsCategoryView(
   const showModelManagement =
     activeGroup?.items.some((item) => item.type === 'model-management') ??
     false;
+  const sessionDefaultRows = showModelManagement
+    ? activeRows.filter(
+        (item) =>
+          item.type === 'setting' &&
+          SESSION_DEFAULT_MODEL_KEYS.has(item.setting.key),
+      )
+    : [];
   const auxiliaryRows = showModelManagement
     ? activeRows.filter(
         (item) =>
           item.type === 'setting' &&
-          SUB_DIALOG_KEYS.has(item.setting.key) &&
+          (SUB_DIALOG_KEYS.has(item.setting.key) ||
+            DICTATION_SETTINGS.has(item.setting.key)) &&
           item.setting.key !== 'modelFallbacks',
       )
     : [];
-  const advancedRows = auxiliaryRows.length
-    ? activeRows.filter((item) => !auxiliaryRows.includes(item))
+  const splitModelSections =
+    sessionDefaultRows.length > 0 || auxiliaryRows.length > 0;
+  const advancedRows = splitModelSections
+    ? activeRows.filter(
+        (item) =>
+          !sessionDefaultRows.includes(item) && !auxiliaryRows.includes(item),
+      )
     : [];
   const modelPreferencesCwd =
     showModelManagement &&
@@ -85,7 +103,9 @@ export function selectSettingsCategoryView(
       : undefined;
   return {
     activeRows,
+    sessionDefaultRows,
     auxiliaryRows,
+    splitModelSections,
     advancedRows,
     showModelManagement,
     modelPreferencesCwd,
@@ -156,6 +176,7 @@ export function buildSettingsPageCategories({
   const localItems: LocalSettingItem[] = [
     { type: 'local', localKey: 'careMode' },
     { type: 'local', localKey: 'chatWidth' },
+    { type: 'local', localKey: 'chatNoiseMode' },
     { type: 'local', localKey: 'fontSize' },
   ];
   if (hasAppearance)
@@ -193,6 +214,10 @@ export function buildSettingsPageCategories({
   (uiGroup?.items ?? localItems).push({
     type: 'local',
     localKey: 'readAloud',
+  });
+  (uiGroup?.items ?? localItems).push({
+    type: 'local',
+    localKey: 'markdownSelectionActions',
   });
   if (liveSetup?.supported) {
     const experimental = groups.find((group) => group.id === 'Experimental');
@@ -313,6 +338,7 @@ export interface FilterSettingsPageCategoriesArgs {
   modifiedOnly: boolean;
   normalizedQuery: string;
   liveSetup?: UseLiveVoiceSetupResult;
+  modelManagementFilterMatch?: ModelManagementSearchMatch | null;
   t: Translator;
   hasAppearance: boolean;
 }
@@ -325,6 +351,7 @@ export function filterSettingsPageCategories({
   modifiedOnly,
   normalizedQuery,
   liveSetup,
+  modelManagementFilterMatch,
   t,
   hasAppearance,
 }: FilterSettingsPageCategoriesArgs): SettingsPageCategory[] {
@@ -377,6 +404,12 @@ export function filterSettingsPageCategories({
         !modifiedOnly &&
         normalizedQuery &&
         matchesSectionCardQuery(item.type, normalizedQuery, t)
+      ) {
+        items.push(item);
+      } else if (
+        item.type === 'model-management' &&
+        modelManagementFilterMatch !== undefined &&
+        modelManagementFilterMatch !== null
       ) {
         items.push(item);
       }

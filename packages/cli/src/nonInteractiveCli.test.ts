@@ -295,6 +295,7 @@ describe('runNonInteractive', () => {
   let mockBackgroundTaskRegistry: {
     setNotificationCallback: ReturnType<typeof vi.fn>;
     setRegisterCallback: ReturnType<typeof vi.fn>;
+    setInlineApprovalCallback: ReturnType<typeof vi.fn>;
     getAll: ReturnType<typeof vi.fn>;
     hasUnfinalizedTasks: ReturnType<typeof vi.fn>;
     abortAll: ReturnType<typeof vi.fn>;
@@ -379,6 +380,7 @@ describe('runNonInteractive', () => {
     mockBackgroundTaskRegistry = {
       setNotificationCallback: vi.fn(),
       setRegisterCallback: vi.fn(),
+      setInlineApprovalCallback: vi.fn(),
       getAll: vi.fn().mockReturnValue([]),
       hasUnfinalizedTasks: vi.fn().mockReturnValue(false),
       abortAll: vi.fn(),
@@ -3785,9 +3787,12 @@ describe('runNonInteractive', () => {
     setupMetricsMock();
     const setApprovalRequestCallback =
       mockWorkflowRunRegistry.setApprovalRequestCallback;
+    const { setInlineApprovalCallback } = mockBackgroundTaskRegistry;
+    const subagentApproval = { callId: 'sub-call' };
+    const handleSubagentApproval = vi.fn().mockResolvedValue(undefined);
     const handleWorkflowApproval = vi.fn().mockResolvedValue(undefined);
     const controlService = {
-      permission: { handleWorkflowApproval },
+      permission: { handleWorkflowApproval, handleSubagentApproval },
     } as unknown as ControlService;
     const approvalSignal = new AbortController().signal;
     mockLlmClient.sendMessageStream.mockImplementation(
@@ -3805,6 +3810,7 @@ describe('runNonInteractive', () => {
           { command: 'echo safe' },
           approvalSignal,
         );
+        setInlineApprovalCallback.mock.calls[0]?.[0]?.(subagentApproval);
         yield {
           type: LlmEventType.Finished,
           value: {
@@ -3826,6 +3832,8 @@ describe('runNonInteractive', () => {
       approvalSignal,
     );
     expect(setApprovalRequestCallback).toHaveBeenLastCalledWith(undefined);
+    expect(handleSubagentApproval).toHaveBeenCalledWith(subagentApproval);
+    expect(setInlineApprovalCallback).toHaveBeenLastCalledWith(undefined);
   });
 
   it('does not register a workflow approval channel in plain headless mode', async () => {
@@ -3847,6 +3855,9 @@ describe('runNonInteractive', () => {
     await runNonInteractive(mockConfig, mockSettings, 'test', 'p-headless');
 
     expect(setApprovalRequestCallback).not.toHaveBeenCalled();
+    expect(
+      mockBackgroundTaskRegistry.setInlineApprovalCallback,
+    ).not.toHaveBeenCalled();
   });
 
   function deferred() {

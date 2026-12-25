@@ -42,6 +42,9 @@ test('PR binding filters and reversible local Done @smoke', async ({
   const cards = page.getByTestId('event-inbox-card');
   const binding = page.getByTestId('event-inbox-binding');
   const done = page.getByTestId('event-inbox-ack-visible');
+  await expect(cards).toHaveCount(1);
+  await expect(page.getByTestId('event-inbox-merged-group')).toContainText('2');
+  await page.getByTestId('event-inbox-merged-group-toggle').click();
   await expect(cards).toHaveCount(3);
   await expect(binding).toBeVisible();
   await binding.selectOption('merged');
@@ -78,5 +81,8 @@ test('PR binding filters and reversible local Done @smoke', async ({
   await clear.click();
   await expect(cards).toHaveCount(0);
   await page.getByTestId('event-inbox-tab-inbox').click();
+  await expect(cards).toHaveCount(1);
+  await expect(page.getByTestId('event-inbox-merged-group')).toContainText('2');
+  await page.getByTestId('event-inbox-merged-group-toggle').click();
   await expect(cards).toHaveCount(3);
 });

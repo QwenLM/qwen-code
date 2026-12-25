@@ -33,10 +33,8 @@ import {
   openableSessionPrs,
   orderSessionPrsForDisplay,
   PrAttentionSignals,
-  PrConsoleOpenerContext,
   selectPrimaryPrAttentionItem,
   usePrConsoleOpener,
-  type PrConsoleOpenRequest,
   type PrAttentionTone,
 } from './SessionPrBadge';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
@@ -233,8 +231,6 @@ interface SessionPrHeaderStatusProps {
   prActions?: SessionPrActionHandlers;
   prDetails?: SessionDetailsContentProps['details'];
   onOpen: () => void;
-  /** Opens a bound PR in the in-app decision console; false falls back to GitHub. */
-  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   /** Absent on hosts that cannot force a daemon-side PR re-read. */
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
@@ -338,7 +334,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   onRefreshPr,
   prActions,
   onOpen,
-  onOpenPrConsole,
   onSendSyncFollowUp,
   prDetails,
 }: SessionPrHeaderStatusProps) {
@@ -458,18 +453,14 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
     window.open(primary.url, '_blank', 'noopener,noreferrer');
     acknowledgePrAttention(session.sessionId, primary);
   };
-  const resolvedOpenPrConsole =
-    onOpenPrConsole ??
-    (contextOpenPrConsole
-      ? (pr: DaemonSessionPrInfo) =>
-          contextOpenPrConsole({
-            number: pr.number,
-            url: pr.url,
-            workspaceCwd: session.workspaceCwd,
-            gitCwd: session.worktree?.path,
-            gitSessionId: session.worktree ? session.sessionId : undefined,
-          })
-      : undefined);
+  const resolvedOpenPrConsole = contextOpenPrConsole
+    ? (pr: DaemonSessionPrInfo) =>
+        contextOpenPrConsole({
+          number: pr.number,
+          url: pr.url,
+          workspaceCwd: session.workspaceCwd,
+        })
+    : undefined;
   const handleSummaryClick = (event: {
     metaKey: boolean;
     ctrlKey: boolean;
@@ -492,20 +483,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
     dismissSessionDetailsHover();
     acknowledgePrAttention(session.sessionId, primary);
   };
-  const prConsoleOpenAdapter = onOpenPrConsole
-    ? (request: PrConsoleOpenRequest) => {
-        const matched = openable.find(
-          (entry) => entry.number === request.number,
-        );
-        return onOpenPrConsole(
-          matched ?? {
-            number: request.number,
-            url: request.url,
-            state: 'open',
-          },
-        );
-      }
-    : undefined;
 
   const compactDot =
     compact && primaryItem
@@ -526,6 +503,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         .filter(Boolean)
         .join(' ')}
       data-web-shell-session-pr-summary=""
+      data-has-autofix-badge={watch?.signal ? 'true' : undefined}
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}
@@ -692,7 +670,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   // triggers sit in separate header slots (`secondaryContent` vs
   // `renderLeadingAction`), so crossing the breakpoint unmounts the old
   // instance instead and hands focus off via the `presentationOpenRef` cleanup.
-  const content = (
+  return (
     <>
       {hidePrSummary ? null : trigger}
       {onSendSyncFollowUp ? (
@@ -720,12 +698,5 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         />
       )}
     </>
-  );
-  return prConsoleOpenAdapter ? (
-    <PrConsoleOpenerContext.Provider value={prConsoleOpenAdapter}>
-      {content}
-    </PrConsoleOpenerContext.Provider>
-  ) : (
-    content
   );
 });

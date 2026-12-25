@@ -175,6 +175,33 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(bell.getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('keeps a hover-opened Home preview when focus moves outside the surface', () => {
+    const { container } = mountSidebar({ activePage: 'plugins' });
+    const homeButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const hover = new PointerEvent('pointerover', { bubbles: true });
+    Object.defineProperty(hover, 'pointerType', { value: 'mouse' });
+    act(() => {
+      homeButton.dispatchEvent(hover);
+    });
+    expect(
+      document.querySelector('[data-web-shell-home-popover]'),
+    ).not.toBeNull();
+    const external = document.createElement('button');
+    document.body.appendChild(external);
+    try {
+      act(() => {
+        external.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      });
+      expect(
+        document.querySelector('[data-web-shell-home-popover]'),
+      ).not.toBeNull();
+    } finally {
+      external.remove();
+    }
+  });
+
   it('mounts footer.render only once in rail layout and closes mobile drawer on custom onClick and footer.onOpenSettings', () => {
     const renderFooter = vi.fn(() => (
       <div data-testid="host-footer">Host footer</div>

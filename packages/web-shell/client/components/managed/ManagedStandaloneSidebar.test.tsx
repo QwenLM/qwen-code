@@ -52,6 +52,27 @@ beforeEach(() => {
         coveredSequence: 0,
         hasMore: false,
       });
+    if (url.endsWith('/sessions/search')) {
+      const request = JSON.parse(String(init.body));
+      queries.push({
+        archiveState: request.archiveState,
+        titleQuery: request.query,
+      });
+      const archived = request.archiveState === 'archived';
+      const session = archived
+        ? {
+            ...current,
+            sessionId: 'old',
+            status: 'archived',
+            title: 'Old task',
+          }
+        : current;
+      const matches =
+        !request.query || session.title.includes(request.query)
+          ? [{ session, match: { field: 'title' } }]
+          : [];
+      return Response.json({ data: matches, truncated: false });
+    }
     if (!url.endsWith('/sessions/query')) throw new Error(url);
     const request = JSON.parse(String(init.body));
     queries.push(request);
@@ -129,7 +150,7 @@ it('groups gateway sessions, keeps the draft mounted and queries archives only o
   vi.useFakeTimers();
   await act(async () =>
     aside
-      .querySelector<HTMLButtonElement>('[aria-label="Search session titles"]')!
+      .querySelector<HTMLButtonElement>('[aria-label="Search sessions"]')!
       .click(),
   );
   const dialog = host.querySelector('[data-web-shell-dialog]')!;
@@ -290,7 +311,7 @@ it('keeps the selected detail out of nonmatching gateway search results', async 
     await act(async () =>
       host
         .querySelector<HTMLButtonElement>(
-          'aside [aria-label="Search session titles"]',
+          'aside [aria-label="Search sessions"]',
         )!
         .click(),
     );
@@ -418,6 +439,18 @@ it('supports listbox keyboard navigation, highlights, workspace/id matching, and
         coveredSequence: 0,
         hasMore: false,
       });
+    if (fetchUrl.endsWith('/sessions/search')) {
+      const request = JSON.parse(String(init.body));
+      queries.push({
+        archiveState: request.archiveState,
+        titleQuery: request.query,
+      });
+      const q = String(request.query ?? '').toLowerCase();
+      const hits = [alpha, beta, remoteOnly]
+        .filter((s) => s.title.toLowerCase().includes(q))
+        .map((session) => ({ session, match: { field: 'title' } }));
+      return Response.json({ data: hits, truncated: false });
+    }
     if (!fetchUrl.endsWith('/sessions/query')) throw new Error(fetchUrl);
     const request = JSON.parse(String(init.body));
     queries.push(request);
@@ -437,7 +470,7 @@ it('supports listbox keyboard navigation, highlights, workspace/id matching, and
       await act(async () =>
         host
           .querySelector<HTMLButtonElement>(
-            'aside [aria-label="Search session titles"]',
+            'aside [aria-label="Search sessions"]',
           )!
           .click(),
       );
@@ -562,6 +595,28 @@ it('debounces rapid keystrokes without flashing empty and supports error retry a
         capabilities: { workspaceBinding: true },
         data: [{ workspaceId: 'project', displayName: 'My project' }],
       });
+    if (fetchUrl.endsWith('/sessions/search')) {
+      const request = JSON.parse(String(init.body));
+      queries.push({
+        archiveState: request.archiveState,
+        titleQuery: request.query,
+      });
+      if (failQuery) {
+        return Response.json(
+          { code: 'unavailable', message: 'Backend down', requestId: 'req-42' },
+          { status: 503 },
+        );
+      }
+      const pool =
+        request.archiveState === 'archived'
+          ? [archivedSession]
+          : [activeSession];
+      const q = String(request.query ?? '').toLowerCase();
+      const hits = (
+        q ? pool.filter((s) => s.title.toLowerCase().includes(q)) : pool
+      ).map((session) => ({ session, match: { field: 'title' } }));
+      return Response.json({ data: hits, truncated: false });
+    }
     if (!fetchUrl.endsWith('/sessions/query')) throw new Error(fetchUrl);
     const request = JSON.parse(String(init.body));
     queries.push(request);
@@ -585,9 +640,7 @@ it('debounces rapid keystrokes without flashing empty and supports error retry a
   vi.useFakeTimers();
   await act(async () =>
     host
-      .querySelector<HTMLButtonElement>(
-        'aside [aria-label="Search session titles"]',
-      )!
+      .querySelector<HTMLButtonElement>('aside [aria-label="Search sessions"]')!
       .click(),
   );
   const dialog = host.querySelector('[data-web-shell-dialog]')!;
@@ -786,8 +839,9 @@ it('hides the local service status entry on external gateways and opens ManagedL
   expect(dialog?.textContent).toContain('Local Managed runtime');
   expect(dialog?.textContent).toContain('Ready (UP)');
   expect(dialog?.textContent).toContain('Accepting work');
-  // The primitive's own sm:max-w-sm wins over an unprefixed max-w-3xl.
-  expect(dialog?.className).toContain('sm:max-w-3xl');
+  // The primitive's own sm:max-w-sm wins over an unprefixed max-w-3xl, and the
+  // override must keep the base side gutter so 640-800px is not edge-to-edge.
+  expect(dialog?.className).toContain('sm:max-w-[min(48rem,calc(100%-2rem))]');
 
   // Close the dialog, collapse the sidebar, and verify the visible folded rail icon reopens it.
   const closeButton = Array.from(
@@ -812,4 +866,46 @@ it('hides the local service status entry on external gateways and opens ManagedL
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
     'Ready (UP)',
   );
+});
+
+it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext is active', async () => {
+  const statusRequests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/managed/boot')) {
+      return Response.json({
+        ...options,
+        mode: 'managed',
+        managedOnly: true,
+        localOpsAvailable: true,
+      });
+    }
+    if (url.includes('/status/summary')) {
+      statusRequests.push(url);
+      return Response.json({});
+    }
+    if (url.endsWith('/workspaces/query')) {
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [{ workspaceId: 'project', displayName: 'My project' }],
+      });
+    }
+    if (url.endsWith('/sessions/query')) {
+      return Response.json({ data: [], hasMore: false });
+    }
+    throw new Error(url);
+  });
+
+  await act(async () =>
+    root.render(
+      <ManagedStandaloneApp daemonToken="local-ops-tok">
+        {(provider) => <ManagedAgentWebShell managedAgentProvider={provider} />}
+      </ManagedStandaloneApp>,
+    ),
+  );
+
+  expect(statusRequests).toEqual([]);
+  expect(
+    host.querySelector('aside [aria-label="Local service status"]'),
+  ).not.toBeNull();
+  expect(host.querySelector('[data-managed-status-entry]')).toBeNull();
 });

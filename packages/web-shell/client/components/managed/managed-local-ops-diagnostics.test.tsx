@@ -16,6 +16,7 @@ import {
 import {
   MANAGED_LOCAL_OPS_MESSAGES_AR,
   MANAGED_LOCAL_OPS_MESSAGES_EN,
+  MANAGED_LOCAL_OPS_MESSAGES_JA,
   MANAGED_LOCAL_OPS_MESSAGES_RU,
   MANAGED_LOCAL_OPS_MESSAGES_ZH,
   MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
@@ -303,6 +304,32 @@ describe('managed-local-ops-diagnostics helpers', () => {
     );
   });
 
+  it('reports the MySQL backend and hides H2 backup lines in MySQL mode exports', () => {
+    const ops = makeHealthyOps({
+      storage: {
+        ...makeHealthyOps().storage,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        databaseBytes: null,
+        backupsBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
+      },
+    });
+    // A non-identity redact callback pins that the export redacts databaseTarget.
+    const text = formatManagedLocalOpsExportLines(ops, null, (value) =>
+      value.replace('qwen_managed_agent', '[REDACTED-DB]'),
+    ).join('\n');
+
+    expect(text).toContain('databaseEngine=mysql');
+    expect(text).toContain(
+      'databaseTarget=mysql://127.0.0.1:3306/[REDACTED-DB]',
+    );
+    expect(text).not.toContain(
+      'databaseTarget=mysql://127.0.0.1:3306/qwen_managed_agent',
+    );
+    expect(text).not.toContain('H2 backups:');
+  });
+
   it('derives control-plane issues and exports workload/JVM/DB pool summaries', () => {
     const ops = makeHealthyOps({
       overallStatus: 'degraded',
@@ -378,12 +405,14 @@ describe('managed-local-ops-diagnostics helpers', () => {
       MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
       MANAGED_LOCAL_OPS_MESSAGES_RU,
       MANAGED_LOCAL_OPS_MESSAGES_AR,
+      MANAGED_LOCAL_OPS_MESSAGES_JA,
     ]) {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
     }
     expect(Object.keys(managedLocalOpsStub).sort()).toEqual([
       'MANAGED_LOCAL_OPS_MESSAGES_AR',
       'MANAGED_LOCAL_OPS_MESSAGES_EN',
+      'MANAGED_LOCAL_OPS_MESSAGES_JA',
       'MANAGED_LOCAL_OPS_MESSAGES_RU',
       'MANAGED_LOCAL_OPS_MESSAGES_ZH',
       'MANAGED_LOCAL_OPS_MESSAGES_ZH_TW',

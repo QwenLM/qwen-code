@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const packageDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -27,6 +27,22 @@ if (refreshChecksums !== -1) {
   console.log(`Refreshed desktop runtime checksums at ${root}`);
   process.exit(0);
 }
+// sourceRoot is this repository unless QWEN_CODE_ROOT points at another
+// checkout, which may predate the x64 session-scan helpers (0.30.8 declares
+// ripgrep only there). Let the selected checkout's own matrix decide which
+// tools it must ship; isolated fixtures without that module fall back to the
+// table above.
+const releaseMatrixPath = path.join(
+  sourceRoot,
+  'scripts',
+  'release-packages.mjs',
+);
+// Presence is tracked separately from a successful import: a matrix that exists
+// but cannot be loaded is broken data, not an absent one.
+const releaseMatrixPresent = fs.existsSync(releaseMatrixPath);
+const sourceReleaseModule = releaseMatrixPresent
+  ? await import(pathToFileURL(releaseMatrixPath).href).catch(() => null)
+  : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
 const stagingRoot = fs.mkdtempSync(path.join(runtimeDir, '.prepare-'));
@@ -71,7 +87,11 @@ const VENDOR_TARGET_SPECS = new Map([
   ],
   [
     'darwin-x64',
-    { os: 'darwin', vendorDir: 'x64-darwin', requiredTools: ['ripgrep'] },
+    {
+      os: 'darwin',
+      vendorDir: 'x64-darwin',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
   ],
   [
     'linux-arm64',
@@ -91,9 +111,15 @@ const VENDOR_TARGET_SPECS = new Map([
   ],
   [
     'win32-x64',
-    { os: 'win32', vendorDir: 'x64-win32', requiredTools: ['ripgrep'] },
+    {
+      os: 'win32',
+      vendorDir: 'x64-win32',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
   ],
 ]);
+
+const LATE_SESSION_SCAN_TARGETS = new Set(['darwin-x64', 'win32-x64']);
 
 const VENDOR_TOOLS = [
   {
@@ -561,6 +587,40 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   // platform directories so Desktop carries only this target's tools.
   // When QWEN_CODE_ROOT points at an older CLI checkout (e.g. v0.29.3 before
   // session-scan existed), only require helper tools that checkout provides.
+  const declaresPlatforms = Array.isArray(
+    sourceReleaseModule?.NATIVE_PLATFORM_SPECS,
+  );
+  const declaredTools = declaresPlatforms
+    ? sourceReleaseModule.NATIVE_PLATFORM_SPECS.find(
+        (entry) => entry?.id === runtimeTarget,
+      )?.requiredTools
+    : undefined;
+  // Every desktop target ships at least one tool this script stages, so an
+  // empty list — or one naming only tools it does not know — is contradictory
+  // data rather than a usable declaration.
+  const hasExplicitDeclaration =
+    Array.isArray(declaredTools) &&
+    VENDOR_TOOLS.some(({ tool }) => declaredTools.includes(tool));
+  // Early releases (e.g. v0.29.4) load release-packages.mjs without exporting
+  // NATIVE_PLATFORM_SPECS at all; their tool set is the pre-S3 table pinned
+  // here. Every such release still exports other symbols, so a module with no
+  // exports at all is truncated data, and a malformed export is a broken
+  // matrix — neither is an early release.
+  const earlyRelease =
+    sourceReleaseModule !== null &&
+    Object.keys(sourceReleaseModule).length > 0 &&
+    !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
+  // A matrix that is present but yields no usable declaration for this target —
+  // an unloadable module, a non-array export, or an entry without a usable
+  // requiredTools — is broken data and must fail closed even when no directory
+  // trace of the tool exists to trip the heuristic below.
+  const brokenMatrix =
+    releaseMatrixPresent && !earlyRelease && !hasExplicitDeclaration;
+  const requiredTools = hasExplicitDeclaration
+    ? declaredTools
+    : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
+      ? spec.requiredTools.filter((tool) => tool !== 'session-scan')
+      : spec.requiredTools;
   const splitLayout = isSplitNativeLayout(root, runtimeTarget);
   const vendorRoots = [
     path.join(root, 'dist-native', runtimeTarget, 'vendor'),
@@ -592,7 +652,10 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
             fs.copyFileSync(srcExtra, path.join(destToolDir, extra));
           }
         }
-      } else if (toolExpectedInRoot && spec.requiredTools.includes(tool)) {
+      } else if (
+        requiredTools.includes(tool) &&
+        (hasExplicitDeclaration || brokenMatrix || toolExpectedInRoot)
+      ) {
         throw new Error(
           `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
         );
