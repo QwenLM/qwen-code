@@ -26,6 +26,7 @@ import {
   JS_SKIP_OPTION_RE,
   optionTextHasAddedSkip,
   parseTestExtendHead,
+  prepareSourceLines,
   registerTestRootAliases,
   scanJsTestCallsOnLine,
   testExtendRhsStatus,
@@ -3513,7 +3514,7 @@ function detectJsTestSkipsInSource(
   let pendingCallbackReceiver: string | null = null;
   let pendingAliasReceiver: string | null = null;
   let pendingAliasDot = false;
-  const lines = source.split('\n');
+  const lines = prepareSourceLines(source, testRootAliases);
   for (
     let idx = 0;
     idx < lines.length &&
@@ -3552,13 +3553,7 @@ function detectJsTestSkipsInSource(
     });
     let sanitized = sanitizedState.text;
     registerTestRootAliases(sanitized, testRootAliases);
-    if (testRootAliases.size > 0) {
-      sanitized = applyTestRootAliases(
-        sanitized,
-        testRootAliases,
-        jsBraceDepth,
-      );
-    }
+    sanitized = applyTestRootAliases(sanitized, testRootAliases, jsBraceDepth);
     inTemplate = sanitizedState.inTemplate;
     templateBraceDepths = sanitizedState.templateBraceDepths;
     inBlockComment = sanitizedState.inBlockComment;
@@ -4351,13 +4346,11 @@ export function detectAddedTestSkips(
     let sanitized = sanitizedState.text;
     if (isJsTs) {
       registerTestRootAliases(sanitized, testRootAliases);
-      if (testRootAliases.size > 0) {
-        sanitized = applyTestRootAliases(
-          sanitized,
-          testRootAliases,
-          jsBraceDepth,
-        );
-      }
+      sanitized = applyTestRootAliases(
+        sanitized,
+        testRootAliases,
+        jsBraceDepth,
+      );
     }
     inJsTemplate = isJsTs && sanitizedState.inTemplate;
     jsTemplateBraceDepths = isJsTs ? sanitizedState.templateBraceDepths : [];

@@ -90,12 +90,170 @@ interface TestRootAliasShadowState {
     depth: number;
   } | null;
   expressionShadows: string[];
+  hoistedVarShadows: Array<{
+    names: string[];
+    startLine: number;
+    endLine: number;
+  }>;
+  lineNumber: number;
 }
 
 const testRootAliasShadowStates = new WeakMap<
   Set<string>,
   TestRootAliasShadowState
 >();
+
+function testRootAliasShadowState(
+  aliases: Set<string>,
+): TestRootAliasShadowState {
+  let state = testRootAliasShadowStates.get(aliases);
+  if (!state) {
+    state = {
+      shadows: [],
+      pendingArrow: null,
+      pendingDestructure: null,
+      expressionShadows: [],
+      hoistedVarShadows: [],
+      lineNumber: 0,
+    };
+    testRootAliasShadowStates.set(aliases, state);
+  }
+  return state;
+}
+
+function maskForBraceScan(source: string): string {
+  let out = '';
+  let mode: 'code' | 'line' | 'block' | 'single' | 'double' | 'template' =
+    'code';
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (mode === 'code') {
+      if (ch === '/' && next === '/') {
+        out += '  ';
+        i++;
+        mode = 'line';
+      } else if (ch === '/' && next === '*') {
+        out += '  ';
+        i++;
+        mode = 'block';
+      } else if (ch === "'") {
+        out += ' ';
+        mode = 'single';
+      } else if (ch === '"') {
+        out += ' ';
+        mode = 'double';
+      } else if (ch === '`') {
+        out += ' ';
+        mode = 'template';
+      } else {
+        out += ch;
+      }
+    } else if (mode === 'line') {
+      if (ch === '\n') {
+        out += '\n';
+        mode = 'code';
+      } else {
+        out += ' ';
+      }
+    } else if (mode === 'block') {
+      if (ch === '*' && next === '/') {
+        out += '  ';
+        i++;
+        mode = 'code';
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+    } else {
+      const quote = mode === 'single' ? "'" : mode === 'double' ? '"' : '`';
+      if (ch === '\\') {
+        out += next === '\n' ? ' \n' : '  ';
+        i++;
+      } else if (ch === quote) {
+        out += ' ';
+        mode = 'code';
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+      }
+    }
+  }
+  return out;
+}
+
+function looksLikeFunctionBrace(masked: string, braceIndex: number): boolean {
+  const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
+  if (/=>\s*$/.test(before)) return true;
+  if (/\bfunction\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) return true;
+  return /(?:^|[;{}])\s*(?:async\s+)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_$][\w$]*\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
+    before,
+  );
+}
+
+export function prepareSourceLines(
+  source: string,
+  aliases: Set<string>,
+): string[] {
+  const lines = source.split('\n');
+  const state = testRootAliasShadowState(aliases);
+  const masked = maskForBraceScan(source);
+  const moduleBlock = { startLine: 1, endLine: lines.length, isFunction: true };
+  const stack = [moduleBlock];
+  const varDeclarations: Array<{
+    name: string;
+    block: { startLine: number; endLine: number; isFunction: boolean };
+  }> = [];
+  let line = 1;
+  for (let i = 0; i < masked.length; i++) {
+    const ch = masked[i]!;
+    if (ch === '\n') {
+      line++;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push({
+        startLine: line,
+        endLine: lines.length,
+        isFunction: looksLikeFunctionBrace(masked, i),
+      });
+      continue;
+    }
+    if (ch === '}') {
+      if (stack.length > 1) {
+        const closed = stack.pop()!;
+        if (closed.isFunction) closed.endLine = line;
+      }
+      continue;
+    }
+    if (
+      masked.startsWith('var', i) &&
+      !/[\w$]/.test(masked[i - 1] ?? '') &&
+      /\s/.test(masked[i + 3] ?? '')
+    ) {
+      let j = i + 3;
+      while (j < masked.length && /\s/.test(masked[j]!)) j++;
+      const match = /^([A-Za-z_$][\w$]*)/.exec(masked.slice(j));
+      if (match?.[1]) {
+        let block = moduleBlock;
+        for (let k = stack.length - 1; k > 0; k--) {
+          if (stack[k]!.isFunction) {
+            block = stack[k]!;
+            break;
+          }
+        }
+        varDeclarations.push({ name: match[1], block });
+        i = j + match[1].length - 1;
+      }
+    }
+  }
+  for (const declaration of varDeclarations) {
+    state.hoistedVarShadows.push({
+      names: [declaration.name],
+      startLine: declaration.block.startLine,
+      endLine: declaration.block.endLine,
+    });
+  }
+  return lines;
+}
 
 function relativeBraceDeltaBefore(line: string, end: number): number {
   let delta = 0;
@@ -257,16 +415,9 @@ function prepareTestRootAliasShadows(
   aliases: ReadonlySet<string>,
   braceDepth: number,
 ): (name: string, index: number) => boolean {
-  let state = testRootAliasShadowStates.get(aliases as Set<string>);
-  if (!state) {
-    state = {
-      shadows: [],
-      pendingArrow: null,
-      pendingDestructure: null,
-      expressionShadows: [],
-    };
-    testRootAliasShadowStates.set(aliases as Set<string>, state);
-  }
+  const state = testRootAliasShadowState(aliases as Set<string>);
+  const lineNumber = state.lineNumber + 1;
+  state.lineNumber = lineNumber;
   let delta = 0;
   for (const ch of line) {
     if (ch === '{') delta++;
@@ -366,6 +517,21 @@ function prepareTestRootAliasShadows(
       }
     }
   }
+  for (const match of line.matchAll(/\bcatch\s*\(([^)]*)\)/g)) {
+    const names = match[1]!.match(/[A-Za-z_$][\w$]*/g) ?? [];
+    const afterParam = match.index + match[0].length;
+    const rest = line.slice(afterParam);
+    const braceOffset = rest.indexOf('{');
+    const opensBlock = /^\s*\{/.test(rest);
+    const depth = opensBlock
+      ? braceDepth +
+        relativeBraceDeltaBefore(line, afterParam + braceOffset) +
+        1
+      : /^\s*$/.test(rest)
+        ? braceDepth + 1
+        : undefined;
+    addShadow(names, depth);
+  }
   for (const match of line.matchAll(
     /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g,
   )) {
@@ -408,6 +574,16 @@ function prepareTestRootAliasShadows(
   const expressionLimit = expressionEnd >= 0 ? expressionEnd : line.length;
   if (expressionEnd >= 0) state.expressionShadows.length = 0;
   return (name, index) => {
+    if (
+      state.hoistedVarShadows.some(
+        (shadow) =>
+          lineNumber >= shadow.startLine &&
+          lineNumber <= shadow.endLine &&
+          shadow.names.includes(name),
+      )
+    ) {
+      return true;
+    }
     if (activeExpression.has(name) && index < expressionLimit) return true;
     const depth = Math.max(
       0,
@@ -427,23 +603,52 @@ function prepareTestRootAliasShadows(
   };
 }
 
+const testRootAliasPatternCache = new WeakMap<
+  Set<string>,
+  Map<string, RegExp[]>
+>();
+
+function testRootAliasPatterns(aliases: Set<string>, alias: string): RegExp[] {
+  let cache = testRootAliasPatternCache.get(aliases);
+  if (!cache) {
+    cache = new Map();
+    testRootAliasPatternCache.set(aliases, cache);
+  }
+  let patterns = cache.get(alias);
+  if (!patterns) {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const skipBracket = `(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf|fixme)['"\`]\\s*\\]`;
+    patterns = [
+      new RegExp(
+        `([=(])\\s*${escaped}\\b(?=\\s*(?:\\.|\\?\\.|;|,|\\)|$|${skipBracket}))`,
+        'g',
+      ),
+      new RegExp(
+        `(^|[;\\s{(=!:,&?>)[\\]}])\\s*${escaped}\\b(?=\\s*(?:\\?\\.|\\.|<|\\(|${skipBracket}|$))`,
+        'g',
+      ),
+    ];
+    cache.set(alias, patterns);
+  }
+  return patterns;
+}
+
 export function applyTestRootAliases(
   line: string,
   aliases: Set<string>,
   braceDepth = 0,
 ): string {
-  if (aliases.size === 0) return line;
+  if (aliases.size === 0) {
+    testRootAliasShadowState(aliases).lineNumber++;
+    return line;
+  }
   const isShadowed = prepareTestRootAliasShadows(line, aliases, braceDepth);
   let masked = line;
   for (const alias of aliases) {
-    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const skipBracket = `(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf|fixme)['"\`]\\s*\\]`;
-    for (const pattern of [
-      `([=(])\\s*${escaped}\\b(?=\\s*(?:\\.|\\?\\.|;|,|\\)|$|${skipBracket}))`,
-      `(^|[;\\s{(=!:,&?>)[\\]}])\\s*${escaped}\\b(?=\\s*(?:\\?\\.|\\.|<|\\(|${skipBracket}|$))`,
-    ]) {
+    if (!masked.includes(alias)) continue;
+    for (const regex of testRootAliasPatterns(aliases, alias)) {
       masked = masked.replace(
-        new RegExp(pattern, 'g'),
+        regex,
         (match: string, _prefix: string, offset: number) => {
           const aliasIndex = match.lastIndexOf(alias);
           if (aliasIndex < 0 || isShadowed(alias, offset + aliasIndex)) {
@@ -1232,6 +1437,27 @@ function isAliasNameShadowedAt(
       }
     }
     if (index >= match.index && index < end) return true;
+  }
+  for (const match of line.matchAll(/\bcatch\s*\(([^)]*)\)/g)) {
+    if (!paramsIncludeName(match[1]!)) continue;
+    let bodyStart = match.index + match[0].length;
+    while (bodyStart < line.length && /\s/.test(line[bodyStart]!)) {
+      bodyStart++;
+    }
+    if (line[bodyStart] !== '{') continue;
+    let depth = 0;
+    let bodyEnd = line.length;
+    for (let i = bodyStart; i < line.length; i++) {
+      if (line[i] === '{') depth++;
+      else if (line[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          bodyEnd = i + 1;
+          break;
+        }
+      }
+    }
+    if (index >= bodyStart && index < bodyEnd) return true;
   }
   return false;
 }
