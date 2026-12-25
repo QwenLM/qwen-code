@@ -126,7 +126,12 @@ async function liveRunsForRosterChange(
     getSessionAgentOrchestrator(runtime.workspaceCwd) ??
     ensureSessionAgentOrchestratorForRuntime(runtime);
   if (!orchestrator) return [];
-  const runs = await orchestrator.liveRuns();
+  const runs = await orchestrator.liveRuns().catch((error: unknown) => {
+    if ((error as { status?: unknown }).status === 503) {
+      throw new Error('Session agents are still recovering.');
+    }
+    throw error;
+  });
   if (orchestrator.hasPendingCollaborationRecovery?.()) {
     throw new Error('Session agents are still recovering.');
   }
@@ -305,6 +310,12 @@ export function registerWorkspaceAgentRoutes(
    */
   const fail = (res: Response, error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
+    const status = (error as { status?: unknown }).status;
+    const code = (error as { code?: unknown }).code;
+    if (status === 503 && typeof code === 'string' && code.length > 0) {
+      res.set('Retry-After', '11').status(503).json({ error: code });
+      return;
+    }
     if (/lock file is already being held/i.test(message)) {
       res
         .set('Retry-After', '11')
@@ -319,7 +330,8 @@ export function registerWorkspaceAgentRoutes(
         .json({ error: 'session_agents_recovering' });
       return;
     }
-    res.status(500).json({ error: message });
+    writeStderrLine(`qwen serve: workspace agent request failed: ${message}`);
+    res.status(500).json({ error: 'Workspace agent request failed.' });
   };
 
   app.get(`${prefix}/agents`, async (req: Request, res: Response) => {

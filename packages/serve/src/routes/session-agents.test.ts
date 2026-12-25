@@ -567,6 +567,23 @@ describe('session agent routes', () => {
     expect(none.status).toBe(401);
   });
 
+  it('does not expose paths when session_send fails unexpectedly', async () => {
+    const app = setup();
+    const token = 'a'.repeat(64);
+    orchestrator.postFromAgent.mockRejectedValueOnce(
+      new Error("EACCES: permission denied, scandir '/srv/secret/agent-host'"),
+    );
+    const response = await request(app)
+      .post(sessionSendPath('ws', SESSION, 'ag_1'))
+      .set('Authorization', `Bearer ${token}`)
+      .send({ text: 'hi' });
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: 'Session agents request failed.',
+    });
+    expect(response.text).not.toContain('/srv/secret');
+  });
+
   it('tells the orchestrator why it is torn down', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -781,6 +798,28 @@ describe('session agent routes', () => {
       error: 'Session agents request failed.',
     });
     expect(response.text).not.toContain('/srv/daemon');
+  });
+
+  it('logs unexpected failures to stderr when no daemon logger is attached', async () => {
+    const stdio = await import('../support/utils/stdioHelpers.js');
+    const write = vi
+      .spyOn(stdio, 'writeStderrLine')
+      .mockImplementation(() => {});
+    try {
+      const app = setup();
+      orchestrator.snapshot.mockRejectedValueOnce(
+        new Error(
+          "EACCES: permission denied, scandir '/srv/daemon/agent-host'",
+        ),
+      );
+      const response = await request(app).get(`${BASE}/runs`);
+      expect(response.status).toBe(500);
+      expect(write).toHaveBeenCalledWith(
+        expect.stringContaining('session agent request failed'),
+      );
+    } finally {
+      write.mockRestore();
+    }
   });
 });
 

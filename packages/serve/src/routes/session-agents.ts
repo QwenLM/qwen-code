@@ -56,6 +56,7 @@ import {
 } from '../session-agents/orchestrator.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
 import { AGENT_SESSION_SOURCE_TYPE } from '../support/runtime/agent-session-source.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
   detectFromLoopback,
   isLocalDesktopRequest,
@@ -360,9 +361,11 @@ export function registerSessionAgentRoutes(
         .json({ error: 'workspace_busy' });
       return;
     }
-    deps.daemonLog?.warn('Session agent request failed', {
-      error: message,
-    });
+    if (deps.daemonLog) {
+      deps.daemonLog.warn('Session agent request failed', { error: message });
+    } else {
+      writeStderrLine(`qwen serve: session agent request failed: ${message}`);
+    }
     res.status(500).json({ error: 'Session agents request failed.' });
   };
 
@@ -863,9 +866,12 @@ export function registerSessionAgentSendRoute(
           });
           return;
         }
-        res.status(500).json({
-          error: error instanceof Error ? error.message : String(error),
-        });
+        writeStderrLine(
+          `qwen serve: session agent send failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        res.status(500).json({ error: 'Session agents request failed.' });
       }
     },
   );

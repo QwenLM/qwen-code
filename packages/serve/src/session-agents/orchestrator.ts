@@ -2174,10 +2174,13 @@ export class SessionAgentOrchestrator {
       return ids;
     } catch (error) {
       this.startupScanIncomplete = true;
+      writeStderrLine(
+        `qwen serve: session agent scan failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+      );
       throw new SessionAgentError(
         503,
         'session_agents_recovering',
-        `Session agent state is still recovering: ${getErrorMessage(error)}`,
+        'Session agent state is still recovering; retry shortly.',
       );
     }
   }

@@ -440,6 +440,38 @@ it('refuses to remove a Host while collaboration recovery is incomplete', async 
   ).toBe(true);
 });
 
+it('maps a recovery error while removing a Host without leaking details', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-recovering-error');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'recovering-error',
+    workspaceCwd: '/remote/recovering-error',
+    providers: ['Qwen Code ACP'],
+  });
+  liveRuns.value = [];
+  liveRuns.endRunsForRemovedHost.mockClear();
+  liveRuns.ready.mockRejectedValueOnce(
+    Object.assign(
+      new Error('Session agent state is still recovering; retry shortly.'),
+      { status: 503, code: 'session_agents_recovering' },
+    ),
+  );
+  const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
+    `/workspaces/workspace/agent/hosts/${host.id}`,
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(response.text).not.toContain('still recovering');
+  expect(liveRuns.endRunsForRemovedHost).not.toHaveBeenCalled();
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(true);
+});
+
 it('refuses roster changes while collaboration recovery is incomplete', async () => {
   const workspaceCwd = path.join(runtimeDir, 'roster-recovering');
   await updateWorkspaceAgents(workspaceCwd, () => [
@@ -476,6 +508,47 @@ it('waits for recovery before refusing a roster change', async () => {
   expect((await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt).toBeTypeOf(
     'number',
   );
+});
+
+it('maps a failing recovery scan on roster changes to a retryable 503', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-scan-fails');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.ready.mockRejectedValueOnce(
+    Object.assign(
+      new Error('Session agent state is still recovering; retry shortly.'),
+      { status: 503, code: 'session_agents_recovering' },
+    ),
+  );
+  const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(response.text).not.toContain('/agent-host');
+  expect(
+    (await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt,
+  ).toBeUndefined();
+});
+
+it('hides unexpected errors from roster writes', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-generic-error');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.ready.mockRejectedValueOnce(
+    new Error("EACCES: permission denied, scandir '/srv/secret/agent-host'"),
+  );
+  const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(500);
+  expect(response.body).toEqual({ error: 'Workspace agent request failed.' });
+  expect(response.text).not.toContain('/srv/secret');
 });
 
 it('ends the runs a removed Host leaves stranded', async () => {

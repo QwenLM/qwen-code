@@ -242,6 +242,7 @@ it('retries a failed directory scan for local Codex after permissions return', a
     await expect(orchestrator.ready()).rejects.toMatchObject({
       status: 503,
       code: 'session_agents_recovering',
+      message: 'Session agent state is still recovering; retry shortly.',
     });
     await fs.chmod(sessionsDir, 0o755);
     await orchestrator.ready();
@@ -338,4 +339,43 @@ it('counts an in-flight built-in mention as live work', async () => {
   const result = await pending;
   expect(result.runs[0]?.agentId).toBe('builtin:codex');
   expect(orchestrator.hasLiveBuiltinRuns()).toBe(true);
+});
+
+it('does not wake the squad leader when collaboration stops a member run', async () => {
+  let collaboration = true;
+  const { turns, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    readAgents: async () => [lead, alice],
+    readSquads: async () => [squad],
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  await orchestrator.mention(SESSION, {
+    text: '@crew fix it',
+    clientMessageId: 'm-crew',
+  });
+  await vi.waitFor(() =>
+    expect(turns.some((turn) => turn.context.agentId === 'ag_lead')).toBe(true),
+  );
+  turns
+    .find((turn) => turn.context.agentId === 'ag_lead')!
+    .finish({ outputText: '@alice fix it' });
+  await vi.waitFor(() =>
+    expect(turns.some((turn) => turn.context.agentId === 'ag_alice')).toBe(
+      true,
+    ),
+  );
+  expect(turns).toHaveLength(2);
+
+  collaboration = false;
+  await orchestrator.stopCollaborationRuns();
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.runs.find((run) => run.agentId === 'ag_alice')).toMatchObject({
+      status: 'failed',
+      error: 'stopped: agent collaboration was turned off',
+    });
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(turns).toHaveLength(2);
 });

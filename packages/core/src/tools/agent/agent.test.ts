@@ -5873,8 +5873,14 @@ describe('AgentTool', () => {
         expect(textOf(result)).toContain(
           expectedBackground ? 'Background agent launched' : 'Monitor done',
         );
-        expectDisplay(result, { executionMode });
-        expect(updates[0]).toMatchObject({ executionMode });
+        expectDisplay(result, {
+          executionMode,
+          executor: 'in-process',
+        });
+        expect(updates[0]).toMatchObject({
+          executionMode,
+          executor: 'in-process',
+        });
         expect(mockRegistry.register.mock.calls[0]?.[0]).toMatchObject({
           isBackgrounded: expectedBackground,
         });
