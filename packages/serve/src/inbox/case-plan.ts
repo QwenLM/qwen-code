@@ -138,6 +138,7 @@ export async function planInboxCase(input: InboxCasePlanInput) {
     const pr = currentPr(fact);
     const reviewReady =
       input.archiveReview === true &&
+      settings.session.archive === 'on_completion' &&
       event.kind === 'pr_ready_to_merge' &&
       (policy.policyIds?.length ?? 0) > 0;
     if (

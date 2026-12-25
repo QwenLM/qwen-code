@@ -268,7 +268,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     expect(boxMetrics.height).toBeLessThanOrEqual(484);
   });
 
-  test('opens cell details on portrait inline touch double-tap without rotated fullscreen @smoke', async ({
+  test('opens cell details on portrait inline touch double-tap without rotated fullscreen', async ({
     browser,
   }, testInfo) => {
     const context = await browser.newContext({

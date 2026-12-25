@@ -101,10 +101,10 @@ not, and keeps its existing fence.
     stop also waits and leaves renewal stopped;
   - a refused acquire restores the expired grant and surfaces the failure;
   - a permanent fence still stops keepalive.
-- [`packages/cli/src/serve/hosted-harness-session.child-operations.test.ts`](../../packages/cli/src/serve/hosted-harness-session.child-operations.test.ts)
+- [`packages/serve/src/hosted-harness-session.child-operations.test.ts`](../../packages/serve/src/hosted-harness-session.child-operations.test.ts)
   - an unsettled message append answers 503 `session_message_failed`, not a
     409 record refusal.
-- [`packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts`](../../packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts)
+- [`packages/serve/src/hosted-workspace-tool-turn.commands.test.ts`](../../packages/serve/src/hosted-workspace-tool-turn.commands.test.ts)
   - an unsettled member command propagates `HostedToolRecoveryRequiredError`
     and keeps the parked wait in `await_command`.
 - [`packages/core/src/managed-runtime/managed-session-assembly.test.ts`](../../packages/core/src/managed-runtime/managed-session-assembly.test.ts)

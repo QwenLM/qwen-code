@@ -29,6 +29,9 @@ Harness 加载同一 Session。冷加载必须拒绝未结算输入，不调用�
 当原 Harness 在故障后仍存活时，新 prompt 也必须被拒绝，返回
 `hosted_turn_recovery_required`，且不增加模型或 Broker 调用。
 仅有持久回执不能解决现存 `await_runtime` 检查点，也不能授权自动续跑。
+这些 Session 没有 Hook。带 Hook 的 Session 由新的 Harness 等待仍存活的命令并继续
+Turn，capture 仍标为不可用；见
+[hosted-hook-turn-recovery](2026-12-24-hosted-hook-turn-recovery.zh-CN.md) §4.5。
 
 ## 夹具设计
 
