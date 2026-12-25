@@ -36,6 +36,7 @@ import { SESSION_STACK_MESSAGES_JA } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_JA } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_JA } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_JA } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
@@ -6294,6 +6295,7 @@ ${v?.facts ?? ''}`,
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_JA),
   ...WORKSPACE_PAGINATION_MESSAGES_JA,
+  ...WORKING_FOLD_MESSAGES_JA,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_JA,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,

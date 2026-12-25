@@ -271,6 +271,7 @@ class HarnessCoordinatorTraceTest {
                 .thenReturn(Optional.of(blocked));
         when(store.markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn-blocked"), any(),
                 eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), any())).thenReturn(true);
+        when(harness.pullHolderBoot("tenant", "session")).thenThrow(new IllegalStateException("placement unavailable"));
 
         var recorder = new SpanRecorder();
         var executor = Executors.newSingleThreadExecutor();
