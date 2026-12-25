@@ -1883,6 +1883,18 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_session_closing');
           return;
         }
+        // Every pending execution reads known, so the cancel this load answers
+        // may settle the parked Turn past the block its live run left behind.
+        if (
+          parked &&
+          (recovery?.phase === 'await_runtime' ||
+            recovery?.phase === 'results_ready') &&
+          body?.['cancellationTakeover'] === true &&
+          resident.recoveredTurn === parked &&
+          !resident.cleanupBlocked &&
+          !resident.managed.authority.writesStopped
+        )
+          resident.recoveryCancelPromptId = parked;
         // A marker whose parked Turn left the unsettled set has no route left
         // to discharge it, so this answer discharges it — the drive redrive's
         // restatement does the same.

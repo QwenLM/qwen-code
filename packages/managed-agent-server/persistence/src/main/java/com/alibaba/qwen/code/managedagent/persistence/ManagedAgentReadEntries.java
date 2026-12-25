@@ -30,6 +30,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -343,6 +344,10 @@ class ManagedAgentReadEntries {
     public Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
             Map<String, SessionLineage> childLineages) {
         return sessionPolicies.planModeSupportedSessions(tenantId, sessions, childLineages);
+    }
+    public Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
+            List<Map<String, Object>> packages) {
+        return sessionPolicies.externalPackageChildMcpServers(session, binding, packages);
     }
     public boolean hasMcpServers(SessionRecord session) { return sessionPolicies.hasMcpServers(session); }
     public boolean canApplyExtensions(SessionRecord session) { return sessionPolicies.canApplyExtensions(session); }
