@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { listModelConfigurations } from './model-configuration.js';
@@ -575,5 +576,54 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     expect(saved.model.name).toBe('gpt-default');
     expect(saved.model.baseUrl).toBe('');
     expect(saved.advisorModel).toBe('openai:gpt-default\0');
+  });
+
+  it('vetoes workspace selection migration when System scope declares an incompatible selectedType', () => {
+    const oldUrl = 'https://old.example/v1';
+    const systemPath = path.join(home, 'system-settings.json');
+    fs.writeFileSync(
+      systemPath,
+      JSON.stringify(
+        {
+          $version: 4,
+          security: { auth: { selectedType: 'anthropic' } },
+        },
+        null,
+        2,
+      ),
+    );
+    writeUser({
+      model: { name: 'gpt-sys', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-sys', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { name: 'gpt-sys', baseUrl: oldUrl } });
+
+    const loaded = readSettingsSnapshot(workspace, {
+      environment: {
+        HOME: home,
+        QWEN_HOME: home,
+        QWEN_CODE_SYSTEM_SETTINGS_PATH: systemPath,
+      },
+      workspaceTrusted: true,
+    });
+    expect(loaded.merged.security?.auth?.selectedType).toBe('anthropic');
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-sys-renamed',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes).toContainEqual({
+      scope: SettingScope.User,
+      key: 'model.name',
+      value: 'gpt-sys-renamed',
+    });
+    expect(
+      plan.writes.some(
+        (w) =>
+          w.scope === SettingScope.Workspace &&
+          (w.key === 'model.name' || w.key === 'model.baseUrl'),
+      ),
+    ).toBe(false);
   });
 });

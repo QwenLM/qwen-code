@@ -655,6 +655,10 @@ export function planModelConfigurationPatch(
         canMutateScopeReferences &&
         patch.purpose === undefined
       ) {
+        // An exact-route duplicate would make the configuration key ambiguous
+        // and is rejected at entry, so this guard is defensive; it is kept for
+        // symmetry with the qualified/bare sibling guards below, which are
+        // reachable when a sibling shares the id at a different endpoint.
         const hasOtherOldRoute = scopeRemaining.some(
           (e) =>
             e.authType === oldAuthType &&
