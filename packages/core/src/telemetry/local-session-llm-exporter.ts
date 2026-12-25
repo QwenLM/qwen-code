@@ -154,6 +154,9 @@ export function spanToOtelLlmRequestRecord(
     return undefined;
   }
   const attrs = span.attributes;
+  if (attrs['qwen-code.side_query'] === true) {
+    return undefined;
+  }
   const identity = getLocalLlmSpanIdentity(span);
   const sessionId =
     readIdentityString(identity?.sessionId) ??

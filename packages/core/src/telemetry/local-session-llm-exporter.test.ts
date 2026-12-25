@@ -686,6 +686,34 @@ describe('local-session-llm-exporter', () => {
     await processor.shutdown();
   });
 
+  it('skips managed side-query spans without standard llm request attributes', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-side-'));
+    dirsToCleanup.push(dir);
+    await initializeTelemetry(
+      createRuntimeConfig({
+        getTelemetryEnabled: () => false,
+        getLocalSessionTraceDir: () => dir,
+      }),
+    );
+    const tracer = trace.getTracer('qwen-code');
+    const span = tracer.startSpan('qwen-code.llm_request', {
+      kind: SpanKind.CLIENT,
+      attributes: {
+        'session.id': 'sess-side-query',
+        'gen_ai.operation.name': 'chat',
+        'gen_ai.request.model': 'mock-model',
+        'qwen-code.side_query': true,
+      },
+    });
+    span.end();
+    await forceFlushTraces();
+    const { records } = await readLocalSessionLlmRecords(
+      dir,
+      'sess-side-query',
+    );
+    expect(records).toEqual([]);
+  });
+
   it('preserves full session, execution, prompt, and model identity before SDK attribute truncation', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-limit-'));
     dirsToCleanup.push(dir);

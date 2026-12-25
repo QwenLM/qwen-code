@@ -275,8 +275,19 @@ describe('managed local OTel per-request telemetry integration', () => {
 
   it('rejects malformed nested telemetry shapes without throwing the panel path', async () => {
     const base = makeTelemetry('sess-1', 1);
+    const validAttempt = base.attempts[0]!;
     for (const malformed of [
       { ...base, attempts: [null] },
+      { ...base, attempts: [{ ...validAttempt, promptId: 123 }] },
+      { ...base, attempts: [{ ...validAttempt, subagentName: 42 }] },
+      { ...base, attempts: [{ ...validAttempt, modelKey: 7 }] },
+      { ...base, attempts: [{ ...validAttempt, errorType: 1 }] },
+      { ...base, attempts: [{ ...validAttempt, failureReason: 1 }] },
+      {
+        ...base,
+        attempts: [{ ...validAttempt, timingExcluded: 'true' }],
+      },
+      { ...base, attempts: [{ ...validAttempt, v: 2 }] },
       { ...base, timingSamplesTruncated: 'false' },
       { ...base, usageHistory: {} },
       { ...base, usageHistory: { ...base.usageHistory, minutes: {} } },

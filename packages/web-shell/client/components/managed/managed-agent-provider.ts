@@ -25,7 +25,7 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
-import { isInternalPromptId as isInternalTelemetryPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
+import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import type { ManagedStatusProvider } from './status/managed-status-types';
 export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
@@ -189,7 +189,9 @@ export interface ManagedModelTelemetryAttempt {
   readonly failureReason?: string;
 }
 
-export { isInternalTelemetryPromptId };
+export function isInternalTelemetryPromptId(promptId: unknown): boolean {
+  return typeof promptId === 'string' && isInternalPromptId(promptId);
+}
 
 export interface ManagedSessionModelTelemetry {
   readonly schemaVersion: 1;

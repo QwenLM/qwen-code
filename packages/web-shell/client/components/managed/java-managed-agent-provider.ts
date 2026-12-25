@@ -138,12 +138,24 @@ function isOptionalFiniteNumber(value: unknown): boolean {
   return value === undefined || isFiniteNumber(value);
 }
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
 function isValidAttempt(value: unknown): boolean {
   return (
     isPlainRecord(value) &&
+    value['v'] === 1 &&
     typeof value['executionId'] === 'string' &&
     typeof value['sessionId'] === 'string' &&
     typeof value['model'] === 'string' &&
+    isOptionalString(value['promptId']) &&
+    isOptionalString(value['subagentName']) &&
+    isOptionalString(value['modelKey']) &&
+    isOptionalString(value['errorType']) &&
+    isOptionalString(value['failureReason']) &&
+    (value['timingExcluded'] === undefined ||
+      typeof value['timingExcluded'] === 'boolean') &&
     isFiniteNumber(value['startedAt']) &&
     isFiniteNumber(value['at']) &&
     isFiniteNumber(value['durationMs']) &&

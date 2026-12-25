@@ -81,7 +81,10 @@ import {
 import { setShellTracePropagation } from './trace-context.js';
 import { createSessionRootContext } from './tracer.js';
 import { emitSessionEnd, emitSessionStart } from './session-events.js';
-import { extractDaemonHttpTraceContext } from './daemon-tracing.js';
+import {
+  extractDaemonHttpTraceContext,
+  setDaemonFallbackPropagator,
+} from './daemon-tracing.js';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
@@ -773,7 +776,7 @@ describe('Telemetry SDK', () => {
     }
   });
 
-  it('continues local capture without external warnings, instrumentation, or sampling when no external exporter is configured', async () => {
+  it('warns that external OTLP export was skipped while continuing local capture without instrumentation or sampling', async () => {
     const diagWarnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
     try {
       stub({
@@ -787,6 +790,9 @@ describe('Telemetry SDK', () => {
       });
       await initializeTelemetry(mockConfig);
 
+      expect(diagWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('External OTLP export was skipped'),
+      );
       expect(diagWarnSpy).not.toHaveBeenCalledWith(
         expect.stringContaining('Telemetry SDK startup was skipped'),
       );
@@ -805,6 +811,55 @@ describe('Telemetry SDK', () => {
     } finally {
       diagWarnSpy.mockRestore();
     }
+  });
+
+  it('installs the daemon fallback propagator for local-only capture without external instrumentation', async () => {
+    const diagWarnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
+    try {
+      setDaemonFallbackPropagator({
+        inject() {},
+        extract() {
+          return ROOT_CONTEXT;
+        },
+        fields: () => [],
+      });
+      stub({
+        getTelemetryEnabled: false,
+        getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-local-only'),
+      });
+      await initializeTelemetry(mockConfig);
+
+      expect(diagWarnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('External OTLP export was skipped'),
+      );
+      expect(isTelemetrySdkInitialized()).toBe(true);
+      const options = sdkOptions() as { instrumentations?: unknown[] };
+      expect(options.instrumentations).toEqual([]);
+      const extracted = extractDaemonHttpTraceContext({
+        traceparent: `00-${'5'.repeat(32)}-${'6'.repeat(16)}-01`,
+      });
+      expect(trace.getSpanContext(extracted!)?.traceId).toBe('5'.repeat(32));
+    } finally {
+      diagWarnSpy.mockRestore();
+    }
+  });
+
+  it('keeps instrumentation and traceparent extraction with only a logs OTLP endpoint', async () => {
+    stub({
+      getTelemetryEnabled: true,
+      getTelemetryOtlpProtocol: 'http',
+      getTelemetryOtlpEndpoint: '',
+      getTelemetryOtlpLogsEndpoint: 'http://logs-host/v1/logs',
+    });
+    await initializeTelemetry(mockConfig);
+
+    expect(isTelemetrySdkInitialized()).toBe(true);
+    const options = sdkOptions() as { instrumentations?: unknown[] };
+    expect(options.instrumentations?.length).toBeGreaterThan(0);
+    const extracted = extractDaemonHttpTraceContext({
+      traceparent: `00-${'7'.repeat(32)}-${'8'.repeat(16)}-01`,
+    });
+    expect(trace.getSpanContext(extracted!)?.traceId).toBe('7'.repeat(32));
   });
 
   it('explicitly disables metrics when no HTTP metrics endpoint is configured', async () => {
