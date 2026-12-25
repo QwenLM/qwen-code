@@ -245,17 +245,18 @@ describe('qwen --acp started by the daemon', () => {
     const modes = acp.notifications
       .filter(({ method }) => method === MODE_UPDATE)
       .map(({ params }) => params);
-    expect(modes[0]).toEqual({
-      v: 1,
-      sessionId: ID,
-      currentModeId: 'plan',
-      planExecutionMode: 'default',
-    });
-    expect(modes.at(-1)).toEqual({
-      v: 1,
-      sessionId: ID,
-      currentModeId: 'yolo',
-    });
+    // Each once, although the kernel gives several notices per change.
+    expect(modes).toEqual([
+      {
+        v: 1,
+        sessionId: ID,
+        currentModeId: 'plan',
+        planExecutionMode: 'default',
+      },
+      // The approval sets the permission mode before it leaves plan.
+      { v: 1, sessionId: ID, currentModeId: 'plan', planExecutionMode: 'yolo' },
+      { v: 1, sessionId: ID, currentModeId: 'yolo' },
+    ]);
   });
 
   it('refuses a disabled mode without entering plan', async () => {

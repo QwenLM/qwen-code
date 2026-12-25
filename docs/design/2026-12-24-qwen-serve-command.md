@@ -73,7 +73,7 @@ Web Shell sends an approval mode with every new session, and the daemon applies 
 
 The kernel trusts every folder in a headless run, and a child started over pipes is one. It also keeps its decisions in `permissions.trustDirectories`, while the daemon and Web Shell use the 0.x `trustedFolders.json`. Left alone, a folder the user marked `DO_NOT_TRUST` could switch to `yolo` and run the hooks in its project settings.
 
-A child the daemon started therefore decides trust by the 0.x rules: every folder is trusted unless the user settings turn `security.folderTrust.enabled` on, and then the most specific entry in `trustedFolders.json` decides. No entry means not trusted, and so does an invalid value in either file. Both files are read from the daemon's home, `QWEN_HOME` or `~/.qwen`, even when `QWEN_CONFIG_DIR` moves the kernel's own settings. The settings service supplies the decision, so approval modes, project settings, hooks and MCP servers all follow it. `qwen -p` and a `qwen --acp` that an editor starts keep the kernel's rule.
+A child the daemon started therefore decides trust by the 0.x rules: every folder is trusted unless `security.folderTrust.enabled` is on, and then the most specific entry in `trustedFolders.json` decides. The switch comes from the 0.x system settings, else the user settings, else the system defaults. No entry means not trusted, and so does an invalid value or a file the daemon could not parse. The user settings and `trustedFolders.json` are read from the daemon's home, `QWEN_HOME` or `~/.qwen`, even when `QWEN_CONFIG_DIR` moves the kernel's own settings. The settings service supplies the decision, so approval modes, project settings, hooks and MCP servers all follow it. `qwen -p` and a `qwen --acp` that an editor starts keep the kernel's rule.
 
 In an untrusted folder the kernel refuses to run every hook of an interactive session, and the daemon's tool guard is a hook. The child installs its own hook runner, through the factory the kernel offers products, that still runs the kernel's and the product's own hooks, such as the goal loop and the guard, and the hooks of the user and their plugins, as 0.x does. The origin comes from the hook registry, not from the hook, whose author could claim another. `agent` hooks stay off, since the exemption would reach the tools they run. Unlike in 0.x, hooks that agents and skills define stay off too, including the user's: the kernel does not record whether they come from the project.
 
@@ -86,7 +86,7 @@ In an untrusted folder the kernel refuses to run every hook of an interactive se
 - `qwen --version` and the daemon show different versions until the kernel version follows the release.
 - Daemon features built on private methods the child does not implement answer `-32601`.
 - `--managed` recognizes a source checkout only under `packages/cli`, so its development mode does not apply when running the new CLI from source.
-- The child reads `security.folderTrust.enabled` only from the user settings. The kernel does not read the 0.x system settings files, so folder trust that only those turn on does not reach the child.
+- The kernel does not read the 0.x system settings files. The child takes only the folder trust switch from them.
 - The new CLI's CI runs for changes in `packages/serve`, but not for changes only in the packages `packages/serve` builds on.
 
 ## Validation

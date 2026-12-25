@@ -2014,6 +2014,9 @@ importers:
       react:
         specifier: ^19.2.4
         version: 19.2.4
+      strip-json-comments:
+        specifier: ^3.1.1
+        version: 3.1.1
       yargs:
         specifier: ^17.7.2
         version: 17.7.2

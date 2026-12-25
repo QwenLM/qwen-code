@@ -281,6 +281,49 @@ describe('qwen serve', () => {
     await stop();
   });
 
+  it('follows the daemon when only the system settings turn folder trust on', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    await fs.writeFile(
+      path.join(sandbox.home, '.qwen', 'trustedFolders.json'),
+      JSON.stringify({ [sandbox.project]: 'DO_NOT_TRUST' }),
+    );
+    const system = path.join(sandbox.root, 'system.json');
+    await fs.writeFile(
+      system,
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+    );
+    sandbox.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = system;
+    const { url, stop } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    const yolo = await request(`${url}/session/${ID}/approval-mode`, 'POST', {
+      mode: 'yolo',
+    });
+    expect(yolo.status).toBe(403);
+    await stop();
+  });
+
+  it('trusts nothing, like the daemon, when the settings start with a byte order mark', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings({});
+    await fs.writeFile(
+      path.join(sandbox.home, '.qwen', 'settings.json'),
+      `\uFEFF${JSON.stringify({
+        ...fakeProviderSettings('http://127.0.0.1:9/v1'),
+        security: { folderTrust: { enabled: false } },
+      })}`,
+    );
+    const { url, stop } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    const yolo = await request(`${url}/session/${ID}/approval-mode`, 'POST', {
+      mode: 'yolo',
+    });
+    expect(yolo.status).toBe(403);
+    await stop();
+  });
+
   it.each([
     ['--experimental-lsp', []],
     ['--restore-ask-user-question', []],
@@ -301,6 +344,20 @@ describe('qwen serve', () => {
     const root = await runQwen({ args: ['--help'] });
     expect(root.stdout).toMatch(/^\s+serve\s+Run Qwen Code/m);
     expect(root.stdout).toMatch(/^\s+daemon\s+Inspect and control/m);
+  });
+
+  it('prints the version of this package', async () => {
+    const r = await runQwen({ args: ['serve', '--version'] });
+    const { version } = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { version: string };
+    expect(r.stdout.trim()).toBe(version);
+  });
+
+  it('runs a worker the daemon starts instead of the kernel', async () => {
+    const r = await runQwen({ args: ['managed-runtime-bootstrap', '--help'] });
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(r.stdout)).toHaveProperty('protocolVersion');
   });
 
   it('asks for the command name first when an option precedes it', async () => {

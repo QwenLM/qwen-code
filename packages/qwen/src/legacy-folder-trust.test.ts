@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +25,8 @@ describe('isLegacyFolderTrusted', () => {
     mkdirSync(folder, { recursive: true });
     vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
     vi.stubEnv('QWEN_HOME', root);
+    vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', join(root, 'system.json'));
+    vi.stubEnv('QWEN_CODE_SYSTEM_DEFAULTS_PATH', join(root, 'defaults.json'));
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -45,6 +53,41 @@ describe('isLegacyFolderTrusted', () => {
     writeFolders({ [folder]: 'DO_NOT_TRUST' });
     expect(trusted(settings)).toBe(true);
   });
+
+  it.each([
+    // system, user, system defaults, whether folder trust is on
+    [true, undefined, undefined, true],
+    [true, false, undefined, true],
+    [false, true, true, false],
+    [undefined, false, true, false],
+    [undefined, undefined, true, true],
+  ])(
+    'reads the switch from system %s, user %s, defaults %s',
+    (system, user, defaults, on) => {
+      const files = {
+        'system.json': system,
+        'settings.json': user,
+        'defaults.json': defaults,
+      };
+      for (const [file, value] of Object.entries(files)) {
+        if (value === undefined) continue;
+        writeFileSync(
+          join(root, file),
+          JSON.stringify({ security: { folderTrust: { enabled: value } } }),
+        );
+      }
+      writeFolders({ [folder]: 'DO_NOT_TRUST' });
+      expect(isLegacyFolderTrusted(folder)).toBe(!on);
+    },
+  );
+
+  it.each(['system.json', 'defaults.json'])(
+    'trusts nothing when %s is invalid, whatever the user settings say',
+    (file) => {
+      writeFileSync(join(root, file), '{');
+      expect(trusted('{ "folderTrust": false }')).toBe(false);
+    },
+  );
 
   it('trusts no folder without a decision', () => {
     expect(trusted(enabled)).toBe(false);
@@ -86,11 +129,37 @@ describe('isLegacyFolderTrusted', () => {
     ['{ "security": { "folderTrust": { "enabled": "true" } } }'],
     ['{ "security": { "folderTrust": { "enabled": null } } }'],
     ['{ "folderTrust": "true" }'],
+    ['\uFEFF{ "security": { "folderTrust": { "enabled": false } } }'],
+    ['{ "security": { "folderTrust": { "enabled": false, } } }'],
   ])('trusts nothing when the settings are invalid: %s', (settings) => {
     writeFolders({ [folder]: 'TRUST_FOLDER' });
     // Even an explicit decision: the daemon does not read it then.
     expect(trusted(settings)).toBe(false);
   });
+
+  it('accepts comments in the settings', () => {
+    expect(trusted('{ /* off */ "folderTrust": false }')).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'trusts nothing when the settings are a dangling link',
+    () => {
+      symlinkSync(join(root, 'gone.json'), join(root, 'settings.json'));
+      expect(isLegacyFolderTrusted(folder)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a link to the decisions, like the daemon',
+    () => {
+      writeFolders({ [folder]: 'TRUST_FOLDER' }, 'elsewhere.json');
+      symlinkSync(
+        join(root, 'elsewhere.json'),
+        join(root, 'trustedFolders.json'),
+      );
+      expect(trusted(enabled)).toBe(false);
+    },
+  );
 
   it('honors the switch of the first settings format', () => {
     expect(trusted('{ "folderTrust": true }')).toBe(false);

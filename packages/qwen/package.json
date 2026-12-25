@@ -34,6 +34,7 @@
     "@qwen-code/settings": "file:../settings",
     "dotenv": "^17.1.0",
     "react": "^19.2.0",
+    "strip-json-comments": "^3.1.1",
     "yargs": "^17.7.2"
   },
   "devDependencies": {
