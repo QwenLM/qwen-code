@@ -3263,6 +3263,19 @@ function trackCastAliasAfterClear(
           addTaintedVar(state, state.aliasVar);
         }
         resetCastAliasState(state);
+        if (
+          isAdded &&
+          (CAST_ALIAS_ACCESS_RE.test(sanitized) ||
+            hasTaintedCastSkipAccess(
+              state,
+              maskShadowingSingleLineFunctionSpans(
+                sanitized,
+                state.taintedVars,
+              ),
+            ))
+        ) {
+          return true;
+        }
         return false;
       }
       if (isAdded) state.hasAdded = true;

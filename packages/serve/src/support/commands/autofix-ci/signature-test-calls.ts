@@ -80,8 +80,15 @@ export function registerTestRootAliases(
 
 export function applyTestRootAliases(
   line: string,
-  aliases: ReadonlySet<string>,
+  aliases: Set<string>,
 ): string {
+  if (aliases.size === 0) return line;
+  for (const name of extractLineParamNames(line)) aliases.delete(name);
+  for (const match of line.matchAll(
+    /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g,
+  )) {
+    aliases.delete(match[1]!);
+  }
   if (aliases.size === 0) return line;
   let out = line;
   for (const alias of aliases) {
@@ -95,10 +102,10 @@ export function applyTestRootAliases(
     );
     out = out.replace(
       new RegExp(
-        `\\b${escaped}\\b(?=\\s*(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf|fixme)\\b)`,
+        `(^|[;\\s{(=!:,&?>)[\\]}])\\s*${escaped}\\b(?=\\s*(?:\\?\\.|\\.|<|\\())`,
         'g',
       ),
-      'test',
+      '$1 test',
     );
   }
   return out;
@@ -149,7 +156,9 @@ function isDestructuredCallbackParam(line: string, openIdx: number): boolean {
     }
   }
   if (close < 0) return false;
-  return /^\s*(?::[^()]*)?\)\s*(?::[^=;{}]*)?=>/.test(line.slice(close + 1));
+  return /^\s*(?::[^()]*)?(?:,[^()]*)?\)\s*(?::[^=;{}]*)?=>/.test(
+    line.slice(close + 1),
+  );
 }
 
 export function extractCallbackHeaderParams(line: string): string[] | null {
@@ -299,7 +308,20 @@ export function scanJsTestCallsOnLine(
           }
         }
         if (close > j) {
-          const inner = `,${sanitized.slice(j + 1, close)},`;
+          let flat = '';
+          let nested = 0;
+          for (const c of sanitized.slice(j + 1, close)) {
+            if (c === '{') {
+              nested++;
+              flat += ' ';
+            } else if (c === '}') {
+              nested = Math.max(0, nested - 1);
+              flat += ' ';
+            } else {
+              flat += nested === 0 ? c : ' ';
+            }
+          }
+          const inner = `,${flat},`;
           top.optionText += inner;
           for (let k = 0; k < inner.length; k++) {
             top.optionAddedByChar.push(lineIsAdded);
@@ -697,24 +719,31 @@ export function extractCallbackHeaderParamFallback(
   const paramText = line.slice(bestOpen + 1, bestClose);
   const params: string[] = [];
   let depth = 0;
+  let angle = 0;
   let start = 0;
   for (let i = 0; i < paramText.length; i++) {
     const ch = paramText[i]!;
     if (ch === '(' || ch === '[' || ch === '{') depth++;
     else if (ch === ')' || ch === ']' || ch === '}') {
       depth = Math.max(0, depth - 1);
-    } else if (ch === ',' && depth === 0) {
+    } else if (ch === '<') angle++;
+    else if (ch === '>' && paramText[i - 1] !== '=') {
+      angle = Math.max(0, angle - 1);
+    } else if (ch === ',' && depth === 0 && angle === 0) {
       params.push(paramText.slice(start, i).trim());
       start = i + 1;
     }
   }
   params.push(paramText.slice(start).trim());
-  const eachOrFor = /\b(?:test|it)\.(?:each|for)\b/.test(
-    line.slice(0, bestOpen),
-  );
-  const raw = (
-    eachOrFor && params.length >= 2 ? params[1]! : (params[0] ?? '')
-  ).trim();
+  const isForCall = /\b(?:test|it)\.for\b/.test(line.slice(0, bestOpen));
+  const secondParam = (params[1] ?? '').trim();
+  const secondName =
+    /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(secondParam)?.[1] ?? '';
+  const secondIsContext =
+    isForCall ||
+    (params.length >= 2 &&
+      /^(?:t|ctx|context|testContext)$|context/i.test(secondName));
+  const raw = (secondIsContext ? secondParam : (params[0] ?? '')).trim();
   const param = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(raw);
   return param?.[1] ? [param[1]] : [];
 }
