@@ -528,49 +528,76 @@ export async function finishMove(
     await recordOperation(journal, { ...record, status: 'completed' });
     record.status = 'completed';
   };
-  try {
-    if (move.phase === 'staged') {
-      await runImportOperation(runtime, () =>
-        deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
-          withTransferCleanup(
-            service,
-            runtime.sessionRuntimeBaseDir,
-            sessionId,
-            assertSourceWorkspace,
-            async (options, parent) => {
-              await restoreSource(
-                () => options.assertCanMutate?.(),
-                () =>
-                  service.confirmSessionTranscriptDeletionForLifecycle(
-                    'active',
-                    parent,
-                  ),
-              );
-              invalidateSessionListsAndMarkCatalog(runtime, ['active'], {
-                sessionIds: [sessionId],
-              });
-              return true;
-            },
-            { allowMissing: true },
-          ),
+  const hasParkedCommit = () =>
+    move.phase === 'committed' &&
+    lstatSync(recovery, { throwIfNoEntry: false });
+  const restoreOnRetry = () =>
+    runImportOperation(runtime, () =>
+      deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
+        withTransferCleanup(
+          service,
+          runtime.sessionRuntimeBaseDir,
+          sessionId,
+          assertSourceWorkspace,
+          async (options, parent) => {
+            if (move.phase === 'committed') {
+              // A later retry can finish restoring after either name changes.
+              options.assertCanMutate?.();
+              await saveMove({ phase: 'staged' });
+            }
+            await restoreSource(
+              () => options.assertCanMutate?.(),
+              () =>
+                service.confirmSessionTranscriptDeletionForLifecycle(
+                  'active',
+                  parent,
+                ),
+            );
+            invalidateSessionListsAndMarkCatalog(runtime, ['active'], {
+              sessionIds: [sessionId],
+            });
+            return true;
+          },
+          { allowMissing: true },
         ),
-      );
+      ),
+    );
+  try {
+    if (
+      move.phase === 'staged' ||
+      (record.status === 'target_changed' && hasParkedCommit())
+    ) {
+      await restoreOnRetry();
     }
     if (record.status !== 'confirmed') return record;
-    const remove = await runImportOperation(runtime, () =>
-      deps.archiveCoordinator.runExclusiveAfterShared(
-        sessionId,
-        prepareRemoval,
-      ),
-    );
-    // Closing a live session and waiting for readers can take a long time.
-    // Refresh the receipt outside both locks, then take the source without queuing.
-    await assertTarget();
-    await runImportOperation(runtime, () =>
-      deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
-        cleanup(remove),
-      ),
-    );
+    try {
+      const remove = await runImportOperation(runtime, () =>
+        deps.archiveCoordinator.runExclusiveAfterShared(
+          sessionId,
+          prepareRemoval,
+        ),
+      );
+      // Closing a live session and waiting for readers can take a long time.
+      // Refresh the receipt outside both locks, then take the source without queuing.
+      await assertTarget();
+      await runImportOperation(runtime, () =>
+        deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
+          cleanup(remove),
+        ),
+      );
+    } catch (error) {
+      if (
+        error instanceof PortabilityError &&
+        error.code === 'target_changed' &&
+        hasParkedCommit()
+      ) {
+        record.status = 'target_changed';
+        await save();
+        await restoreOnRetry();
+        return record;
+      }
+      throw error;
+    }
   } catch (error) {
     if (error instanceof SessionTransferPrBindingsError)
       rethrowPrBindingsError(error);

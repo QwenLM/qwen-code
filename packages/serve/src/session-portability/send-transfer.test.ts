@@ -961,6 +961,64 @@ describe('cross-daemon moves', () => {
     },
   );
 
+  it.each(['before the retry', 'during the retry'] as const)(
+    'restores the parked source if the receiver changes %s after a committed move',
+    async (when) => {
+      const { move, status, transcript, recoveryFile, targetHistory, traffic } =
+        await setupMove(false, 'after-commit');
+      const original = await readFile(transcript);
+      expect((await move().expect(200)).body.status).toBe(
+        'awaiting_confirmation',
+      );
+      expect((await status().expect(200)).body.status).toBe('cleanup_pending');
+
+      const base = path.basename(recoveryFile, '.recovery.zip');
+      const journal = path.join(path.dirname(recoveryFile), base + '.json');
+      const parked = path.join(
+        path.dirname(transcript),
+        '.transfer-' + base + '.jsonl',
+      );
+      const saved: TransferRecord = JSON.parse(await readFile(journal, 'utf8'));
+      const info = await lstat(transcript, { bigint: true });
+      saved.move!.phase = 'committed';
+      saved.move!.recoveryIdentity = [
+        info.dev,
+        info.ino,
+        info.birthtimeNs,
+      ].join(':');
+      await rename(transcript, parked);
+      await writeFile(journal, JSON.stringify(saved));
+      await writeFile(targetHistory, 'changed destination');
+
+      const firstConfirmation = vi.spyOn(transferClient, 'confirm');
+      try {
+        if (when === 'during the retry') {
+          firstConfirmation.mockResolvedValueOnce('confirmed');
+        } else {
+          expect((await status().expect(200)).body.status).toBe(
+            'target_changed',
+          );
+          expect(existsSync(transcript)).toBe(false);
+          expect(await readFile(parked)).toEqual(original);
+        }
+        expect((await move().expect(200)).body.status).toBe('target_changed');
+      } finally {
+        firstConfirmation.mockRestore();
+      }
+
+      expect(await readFile(transcript)).toEqual(original);
+      expect(existsSync(parked)).toBe(false);
+      const restored: TransferRecord = JSON.parse(
+        await readFile(journal, 'utf8'),
+      );
+      expect(restored.move?.phase).toBeUndefined();
+      expect(restored.move?.recoveryIdentity).toBeUndefined();
+      expect((await move().expect(200)).body.status).toBe('target_changed');
+      expect(await readFile(transcript)).toEqual(original);
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
   it('restores a parked transcript when restart recovery appears during confirmation', async () => {
     const { move, source, transcript, traffic } = await setupMove(false);
     const service = createWorkspaceRuntimeSessionService(source);
