@@ -1,8 +1,16 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 
 const port = Number(process.env['PLAYWRIGHT_PORT'] ?? 5174);
 const baseURL =
   process.env['PLAYWRIGHT_BASE_URL'] ?? `http://127.0.0.1:${port}`;
+const previewDistEntry = fileURLToPath(
+  new URL('./dist/index.html', import.meta.url),
+);
+const usePreview =
+  process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1' &&
+  existsSync(previewDistEntry);
 
 export default defineConfig({
   tsconfig: './tsconfig.json',
@@ -26,13 +34,18 @@ export default defineConfig({
     ['html', { outputFolder: 'client/e2e/playwright-report', open: 'never' }],
   ],
   webServer: {
-    command: `npm run dev -- --host 127.0.0.1 --port ${port}`,
+    command: usePreview
+      ? `npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`
+      : `npm run dev -- --host 127.0.0.1 --port ${port}`,
     url: baseURL,
     reuseExistingServer: !process.env['CI'],
     timeout: 120_000,
   },
   use: {
     baseURL,
+    // Production preview builds register `sw.js` (`import.meta.env.PROD`),
+    // which caches `/assets/*` and can bypass Playwright `page.route` hooks.
+    ...(usePreview ? { serviceWorkers: 'block' as const } : {}),
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'on-first-retry',

@@ -74,6 +74,9 @@ const PR_LIST_LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
 // Keep optional viewed-state enrichment well below the SDK's 30s default
 // request timeout so base file lists still arrive on slow GitHub responses.
 const VIEWED_FILES_ENRICHMENT_BUDGET_MS = 20_000;
+const REPOSITORY_CHANGED_CODE = 'github_repository_changed';
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
 const debugLogger = createDebugLogger('GITHUB_PRS');
 
 interface ParsedPrListQuery {
@@ -1017,7 +1020,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           return {
             result: {
               kind: 'failed' as const,
-              message: 'The repository changed during the request.',
+              message: REPOSITORY_CHANGED_MESSAGE,
+              reason: 'repository_changed' as const,
               gitRoot: cwd,
             },
           };
@@ -1097,7 +1101,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               return {
                 result: {
                   kind: 'failed' as const,
-                  message: 'The repository changed during the request.',
+                  message: REPOSITORY_CHANGED_MESSAGE,
+                  reason: 'repository_changed' as const,
                   gitRoot: cwd,
                 },
               };
@@ -1712,6 +1717,15 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
                 errorKind: 'parse_error',
                 error: 'repo must be a valid [host/]owner/repo slug',
                 status: 400,
+              });
+              return;
+            }
+            if (result.reason === 'repository_changed') {
+              res.status(409).json({
+                error: REPOSITORY_CHANGED_MESSAGE,
+                code: REPOSITORY_CHANGED_CODE,
+                status: 409,
+                retryable: true,
               });
               return;
             }

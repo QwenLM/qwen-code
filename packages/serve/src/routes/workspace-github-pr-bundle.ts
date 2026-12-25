@@ -22,6 +22,7 @@ import {
   createWorkspacePrDiscussionCache,
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
+import { registerWorkspaceGitHubPrDiscussionActionsRoutes } from './workspace-github-pr-discussion-actions.js';
 import {
   createWorkspacePrFileDiffCache,
   registerWorkspaceGitHubPrFileDiffRoutes,
@@ -286,6 +287,14 @@ export function registerWorkspaceGitHubPrRoutesBundle(
   };
 
   registerWorkspaceGitHubPrDiscussionRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    cache: discussionCache,
+    onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrDiscussionActionsRoutes(app, {
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,

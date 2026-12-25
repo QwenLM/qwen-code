@@ -354,12 +354,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(staleC.body.decision.headSha).toBe('c'.repeat(40));
     expect(staleC.body.automationReports).toEqual([{ tag: 'reports-c' }]);
   });
-  it('does not reuse memoized automation reports across runtime generations', async () => {
+  it('scopes memoized automation reports across runtime generations and sibling workspaces', async () => {
     let now = 3_000;
     const decision = sampleDecision({ headSha: 'a'.repeat(40) });
-    const fetchWorkspaceDecision = vi
-      .fn()
-      .mockResolvedValue({ kind: 'ok' as const, decision });
     const fetchAutomationReports = vi
       .fn()
       .mockResolvedValueOnce({ reports: [{ tag: 'reports-gen1' }] })
@@ -368,7 +365,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const app = newApp();
     mountDecision(app, {
       workspaceRegistry: registry,
-      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
+      fetchWorkspaceDecision: vi
+        .fn()
+        .mockResolvedValue({ kind: 'ok' as const, decision }) as never,
       fetchAutomationReports: fetchAutomationReports as never,
       now: () => now,
     });
@@ -384,18 +383,14 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(second.body.decision.headSha).toBe('a'.repeat(40));
     expect(second.body.automationReports).toEqual([{ tag: 'reports-gen2' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
-  });
-  it('does not share memoized automation reports across sibling workspaces with distinct rules', async () => {
     const repoRoot = path.join(tmpDir, 'repo');
     const subA = path.join(repoRoot, 'a');
     const subB = path.join(repoRoot, 'b');
     fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
     fs.mkdirSync(subA, { recursive: true });
     fs.mkdirSync(subB, { recursive: true });
-    let now = 5_000;
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
-    const decision = sampleDecision({ headSha: 'a'.repeat(40) });
-    const fetchWorkspaceDecision = vi
+    const fetchSiblingDecision = vi
       .fn()
       .mockResolvedValueOnce({ kind: 'ok' as const, decision })
       .mockImplementationOnce(
@@ -404,36 +399,37 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
             resolveBg = resolve;
           }),
       );
-    const fetchAutomationReports = vi.fn(
+    const siblingReports = vi.fn(
       async (_d: unknown, runtime: WorkspaceRuntime) => ({
         reports: [
           { tag: runtime.workspaceCwd === subA ? 'reports-A' : 'reports-B' },
         ],
       }),
     );
-    const app = newApp();
-    mountDecision(app, {
+    const siblingApp = newApp();
+    mountDecision(siblingApp, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(subA, { workspaceId: 'primary' }),
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
       ]),
-      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      fetchAutomationReports: fetchAutomationReports as never,
+      fetchWorkspaceDecision: fetchSiblingDecision as never,
+      fetchAutomationReports: siblingReports as never,
       now: () => now,
     });
-    const first = await getDecision(app);
-    expect(first.status).toBe(200);
-    expect(first.body.automationReports).toEqual([{ tag: 'reports-A' }]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+    const siblingFirst = await getDecision(siblingApp);
+    expect(siblingFirst.status).toBe(200);
+    expect(siblingFirst.body.automationReports).toEqual([{ tag: 'reports-A' }]);
+    expect(siblingReports).toHaveBeenCalledTimes(1);
     now = 40_000;
-    const staleA = await getDecision(app);
-    expect(staleA.status).toBe(200);
-    expect(staleA.body.automationReports).toEqual([{ tag: 'reports-A' }]);
-    const staleB = await getDecision(app, 'secondary');
-    expect(staleB.status).toBe(200);
-    expect(staleB.body.decision.headSha).toBe('a'.repeat(40));
-    expect(staleB.body.automationReports).toBeUndefined();
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+    const siblingStaleA = await getDecision(siblingApp);
+    expect(siblingStaleA.body.automationReports).toEqual([
+      { tag: 'reports-A' },
+    ]);
+    const siblingStaleB = await getDecision(siblingApp, 'secondary');
+    expect(siblingStaleB.status).toBe(200);
+    expect(siblingStaleB.body.decision.headSha).toBe('a'.repeat(40));
+    expect(siblingStaleB.body.automationReports).toBeUndefined();
+    expect(siblingReports).toHaveBeenCalledTimes(1);
     resolveBg({ kind: 'ok', decision });
   });
   const replacePrimaryRuntime = (

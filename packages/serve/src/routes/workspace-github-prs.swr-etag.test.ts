@@ -188,10 +188,9 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(first.headers['cache-control']).toBe('no-store');
     expect(first.body.pullRequests).toEqual([PR_V1]);
     expect(fetchPrsMock).toHaveBeenCalledTimes(1);
-    const notMod = await getPrs(app).set(
-      'If-None-Match',
-      first.headers['etag']!,
-    );
+    const notMod = await getPrs(app)
+      .set('If-None-Match', first.headers['etag']!)
+      .set('Cache-Control', 'no-cache');
     expect(notMod.status).toBe(304);
     expect(notMod.headers['etag']).toBe(first.headers['etag']);
     expect(notMod.text).toBe('');
@@ -350,21 +349,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(resB.body.pullRequests).toEqual([PR_V2]);
       expect(fetchPrsMock).toHaveBeenCalledTimes(2);
     });
-  });
-  it('answers 304 on matching If-None-Match even when the request sends Cache-Control: no-cache', async () => {
-    fetchPrsMock.mockResolvedValueOnce({
-      kind: 'ok',
-      pullRequests: [PR_V1],
-    });
-    const { app } = mount('/work/etag-no-cache');
-    const first = await request(app).get('/workspaces/primary/github/prs');
-    expect(first.status).toBe(200);
-    const second = await getPrs(app)
-      .set('If-None-Match', first.headers['etag']!)
-      .set('Cache-Control', 'no-cache');
-    expect(second.status).toBe(304);
-    expect(second.headers['etag']).toBe(first.headers['etag']);
-    expect(fetchPrsMock).toHaveBeenCalledTimes(1);
   });
   const replacePrimaryRuntime = (
     registry: ReturnType<typeof createWorkspaceRegistry>,
@@ -755,7 +739,9 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         })
         .mockResolvedValueOnce(withUrl('a', '2'));
       const { app } = mount(dir, { fetchViewedFiles: unavailableViewedFiles });
-      expect((await getFiles(app)).status).toBe(502);
+      const midSwitchFiles = await getFiles(app);
+      expect(midSwitchFiles.status).toBe(409);
+      expect(midSwitchFiles.body.code).toBe('github_repository_changed');
       const explicit = await getFiles(app, '?repo=github.com%2Forg%2Fa');
       expect(explicit.status).toBe(200);
       expect(explicit.body.headSha).toBe('2'.repeat(40));
@@ -892,7 +878,8 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       });
       const { app } = mount(dir, { fetchViewedFiles });
       const first = await getFiles(app);
-      expect(first.status).toBe(502);
+      expect(first.status).toBe(409);
+      expect(first.body.code).toBe('github_repository_changed');
       const second = await getFiles(app);
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
