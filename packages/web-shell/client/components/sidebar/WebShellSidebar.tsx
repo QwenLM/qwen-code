@@ -198,6 +198,8 @@ import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
 import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
 import * as priority from './sidebar-workspace-priority';
 import { usePrimaryPinnedCatalog } from './use-primary-pinned-catalog';
+import { usePrimaryTreeEditingId } from './usePrimaryTreeEditingId';
+import { useRowMenuAnchor } from './useRowMenuAnchor';
 import {
   ACTIVE_SESSION_POLL_INTERVAL_MS,
   IDLE_SESSION_POLL_INTERVAL_MS,
@@ -2606,6 +2608,12 @@ export function WebShellSidebar({
   // Portal content and the More trigger may live in different DOM roots.
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const groupMenuOpeningRef = useRef(false);
+  const rowMenuAnchor = useRowMenuAnchor(
+    groupMenuOpeningRef,
+    groupMenu,
+    detailsDialogTarget,
+    actionSheetTarget,
+  );
   const groupMenuRequestRef = useRef(0);
   const invalidateGroupCatalogRequests = useCallback((): number => {
     const requestId = groupMenuRequestRef.current + 1;
@@ -6160,10 +6168,16 @@ export function WebShellSidebar({
       let groupCount = 0;
       try {
         const sessionActions = getSessionWorkspaceActions(session);
-        if (!sessionActions) return;
+        if (!sessionActions) {
+          rowMenuAnchor.release(session.sessionId);
+          return;
+        }
         const catalog = await sessionActions.listSessionGroups();
         if (requestId !== groupMenuRequestRef.current) return;
-        if (!canOrganizeSession(session, 'group')) return;
+        if (!canOrganizeSession(session, 'group')) {
+          rowMenuAnchor.release(session.sessionId);
+          return;
+        }
         setMenuGroups(catalog.groups);
         setMenuGroupsWorkspaceCwd(getSessionWorkspaceCwd(session));
         setColorOptions(catalog.colorOptions);
@@ -6172,6 +6186,7 @@ export function WebShellSidebar({
         if (requestId === groupMenuRequestRef.current) {
           onError(err, t('sidebar.groupsLoadFailed'));
         }
+        rowMenuAnchor.release(session.sessionId);
         return;
       } finally {
         if (requestId === groupMenuRequestRef.current) {
@@ -6179,8 +6194,10 @@ export function WebShellSidebar({
         }
       }
       // The More trigger keeps the session row alive after the parent menu closes.
-      if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected)
+      if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected) {
+        rowMenuAnchor.release(session.sessionId);
         return;
+      }
       const liveAnchor = returnFocus?.isConnected
         ? returnFocus
         : anchorEl.isConnected
@@ -6225,6 +6242,7 @@ export function WebShellSidebar({
       getSessionWorkspaceCwd,
       invalidateGroupCatalogRequests,
       onError,
+      rowMenuAnchor,
       t,
     ],
   );
@@ -6396,43 +6414,21 @@ export function WebShellSidebar({
       !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
     [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
-  // The Pinned section is not rendered in Live or Channels; a host check
-  // that ignored that would let an off-screen Pinned row disable the reveal
-  // guard for a row that is actually truncated.
-  const pinnedSectionVisible = useMemo(
-    () =>
-      !liveView &&
-      selectedSessionSource !== 'channel' &&
-      pinnedSessions.length > 0,
-    [liveView, pinnedSessions, selectedSessionSource],
-  );
-  // When the Pinned section hosts the editor, the row is already mounted
-  // there and a catalog's copy is `renameFormDisabled`; expanding that
-  // catalog would only add rows nobody is editing. Shared with the
-  // WorkspaceSection prop below so both reveal paths use one rule.
-  const pinnedSectionHostsEditing = useMemo(
-    () =>
-      pinnedSectionVisible &&
-      editingSessionIdentity !== null &&
-      pinnedExpanded &&
-      pinnedSessions.some(
-        (session) => getIdentityForSession(session) === editingSessionIdentity,
-      ),
-    [
-      editingSessionIdentity,
-      getIdentityForSession,
-      pinnedExpanded,
-      pinnedSectionVisible,
-      pinnedSessions,
-    ],
-  );
-  const editingSessionIdForPrimaryTree =
-    pinnedSectionHostsEditing ||
-    editingRecent ||
-    (editingSession !== null &&
-      editingSession.workspaceCwd !== primaryWorkspaceCwd)
-      ? undefined
-      : editingSession?.sessionId;
+  const {
+    pinnedSectionVisible,
+    pinnedSectionHostsEditing,
+    editingSessionIdForPrimaryTree,
+  } = usePrimaryTreeEditingId({
+    liveView,
+    selectedSessionSource,
+    pinnedSessions,
+    editingSessionIdentity,
+    pinnedExpanded,
+    getIdentityForSession,
+    editingRecent,
+    editingSession,
+    primaryWorkspaceCwd,
+  });
   const workingFold = useSidebarWorkingFold({
     primaryWorkspaceExpansionId,
     filteredSessions,
@@ -7661,6 +7657,7 @@ export function WebShellSidebar({
         actions.length > 0 || sessionActionItems.has('details');
       const openRowActionSheet = (triggerEl?: HTMLElement | null) => {
         invalidateGroupCatalogRequests();
+        rowMenuAnchor.open(session.sessionId, tree);
         setActionSheetTarget({
           session,
           identity: rowIdentity,
@@ -7955,9 +7952,13 @@ export function WebShellSidebar({
                           <SessionMenu
                             onOpenChange={(open) => {
                               handleSessionMenuOpenChange(open);
-                              if (open) tree?.onRowMenuOpenChange?.(true);
+                              if (open) {
+                                rowMenuAnchor.open(session.sessionId, tree);
+                              }
                             }}
-                            onUnmount={() => tree?.onRowMenuOpenChange?.(false)}
+                            onUnmount={() =>
+                              rowMenuAnchor.unmount(session.sessionId, tree)
+                            }
                           >
                             <DropdownMenuTrigger asChild>
                               <SessionMenuTrigger
@@ -7995,7 +7996,7 @@ export function WebShellSidebar({
                               }
                               onCloseAutoFocus={(event) => {
                                 handleSessionMenuCloseAutoFocus(event);
-                                tree?.onRowMenuOpenChange?.(false);
+                                rowMenuAnchor.close(session.sessionId, tree);
                               }}
                             >
                               <SessionActionMenuItems
@@ -8089,6 +8090,7 @@ export function WebShellSidebar({
       onSelectCurrentSession,
       openGroupMenuFromAnchor,
       invalidateGroupCatalogRequests,
+      rowMenuAnchor,
       currentSessionActive,
       resolveSessionWorkspaceScope,
       saveRename,
@@ -8145,10 +8147,7 @@ export function WebShellSidebar({
         ? (session: DaemonSessionSummary) =>
             getIdentityForSession(session) === editingSessionIdentity
         : undefined;
-    const focusedSessionId =
-      sessionTree.focusedChildSessionId ??
-      sessionTree.focusedDisclosureParentId ??
-      undefined;
+    const focusedSessionId = sessionTree.focusedSessionId ?? undefined;
     const menuAnchorSessionId = sessionTree.menuAnchorSessionId ?? undefined;
     const withLoadMore = workingFold.withLoadMore(buildSessionTreeRows);
     const renderFlatSessions = () => {

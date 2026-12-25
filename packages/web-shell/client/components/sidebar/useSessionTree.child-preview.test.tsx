@@ -441,7 +441,7 @@ describe('sidebar child session preview', () => {
     }
   });
 
-  it('preserves a focused child row inside a shadow root', () => {
+  it('preserves a focused child row inside a shadow root', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const shadow = host.attachShadow({ mode: 'open' });
@@ -464,6 +464,7 @@ describe('sidebar child session preview', () => {
           : session,
       );
       act(() => shadowRoot.render(treeView(updated)));
+      await flushTimers();
       expect(shadow.activeElement).toBe(focused);
       const shown = [
         ...shadowContainer.querySelectorAll<HTMLElement>('[data-depth="1"]'),
@@ -477,7 +478,7 @@ describe('sidebar child session preview', () => {
     }
   });
 
-  it('preserves a focused child row inside a closed shadow root', () => {
+  it('preserves a focused child row inside a closed shadow root', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const shadow = host.attachShadow({ mode: 'closed' });
@@ -500,6 +501,7 @@ describe('sidebar child session preview', () => {
           : session,
       );
       act(() => shadowRoot.render(treeView(updated)));
+      await flushTimers();
       const shown = [
         ...shadowContainer.querySelectorAll<HTMLElement>('[data-depth="1"]'),
       ].map((row) => row.dataset.row);
@@ -512,44 +514,97 @@ describe('sidebar child session preview', () => {
     }
   });
 
-  it('keeps a focused row pinned while focus is in its menu portal and clears on close', async () => {
+  it('preserves a focused row inside a closed shadow root with a nested open menu shadow root', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const outer = host.attachShadow({ mode: 'closed' });
+    const shadowContainer = document.createElement('div');
+    outer.appendChild(shadowContainer);
+    const innerHost = document.createElement('div');
+    outer.appendChild(innerHost);
+    const inner = innerHost.attachShadow({ mode: 'open' });
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.id = 'row-menu';
+    const item = document.createElement('button');
+    item.type = 'button';
+    menu.appendChild(item);
+    inner.appendChild(menu);
+    const shadowRoot = createRoot(shadowContainer);
+    try {
+      writeSessionTreeExpanded('ws-1', new Set(['parent']));
+      act(() =>
+        shadowRoot.render(
+          treeView(sessions, false, undefined, undefined, undefined, 'child-4'),
+        ),
+      );
+      const focused = shadowContainer.querySelector<HTMLElement>(
+        '[data-row="child-4"]',
+      )!;
+      act(() => focused.focus());
+      act(() => item.focus());
+      expect(outer.activeElement).toBe(innerHost);
+      expect(inner.activeElement).toBe(item);
+      expect(document.activeElement).toBe(host);
+      await flushTimers();
+      const updated = sessions.map((session) =>
+        session.sessionId === 'child-5'
+          ? { ...session, hasActivePrompt: true }
+          : session,
+      );
+      act(() =>
+        shadowRoot.render(
+          treeView(updated, false, undefined, undefined, undefined, 'child-4'),
+        ),
+      );
+      await flushTimers();
+      const shown = [
+        ...shadowContainer.querySelectorAll<HTMLElement>('[data-depth="1"]'),
+      ].map((row) => row.dataset.row);
+      expect(shown).toHaveLength(5);
+      expect(shown).toContain('child-4');
+    } finally {
+      act(() => shadowRoot.unmount());
+      host.remove();
+    }
+  });
+
+  it('keeps a focused row pinned while focus is in its menu portal and clears when focus leaves', async () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
-    render(sessions);
+    render(sessions, false, undefined, undefined, undefined, 'child-4');
     act(() =>
       container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
     );
-    const updated = sessions.map((session) =>
-      session.sessionId === 'child-5'
-        ? { ...session, hasActivePrompt: true }
-        : session,
-    );
-    render(updated);
-    expect(childrenShown()).toContain('child-4');
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.id = 'row-menu';
+    const item = document.createElement('button');
+    item.type = 'button';
+    menu.appendChild(item);
+    document.body.appendChild(menu);
+    try {
+      act(() => item.focus());
+      expect(document.activeElement).toBe(item);
+      await flushTimers();
+      const updated = sessions.map((session) =>
+        session.sessionId === 'child-5'
+          ? { ...session, hasActivePrompt: true }
+          : session,
+      );
+      render(updated, false, undefined, undefined, undefined, 'child-4');
+      await flushTimers();
+      expect(childrenShown()).toContain('child-4');
+      expect(menu.isConnected).toBe(true);
 
-    render(updated, false, undefined, undefined, undefined, 'child-4');
-    act(() =>
-      container.querySelector<HTMLElement>('[data-row-menu-trigger]')!.click(),
-    );
-    const item = container.querySelector<HTMLElement>('[data-menu-item]')!;
-    act(() => item.focus());
-    expect(document.activeElement).toBe(item);
-    await flushTimers();
-    expect(childrenShown()).toContain('child-4');
-    expect(container.querySelector('[role="menu"]')).not.toBeNull();
-
-    render(updated, false, undefined, undefined, undefined, 'child-4');
-    await flushTimers();
-    expect(childrenShown()).toContain('child-4');
-    expect(childrenShown()).toContain('child-5');
-
-    act(() =>
-      container.querySelector<HTMLElement>('[data-menu-close]')!.click(),
-    );
-    render(updated);
-    await flushTimers();
-    expect(childrenShown()).toHaveLength(5);
-    expect(childrenShown()).not.toContain('child-4');
-    expect(childrenShown()).toContain('child-5');
+      menu.remove();
+      render(updated);
+      await flushTimers();
+      expect(childrenShown()).toHaveLength(5);
+      expect(childrenShown()).not.toContain('child-4');
+      expect(childrenShown()).toContain('child-5');
+    } finally {
+      menu.remove();
+    }
   });
 
   it('pins an unfocused row while its mouse-opened menu stays open', async () => {

@@ -26,18 +26,18 @@ import { deriveSessionStacks } from './session-stack';
 
 function getActiveElements(element: HTMLElement): Element[] {
   const activeElements: Element[] = [];
+  const pushActiveChain = (start: Element | null) => {
+    let active = start;
+    while (active) {
+      activeElements.push(active);
+      active = active.shadowRoot?.activeElement ?? null;
+    }
+  };
   const rootNode = element.getRootNode();
-  if (
-    (rootNode instanceof Document || rootNode instanceof ShadowRoot) &&
-    rootNode.activeElement
-  ) {
-    activeElements.push(rootNode.activeElement);
+  if (rootNode instanceof Document || rootNode instanceof ShadowRoot) {
+    pushActiveChain(rootNode.activeElement);
   }
-  let active: Element | null = element.ownerDocument.activeElement;
-  while (active) {
-    activeElements.push(active);
-    active = active.shadowRoot?.activeElement ?? null;
-  }
+  pushActiveChain(element.ownerDocument.activeElement);
   return activeElements;
 }
 
@@ -120,6 +120,7 @@ function isFocusedElement(element: HTMLElement): boolean {
 export interface SessionTreeControllers {
   focusedChildSessionId: string | null;
   focusedDisclosureParentId: string | null;
+  focusedSessionId: string | null;
   menuAnchorSessionId: string | null;
   focusDisclosure: (parentId: string, element: HTMLElement) => void;
   blurDisclosure: () => void;
@@ -528,6 +529,7 @@ export function useSessionTree(
     () => ({
       focusedChildSessionId,
       focusedDisclosureParentId,
+      focusedSessionId: focusedChildSessionId ?? focusedDisclosureParentId,
       menuAnchorSessionId,
       focusDisclosure,
       blurDisclosure,
