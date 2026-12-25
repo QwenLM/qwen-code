@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { constants as fsConstants } from 'node:fs';
-import { open } from 'node:fs/promises';
 import * as path from 'node:path';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+} from '../utils/no-follow-open.js';
 import type { OtelLlmRequestRecord } from './request-telemetry-aggregation.js';
 
 const SAFE_SESSION_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -107,10 +109,9 @@ export async function readLocalSessionLlmRecords(
   const maxBytes = options.maxBytes ?? MAX_READ_BYTES;
   const maxRecords = options.maxRecords ?? MAX_SESSION_RECORDS_ON_DISK;
 
-  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let handle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
   try {
-    handle = await open(filePath, fsConstants.O_RDONLY | noFollow);
+    handle = await openNoFollow(filePath);
     const stats = await handle.stat();
     if (!stats.isFile() || stats.size === 0) {
       return { records: [], truncated: false };
@@ -167,7 +168,11 @@ export async function readLocalSessionLlmRecords(
     return { records, truncated };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'ENOENT' || code === 'ELOOP') {
+    if (
+      code === 'ENOENT' ||
+      code === 'ELOOP' ||
+      isUnverifiableIdentityError(error)
+    ) {
       return { records: [], truncated: false };
     }
     throw error;

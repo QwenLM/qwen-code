@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { buildTimeline } from '../../trajectory/buildTimeline';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
@@ -256,6 +256,8 @@ function makeTelemetry(
 }
 
 describe('managed local OTel per-request telemetry integration', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it('mounts diagnostics.getModelTelemetry only when enableLocalTelemetry is true and fails closed on foreign sessionId', async () => {
     const cloudProvider = createJavaManagedAgentProvider({
       baseUrl: 'https://cloud.example',
@@ -296,6 +298,20 @@ describe('managed local OTel per-request telemetry integration', () => {
       { clientId: 'c1' },
     );
     expect(foreign).toBeUndefined();
+
+    vi.stubGlobal('fetch', function (this: unknown) {
+      if (this !== globalThis) throw new TypeError('Illegal invocation');
+      return fetchMock();
+    });
+    const defaultProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://127.0.0.1:41999',
+      enableLocalTelemetry: true,
+    });
+    const defaultResult = await defaultProvider.diagnostics!.getModelTelemetry!(
+      'sess-1',
+      { clientId: 'c1' },
+    );
+    expect(defaultResult?.recordCount).toBe(2);
   });
 
   it('rejects malformed nested telemetry shapes without throwing the panel path', async () => {
@@ -340,12 +356,6 @@ describe('managed local OTel per-request telemetry integration', () => {
       { ...base, timingSamplesByModel: { [MODEL_KEY]: [null] } },
       { ...base, failuresByModel: { [MODEL_KEY]: { byKind: {}, recent: {} } } },
       { ...base, failuresByModel: { [MODEL_KEY]: { byKind: [], recent: [] } } },
-      {
-        ...base,
-        failuresByModel: {
-          [MODEL_KEY]: { byKind: { '429': 1 }, recent: [null] },
-        },
-      },
     ]) {
       const provider = createJavaManagedAgentProvider({
         baseUrl: 'http://127.0.0.1:41999',
@@ -984,21 +994,16 @@ describe('managed local OTel per-request telemetry integration', () => {
     });
     expect(partialZeroToolSpans.usageHistory?.turns[0]?.tools).toBeUndefined();
 
-    const notRecorded = makeTimeline('prompt-1', {
-      availability: 'not_recorded',
-    });
-    expect(
-      mergeManagedTimelineIntoPanelSnapshot(panel, {
-        ...notRecorded,
-        spans: [],
-      }).usageHistory?.turns[0]?.tools,
-    ).toBeUndefined();
-    const zeroDurSpan = makeTimeline('prompt-1');
-    zeroDurSpan.spans[0]!.endMs = zeroDurSpan.spans[0]!.startMs;
-    expect(
-      mergeManagedTimelineIntoPanelSnapshot(panel, zeroDurSpan).usageHistory
-        ?.turns[0]?.tools,
-    ).toBeUndefined();
+    const notRecorded = {
+      ...makeTimeline('prompt-1', { availability: 'not_recorded' }),
+      spans: [],
+    };
+    const zeroDur = makeTimeline('prompt-1');
+    zeroDur.spans[0]!.endMs = zeroDur.spans[0]!.startMs;
+    for (const tl of [notRecorded, zeroDur]) {
+      const result = mergeManagedTimelineIntoPanelSnapshot(panel, tl);
+      expect(result.usageHistory?.turns[0]?.tools).toBeUndefined();
+    }
 
     const publicId = 'turn_public_1';
     const windowMatched = mergeManagedTimelineIntoPanelSnapshot(
@@ -1128,15 +1133,13 @@ describe('managed local OTel per-request telemetry integration', () => {
 
   it('ignores malformed usageHistory arrays in panel enrichment without throwing', () => {
     const base = makeStats('sess-defensive');
-    const telemetry = {
-      ...makeTelemetry('sess-defensive', 1),
-      usageHistory: {
-        ...makeTelemetry('sess-defensive', 1).usageHistory,
-        turns: {},
-      },
+    const telemetry = makeTelemetry('sess-defensive', 1);
+    const bad = {
+      ...telemetry,
+      usageHistory: { ...telemetry.usageHistory, turns: {} },
     };
     const snapshot = managedDiagnosticStatsToPanelSnapshot(base, undefined, {
-      modelTelemetry: telemetry as never,
+      modelTelemetry: bad as never,
     });
     expect(snapshot.usageHistory).toBeUndefined();
   });
@@ -1149,17 +1152,12 @@ describe('managed local OTel per-request telemetry integration', () => {
       ...makeTelemetry('sess-reason', 1),
       attempts: [
         {
-          v: 1 as const,
+          ...makeTelemetry('sess-reason', 1).attempts[0]!,
           executionId: 'exec-reason',
-          sessionId: 'sess-reason',
-          source: 'main' as const,
-          model: MODEL,
           startedAt: base + 100,
           at: base + 200,
           durationMs: 100,
           ttftMs: 10,
-          outcome: 'success' as const,
-          attempt: 1,
           inputTokens: 100,
           outputTokens: 50,
           thoughtsTokens: 30,

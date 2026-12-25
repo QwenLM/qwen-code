@@ -19,6 +19,7 @@ import {
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
 import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
+import { MAX_SAFE_TIMESTAMP_MS } from './managed-usage-timeline';
 import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
@@ -140,7 +141,7 @@ function isOptionalFiniteNumber(value: unknown): boolean {
 
 // Reject finite numbers outside ECMAScript TimeClip so date formatters never throw.
 function isValidEpochMs(value: unknown): boolean {
-  return isFiniteNumber(value) && value >= 0 && value <= 8.64e15;
+  return isFiniteNumber(value) && value >= 0 && value <= MAX_SAFE_TIMESTAMP_MS;
 }
 
 function isOptionalString(value: unknown): boolean {
@@ -822,7 +823,8 @@ export function createJavaManagedAgentProvider(
             ): Promise<ManagedSessionModelTelemetry | undefined> {
               const baseUrl = options.baseUrl.replace(/\/+$/, '');
               const url = `${baseUrl}/managed/local/telemetry/sessions/${encodeURIComponent(sessionId)}`;
-              const requester = options.fetch ?? fetch;
+              const requester =
+                options.fetch ?? globalThis.fetch.bind(globalThis);
               const headers = new Headers(
                 options.getHeaders ? await options.getHeaders() : undefined,
               );

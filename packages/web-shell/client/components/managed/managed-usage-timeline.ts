@@ -16,7 +16,7 @@ import type {
   ManagedUsageTimelineProjection,
 } from './managed-usage-timeline-types';
 
-const MAX_SAFE_TIMESTAMP_MS = 8.64e15;
+export const MAX_SAFE_TIMESTAMP_MS = 8.64e15;
 const MAX_LABEL_LENGTH = 128;
 const MAX_IDENTIFIER_LENGTH = 256;
 const VALID_KINDS = new Set<ManagedTurnTimelineSpanKind>([

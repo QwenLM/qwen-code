@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { constants as fsConstants } from 'node:fs';
-import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
+import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Attributes, Context, Link, SpanKind } from '@opentelemetry/api';
 import {
@@ -33,6 +33,7 @@ import {
   resolveSessionTelemetryFilePath,
 } from './local-session-llm-store.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { openNoFollowWrite } from '../utils/no-follow-open.js';
 import { getLocalLlmSpanIdentity } from './local-span-identity.js';
 
 const debugLogger = createDebugLogger('LOCAL_SESSION_OTEL');
@@ -479,6 +480,31 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     );
   }
 
+  private async openAppendHandle(filePath: string): Promise<FileHandle> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await openNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: false,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      try {
+        return await openNoFollowWrite(filePath, {
+          access: 'append',
+          createExclusive: true,
+          mode: 0o600,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && attempt < 2) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
   private async appendRecord(
     sessionId: string,
     filePath: string,
@@ -492,14 +518,8 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
       });
       lineCount = existing.records.length;
     }
-    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
-    const flags =
-      fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_APPEND |
-      noFollow;
     let fileSize = 0;
-    const handle = await open(filePath, flags, 0o600);
+    const handle = await this.openAppendHandle(filePath);
     try {
       await handle.writeFile(line, 'utf8');
       fileSize = (await handle.stat()).size;
@@ -552,13 +572,11 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
         ++this.compactSeq,
       ),
     );
-    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
-    const flags =
-      fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_TRUNC |
-      noFollow;
-    const handle = await open(tempPath, flags, 0o600);
+    const handle = await openNoFollowWrite(tempPath, {
+      access: 'write',
+      createExclusive: true,
+      mode: 0o600,
+    });
     try {
       await handle.writeFile(content, 'utf8');
       await handle.datasync();

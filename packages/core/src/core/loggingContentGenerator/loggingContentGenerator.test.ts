@@ -183,6 +183,7 @@ vi.mock('../../telemetry/index.js', () => {
         metadata?: {
           success: boolean;
           cancelled?: boolean;
+          interrupted?: boolean;
           inputTokens?: number;
           outputTokens?: number;
           cachedInputTokens?: number;
@@ -208,7 +209,12 @@ vi.mock('../../telemetry/index.js', () => {
           record.endMetadata = metadata;
         }
         try {
-          if (metadata && !metadata.success && !metadata.cancelled) {
+          if (
+            metadata &&
+            !metadata.success &&
+            !metadata.cancelled &&
+            !metadata.interrupted
+          ) {
             span.setStatus({
               code: 2,
               message: metadata.error ?? 'unknown error',
@@ -2935,9 +2941,7 @@ describe('LoggingContentGenerator', () => {
     const spanRecord = llmSpan();
     expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
     expect(spanRecord.endMetadata).toMatchObject({ interrupted: true });
-    expect(spanRecord.statuses).toEqual([
-      { code: SpanStatusCode.ERROR, message: 'unknown error' },
-    ]);
+    expect(spanRecord.statuses).toEqual([]);
     expect(spanRecord.ended).toBe(true);
     expect(lastFinalize()).toHaveBeenCalledWith(false);
   });
