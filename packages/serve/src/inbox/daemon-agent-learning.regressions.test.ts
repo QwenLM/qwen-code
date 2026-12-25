@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -73,15 +79,15 @@ function makeSettings(overrides: Partial<InboxAgentSettings> = {}) {
   } satisfies InboxAgentSettings;
 }
 
-function makeRuntime() {
-  const workspaceCwd = join(home, 'ws-a');
+function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
+  const workspaceCwd = join(home, workspaceId);
   mkdirSync(workspaceCwd, { recursive: true });
   return {
-    workspaceId: 'ws-a',
+    workspaceId,
     workspaceCwd,
-    sessionRuntimeBaseDir: join(home, 'rt-ws-a'),
+    sessionRuntimeBaseDir: join(home, `rt-${workspaceId}`),
     trusted: true,
-    routeFileSystemFactory: {},
+    routeFileSystemFactory: sshWorkspace ? { sshWorkspace: true } : {},
     generationGuard: { closed: false },
     env: { mode: 'parent-process', overlayKeys: [] },
   };
@@ -92,15 +98,17 @@ function makeLearning(settings: InboxAgentSettings) {
   const app = express();
   app.use(express.json());
   const runtime = makeRuntime();
+  const sshRuntime = makeRuntime('ws-ssh', true);
   const registry = {
-    getByWorkspaceId: (id: string) => (id === 'ws-a' ? runtime : undefined),
+    getByWorkspaceId: (id: string) =>
+      id === 'ws-a' ? runtime : id === 'ws-ssh' ? sshRuntime : undefined,
     listAllEntries: () => [],
   } as unknown as WorkspaceRegistry;
   let currentCalls = 0;
   const view = {
     revision: 1,
     settings,
-    workspaceIds: ['ws-a'],
+    workspaceIds: [...settings.workspaceIds],
     modelServiceIds: ['m'],
   };
   const service = {
@@ -176,6 +184,7 @@ function readEpisodes() {
       correlationKey?: string;
       caseId?: string;
       proposedMode?: string;
+      selectedTargetKind?: string;
       summary: string;
       humanAction: string;
     }>;
@@ -249,6 +258,50 @@ describe('daemon inbox learning regressions', () => {
     expect(episodes[1]!.summary).not.toContain(
       'DIAGNOSIS_TRANSCRIPT_MUST_NOT_LEAK',
     );
+  });
+
+  it('rejects SSH workspace learning capture even when listed in settings', () => {
+    const h = makeLearning(makeSettings({ workspaceIds: ['ws-a', 'ws-ssh'] }));
+    const sshCase = makeCase({
+      id: 'case-ssh',
+      workspaceId: 'ws-ssh',
+      correlationKey: JSON.stringify([
+        'ws-ssh',
+        'pr',
+        'github.com/org/repo-a',
+        42,
+      ]),
+    });
+    h.handle.recordDecision(
+      sshCase,
+      { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+      sshCase,
+    );
+    expect(existsSync(resolveInboxEpisodesFilePath(auditFilePath))).toBe(false);
+    expect(h.handle.readActiveExperience('ws-ssh')).toEqual([]);
+  });
+
+  it('classifies accepted create_session decisions as new_session', () => {
+    const h = makeLearning(makeSettings());
+    const createCase = makeCase({
+      decision: {
+        id: 'dec-create',
+        caseRevision: 3,
+        settingsRevision: 1,
+        action: 'create_session',
+        reason: 'New session needed',
+        expectedOutcome: 'Session created',
+      },
+    });
+    h.handle.recordDecision(
+      createCase,
+      { revision: 3, decisionId: 'dec-create', choice: 'accept' },
+      createCase,
+    );
+    expect(readEpisodes()[0]).toMatchObject({
+      caseId: 'case-1',
+      selectedTargetKind: 'new_session',
+    });
   });
 
   it('records live undo under the shared workspace and execution identity', () => {
