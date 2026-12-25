@@ -51,9 +51,20 @@ export function UsageEstimates({
     document.addEventListener('visibilitychange', hide);
     return () => document.removeEventListener('visibilitychange', hide);
   }, [mode]);
-  const custom = mode === 'custom' && host && (
+  useEffect(() => {
+    if (!host)
+      setMode((current) => (current === 'custom' ? 'forecast' : current));
+  }, [host]);
+  const activeMode: Mode = mode === 'custom' && !host ? 'forecast' : mode;
+  const custom = activeMode === 'custom' && host && (
     <ErrorBoundary
-      key={JSON.stringify([range, date])}
+      key={JSON.stringify([
+        host.baseUrl,
+        host.workspace.id,
+        host.workspace.workspaceGeneration,
+        range,
+        date,
+      ])}
       label="usage-analysis"
       fallback={<p role="status">{labels.failed}</p>}
     >
@@ -86,7 +97,7 @@ export function UsageEstimates({
   const format = (value: number) =>
     value.toLocaleString(language, { maximumSignificantDigits: 9 });
   const result = () => {
-    if (mode === 'forecast') {
+    if (activeMode === 'forecast') {
       if (average === undefined) return labels.noHistory;
       const projected = Math.round(average * days * (1 + growth / 100));
       if (
@@ -103,13 +114,17 @@ export function UsageEstimates({
     const input = price('input'),
       read = price('cached'),
       output = price('output');
-    const prices = mode === 'cache' ? [input, read] : [input, read, output];
+    const prices =
+      activeMode === 'cache' ? [input, read] : [input, read, output];
     if (prices.some((value) => value < 0)) return labels.invalid;
     if (prices.some(Number.isNaN)) return labels.enterPrices;
-    if (mode === 'cache' && (!values.target || target < 0 || target > 100))
+    if (
+      activeMode === 'cache' &&
+      (!values.target || target < 0 || target > 100)
+    )
       return labels.invalid;
     const amount =
-      mode === 'cost'
+      activeMode === 'cost'
         ? ((inputTokens - cached) * input +
             cached * read +
             outputTokens * output) /
@@ -117,7 +132,7 @@ export function UsageEstimates({
         : (((inputTokens * target) / 100 - cached) * (input - read)) /
           1_000_000;
     if (!Number.isFinite(amount)) return labels.invalid;
-    return `${mode === 'cost' ? labels.cost : amount < 0 ? labels.extra : labels.cache}: ${format(Math.abs(amount))}`;
+    return `${activeMode === 'cost' ? labels.cost : amount < 0 ? labels.extra : labels.cache}: ${format(Math.abs(amount))}`;
   };
   function field(key: keyof typeof values, min = 0, max?: number) {
     return (
@@ -153,8 +168,8 @@ export function UsageEstimates({
               key={key}
               type="button"
               size="sm"
-              variant={key === mode ? 'default' : 'ghost'}
-              aria-pressed={key === mode}
+              variant={key === activeMode ? 'default' : 'ghost'}
+              aria-pressed={key === activeMode}
               className="pointer-coarse:min-h-11"
               onClick={() => setMode(key)}
             >
@@ -166,12 +181,12 @@ export function UsageEstimates({
       {custom || (
         <>
           <p className="text-xs text-muted-foreground">
-            {mode === 'forecast'
+            {activeMode === 'forecast'
               ? `${labels.average}: ${average === undefined ? '—' : `${format(average)} ${labels.tokensUnit}`}`
               : labels.prices}
           </p>
           <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
-            {mode === 'forecast' ? (
+            {activeMode === 'forecast' ? (
               <>
                 {field('days', 1, 365)}
                 {field('growth', -100)}
@@ -180,7 +195,9 @@ export function UsageEstimates({
               <>
                 {field('input')}
                 {field('cached')}
-                {mode === 'cost' ? field('output') : field('target', 0, 100)}
+                {activeMode === 'cost'
+                  ? field('output')
+                  : field('target', 0, 100)}
               </>
             )}
           </div>

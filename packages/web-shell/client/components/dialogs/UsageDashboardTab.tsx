@@ -117,11 +117,7 @@ export function UsageDashboardTab({
   // Keep the editor mounted through failed refreshes, but detach the snapshot.
   const estimates = showAnalysis && analyze && (
     <ErrorBoundary
-      key={JSON.stringify([
-        analysisHost?.baseUrl,
-        analysisHost?.workspace.id,
-        analysisHost?.workspace.workspaceGeneration,
-      ])}
+      key="usage-estimates"
       label="usage-estimates"
       fallback={
         <p id={analysisId} role="status">

@@ -225,6 +225,60 @@ describe('UsageDashboardTab', () => {
     );
   });
 
+  it('keeps local estimate inputs when the analysis host is withdrawn', () => {
+    const dashboard = makeDashboard();
+    mockState = { dashboard, loading: false, error: null, reload };
+    const host = {
+      baseUrl: 'http://localhost',
+      workspace: { id: 'local', trusted: true, workspaceGeneration: 'first' },
+      request: vi.fn(),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const render = (analysisHost?: typeof host) =>
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <UsageDashboardTab analysisHost={analysisHost} />
+          </I18nProvider>,
+        );
+      });
+    render(host);
+    const click = (text: string) =>
+      act(() =>
+        Array.from(container!.querySelectorAll('button'))
+          .find((button) => button.textContent === text)!
+          .click(),
+      );
+    click('Estimates');
+    click('Cost estimate');
+    const fill = (index: number, value: string) =>
+      fireEvent.change(
+        container!.querySelectorAll('input[type="number"]')[index],
+        { target: { value } },
+      );
+    fill(0, '2');
+    fill(1, '0');
+    fill(2, '0');
+    expect(container!.querySelector('output')?.textContent).toContain(
+      'Cost estimate:',
+    );
+    click('Custom analysis');
+    render(undefined);
+    expect(container!.querySelector('textarea')).toBeNull();
+    expect(
+      Array.from(container!.querySelectorAll('button'))
+        .find((button) => button.textContent === 'Forecast')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    render(host);
+    click('Cost estimate');
+    expect(
+      container!.querySelectorAll('input[type="number"]')[0],
+    ).toHaveProperty('value', '2');
+  });
+
   it('localizes the token unit in local forecasts', () => {
     const recentDaily = Array.from({ length: 8 }, (_, i) => ({
       date: `2026-06-${20 + i}`,

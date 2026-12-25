@@ -157,7 +157,10 @@ async function generate(
     if (response.status === 403 || response.status === 409) {
       // Model failures can also return 403/409 without revoking page access.
       const body = await untilAborted(requestSignal, response.json()).catch(
-        () => undefined,
+        (error) => {
+          if (error instanceof SyntaxError) return undefined;
+          throw error;
+        },
       );
       return body?.code === 'generated_ui_unavailable' ||
         body?.code === 'operator_required' ||
@@ -214,6 +217,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
       !workspace.ssh &&
       workspace.generatedUiAvailable !== false &&
       workspace.workspaceGeneration &&
+      typeof workspace.id === 'string' &&
       /^[a-zA-Z0-9_-]+$/.test(workspace.id),
   );
   const inspected = eligible && page ? inspectUsageSnapshot(page.usage) : null;

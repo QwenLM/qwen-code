@@ -148,6 +148,18 @@ it('does not request or analyze when the workspace declares Generated UI unavail
   expect(hook.result.current.surface).toBeUndefined();
 });
 
+it('treats a missing workspace id as ineligible', async () => {
+  const base = fixture();
+  const page = {
+    ...base,
+    workspace: { ...workspace, id: undefined as unknown as string },
+  };
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  await act(() => hook.result.current.run(success));
+  expect(page.request).not.toHaveBeenCalled();
+  expect(hook.result.current.surface).toBeUndefined();
+});
+
 it('composes cancellation signals when AbortSignal.any is unavailable', async () => {
   const page = fixture();
   const hook = renderHook(() => useGeneratedUiAnalysis(page));
@@ -485,6 +497,32 @@ it.each([
   );
   expect(hook.result.current.attempt).toBe(expected);
   expect(hook.result.current.surface).toBeUndefined();
+});
+
+it('keeps the previous view when a 403/409 error body fails mid-read', async () => {
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  await act(() => hook.result.current.run(success));
+  const view = hook.result.current.surface?.analysis.view;
+  for (const failure of [
+    new TypeError('network'),
+    new DOMException('timeout', 'TimeoutError'),
+  ]) {
+    await act(() =>
+      hook.result.current.run(
+        async () =>
+          ({
+            status: 403,
+            ok: false,
+            json: () => Promise.reject(failure),
+          }) as unknown as Response,
+      ),
+    );
+    expect(hook.result.current.surface?.analysis).toEqual({
+      status: 'unavailable',
+      view,
+    });
+  }
 });
 
 it('fails closed when the policy stream goes idle after ready, but heartbeats reset the idle deadline', async () => {

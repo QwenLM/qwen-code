@@ -16,6 +16,7 @@ import {
   McpAppVisibilityContext,
 } from '../../mcpAppHostContext';
 import { useI18n } from '../../i18n';
+import { composeSignals } from '../../utils/compose-signals';
 import {
   McpAppFrame,
   type FrameHost,
@@ -327,7 +328,7 @@ export function McpAppRuntime({
       let messagePending = false;
       if (requestMessage) {
         bridge.onmessage = async (params, extra) => {
-          const signal = AbortSignal.any([
+          const signal = composeSignals([
             extra.signal,
             appSignal,
             ...(retained ? [retained.getSignal()] : []),
@@ -478,7 +479,7 @@ export function McpAppRuntime({
       }
       if (callTool) {
         bridge.oncalltool = async (params, extra) => {
-          const signal = AbortSignal.any([
+          const signal = composeSignals([
             extra.signal,
             appSignal,
             ...(retained ? [retained.getSignal()] : []),
