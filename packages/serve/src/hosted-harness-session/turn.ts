@@ -388,6 +388,24 @@ async function rememberRecoveredAdmission(
   }
 }
 
+// A draining Harness gives a running Turn away here instead of holding the
+// process until the Turn ends.
+export async function waitAtStepBoundary(
+  session: HostedSession,
+  promptId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (session.poolAccepting?.() !== false || session.childDepth) return;
+  let frozen = false;
+  await session.handOverStep?.({
+    promptId,
+    held: () => !signal.aborted,
+    freeze: () => (frozen = !signal.aborted),
+  });
+  // Another Harness owns the Turn now: this one must never continue it.
+  if (frozen) await new Promise<never>(() => {});
+}
+
 export async function startHostedRecoveredTurn(
   session: HostedSession,
   sessionId: string,
@@ -1298,6 +1316,8 @@ export async function executeHostedTurn(
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
+                  stepBoundary: () =>
+                    waitAtStepBoundary(session, promptId, abort.signal),
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
