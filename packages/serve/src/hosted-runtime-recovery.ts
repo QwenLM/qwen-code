@@ -510,7 +510,7 @@ async function settledToolRecord(
   return { record, outcome };
 }
 
-async function recoveredShellCancellationReceipt(input: {
+async function recoveredShellReceipt(input: {
   session: ManagedSession;
   promptId: string;
   item: HarnessToolItem;
@@ -699,7 +699,7 @@ export async function settleParkedTurnCancelled(input: {
       input.shell &&
       item.toolName === 'run_shell_command' &&
       !input.unobserved?.has(item.executionCallId)
-        ? await recoveredShellCancellationReceipt({
+        ? await recoveredShellReceipt({
             session: input.session,
             promptId: input.promptId,
             item,
@@ -3220,7 +3220,7 @@ export async function recoverHostedRuntimeTurn(input: {
           );
           const outcomeRef =
             (shell && input.wait?.shell
-              ? await recoveredShellCancellationReceipt({
+              ? await recoveredShellReceipt({
                   session,
                   promptId,
                   item,
