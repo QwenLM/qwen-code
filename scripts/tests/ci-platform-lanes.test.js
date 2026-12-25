@@ -679,14 +679,13 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
     'test_build',
     'web_shell_e2e_smoke',
   ]);
-  // The smoke tests test_build's tree instead of building its own, and a
-  // draft skips it along with the no-AK integration gate.
+  // The smoke tests test_build's tree instead of building its own, starts as
+  // soon as lint_and_static and test_build pass (in parallel with unit and
+  // integration shards), and skips drafts along with the no-AK gate.
   expect(ci.jobs.web_shell_e2e_smoke.needs).toEqual([
     'classify_pr',
     'test_build',
     'lint_and_static',
-    'test_ubuntu',
-    'integration_no_ak_result',
   ]);
   expect(condOf('web_shell_e2e_smoke')).toContain(
     "needs.test_build.result == 'success'",
@@ -811,20 +810,15 @@ it.each([
   },
 );
 
-it('defers PR browser smoke until every required check passes', () => {
+it('gates PR browser smoke on lint_and_static and test_build so it runs in parallel with unit tests', () => {
   const smoke = condOf('web_shell_e2e_smoke');
   expect(gateRunsOn(smoke, 'pull_request')).toBe(true);
-  for (const job of [
-    'test_build',
-    'lint_and_static',
-    'test_ubuntu',
-    'integration_no_ak_result',
-  ]) {
+  for (const job of ['test_build', 'lint_and_static']) {
     expect(gateRunsOn(smoke, 'pull_request', { [job]: 'failure' })).toBe(false);
   }
-  const noIntegration = { integration_no_ak_result: 'skipped' };
-  expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
-  expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+  expect(
+    gateRunsOn(smoke, 'workflow_dispatch', { lint_and_static: 'skipped' }),
+  ).toBe(true);
   expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: 'false' })).toBe(
     false,
   );
@@ -1998,11 +1992,14 @@ ${run}`;
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const PR_FULL_NON_JAVA_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
+    const HELPER_TESTS_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && needs.classify_pr.outputs.run_ci_meta_tests != 'false' }}";
     const PROFILE_GATES = {
       [ratchetStep]: PR_FULL_NON_JAVA_GATE,
       [folderShapeStep]: PR_FULL_NON_JAVA_GATE,
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
+      'Run .github/scripts helper tests': HELPER_TESTS_GATE,
     };
     for (const n of FULL_PAYLOAD) {
       const step = stepByName.get(n);

@@ -298,7 +298,7 @@ export default defineConfig(({ command }) => ({
     // Avoid esbuild lowering xterm's logical assignments into invalid code.
     target: WEB_SHELL_BUILD_TARGET,
     outDir: '../dist',
-    emptyOutDir: true,
+    emptyOutDir: process.env['WEB_SHELL_EMPTY_OUT_DIR'] !== '0',
     // The Live Voice capture worklet is loaded with audioWorklet.addModule(),
     // which the Web Shell CSP (`script-src 'self'`, no `data:`) only allows
     // from a same-origin URL. At ~2 KB it is under Vite's default inline

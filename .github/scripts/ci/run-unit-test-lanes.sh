@@ -417,6 +417,127 @@ if [ -n "${QWEN_CI_WORKSPACE:-}" ]; then
   exit $?
 fi
 
+# Helper to run scripts/tests either full or filtered to product-contract tests
+# when the trusted base proved no CI/workflow/scripts/manifest files changed.
+run_scripts_unit_lane() {
+  local -a extra_args=("$@")
+  if [ "${QWEN_CI_SKIP_WORKFLOW_TESTS:-}" = '1' ] &&
+    [ -f .github/scripts/ci/select-scripts-tests.mjs ]; then
+    local -a selected_tests=()
+    mapfile -t selected_tests < <(node .github/scripts/ci/select-scripts-tests.mjs)
+    if ((${#selected_tests[@]} > 0)); then
+      echo "Skipping CI/workflow meta-tests; running ${#selected_tests[@]} product-contract scripts/tests suites."
+      NODE_OPTIONS="$base_node_options" VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
+        run_suite npm run test:scripts:unit -- "${selected_tests[@]}" "${extra_args[@]}"
+      return $?
+    fi
+  fi
+  NODE_OPTIONS="$base_node_options" VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
+    run_suite npm run test:scripts:unit -- "${extra_args[@]}"
+}
+
+# The trusted base narrowed the PR to a transitive affected workspace closure
+# (comma-separated workspace dirs). Split heavy workspaces across the main and
+# side lanes so e.g. serve and cli run concurrently instead of serially.
+if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
+  IFS=',' read -r -a affected_dirs <<< "${QWEN_CI_AFFECTED_WORKSPACES}"
+  affected_main=()
+  affected_side=()
+  needs_standalone=0
+  for dir in "${affected_dirs[@]}"; do
+    [ -n "$dir" ] || continue
+    case "$dir" in
+      packages/serve)
+        affected_main+=("--workspace=${dir}")
+        needs_standalone=1
+        ;;
+      packages/core)
+        affected_main+=("--workspace=${dir}")
+        needs_standalone=1
+        ;;
+      packages/cli)
+        affected_side+=("--workspace=${dir}")
+        needs_standalone=1
+        ;;
+      *)
+        affected_side+=("--workspace=${dir}")
+        ;;
+    esac
+  done
+  # If nothing landed in main (e.g. cli-only or leaf-only closure), promote the
+  # first side workspace so the primary lane runs with full worker capacity.
+  if ((${#affected_main[@]} == 0 && ${#affected_side[@]} > 0)); then
+    affected_main=("${affected_side[0]}")
+    affected_side=("${affected_side[@]:1}")
+  fi
+  if [ "${QWEN_CI_UNIT_TEST_ONLY:-}" = '1' ]; then
+    needs_standalone=0
+  fi
+
+  if [ -n "${SIDE_LANE_LOG:-}" ]; then
+    side_log="$SIDE_LANE_LOG"
+    if ! : > "$side_log"; then
+      echo "::error::Could not create the side lane's log file ${side_log}; running no suites."
+      exit 1
+    fi
+  elif ! side_log="$(mktemp "${TMPDIR:-/tmp}/side-lane-tests.XXXXXX")"; then
+    echo "::error::Could not create the side lane's log file under ${TMPDIR:-/tmp}; running no suites."
+    exit 1
+  fi
+  unset SIDE_LANE_LOG
+
+  (
+    side_ws_rc=0
+    if ((${#affected_side[@]} > 0)); then
+      NODE_OPTIONS="$workspace_node_options" VITEST_MAX_FORKS="$side_forks" \
+        VITEST_MAX_THREADS="$side_threads" \
+        run_lane_suites "${affected_side[@]}"
+      side_ws_rc=$?
+    fi
+    standalone_rc=0
+    if [ "$needs_standalone" -eq 1 ] && [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
+      NODE_OPTIONS="$base_node_options" npm run test:standalone:runtimes:ci
+      standalone_rc=$?
+    fi
+    scripts_rc=0
+    if [ "${QWEN_CI_UNIT_TEST_ONLY:-}" != '1' ]; then
+      scripts_args=("${suite_args[@]}")
+      if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+        scripts_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
+      fi
+      run_scripts_unit_lane "${scripts_args[@]}"
+      scripts_rc=$?
+    fi
+    for lane_rc in "$side_ws_rc" "$standalone_rc" "$scripts_rc"; do
+      if [ "$lane_rc" -ne 0 ]; then
+        exit "$lane_rc"
+      fi
+    done
+  ) > "$side_log" 2>&1 &
+  side_pid=$!
+
+  rc=0
+  if ((${#affected_main[@]} > 0)); then
+    NODE_OPTIONS="$workspace_node_options" run_lane_suites "${affected_main[@]}"
+    rc=$?
+  fi
+
+  echo "Side lane output (affected secondary workspaces, standalone runtimes, scripts/tests):"
+  tail -n +1 -f --pid="$side_pid" "$side_log"
+  wait "$side_pid"
+  side_rc=$?
+  echo "Side lane exited with ${side_rc}."
+  rm -f "$side_log"
+  if [ "$rc" -eq 0 ]; then
+    rc=$side_rc
+  fi
+  if [ "$rc" -eq 0 ] && [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+    timeout 10s python3 -I scripts/ci/weekly-report.py --slow-tests ||
+      echo '::warning::Could not collect slow test timings.'
+  fi
+  exit "$rc"
+fi
+
 # Every other workspace that defines test:ci, in npm's workspace order: the
 # set `npm run test:ci:workspaces` runs, minus the main lane's.
 if ! workspace_scripts="$(npm pkg get scripts.test:ci --workspaces --json)" ||
@@ -477,9 +598,14 @@ unset SIDE_LANE_LOG
   if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
     suite_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
   fi
-  NODE_OPTIONS="$base_node_options" VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
-    run_suite npm run test:scripts:unit -- "${suite_args[@]}"
-  scripts_rc=$?
+  if [ "${QWEN_CI_SKIP_WORKFLOW_TESTS:-}" = '1' ]; then
+    run_scripts_unit_lane "${suite_args[@]}"
+    scripts_rc=$?
+  else
+    NODE_OPTIONS="$base_node_options" VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
+      run_suite npm run test:scripts:unit -- "${suite_args[@]}"
+    scripts_rc=$?
+  fi
   for lane_rc in "$workspaces_rc" "$standalone_rc" "$scripts_rc"; do
     if [ "$lane_rc" -ne 0 ]; then
       exit "$lane_rc"
