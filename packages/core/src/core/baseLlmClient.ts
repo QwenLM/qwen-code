@@ -248,8 +248,17 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  *   falls back to `DEFAULT_TOKEN_LIMIT` (200 000) and does not bind. That
  *   fabrication is pre-existing and shared with the main turn
  *   (`tokenLimit`), not something this budget introduces.
+ *
+ * Returns `undefined` when the window is too short for the request to carry
+ * an answer, or to share one with reasoning; `budgetOutputTokensForWindow`
+ * below decides what to send then.
  */
-function budgetOutputTokensForWindow(
+interface SideQueryBudget {
+  config: GenerateContentConfig;
+  contents: Content[];
+}
+
+function measureOutputTokensForWindow(
   requestConfig: GenerateContentConfig,
   contents: Content[],
   model: string,
@@ -257,8 +266,10 @@ function budgetOutputTokensForWindow(
   resolvedContextWindowSize: number | undefined,
   imageTokenEstimate: number,
   tools?: Tool[],
-): GenerateContentConfig {
-  if (requestConfig.maxOutputTokens !== undefined) return requestConfig;
+): SideQueryBudget | undefined {
+  if (requestConfig.maxOutputTokens !== undefined) {
+    return { config: requestConfig, contents };
+  }
 
   // The env override is an operator ceiling, not a licence to emit above the
   // model's own output maximum. Two wires apply no output clamp of their own —
@@ -318,7 +329,7 @@ function budgetOutputTokensForWindow(
   // that can still carry an answer, and it has to sit below the 3 192 the
   // tight-window case pins: `MIN_CLAMPED_OUTPUT_TOKENS` (4 000) is a floor that
   // can itself exceed a tight window, which is what this path must not do.
-  if (room < 256) return requestConfig;
+  if (room < 256) return undefined;
 
   const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
   // Only the window term is this layer's business: when it does not bind,
@@ -334,7 +345,7 @@ function budgetOutputTokensForWindow(
   // below the room (env 2 000, room 3 000) an auto-ceiling test would emit
   // 3 000 and displace that value, since the ceiling-applying providers read
   // the override only when the request carries no output limit of its own.
-  if (room >= ceiling) return requestConfig;
+  if (room >= ceiling) return { config: requestConfig, contents };
 
   // Reasoning is paid out of the same budget. The manual Anthropic route clamps
   // `budget_tokens` to `max_tokens - 1` and drops thinking below 1 024, so an
@@ -351,19 +362,76 @@ function budgetOutputTokensForWindow(
   // for.
   const thinking = requestConfig.thinkingConfig;
   if (!thinking || thinking.includeThoughts === false) {
-    return { ...requestConfig, maxOutputTokens: room };
+    return {
+      config: { ...requestConfig, maxOutputTokens: room },
+      contents,
+    };
   }
   const thinkingBudget = Math.min(
     thinking.thinkingBudget ?? room,
     Math.floor(room / 2),
   );
-  if (thinkingBudget < 1024) return requestConfig;
+  if (thinkingBudget < 1024) return undefined;
 
   return {
-    ...requestConfig,
-    maxOutputTokens: room,
-    thinkingConfig: { ...thinking, thinkingBudget },
+    config: {
+      ...requestConfig,
+      maxOutputTokens: room,
+      thinkingConfig: { ...thinking, thinkingBudget },
+    },
+    contents,
   };
+}
+
+/**
+ * `measureOutputTokensForWindow`, with one recourse when the window is too
+ * short. A kept image is the one payload whose charge is priced by
+ * resolution, so it is the one that can carry a request across the cutoff:
+ * the charge for a 4K screenshot is several times the flat estimate, and with
+ * it a request that had been capped went out with no limit at all (#17321).
+ * The request is then measured again with the image as the placeholder a
+ * model without image input would see, and that is what goes out whenever it
+ * needs no recourse — an explicit budget, or a window that does not bind. A
+ * side query can usually be answered from the text alone. When the window is
+ * too short even then, the request goes out as built.
+ */
+function budgetOutputTokensForWindow(
+  requestConfig: GenerateContentConfig,
+  contents: Content[],
+  model: string,
+  contentGeneratorConfig: ContentGeneratorConfig | undefined,
+  resolvedContextWindowSize: number | undefined,
+  imageTokenEstimate: number,
+  tools?: Tool[],
+): SideQueryBudget {
+  const measured = measureOutputTokensForWindow(
+    requestConfig,
+    contents,
+    model,
+    contentGeneratorConfig,
+    resolvedContextWindowSize,
+    imageTokenEstimate,
+    tools,
+  );
+  if (measured) return measured;
+  const withoutImages = slimCompactionInput(contents, {
+    ...contentGeneratorConfig?.modalities,
+    image: false,
+  }).slimmedHistory;
+  if (withoutImages === contents) {
+    return { config: requestConfig, contents };
+  }
+  return (
+    measureOutputTokensForWindow(
+      requestConfig,
+      withoutImages,
+      model,
+      contentGeneratorConfig,
+      resolvedContextWindowSize,
+      imageTokenEstimate,
+      tools,
+    ) ?? { config: requestConfig, contents }
+  );
 }
 
 /**
@@ -640,16 +708,17 @@ export class BaseLlmClient {
       contents,
       contentGeneratorConfig.modalities,
     ).slimmedHistory;
-    const budgetedConfig = budgetOutputTokensForWindow(
-      requestConfig,
-      requestContents,
-      requestModel,
-      contentGeneratorConfig,
-      resolvedContextWindowSize,
-      resolveSlimmingConfig(this.config.getChatCompression?.())
-        .imageTokenEstimate,
-      tools,
-    );
+    const { config: budgetedConfig, contents: budgetedContents } =
+      budgetOutputTokensForWindow(
+        requestConfig,
+        requestContents,
+        requestModel,
+        contentGeneratorConfig,
+        resolvedContextWindowSize,
+        resolveSlimmingConfig(this.config.getChatCompression?.())
+          .imageTokenEstimate,
+        tools,
+      );
 
     try {
       const apiCall = () =>
@@ -669,7 +738,7 @@ export class BaseLlmClient {
                 functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
               },
             },
-            contents: requestContents,
+            contents: budgetedContents,
           },
           promptId ?? '',
         );
@@ -795,21 +864,22 @@ export class BaseLlmClient {
       contents,
       contentGeneratorConfig.modalities,
     ).slimmedHistory;
-    const budgetedConfig = budgetOutputTokensForWindow(
-      requestConfig,
-      requestContents,
-      requestModel,
-      contentGeneratorConfig,
-      resolvedContextWindowSize,
-      resolveSlimmingConfig(this.config.getChatCompression?.())
-        .imageTokenEstimate,
-    );
+    const { config: budgetedConfig, contents: budgetedContents } =
+      budgetOutputTokensForWindow(
+        requestConfig,
+        requestContents,
+        requestModel,
+        contentGeneratorConfig,
+        resolvedContextWindowSize,
+        resolveSlimmingConfig(this.config.getChatCompression?.())
+          .imageTokenEstimate,
+      );
 
     try {
       const request: PromptCacheSharingParameters = {
         model: requestModel,
         config: budgetedConfig,
-        contents: requestContents,
+        contents: budgetedContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
         ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
