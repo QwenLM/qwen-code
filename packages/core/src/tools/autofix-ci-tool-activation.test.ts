@@ -7,12 +7,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Config } from './config.js';
+import { Config } from '../config/config.js';
 import { shouldAutoEnableAutofixCiTool } from './autofix-ci-tool-activation.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import type { SkillConfig } from '../skills/types.js';
-import { applySkillSideEffects } from '../tools/skill-utils.js';
-import { ToolNames } from '../tools/tool-names.js';
+import { applySkillSideEffects } from './skill-utils.js';
+import { ToolNames } from './tool-names.js';
 const skill = (over: Partial<SkillConfig> = {}): SkillConfig =>
   ({
     name: 'autofix-ci',

@@ -170,7 +170,7 @@ import {
   autofixPrWatchGateSession,
   forgetAutofixPrSession,
 } from '../tools/autofix-pr-grants.js';
-import { shouldAutoEnableAutofixCiTool } from './autofix-ci-tool-activation.js';
+import { shouldAutoEnableAutofixCiTool } from '../tools/autofix-ci-tool-activation.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
