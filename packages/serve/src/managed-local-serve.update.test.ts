@@ -7,7 +7,7 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -823,10 +823,12 @@ describe('runManagedLocalServe update restart wiring', () => {
 
     expect(mocks.execve).toHaveBeenCalledTimes(1);
     const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
-    expect(execArgs).toContain('--workspace');
     expect(execArgs).not.toContain(removedWs);
     expect(execArgs).not.toContain(deletedWs);
     expect(execArgs.filter((a) => a === '--workspace')).toHaveLength(1);
+    expect(execArgs[execArgs.indexOf('--workspace') + 1]).toBe(
+      await realpath(primaryWs),
+    );
   });
 
   it('aborts dual-track --managed update restart before shutdown when primary workspace disappears', async () => {
@@ -867,6 +869,69 @@ describe('runManagedLocalServe update restart wiring', () => {
     await handle.close();
     expect(await handle.finished).toBe(0);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'aborts dual-track --managed update restart before shutdown when a secondary workspace resolves to the reserved Conversations root',
+    async () => {
+      const primaryWs = path.join(tempDir, 'ws-primary-reserved');
+      const secondaryWs = path.join(tempDir, 'ws-secondary-reserved');
+      const conversationsRoot = path.join(tempDir, 'conversations');
+      mkdirSync(primaryWs, { recursive: true });
+      mkdirSync(secondaryWs, { recursive: true });
+      mkdirSync(conversationsRoot, { recursive: true });
+      mocks.startWeb.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4173',
+        port: 4173,
+        server: Object.assign(new EventEmitter(), {
+          listening: true,
+          address: () => ({
+            port: 4173,
+            address: '127.0.0.1',
+            family: 'IPv4',
+          }),
+        }),
+        getConversationsRootPath: () => conversationsRoot,
+        close: frontDoorClose,
+      });
+
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          workspace: [primaryWs, secondaryWs],
+        },
+        {
+          updateRestartArgv: [
+            'serve',
+            '--managed',
+            '--workspace',
+            primaryWs,
+            '--workspace',
+            secondaryWs,
+            '--port',
+            '0',
+          ],
+        },
+      );
+
+      const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+        restartForUpdate?: (launcher: string) => Promise<void>;
+      };
+      await rm(secondaryWs, { recursive: true, force: true });
+      await symlink(conversationsRoot, secondaryWs);
+
+      await expect(serveDeps.restartForUpdate!(launcherFile)).rejects.toThrow(
+        'is reserved for Conversations',
+      );
+      expect(frontDoorClose).not.toHaveBeenCalled();
+      expect(releaseLock).not.toHaveBeenCalled();
+      expect(mocks.execve).not.toHaveBeenCalled();
+
+      await handle.close();
+      expect(await handle.finished).toBe(0);
+    },
+  );
 
   it.each([
     ['linux', 'x64', 'qwen-code-managed-local-linux-x64.tar.gz'],

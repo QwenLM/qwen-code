@@ -75,6 +75,8 @@ import {
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import {
   assertServeHostnameNotPortSyntax,
+  createRestartWorkspaceValidator,
+  isReservedConversationWorkspacePath,
   normalizeServeListenHostname,
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
@@ -1736,6 +1738,8 @@ export interface RunHandle {
   getPrimaryWorkspaceRuntime(): WorkspaceRuntime | undefined;
   /** Live startup workspaces currently registered (primary first). */
   getStartupWorkspaces?(): readonly string[];
+  /** Reserved Conversations root resolved for this daemon. */
+  getConversationsRootPath?(): string;
   /**
    * The Local Control service, once the runtime app exists.
    *
@@ -3668,22 +3672,11 @@ async function runQwenServeImpl(
   // Resolve the bound workspace list. The first explicit workspace remains the
   // primary workspace for legacy APIs; later workspaces are isolated secondary
   // runtimes.
-  const isReservedConversationWorkspace = (candidate: string): boolean => {
-    const resolvedCandidate = path.resolve(candidate);
-    const resolvedRoot = path.resolve(liveConversationWorkspace.rootPath);
-    let canonicalRoot = resolvedRoot;
-    try {
-      canonicalRoot = fs.realpathSync.native(resolvedRoot);
-    } catch {
-      // The reserved root is intentionally not materialized during startup.
-    }
-    return (
-      resolvedCandidate === resolvedRoot ||
-      isWithinRoot(resolvedCandidate, resolvedRoot) ||
-      resolvedCandidate === canonicalRoot ||
-      isWithinRoot(resolvedCandidate, canonicalRoot)
+  const isReservedConversationWorkspace = (candidate: string): boolean =>
+    isReservedConversationWorkspacePath(
+      candidate,
+      liveConversationWorkspace.rootPath,
     );
-  };
   const reservedRawWorkspace = rawWorkspaces.find((workspace) =>
     isReservedConversationWorkspace(workspace),
   );
@@ -7835,15 +7828,10 @@ async function runQwenServeImpl(
                 inheritedProcessStartedAt ?? startup.processStartedAt,
               getPort: () => actualPort,
               getStartupWorkspaces: getCurrentStartupWorkspaces,
-              validateWorkspace: (raw) => {
-                const canonical = validateAndCanonicalizeWorkspaceInput(raw);
-                if (isReservedConversationWorkspace(canonical)) {
-                  throw new Error(
-                    `Workspace ${JSON.stringify(raw)} is reserved for Conversations.`,
-                  );
-                }
-                return canonical;
-              },
+              validateWorkspace: createRestartWorkspaceValidator(
+                validateAndCanonicalizeWorkspaceInput,
+                liveConversationWorkspace.rootPath,
+              ),
               logWarning: writeStderrLine,
               close: () =>
                 closeDaemonForUpdateRestart({
@@ -11242,6 +11230,7 @@ async function runQwenServeImpl(
           return entry?.state === 'active' ? entry.current?.runtime : undefined;
         },
         getStartupWorkspaces: getCurrentStartupWorkspaces,
+        getConversationsRootPath: () => liveConversationWorkspace.rootPath,
         getLocalControl: () =>
           (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
             'localControlService'

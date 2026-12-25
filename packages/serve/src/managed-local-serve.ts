@@ -90,7 +90,10 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
-import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
+import {
+  createRestartWorkspaceValidator,
+  validateDistinctNonNestedWorkspaces,
+} from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
@@ -614,7 +617,14 @@ export async function runManagedLocalServe(
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
   let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
   let frontDoor:
-    | Pick<RunHandle, 'url' | 'server' | 'close' | 'getStartupWorkspaces'>
+    | Pick<
+        RunHandle,
+        | 'url'
+        | 'server'
+        | 'close'
+        | 'getStartupWorkspaces'
+        | 'getConversationsRootPath'
+      >
     | undefined;
   let ready = false;
   let failure: Error | undefined;
@@ -1479,7 +1489,16 @@ export async function runManagedLocalServe(
                   ? validated.workspace
                   : [validated.workspace];
               },
-              validateWorkspace: validateAndCanonicalizeWorkspaceInput,
+              validateWorkspace: (raw) => {
+                const conversationsRootPath =
+                  frontDoor?.getConversationsRootPath?.();
+                return conversationsRootPath === undefined
+                  ? validateAndCanonicalizeWorkspaceInput(raw)
+                  : createRestartWorkspaceValidator(
+                      validateAndCanonicalizeWorkspaceInput,
+                      conversationsRootPath,
+                    )(raw);
+              },
               logWarning: writeStderrLine,
             }
           : {}),

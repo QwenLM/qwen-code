@@ -44,6 +44,7 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
+import { createRestartWorkspaceValidator } from './serve-option-validation.js';
 // Preload modules dynamically imported by runQwenServe so Vitest transforms
 // them during collection instead of inside the first test body.
 import './server.js';
@@ -156,6 +157,36 @@ describe('startupWorkspaceCwds', () => {
       '/ws/primary',
     ]);
   });
+});
+
+describe('createRestartWorkspaceValidator', () => {
+  it.skipIf(process.platform === 'win32')(
+    'rejects workspaces that resolve into the reserved Conversations root',
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ws-validator-'));
+      const conversationsRoot = path.join(dir, 'conversations');
+      const nested = path.join(conversationsRoot, 'nested');
+      const workspace = path.join(dir, 'workspace');
+      const alias = path.join(dir, 'alias');
+      await mkdir(nested, { recursive: true });
+      await mkdir(workspace);
+      await symlink(conversationsRoot, alias);
+      try {
+        const validate = createRestartWorkspaceValidator(
+          validateAndCanonicalizeWorkspaceInput,
+          conversationsRoot,
+        );
+        expect(validate(workspace)).toBe(fs.realpathSync.native(workspace));
+        expect(() => validate(conversationsRoot)).toThrow(
+          'is reserved for Conversations',
+        );
+        expect(() => validate(nested)).toThrow('is reserved for Conversations');
+        expect(() => validate(alias)).toThrow('is reserved for Conversations');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('createDaemonUpdateRestarter workspace synchronization and preflight', () => {
@@ -443,6 +474,37 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
     expect(execve).not.toHaveBeenCalled();
   });
 
+  it('rebuilds live startup workspaces when only getStartupWorkspaces is supplied', async () => {
+    const primary = path.join(tmpDir, 'primary');
+    const removedSec = path.join(tmpDir, 'removed-sec');
+    await mkdir(primary);
+    await mkdir(removedSec);
+    const close = vi.fn(async () => {});
+
+    const flagged = createDaemonUpdateRestarter({
+      argv: ['serve', '--workspace', primary, '--workspace', removedSec],
+      env: {},
+      getPort: () => 4170,
+      getStartupWorkspaces: () => [primary],
+      close,
+    });
+    await flagged!(launcher);
+    let [, execArgs] = execve.mock.calls[0] as [string, string[]];
+    expect(extractWorkspaceArgs(execArgs)).toEqual([primary]);
+
+    execve.mockClear();
+    const implicit = createDaemonUpdateRestarter({
+      argv: ['serve'],
+      env: {},
+      getPort: () => 4170,
+      getStartupWorkspaces: () => [primary],
+      close,
+    });
+    await implicit!(launcher);
+    [, execArgs] = execve.mock.calls[0] as [string, string[]];
+    expect(extractWorkspaceArgs(execArgs)).toEqual([]);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'aborts before close() on real EACCES secondary directory for non-root users',
     async () => {
@@ -492,6 +554,7 @@ describe.skipIf(process.platform === 'win32')(
       originalExecve = stubProcessExecve();
       vi.stubEnv('QWEN_SERVE_NO_PERSISTENT_REGISTRATION', '1');
       tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-update-ws-int-'));
+      vi.stubEnv('QWEN_RUNTIME_DIR', path.join(tmpDir, 'runtime'));
       launcher = path.join(tmpDir, 'cli-entry.js');
       await writeFile(launcher, '');
     });
@@ -511,9 +574,11 @@ describe.skipIf(process.platform === 'win32')(
       const primary = path.join(tmpDir, 'primary');
       const removedSec = path.join(tmpDir, 'removed-sec');
       const deletedSec = path.join(tmpDir, 'deleted-sec');
+      const dynamicSec = path.join(tmpDir, 'dynamic-sec');
       await mkdir(primary);
       await mkdir(removedSec);
       await mkdir(deletedSec);
+      await mkdir(dynamicSec);
 
       const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
 
@@ -554,6 +619,23 @@ describe.skipIf(process.platform === 'win32')(
         canonicalDeleted,
       ]);
 
+      // A dynamically registered workspace must not be promoted to a startup
+      // workspace across an update restart.
+      const dynamicRes = await fetch(`${handle.url}/workspaces`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cwd: fs.realpathSync.native(dynamicSec),
+          persist: false,
+        }),
+      });
+      expect(dynamicRes.status).toBe(201);
+      expect(handle.getStartupWorkspaces?.()).toEqual([
+        canonicalPrimary,
+        canonicalRemoved,
+        canonicalDeleted,
+      ]);
+
       // 1. Remove `removedSec` via API and delete its directory from disk.
       const delRes = await fetch(
         `${handle.url}/workspaces/${encodeURIComponent(canonicalRemoved)}`,
@@ -583,10 +665,14 @@ describe.skipIf(process.platform === 'win32')(
       const [, execArgs] = execve.mock.calls[0] as [string, string[]];
       expect(extractWorkspaceArgs(execArgs)).toEqual([canonicalPrimary]);
 
-      const logged = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
-      expect(logged).toContain('dropping unavailable secondary --workspace');
-      expect(logged).toContain('deleted-sec');
-      expect(logged).not.toContain('removed-sec');
+      const dropLines = stderr.mock.calls
+        .flatMap(([chunk]) => String(chunk).split('\n'))
+        .filter((line) =>
+          line.includes('dropping unavailable secondary --workspace'),
+        );
+      expect(dropLines).toHaveLength(1);
+      expect(dropLines[0]).toContain('deleted-sec');
+      expect(dropLines[0]).not.toContain('removed-sec');
     });
 
     it('keeps the live daemon listening if the primary workspace disappears before update restart', async () => {
@@ -625,6 +711,52 @@ describe.skipIf(process.platform === 'win32')(
       expect(capturedRestarter.fn).toBeTypeOf('function');
       await expect(capturedRestarter.fn!(launcher)).rejects.toThrow(
         'directory does not exist',
+      );
+      expect(execve).not.toHaveBeenCalled();
+      expect(handle.server.listening).toBe(true);
+      expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+    });
+
+    it('keeps the live daemon listening if a secondary workspace resolves to the reserved Conversations root before update restart', async () => {
+      const primary = path.join(tmpDir, 'primary');
+      const secondary = path.join(tmpDir, 'secondary');
+      const conversations = path.join(tmpDir, 'conversations');
+      await mkdir(primary);
+      await mkdir(secondary);
+      await mkdir(conversations);
+      await chmod(conversations, 0o700);
+
+      handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: [primary, secondary],
+          conversationsDir: conversations,
+          serveWebShell: false,
+        },
+        {
+          preheatBridge: false,
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+          updateRestartArgv: [
+            'serve',
+            '--workspace',
+            primary,
+            '--workspace',
+            secondary,
+            '--port',
+            '0',
+          ],
+        },
+      );
+      await handle.runtimeReady;
+
+      await rm(secondary, { recursive: true, force: true });
+      await symlink(conversations, secondary);
+
+      expect(capturedRestarter.fn).toBeTypeOf('function');
+      await expect(capturedRestarter.fn!(launcher)).rejects.toThrow(
+        'is reserved for Conversations',
       );
       expect(execve).not.toHaveBeenCalled();
       expect(handle.server.listening).toBe(true);
