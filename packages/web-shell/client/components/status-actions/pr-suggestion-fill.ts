@@ -15,12 +15,16 @@ export interface PrSuggestionFillRecord {
   readonly sessionId?: string;
   readonly workspaceCwd?: string;
   readonly prUrl?: string;
+  readonly prHeadSha?: string;
 }
 
 export interface PrSuggestionHandledTarget {
   readonly owner: string;
   readonly key: string;
   readonly kind: PrSuggestionKind;
+  readonly sessionId?: string;
+  readonly prUrl?: string;
+  readonly prHeadSha?: string;
 }
 
 export interface PrSuggestionFillScope {
@@ -110,7 +114,7 @@ function isStoredPrSuggestionFillRecord(
   ) {
     return false;
   }
-  return ['sessionId', 'workspaceCwd', 'prUrl'].every((field) => {
+  return ['sessionId', 'workspaceCwd', 'prUrl', 'prHeadSha'].every((field) => {
     const entry = record[field];
     return entry === undefined || typeof entry === 'string';
   });
@@ -384,6 +388,13 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
         owner: record.owner,
         key: record.key,
         kind: record.kind,
+        ...(record.sessionId !== undefined
+          ? { sessionId: record.sessionId }
+          : {}),
+        ...(record.prUrl !== undefined ? { prUrl: record.prUrl } : {}),
+        ...(record.prHeadSha !== undefined
+          ? { prHeadSha: record.prHeadSha }
+          : {}),
       };
       let committed = false;
       return () => {

@@ -704,6 +704,7 @@ function computePrSuggestions({
                 sessionId: session.sessionId,
                 workspaceCwd: session.workspaceCwd,
                 prUrl: target.url,
+                prHeadSha: attention.headSha,
               };
               return options.fillRecord
                 ? options.fillRecord(record)
@@ -787,6 +788,16 @@ export function usePrSuggestions(
   };
   const syncContextRef = useRef(syncContext);
   syncContextRef.current = syncContext;
+  const sessionCacheRef = useRef(new Map<string, DaemonSessionSummary>());
+  useEffect(() => {
+    if (!currentSession) return;
+    sessionCacheRef.current.delete(currentSession.sessionId);
+    sessionCacheRef.current.set(currentSession.sessionId, currentSession);
+    if (sessionCacheRef.current.size > 16) {
+      const oldest = sessionCacheRef.current.keys().next().value;
+      if (oldest !== undefined) sessionCacheRef.current.delete(oldest);
+    }
+  }, [currentSession]);
 
   const syncEventInboxForPr = useCallback(
     (
@@ -825,22 +836,35 @@ export function usePrSuggestions(
 
   useEffect(() => {
     if (!fillTracker) return;
-    return fillTracker.subscribeHandled(({ owner, key, kind }) => {
+    return fillTracker.subscribeHandled((target) => {
+      const { owner, key, kind } = target;
       markHandled(owner, key, kind);
       if (kind === 'analyze') return;
-      // Admission can arrive after the prompt has hidden the suggestion bar.
+      // Match the submitted session, PR and head captured at fill time rather
+      // than volatile suggestion keys that change when the bar hides.
       const current = syncContextRef.current;
-      if (!current.session) return;
+      const sessionId = target.sessionId ?? current.session?.sessionId;
+      const targetSession =
+        sessionId === current.session?.sessionId
+          ? current.session
+          : sessionId
+            ? sessionCacheRef.current.get(sessionId)
+            : undefined;
+      if (!targetSession) return;
+      if (target.prUrl && target.prHeadSha) {
+        syncEventInboxForPr(targetSession, target.prUrl, target.prHeadSha);
+        return;
+      }
       for (const candidate of prSuggestionCandidates(
-        current.session,
+        targetSession,
         current.watch,
         current.barPendingOwners,
       )) {
-        if (candidate.owner === owner && candidate.key === key) {
+        if (candidate.owner === owner) {
           syncEventInboxForPr(
-            current.session,
+            targetSession,
             candidate.target.url,
-            candidate.attention.headSha,
+            target.prHeadSha ?? candidate.attention.headSha,
           );
           return;
         }

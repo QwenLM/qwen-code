@@ -384,10 +384,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     const resolvedPr = inbox.resolvedPrAttention?.();
     if (resolvedPr && resolvedPr.size > 0 && inbox.durable?.() !== false) {
       try {
-        const liveIds = new Set(inbox.current().map((e) => e.id));
+        const liveIds = inbox.hasEventRow
+          ? undefined
+          : new Set(inbox.current().map((e) => e.id));
+        const isLiveRow = (id: string) =>
+          inbox.hasEventRow ? inbox.hasEventRow(id) : liveIds!.has(id);
         const confirmed = new Map<string, string>();
         for (const [id, version] of resolvedPr) {
-          if (!liveIds.has(id)) confirmed.set(id, version);
+          if (!isLiveRow(id)) confirmed.set(id, version);
         }
         const livePrKeys = new Set<string>();
         if (inbox.livePrAttention) {
@@ -416,6 +420,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           livePrKeys,
         );
         for (const c of settled) clearCooldown?.(c.correlationKey);
+        if (inbox.forgetResolvedPrAttention) {
+          const referenced = store.openEventIds();
+          const staleIds: string[] = [];
+          for (const id of resolvedPr.keys()) {
+            if (!isLiveRow(id) && !referenced.has(id)) staleIds.push(id);
+          }
+          if (staleIds.length > 0) inbox.forgetResolvedPrAttention(staleIds);
+        }
       } catch {
         // Keep scheduling loop moving; the next wake re-checks remaining rows.
       }

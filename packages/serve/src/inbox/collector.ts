@@ -371,6 +371,9 @@ export function startInbox(
     refs: () => events.refs(),
     closedIds: () => events.closedIds(),
     resolvedPrAttention: () => events.resolvedPrAttention(),
+    forgetResolvedPrAttention: (ids: readonly string[]) =>
+      events.forgetResolvedPrAttention(ids),
+    hasEventRow: (id: string) => events.hasRow(id),
     livePrAttention: () =>
       events.livePrAttention().filter((p) => {
         const runtime = registry.getByWorkspaceId(p.workspaceId);

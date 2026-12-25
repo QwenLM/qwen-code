@@ -224,6 +224,16 @@ function manualNotice(row: Entry) {
     reason === 'pr_merged_cleanup'
   );
 }
+function autoCancelHold(row: Entry) {
+  return (
+    !['pending', 'analyzing', 'awaiting_user', 'deferred', 'ready'].includes(
+      row.case.state,
+    ) ||
+    unresolved(row) ||
+    manualNotice(row) ||
+    row.review
+  );
+}
 function correlation(input: z.infer<typeof signal>) {
   const s = input.source;
   return JSON.stringify(
@@ -598,14 +608,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     canAutoCancel(caseId: string): boolean {
       const row = rows.get(caseId);
       return (
-        !!row &&
-        deps.visible(row.case.workspaceId) &&
-        ['pending', 'analyzing', 'awaiting_user', 'deferred', 'ready'].includes(
-          row.case.state,
-        ) &&
-        !unresolved(row) &&
-        !manualNotice(row) &&
-        !row.review
+        !!row && deps.visible(row.case.workspaceId) && !autoCancelHold(row)
       );
     },
     journal(caseId: string) {
@@ -1060,6 +1063,15 @@ export function createInboxCaseStore(deps: Dependencies) {
       clearPlan(row);
       return save(row, 'pending', 'retry');
     },
+    openEventIds() {
+      const ids = new Set<string>();
+      for (const row of rows.values()) {
+        if (!terminal(row.case.state)) {
+          for (const ref of row.case.eventRefs) ids.add(ref.id);
+        }
+      }
+      return ids;
+    },
     resolveByEventRefs(
       resolved: ReadonlyMap<string, string>,
       reason: string,
@@ -1070,18 +1082,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const settled: InboxCase[] = [];
       for (const original of rows.values()) {
         const c = original.case;
-        if (
-          livePrKeys?.has(c.correlationKey) ||
-          ![
-            'pending',
-            'analyzing',
-            'awaiting_user',
-            'deferred',
-            'ready',
-          ].includes(c.state) ||
-          unresolved(original) ||
-          manualNotice(original)
-        )
+        if (livePrKeys?.has(c.correlationKey) || autoCancelHold(original))
           continue;
         if (
           c.eventRefs.length === 0 ||

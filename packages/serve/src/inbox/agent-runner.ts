@@ -63,6 +63,8 @@ export interface InboxRunnerOptions {
     refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
     closedIds?: () => readonly string[];
     resolvedPrAttention?: () => ReadonlyMap<string, string>;
+    forgetResolvedPrAttention?: (ids: readonly string[]) => void;
+    hasEventRow?: (id: string) => boolean;
     livePrAttention?: () => ReadonlyArray<{
       workspaceId: string;
       correlationKey: string;

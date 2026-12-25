@@ -421,6 +421,8 @@ describe('createPrSuggestionFillTracker', () => {
       owner: OWNER,
       key: 'key-1',
       kind: 'ci',
+      sessionId: 's1',
+      prUrl: PR_URL,
     });
     // Clearing draft manually before typing an unrelated message prevents false handled marking.
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
@@ -447,7 +449,31 @@ describe('createPrSuggestionFillTracker', () => {
       owner: OWNER,
       key: 'key-1',
       kind: 'analyze',
+      sessionId: 's1',
+      prUrl: PR_URL,
     });
+  });
+
+  it('carries prHeadSha through localStorage restore into handled notifications', () => {
+    const record = { ...fixCiRecord, prHeadSha: 'a'.repeat(40) };
+    const first = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('');
+    expect(first.fill(fake.editor, record)).toBe(true);
+
+    const reloaded = createPrSuggestionFillTracker();
+    const listener = vi.fn();
+    reloaded.subscribeHandled(listener);
+    reloaded.prepareSubmit(record.prompt, {
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+    })?.();
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 's1',
+        prUrl: PR_URL,
+        prHeadSha: 'a'.repeat(40),
+      }),
+    );
   });
 });
 

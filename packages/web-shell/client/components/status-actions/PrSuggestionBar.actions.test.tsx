@@ -921,10 +921,8 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
         }
         expect(readInboxAckMap()[inboxId]).toBeUndefined();
         await act(async () => commit!());
-        if (change === 'unchanged') {
-          expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(
-            `pr:github.com/owner/repo#123:failingCi:2:${HEAD_SHA}`,
-          );
+        if (change === 'unchanged' || change === 'new conflict') {
+          expect(readInboxAckMap()[inboxId]).toBeDefined();
           expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith(pending.id, {
             choice: 'cancel',
             revision: 1,

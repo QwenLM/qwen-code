@@ -937,3 +937,54 @@ it('resolveByEventRefs keeps a case open while a live pr_attention for the same 
   );
   expect(settled.map((item) => item.id)).toEqual([c.id]);
 });
+
+it('shares the review hold between canAutoCancel and resolveByEventRefs and tracks open event ids', () => {
+  const head = 'a'.repeat(40);
+  writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        failureReviewHead: head,
+        case: {
+          id: 'case-review-hold',
+          correlationKey: JSON.stringify(['w', 'pr', 'github.com/org/repo', 7]),
+          workspaceId: 'w',
+          eventRefs: [{ id: 'ci', version: '1' }],
+          policyIds: [],
+          state: 'pending',
+          title: 'PR',
+          summary: 'failed',
+          revision: 4,
+          attempts: 1,
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        seen: [{ id: 'ci', version: '1' }],
+        history: [],
+        feedback: [],
+        intents: [
+          {
+            key: 'k1',
+            decisionId: 'd1',
+            action: 'dispatch_playbook',
+            head,
+            failure: { id: 'f1', sessionId: 's', terminal: 'error' },
+          },
+        ],
+        review: true,
+      },
+    ]),
+    { mode: 0o600 },
+  );
+  store = open();
+  expect(store.canAutoCancel('case-review-hold')).toBe(false);
+  expect(
+    store.resolveByEventRefs(new Map([['ci', '1']]), 'pr_attention_resolved'),
+  ).toEqual([]);
+  expect(store.get('case-review-hold').case.state).toBe('pending');
+  expect([...store.openEventIds()]).toEqual(['ci']);
+  expect(
+    store.decide('case-review-hold', { revision: 4, choice: 'cancel' }).state,
+  ).toBe('cancelled');
+  expect(store.openEventIds().size).toBe(0);
+});

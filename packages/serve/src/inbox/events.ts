@@ -115,8 +115,16 @@ export class InboxEvents {
     return [...this.closed];
   }
 
+  hasRow(id: string): boolean {
+    return this.rows.has(id);
+  }
+
   resolvedPrAttention(): ReadonlyMap<string, string> {
     return new Map(this.resolvedPr);
+  }
+
+  forgetResolvedPrAttention(ids: readonly string[]): void {
+    for (const id of ids) this.resolvedPr.delete(id);
   }
 
   livePrAttention(): Array<{
