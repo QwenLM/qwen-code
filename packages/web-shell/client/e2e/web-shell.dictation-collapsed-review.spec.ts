@@ -217,18 +217,25 @@ test('a selected file tag alone requires editing before send @smoke', async ({
   await expect(tag).toContainText('notes.md');
 });
 
-test('a command prefix in a stopped final requires review without Send @smoke', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice, finalize } = await openSession(page, baseURL);
-  await start(true);
-  await voice('pill').tap();
-  await finalize('!pwd');
-  await expect(voice('review-text')).toHaveText('!pwd');
-  await expect(voice('review-send')).toHaveCount(0);
-  await expect(voice('discard')).toBeVisible();
-});
+for (const command of ['!pwd', '！pwd', '　！pwd']) {
+  test(`a stopped ${JSON.stringify(command)} final requires review without Send @smoke`, async ({
+    page,
+    baseURL,
+  }) => {
+    const { start, voice, finalize, submissions } = await openSession(
+      page,
+      baseURL,
+    );
+    await start(true);
+    await voice('pill').tap();
+    await finalize(command);
+    await expect(voice('review-text')).toHaveText(command.trimStart());
+    await expect(voice('review-send')).toHaveCount(0);
+    await expect(voice('edit')).toBeVisible();
+    await expect(voice('discard')).toBeVisible();
+    expect(submissions).toEqual([]);
+  });
+}
 
 for (const stage of ['finalization', 'review']) {
   test(`a session switch during collapsed ${stage} isolates the transcript @smoke`, async ({
