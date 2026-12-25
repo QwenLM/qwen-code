@@ -23153,8 +23153,6 @@ export function App({
           retry: opts?.retry,
           overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           managedMode: managedModeRef.current,
-          shellCommandEnabled,
-          shellMode: metadata?.shellMode === true,
           text: promptText,
           draftText: metadata?.draftText,
           draftTags: metadata?.draftTags,

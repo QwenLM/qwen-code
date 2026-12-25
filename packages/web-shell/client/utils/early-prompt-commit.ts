@@ -35,8 +35,6 @@ export function createEarlyPromptCommit(params: {
   retry?: boolean;
   overloadPaused?: boolean;
   managedMode?: boolean;
-  shellCommandEnabled?: boolean;
-  shellMode?: boolean;
   text: string;
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
@@ -52,10 +50,6 @@ export function createEarlyPromptCommit(params: {
   onRestored?: () => void;
 }): EarlyPromptCommit {
   const trimmed = params.text.trimStart();
-  const isShellCommand =
-    params.shellCommandEnabled !== false &&
-    startsWithShellBang(trimmed) &&
-    (params.shellMode === true || !/[\r\n]/.test(trimmed));
   const committed =
     params.startedWithoutSession &&
     !params.deferred &&
@@ -65,7 +59,7 @@ export function createEarlyPromptCommit(params: {
     !params.overloadPaused &&
     !params.managedMode &&
     !trimmed.startsWith('/') &&
-    !isShellCommand;
+    !startsWithShellBang(trimmed);
   if (committed) {
     markPastedImagesSubmitted(params.images);
     params.commit?.();
