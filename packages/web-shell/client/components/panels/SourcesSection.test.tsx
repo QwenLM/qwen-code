@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import type { DaemonSessionActions } from '../../daemon/session/types';
+import type { SettingsScope } from '../../utils/navigationUrl';
 import { I18nProvider } from '../../i18n';
 import { SourcesSection, type SourcesState } from './SourcesSection';
 import {
@@ -221,16 +222,29 @@ describe('delegated sessions in Sources', () => {
     expect(openLocal).not.toHaveBeenCalled();
   });
 
+  type PreparedSourceLoad = Awaited<
+    ReturnType<DaemonSessionActions['prepareSessionLoad']>
+  >;
+
   function renderPreparedLocal(
     prepareSessionLoad: DaemonSessionActions['prepareSessionLoad'],
   ) {
     const openSession = vi.fn();
     const reportError = vi.fn();
     const sessionOpenInvocationRef = { current: 0 };
-    function LocalSource({ page }: { page: string }) {
+    function LocalSource({
+      page,
+      category,
+      scope,
+    }: {
+      page: 'chat' | 'settings';
+      category?: string;
+      scope?: SettingsScope;
+    }) {
       const resolve = useSessionSourceNavigation({
         parentSessionId: 'parent',
-        view: [page, null, false, undefined],
+        view: ['chat', page === 'settings' ? page : null, false, undefined],
+        settingsView: [category, scope],
         context: {
           owner: { isCurrent: () => true },
           connectionRef: { current: { workspaceCwd: '/parent' } },
@@ -255,8 +269,16 @@ describe('delegated sessions in Sources', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
-    const renderView = (page: string) =>
-      act(() => root!.render(<LocalSource page={page} />));
+    const renderView = (
+      page: 'chat' | 'settings',
+      category?: string,
+      scope?: SettingsScope,
+    ) =>
+      act(() =>
+        root!.render(
+          <LocalSource page={page} category={category} scope={scope} />,
+        ),
+      );
     renderView('chat');
     return {
       button: container.querySelector('button')!,
@@ -351,6 +373,63 @@ describe('delegated sessions in Sources', () => {
     expect(discard).toHaveBeenCalledOnce();
     expect(openSession).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['Advanced', 'workspace'],
+    ['Model', 'user'],
+  ] as const)(
+    'discards a load after switching Settings to %s (%s)',
+    async (category, scope) => {
+      const load = Promise.withResolvers<PreparedSourceLoad>();
+      const { button, openSession, renderView } = renderPreparedLocal(
+        () => load.promise,
+      );
+      renderView('settings', 'Model', 'workspace');
+      act(() => button.click());
+      renderView('settings', category, scope);
+
+      const session = { sessionId: local.sessionId } as DaemonSessionClient;
+      const discard = vi.fn(async () => {});
+      await act(async () => load.resolve({ session, discard }));
+      expect(discard).toHaveBeenCalledOnce();
+      expect(openSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { nextView: 'chat', loads: 2, opens: 1 },
+    { nextView: 'settings', loads: 1, opens: 0 },
+  ] as const)(
+    'handles a click during release when the next view is $nextView',
+    async ({ nextView, loads, opens }) => {
+      const load = Promise.withResolvers<PreparedSourceLoad>();
+      const release = Promise.withResolvers<void>();
+      const discard = vi.fn(() => release.promise);
+      const session = { sessionId: local.sessionId } as DaemonSessionClient;
+      const prepare = vi
+        .fn<DaemonSessionActions['prepareSessionLoad']>()
+        .mockReturnValueOnce(load.promise)
+        .mockResolvedValueOnce({ session, discard });
+      const { button, openSession, renderView } = renderPreparedLocal(prepare);
+      act(() => button.click());
+      renderView('settings');
+      renderView('chat');
+      await act(async () => load.resolve({ session, discard }));
+      expect(discard).toHaveBeenCalledOnce();
+
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(openSession).not.toHaveBeenCalled();
+      renderView(nextView);
+      await act(async () => release.resolve());
+      expect(prepare).toHaveBeenCalledTimes(loads);
+      expect(openSession).toHaveBeenCalledTimes(opens);
+      expect(discard).toHaveBeenCalledOnce();
+    },
+  );
 
   it('honors workspace locks and delegates external access to the host while the parent is current', () => {
     const open = vi.fn();

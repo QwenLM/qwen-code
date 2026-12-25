@@ -9,6 +9,7 @@ import type {
   DaemonSessionActions,
 } from '../../daemon/session/types';
 import type { useOpenRemoteSession } from '../../hooks/use-open-remote-session';
+import type { SettingsScope } from '../../utils/navigationUrl';
 
 export type SessionLocator = Extract<
   SessionSource['locator'],
@@ -95,6 +96,7 @@ export function sessionSourceNavigation(
 export function useSessionSourceNavigation({
   parentSessionId,
   view: [mainView, activePanel, managedMode, routeRevision],
+  settingsView,
   context: { owner, connectionRef, workspaceCapabilitiesRef },
   prepareSessionLoad,
   openSession,
@@ -113,6 +115,7 @@ export function useSessionSourceNavigation({
     managedMode: boolean,
     routeRevision: number | undefined,
   ];
+  settingsView: readonly [string | undefined, SettingsScope | undefined];
   context: SessionSourceContext;
   prepareSessionLoad: DaemonSessionActions['prepareSessionLoad'];
   openSession: (
@@ -129,15 +132,24 @@ export function useSessionSourceNavigation({
   isKnownLiveWorkspaceCwd: (cwd: string) => boolean;
   reportError: (error: unknown, fallback: string) => void;
 }) {
-  const pending = useRef(new Set<string>());
+  const pending = useRef(new Map<string, 'loading' | Promise<void>>());
   const latest = useRef<{ key: string; isCurrent(): boolean } | undefined>(
     undefined,
   );
+  const [settingsCategory, settingsScope] =
+    activePanel === 'settings' ? settingsView : [];
   useLayoutEffect(
     () => () => {
       latest.current = undefined;
     },
-    [mainView, activePanel, managedMode, routeRevision],
+    [
+      mainView,
+      activePanel,
+      managedMode,
+      routeRevision,
+      settingsCategory,
+      settingsScope,
+    ],
   );
 
   return useMemo(
@@ -153,7 +165,7 @@ export function useSessionSourceNavigation({
             workspaceCwd,
             sessionId,
           ]);
-          latest.current = {
+          const request = {
             key,
             isCurrent: () =>
               sessionOpenInvocationRef.current === invocation &&
@@ -161,8 +173,14 @@ export function useSessionSourceNavigation({
                 lockedWorkspaceCwdRef.current === workspaceCwd) &&
               isAvailable(),
           };
-          if (pending.current.has(key)) return;
-          pending.current.add(key);
+          latest.current = request;
+          const previous = pending.current.get(key);
+          if (previous === 'loading') return;
+          if (previous) {
+            await previous;
+            if (latest.current !== request || !request.isCurrent()) return;
+          }
+          pending.current.set(key, 'loading');
           const isCurrent = () =>
             latest.current?.key === key && latest.current.isCurrent();
           let prepared:
@@ -179,8 +197,15 @@ export function useSessionSourceNavigation({
           } catch (error) {
             if (isCurrent()) reportError(error, 'Failed to open session');
           } finally {
-            await prepared?.discard();
-            pending.current.delete(key);
+            if (prepared) {
+              const release = prepared.discard().finally(() => {
+                pending.current.delete(key);
+              });
+              pending.current.set(key, release);
+              await release;
+            } else {
+              pending.current.delete(key);
+            }
           }
         },
         openRemote,
