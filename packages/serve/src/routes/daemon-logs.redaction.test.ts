@@ -793,6 +793,18 @@ describe('daemon log redaction escape boundaries', () => {
       'Zq9NonPreservedKeySecret',
     );
     expect(nonPreservedJsonSiblingFixture).not.toContain('"x":"Bearer');
+    const quotedAuthHeaderSpacedSlotFixtures = redactDaemonLogText(
+      [
+        String.raw`{"authorization": OAuth status= "Zq9QuotedAuthSlotSecret"`,
+        String.raw`{"x_authorization": OAuth status= "Zq9QuotedAuthXSlotSecret"`,
+      ].join('\n'),
+    );
+    expect(quotedAuthHeaderSpacedSlotFixtures).not.toContain(
+      'Zq9QuotedAuthSlotSecret',
+    );
+    expect(quotedAuthHeaderSpacedSlotFixtures).not.toContain(
+      'Zq9QuotedAuthXSlotSecret',
+    );
     const escapedWhitespaceSpaceFixtures = redactDaemonLogText(
       [
         String.raw`error="{\"msg\":\"authorization: OAuth o\"}" Bearer\t \t\"Zq9SpaceBetweenBearerSecret\" tail`,
@@ -907,13 +919,14 @@ describe('daemon log redaction escape boundaries', () => {
     expect(apostropheTrailingFields).not.toContain('gluedSingleSecret2');
     expect(apostropheTrailingFields).not.toContain('gluedTrailingSecret');
     expect(apostropheTrailingFields).toContain('status=200');
-    const manyEscapedAuth =
-      'authorization: Bearer ' + String.raw`\"perfAuthSecret\" `.repeat(20000);
-    const perfStart = performance.now();
-    const manyEscapedOut = redactDaemonLogText(manyEscapedAuth);
-    const perfMs = performance.now() - perfStart;
+    const manyEscapedOut = expectLinearRedaction(
+      (repeat) =>
+        'authorization: Bearer ' +
+        String.raw`\"perfAuthSecret\" `.repeat(repeat),
+      5000,
+      20000,
+    );
     expect(manyEscapedOut).not.toContain('perfAuthSecret');
-    expect(perfMs).toBeLessThan(500);
     const proseApostropheUnknownScheme = redactDaemonLogText(
       [
         String.raw`it's authorization: OAuth realm=it's oauthTailSecret status=200`,
@@ -1002,32 +1015,36 @@ describe('daemon log redaction escape boundaries', () => {
     for (let index = 1; index <= 4; index += 1) {
       expect(mixedProseKinds).not.toContain(`mixedTailSecret${index}`);
     }
-    const repeatedUnknownSchemeLine =
-      String.raw`note="authorization: Negotiate aB" `.repeat(20000);
-    const unknownSchemePerfStart = performance.now();
-    redactDaemonLogText(repeatedUnknownSchemeLine);
-    expect(performance.now() - unknownSchemePerfStart).toBeLessThan(500);
-    const repeatedApostropheLine =
-      String.raw`it's authorization: Negotiate aB `.repeat(20000);
-    const apostrophePerfStart = performance.now();
-    redactDaemonLogText(repeatedApostropheLine);
-    expect(performance.now() - apostrophePerfStart).toBeLessThan(500);
-    const repeatedProseOpenerUnsafeTail =
-      "x ' " +
-      'k="v" '.repeat(20000) +
-      '!! msg="authorization: OAuth unsafeTailQuadraticSecret" status=200';
-    const unsafeTailPerfStart = performance.now();
-    const unsafeTailOut = redactDaemonLogText(repeatedProseOpenerUnsafeTail);
-    expect(performance.now() - unsafeTailPerfStart).toBeLessThan(500);
+    expectLinearRedaction(
+      (repeat) =>
+        String.raw`note="authorization: Negotiate aB" `.repeat(repeat),
+      5000,
+      20000,
+    );
+    expectLinearRedaction(
+      (repeat) => String.raw`it's authorization: Negotiate aB `.repeat(repeat),
+      5000,
+      20000,
+    );
+    const unsafeTailOut = expectLinearRedaction(
+      (repeat) =>
+        "x ' " +
+        'k="v" '.repeat(repeat) +
+        '!! msg="authorization: OAuth unsafeTailQuadraticSecret" status=200',
+      5000,
+      20000,
+    );
     expect(unsafeTailOut).not.toContain('unsafeTailQuadraticSecret');
-    const cookieOppositeQuoteRun =
-      'msg="' +
-      'Cookie: a=1 status=200 '.repeat(6000) +
-      "'".repeat(60000) +
-      ' status=200';
-    const cookieOppositePerfStart = performance.now();
-    const cookieOppositeOut = redactDaemonLogText(cookieOppositeQuoteRun);
-    expect(performance.now() - cookieOppositePerfStart).toBeLessThan(500);
+    expect(unsafeTailOut).toContain('status=200');
+    const cookieOppositeOut = expectLinearRedaction(
+      (repeat) =>
+        'msg="' +
+        'Cookie: a=1 status=200 '.repeat(repeat) +
+        "'".repeat(repeat * 10) +
+        ' status=200',
+      1500,
+      6000,
+    );
     expect(cookieOppositeOut).toContain('status=200');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
