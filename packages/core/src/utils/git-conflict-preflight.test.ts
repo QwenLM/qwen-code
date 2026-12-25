@@ -323,7 +323,7 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
-  it('neutralizes merge drivers whose names contain = or are empty', async () => {
+  it('neutralizes merge drivers whose names contain =, are empty, or contain line separators', async () => {
     if (process.platform === 'win32') return;
     const repo = initRepo('main');
     writeAndCommit(
@@ -331,19 +331,30 @@ describe('preflightMergeConflicts (real git repositories)', () => {
       {
         'eq.txt': 'base\n',
         'empty.txt': 'base\n',
-        '.gitattributes': 'eq.txt merge=a=b\nempty.txt merge=\n',
+        'line.txt': 'base\n',
+        '.gitattributes':
+          'eq.txt merge=a=b\nempty.txt merge=\nline.txt merge=a\u2028b\n',
       },
       'base',
     );
     git(repo, 'checkout', '-b', 'feat/conflict');
-    writeAndCommit(repo, { 'eq.txt': 'feat\n', 'empty.txt': 'feat\n' }, 'feat');
+    writeAndCommit(
+      repo,
+      { 'eq.txt': 'feat\n', 'empty.txt': 'feat\n', 'line.txt': 'feat\n' },
+      'feat',
+    );
     git(repo, 'checkout', 'main');
-    writeAndCommit(repo, { 'eq.txt': 'main\n', 'empty.txt': 'main\n' }, 'main');
+    writeAndCommit(
+      repo,
+      { 'eq.txt': 'main\n', 'empty.txt': 'main\n', 'line.txt': 'main\n' },
+      'main',
+    );
     git(repo, 'checkout', 'feat/conflict');
 
     const markerDir = mkTempDir('git-conflict-driver-marker-');
     const eqMarker = path.join(markerDir, 'eq');
     const emptyMarker = path.join(markerDir, 'empty');
+    const lineMarker = path.join(markerDir, 'line');
     git(
       repo,
       'config',
@@ -355,6 +366,12 @@ describe('preflightMergeConflicts (real git repositories)', () => {
       'config',
       'merge..driver',
       `sh -c 'printf empty > "${emptyMarker}"; exit 1'`,
+    );
+    git(
+      repo,
+      'config',
+      'merge.a\u2028b.driver',
+      `sh -c 'printf line > "${lineMarker}"; exit 1'`,
     );
 
     expect(() =>
@@ -371,19 +388,77 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     ).toThrow();
     expect(fs.existsSync(eqMarker)).toBe(true);
     expect(fs.existsSync(emptyMarker)).toBe(true);
+    expect(fs.existsSync(lineMarker)).toBe(true);
     fs.rmSync(eqMarker, { force: true });
     fs.rmSync(emptyMarker, { force: true });
+    fs.rmSync(lineMarker, { force: true });
 
     const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
     expect(result).toMatchObject({
       status: 'conflicting',
       baseRef: 'main',
-      conflictedFiles: ['empty.txt', 'eq.txt'],
-      totalConflictedFiles: 2,
+      conflictedFiles: ['empty.txt', 'eq.txt', 'line.txt'],
+      totalConflictedFiles: 3,
       truncated: false,
     });
     expect(fs.existsSync(eqMarker)).toBe(false);
     expect(fs.existsSync(emptyMarker)).toBe(false);
+    expect(fs.existsSync(lineMarker)).toBe(false);
+  });
+
+  it('fails closed for merge driver keys that are not valid UTF-8', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initRepo('main');
+    const badName = Buffer.from([0x61, 0xff, 0x62]);
+    fs.writeFileSync(path.join(repo, 'victim.txt'), 'base\n');
+    fs.writeFileSync(
+      path.join(repo, '.gitattributes'),
+      Buffer.concat([
+        Buffer.from('victim.txt merge='),
+        badName,
+        Buffer.from('\n'),
+      ]),
+    );
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-m', 'base');
+    git(repo, 'checkout', '-b', 'feat/conflict');
+    writeAndCommit(repo, { 'victim.txt': 'feat\n' }, 'feat');
+    git(repo, 'checkout', 'main');
+    writeAndCommit(repo, { 'victim.txt': 'main\n' }, 'main');
+    git(repo, 'checkout', 'feat/conflict');
+
+    const markerDir = mkTempDir('git-conflict-driver-marker-');
+    const marker = path.join(markerDir, 'ran');
+    fs.appendFileSync(
+      path.join(repo, '.git', 'config'),
+      Buffer.concat([
+        Buffer.from('\n[merge "a'),
+        badName,
+        Buffer.from('"]\n\tdriver = '),
+        Buffer.from(`sh -c 'printf ran > "${marker}"; exit 1'`),
+        Buffer.from('\n'),
+      ]),
+    );
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'error' });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('fails closed when the merge driver override budget is exceeded', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'victim.txt': 'base\n' }, 'base');
+    fs.appendFileSync(
+      path.join(repo, '.git', 'config'),
+      Array.from(
+        { length: 129 },
+        (_, index) => `[merge "d${index}"]\n\tdriver = false\n`,
+      ).join(''),
+    );
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'error' });
   });
 
   it('disables merge.renormalize so filter drivers cannot execute during merge-tree', async () => {

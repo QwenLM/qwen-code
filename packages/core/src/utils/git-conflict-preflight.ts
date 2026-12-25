@@ -269,6 +269,91 @@ async function runGit(
 
 const MAX_MERGE_CONFIG_OVERRIDES = 128;
 
+async function readMergeConfigKeysRaw(
+  context: GitContext,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<
+  | { kind: 'ok'; stdout: Buffer }
+  | { kind: 'timeout' | 'aborted' | 'no_matches' | 'error' }
+> {
+  if (signal?.aborted) return { kind: 'aborted' };
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) return { kind: 'timeout' };
+  try {
+    const result = (await execFileAsync(
+      'git',
+      [
+        '--no-optional-locks',
+        ...NO_EXEC_CONFIG,
+        'config',
+        '--null',
+        '--name-only',
+        '--get-regexp',
+        '^merge\\.',
+      ],
+      {
+        cwd: context.cwd,
+        encoding: 'buffer',
+        maxBuffer: GIT_MAX_BUFFER,
+        timeout: remainingMs,
+        signal,
+        env: context.env,
+        windowsHide: true,
+      },
+    )) as unknown as { stdout: Buffer };
+    return { kind: 'ok', stdout: result.stdout };
+  } catch (error) {
+    const err = error as {
+      code?: unknown;
+      name?: unknown;
+      killed?: unknown;
+      signal?: unknown;
+    };
+    if (
+      signal?.aborted ||
+      err.code === 'ABORT_ERR' ||
+      err.name === 'AbortError'
+    ) {
+      return { kind: 'aborted' };
+    }
+    if (
+      err.code === 'ETIMEDOUT' ||
+      (err.killed === true &&
+        (err.signal === 'SIGTERM' || err.signal === 'SIGKILL'))
+    ) {
+      return { kind: 'timeout' };
+    }
+    if (err.code === 1) return { kind: 'no_matches' };
+    return { kind: 'error' };
+  }
+}
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isMergeDriverKeyBytes(rawKey: Buffer): boolean {
+  const prefix = Buffer.from('merge.');
+  const suffix = Buffer.from('.driver');
+  if (rawKey.length < prefix.length + suffix.length) return false;
+  const asciiLower = (byte: number) =>
+    byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (asciiLower(rawKey[i]!) !== prefix[i]!) return false;
+  }
+  for (let i = 0; i < suffix.length; i += 1) {
+    if (asciiLower(rawKey[rawKey.length - suffix.length + i]!) !== suffix[i]!) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function collectMergeSafetyEnv(
   context: GitContext,
   deadlineMs: number,
@@ -277,23 +362,35 @@ async function collectMergeSafetyEnv(
   | { kind: 'ok'; env: NodeJS.ProcessEnv }
   | { kind: 'timeout' | 'aborted' | 'error' }
 > {
-  const res = await runGit(
-    context,
-    ['config', '--null', '--name-only', '--get-regexp', '^merge\\.'],
-    deadlineMs,
-    signal,
-  );
+  const res = await readMergeConfigKeysRaw(context, deadlineMs, signal);
   if (res.kind === 'timeout' || res.kind === 'aborted') {
     return { kind: res.kind };
   }
+  if (res.kind === 'error') {
+    return { kind: 'error' };
+  }
   const keys = new Set<string>();
   if (res.kind === 'ok') {
-    for (const rawKey of res.stdout.split('\0')) {
-      if (!rawKey) continue;
-      if (/^merge\..*\.driver$/i.test(rawKey)) keys.add(rawKey);
+    const rawKeys: Buffer[] = [];
+    let start = 0;
+    for (let i = 0; i < res.stdout.length; i += 1) {
+      if (res.stdout[i] === 0) {
+        rawKeys.push(res.stdout.subarray(start, i));
+        start = i + 1;
+      }
     }
-  } else if (!(res.kind === 'exit' && res.code === 1)) {
-    return { kind: 'error' };
+    if (start < res.stdout.length) rawKeys.push(res.stdout.subarray(start));
+    for (const rawKey of rawKeys) {
+      if (!isMergeDriverKeyBytes(rawKey)) continue;
+      const decoded = rawKey.toString('utf8');
+      if (
+        !Buffer.from(decoded, 'utf8').equals(rawKey) ||
+        hasAsciiControlChar(decoded)
+      ) {
+        return { kind: 'error' };
+      }
+      keys.add(decoded);
+    }
   }
   // Custom merge drivers are user code; preflight must not execute them.
   // `-c key=value` splits at the first `=`, so override all keys through

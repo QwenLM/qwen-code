@@ -1226,11 +1226,7 @@ export function usePrSuggestions(
 
   useEffect(() => {
     const pending = pendingDispatchRef.current;
-    if (!pending) return;
-    if (!options) {
-      pendingWasBlockedRef.current = true;
-      return;
-    }
+    if (!pending || !options) return;
     if (
       activeSessionId !== pending.sessionId ||
       activeWorkspaceCwd !== pending.workspaceCwd
@@ -1247,23 +1243,27 @@ export function usePrSuggestions(
       options.submitBlocked
     ) {
       pendingWasBlockedRef.current = true;
+      if (pendingRetryTimerRef.current !== undefined) {
+        clearTimeout(pendingRetryTimerRef.current);
+        pendingRetryTimerRef.current = undefined;
+      }
       return;
     }
     const observationKey = pendingObservationKey(session);
-    if (pendingAttemptedVersionRef.current === pendingDispatchVersion) {
-      const observationChanged =
-        pendingObservationKeyRef.current !== null &&
-        pendingObservationKeyRef.current !== observationKey;
-      if (!pendingWasBlockedRef.current && !observationChanged) {
-        pendingObservationKeyRef.current = observationKey;
-        return;
-      }
+    const observationChanged =
+      pendingObservationKeyRef.current !== null &&
+      pendingObservationKeyRef.current !== observationKey;
+    const blockedTransition = pendingWasBlockedRef.current;
+    if (blockedTransition || observationChanged) {
       if (pendingRetryTimerRef.current !== undefined) {
         clearTimeout(pendingRetryTimerRef.current);
         pendingRetryTimerRef.current = undefined;
       }
       pendingDispatchAttemptsRef.current = 0;
       pendingAttemptedVersionRef.current = -1;
+    } else if (pendingAttemptedVersionRef.current === pendingDispatchVersion) {
+      pendingObservationKeyRef.current = observationKey;
+      return;
     }
     pendingWasBlockedRef.current = false;
     pendingObservationKeyRef.current = observationKey;
