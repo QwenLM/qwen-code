@@ -19,6 +19,7 @@ import {
 import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
+  DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
@@ -56,6 +57,11 @@ import {
   type PrLinkOpener,
 } from '../pr-panel/pr-link';
 import { openableSessionPrs } from '../SessionPrBadge';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+import {
+  syncSessionPrHandledInEventInbox,
+  type InboxPrSyncClient,
+} from '../event-inbox/event-inbox-pr-sync';
 import { statusLifetime } from './actions';
 import {
   buildPrBarDirectActions,
@@ -92,6 +98,11 @@ export interface PrSuggestionOptions {
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
   directActionsHost?: PrBarDirectActionsHostContext;
+  inboxSyncClient?: InboxPrSyncClient;
+  inboxSyncWorkspaces?: readonly Pick<
+    DaemonWorkspaceCapability,
+    'id' | 'cwd'
+  >[];
   actionTemplates?: unknown;
   onSaveTemplate?: (
     templateKey: string,
@@ -231,6 +242,10 @@ interface ComputePrSuggestionsParams {
   watchErrors: WatchErrorMap;
   onInspect?: (button: HTMLButtonElement) => void;
   markHandled: (owner: string, key: string, kind: PrSuggestionKind) => void;
+  onSyncEventInbox: (
+    targetSession: DaemonSessionSummary,
+    prUrl?: string,
+  ) => void;
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
@@ -248,6 +263,7 @@ function computePrSuggestions({
   watchErrors,
   onInspect,
   markHandled,
+  onSyncEventInbox,
   setBarPendingOwners,
   setWatchErrors,
   barPendingOwnersRef,
@@ -468,6 +484,9 @@ function computePrSuggestions({
             if (!action) return false;
             return submit(edited ?? action.prompt, () => {
               markHandled(owner, key, action.kind);
+              if (action.kind !== 'analyze') {
+                onSyncEventInbox(session, target.url);
+              }
               clear();
             });
           }}
@@ -497,6 +516,8 @@ function computePrSuggestions({
             sessionWorkspaceCwd: session.workspaceCwd,
             text,
             host: options.directActionsHost,
+            onDirectActionSucceeded: (handledPr) =>
+              onSyncEventInbox(session, handledPr.url),
           });
 
       const hasFixableAction = activeKinds.some(
@@ -562,6 +583,7 @@ function computePrSuggestions({
                     if (prKey && !outcome.alreadyInFlight) {
                       watch.markLocallyStarted?.(prKey);
                     }
+                    onSyncEventInbox(session, target.url);
                     return undefined;
                   }
                   recordError(outcome.error ?? text.bar.watchFailed);
@@ -574,6 +596,7 @@ function computePrSuggestions({
                   surfaceFailure: true,
                 });
                 if (prKey) watch.markLocallyStarted?.(prKey);
+                onSyncEventInbox(session, target.url);
                 return undefined;
               } catch (error: unknown) {
                 recordError(
@@ -659,6 +682,7 @@ function computePrSuggestions({
                 return next;
               });
               dismissPrSuggestion(owner, key);
+              onSyncEventInbox(session, target.url);
             }}
             sessionId={session.sessionId}
             workspaceCwd={session.workspaceCwd}
@@ -674,6 +698,31 @@ function computePrSuggestions({
   }
 
   return { barResult, detailsResult, barDetailsResult, suppressedPrNumbers };
+}
+
+function parseSuggestionOwner(owner: string): {
+  workspaceCwd: string;
+  sessionId: string;
+  prUrl: string;
+} | null {
+  try {
+    const parsed = JSON.parse(owner) as unknown;
+    if (
+      Array.isArray(parsed) &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string' &&
+      typeof parsed[2] === 'string'
+    ) {
+      return {
+        workspaceCwd: parsed[0],
+        sessionId: parsed[1],
+        prUrl: parsed[2],
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function usePrSuggestions(
@@ -693,6 +742,33 @@ export function usePrSuggestions(
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const hookOpenPrLink = usePrLinkOpener();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const inboxSyncClient = options?.inboxSyncClient ?? workspaceRuntime?.client;
+  const inboxSyncWorkspaces =
+    options?.inboxSyncWorkspaces ?? workspaceRuntime?.capabilities?.workspaces;
+  const syncContextRef = useRef({
+    session,
+    client: inboxSyncClient,
+    workspaces: inboxSyncWorkspaces,
+  });
+  syncContextRef.current = {
+    session,
+    client: inboxSyncClient,
+    workspaces: inboxSyncWorkspaces,
+  };
+
+  const syncEventInboxForPr = useCallback(
+    (targetSession: DaemonSessionSummary, prUrl?: string) => {
+      const current = syncContextRef.current;
+      void syncSessionPrHandledInEventInbox({
+        session: targetSession,
+        prUrl,
+        client: current.client,
+        workspaces: current.workspaces,
+      });
+    },
+    [],
+  );
 
   const markHandled = useCallback(
     (owner: string, key: string, kind: PrSuggestionKind) => {
@@ -713,8 +789,20 @@ export function usePrSuggestions(
     if (!fillTracker) return;
     return fillTracker.subscribeHandled(({ owner, key, kind }) => {
       markHandled(owner, key, kind);
+      if (kind === 'analyze') return;
+      const parsedOwner = parseSuggestionOwner(owner);
+      const activeSession = syncContextRef.current.session;
+      if (
+        !parsedOwner ||
+        !activeSession ||
+        parsedOwner.sessionId !== activeSession.sessionId ||
+        parsedOwner.workspaceCwd !== (activeSession.workspaceCwd ?? '')
+      ) {
+        return;
+      }
+      syncEventInboxForPr(activeSession, parsedOwner.prUrl);
     });
-  }, [fillTracker, markHandled]);
+  }, [fillTracker, markHandled, syncEventInboxForPr]);
 
   useSyncExternalStore(
     subscribePrAttentionAck,
@@ -763,6 +851,7 @@ export function usePrSuggestions(
           watchErrors,
           onInspect,
           markHandled,
+          onSyncEventInbox: syncEventInboxForPr,
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,

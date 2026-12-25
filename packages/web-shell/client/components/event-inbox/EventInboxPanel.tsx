@@ -106,6 +106,7 @@ import {
   formatEventDetailChip,
   formatEventHeadline,
 } from './event-inbox-presentation';
+import { cancelMatchingInboxAgentPrCases } from './event-inbox-pr-sync';
 import {
   EventInboxSidePane,
   type SidePaneLiveSessionReport,
@@ -142,7 +143,10 @@ import {
 } from './event-inbox-attention';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
-import { summarizeAutofixPrWatches } from '../../utils/autofixPrWatches';
+import {
+  normalizePrUrlKey,
+  summarizeAutofixPrWatches,
+} from '../../utils/autofixPrWatches';
 import {
   InboxParent,
   InboxPrCounts,
@@ -918,8 +922,33 @@ export function EventInboxPanel({
       const ackedIds = Object.keys(ackPatch);
       if (ackedIds.length === 0) return;
 
+      const ackedIdSet = new Set(ackedIds);
+      const syncedPrKeys = new Set<string>();
+      for (const item of itemsToAck) {
+        if (
+          !ackedIdSet.has(item.id) ||
+          !item.ackable ||
+          (item.kind !== 'pr_attention' && item.kind !== 'pr_ready_to_merge') ||
+          !item.card?.prSummary?.prUrl
+        ) {
+          continue;
+        }
+        const normalizedPr =
+          normalizePrUrlKey(item.card.prSummary.prUrl) ??
+          item.card.prSummary.prUrl.toLowerCase();
+        const dedupeKey = `${item.card.workspaceCwd}\0${normalizedPr}`;
+        if (syncedPrKeys.has(dedupeKey)) continue;
+        syncedPrKeys.add(dedupeKey);
+        void cancelMatchingInboxAgentPrCases({
+          client: workspace.client,
+          workspaceCwd: item.card.workspaceCwd,
+          prUrl: item.card.prSummary.prUrl,
+          workspaces: registeredWorkspaces,
+        });
+      }
+
       const { advanced, nextSelectionId } = resolveNextSelection(
-        new Set(ackedIds),
+        ackedIdSet,
         advanceSelected,
       );
       if (advanced) {
@@ -943,12 +972,14 @@ export function EventInboxPanel({
     },
     [
       mark,
+      registeredWorkspaces,
       resolveNextSelection,
       rollbackAck,
       selectEventById,
       selectedEventId,
       showUndoToast,
       t,
+      workspace.client,
     ],
   );
 

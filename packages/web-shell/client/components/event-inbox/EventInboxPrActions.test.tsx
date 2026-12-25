@@ -387,4 +387,41 @@ describe('inbox PR owner and freshness', () => {
       unmount();
     }
   });
+
+  it('calls onHandled after Fix PR and Triple-Fix dispatch succeed and not when send fails', async () => {
+    sendPrompt.mockReset();
+    const onHandled = vi.fn();
+    const props = scenario([pr]);
+    sendPrompt.mockRejectedValueOnce(new Error('network down'));
+    const { unmount } = render(
+      <I18nProvider language="en">
+        <EventInboxPrActions {...props} onHandled={onHandled} />
+      </I18nProvider>,
+    );
+    try {
+      fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-send'));
+      });
+      expect(onHandled).not.toHaveBeenCalled();
+
+      sendPrompt.mockResolvedValueOnce(undefined);
+      fireEvent.click(screen.getByTestId('event-inbox-pr-fix'));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-send'));
+      });
+      expect(onHandled).toHaveBeenCalledTimes(1);
+      expect(onHandled).toHaveBeenCalledWith(props.item);
+
+      sendPrompt.mockResolvedValueOnce(undefined);
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
+      });
+      expect(onHandled).toHaveBeenCalledTimes(2);
+      expect(onHandled).toHaveBeenLastCalledWith(props.item);
+    } finally {
+      unmount();
+    }
+  });
 });

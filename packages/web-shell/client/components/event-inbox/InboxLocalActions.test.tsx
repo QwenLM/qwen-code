@@ -12,9 +12,11 @@ import {
   type SessionCard,
 } from '../overview/overview-model';
 import {
+  ACK_STORAGE_KEY,
   createInitialEventInboxEngineState,
   readInboxAckMap,
   reconcileEventInbox,
+  writeInboxAckMap,
   type EventInboxAckMap,
 } from './event-inbox-model';
 import { matchesInboxBinding } from './InboxBindingFilter';
@@ -191,4 +193,40 @@ it('rollbackAck only removes still-live members of the original patch, never a l
   update(latest);
   expect(result.current.engineState.activeItems).toHaveLength(2);
   expect(readInboxAckMap()).toEqual({});
+});
+
+it('syncs mounted useInboxLocalActions immediately when acks change externally or via storage event', () => {
+  const { result } = renderHook(() => useInboxLocalActions());
+  expect(result.current.ackMap).toEqual({});
+
+  act(() => {
+    writeInboxAckMap({
+      '/repo\0s1\0pr_attention': {
+        fingerprint: 'pr:github.com/o/r#42:failingCi:1',
+        ackedAt: 100,
+      },
+    });
+  });
+  expect(result.current.ackMap['/repo\0s1\0pr_attention']).toEqual({
+    fingerprint: 'pr:github.com/o/r#42:failingCi:1',
+    ackedAt: 100,
+  });
+
+  // Simulate another browser tab updating ACK_STORAGE_KEY directly.
+  window.localStorage.setItem(
+    ACK_STORAGE_KEY,
+    JSON.stringify({
+      '/repo\0s2\0pr_attention': {
+        fingerprint: 'pr:github.com/o/r#99:failingCi:2',
+        ackedAt: 200,
+      },
+    }),
+  );
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: ACK_STORAGE_KEY }));
+  });
+  expect(result.current.ackMap['/repo\0s2\0pr_attention']).toEqual({
+    fingerprint: 'pr:github.com/o/r#99:failingCi:2',
+    ackedAt: 200,
+  });
 });

@@ -71,6 +71,7 @@ export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
   private readonly closed = new Set<string>();
+  private readonly resolvedPr = new Map<string, string>();
   readonly restored: boolean;
   revision = 0;
 
@@ -101,6 +102,19 @@ export class InboxEvents {
 
   closedIds(): string[] {
     return [...this.closed];
+  }
+
+  resolvedPrAttention(): ReadonlyMap<string, string> {
+    return new Map(this.resolvedPr);
+  }
+
+  private markResolvedPrAttention(id: string, version: string): void {
+    this.resolvedPr.delete(id);
+    if (this.resolvedPr.size >= limit) {
+      const oldest = this.resolvedPr.keys().next().value;
+      if (oldest !== undefined) this.resolvedPr.delete(oldest);
+    }
+    this.resolvedPr.set(id, version);
   }
 
   current(visible: ReadonlySet<string>): InboxEvent[] {
@@ -309,6 +323,9 @@ export class InboxEvents {
       const fields = { workspaceId, sessionId, pr: number };
       if (source === 'review' || state === 'closed') {
         const had = this.rows.has(id);
+        if (previous?.kind === 'pr_attention') {
+          this.markResolvedPrAttention(id, previous.version);
+        }
         this.remove(id);
         if (!this.closed.has(id)) {
           if (this.closed.size >= limit)
@@ -319,8 +336,10 @@ export class InboxEvents {
         continue;
       }
       if (this.closed.delete(id)) this.revision++;
-      if (state === 'merged') this.put(id, 'pr_merged_cleanup', number, fields);
-      else if (state === 'open' && a) {
+      if (state === 'merged') {
+        this.resolvedPr.delete(id);
+        this.put(id, 'pr_merged_cleanup', number, fields);
+      } else if (state === 'open' && a) {
         const threads = a.unresolvedReviewThreads ?? 0;
         const fresh =
           a.commentsObservedAt &&
@@ -332,6 +351,7 @@ export class InboxEvents {
           threads > 0 ||
           a.mergeStateStatus === 'behind'
         ) {
+          this.resolvedPr.delete(id);
           this.put(
             id,
             'pr_attention',
@@ -354,10 +374,15 @@ export class InboxEvents {
           a.reviewDecision !== 'review_required' &&
           (a.mergeStateStatus === 'clean' || a.mergeStateStatus === 'has_hooks')
         ) {
+          this.resolvedPr.delete(id);
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
         } else {
-          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge')
+          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge') {
+            if (previous?.kind === 'pr_attention') {
+              this.markResolvedPrAttention(id, previous.version);
+            }
             this.remove(id);
+          }
           continue;
         }
       } else continue;

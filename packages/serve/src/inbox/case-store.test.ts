@@ -729,3 +729,91 @@ it('snapshots the proposal dispatch context into the reserved intent', () => {
     title: 'PR',
   });
 });
+
+it('resolves waiting cases matching latest eventRef while preserving running, unresolved, newer, and hidden cases', () => {
+  const waiting = store.ingest(signal).case;
+  const analyzed = store.analyze(waiting.id, waiting.revision);
+  const awaiting = store.propose(
+    waiting.id,
+    analyzed.revision,
+    {
+      action: 'dispatch_playbook',
+      playbookId: 'fix_ci',
+      targetSessionId: 's',
+      settingsRevision: 1,
+      reason: 'ci',
+      expectedOutcome: 'green',
+    },
+    [],
+    'assist',
+  );
+  expect(awaiting.state).toBe('awaiting_user');
+
+  // Case with an unresolved reserved intent must not be externally resolved.
+  const activeSignal = {
+    ...signal,
+    event: { id: 'e-active', version: 'v-active' },
+    source: { repository: 'github.com/org/other', pr: 9 },
+  };
+  const active = store.ingest(activeSignal).case;
+  const activeA = store.analyze(active.id, active.revision);
+  const activeReady = store.propose(
+    active.id,
+    activeA.revision,
+    {
+      action: 'dispatch_playbook',
+      playbookId: 'fix_ci',
+      targetSessionId: 's2',
+      settingsRevision: 1,
+      reason: 'ci',
+      expectedOutcome: 'green',
+    },
+    [],
+    'automatic',
+  );
+  store.reserve(
+    active.id,
+    activeReady.revision,
+    activeReady.decision!.id,
+    's2',
+  );
+
+  // Case that already moved to a newer event version must not match the old version.
+  const movedSignal = {
+    ...signal,
+    event: { id: 'e-moved', version: 'v1' },
+    source: { repository: 'github.com/org/moved', pr: 11 },
+  };
+  const moved = store.ingest(movedSignal).case;
+  store.ingest({
+    ...movedSignal,
+    event: { id: 'e-moved', version: 'v2' },
+  });
+
+  const resolved = new Map<string, string>([
+    [signal.event.id, signal.event.version],
+    [activeSignal.event.id, activeSignal.event.version],
+    ['e-moved', 'v1'],
+  ]);
+  const settled = store.resolveByEventRefs(resolved, 'pr_attention_resolved');
+  expect(settled.map((item) => item.id)).toEqual([waiting.id]);
+  expect(settled[0]?.state).toBe('completed');
+  expect(store.get(waiting.id).history.at(-1)).toMatchObject({
+    state: 'completed',
+    reason: 'pr_attention_resolved',
+  });
+  expect(store.journal(waiting.id).feedback).toEqual([]);
+  expect(store.get(active.id).case.state).toBe('dispatching');
+  expect(store.get(moved.id).case.state).toBe('pending');
+
+  // Re-persisted store preserves completed state and allows a new version to open fresh.
+  store = open();
+  expect(store.get(waiting.id).case.state).toBe('completed');
+  const next = store.ingest({
+    ...signal,
+    event: { id: signal.event.id, version: 'v-next' },
+  });
+  expect(next.accepted).toBe(true);
+  expect(next.case.id).not.toBe(waiting.id);
+  expect(next.case.state).toBe('pending');
+});

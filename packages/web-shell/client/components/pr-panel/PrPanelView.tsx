@@ -65,6 +65,8 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { SubmitPrReviewDialog } from '../dialogs/SubmitPrReviewDialog';
+import { syncWorkspacePrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
 import {
@@ -414,6 +416,23 @@ export function PrPanelView({
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
   const [linkCopied, flashLinkCopied] = useCopiedFlash();
+
+  const syncPrHandledInEventInbox = useCallback(
+    (includeMergeReady = false) => {
+      const cachedSessions = client
+        ? getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd)
+        : undefined;
+      void syncWorkspacePrHandledInEventInbox({
+        sessions: cachedSessions,
+        workspaceCwd,
+        prUrl,
+        includeMergeReady,
+        client,
+        workspaces: capabilities?.workspaces,
+      });
+    },
+    [capabilities?.workspaces, client, prUrl, workspaceCwd],
+  );
 
   const decisionSupported =
     capabilities?.features?.includes(
@@ -1349,6 +1368,7 @@ export function PrPanelView({
         { expectedHeadSha },
         selector,
       );
+      syncPrHandledInEventInbox();
       return t('prDecision.actions.branchUpdated');
     });
   };
@@ -1434,6 +1454,7 @@ export function PrPanelView({
           }),
         };
       }
+      syncPrHandledInEventInbox();
       return `${t('prDecision.actions.rerunQueued', { count: res.rerunRunIds.length })}${extraMsg}`;
     });
   };
@@ -1894,6 +1915,7 @@ export function PrPanelView({
                       decision?.reviewDecision === 'changes_requested'
                     }
                     compact
+                    onStarted={() => syncPrHandledInEventInbox()}
                   />
                 )}
               </div>
@@ -2272,7 +2294,13 @@ export function PrPanelView({
           headMismatch={effectiveHeadMismatch}
           panelHeadSha={decisionHeadSha}
           onReloadHead={handleRefreshAll}
-          onActionCompleted={(outcome) =>
+          onActionCompleted={(outcome) => {
+            if (
+              outcome.action === 'merged' ||
+              outcome.action === 'auto_merge_enabled'
+            ) {
+              syncPrHandledInEventInbox(true);
+            }
             handleAfterMutation(
               t(
                 outcome.action === 'merged'
@@ -2281,8 +2309,8 @@ export function PrPanelView({
                     ? 'prDecision.actions.autoMergeEnabled'
                     : 'prDecision.actions.autoMergeDisabled',
               ),
-            )
-          }
+            );
+          }}
         />
       )}
 
@@ -2292,13 +2320,14 @@ export function PrPanelView({
           onOpenChange={setDismissDialogOpen}
           pr={dialogPr}
           prActions={dismissHandlers}
-          onDismissed={(outcome) =>
+          onDismissed={(outcome) => {
+            syncPrHandledInEventInbox();
             handleAfterMutation(
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,
               }),
-            )
-          }
+            );
+          }}
         />
       )}
     </div>

@@ -62,6 +62,7 @@ export interface InboxRunnerOptions {
     fingerprint?: (id: string) => string | undefined;
     refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
     closedIds?: () => readonly string[];
+    resolvedPrAttention?: () => ReadonlyMap<string, string>;
     restored?: boolean;
     durable?: () => boolean;
   };

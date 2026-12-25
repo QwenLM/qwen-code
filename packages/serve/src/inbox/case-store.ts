@@ -1038,6 +1038,36 @@ export function createInboxCaseStore(deps: Dependencies) {
       clearPlan(row);
       return save(row, 'pending', 'retry');
     },
+    resolveByEventRefs(resolved: ReadonlyMap<string, string>, reason: string) {
+      if (resolved.size === 0) return [] as InboxCase[];
+      const next = new Map(rows);
+      const settled: InboxCase[] = [];
+      for (const original of rows.values()) {
+        const c = original.case;
+        if (
+          !deps.visible(c.workspaceId) ||
+          !['pending', 'awaiting_user', 'deferred', 'ready'].includes(
+            c.state,
+          ) ||
+          unresolved(original)
+        )
+          continue;
+        const latest = c.eventRefs.at(-1);
+        if (!latest || resolved.get(latest.id) !== latest.version) continue;
+        const validated = transition(
+          structuredClone(original),
+          'completed',
+          reason,
+          c.decision?.id,
+        );
+        next.set(validated.case.id, validated);
+        settled.push(structuredClone(validated.case));
+      }
+      if (settled.length === 0) return settled;
+      writeRows(next);
+      for (const [id, row] of next) rows.set(id, row);
+      return settled;
+    },
   };
 }
 export type InboxCaseStore = ReturnType<typeof createInboxCaseStore>;

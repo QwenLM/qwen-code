@@ -319,6 +319,7 @@ export function startInbox(
     fingerprint: (id: string) => events.fingerprintOf(id),
     refs: () => events.refs(),
     closedIds: () => events.closedIds(),
+    resolvedPrAttention: () => events.resolvedPrAttention(),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,

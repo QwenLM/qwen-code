@@ -116,10 +116,12 @@ export function EventInboxPrActions({
   narrow,
   prOwner,
   onPrChange,
+  onHandled,
 }: InboxPrProps & {
   card: SessionCard;
   item: EventInboxItem;
   narrow: boolean;
+  onHandled?: (item: EventInboxItem) => void;
 }) {
   const { t } = useI18n();
   const { connection, actions, promptStatus } = useSession();
@@ -301,6 +303,7 @@ export function EventInboxPrActions({
     setError(undefined);
     try {
       await actions.sendPrompt(prompt);
+      onHandled?.(item);
     } catch (e) {
       setError(
         t('eventInbox.side.actionFailed', {
@@ -326,7 +329,9 @@ export function EventInboxPrActions({
         setSessionModel,
         sendPrompt: (text) => actions.sendPrompt(text),
       });
-      if (!result.ok && activeTargetRef.current === expectedKey) {
+      if (result.ok) {
+        onHandled?.(item);
+      } else if (activeTargetRef.current === expectedKey) {
         setError(t('eventInbox.side.actionFailed', { error: result.error }));
       }
     } finally {

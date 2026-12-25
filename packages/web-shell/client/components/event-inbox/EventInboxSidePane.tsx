@@ -370,6 +370,7 @@ export function EventInboxSidePane({
                   card={card}
                   prOwner={actionBusy || isResolved ? undefined : prOwner}
                   onPrChange={onPrChange}
+                  onHandled={onAck}
                   narrow={narrow}
                 />,
                 prSlot,

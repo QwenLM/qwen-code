@@ -18,6 +18,11 @@ import { WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
+import {
+  makeEventInboxId,
+  readInboxAckMap,
+  writeInboxAckMap,
+} from '../event-inbox/event-inbox-model';
 import type { AutofixPrContextValue } from '../autofixPr/AutofixPrContext';
 import { SESSION_PR_ACTIONS_FEATURE } from '../sidebar/session-pr-actions';
 import { SESSION_PR_REFRESH_FEATURE } from '../sidebar/session-pr-refresh';
@@ -34,6 +39,7 @@ afterEach(() => {
   vi.useRealTimers();
   resetPrAttentionAckForTests();
   resetPrSuggestionDismissForTests();
+  writeInboxAckMap({});
 });
 
 const text = prMessages.en;
@@ -591,6 +597,199 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(filled.at(-1)).toContain(text.behind);
     } finally {
       stage.cleanup();
+    }
+  });
+
+  it('syncs Event Inbox ack when CI failure is handled via fix submit, rerun CI, PR Watch, or dismiss (and not on analyze)', async () => {
+    const ciPr = makePr(
+      { number: 123, url: 'https://github.com/owner/repo/pull/123' },
+      {
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'failing',
+        failingChecksTotal: 2,
+      },
+    );
+    const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
+    const expectedFp = `pr:github.com/owner/repo#123:failingCi:2:${HEAD_SHA}`;
+
+    // 1. Submitting a filled "analyze" prompt must NOT ack Event Inbox; submitting "ci" DOES.
+    const tracker = createPrSuggestionFillTracker();
+    const stage1 = mountStage();
+    try {
+      stage1.render(
+        <TailHarness
+          pr={ciPr}
+          portalRoot={stage1.portalRoot}
+          prFillTracker={tracker}
+        />,
+      );
+      const owner = JSON.stringify(['/repo', 's1', ciPr.url]);
+      const editor = {
+        getText: () => '',
+        insertText: vi.fn(),
+        isShellMode: () => false,
+      };
+      act(() => {
+        tracker.fill(editor, {
+          owner,
+          key: 'k-ci',
+          kind: 'analyze',
+          prUrl: ciPr.url,
+          workspaceCwd: '/repo',
+          sessionId: 's1',
+          prompt: 'Analyze CI',
+        });
+        tracker.prepareSubmit('Analyze CI', {
+          workspaceCwd: '/repo',
+          sessionId: 's1',
+        })?.();
+      });
+      expect(readInboxAckMap()[inboxId]).toBeUndefined();
+
+      // Buffered fill for a different session must not ack the active session.
+      act(() => {
+        tracker.fill(editor, {
+          owner: JSON.stringify(['/repo', 'other-session', ciPr.url]),
+          key: 'k-ci',
+          kind: 'ci',
+          prUrl: ciPr.url,
+          workspaceCwd: '/repo',
+          sessionId: 'other-session',
+          prompt: 'Fix CI',
+        });
+        tracker.prepareSubmit('Fix CI', {
+          workspaceCwd: '/repo',
+          sessionId: 'other-session',
+        })?.();
+      });
+      expect(readInboxAckMap()[inboxId]).toBeUndefined();
+
+      act(() => {
+        tracker.fill(editor, {
+          owner,
+          key: 'k-ci',
+          kind: 'ci',
+          prUrl: ciPr.url,
+          workspaceCwd: '/repo',
+          sessionId: 's1',
+          prompt: 'Fix CI',
+        });
+        tracker.prepareSubmit('Fix CI', {
+          workspaceCwd: '/repo',
+          sessionId: 's1',
+        })?.();
+      });
+      expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(expectedFp);
+    } finally {
+      stage1.cleanup();
+    }
+
+    // 2. Dismissing the CI suggestion bar syncs Event Inbox ack.
+    writeInboxAckMap({});
+    const stage2 = mountStage();
+    try {
+      stage2.render(<TailHarness pr={ciPr} portalRoot={stage2.portalRoot} />);
+      act(() => {
+        stage2.host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-dismiss]',
+          )!
+          .click();
+      });
+      expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(expectedFp);
+    } finally {
+      stage2.cleanup();
+    }
+
+    // 3. Rerunning failed CI directly syncs Event Inbox ack.
+    writeInboxAckMap({});
+    resetPrSuggestionDismissForTests();
+    const workspaceJsonRequest = vi.fn(async () => ({
+      headSha: HEAD_SHA,
+      rerunRunIds: ['901'],
+      skippedRunIds: [],
+      failedRuns: [],
+    }));
+    const prHost: StatusTailPrHost = {
+      workspaces: TRUSTED_WS,
+      workspaceCapabilities: { workspaceCwd: '/repo', workspaces: TRUSTED_WS },
+      features: [
+        SESSION_PR_ACTIONS_FEATURE,
+        SESSION_PR_REFRESH_FEATURE,
+        WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+      ],
+      client: {
+        workspaceJsonRequest,
+        workspaceByCwd: () =>
+          ({
+            refreshSessionPr: vi.fn(async () => ({ pr: ciPr })),
+          }) as unknown as ReturnType<DaemonClient['workspaceByCwd']>,
+      },
+      refreshWorkspace: vi.fn(),
+    };
+    const stage3 = mountStage();
+    try {
+      stage3.render(
+        <TailHarness
+          pr={ciPr}
+          portalRoot={stage3.portalRoot}
+          prHost={prHost}
+        />,
+      );
+      openDropdown(stage3.host);
+      await act(async () => {
+        stage3.portalRoot
+          .querySelector<HTMLElement>(
+            '[data-web-shell-pr-suggestion-menu-rerun-ci]',
+          )!
+          .click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(workspaceJsonRequest).toHaveBeenCalledOnce();
+      expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(expectedFp);
+    } finally {
+      stage3.cleanup();
+    }
+
+    // 4. Starting PR Watch from the suggestion bar syncs Event Inbox ack.
+    writeInboxAckMap({});
+    resetPrSuggestionDismissForTests();
+    const startInSession = vi.fn(async () => undefined);
+    const watch = {
+      loaded: true,
+      lists: new Map([
+        ['', { available: true as const, root: '/repo', watches: [] }],
+      ]),
+      watchIndex: new Map(),
+      error: null,
+      reload: vi.fn(),
+      canStartInWorkspace: () => true,
+      startInSession,
+      startInNewSession: vi.fn(async () => undefined),
+      openWatch: vi.fn(),
+      openPrLinks: vi.fn(),
+      markLocallyStarted: vi.fn(),
+    } as unknown as AutofixPrContextValue;
+    const stage4 = mountStage();
+    try {
+      stage4.render(
+        <TailHarness pr={ciPr} portalRoot={stage4.portalRoot} watch={watch} />,
+      );
+      await act(async () => {
+        stage4.host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-watch]',
+          )!
+          .click();
+        await Promise.resolve();
+      });
+      expect(startInSession).toHaveBeenCalledOnce();
+      expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(expectedFp);
+    } finally {
+      stage4.cleanup();
     }
   });
 });

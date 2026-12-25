@@ -468,4 +468,61 @@ describe('daemon sampling', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('tracks resolved pr_attention versions when CI clears or PR closes and clears on recurrence', () => {
+    const inbox = new InboxEvents();
+    inbox.prs('a', 's', [pr]);
+    const first = inbox.current(visible)[0]!;
+    expect(first.kind).toBe('pr_attention');
+    expect(inbox.resolvedPrAttention().size).toBe(0);
+
+    // Unfresh check refresh must not falsely clear or mark pr_attention resolved.
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          observedAt: '2026-01-01T00:05:00.000Z',
+          commentsObservedAt: '2026-01-01T00:01:00.000Z',
+          checks: 'pending',
+        },
+      },
+    ]);
+    expect(inbox.current(visible)).toHaveLength(1);
+    expect(inbox.resolvedPrAttention().size).toBe(0);
+
+    // Fresh non-failing observation removes pr_attention and records its version.
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          observedAt: '2026-01-01T00:06:00.000Z',
+          commentsObservedAt: '2026-01-01T00:06:00.000Z',
+          checks: 'pending',
+        },
+      },
+    ]);
+    expect(inbox.current(visible)).toEqual([]);
+    expect(inbox.resolvedPrAttention().get(first.id)).toBe(first.version);
+
+    // A later CI failure on the same PR clears the resolved marker and emits a new version.
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          observedAt: '2026-01-01T00:07:00.000Z',
+          headSha: 'new-head-sha',
+          checks: 'failing',
+        },
+      },
+    ]);
+    const second = inbox.current(visible)[0]!;
+    expect(second.kind).toBe('pr_attention');
+    expect(second.version).not.toBe(first.version);
+    expect(inbox.resolvedPrAttention().has(second.id)).toBe(false);
+
+    // Closing the PR while pr_attention is active records the closed version as resolved.
+    inbox.prs('a', 's', [{ ...pr, state: 'closed' }]);
+    expect(inbox.current(visible)).toEqual([]);
+    expect(inbox.resolvedPrAttention().get(second.id)).toBe(second.version);
+  });
 });

@@ -25,6 +25,13 @@ import {
   type SessionPrActionHandlers,
 } from './session-pr-actions';
 
+export type SessionPrCompletedAction =
+  | 'update_branch'
+  | 'dismiss_review'
+  | 'merged'
+  | 'auto_merge_enabled'
+  | 'auto_merge_disabled';
+
 export interface SessionPrRowActionsProps {
   sessionId: string;
   catalogPr: DaemonSessionPrInfo;
@@ -39,6 +46,7 @@ export interface SessionPrRowActionsProps {
     displayedPr: DaemonSessionPrInfo,
     updatedPr: DaemonSessionPrInfo,
   ) => void;
+  onPrActionCompleted?: (action: SessionPrCompletedAction) => void;
 }
 
 const FEEDBACK_KEEPALIVE_MS = 4_000;
@@ -60,6 +68,7 @@ export function useSessionPrRowActions({
   actionTabIndex,
   resetSignal = true,
   onPrUpdated,
+  onPrActionCompleted,
 }: SessionPrRowActionsProps): SessionPrRowActionsSlots {
   const { t } = useI18n();
   const conflictHintId = useId();
@@ -151,6 +160,7 @@ export function useSessionPrRowActions({
       if (result.pr) {
         onPrUpdated(catalogPr, pr, result.pr);
       }
+      onPrActionCompleted?.('update_branch');
       showFeedback({
         kind: 'success',
         text: t('sidebar.sessionPrUpdateBranchSucceeded'),
@@ -171,6 +181,7 @@ export function useSessionPrRowActions({
     catalogPr,
     clearFeedbackKeepAliveTimer,
     hasConflict,
+    onPrActionCompleted,
     onPrUpdated,
     pr,
     prActions,
@@ -424,6 +435,7 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
+            onPrActionCompleted?.('dismiss_review');
             showFeedback({
               kind: 'success',
               text: t('sidebar.sessionPrDismissReviewSucceeded', {
@@ -444,6 +456,7 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
+            onPrActionCompleted?.(action);
             showFeedback({
               kind: 'success',
               text:

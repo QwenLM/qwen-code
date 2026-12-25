@@ -60,6 +60,7 @@ function start(
     fingerprint?: (id: string) => string | undefined;
     refs?: () => ReadonlyArray<Pick<InboxEvent, 'id' | 'version'>>;
     closedIds?: () => readonly string[];
+    resolvedPrAttention?: () => ReadonlyMap<string, string>;
     restored?: boolean;
   },
 ) {
@@ -113,6 +114,9 @@ function start(
             fingerprint: capabilities.fingerprint ?? (() => undefined),
             refs: capabilities.refs ?? (() => events),
             closedIds: capabilities.closedIds ?? (() => []),
+            ...(capabilities.resolvedPrAttention
+              ? { resolvedPrAttention: capabilities.resolvedPrAttention }
+              : {}),
             restored: capabilities.restored ?? false,
           }
         : {}),
@@ -1020,4 +1024,83 @@ it('returns a failure-review case to retryable awaiting_user when evidence canno
     .send({ revision: held.revision, choice: 'retry' })
     .expect(200);
   expect(retried.body.state).toBe('pending');
+});
+
+it('auto-completes awaiting_user pr_attention when resolvedPrAttention clears and reopens on recurrence', async () => {
+  const prEv: InboxEvent = {
+    ...event('pr-ci'),
+    kind: 'pr_attention',
+    version: 'v1',
+    summary: 'Pull request needs attention #7',
+  };
+  const ref = { id: prEv.id, version: prEv.version };
+  const seeded = [
+    {
+      case: {
+        id: 'case-awaiting-ci',
+        correlationKey: JSON.stringify(['a', 'pr', 'github.com/o/r', 7]),
+        workspaceId: 'a',
+        eventRefs: [ref],
+        policyIds: [],
+        state: 'awaiting_user',
+        title: 'PR #7 CI',
+        summary: 'PR #7 CI',
+        decision: {
+          id: 'dec-ci-7',
+          caseRevision: 2,
+          action: 'dispatch_playbook',
+          playbookId: 'fix_ci',
+          targetSessionId: 's',
+          settingsRevision: 1,
+          reason: 'CI failed',
+          expectedOutcome: 'CI green',
+        },
+        revision: 2,
+        attempts: 1,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+      seen: [ref],
+      history: [{ at: 2, state: 'awaiting_user', reason: 'assist' }],
+      feedback: [],
+      intents: [],
+      review: false,
+    },
+  ];
+  writeFileSync(join(home, 'audit.cases'), JSON.stringify(seeded), {
+    mode: 0o600,
+  });
+  const resolved = new Map<string, string>();
+  const f = start(
+    {
+      resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
+      refresh: async () => true,
+    },
+    [],
+    { resolvedPrAttention: () => new Map(resolved) },
+  );
+  await f.enable();
+  expect((await f.get('/cases?state=awaiting_user')).body.items).toMatchObject([
+    { id: 'case-awaiting-ci', state: 'awaiting_user' },
+  ]);
+  resolved.set(prEv.id, prEv.version);
+  f.emit();
+  await vi.waitFor(async () =>
+    expect((await f.get('/cases?state=awaiting_user')).body.items).toEqual([]),
+  );
+  const done = await f.get('/cases/case-awaiting-ci').expect(200);
+  expect(done.body.case.state).toBe('completed');
+  expect(done.body.history.at(-1)).toMatchObject({
+    state: 'completed',
+    reason: 'pr_attention_resolved',
+  });
+  resolved.clear();
+  f.emit({ ...prEv, version: 'v2' });
+  await vi.waitFor(async () => {
+    const items = (await f.get('/cases')).body.items as Array<{
+      id: string;
+      state: string;
+    }>;
+    expect(items.some((c) => c.id !== 'case-awaiting-ci')).toBe(true);
+  });
 });

@@ -191,6 +191,7 @@ export function AutofixPrActionButton({
             surfaceFailure: true,
           });
           if (prKey) ctx.markLocallyStarted?.(prKey);
+          onStarted?.();
         },
       };
     } else {
@@ -208,12 +209,14 @@ export function AutofixPrActionButton({
                 workspaceCwd: surfaceCwd,
                 fallbackPrompt: resolved.prompt,
               })
-          : () =>
-              ctx.startInSession({
+          : async () => {
+              await ctx.startInSession({
                 prompt: resolved.prompt,
                 sessionId: targetSessionId,
                 workspaceCwd: surfaceCwd,
-              }),
+              });
+              onStarted?.();
+            },
       };
     }
   } else {
@@ -252,6 +255,7 @@ export function AutofixPrActionButton({
             surfaceFailure: true,
           });
           if (prKey) ctx.markLocallyStarted?.(prKey);
+          onStarted?.();
         },
       };
     } else {
@@ -284,12 +288,14 @@ export function AutofixPrActionButton({
                 fallbackPrompt: startPrompt,
                 sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
               })
-          : () =>
-              ctx.startInNewSession({
+          : async () => {
+              await ctx.startInNewSession({
                 prompt: startPrompt,
                 workspaceCwd: startCwd,
                 sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
-              }),
+              });
+              onStarted?.();
+            },
       };
     }
   }

@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import {
+  ACK_STORAGE_KEY,
   applyAckToEngineState,
   createInitialEventInboxEngineState,
+  INBOX_ACKS_CHANGED_EVENT,
   isEventAcked,
   pruneInboxAckMap,
   readInboxAckMap,
@@ -18,6 +20,23 @@ import {
   type EventInboxEngineState,
 } from './event-inbox-model';
 import type { EventInboxItem } from './event-inbox-types';
+
+function sameAckMap(
+  left: Readonly<EventInboxAckMap>,
+  right: Readonly<EventInboxAckMap>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (!b || a.fingerprint !== b.fingerprint || a.ackedAt !== b.ackedAt) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function restorableIds(
   state: EventInboxEngineState,
@@ -39,9 +58,30 @@ export function useInboxLocalActions() {
   current.current = { ackMap, engineState };
 
   const save = useCallback((map: EventInboxAckMap) => {
-    current.current.ackMap = map;
-    setAckMap(map);
-    writeInboxAckMap(map);
+    const pruned = pruneInboxAckMap(map);
+    current.current.ackMap = pruned;
+    setAckMap(pruned);
+    writeInboxAckMap(pruned);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncFromStore = () => {
+      const next = readInboxAckMap();
+      if (sameAckMap(current.current.ackMap, next)) return;
+      current.current.ackMap = next;
+      setAckMap(next);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== ACK_STORAGE_KEY) return;
+      syncFromStore();
+    };
+    window.addEventListener(INBOX_ACKS_CHANGED_EVENT, syncFromStore);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, syncFromStore);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const mark = useCallback(

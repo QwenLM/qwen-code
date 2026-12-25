@@ -62,6 +62,7 @@ import {
   type PrSuggestionFillHostHooks,
   type PrSuggestionFillTracker,
 } from './pr-suggestion-fill';
+import type { InboxPrSyncClient } from '../event-inbox/event-inbox-pr-sync';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
 export function usePrSuggestionFillHost(
@@ -85,13 +86,15 @@ export interface StatusTailPrHost extends HostSessionPrRefreshHost {
   expandCollapsed?: boolean;
   workspace?: {
     readonly client: Pick<DaemonClient, 'workspaceByCwd'> &
-      Partial<Pick<DaemonClient, 'workspaceJsonRequest'>>;
+      Partial<Pick<DaemonClient, 'workspaceJsonRequest'>> &
+      InboxPrSyncClient;
     readonly capabilities?: HostSessionPrRefreshHost['workspaceCapabilities'] & {
       readonly features?: readonly string[];
     };
   };
   client?: Pick<DaemonClient, 'workspaceByCwd'> &
-    Partial<Pick<DaemonClient, 'workspaceJsonRequest'>>;
+    Partial<Pick<DaemonClient, 'workspaceJsonRequest'>> &
+    InboxPrSyncClient;
   refreshWorkspace: (cwd: string) => Promise<void> | void;
   onRefreshed?: () => void;
   canSaveTemplate?: boolean;
@@ -423,6 +426,9 @@ export function useStatusTail(options: Options) {
                 : prHost?.openPrLink,
           onRefreshPr: effectiveOnRefreshPr,
           directActionsHost: effectiveDirectActionsHost,
+          inboxSyncClient: prHostClient,
+          inboxSyncWorkspaces:
+            prHostWorkspaces ?? prHostWorkspaceCapabilities?.workspaces,
           actionTemplates:
             options.prOptions.actionTemplates !== undefined
               ? options.prOptions.actionTemplates

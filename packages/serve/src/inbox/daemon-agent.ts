@@ -243,6 +243,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let clearCooldown: ((correlationKey: string) => void) | undefined;
   let retainRetry:
     | ((correlationKey: string, sessionId?: string) => void)
     | undefined;
@@ -257,6 +258,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       completedTurn: turns.completedTurn,
     });
     invalidate = evidence.invalidate;
+    clearCooldown = evidence.clearCooldown;
     restrictedRuntime = createInboxRestrictedRuntime({
       registry,
       stateDir,
@@ -349,6 +351,18 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     const { mode, revision } = execution.settings();
     if (authorization) await authorization.catch(() => undefined);
     if (mode === 'off' || closing()) return;
+    const resolvedPr = inbox.resolvedPrAttention?.();
+    if (resolvedPr && resolvedPr.size > 0) {
+      try {
+        const settled = store.resolveByEventRefs(
+          resolvedPr,
+          'pr_attention_resolved',
+        );
+        for (const c of settled) clearCooldown?.(c.correlationKey);
+      } catch {
+        // Keep scheduling loop moving; the next wake re-checks remaining rows.
+      }
+    }
     const cases = new Map(
       [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),
     );
