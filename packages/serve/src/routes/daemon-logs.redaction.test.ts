@@ -575,8 +575,8 @@ describe('daemon log redaction escape boundaries', () => {
     expect(r35Regressions).not.toContain('/foo');
     const cookieWhitespaceOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'prose words',
-      8000,
-      32000,
+      512000,
+      2048000,
     );
     expect(cookieWhitespaceOut).toContain('prose words');
     const paddedCookieFields = redactDaemonLogText(
@@ -852,20 +852,20 @@ describe('daemon log redaction escape boundaries', () => {
     );
     const cookieWhitespaceSemiOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'x=1; y=2',
-      32768,
-      131072,
+      524288,
+      2097152,
     );
     expect(cookieWhitespaceSemiOut).toContain('Cookie: [REDACTED]');
     const cookieWhitespaceSemiTabsOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + '\t'.repeat(repeat) + 'x=1; y=2',
-      32768,
-      131072,
+      524288,
+      2097152,
     );
     expect(cookieWhitespaceSemiTabsOut).toContain('Cookie: [REDACTED]');
     const cookieWhitespaceTabsOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + '\t'.repeat(repeat) + 'prose words',
-      8000,
-      32000,
+      512000,
+      2048000,
     );
     expect(cookieWhitespaceTabsOut).toContain('prose words');
     const boundaryGuardFixtures = redactDaemonLogText(
