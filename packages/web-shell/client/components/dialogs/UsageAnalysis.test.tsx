@@ -390,6 +390,57 @@ it('does not steal focus when a same-page refresh completes', async () => {
   expect(document.activeElement).toBe(team);
 });
 
+it('moves focus to Edit question after a successful keyboard submission', async () => {
+  setup(new Date().toISOString(), { usageStatus: 200 });
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '确认焦点' } });
+  act(() => field.focus());
+  fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
+  const edit = await screen.findByRole('button', { name: '编辑问题' });
+  await waitFor(() => expect(document.activeElement).toBe(edit));
+});
+
+it('returns focus to the editor after cancelling an analysis', async () => {
+  const state = makePage();
+  const original = state.page.request;
+  const pending = Promise.withResolvers<Response>();
+  state.page.request = vi.fn((path: string, init?: RequestInit) =>
+    init?.method === 'POST' ? pending.promise : original(path, init),
+  ) as typeof state.page.request;
+  render(
+    <I18nProvider language="zh-CN">
+      <UsageAnalysis id="usage" page={state.page} />
+    </I18nProvider>,
+  );
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: '取消后继续编辑' } });
+  fireEvent.click(screen.getByText('生成分析'));
+  const cancel = await screen.findByRole('button', { name: '取消' });
+  act(() => cancel.focus());
+  fireEvent.click(cancel);
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: '取消' })).toBeNull(),
+  );
+  expect(document.activeElement).toBe(screen.getByRole('textbox'));
+});
+
+it('moves focus to the stale notice when the snapshot expires', () => {
+  vi.useFakeTimers();
+  try {
+    setup();
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    act(() => field.focus());
+    act(() => {
+      vi.advanceTimersByTime(300000);
+    });
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('刷新用量');
+    expect(document.activeElement).toBe(status);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('shows a specific clock-skew notice when timestamp is ahead without server calibration', () => {
   const { request } = setup(new Date(Date.now() + 10_000).toISOString());
   expect(screen.getByRole('status').textContent).toContain('时钟');

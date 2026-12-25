@@ -473,6 +473,57 @@ it('rejects unresolved placeholders and control characters in usage credentials 
   });
 });
 
+it('resolves environment-configured chat models and strips runtime prefixes', async () => {
+  const env = {
+    QWEN_HOME: root,
+    OPENAI_API_KEY: 'env-openai-key',
+    OPENAI_MODEL: 'gpt-4o',
+    OPENAI_BASE_URL: 'https://env.example/v1',
+  };
+  const resolveWith = async (config: Record<string, unknown>) => {
+    await writeFile(settings, JSON.stringify(config));
+    return usage.usageModel(join(root, 'secondary'), env);
+  };
+
+  expect(
+    await resolveWith({
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }],
+      },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  ).toMatchObject({
+    model: 'gpt-4o',
+    protocol: 'openai',
+    apiKey: 'env-openai-key',
+    endpoint: 'https://env.example/v1/chat/completions',
+  });
+  expect(
+    await resolveWith({
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }],
+        anthropic: [{ id: 'gpt-4o', envKey: 'ANTHROPIC_API_KEY' }],
+      },
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: 'https://env.example/v1/chat/completions',
+  });
+  expect(await resolveWith({})).toMatchObject({
+    model: 'gpt-4o',
+    protocol: 'openai',
+    apiKey: 'env-openai-key',
+    endpoint: 'https://env.example/v1/chat/completions',
+  });
+  expect(
+    await resolveWith({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      model: { name: '$runtime|openai|gpt-4o' },
+      security: { auth: { selectedType: 'openai', apiKey: 'sk-ok' } },
+    }),
+  ).toMatchObject({ model: 'gpt-4o', protocol: 'openai' });
+});
+
 it('resolves default provider endpoints and default credential variables', async () => {
   const { app, path } = setup();
   await writeFile(

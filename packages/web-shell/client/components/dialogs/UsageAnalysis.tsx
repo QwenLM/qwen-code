@@ -39,22 +39,43 @@ export function UsageAnalysis({
   const busy = attempt === 'running';
   const [editing, setEditing] = useState(false);
   const view = surface?.analysis.view;
-  const visible = Boolean(page || refreshing);
-  const editorPresent = editing && visible && (refreshing || ready);
-  const editorWasPresent = useRef(false);
   const collapsed = Boolean(
     view && surface?.analysis.status === 'ready' && !editing && !busy,
   );
   const section = useRef<HTMLElement>(null);
+  const lastFocused = useRef<HTMLElement | null>(null);
+  const focusEditor = useRef(false);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const statusMessage = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (view) setEditing(false);
   }, [view]);
-  useEffect(() => {
-    if (editorPresent && !editorWasPresent.current) {
-      section.current?.querySelector('textarea')?.focus();
+  useLayoutEffect(() => {
+    const editor = section.current?.querySelector(
+      'textarea',
+    ) as HTMLElement | null;
+    if (focusEditor.current && editor) {
+      editor.focus();
+      lastFocused.current = editor;
+      focusEditor.current = false;
+      return;
     }
-    editorWasPresent.current = editorPresent;
-  }, [editorPresent]);
+    const previous = lastFocused.current;
+    if (!previous || previous.isConnected) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const target = collapsed
+      ? editButton.current
+      : !refreshing && !ready
+        ? statusMessage.current
+        : busy
+          ? cancelButton.current
+          : (section.current?.querySelector('textarea') as HTMLElement | null);
+    if (!target || !section.current?.contains(target)) return;
+    target.focus();
+    lastFocused.current = target;
+  });
 
   useLayoutEffect(() => {
     if (attempt === 'revoked') {
@@ -89,6 +110,10 @@ export function UsageAnalysis({
       id={id}
       aria-label={labels.custom}
       className="flex min-w-0 flex-col gap-2"
+      onFocusCapture={(event) => {
+        if (event.target instanceof HTMLElement)
+          lastFocused.current = event.target;
+      }}
     >
       {collapsed ? (
         <div className="flex items-center gap-2">
@@ -96,17 +121,21 @@ export function UsageAnalysis({
             {question}
           </span>
           <Button
+            ref={editButton}
             type="button"
             size="sm"
             variant="outline"
             className="pointer-coarse:min-h-11"
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              focusEditor.current = true;
+              setEditing(true);
+            }}
           >
             {labels.edit}
           </Button>
         </div>
       ) : !refreshing && !ready ? (
-        <p role="status">
+        <p ref={statusMessage} role="status" tabIndex={-1}>
           {snapshotIssue === 'clock-skew' ? labels.clockSkew : labels.stale}
         </p>
       ) : (
@@ -166,6 +195,7 @@ export function UsageAnalysis({
               <>
                 <span role="status">{labels.busy}</span>
                 <Button
+                  ref={cancelButton}
                   type="button"
                   variant="outline"
                   className="pointer-coarse:min-h-11"

@@ -14,6 +14,7 @@ import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import { getDefaultBaseUrlForProtocol } from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { spawnedEnvironmentView } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { z } from 'zod';
@@ -25,6 +26,7 @@ import {
   type InboxModelRoute,
 } from './inbox/conversation-model.js';
 import { prepareBundledGeneratedUi } from './support/config/generated-ui-settings.js';
+import { getAuthTypeFromEnv } from './support/utils/modelConfigUtils.js';
 
 const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
 const AUTH_TYPE_SET = new Set<string>(ALL_AUTH_TYPES);
@@ -32,6 +34,11 @@ const PROTOCOL_BY_AUTH_TYPE = new Map<AuthType, InboxModelProtocol>([
   [AuthType.USE_OPENAI, 'openai'],
   [AuthType.USE_ANTHROPIC, 'anthropic'],
   [AuthType.USE_GEMINI, 'gemini'],
+]);
+const ENV_MODEL_VARS = new Map<AuthType, readonly string[]>([
+  [AuthType.USE_OPENAI, ['OPENAI_MODEL', 'QWEN_MODEL']],
+  [AuthType.USE_ANTHROPIC, ['ANTHROPIC_MODEL']],
+  [AuthType.USE_GEMINI, ['GEMINI_MODEL']],
 ]);
 
 type AuthSettings = {
@@ -189,6 +196,7 @@ function selectConfiguredModel(
   explicitBaseUrl: string | undefined,
   currentAuth: AuthType | undefined,
   enforcedAuth?: AuthType,
+  allowMissingModel = false,
 ): { model: AvailableModel; pinnedBaseUrl: string | undefined } | undefined {
   const trimmed = rawSelector.trim();
   if (!trimmed) return undefined;
@@ -251,9 +259,21 @@ function selectConfiguredModel(
             if (sameAuthType && plain.length === 1) return plain;
             return candidates.length === 1 ? candidates : [];
           })();
-  return matched.length === 1
-    ? { model: matched[0], pinnedBaseUrl: baseUrl }
-    : undefined;
+  if (matched.length === 1)
+    return { model: matched[0], pinnedBaseUrl: baseUrl };
+  if (
+    allowMissingModel &&
+    matched.length === 0 &&
+    candidates.length === 0 &&
+    targetAuths.length === 1 &&
+    PROTOCOL_BY_AUTH_TYPE.has(targetAuths[0])
+  ) {
+    return {
+      model: { id: modelId, label: modelId, authType: targetAuths[0] },
+      pinnedBaseUrl: baseUrl,
+    };
+  }
+  return undefined;
 }
 
 // The input spans all projects. No project can redirect it to its own endpoint
@@ -292,7 +312,10 @@ export function usageModel(
     return undefined;
   }
   const enforcedAuth = enforcedType as AuthType | undefined;
-  const currentAuth = enforcedAuth ?? merged.security?.auth?.selectedType;
+  const currentAuth =
+    enforcedAuth ??
+    merged.security?.auth?.selectedType ??
+    getAuthTypeFromEnv(envView);
   if (typeof merged.fastModel === 'string' && merged.fastModel.trim()) {
     const chosen = selectConfiguredModel(
       registry,
@@ -311,14 +334,33 @@ export function usageModel(
         )
       : undefined;
   }
-  const { name, baseUrl } = merged.model ?? {};
-  if (!name?.trim()) return undefined;
+  const rawName = merged.model?.name;
+  const configuredName = rawName?.trim()
+    ? stripRuntimeSnapshotPrefix(rawName).trim()
+    : '';
+  let name = configuredName;
+  const baseUrl = configuredName
+    ? merged.model?.baseUrl?.trim() || undefined
+    : undefined;
+  let fromEnv = false;
+  if (!name && currentAuth) {
+    for (const envVar of ENV_MODEL_VARS.get(currentAuth) ?? []) {
+      const value = envView[envVar]?.trim();
+      if (value) {
+        name = value;
+        fromEnv = true;
+        break;
+      }
+    }
+  }
+  if (!name) return undefined;
   const chosen = selectConfiguredModel(
     registry,
     name,
-    baseUrl?.trim() ? baseUrl.trim() : undefined,
+    baseUrl,
     currentAuth,
     enforcedAuth,
+    fromEnv,
   );
   return chosen
     ? toUsageRoute(
