@@ -1843,7 +1843,6 @@ export function useQueuedPrompts({
         .reverse()
         .find((prompt) => prompt.promptLink && prompt.text);
       const fillToken = linkPrompt ? createPromptLinkFillToken() : undefined;
-      let textWasRestored = false;
       if (restoredText) {
         const nextText = mergeRestoredPromptText(currentText, restoredText);
         if (nextText !== currentText) {
@@ -1852,7 +1851,6 @@ export function useQueuedPrompts({
           } else {
             editor.setText(nextText);
           }
-          textWasRestored = true;
         }
       }
       applyRestoredPromptQuotes(editor, planned);
