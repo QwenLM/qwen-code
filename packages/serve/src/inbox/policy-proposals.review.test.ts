@@ -451,16 +451,29 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
         outcome: 'escalated',
         policyIds: ['p'],
       });
-      expect(() =>
-        assertDraftPolicyNoEscalation({
-          kind: 'tighten_policy',
-          workspaceId: 'ws-a',
-          draftPolicy: { ...p, allowedActions: [remaining] },
-          currentSettings: h.state.settings,
-          isWorkspaceVisible: () => true,
-          targetPolicy: p,
-        }),
-      ).toThrowError(expect.objectContaining({ status: 403 }));
+      if (remaining === 'complete_case') {
+        expect(() =>
+          assertDraftPolicyNoEscalation({
+            kind: 'tighten_policy',
+            workspaceId: 'ws-a',
+            draftPolicy: { ...p, allowedActions: [remaining] },
+            currentSettings: h.state.settings,
+            isWorkspaceVisible: () => true,
+            targetPolicy: p,
+          }),
+        ).not.toThrow();
+      } else {
+        expect(() =>
+          assertDraftPolicyNoEscalation({
+            kind: 'tighten_policy',
+            workspaceId: 'ws-a',
+            draftPolicy: { ...p, allowedActions: [remaining] },
+            currentSettings: h.state.settings,
+            isWorkspaceVisible: () => true,
+            targetPolicy: p,
+          }),
+        ).toThrowError(expect.objectContaining({ status: 403 }));
+      }
       const [proposal] = (await h.service.mine()).created;
       expect(proposal!.kind).toBe('tighten_policy');
       expect(proposal!.draftPolicy?.allowedActions).toContain('create_session');
@@ -724,7 +737,7 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     expect(second.skippedExisting).toBe(1);
     expect(h.service.get(old!.id).status).toBe('superseded');
   });
-  it('preserves planner-supported non-PR runtime playbooks and turn_errored archive on tighten', async () => {
+  it('preserves planner-supported non-PR runtime playbooks and rejects non-planner archive event kinds', async () => {
     const settings = makeSettings({
       session: {
         ...DEFAULT_INBOX_AGENT_SETTINGS.session,
@@ -752,11 +765,6 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
         action: 'dispatch_playbook',
         playbooks: ['post_merge_worktree_cleanup'],
       },
-      {
-        eventKind: 'turn_errored',
-        action: 'archive_session',
-        playbooks: [],
-      },
     ] as const;
     for (const item of cases) {
       const target = makePolicy({
@@ -777,6 +785,23 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
         }),
       ).not.toThrow();
     }
+    const invalidArchive = makePolicy({
+      id: 'p-arch-invalid',
+      eventKinds: ['turn_errored'],
+      prSignals: undefined,
+      allowedActions: ['archive_session', 'defer'],
+      allowedPlaybooks: [],
+    });
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'tighten_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: { ...invalidArchive, allowedActions: ['archive_session'] },
+        currentSettings: { ...settings, policies: [invalidArchive] },
+        isWorkspaceVisible: () => true,
+        targetPolicy: invalidArchive,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
     const p = makePolicy({
       id: 'p-sum',
       eventKinds: ['sub_session_completed'],
@@ -808,65 +833,39 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     ]);
     expect(proposal!.draftPolicy?.mode).toBe('assist');
   });
-  it('accepts edited tightens retaining non-PR runtime playbooks or turn_errored archive', async () => {
-    const archiveSession = {
-      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
-      archive: 'on_completion' as const,
-    };
-    const cases = [
-      {
-        eventKind: 'turn_errored' as const,
-        action: 'dispatch_playbook' as const,
-        playbooks: ['retry_transient_error'] as const,
-        template: {
-          ...dismissTurn,
-          eventKind: 'turn_errored' as const,
-          proposedAction: 'dispatch_playbook' as const,
-          proposedPlaybook: 'retry_transient_error' as const,
-          humanAction: 'reject' as const,
-          outcome: 'escalated' as const,
-        },
+  it('accepts edited tightens retaining non-PR runtime playbooks', async () => {
+    const p = makePolicy({
+      id: 'p-retry',
+      eventKinds: ['turn_errored'],
+      prSignals: undefined,
+      allowedActions: ['defer', 'dispatch_playbook'],
+      allowedPlaybooks: ['retry_transient_error'],
+    });
+    const h = harnessWith([p]);
+    h.addEpisodes(2, {
+      ...dismissTurn,
+      eventKind: 'turn_errored',
+      proposedAction: 'dispatch_playbook',
+      proposedPlaybook: 'retry_transient_error',
+      humanAction: 'reject',
+      outcome: 'escalated',
+      policyIds: ['p-retry'],
+    });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.kind).toBe('tighten_policy');
+    const accepted = h.service.decide(proposal!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+      editedPolicy: {
+        ...proposal!.draftPolicy!,
+        allowedActions: ['dispatch_playbook'],
+        allowedPlaybooks: ['retry_transient_error'],
+        mode: 'assist',
       },
-      {
-        eventKind: 'turn_errored' as const,
-        action: 'archive_session' as const,
-        playbooks: [] as const,
-        template: {
-          ...dismissTurn,
-          eventKind: 'turn_errored' as const,
-          sessionOwnership: 'agent_private' as const,
-          proposedAction: 'archive_session' as const,
-          humanAction: 'reject' as const,
-          outcome: 'completed' as const,
-        },
-      },
-    ];
-    for (const item of cases) {
-      const p = makePolicy({
-        id: 'p',
-        eventKinds: [item.eventKind],
-        prSignals: undefined,
-        allowedActions: ['defer', item.action],
-        allowedPlaybooks: [...item.playbooks],
-      });
-      const h = harnessWith([p], { session: archiveSession });
-      h.addEpisodes(2, { ...item.template, policyIds: ['p'] });
-      const [proposal] = (await h.service.mine()).created;
-      expect(proposal!.kind).toBe('tighten_policy');
-      const accepted = h.service.decide(proposal!.id, {
-        choice: 'accept',
-        settingsRevision: h.state.revision,
-        editedPolicy: {
-          ...proposal!.draftPolicy!,
-          allowedActions: [item.action],
-          allowedPlaybooks: [...item.playbooks],
-          mode: 'assist',
-        },
-      });
-      expect(accepted.proposal.status).toBe('accepted');
-      expect(
-        accepted.settingsView?.settings.policies[0]?.allowedActions,
-      ).toEqual([item.action]);
-    }
+    });
+    expect(accepted.proposal.status).toBe('accepted');
+    expect(accepted.settingsView?.settings.policies[0]?.allowedActions).toEqual(
+      ['dispatch_playbook'],
+    );
   });
 });

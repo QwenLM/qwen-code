@@ -491,6 +491,7 @@ function validatePolicyNoEscalation(
   isVisible: (ws: string) => boolean,
   existing: InboxAgentPolicy | undefined,
   reqWs?: string,
+  episodes?: readonly InboxEpisode[],
 ): void {
   const uniqueWs = uniqSorted(policy.workspaceIds);
   bad(
@@ -518,6 +519,7 @@ function validatePolicyNoEscalation(
         currentSettings: cur,
         isWorkspaceVisible: isVisible,
         targetPolicy: existing,
+        episodes,
       });
     }
   } catch (error) {
@@ -1208,11 +1210,10 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     }
   }
 
-  function assertPolicyProposalReady(
+  function resolvePolicyProposalTarget(
     targetProp: InboxPolicyProposal,
     candidate: InboxAgentPolicy,
     cur: InboxAgentSettings,
-    episodes?: readonly InboxEpisode[],
   ): InboxAgentPolicy | undefined {
     const draft = targetProp.draftPolicy;
     unavail(targetProp.kind !== 'experience_candidate' && draft);
@@ -1242,6 +1243,20 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         'Invalid policy scope',
       );
     }
+    return targetPolicy;
+  }
+
+  function assertPolicyProposalDraftRules(
+    targetProp: InboxPolicyProposal,
+    candidate: InboxAgentPolicy,
+    cur: InboxAgentSettings,
+    targetPolicy: InboxAgentPolicy | undefined,
+    episodes?: readonly InboxEpisode[],
+  ): void {
+    const draft = targetProp.draftPolicy;
+    unavail(draft);
+    const kind = targetProp.kind;
+    unavail(kind !== 'experience_candidate');
     try {
       const input = {
         workspaceId: targetProp.workspaceId,
@@ -1251,7 +1266,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       };
       assertDraftPolicyNoEscalation({
         ...input,
-        kind: targetProp.kind,
+        kind,
         targetPolicy,
         episodes,
       });
@@ -1273,6 +1288,26 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     } catch (error) {
       mapDownstreamError(error);
     }
+  }
+
+  function assertPolicyProposalReady(
+    targetProp: InboxPolicyProposal,
+    candidate: InboxAgentPolicy,
+    cur: InboxAgentSettings,
+    episodes?: readonly InboxEpisode[],
+  ): InboxAgentPolicy | undefined {
+    const targetPolicy = resolvePolicyProposalTarget(
+      targetProp,
+      candidate,
+      cur,
+    );
+    assertPolicyProposalDraftRules(
+      targetProp,
+      candidate,
+      cur,
+      targetPolicy,
+      episodes,
+    );
     return targetPolicy;
   }
 
@@ -1371,6 +1406,9 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           deps.isWorkspaceVisible,
           existing,
           reqWs,
+          existing !== undefined
+            ? loadAllEpisodes(nextPolicy.workspaceIds, episodeCache)
+            : undefined,
         );
         const candidate = replacePolicies(cur, nextPolicy, existing?.id);
         bad(
@@ -1644,10 +1682,10 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         }
         const candidatePolicy = editedPolicy ?? targetProp.draftPolicy;
         unavail(candidatePolicy);
-        const validationEpisodes =
-          targetProp.kind === 'tighten_policy' || editedPolicy !== undefined
-            ? loadAllEpisodes([targetProp.workspaceId], episodeCache)
-            : undefined;
+        const validationEpisodes = loadAllEpisodes(
+          [targetProp.workspaceId],
+          episodeCache,
+        );
         const targetPolicy = assertPolicyProposalReady(
           targetProp,
           candidatePolicy,
@@ -2001,14 +2039,18 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               'Target policy no longer exists',
             );
             conflict(plan.existed || !existing, 'Policy id already exists');
+            const next = replacePolicies(cur, policy, existing?.id);
+            verifyReplay(next);
             validatePolicyNoEscalation(
               policy,
               cur,
               deps.isWorkspaceVisible,
               existing,
+              undefined,
+              existing !== undefined
+                ? loadAllEpisodes(policy.workspaceIds, episodeCache)
+                : undefined,
             );
-            const next = replacePolicies(cur, policy, existing?.id);
-            verifyReplay(next);
             return commitSettings(next);
           }
           case 'disable_policy': {
@@ -2082,16 +2124,10 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               const candidatePolicy =
                 plan.editedPolicy ?? targetProp.draftPolicy;
               unavail(candidatePolicy);
-              const validationEpisodes =
-                targetProp.kind === 'tighten_policy' ||
-                plan.editedPolicy !== undefined
-                  ? loadAllEpisodes([targetProp.workspaceId], episodeCache)
-                  : undefined;
-              assertPolicyProposalReady(
+              const targetPolicy = resolvePolicyProposalTarget(
                 targetProp,
                 candidatePolicy,
                 cur,
-                validationEpisodes,
               );
               const candidate = replacePolicies(
                 cur,
@@ -2103,6 +2139,13 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               const fresh = verifyReplay(candidate);
               unavail(fresh);
               expectedReplayId = fresh.id;
+              assertPolicyProposalDraftRules(
+                targetProp,
+                candidatePolicy,
+                cur,
+                targetPolicy,
+                loadAllEpisodes([targetProp.workspaceId], episodeCache),
+              );
               assertProposalEvidence(targetProp, episodeCache);
             } else {
               assertProposalEvidence(targetProp, episodeCache);

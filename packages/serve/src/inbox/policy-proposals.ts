@@ -1714,10 +1714,7 @@ export function createInboxPolicyProposalService(
           throw new InboxProposalError(409, 'Target policy no longer exists');
         previousPolicy = structuredClone(target);
       }
-      const validationEpisodes =
-        existing.kind === 'tighten_policy' || req.editedPolicy !== undefined
-          ? loadEpisodes(existing.workspaceId)
-          : undefined;
+      const validationEpisodes = loadEpisodes(existing.workspaceId);
       assertDraftPolicyNoEscalation({
         kind: existing.kind,
         workspaceId: existing.workspaceId,
@@ -1744,7 +1741,7 @@ export function createInboxPolicyProposalService(
       const freshReplaySummary = replayInboxPolicies({
         baselineSettings: cfg,
         candidateSettings: nextSettings,
-        episodes: validationEpisodes ?? loadEpisodes(existing.workspaceId),
+        episodes: validationEpisodes,
         authorizedWorkspaceIds: [existing.workspaceId],
         workspaceIds: [existing.workspaceId],
         now: nowMs,

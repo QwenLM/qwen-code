@@ -155,6 +155,7 @@ function broadensAccess(
   after: EffectiveAccess,
   scope: PolicyScope,
   settings: InboxAgentSettings,
+  includeConflictResolution = true,
 ): boolean {
   return (
     after.mode > before.mode ||
@@ -170,7 +171,8 @@ function broadensAccess(
         after.actions.has('dispatch_playbook') &&
         playbookAppliesToScope(playbook, scope),
     ) ||
-    resolvesConflict(before, after, scope, settings)
+    (includeConflictResolution &&
+      resolvesConflict(before, after, scope, settings))
   );
 }
 
@@ -243,14 +245,15 @@ function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
   if (scope.eventKind !== 'pr_attention') return false;
   switch (playbook) {
     case 'investigate_pr_ci':
-      return scope.signals.includes('failingCi');
+      return scope.signals.length === 1 && scope.signals.includes('failingCi');
     case 'address_pr_review':
       return (
-        scope.signals.includes('changesRequested') ||
-        scope.signals.includes('unresolvedThreads')
+        scope.signals.length === 1 &&
+        (scope.signals.includes('changesRequested') ||
+          scope.signals.includes('unresolvedThreads'))
       );
     case 'resolve_pr_conflict':
-      return scope.signals.includes('conflict');
+      return scope.signals.length === 1 && scope.signals.includes('conflict');
     case 'maintain_pr':
       return scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal));
     default:
@@ -283,7 +286,13 @@ function scopeActionApplicable(
         scope.eventKind === 'sub_session_completed'
       );
     case 'archive_session':
-      return session?.archive === 'on_completion';
+      return (
+        session?.archive === 'on_completion' &&
+        (scope.eventKind === 'pr_merged_cleanup' ||
+          scope.eventKind === 'turn_completed' ||
+          scope.eventKind === 'sub_session_completed' ||
+          scope.eventKind === 'pr_attention')
+      );
     case 'create_session':
       return (
         actionablePrSignal(scope) &&
@@ -301,17 +310,6 @@ function scopeActionApplicable(
     default:
       return false;
   }
-}
-
-function accessHasUsableAction(
-  access: EffectiveAccess,
-  scope: PolicyScope,
-  settings: InboxAgentSettings,
-): boolean {
-  if (access.conflicted || access.mode <= modeRank('off')) return false;
-  return [...access.actions].some((action) =>
-    scopeActionApplicable(action, access, scope, settings),
-  );
 }
 
 function scopeActionRuntimeApplicable(
@@ -367,6 +365,10 @@ function episodeActionApplicable(
       return (
         session?.archive === 'on_completion' &&
         episode.sessionOwnership === 'agent_private' &&
+        (episode.eventKind === 'pr_merged_cleanup' ||
+          episode.eventKind === 'turn_completed' ||
+          episode.eventKind === 'sub_session_completed' ||
+          episode.eventKind === 'pr_attention') &&
         (episode.eventKind === 'pr_merged_cleanup' ||
           episode.outcome === 'completed')
       );
@@ -469,19 +471,29 @@ export function candidatePolicyActionsAreEffective(
         ? true
         : scope.signals.some((signal) => candidate.prSignals!.includes(signal)),
   );
+  const retainedCompleteCase =
+    effectiveTarget?.allowedActions.includes('complete_case') ?? false;
+  const actionUsable = (
+    action: string,
+    access: EffectiveAccess,
+    scope: PolicyScope,
+  ) =>
+    scopeActionApplicable(action, access, scope, settings) ||
+    (action === 'complete_case' &&
+      retainedCompleteCase &&
+      scopeActionRuntimeApplicable(action, access, scope, settings));
+  const usable = (item: EffectiveAccess, scope: PolicyScope) => {
+    if (item.conflicted || item.mode <= modeRank('off')) return false;
+    return [...item.actions].some((action) =>
+      actionUsable(action, item, scope),
+    );
+  };
   const applicableEventKinds = new Set<InboxAgentEventKind>();
   const scopesOk = relevantScopes.every((scope) => {
+    const before = scopeAccess(settings, settings.policies, workspaceId, scope);
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
     if (kind === 'tighten_policy') {
-      const before = scopeAccess(
-        settings,
-        settings.policies,
-        workspaceId,
-        scope,
-      );
-      const usable = (item: EffectiveAccess) =>
-        accessHasUsableAction(item, scope, settings);
-      return !usable(before) || usable(access);
+      return !usable(before, scope) || usable(access, scope);
     }
     const requiredModeRank = access.uncovered
       ? Math.min(modeRank(candidate.mode), modeRank('assist'))
@@ -492,14 +504,14 @@ export function candidatePolicyActionsAreEffective(
       !requiredActions.every((action) => access.actions.has(action)) ||
       !requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) ||
       candidate.allowedActions.length === 0 ||
-      !candidate.allowedActions.some((action) => access.actions.has(action))
+      !candidate.allowedActions.some((action) => access.actions.has(action)) ||
+      (usable(before, scope) && !usable(access, scope))
     )
       return false;
     if (
       candidate.allowedActions.some(
         (action) =>
-          access.actions.has(action) &&
-          scopeActionApplicable(action, access, scope, settings),
+          access.actions.has(action) && actionUsable(action, access, scope),
       )
     )
       applicableEventKinds.add(scope.eventKind);
@@ -587,9 +599,11 @@ export function hasEffectiveAccessEscalation(
       workspaceId,
       scope,
     );
-    return kind === 'tighten_policy' || !draftMatches
-      ? broadensAccess(before, after, scope, currentSettings)
-      : resolvesConflict(before, after, scope, currentSettings);
+    return kind === 'tighten_policy'
+      ? broadensAccess(before, after, scope, currentSettings, !draftMatches)
+      : !draftMatches
+        ? broadensAccess(before, after, scope, currentSettings)
+        : resolvesConflict(before, after, scope, currentSettings);
   });
 }
 
