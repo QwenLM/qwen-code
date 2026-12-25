@@ -39,10 +39,12 @@ import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.j
 import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerExecutionUnresolved,
+  HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
 
 const NEXT_PROMPT_ID = '44444444-4444-4444-8444-444444444444';
 const EXECUTION_ID = '66666666-6666-4666-8666-666666666666';
+const SECOND_EXECUTION_ID = '77777777-7777-4777-8777-777777777777';
 const RUNTIME = {
   bindingId: 'binding',
   generation: '1',
@@ -313,23 +315,30 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
       toolProfile?: string;
       deadlineMs?: number;
       instanceId?: string;
+      /** What the Broker says about the execution until it is stopped. */
+      brokerState?: 'prepared' | 'executing';
+      parallel?: boolean;
     } = {},
     waited: (
       id: string,
       signal: AbortSignal,
     ) => Promise<ManagedToolResultPayload> = () => new Promise<never>(() => {}),
   ) {
-    const call = { ...CALL, name, args };
+    const calls = [{ ...CALL, name, args }];
+    if (options.parallel) calls.push({ ...calls[0]!, callId: 'second-call' });
     let owner: string | undefined;
     let stopped = false;
     vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockImplementation(
       async function (this: HostedWorkspaceBroker) {
+        const second = owner !== undefined;
         owner = this.runtimeSessionId;
-        return EXECUTION_ID;
+        return second ? SECOND_EXECUTION_ID : EXECUTION_ID;
       },
     );
     vi.spyOn(HostedWorkspaceBroker.prototype, 'status').mockImplementation(
-      async () => ({ state: stopped ? 'settled' : 'prepared' }),
+      async () => ({
+        state: stopped ? 'settled' : (options.brokerState ?? 'prepared'),
+      }),
     );
     const cancel = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'cancel')
@@ -338,24 +347,27 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
       });
     const execute = vi
       .spyOn(HostedWorkspaceBroker.prototype, 'execute')
-      .mockImplementation((id, _payload, signal) => waited(id, signal))
-      .mockImplementationOnce(() => new Promise<never>(() => {}));
+      .mockImplementation((id, _payload, signal) => waited(id, signal));
+    for (const _ of calls)
+      execute.mockImplementationOnce(() => new Promise<never>(() => {}));
     vi.spyOn(HostedWorkspaceBroker.prototype, 'observe').mockImplementation(
       waited,
     );
     state.model.mockImplementationOnce(
       async ({ toolTurn, signal }) =>
         toolTurn!.execute(
-          [call as typeof CALL],
-          [{ functionCall: { id: call.callId, name, args } }],
+          calls as Array<typeof CALL>,
+          calls.map(({ callId }) => ({
+            functionCall: { id: callId, name, args },
+          })),
           'test-model',
           signal,
         ) as never,
     );
-    const lost = await loseTurn(() => expect(execute).toHaveBeenCalledOnce(), {
-      claim: 'cancel',
-      ...options,
-    });
+    const lost = await loseTurn(
+      () => expect(execute).toHaveBeenCalledTimes(calls.length),
+      { claim: 'cancel', ...options },
+    );
     const hooks = executed();
     const release = vi.mocked(HostedWorkspaceBroker.prototype.release);
     release.mockClear();
@@ -459,6 +471,7 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
       toolProfile?: string;
       deadlineMs?: number;
       instanceId?: string;
+      brokerState?: 'prepared' | 'executing';
     } = {},
     name = 'write_file',
     args: Record<string, unknown> = CALL.args,
@@ -520,40 +533,75 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     await takesNextMessage();
   });
 
-  it('continues a Turn whose Shell lost its output receiver', async () => {
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'registerPublisher',
-    ).mockResolvedValue('1');
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'readSettledShellResult',
-    ).mockResolvedValue(undefined);
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'executionOwner',
-    ).mockImplementation(async () =>
-      ownerOf(
-        vi.mocked(HostedWorkspaceBroker.prototype.prepare).mock.contexts[0],
-      ),
+  it.each([
+    // The dead Harness reserved it but never started it.
+    ['prepared', 'not_started'],
+    ['executing', 'success'],
+  ] as const)(
+    'continues a Turn whose %s Shell lost its output receiver',
+    async (brokerState, executionStatus) => {
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'registerPublisher',
+      ).mockResolvedValue('1');
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'readSettledShellResult',
+      ).mockResolvedValue(undefined);
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'executionOwner',
+      ).mockImplementation(async () =>
+        ownerOf(
+          vi.mocked(HostedWorkspaceBroker.prototype.prepare).mock.contexts[0],
+        ),
+      );
+      const { cancel, finish, settles } = await recoverTool(
+        { toolProfile: 'hosted-workspace-shell/1', brokerState },
+        'run_shell_command',
+        { command: 'sleep 5', is_background: false },
+      );
+      // Nothing may start it again: its receiver is gone.
+      expect(HostedWorkspaceBroker.prototype.execute).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledTimes(brokerState === 'prepared' ? 1 : 0);
+      finish({ executionStatus, responseParts: [{ text: 'how it ended' }] });
+      await settles('completed');
+      expect(cancel).toHaveBeenCalledTimes(brokerState === 'prepared' ? 1 : 0);
+      expect(
+        JSON.stringify(state.model.mock.calls[1]![0].resumeFromToolResults),
+      ).toContain('run_shell_command');
+    },
+  );
+
+  it('waits for every tool of the round', async () => {
+    const finish = new Map<string, (text: string) => void>();
+    await loseTool(
+      'read_file',
+      { file_path: 'a.txt' },
+      { claim: 'recover', parallel: true },
+      (id) =>
+        new Promise((resolve) =>
+          finish.set(id, (text) =>
+            resolve({ executionStatus: 'success', responseParts: [{ text }] }),
+          ),
+        ),
     );
-    const { cancel, finish, settles } = await recoverTool(
-      { toolProfile: 'hosted-workspace-shell/1' },
-      'run_shell_command',
-      { command: 'sleep 5', is_background: false },
+    for (const id of [EXECUTION_ID, SECOND_EXECUTION_ID]) {
+      await vi.waitFor(() => expect(finish.has(id)).toBe(true), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.model).toHaveBeenCalledOnce();
+      finish.get(id)!(`result of ${id}`);
+    }
+    await vi.waitFor(
+      async () => expect(await outcomeOf(PROMPT_ID)).toBe('completed'),
+      { timeout: settleTimeoutMs() },
     );
-    // Nothing may start it again: its receiver is gone.
-    expect(HostedWorkspaceBroker.prototype.execute).toHaveBeenCalledOnce();
-    // The Broker still had it as reserved.
-    expect(cancel).toHaveBeenCalledWith(EXECUTION_ID);
-    finish({
-      executionStatus: 'not_started',
-      responseParts: [{ text: 'never started' }],
-    });
-    await settles('completed');
-    expect(
-      JSON.stringify(state.model.mock.calls[1]![0].resumeFromToolResults),
-    ).toContain('run_shell_command');
+    const resumed = JSON.stringify(
+      state.model.mock.calls[1]![0].resumeFromToolResults,
+    );
+    expect(resumed).toContain(`result of ${EXECUTION_ID}`);
+    expect(resumed).toContain(`result of ${SECOND_EXECUTION_ID}`);
   });
 
   it('stops the tool when the user cancels during the wait', async () => {
@@ -635,14 +683,21 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     const { blocked, finish, settles } = await recoverTool();
     expect(refusals).toBeGreaterThan(1);
     expect(await blocked()).toBe(false);
+    // The retry a second later does not start the 630 s again.
+    const { calls } = vi.mocked(HostedWorkspaceBroker.prototype.execute).mock;
+    expect(calls[1]![3]).toBeLessThan(629_500);
     finish({ executionStatus: 'success', responseParts: [{ text: 'done' }] });
     await settles('completed');
   });
 
-  it('blocks the Turn when nobody can prove how the tool ended', async () => {
-    const { fail, blocked, cancelTool } = await recoverTool();
-    fail(new HostedWorkspaceBrokerExecutionUnresolved());
+  it.each([
+    new HostedWorkspaceBrokerExecutionUnresolved(),
+    new HostedWorkspaceBrokerRejection(403, 'runtime_access_denied'),
+  ])('blocks the Turn at once when the wait ends with: %s', async (cause) => {
+    const { fail, blocked, cancelTool, waited } = await recoverTool();
+    fail(cause);
     await vi.waitFor(async () => expect(await blocked()).toBe(true));
+    expect(waited).toHaveBeenCalledOnce();
     expect(await outcomeOf(PROMPT_ID)).toBeUndefined();
     expect(state.model).toHaveBeenCalledOnce();
     await cancelTool();

@@ -60,6 +60,15 @@ vi.mock('./managed-local-state.js', async (importOriginal) => {
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
 }));
+vi.mock('./managed-local-channels.js', () => ({
+  resolveManagedLocalChannels: vi.fn(async () => []),
+  parseManagedLocalWorkspaceSummary: vi.fn(() => ({ workspaceId: 'ws' })),
+  bindManagedLocalChannelWorkspaces: vi.fn(async () => ({})),
+  startManagedLocalChannelChildren: vi.fn(async () => ({
+    names: [],
+    stopAll: vi.fn(async () => {}),
+  })),
+}));
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
@@ -1433,6 +1442,127 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
+  it('uses the Java internal listener for official spawn Java calls when channels are enabled', async () => {
+    const entry = path.resolve(
+      import.meta.dirname,
+      '../../worker-gateway/dist/cli.js',
+    );
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-channel-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: entry,
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+        'provider-token-valid-1234567890',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'management-token-123456',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: { ...sampleState(), internalPort: 5012 },
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    stubGatewayAwareFetch();
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+        channelSelection: { mode: 'all' },
+      });
+      const gateway = mocks.spawn.mock.calls.find(
+        (call) => call[2].env.WORKER_GATEWAY_PUBLIC_PORT,
+      )!;
+      expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBe(
+        'http://127.0.0.1:5012',
+      );
+      const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
+      expect(web.workerManagement.java).toMatchObject({
+        url: 'http://127.0.0.1:5011',
+        internalUrl: 'http://127.0.0.1:5012',
+      });
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('warns without disabling external HTTP management tokens silently', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-insecure-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://192.0.2.1:18880',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'external-management-secret',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ ok: true })),
+    );
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toBeUndefined();
+      const warning = vi
+        .mocked(writeStderrLine)
+        .mock.calls.map(([message]) => message)
+        .join('');
+      expect(warning).toContain('same-origin Worker management is disabled');
+      expect(warning).not.toContain('external-management-secret');
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   const spawnCases = ['official', 'custom', 'no-token'];
   it.each(spawnCases)('wires %s spawn worker-gateway', async (scenario) => {
     vi.stubEnv('NODE_OPTIONS', '--trace-warnings');
@@ -1570,6 +1700,13 @@ describe('runManagedLocalServe front-door parity', () => {
         ).toBeUndefined();
         expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBeUndefined();
         expect(web.workerManagement).toBeUndefined();
+        const warnings = vi
+          .mocked(writeStderrLine)
+          .mock.calls.map(([message]) => message)
+          .join('');
+        expect(
+          warnings.includes('same-origin Worker management is disabled'),
+        ).toBe(scenario === 'custom');
       }
       const workerGatewayChild = getWorkerGatewayChild();
       expect(workerGatewayChild).toBeDefined();

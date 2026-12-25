@@ -1036,7 +1036,7 @@ export async function runManagedLocalServe(
         ? {
             ...workerGatewayConfig,
             args: [path.resolve(workerGatewayConfig.args[0])],
-            javaApiUrl: javaUrl,
+            javaApiUrl: internalUrl,
             javaOperatorToken: state.brokerToken,
           }
         : undefined;
@@ -1427,9 +1427,17 @@ export async function runManagedLocalServe(
         isManagedLocalWorkerManagementUrl(management.publicUrl) &&
         state.brokerToken,
     );
-    if (management?.managementToken && !managementSupported) {
+    const managementTokenRequested =
+      Boolean(management?.managementToken) ||
+      Boolean(
+        (
+          process.env['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN'] ??
+          ''
+        ).trim(),
+      );
+    if (managementTokenRequested && !managementSupported) {
       writeStderrLine(
-        'qwen serve --managed: same-origin Worker management is disabled because the configured Gateway URL is unsupported.',
+        'qwen serve --managed: same-origin Worker management is disabled because the configured Gateway is unsupported for same-origin management.',
       );
     }
     const managedLocalWeb = {
