@@ -110,6 +110,25 @@ it('accepts optional learning settings, resolves defaults when omitted, and enfo
   expect(inboxAgentLearningSchema.parse(bounds)).toEqual(bounds);
 });
 
+it('accepts diagnose_pr_readonly in allowedPlaybooks and rejects unknown playbooks', () => {
+  const settings = {
+    ...valid,
+    policies: [
+      {
+        ...policy,
+        allowedPlaybooks: ['diagnose_pr_readonly', 'maintain_pr'],
+      },
+    ],
+  };
+  expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      policies: [{ ...policy, allowedPlaybooks: ['diagnose_pr_readwrite'] }],
+    }).success,
+  ).toBe(false);
+});
+
 it.each([
   { mode: 'auto' },
   { modelServiceId: undefined },
