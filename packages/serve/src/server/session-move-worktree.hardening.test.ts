@@ -454,4 +454,63 @@ describe('session-move-worktree hardening', () => {
     );
     expect(existsSync(worktree.path)).toBe(false);
   });
+
+  it('refuses same-repo migration when a file is ignored only via GIT_CONFIG_GLOBAL', async () => {
+    const repoA = path.join(root, 'global-ignored-repo');
+    const baseCommit = initRepo(repoA, 'global-ignored-seed');
+    const sibling = path.join(root, 'global-ignored-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(
+      repoA,
+      'global-ignored-wt',
+      baseCommit,
+    );
+    const secretPath = path.join(worktree.path, 'secret.txt');
+    writeFileSync(secretPath, 'secret\n');
+    const excludesPath = path.join(root, 'global-excludes');
+    writeFileSync(excludesPath, 'secret.txt\n');
+    const configPath = path.join(root, 'global.gitconfig');
+    writeFileSync(configPath, `[core]\n\texcludesFile = ${excludesPath}\n`);
+    const previousGlobal = process.env['GIT_CONFIG_GLOBAL'];
+    process.env['GIT_CONFIG_GLOBAL'] = configPath;
+    try {
+      const source = await seedSession(
+        {
+          workspaceDir: repoA,
+          slug: 'global-ignored-wt',
+          worktreePath: worktree.path,
+          worktreeBranch: worktree.branch,
+          baseCommit,
+        },
+        runtimeBaseDir,
+      );
+      const target = new SessionService(sibling, { runtimeBaseDir });
+
+      await expect(
+        moveDaemonSession({
+          sessionIds: [SESSION_ID],
+          source,
+          target,
+          bridge: makeIdleBridge(),
+          assertCanMutate: () => {},
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SessionMoveError && err.reason === 'worktree_conflict',
+      );
+      expect(existsSync(worktree.path)).toBe(true);
+      expect(readFileSync(secretPath, 'utf8')).toBe('secret\n');
+      expect(
+        existsSync(
+          path.join(sibling, '.qwen', 'worktrees', 'global-ignored-wt'),
+        ),
+      ).toBe(false);
+    } finally {
+      if (previousGlobal === undefined) {
+        delete process.env['GIT_CONFIG_GLOBAL'];
+      } else {
+        process.env['GIT_CONFIG_GLOBAL'] = previousGlobal;
+      }
+    }
+  });
 });

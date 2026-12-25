@@ -13,6 +13,7 @@ import {
   GitWorktreeService,
   WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
+  isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
   readWorktreeSessionMarkerStrict,
   worktreeBranchForSlug,
@@ -615,21 +616,85 @@ async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
   return false;
 }
 
+async function isSymlinkEntryAt(
+  worktreePath: string,
+  relativePath: string,
+): Promise<boolean> {
+  try {
+    return (
+      await fs.promises.lstat(path.join(worktreePath, relativePath))
+    ).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+async function hasWorkspaceGitIgnoredEntries(
+  worktreePath: string,
+  worktreeRoot?: string,
+): Promise<boolean> {
+  const { stdout, stderr } = await execFileAsync(
+    'git',
+    [
+      ...GIT_NO_EXEC_CONFIG,
+      '--no-optional-locks',
+      'status',
+      '--porcelain',
+      '--untracked-files=normal',
+      '--ignored=matching',
+    ],
+    {
+      cwd: worktreePath,
+      encoding: 'utf8',
+      env: workspaceGitEnvironment(),
+      maxBuffer: GIT_MAX_BUFFER,
+    },
+  );
+  if (stderr.trim().length > 0) return true;
+  for (const line of stdout.split('\n')) {
+    if (line.trim().length === 0) continue;
+    if (line.slice(0, 2) !== '!!') continue;
+    const entry = line.slice(3);
+    if (
+      entry === WORKTREE_SESSION_FILE ||
+      WORKTREE_SESSION_TMP_PATTERN.test(entry)
+    ) {
+      continue;
+    }
+    if (isDisposableIgnoredEntry(entry, worktreeRoot)) continue;
+    if (
+      await isCollapsedIgnoredDirOnlyDisposable(
+        worktreePath,
+        entry,
+        (rel) => isSymlinkEntryAt(worktreePath, rel),
+        worktreeRoot,
+        { waiveSymlinks: false },
+      )
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 async function hasUncarriedWorktreeState(
   worktreePath: string,
   worktreeRoot?: string,
 ): Promise<boolean> {
-  const [hasCoreWork, hasHiddenIgnored] = await Promise.all([
-    worktreeHasWork(worktreePath, undefined, {
-      ...(worktreeRoot ? { worktreeRoot } : {}),
-      uncarriedOnly: true,
-    }),
-    hasUncarriedIgnoredEntriesUnderDeletedDirectories(
-      worktreePath,
-      worktreeRoot,
-    ),
-  ]);
-  return hasCoreWork || hasHiddenIgnored;
+  const [hasCoreWork, hasWorkspaceIgnored, hasHiddenIgnored] =
+    await Promise.all([
+      worktreeHasWork(worktreePath, undefined, {
+        ...(worktreeRoot ? { worktreeRoot } : {}),
+        uncarriedOnly: true,
+      }),
+      hasWorkspaceGitIgnoredEntries(worktreePath, worktreeRoot),
+      hasUncarriedIgnoredEntriesUnderDeletedDirectories(
+        worktreePath,
+        worktreeRoot,
+      ),
+    ]);
+  return hasCoreWork || hasWorkspaceIgnored || hasHiddenIgnored;
 }
 
 async function carryDirtyStateAcrossRepos(
@@ -1213,16 +1278,20 @@ export async function finalizeWorktreeSessionMove(params: {
       plan.sidecar.worktreeBase ?? plan.sidecar.originalHeadCommit;
     let clean = false;
     try {
-      const [hasWork, hasCommits] = await Promise.all([
+      const [hasWork, hasWorkspaceIgnored, hasCommits] = await Promise.all([
         worktreeHasWork(plan.sourceWorktreeReal, undefined, {
           ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
         }),
+        hasWorkspaceGitIgnoredEntries(
+          plan.sourceWorktreeReal,
+          plan.worktreeRoot,
+        ),
         plan.sourceWtService.hasUnmergedWorktreeCommits(
           plan.sidecar.slug,
           baseCommit || undefined,
         ),
       ]);
-      clean = !hasWork && !hasCommits;
+      clean = !hasWork && !hasWorkspaceIgnored && !hasCommits;
     } catch (error) {
       onWarning?.(
         `moveSession: failed to inspect source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${error}`,
