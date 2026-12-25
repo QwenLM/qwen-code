@@ -18,6 +18,7 @@ import {
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
 import { redactMcpServerError } from './mcp-status.js';
+import { isAuthError } from './mcp-retry.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -397,6 +398,7 @@ export class PoolEntry {
           lastError: upstreamError
             ? `transport disconnected (silent transport drop): ${redactMcpServerError(this.serverName, upstreamError.message)}`
             : 'transport disconnected (silent transport drop)',
+          ...(isAuthError(upstreamError) ? { authRefused: true } : {}),
         });
         this.releaseAllLeases();
         // Ordering fix: chain `updateGlobalStatus` AFTER
@@ -1102,6 +1104,7 @@ export class PoolEntry {
           this.serverName,
           err instanceof Error ? err.message : String(err),
         ),
+        ...(isAuthError(err) ? { authRefused: true } : {}),
       });
       // Detach all subscribers since the entry is terminal — they'll
       // get the `failed` event above and remove this server's tools

@@ -79,14 +79,22 @@ async function serve(era: '2025' | '2026') {
     /** Connections that were opened. */
     opened: 0,
     requests: [] as string[],
-    /** Answers `method` ('*' for every request) with an HTTP status. */
-    refuse: (_method: string): Refusal | undefined => undefined,
+    /** Override the response to a POSTed MCP method or the HEAD probe. */
+    refuse: (_method: string, _authorization?: string): Refusal | undefined =>
+      undefined,
   };
   const reply = (response: ServerResponse, id: unknown, body: object) =>
     response
       .writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
   const server: Server = createServer(async (request, response) => {
+    const authorization = request.headers.authorization;
+    if (request.method === 'HEAD') {
+      const refusal = state.refuse('HEAD', authorization);
+      const status = typeof refusal === 'number' ? refusal : refusal?.status;
+      response.writeHead(status ?? 405).end();
+      return;
+    }
     if (request.method !== 'POST') {
       response.writeHead(request.method === 'DELETE' ? 200 : 405).end();
       return;
@@ -97,7 +105,7 @@ async function serve(era: '2025' | '2026') {
     state.requests.push(method);
     const first = era === '2025' ? 'initialize' : 'server/discover';
     if (method === first) state.opened += 1;
-    const refusal = state.refuse(method);
+    const refusal = state.refuse(method, authorization);
     if (refusal !== undefined) {
       const { status, headers } =
         typeof refusal === 'number'
@@ -152,7 +160,7 @@ async function serve(era: '2025' | '2026') {
   return { state, url: `http://127.0.0.1:${port}/mcp` };
 }
 
-function session(server: Partial<MCPServerConfig>) {
+function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
   const config = makeFakeConfig({
     mcpServers: { srv: server as MCPServerConfig },
     sessionId: 's',
@@ -167,7 +175,7 @@ function session(server: Partial<MCPServerConfig>) {
       debugMode: false,
       entryOptions: (transport) => ({
         ...defaultPoolEntryOptions(transport),
-        reconnectStrategy: { kind: 'fixed', delayMs: DELAY },
+        reconnectStrategy: { kind: 'fixed', delayMs },
       }),
     },
   );
@@ -210,6 +218,63 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
       httpUrl: url,
       ...(era === '2026' && { versionNegotiation: 'auto' }),
     }) as MCPServerConfig;
+
+  it('retries a temporary error with a valid login even if the HEAD probe is refused', async () => {
+    const { state, url } = await serve(era);
+    Object.assign(tokens, {
+      credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
+      valid: 't',
+    });
+    const refuse = vi.fn((method: string, authorization?: string) =>
+      method === 'HEAD' || authorization !== 'Bearer t' ? 401 : 503,
+    );
+    state.refuse = refuse;
+    const s = session({ ...configOf(url), oauth: { enabled: true } });
+    await s.connect();
+
+    expect(refuse).toHaveBeenCalledWith(
+      era === '2025' ? 'initialize' : 'server/discover',
+      'Bearer t',
+    );
+    expect(refuse).toHaveBeenCalledWith('HEAD', undefined);
+    state.refuse = (method, authorization) =>
+      method === 'HEAD' || authorization !== 'Bearer t' ? 401 : undefined;
+
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']));
+  });
+
+  it.each([
+    ['on a live entry', 401, false],
+    ['on a live entry', 403, false],
+    ['during backoff', 401, true],
+    ['during backoff', 403, true],
+  ] as const)(
+    'stops automatic attempts after Reconnect %s receives %s',
+    async (_, status, lost) => {
+      const { state, url } = await serve(era);
+      const s = session(configOf(url), 100);
+      await s.connect();
+      if (lost) await s.lose();
+
+      state.refuse = (method) => (method === 'HEAD' ? undefined : status);
+      if (lost) await s.connect();
+      else {
+        await expect(s.pool.restartByName('srv')).resolves.toMatchObject([
+          { restarted: false },
+        ]);
+      }
+      expect(s.tools()).toEqual([]);
+      expect(state.opened).toBe(2);
+
+      state.refuse = () => undefined;
+      await attempts();
+      expect(state.opened).toBe(2);
+      expect(s.tools()).toEqual([]);
+
+      await s.connect();
+      expect(s.tools()).toEqual(['mcp__srv__ping']);
+    },
+  );
 
   it.each<[string, string, Refusal]>([
     ['any request with a 401', '*', 401],

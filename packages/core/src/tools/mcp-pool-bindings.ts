@@ -10,6 +10,7 @@ import type { PooledConnection } from './mcp-pool-entry.js';
 import type { ConnectionId, PoolEvent } from './mcp-pool-events.js';
 import { connectionIdOf } from './mcp-pool-key.js';
 import type { PendingReconnect } from './mcp-pool-reconnects.js';
+import { isAuthError } from './mcp-retry.js';
 import type { McpTransportPool } from './mcp-transport-pool.js';
 
 type AcquireArgs = Parameters<McpTransportPool['acquire']>;
@@ -226,6 +227,7 @@ export class McpPoolBindings {
         outcome: this.pool
           .acquire(name, cfg, sessionId, tools, prompts, resources, {
             signal: abort.signal,
+            reconnectOwner: binding,
             needsResourceConnection: () => attempt.readers > 0,
             ...(options.bundledGeneratedUi ? { bundledGeneratedUi: true } : {}),
           })
@@ -236,6 +238,10 @@ export class McpPoolBindings {
                 return { status: 'superseded' };
               }
               if (connection.catalogFailure) {
+                this.cancelIfRefused(
+                  transportId,
+                  connection.catalogFailure.error,
+                );
                 if (attempt.readers > 0) {
                   attempt.resourceConnection = connection;
                   return { status: 'connected', connection };
@@ -261,6 +267,7 @@ export class McpPoolBindings {
             (error: unknown): McpBindOutcome => {
               if (binding.attempt !== attempt) return { status: 'superseded' };
               binding.attempt = undefined;
+              this.cancelIfRefused(transportId, error);
               return { status: 'failed', error };
             },
           ),
@@ -268,6 +275,10 @@ export class McpPoolBindings {
     };
     binding.attempt = attempt;
     return attempt.request;
+  }
+
+  private cancelIfRefused(id: ConnectionId, error: unknown): void {
+    if (isAuthError(error)) this.pool.cancelReconnects(id);
   }
 
   /**
@@ -285,6 +296,7 @@ export class McpPoolBindings {
       target.cfg,
       this.session().sessionId,
       () => this.restore(name),
+      binding,
     );
   }
 
@@ -335,7 +347,11 @@ export class McpPoolBindings {
       ) {
         // The entry is gone; the pool has ended the lease with it.
         this.letGo(binding);
-        this.reconnectLater(name, connection.transportId);
+        if (event.kind === 'failed' && event.authRefused) {
+          this.pool.cancelReconnects(connection.transportId);
+        } else {
+          this.reconnectLater(name, connection.transportId);
+        }
         this.onChange();
       } else if (event.kind === 'reconnected') {
         this.onChange();

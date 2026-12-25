@@ -104,6 +104,7 @@ export type PoolEvent =
        * lease on it.
        */
       lastError: string;
+      authRefused?: boolean;
     };
 
 /**

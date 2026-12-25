@@ -37,19 +37,25 @@ let start: number;
 const now = () => (Date.now() - start) / 1000;
 
 /** A session that records when it was asked to connect, in seconds. */
-function session(connect: () => Promise<void>) {
+function session(connect: (owner?: object) => Promise<void>) {
   const at: number[] = [];
   return {
     at,
-    connect: () => {
+    connect: (owner?: object) => {
       at.push(now());
-      return connect();
+      return connect(owner);
     },
   };
 }
-const up = async () => reconnects.connected(ID);
-const wait = (connect: () => Promise<void>, sessionId = 's', backoff = HTTP) =>
-  reconnects.add(ID, backoff, sessionId, connect);
+const up = async (owner?: object) => reconnects.connected(ID, owner);
+const wait = (
+  connect: (owner?: object) => Promise<void>,
+  sessionId = 's',
+  backoff = HTTP,
+) => {
+  const owner = {};
+  return reconnects.add(ID, backoff, sessionId, () => connect(owner), owner);
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -87,7 +93,9 @@ describe('McpPoolReconnects', () => {
 
   it('lets one session try while the server is down, and the others follow at once', async () => {
     let isUp = false;
-    const sessions = [1, 2, 3].map(() => session(() => (isUp ? up() : down())));
+    const sessions = [1, 2, 3].map(() =>
+      session((id) => (isUp ? up(id) : down())),
+    );
     for (const { connect } of sessions) wait(connect);
 
     await vi.advanceTimersByTimeAsync(3_000);
@@ -114,7 +122,7 @@ describe('McpPoolReconnects', () => {
   it('keeps trying for a session that failed after another one succeeded', async () => {
     const first = session(up);
     const replies = [down, up];
-    const second = session(() => replies.shift()!());
+    const second = session((id) => replies.shift()!(id));
     wait(first.connect);
     wait(second.connect);
 
@@ -170,7 +178,7 @@ describe('McpPoolReconnects', () => {
   describe('when a session connects by itself', () => {
     it('brings the waiting sessions along at once', async () => {
       let isUp = false;
-      const waiting = session(() => (isUp ? up() : down()));
+      const waiting = session((id) => (isUp ? up(id) : down()));
       wait(waiting.connect);
       await vi.advanceTimersByTimeAsync(40_000);
       expect(waiting.at).toEqual([1, 3, 7, 15, 31]);
@@ -188,7 +196,7 @@ describe('McpPoolReconnects', () => {
         () => new Promise<void>((_, reject) => (fail = reject)),
         up,
       ];
-      const waiting = session(() => replies.shift()!());
+      const waiting = session((id) => replies.shift()!(id));
       wait(waiting.connect);
       await vi.advanceTimersByTimeAsync(1_000);
 
@@ -209,6 +217,31 @@ describe('McpPoolReconnects', () => {
 
       expect(failing.at).toEqual([1]);
     });
+
+    it.each([false, true])(
+      'lets other waiters follow independently of a slow leader (started: %s)',
+      async (started) => {
+        let finish!: () => void;
+        const slow = session(
+          () => new Promise<void>((resolve) => (finish = resolve)),
+        );
+        const other = session(up);
+        wait(slow.connect);
+        wait(other.connect);
+        if (started) await vi.advanceTimersByTimeAsync(1_000);
+
+        reconnects.connected(ID);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(slow.at).toEqual([started ? 1 : 0]);
+        expect(other.at).toEqual([started ? 1 : 0]);
+        finish();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(slow.at).toHaveLength(1);
+        expect(other.at).toHaveLength(1);
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
   });
 
   it.each([
@@ -221,7 +254,7 @@ describe('McpPoolReconnects', () => {
     ],
   ])('ends for all sessions when %s is refused', async (_, results) => {
     const sessions = results.map((error) =>
-      session(() => (error ? Promise.reject(error) : up())),
+      session((id) => (error ? Promise.reject(error) : up(id))),
     );
     const pending = sessions.map(({ connect }) => wait(connect));
 
@@ -235,9 +268,9 @@ describe('McpPoolReconnects', () => {
   describe('when a connection is lost again', () => {
     /** Reconnects, then loses the connection `upFor` ms after each success. */
     function flapping(backoff: typeof HTTP, upFor: number, connectMs = 0) {
-      const flapper = session(async () => {
+      const flapper = session(async (id) => {
         if (connectMs) await new Promise((r) => setTimeout(r, connectMs));
-        await up();
+        await up(id);
         setTimeout(lose, upFor);
       });
       const lose = () => wait(flapper.connect, 's', backoff);

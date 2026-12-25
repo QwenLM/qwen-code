@@ -8,9 +8,12 @@
 // real pool, budget, managers and registries and a faked MCP SDK client.
 
 import * as GenAiLib from '@google/genai';
+import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MCPServerConfig } from '../config/config.js';
 import type { LlmClient } from '../core/client.js';
+import { McpEventSubscriptions } from '../mcp/events/event-subscriptions.js';
+import { MonitorRegistry } from '../services/monitorRegistry.js';
 import {
   fake,
   fakeMcpToTool,
@@ -19,6 +22,7 @@ import {
 } from '../test-utils/mcp-fake-sdk.js';
 import {
   add,
+  entriesOf,
   http,
   openTargets,
   remove,
@@ -30,9 +34,15 @@ import {
   world,
   type Session,
 } from '../test-utils/mcp-pool-world.js';
-import { MCPServerStatus } from './mcp-client.js';
+import { MCPServerStatus, type McpEventsConnection } from './mcp-client.js';
 import { McpLoginRequiredError } from './mcp-errors.js';
-import { getMCPServerStatus, removeMCPServerStatus } from './mcp-status.js';
+import { connectionIdOf } from './mcp-pool-key.js';
+import {
+  addMCPStatusChangeListener,
+  getMCPServerStatus,
+  removeMCPServerStatus,
+  removeMCPStatusChangeListener,
+} from './mcp-status.js';
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) =>
   (await import('../test-utils/mcp-fake-sdk.js')).fakeClientModule(
@@ -303,16 +313,9 @@ describe('a server that is down when a session starts', () => {
     expect(toolsOf(a!)).toEqual(['far_v0']);
   });
 
-  it('is not tried again when it turns out to need a login', async () => {
+  it('is not tried again when the connection needs a login', async () => {
     const w = world({ reconnectDelayMs: DELAY });
-    vi.mocked(globalThis.fetch).mockImplementation(
-      async () =>
-        new Response(null, {
-          status: 401,
-          headers: { 'www-authenticate': 'Bearer realm="far"' },
-        }),
-    );
-    down('far');
+    down('far', refused());
     const [a] = await connected(w, http('far'), ['a']);
     up('far');
     await later();
@@ -466,9 +469,9 @@ describe('a session that waits for a server', () => {
       ['new_v0'],
     ],
   ])(
-    'does not start to wait when it %s while a login is probed',
+    'stops waiting when it %s while a login is probed',
     async (_, end, tools) => {
-      const { open, pool } = world({ reconnectDelayMs: DELAY });
+      const { open, pool } = world({ reconnectDelayMs: NEVER });
       const waits = vi.spyOn(pool, 'reconnectLater');
       const a = open('a', { srv: http('far') });
       let answer!: () => void;
@@ -489,7 +492,8 @@ describe('a session that waits for a server', () => {
       await later();
 
       await eventually(() => expect(toolsOf(a)).toEqual(tools));
-      expect(waits).not.toHaveBeenCalled();
+      expect(waits).toHaveBeenCalledTimes(1);
+      expect(waits.mock.results[0]?.value).toMatchObject({ waiting: false });
     },
   );
 
@@ -584,7 +588,10 @@ describe('a session that waits for a server', () => {
     expect(fake.connects).toEqual(['one', 'one']);
   });
 
-  it('follows at once when the server is connected for a new session', async () => {
+  it.each([
+    ['a new session', 'c'],
+    ['another registry in the same session', 'a'],
+  ])('follows at once when the server is connected for %s', async (_, id) => {
     const w = world({ reconnectDelayMs: NEVER });
     const [a, b] = await connected(w, http('far'));
     down('far');
@@ -592,7 +599,7 @@ describe('a session that waits for a server', () => {
     await later();
     expect(openTargets()).toEqual([]);
 
-    const [c] = await connected(w, http('far'), ['c']);
+    const [c] = await connected(w, http('far'), [id]);
     await later();
 
     expect([a!, b!, c!].map((s) => toolsOf(s))).toEqual([
@@ -600,11 +607,158 @@ describe('a session that waits for a server', () => {
       ['far_v0'],
       ['far_v0'],
     ]);
+    expect(fake.connects).toHaveLength(5);
     await w.pool.drainAll({ force: true });
+  });
+
+  it('follows a successful per-entry restart of another session', async () => {
+    const w = world({ reconnectDelayMs: NEVER });
+    const [a, b] = await connected(w, http('far'));
+    const [lost] = fake.live;
+    lost!.drop?.(false);
+    expect(toolsOf(a!)).toEqual([]);
+    expect(toolsOf(b!)).toEqual(['far_v0']);
+
+    const [{ entryIndex }] = entriesOf(w.pool);
+    await w.pool.restartByName('srv', { entryIndex });
+
+    await eventually(() => expect(toolsOf(a!)).toEqual(['far_v0']));
+    expect(fake.connects).toHaveLength(4);
+    await w.pool.drainAll({ force: true });
+  });
+
+  it('resumes events before a slow automatic connection completes', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const config = { ...http('far'), discoveryTimeoutMs: NEVER };
+    const [, follower] = await connected(w, config);
+    const monitor = new MonitorRegistry();
+    const connectionId = connectionIdOf('srv', config);
+    let loseStream!: () => void;
+    const lostStream = new Promise<void>((resolve) => (loseStream = resolve));
+    let stopStream!: () => void;
+    const stoppedStream = new Promise<void>(
+      (resolve) => (stopStream = resolve),
+    );
+    const subscribe = vi.fn(async (_request: { cursor?: string }) => {
+      const initial = subscribe.mock.calls.length === 1;
+      return {
+        cursor: 'last-event',
+        cancel: async () => stopStream(),
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              if (initial) {
+                await lostStream;
+                throw new SdkError(
+                  SdkErrorCode.ConnectionClosed,
+                  'Connection closed',
+                );
+              }
+              await stoppedStream;
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      };
+    });
+    const subscriptions = new McpEventSubscriptions({
+      monitors: monitor,
+      outputFile: () => 'unused',
+      hasServer: () => true,
+      serverConfigId: () => connectionId,
+      eventsClient: (name) =>
+        follower!.manager.getServerStatus(name) === MCPServerStatus.CONNECTED
+          ? {
+              client: {
+                supported: true,
+                subscribe,
+              } as unknown as McpEventsConnection['client'],
+              connectionId,
+              connected: true,
+            }
+          : undefined,
+      onServerStatus: (listener) => {
+        addMCPStatusChangeListener(listener);
+        return () => removeMCPStatusChangeListener(listener);
+      },
+    });
+    const id = await subscriptions.subscribe(
+      { server: 'srv', event: 'changed', connectionId, description: 'Changes' },
+      new AbortController().signal,
+    );
+    const slow = holdConnect('far');
+    try {
+      drop('far');
+      loseStream();
+      await eventually(() => expect(fake.connects).toHaveLength(3));
+
+      await discover(w.open('new', { srv: config }));
+
+      await eventually(() =>
+        expect(subscribe.mock.calls[1]?.[0]).toMatchObject({
+          cursor: 'last-event',
+        }),
+      );
+      expect(monitor.get(id)?.status).toBe('running');
+      expect(toolsOf(follower!)).toEqual(['far_v0']);
+      expect(openTargets()).toEqual(['far', 'far']);
+    } finally {
+      slow.open();
+      await monitor.abortAll({ notify: false });
+      await w.pool.drainAll({ force: true });
+    }
   });
 });
 
 describe('a server that refuses access', () => {
+  it('does not queue another attempt after one entry is refused by the same Reconnect', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const sessions = await connected(w, http('far'), ['a', 'b', 'c']);
+    const early = holdConnect('far');
+    const late = holdConnect('far');
+    const last = holdConnect('far');
+    const restart = w.pool.restartByName('srv');
+    try {
+      await eventually(() => expect(fake.connects).toHaveLength(6));
+      unreachable.set('far', refused());
+      early.open();
+      await eventually(() => expect(entriesOf(w.pool)).toHaveLength(2));
+      up('far');
+      late.fail();
+      await later();
+
+      expect(fake.connects).toHaveLength(6);
+      expect(sessions.slice(0, 2).map((s) => toolsOf(s))).toEqual([[], []]);
+    } finally {
+      last.fail();
+      await restart;
+      await w.pool.drainAll({ force: true });
+    }
+    expect(sessions.map((s) => toolsOf(s))).toEqual([[], [], []]);
+  });
+
+  it('keeps a refusal in effect through the remaining discovery of a manual Reconnect', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a, b] = await connected(w, http('far'));
+    drop('far');
+    const finish = w.pool.beginManualReconnect('srv');
+    try {
+      unreachable.set('far', refused());
+      await discover(a!);
+      unreachable.set('far', true);
+      await discover(b!);
+    } finally {
+      finish();
+    }
+    up('far');
+    await later();
+
+    expect(fake.connects).toHaveLength(4);
+    expect([toolsOf(a!), toolsOf(b!)]).toEqual([[], []]);
+    await discover(b!);
+    expect(toolsOf(b!)).toEqual(['far_v0']);
+    await w.pool.drainAll({ force: true });
+  });
   it('is not asked again until someone reconnects it', async () => {
     const w = world({ reconnectDelayMs: DELAY });
     const [a, b] = await connected(w, http('far'));

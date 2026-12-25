@@ -71,6 +71,7 @@ type PoolSessionToolRegistry = SessionToolRegistry &
 interface PoolAcquireOptions {
   bundledGeneratedUi?: boolean;
   signal?: AbortSignal;
+  reconnectOwner?: object;
   /** A resource reader can still use the transport after a listing failure. */
   needsResourceConnection?: () => boolean;
 }
@@ -154,6 +155,10 @@ export class McpTransportPool {
   private readonly reconnects = new McpPoolReconnects(
     (error) => error instanceof BudgetExhaustedError || isAuthError(error),
   );
+  private readonly manualReconnects = new Map<
+    string,
+    { active: number; refused: Set<ConnectionId> }
+  >();
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -292,7 +297,7 @@ export class McpTransportPool {
         if (existing.catalogFailure && !options?.needsResourceConnection) {
           throw existing.catalogFailure.error;
         }
-        return this.lease(existing, sessionId, view);
+        return this.lease(existing, sessionId, view, options?.reconnectOwner);
       }
       // Terminal but not yet evicted by its own `onClosed` (the tail of
       // `forceShutdown` is async): evict now and spawn a fresh entry.
@@ -349,7 +354,7 @@ export class McpTransportPool {
       if (waited.waiters === 0) this.closeIfIdle(entry);
       throw entry.catalogFailure.error;
     }
-    return this.lease(entry, sessionId, view);
+    return this.lease(entry, sessionId, view, options?.reconnectOwner);
   }
 
   /**
@@ -362,7 +367,12 @@ export class McpTransportPool {
     cfg: MCPServerConfig,
     sessionId: string,
     connect: () => Promise<void>,
+    owner?: object,
   ): PendingReconnect {
+    const operation = this.manualReconnects.get(
+      parseConnectionId(id).serverName,
+    );
+    if (operation?.refused.has(id)) return { waiting: false, cancel: () => {} };
     // Without a URL a configuration starts its command, whatever else it sets.
     const transport = hasNetworkTransport(cfg) ? mcpTransportOf(cfg) : 'stdio';
     return this.reconnects.add(
@@ -370,7 +380,29 @@ export class McpTransportPool {
       this.opts.entryOptions(transport),
       sessionId,
       connect,
+      owner,
     );
+  }
+
+  cancelReconnects(id: ConnectionId): void {
+    this.manualReconnects
+      .get(parseConnectionId(id).serverName)
+      ?.refused.add(id);
+    this.reconnects.cancel(id);
+  }
+
+  /** Keep a refusal in effect while the same Reconnect is reaching other sessions. */
+  beginManualReconnect(serverName: string): () => void {
+    const operation = this.manualReconnects.get(serverName) ?? {
+      active: 0,
+      refused: new Set<ConnectionId>(),
+    };
+    this.manualReconnects.set(serverName, operation);
+    operation.active += 1;
+    return () => {
+      operation.active -= 1;
+      if (operation.active === 0) this.manualReconnects.delete(serverName);
+    };
   }
 
   /**
@@ -429,6 +461,7 @@ export class McpTransportPool {
         (opts?.entryIndex === undefined || e.entryIndex === opts.entryIndex),
     );
     if (matching.length === 0) return [];
+    const finish = this.beginManualReconnect(serverName);
     return Promise.all(
       matching.map(async (entry) => {
         const started = Date.now();
@@ -441,6 +474,12 @@ export class McpTransportPool {
             if (error) throw error;
           } else {
             await entry.restart();
+            if (
+              entry.getLocalStatus() === MCPServerStatus.CONNECTED &&
+              !entry.catalogFailure
+            ) {
+              this.reconnects.connected(entry.transportId);
+            }
           }
           //
           // re-arm the drain timer if the restarted entry has no
@@ -467,6 +506,7 @@ export class McpTransportPool {
             durationMs: Date.now() - started,
           };
         } catch (err) {
+          if (isAuthError(err)) this.cancelReconnects(entry.transportId);
           return {
             entryIndex: entry.entryIndex,
             restarted: false,
@@ -477,7 +517,7 @@ export class McpTransportPool {
           };
         }
       }),
-    );
+    ).finally(finish);
   }
 
   // the pool-level
@@ -765,6 +805,7 @@ export class McpTransportPool {
     entry: PoolEntry,
     sessionId: string,
     view: SessionMcpView,
+    reconnectOwner?: object,
   ): PooledConnection {
     const lease: PooledConnection = entry.attach(sessionId, view, {
       release: () => {
@@ -780,7 +821,8 @@ export class McpTransportPool {
       this.sessionLeases.set(sessionId, leases);
     }
     leases.add(lease);
-    if (!entry.catalogFailure) this.reconnects.connected(entry.transportId);
+    if (!entry.catalogFailure)
+      this.reconnects.connected(entry.transportId, reconnectOwner);
     return lease;
   }
 
@@ -1205,7 +1247,7 @@ export class McpTransportPool {
       }
       entry.markActive(snap.tools, snap.prompts, snap.resources);
       settled();
-      return this.lease(entry, sessionId, view);
+      return this.lease(entry, sessionId, view, options?.reconnectOwner);
     } catch (err) {
       // `forceShutdown` also removes the status listener the entry's
       // constructor registered, and evicts the entry through `onClosed`.

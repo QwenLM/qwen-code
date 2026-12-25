@@ -68,7 +68,6 @@ import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
 import { isAuthError } from './mcp-retry.js';
-import { McpOAuthRefreshUnavailableError } from '../mcp/silent-oauth-client-provider.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -747,18 +746,12 @@ export class McpClientManager {
     config: MCPServerConfig,
     error: unknown,
   ): Promise<void> {
-    // The shared pool is injected by the ACP daemon, where opening a local
-    // browser is invalid. Record the OAuth requirement so a mediated client
-    // can authenticate.
-    const needsLogin =
-      (await probeMcpServerForOAuth(name, config)) || isAuthError(error);
-    if (
-      hasNetworkTransport(config) &&
-      // There is a login; its token could not be refreshed just now.
-      (!needsLogin || error instanceof McpOAuthRefreshUnavailableError)
-    ) {
+    if (hasNetworkTransport(config) && !isAuthError(error)) {
       this.pooled?.reconnectLater(name, connectionIdOf(name, config));
     }
+    // Record the OAuth requirement for mediated login. This probe does not
+    // use the connection's stored token, so its response cannot stop retries.
+    await probeMcpServerForOAuth(name, config);
   }
 
   /** The pool connects a server again that the session waits for. */
