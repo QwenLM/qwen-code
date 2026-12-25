@@ -261,6 +261,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   // Dialog states
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [fromWizard, setFromWizard] = useState(false);
   const [bindNode, setBindNode] = useState<WorkerGatewayNode | null>(null);
 
   // Collapsible placement preview state
@@ -329,6 +330,16 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     void loadData();
     return () => abortRef.current?.abort();
   }, [loadData, refreshKey]);
+
+  const handleConnected = useCallback(
+    (node: WorkerGatewayNode) => {
+      setPairingOpen(false);
+      setBindNode(node);
+      setFromWizard(true);
+      void loadData();
+    },
+    [loadData],
+  );
 
   const updateSingleNode = useCallback((updated: WorkerGatewayNode) => {
     setNodes((prev) =>
@@ -829,21 +840,27 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardContent>
       </Card>
 
-      <WorkerPairingDialog
-        open={pairingOpen}
-        onOpenChange={setPairingOpen}
-        client={client}
-        gatewayOrigin={gatewayOrigin}
-        onPairingChanged={() => {
-          void loadData();
-        }}
-      />
+      {pairingOpen && (
+        <WorkerPairingDialog
+          key={gatewayOrigin}
+          open
+          onOpenChange={setPairingOpen}
+          client={client}
+          gatewayOrigin={gatewayOrigin}
+          onPairingChanged={() => void loadData()}
+          onConnected={handleConnected}
+        />
+      )}
 
       <WorkerWorkspaceBindDialog
         open={bindNode !== null}
         onOpenChange={(next) => {
-          if (!next) setBindNode(null);
+          if (!next) {
+            setBindNode(null);
+            setFromWizard(false);
+          }
         }}
+        fromWizard={fromWizard}
         node={bindNode}
         client={client}
         onWorkspaceCreated={(workspace) => {

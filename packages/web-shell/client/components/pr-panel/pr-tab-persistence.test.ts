@@ -49,6 +49,17 @@ describe('pr-tab-persistence', () => {
       prUrl: validRaw.prUrl,
     });
 
+    expect(
+      parsePersistedPrTab({ ...validRaw, initialSection: 'guide' }, common),
+    ).toEqual({
+      ...common,
+      kind: 'pr',
+      workspaceCwd: '/repo/qwen-code',
+      prNumber: 21419,
+      prUrl: validRaw.prUrl,
+      initialSection: 'guide',
+    });
+
     for (const prState of [
       'open',
       'draft',

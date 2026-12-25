@@ -1025,7 +1025,8 @@ describe('Hosted real-process gates', () => {
       hosted.steps.filter((step) => / E2E$/.test(step.name ?? '')),
     ).toEqual([]);
     expect(hosted.env?.QWEN_E2E_REGISTER_STORAGE).toBeUndefined();
-    expect(job.needs).toBeUndefined();
+    expect(job.needs).toEqual(['build-cli-bundle']);
+    expect(job.needs).not.toContain('hosted-harness-mysql');
     // Runs on every non-fast invocation unless explicitly scoped out on a PR.
     expect(job.if).toBe(
       "${{ inputs.tier != 'fast' && inputs.hosted_failover != 'skip' }}",
@@ -1046,10 +1047,14 @@ describe('Hosted real-process gates', () => {
         .map((step) => step.name)
         .sort(),
     ).toEqual(failoverArms.map(([name]) => name).sort());
-    // The arms run the bundle and the packaged jar the job builds itself.
+    // The arms run the shared built tree from build-cli-bundle and the
+    // packaged jar the job builds itself.
     const index = (pattern) =>
       job.steps.findIndex((step) => pattern.test(step.run ?? ''));
-    const bundle = index(/corepack pnpm install --frozen-lockfile/);
+    const installDeps = index(/corepack pnpm install --frozen-lockfile/);
+    const unpack = job.steps.findIndex(
+      (step) => step.name === 'Unpack the built tree',
+    );
     const sdk = index(/-f packages\/sdk-java\/qwencode\/pom\.xml .* install$/);
     const pack = index(
       /-f packages\/managed-agent-server\/pom\.xml\s+-DskipTests package$/,
@@ -1057,12 +1062,13 @@ describe('Hosted real-process gates', () => {
     const install = job.steps.findIndex(
       (step) => step.name === 'Install MySQL binaries for the failover E2E',
     );
-    expect(bundle).toBeGreaterThan(-1);
-    expect(job.steps[bundle].run).not.toContain('--ignore-scripts');
-    expect(sdk).toBeGreaterThan(bundle);
+    expect(installDeps).toBeGreaterThan(-1);
+    expect(job.steps[installDeps].run).not.toContain('--ignore-scripts');
+    expect(unpack).toBeGreaterThan(installDeps);
+    expect(sdk).toBeGreaterThan(unpack);
     expect(pack).toBeGreaterThan(sdk);
     expect(install).toBeGreaterThan(pack);
-    for (const step of [bundle, sdk, pack, install]) {
+    for (const step of [installDeps, unpack, sdk, pack, install]) {
       expect(job.steps[step].if).toBeUndefined();
       expect(job.steps[step]['continue-on-error']).toBeUndefined();
     }
@@ -1130,7 +1136,7 @@ describe('Hosted real-process gates', () => {
     expect(step['timeout-minutes']).toBe(10);
     expect(step['continue-on-error']).toBeUndefined();
     const bundle = job.steps.findIndex(
-      (s) => s.name === 'Install, build and bundle CLI',
+      (s) => s.name === 'Unpack the built tree',
     );
     const pack = job.steps.findIndex(
       (s) => s.name === 'Package the Managed Agent server',
@@ -1420,7 +1426,7 @@ describe('Hosted real-process gates', () => {
       `setup steps with unexpected if: ${conditioned.join(', ')}`,
     ).toEqual([]);
     const bundle = steps.findIndex(
-      (step) => step.name === 'Install, build and bundle CLI',
+      (step) => step.name === 'Unpack the built tree',
     );
     expect(bundle).toBeGreaterThan(-1);
     expect(bundle).toBeLessThan(steps.indexOf(install));
