@@ -324,7 +324,7 @@ describe('Managed Agent gate fail-closed full-tier scoping', () => {
       ]),
     ).toEqual({
       eventTransport: 'skip',
-      hostedShards: ['workspace', 'runtime-relay', 'public-workspace'],
+      hostedShards: ALL_HOSTED_SHARDS,
       hostedFailover: 'full',
     });
     expect(

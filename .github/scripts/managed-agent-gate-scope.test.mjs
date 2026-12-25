@@ -84,7 +84,7 @@ test('isolated runtime and control-plane sub-modules select exact minimal safe l
     ]),
     {
       eventTransport: 'skip',
-      hostedShards: ['workspace', 'runtime-relay', 'public-workspace'],
+      hostedShards: ALL_HOSTED_SHARDS,
       hostedFailover: 'full',
     },
   );

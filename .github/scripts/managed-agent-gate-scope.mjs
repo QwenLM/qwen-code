@@ -192,9 +192,7 @@ export function managedAgentFullScope(paths, { rosterPath } = {}) {
     if (any(RUNTIME_BROKER_CORE_PATHS, file)) {
       matchedScopedPath = true;
       hostedFailover = true;
-      hostedShards.add('workspace');
-      hostedShards.add('runtime-relay');
-      hostedShards.add('public-workspace');
+      for (const shard of ALL_HOSTED_SHARDS) hostedShards.add(shard);
       continue;
     }
     if (any(WORKFLOW_EXT_AND_PUBLIC_PATHS, file)) {
