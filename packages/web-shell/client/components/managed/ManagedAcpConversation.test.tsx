@@ -677,6 +677,21 @@ describe('ManagedAcpConversation', () => {
         enqueue(control, 1, { id: frame['id'], result: {} });
       } else if (frame['method'] === 'session/prompt') {
         enqueue(sessionStream, 2, {
+          method: 'session/update',
+          params: {
+            sessionId: 's1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'reply',
+              content: { type: 'text', text: 'Read it' },
+              _meta: {
+                timestamp: Date.now() + 41_500,
+                usage: { inputTokens: 300, outputTokens: 30 },
+              },
+            },
+          },
+        });
+        enqueue(sessionStream, 3, {
           id: frame['id'],
           result: { stopReason: 'end_turn' },
         });
@@ -763,6 +778,10 @@ describe('ManagedAcpConversation', () => {
     });
     // Attachment-only send still renders the attached filename in the transcript.
     expect(container.textContent).toContain('notes.txt');
+    // The Turn is timed from the moment it was sent.
+    await vi.waitFor(() => {
+      expect(container.textContent).toMatch(/4[2-9]s/);
+    });
 
     // Binary files cannot be sent as UTF-8 resource text and must show a visible alert.
     const promptCountBefore = posted.filter(

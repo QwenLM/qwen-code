@@ -43,7 +43,7 @@ Additionally, naively skipping the `covered_sequence < last_sequence` check on f
 Add immutable handoff models in `StoreModels`:
 
 - `UnprojectedTail(boolean truncated, Set<String> eventTypes, Set<String> turnIds)` with `UnprojectedTail.EMPTY`.
-- `MessageHandoffPage(List<ItemRecord> items, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`.
+- `MessageHandoffPage(List<ItemRecord> items, Map<String, Map<String, Object>> usage, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`.
 
 Add `findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit)` to `EventProjectionStore` and expose it on `ManagedAgentStore` under `@Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)`. Keep existing `findMessagePage(...)` methods unchanged.
 

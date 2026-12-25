@@ -136,6 +136,17 @@ export function turnTokenUsage(
   };
 }
 
+function lastReplyIndex(
+  messages: readonly Message[],
+  turnPrefix: string,
+): number | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const { id, role } = messages[index]!;
+    if (role === 'assistant' && id.startsWith(turnPrefix)) return index;
+  }
+  return undefined;
+}
+
 // Only these Turn-bearing types may settle a Turn boundary. Control-plane
 // re-broadcasts (runtime_*, stream_gap, cancelling) must never settle: a
 // stale-Turn runtime_failed landing mid-stream would otherwise split one
@@ -676,28 +687,18 @@ function appendManagedEvents(
       // the live one.
       (event.type === 'runtime_failed' && event.turnId === currentTurnId)
     ) {
-      if (
-        (event.type === 'completed' || event.type === 'cancelled') &&
-        textMessageIndex !== undefined
-      ) {
-        const currentText = messages[textMessageIndex]!;
+      const turnPrefix = `managed:${event.sessionId}:${event.turnId}:`;
+      const replyIndex = lastReplyIndex(messages, turnPrefix);
+      if (replyIndex !== undefined) {
+        const usage = turnTokenUsage(data['usage']);
+        if (usage) Object.assign(ensureMutableMessage(replyIndex), { usage });
         if (
-          currentText.role === 'assistant' &&
-          currentText.timestamp !== event.at
+          (event.type === 'completed' || event.type === 'cancelled') &&
+          messages[replyIndex]!.timestamp !== event.at
         ) {
           // Snapshot text parts share the Item's creation time; the shared
           // transcript measures a settled Turn through its final assistant.
-          ensureMutableMessage(textMessageIndex).timestamp = event.at;
-        }
-      }
-      const usage = turnTokenUsage(data['usage']);
-      if (usage) {
-        const turnPrefix = `managed:${event.sessionId}:${event.turnId}:`;
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-          const { id, role } = messages[index]!;
-          if (role !== 'assistant' || !id.startsWith(turnPrefix)) continue;
-          Object.assign(ensureMutableMessage(index), { usage });
-          break;
+          ensureMutableMessage(replyIndex).timestamp = event.at;
         }
       }
       // environment.failed is a non-fatal diagnostic and the Turn keeps
@@ -767,6 +768,24 @@ function appendManagedEvents(
           source: 'turn_error',
           content: data['message'],
           ...(errorKind ? { data: { errorKind } } : {}),
+          timestamp: event.at,
+        });
+      }
+      if (event.type === 'cancelled' && replyIndex === undefined) {
+        // With no reply to time, the shared cancellation row ends the Turn.
+        const startedAt = messages.find(
+          (message) =>
+            message.role === 'user' && message.id.startsWith(turnPrefix),
+        )?.timestamp;
+        pushMessage({
+          id,
+          role: 'system',
+          variant: 'info',
+          source: 'prompt_cancelled',
+          content: 'Request cancelled.',
+          ...(startedAt === undefined
+            ? {}
+            : { data: { elapsedMs: event.at - startedAt } }),
           timestamp: event.at,
         });
       }

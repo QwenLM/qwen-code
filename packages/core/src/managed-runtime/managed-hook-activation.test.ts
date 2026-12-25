@@ -471,16 +471,20 @@ describe('Managed Hook model activation', () => {
 
     await controller.runTurn('turn-1', async (scope) => {
       const first = await begin(scope, 'turn-1');
-      withModelObservationSource('compression', () =>
-        observe({ promptTokenCount: 1000, candidatesTokenCount: 1000 }),
-      );
       observe({
         promptTokenCount: 100,
         candidatesTokenCount: 10,
         cachedContentTokenCount: 40,
       });
+      withModelObservationSource('compression', () =>
+        observe({ promptTokenCount: 1000, candidatesTokenCount: 1000 }),
+      );
       await first(true, []);
       await first(true, []);
+      await scope.evaluate(
+        { ...evaluation, originTurnId: 'turn-1' },
+        async () => result,
+      );
       const abandoned = await begin(scope, 'turn-1');
       observe({ promptTokenCount: 5000, candidatesTokenCount: 5000 });
       await abandoned(false, []);
@@ -491,11 +495,18 @@ describe('Managed Hook model activation', () => {
         cachedContentTokenCount: 100,
       });
       await second(true, []);
+      const cachedOnly = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 0,
+        candidatesTokenCount: 5,
+        cachedContentTokenCount: 50,
+      });
+      await cachedOnly(true, []);
     });
     const usage = {
-      inputTokens: 300,
-      outputTokens: 30,
-      cachedReadTokens: 140,
+      inputTokens: 350,
+      outputTokens: 35,
+      cachedReadTokens: 190,
     };
     expect(
       getManagedSessionDiagnostics(session.authority)!.turnUsage('turn-1'),

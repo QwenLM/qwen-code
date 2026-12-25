@@ -340,7 +340,7 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(after.id()).isEqualTo("300");
                 assertThat(after.payload().at("/params/update/content/text").asText()).isEqualTo("After resume");
                 var terminal = nextEvent(resumed);
-                assertThat(terminal.id()).isEqualTo("400");
+                assertThat(terminal.id()).isEqualTo("402");
                 assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
@@ -539,7 +539,7 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(delta.id()).isEqualTo("100");
                 assertThat(delta.payload().at("/params/update/content/text").asText()).isEqualTo("Unblocked");
                 SseFrame terminal = nextEvent(output);
-                assertThat(terminal.id()).isEqualTo("200");
+                assertThat(terminal.id()).isEqualTo("202");
                 assertThat(terminal.payload().path("id").asInt()).isEqualTo(12);
                 assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
@@ -981,7 +981,7 @@ class ManagedAgentAcpIntegrationTest {
             try (BufferedReader first = stream(connection, SESSION)) {
                 post(connection, SESSION, PROMPT, 202);
                 SseFrame completed = nextEvent(first);
-                assertThat(completed.id()).isEqualTo("700");
+                assertThat(completed.id()).isEqualTo("702");
                 lastId = completed.id();
             }
             // Fail a prompt while disconnected so the resumed loop enters ERROR directly at eventCursor=6.
@@ -999,10 +999,10 @@ class ManagedAgentAcpIntegrationTest {
                 }
                 Thread.sleep(20L);
             }
-            // Reconnect with Last-Event-ID: 700 (eventCursor=6); the pending ERROR must land strictly above 700.
+            // Reconnect with Last-Event-ID: 702 (eventCursor=6); the pending ERROR must land strictly above 702.
             try (BufferedReader resumed = stream(connection, SESSION, lastId)) {
                 SseFrame errorFrame = nextEvent(resumed);
-                assertThat(Long.parseLong(errorFrame.id())).isGreaterThan(700L);
+                assertThat(Long.parseLong(errorFrame.id())).isGreaterThan(702L);
                 assertThat(errorFrame.id()).isEqualTo("767");
                 assertThat(errorFrame.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(errorFrame.payload().at("/error/data/code").asText()).isEqualTo("invalid_request");
@@ -1354,13 +1354,16 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(cancelReply.payload().path("result").isObject()).isTrue();
 
                 // Session rename arrives while idle as session_info_update.
-                events.add(event(3, null, "session.updated", null,
-                        Map.of("sessionId", SESSION, "metadata", Map.of("title", "Renamed title")), false));
+                events.add(new EventRecord(TENANT, SESSION, 3L, "event-3", null, "session.updated",
+                        Map.of("sessionId", SESSION, "metadata", Map.of("title", "Renamed title")), false,
+                        null, 1_700_000_000_123L, 1, 1, null, null));
                 SseFrame infoUpdate = nextEvent(output);
                 assertThat(infoUpdate.id()).isEqualTo("300");
                 assertThat(infoUpdate.payload().at("/params/update/sessionUpdate").asText())
                         .isEqualTo("session_info_update");
                 assertThat(infoUpdate.payload().at("/params/update/title").asText()).isEqualTo("Renamed title");
+                assertThat(infoUpdate.payload().at("/params/update/updatedAt").asText())
+                        .isEqualTo("2023-11-14T22:13:20Z");
             }
 
             // Last-Event-ID resume replays assigned SESSION replies (267, 268) strictly before seq 3 (300).
@@ -2123,18 +2126,18 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(usage.payload().at("/params/update/used").asLong()).isEqualTo(1500L);
                 assertThat(usage.payload().at("/params/update/size").asLong()).isEqualTo(128000L);
                 SseFrame done1 = nextEvent(output);
-                assertThat(done1.id()).isEqualTo("201");
+                assertThat(done1.id()).isEqualTo("202");
                 assertThat(done1.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(done1.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
 
-                // Stale diagnostics context omits usage_update and keeps terminal reply at seq * 100.
+                // Stale diagnostics context omits usage_update; the terminal reply keeps its slot.
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
                          "sessionId":"s1","prompt":[{"type":"text","text":"Second turn"}]}}
                         """, 202);
                 assertThat(nextEvent(output).payload().at("/params/update/content/text").asText()).isEqualTo("Reply 2");
                 SseFrame done2 = nextEvent(output);
-                assertThat(done2.id()).isEqualTo("400");
+                assertThat(done2.id()).isEqualTo("402");
                 assertThat(done2.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(done2.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
@@ -2164,28 +2167,63 @@ class ManagedAgentAcpIntegrationTest {
                 post(connection, SESSION, PROMPT, 202);
                 assertThat(nextEvent(output).payload().at("/params/update/_meta/timestamp").asLong())
                         .isEqualTo(textAt);
+                SseFrame context = nextEvent(output);
+                assertThat(context.id()).isEqualTo("200");
+                assertThat(context.payload().at("/params/update/sessionUpdate").asText()).isEqualTo("usage_update");
                 SseFrame usage = nextEvent(output);
-                assertThat(usage.id()).isEqualTo("200");
+                assertThat(usage.id()).isEqualTo("201");
                 assertThat(usage.payload().at("/params/update")).isEqualTo(json.readTree("""
                         {"sessionUpdate":"agent_message_chunk","messageId":"item_turn-1_assistant",
                          "content":{"type":"text","text":""},
                          "_meta":{"usage":{"inputTokens":300,"outputTokens":30,"cachedReadTokens":140}}}
                         """));
-                SseFrame context = nextEvent(output);
-                assertThat(context.id()).isEqualTo("201");
-                assertThat(context.payload().at("/params/update/sessionUpdate").asText()).isEqualTo("usage_update");
                 assertThat(nextEvent(output).id()).isEqualTo("202");
             }
-            // Each frame the client missed is replayed, and the usage it already added is not.
-            try (BufferedReader afterUsage = stream(connection, SESSION, "200")) {
-                assertThat(nextEvent(afterUsage).id()).isEqualTo("201");
-                assertThat(nextEvent(afterUsage).payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+            // Each frame the client missed is replayed in its own slot, also when the diagnostics went stale.
+            when(diagnostics.context(TENANT, ACTOR, SESSION)).thenReturn(json.readTree("{\"stale\":true}"));
+            for (List<String> resume : List.of(List.of("100", "201", "202"), List.of("200", "201", "202"),
+                    List.of("201", "202"))) {
+                try (BufferedReader resumed = stream(connection, SESSION, resume.getFirst())) {
+                    for (String id : resume.subList(1, resume.size())) {
+                        SseFrame frame = nextEvent(resumed);
+                        assertThat(frame.id()).isEqualTo(id);
+                        assertThat(frame.payload().has("result")).isEqualTo("202".equals(id));
+                    }
+                }
             }
             try (BufferedReader afterTerminal = stream(connection, SESSION, "202")) {
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":6,"method":"session/cancel","params":{"sessionId":"s1"}}
                         """, 202);
                 assertThat(nextEvent(afterTerminal).payload().path("id").asInt()).isEqualTo(6);
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"turn.failed", "turn.cancelled"})
+    void unfinishedTurnReportsItsUsageBeforeTheTerminal(String type) throws Exception {
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            events.add(event(1, TURN, type, null,
+                    Map.of("usage", Map.of("inputTokens", 300, "outputTokens", 30)), true));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                SseFrame usage = nextEvent(output);
+                assertThat(usage.id()).isEqualTo("101");
+                assertThat(usage.payload().at("/params/update/_meta/usage/inputTokens").asLong()).isEqualTo(300L);
+                assertThat(nextEvent(output).id()).isEqualTo("102");
+            }
+            try (BufferedReader afterUsage = stream(connection, SESSION, "101")) {
+                SseFrame terminal = nextEvent(afterUsage);
+                assertThat(terminal.id()).isEqualTo("102");
+                assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
             }
         } finally {
             close(connection);
@@ -2383,15 +2421,15 @@ class ManagedAgentAcpIntegrationTest {
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
             create(connection, control);
-            // 1. Turn 1 settles while diagnostics are stale -> terminal emitted at 200 (DONE, lastEmittedId=200).
+            // 1. Turn 1 settles while diagnostics are stale -> terminal emitted at 202 (DONE, lastEmittedId=202).
             try (BufferedReader output = stream(connection, SESSION)) {
                 post(connection, SESSION, PROMPT, 202);
                 assertThat(nextEvent(output).id()).isEqualTo("100");
                 SseFrame done1 = nextEvent(output);
-                assertThat(done1.id()).isEqualTo("200");
+                assertThat(done1.id()).isEqualTo("202");
                 assertThat(done1.payload().path("id").asInt()).isEqualTo(3);
             }
-            // Diagnostics turn fresh for turn-1; resuming below 200 (client missed 200) must emit usage@200 + term@201.
+            // Diagnostics turn fresh for turn-1; resuming below 200 must emit usage@200 + term@202.
             diagResponse.set(json.readTree("""
                     {"stale":false,"context":{"turnId":"turn-1","inputTokens":1500,"contextWindowSize":128000}}
                     """));
@@ -2400,16 +2438,16 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(usage.id()).isEqualTo("200");
                 assertThat(usage.payload().at("/params/update/sessionUpdate").asText()).isEqualTo("usage_update");
                 SseFrame term = nextEvent(resumedBelow);
-                assertThat(term.id()).isEqualTo("201");
+                assertThat(term.id()).isEqualTo("202");
                 assertThat(term.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(term.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
 
-            // 2. Turn 2 settles with fresh diagnostics -> usage@400 + terminal@401 (DONE, lastEmittedId=401).
+            // 2. Turn 2 settles with fresh diagnostics -> usage@400 + terminal@402 (DONE, lastEmittedId=402).
             diagResponse.set(json.readTree("""
                     {"stale":false,"context":{"turnId":"turn-2","inputTokens":2400,"contextWindowSize":128000}}
                     """));
-            try (BufferedReader output = stream(connection, SESSION, "201")) {
+            try (BufferedReader output = stream(connection, SESSION, "202")) {
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
                          "sessionId":"s1","prompt":[{"type":"text","text":"Second turn"}]}}
@@ -2417,20 +2455,20 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(nextEvent(output).id()).isEqualTo("300");
                 assertThat(nextEvent(output).id()).isEqualTo("400");
                 SseFrame done2 = nextEvent(output);
-                assertThat(done2.id()).isEqualTo("401");
+                assertThat(done2.id()).isEqualTo("402");
                 assertThat(done2.payload().path("id").asInt()).isEqualTo(4);
             }
-            // Diagnostics turn stale; client resumes at 400 (received usage@400, missed term@401) -> receives term@401.
+            // Diagnostics turn stale; client resumes at 400 (received usage@400, missed term@402) -> receives term@402.
             diagResponse.set(json.readTree("""
                     {"stale":true,"context":{"turnId":"turn-2","inputTokens":2400,"contextWindowSize":128000}}
                     """));
             try (BufferedReader resumedAfterUsage = stream(connection, SESSION, "400")) {
                 SseFrame replayedTerm = nextEvent(resumedAfterUsage);
-                assertThat(replayedTerm.id()).isEqualTo("401");
+                assertThat(replayedTerm.id()).isEqualTo("402");
                 assertThat(replayedTerm.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(replayedTerm.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
 
-                // 3. Turn 3 completes with stale=false but mismatched turnId -> omits usage_update, terminal at 600.
+                // 3. Turn 3 completes with stale=false but mismatched turnId -> omits usage_update, terminal at 602.
                 diagResponse.set(json.readTree("""
                         {"stale":false,"context":{"turnId":"turn-other","inputTokens":999,"contextWindowSize":128000}}
                         """));
@@ -2440,14 +2478,14 @@ class ManagedAgentAcpIntegrationTest {
                         """, 202);
                 assertThat(nextEvent(resumedAfterUsage).id()).isEqualTo("500");
                 SseFrame done3 = nextEvent(resumedAfterUsage);
-                assertThat(done3.id()).isEqualTo("600");
+                assertThat(done3.id()).isEqualTo("602");
                 assertThat(done3.payload().path("id").asInt()).isEqualTo(5);
             }
-            // Reconnect at 600 after stale/no-usage settlement with fresh turn-3 diagnostics must not duplicate 601.
+            // Reconnect at 602 after stale/no-usage settlement with fresh turn-3 diagnostics must not duplicate it.
             diagResponse.set(json.readTree("""
                     {"stale":false,"context":{"turnId":"turn-3","inputTokens":3000,"contextWindowSize":128000}}
                     """));
-            try (BufferedReader resumedAtTerm = stream(connection, SESSION, "600")) {
+            try (BufferedReader resumedAtTerm = stream(connection, SESSION, "602")) {
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":6,"method":"session/cancel","params":{"sessionId":"s1"}}
                         """, 202);

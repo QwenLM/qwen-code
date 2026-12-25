@@ -43,7 +43,7 @@
 在 `StoreModels` 中新增不可变交接模型：
 
 - `UnprojectedTail(boolean truncated, Set<String> eventTypes, Set<String> turnIds)` 及常量 `UnprojectedTail.EMPTY`。
-- `MessageHandoffPage(List<ItemRecord> items, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`。
+- `MessageHandoffPage(List<ItemRecord> items, Map<String, Map<String, Object>> usage, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`。
 
 在 `EventProjectionStore` 中新增 `findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit)`，并在 `ManagedAgentStore` 上以 `@Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)` 暴露。原有 `findMessagePage(...)` 方法保持完全不变。
 

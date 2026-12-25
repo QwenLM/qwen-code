@@ -190,19 +190,54 @@ describe('Managed transcript projection', () => {
     },
   );
 
-  it('times a cancelled Turn to its cancellation', () => {
-    const messages = managedEventsToMessages(
-      [
+  it.each(['completed', 'cancelled'] as const)(
+    'times a %s Turn to its end, also after a trailing tool',
+    (terminal) => {
+      const text = [
         event(1, 'accepted', { prompt: [{ text: 'check' }] }),
         event(2, 'assistant_delta', { text: 'Partial' }),
-        event(9, 'cancelled'),
+      ];
+      const tool = [
+        event(3, 'tool_started', { toolCallId: 'a' }),
+        event(4, 'tool_completed', { toolCallId: 'a' }),
+      ];
+      for (const steps of [text, [...text, ...tool]]) {
+        const messages = managedEventsToMessages(
+          [...steps, event(9, terminal)],
+          '[truncated]',
+        );
+        expect(messages.filter(({ role }) => role !== 'tool_group')).toEqual([
+          expect.objectContaining({ role: 'user', timestamp: 100 }),
+          expect.objectContaining({ role: 'assistant', timestamp: 900 }),
+        ]);
+      }
+    },
+  );
+
+  it('ends a cancelled Turn without a reply at its cancellation row', () => {
+    const usage = { inputTokens: 300, outputTokens: 30 };
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'accepted', { prompt: [{ text: 'first' }] }),
+        event(2, 'assistant_delta', { text: 'Earlier turn' }),
+        event(3, 'completed'),
+        event(4, 'accepted', { prompt: [{ text: 'second' }] }, 'p2'),
+        event(5, 'tool_started', { toolCallId: 'a' }, 'p2'),
+        event(9, 'cancelled', { usage }, 'p2'),
       ],
       '[truncated]',
     );
-    expect(messages.at(-1)).toMatchObject({
-      role: 'assistant',
-      timestamp: 900,
-    });
+    expect(messages[1]).toMatchObject({ role: 'assistant', timestamp: 300 });
+    expect(messages[1]).not.toHaveProperty('usage');
+    expect(messages.slice(3)).toMatchObject([
+      { role: 'tool_group', tools: [{ endTime: 900 }] },
+      {
+        role: 'system',
+        source: 'prompt_cancelled',
+        data: { elapsedMs: 500 },
+        timestamp: 900,
+      },
+    ]);
   });
 
   it('keeps the original tool clock through repeated progress and separates commentary', () => {

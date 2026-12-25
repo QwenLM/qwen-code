@@ -45,7 +45,7 @@ Out of scope:
 
 1. Text, thought, tool, plan and notice frames carry `_meta.timestamp`: the event's creation time live; on load, the time of the last text event for a text part and the creation time for a tool call.
 2. The pilot UI keeps the time of the latest text for each reply and stamps its own user messages.
-3. The default UI already ends a completed Turn at its terminal event. It now does the same for a cancelled one.
+3. The default UI times a completed or cancelled Turn to its terminal event, also when a tool ran after the last text. A cancelled Turn without reply text ends with the cancellation row that daemon Sessions show, which carries the time.
 
 ## Design decisions and rationale
 
@@ -53,13 +53,13 @@ Out of scope:
 - **Usage in the result body, not in the event payload.** The journal event shape is closed and validated on both sides. The result body is written once per Turn anyway, so there is no extra commit. The Harness reads it back from its resource cache.
 - **All or nothing.** If any committed round did not report input or output, the Turn shows no usage rather than a total that is too low. An unreadable result body also drops usage and never delays the end of the Turn.
 - **History is cut at the snapshot.** The load query reads terminal events only up to the snapshot sequence. A Turn that settles later is reported by the live stream, so a client that sums usage never counts a Turn twice.
-- **Frame IDs.** Usage takes the first ID of the terminal event and shifts `usage_update` and the terminal frame by one. Without usage the IDs are unchanged. If the last frame sent was the terminal one, a reconnect sends nothing more for that Turn, whichever ID it used.
+- **Frame IDs.** Each frame of a terminal event has its own slot: `usage_update` at `sequence * 100`, usage at `+ 1` and the terminal frame at `+ 2`. A frame that is not sent leaves a gap. Before, the terminal frame moved up when `usage_update` was missing. The context can go stale between two reconnects, so a replay could send the terminal frame under an earlier ID and then again under the later one.
 - **Stored records inside `/acp`.** The `/acp` code now reads stored events and items instead of their public form, because the public form only has seconds. Public REST responses keep their fields and units, apart from the new `usage` in terminal event data. This replaces the `PublicItemHandoffPage` record of the [history stream handoff design](2026-12-20-managed-history-stream-handoff.md).
 
 ## Compatibility
 
 - An old server ignores `usage` in the envelope. An old Harness sends none, and the server and clients then show only the duration, and only on Turns with steps.
-- If a client reconnects from an old server to a new one between the frames of one terminal event, that Turn may miss its usage or repeat `usage_update` until the next load. The terminal frame itself is not lost.
+- An old server sends `usage_update` in the same slot, so a client that moves to a new server between the frames of one terminal event misses nothing. An old server may have sent the terminal frame in an earlier slot; a client that resumes right after it does not get it again. Rolling back is weaker: a client that received the usage frame from a new server and resumes on an old one before the terminal frame does not get that frame.
 
 ## Constraints and residual risks
 
@@ -74,6 +74,6 @@ Out of scope:
 
 - Core: retried rounds count once, abandoned and compression calls do not count, a round without usage removes the total, and a takeover yields the same total.
 - Serve: both terminal envelopes carry usage, and an unreadable result body still ends the Turn.
-- Server: the projector rejects invalid usage; usage is sent once before the terminal and is not repeated on reconnect; history carries millisecond times and usage, and omits usage of Turns settled after the snapshot.
-- Web Shell: usage lands on the Turn's last reply, a cancelled Turn is timed to its cancellation, and a blank usage chunk neither changes the time nor creates a message.
+- Server: the projector rejects invalid usage; usage is sent once before the terminal and is not repeated on reconnect, also when the context went stale in between; history carries millisecond times and usage, and omits usage of Turns settled after the snapshot.
+- Web Shell: usage lands on the Turn's last reply, a cancelled Turn is timed to its cancellation with or without a reply or a trailing tool, and a blank usage chunk neither changes the time nor creates a message.
 - End to end: a Turn with a tool call shows the same usage live and after a reload, and a duration that differs only by clock skew.

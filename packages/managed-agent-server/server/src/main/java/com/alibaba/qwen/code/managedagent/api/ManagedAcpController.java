@@ -2274,45 +2274,27 @@ public class ManagedAcpController {
         long baseId = event.sequence() * SESSION_STRIDE;
         long current = lastSentId;
         if ("DONE".equals(binding.promptState()) && lastSentId >= baseId && lastSentId == binding.lastEmittedId()) {
-            // The terminal frame was the last one sent, whichever slot it took.
+            // An older server may have sent the terminal frame in an earlier slot.
             return current;
         }
-        JsonNode turnUsage = ManagedAcpFrames.turnUsage(event);
-        if (turnUsage != null) {
-            if (baseId > current) {
-                requireReadable(tenant, sessionId);
-                sink.send(baseId, turnUsage);
-                current = baseId;
-            }
-            baseId++;
-        }
-        TurnUsage usage = "turn.completed".equals(event.type())
+        // Every frame has its own slot, so a replay with other diagnostics cannot renumber what the client has.
+        TurnUsage usage = baseId > current && "turn.completed".equals(event.type())
                 ? loadTurnUsage(tenant, sessionId, binding.promptTurnId())
                 : null;
         if (usage != null) {
-            if (baseId > current) {
-                requireReadable(tenant, sessionId);
-                sink.send(baseId, ManagedAcpFrames.usageUpdate(sessionId, usage.used(), usage.size()));
-                current = baseId;
-            }
-            long termId = baseId + 1L;
-            if (termId > current) {
-                requireReadable(tenant, sessionId);
-                settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, termId);
-                emitTerminal(connection, sessionId, binding, outcome, termId, sink);
-                current = termId;
-            }
-            return current;
-        }
-        if (baseId > current) {
             requireReadable(tenant, sessionId);
-            settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, baseId);
-            emitTerminal(connection, sessionId, binding, outcome, baseId, sink);
+            sink.send(baseId, ManagedAcpFrames.usageUpdate(sessionId, usage.used(), usage.size()));
             current = baseId;
-        } else if (lastSentId == baseId && ("TRACKING".equals(binding.promptState())
-                || ("DONE".equals(binding.promptState()) && binding.lastEmittedId() == baseId + 1L))) {
-            // Reconnect resumed right after usage_update at baseId while diagnostics later went stale.
-            long termId = baseId + 1L;
+        }
+        long turnUsageId = baseId + 1L;
+        JsonNode turnUsage = ManagedAcpFrames.turnUsage(event);
+        if (turnUsage != null && turnUsageId > current) {
+            requireReadable(tenant, sessionId);
+            sink.send(turnUsageId, turnUsage);
+            current = turnUsageId;
+        }
+        long termId = baseId + 2L;
+        if (termId > current) {
             requireReadable(tenant, sessionId);
             settleTrackingPromptBeforeSend(connection.hash(), sessionId, gen, binding, termId);
             emitTerminal(connection, sessionId, binding, outcome, termId, sink);

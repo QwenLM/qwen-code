@@ -207,10 +207,12 @@ class ManagedAcpSessionLoadHandoffTest {
 
     @Test
     void sessionLoadTimesTheTranscriptFromItsEventsAndReportsTurnUsage() throws Exception {
-        String sessionId = seedMultiPageSessionWithActiveTurn("acp-usage", 0, "turn-used", "Used");
+        String sessionId = seedMultiPageSessionWithActiveTurn("acp-usage", 0, "turn-used",
+                delta(1L, "item.reasoning.delta", "Thinking"));
         appendHarness(sessionId, "turn-used", List.of(
-                delta(2L, "item.output_text.delta", " tokens"),
-                new HarnessEvent(3L, "boot-1:" + EPOCH + ":3:" + UUID.randomUUID(),
+                delta(2L, "item.output_text.delta", "Used"),
+                delta(3L, "item.output_text.delta", " tokens"),
+                new HarnessEvent(4L, "boot-1:" + EPOCH + ":4:" + UUID.randomUUID(),
                         new ProjectedEvent("turn.completed", Map.of("stopReason", "end_turn", "usage",
                                 Map.of("inputTokens", 300, "outputTokens", 30, "cachedReadTokens", 140)),
                                 true, "COMPLETED", null, null))));
@@ -232,6 +234,9 @@ class ManagedAcpSessionLoadHandoffTest {
             JsonNode question = next(control).at("/params/update");
             assertThat(question.path("sessionUpdate").asText()).isEqualTo("user_message_chunk");
             assertThat(question.at("/_meta/timestamp").asLong()).isEqualTo(base + accepted);
+            JsonNode thought = next(control).at("/params/update");
+            assertThat(thought.path("sessionUpdate").asText()).isEqualTo("agent_thought_chunk");
+            assertThat(thought.at("/_meta").has("usage")).isFalse();
             JsonNode reply = next(control).at("/params/update");
             assertThat(reply.at("/content/text").asText()).isEqualTo("Used tokens");
             assertThat(reply.at("/_meta/timestamp").asLong()).isEqualTo(base + lastText);
@@ -378,6 +383,12 @@ class ManagedAcpSessionLoadHandoffTest {
 
     private String seedMultiPageSessionWithActiveTurn(String prefix, int historicalTurns,
             String activeTurnId, String firstDelta) {
+        return seedMultiPageSessionWithActiveTurn(prefix, historicalTurns, activeTurnId,
+                delta(1L, "item.output_text.delta", firstDelta));
+    }
+
+    private String seedMultiPageSessionWithActiveTurn(String prefix, int historicalTurns,
+            String activeTurnId, HarnessEvent first) {
         String sessionId = sessions.createWorkspaceSession(TENANT, ACTOR,
                 "create-" + prefix + "-" + UUID.randomUUID(), "qwen-code",
                 null, null, null, List.of(), new WorkspaceSelection(WORKSPACE_ID, ".")).sessionId();
@@ -393,8 +404,7 @@ class ManagedAcpSessionLoadHandoffTest {
             materializeAll(sessionId);
         }
         seedTurn(sessionId, activeTurnId, "Live question");
-        appendHarness(sessionId, activeTurnId, List.of(
-                delta(1L, "item.output_text.delta", firstDelta)));
+        appendHarness(sessionId, activeTurnId, List.of(first));
         materializeAll(sessionId);
         return sessionId;
     }
