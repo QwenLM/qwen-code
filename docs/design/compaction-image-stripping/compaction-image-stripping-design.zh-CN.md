@@ -73,14 +73,27 @@ qwen-code 把工具返回的媒体挂在 `functionResponse.parts`（对标准
   × 4（见决策 1）。动画载荷（GIF、APNG、动画 WebP）与不可解析的
   `inlineData` / `fileData` 部件保持 `imageTokenEstimate * 4`（默认
   1,600 × 4 = 6,400 字符）。
-- `functionCall` / `functionResponse` 部件：
-  `JSON.stringify(part).length`（行为不变）。
+- `functionCall` 部件：`JSON.stringify(part).length`（行为不变）。
+- `functionResponse` 部件：`output`（或 `error`）文本长度，加上嵌套在
+  `functionResponse.parts` 上的媒体按上述方式估算的费用，再加上包裹
+  元数据（id、name）的固定 64 字符。因此挂在工具结果上的 base64 图片
+  不会按其 base64 长度计费。
 
 只有压缩侧查询的传输守卫（`baseLlmClient.ts`）传入 `imageTokenFloor`，
 使估算应用 `max(resolution, floor)`；其余所有消费者（门禁、`/context`、
 发送层 clamp）按纯分辨率费用计价。本 head 没有切分点算法——原草案的
 `findCompressSplitPoint` / 预计算 `charCounts` 记账不随本次切片交付；
 消费者直接调用这些助手。
+
+当窗口短到放不下一个回答——测算余量低于 256 token，或小到无法与推理
+预算共享——同一守卫有一条退路：把每个保留的图片替换为 `[image: <mime>]`
+占位符（即 `slimCompactionInput` 对不支持图片输入的模型所做的替换），
+按此重新度量请求，只要这一版不再需要退路就把它发出去。没有这条退路，
+更高的费用会把一个在平价估算下被加上限的请求，变成一个不带任何输出
+上限发出的请求：在 32,768 token 的窗口里，28,568 token 文本加一张
+3840×2160 PNG，费用之后只剩 150 token，而线路上发出的默认上限紧挨着一个
+几乎填满窗口的提示词。若去掉图片后窗口仍然太短，请求按原样发出，后端
+的拒绝依然是有声的。
 
 ### 第 3 层：微压缩图片清理（`microcompaction/microcompact.ts`）
 

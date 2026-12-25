@@ -88,8 +88,13 @@ They are now measured by `estimateContentChars` /
   payloads (GIF, APNG, animated WebP) and unparseable `inlineData` /
   `fileData` parts keep `imageTokenEstimate * 4` (default 1,600 × 4 =
   6,400 chars).
-- For `functionCall` / `functionResponse` parts:
-  `JSON.stringify(part).length` (unchanged behavior).
+- For `functionCall` parts: `JSON.stringify(part).length` (unchanged
+  behavior).
+- For `functionResponse` parts: the `output` (or `error`) text length,
+  plus the media nested on `functionResponse.parts` estimated as above,
+  plus a fixed 64-character cost for the wrapper (id, name). A base64
+  image attached to a tool result is therefore not billed by its base64
+  length.
 
 Only the compaction side-query's transport guard
 (`baseLlmClient.ts`) passes `imageTokenFloor` so this estimate applies
@@ -98,6 +103,20 @@ the send-layer clamp) bills the pure resolution charge. There is no
 split-point algorithm at this head — the original draft's
 `findCompressSplitPoint` / precomputed-`charCounts` accounting was not
 part of the shipped slice; consumers call these helpers directly.
+
+The same guard has one recourse when the window is too short for an
+answer — the measured room is below 256 tokens, or too small to share
+with a reasoning budget. It measures the request once more with each
+kept image replaced by its `[image: <mime>]` placeholder, the
+substitution `slimCompactionInput` already makes for a model without
+image input, and sends that version whenever it needs no further
+recourse. Without it the higher charge turns a request that was capped
+under the flat estimate into one sent with no output limit: with a
+32,768-token window, 28,568 tokens of text and one 3840×2160 PNG, the
+charge leaves 150 tokens and the wire's default ceiling goes out beside
+a prompt that nearly fills the window. When the window is too short
+even without the images, the request goes out as built and the
+backend's rejection stays loud.
 
 ### Layer 3: microcompact image cleanup (`microcompaction/microcompact.ts`)
 
