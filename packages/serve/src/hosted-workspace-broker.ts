@@ -145,7 +145,7 @@ export class HostedWorkspaceBrokerTransportError extends Error {
   }
 }
 
-function isBrokerTransportFailure(
+export function isBrokerTransportFailure(
   cause: unknown,
 ): cause is TypeError | DOMException {
   return (
@@ -998,8 +998,6 @@ export class HostedWorkspaceBroker {
   > {
     const path = `/executions/${encodeURIComponent(id)}`;
     let response: Record<string, unknown> | undefined;
-    let cancellationSent = false;
-    let reconciledUnknown = false;
     if (!signal.aborted) {
       try {
         response = await this.request(
@@ -1027,6 +1025,30 @@ export class HostedWorkspaceBroker {
         // A lost start reply is not permission to start another invocation.
       }
     }
+    return this.observe(
+      id,
+      signal,
+      observationMs,
+      waitForUnknown,
+      reconcileUnknownOnce,
+      response,
+    );
+  }
+
+  /** Waits for the result of an execution without ever starting it. */
+  async observe(
+    id: string,
+    signal: AbortSignal,
+    observationMs = 120_000,
+    waitForUnknown = false,
+    reconcileUnknownOnce = false,
+    response?: Record<string, unknown>,
+  ): Promise<
+    ManagedToolResultPayload & { capture?: ToolResultCapture | null }
+  > {
+    const path = `/executions/${encodeURIComponent(id)}`;
+    let cancellationSent = false;
+    let reconciledUnknown = false;
     const end = Date.now() + observationMs;
     while (Date.now() < end) {
       const cancelling = signal.aborted && !cancellationSent;
