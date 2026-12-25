@@ -808,6 +808,14 @@ export async function createCommand(
     )
     .addOption(
       new Option(
+        '--forward-subagent-text',
+        'Forward subagent text and thinking blocks in stream-json',
+      )
+        .default(false)
+        .hideHelp(),
+    )
+    .addOption(
+      new Option(
         '--include-hook-events',
         'Include hook lifecycle events in stream-json output',
       )

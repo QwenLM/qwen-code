@@ -17,10 +17,15 @@ import {
 } from 'node:fs/promises';
 import { z } from 'zod';
 import lockfile from 'proper-lockfile';
+import type { LockOptions } from 'proper-lockfile';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { SessionWriterError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import {
+  SessionWriterError,
+  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
+import { FsError } from '../fs/index.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   RequestedSessionIdAdmissionError,
@@ -29,7 +34,10 @@ import {
 } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { invalidateSessionListsAndMarkCatalog } from '../routes/session-catalog.js';
-import { SessionArchivingError } from '../acp-session-bridge.js';
+import {
+  SessionArchivingError,
+  WorkspaceDrainingError,
+} from '../acp-session-bridge.js';
 import {
   DaemonDrainingError,
   type SessionArchiveCoordinator,
@@ -40,6 +48,11 @@ import {
   sha,
   type PortableContext,
 } from './bundle.js';
+import {
+  checkImportFiles,
+  restoreFiles,
+  type ImportEntry,
+} from './import-files.js';
 import { operationKey, readBundle, fileDigest } from './input.js';
 
 export interface ImportDeps {
@@ -51,7 +64,7 @@ export const importOptions = z
   .object({
     workspaceGeneration: z.string().min(1),
     idPolicy: z.enum(['preserve', 'regenerate']),
-    includeArtifacts: z.literal(false),
+    includeArtifacts: z.boolean(),
   })
   .strict();
 
@@ -71,8 +84,21 @@ export function portabilityError(error: unknown) {
     );
   if (error instanceof DaemonDrainingError)
     return new PortabilityError(503, error.code, error.message);
+  if (error instanceof WorkspaceDrainingError)
+    return new PortabilityError(409, error.code, 'The workspace is stopping.');
   if (error instanceof SessionArchivingError)
     return new PortabilityError(409, 'session_archiving', error.message);
+  if (error instanceof FsError) {
+    if ((error.cause as NodeJS.ErrnoException)?.code === 'ENOSPC')
+      return portabilityError(error.cause);
+    return new PortabilityError(
+      error.status,
+      error.kind,
+      error.kind === 'file_already_exists'
+        ? 'A destination path is already in use.'
+        : 'Cannot restore a file in this workspace.',
+    );
+  }
   const code = (error as NodeJS.ErrnoException)?.code;
   if (code === 'ENOSPC')
     return new PortabilityError(
@@ -109,14 +135,21 @@ export function operationsDir(runtime: WorkspaceRuntime) {
   );
 }
 
-export function operationPath(runtime: WorkspaceRuntime, operationId: string) {
+export function operationPath(
+  runtime: WorkspaceRuntime,
+  operationId: string,
+  receiverId?: string,
+) {
   return path.join(
     operationsDir(runtime),
-    sha('import\0' + operationKey.parse(operationId)) + '.json',
+    sha(
+      (receiverId ? 'receive\0' + receiverId + '\0' : 'import\0') +
+        operationKey.parse(operationId),
+    ) + '.json',
   );
 }
 
-async function readOperation<T>(file: string): Promise<T | undefined> {
+export async function readOperation<T>(file: string): Promise<T | undefined> {
   try {
     return JSON.parse(await readFile(file, 'utf8')) as T;
   } catch (e) {
@@ -125,17 +158,20 @@ async function readOperation<T>(file: string): Promise<T | undefined> {
   }
 }
 
-async function recordOperation(file: string, state: unknown) {
+export async function recordOperation(file: string, state: unknown) {
   await atomicWriteFile(file, JSON.stringify(state), {
     mode: 0o600,
     flush: true,
   });
 }
 
-async function withOperation<T>(
+export async function withOperation<T>(
   file: string,
   run: () => Promise<T>,
   busy?: () => Promise<T>,
+  retries: LockOptions['retries'] = busy
+    ? { retries: 4, minTimeout: 20, maxTimeout: 120 }
+    : 0,
 ) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   let release;
@@ -143,7 +179,7 @@ async function withOperation<T>(
     release = await lockfile.lock(file, {
       realpath: false,
       stale: 60_000,
-      retries: busy ? { retries: 4, minTimeout: 20, maxTimeout: 120 } : 0,
+      retries,
     });
   } catch (error) {
     if (busy && (error as NodeJS.ErrnoException).code === 'ELOCKED')
@@ -157,9 +193,12 @@ async function withOperation<T>(
   }
 }
 
-interface ImportRecord {
+export interface ImportRecord {
+  directory?: string;
+  transfer?: { receiverId: string; digest: string; includeArtifacts: boolean };
   input: string;
   historyDigest?: string;
+  created?: ImportEntry[];
   candidate?: { dev: number; ino: number; suffix: string };
   state: {
     status: 'pending' | 'succeeded' | 'failed';
@@ -167,7 +206,12 @@ interface ImportRecord {
     workspaceId: string;
     workspaceCwd: string;
     sessionId?: string;
-    artifacts: Array<{ artifactId: string; title: string; status: string }>;
+    artifacts: Array<{
+      artifactId: string;
+      title: string;
+      status: string;
+      relativePath?: string;
+    }>;
     error?: { code: string; message: string; retryable?: boolean };
   };
 }
@@ -182,6 +226,7 @@ function importSessionId(record: ImportRecord) {
 function failImport(record: ImportRecord, error: unknown) {
   const { code, message, status } = portabilityError(error);
   record.state.status = 'failed';
+  record.state.artifacts = [];
   record.state.error = { code, message, retryable: status >= 500 };
 }
 
@@ -192,6 +237,13 @@ async function reconcile(
 ) {
   if (record.state.status !== 'pending') return record;
   ctx.assertCurrent();
+  check(
+    record.state.workspaceId === ctx.runtime.workspaceId &&
+      record.state.workspaceCwd === ctx.runtime.workspaceCwd,
+    'workspace_changed',
+    'The destination workspace changed.',
+    409,
+  );
   const service = createWorkspaceRuntimeSessionService(ctx.runtime);
   if (
     record.historyDigest &&
@@ -208,12 +260,26 @@ async function reconcile(
       invalidateSessionListsAndMarkCatalog(ctx.runtime, ['active']);
   } else {
     record.state.status = 'failed';
+    record.state.artifacts = [];
     record.state.error = {
       code: 'import_interrupted',
       retryable: true,
       message:
         'Import interrupted before publication. Retry with the same file.',
     };
+    if (record.created?.length) {
+      try {
+        await checkImportFiles(
+          ctx,
+          importSessionId(record),
+          record.created,
+          'rollback',
+        );
+      } catch (error) {
+        ctx.assertCurrent();
+        failImport(record, error);
+      }
+    }
   }
   if (record.candidate) {
     const file = service.getSessionTranscriptPath(importSessionId(record));
@@ -234,20 +300,35 @@ async function reconcile(
 }
 
 /** Reconcile a lost acknowledgement only after the original writer left. */
-export async function readImport(ctx: PortableContext, journal: string) {
+function checkDirectory(record: ImportRecord | undefined, directory?: string) {
+  check(
+    !record || record.directory === directory,
+    'target_changed',
+    'Destination directory changed.',
+    409,
+  );
+}
+
+export async function readImport(
+  ctx: PortableContext,
+  journal: string,
+  directory?: string,
+) {
   const previous = await readOperation<ImportRecord>(journal);
+  checkDirectory(previous, directory);
   if (previous?.state.status !== 'pending') return previous;
   return withOperation(
     journal,
     async () => {
       const current = await readOperation<ImportRecord>(journal);
+      checkDirectory(current, directory);
       return current && reconcile(ctx, journal, current);
     },
     async () => previous,
   );
 }
 
-async function verifyImport(ctx: PortableContext, record: ImportRecord) {
+export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
   const { runtime } = ctx;
   const sessionId = importSessionId(record);
   ctx.assertCurrent();
@@ -276,6 +357,17 @@ async function verifyImport(ctx: PortableContext, record: ImportRecord) {
     'invalid_session',
     'Session history cannot be restored.',
   );
+  if (record.created?.length) {
+    const restored = record.state.artifacts.filter(
+      (a) => a.status === 'restored',
+    );
+    check(
+      projection.runtime.artifactSnapshot?.artifacts.length === restored.length,
+      'invalid_session',
+      'Restored files were not registered.',
+    );
+    await checkImportFiles(ctx, sessionId, record.created, 'verify');
+  }
   ctx.assertCurrent();
 }
 
@@ -285,6 +377,7 @@ async function publish(
   journal: string,
   jsonl: string,
   stage: string,
+  lease: SessionWriterLease,
 ) {
   const { runtime } = ctx;
   const sessionId = importSessionId(record);
@@ -308,10 +401,6 @@ async function publish(
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const suffix = randomUUID();
   const temp = file + '.import-' + suffix;
-  const lease = await service.acquireSessionWriterLease(sessionId, {
-    processKind: 'daemon',
-    reclaimPolicy: 'local',
-  });
   try {
     await writeFile(temp, jsonl, { flag: 'wx', mode: 0o600, flush: true });
     const { dev, ino } = await lstat(temp);
@@ -336,7 +425,6 @@ async function publish(
     }
   } finally {
     await unlink(temp).catch(() => undefined);
-    await lease.release();
   }
 }
 
@@ -350,11 +438,29 @@ export async function importSession(
     stage: string;
     operationId: string;
     options: z.infer<typeof importOptions>;
+    transfer?: {
+      directory: string;
+      receiverId: string;
+      sessionId: string;
+      assertGranted: () => void;
+    };
   },
 ) {
   const { runtime } = ctx;
   const { file, filename, digest, stage, operationId, options } = source;
-  const journal = operationPath(runtime, operationId);
+  const { transfer } = source;
+  // Revocation stops further writes. Rollback still needs the original
+  // workspace checks to remove unchanged copies created by this operation.
+  const writer = transfer
+    ? {
+        ...ctx,
+        assertCurrent() {
+          ctx.assertCurrent();
+          transfer.assertGranted();
+        },
+      }
+    : ctx;
+  const journal = operationPath(runtime, operationId, transfer?.receiverId);
   const input = sha(
     JSON.stringify([
       digest,
@@ -367,6 +473,7 @@ export async function importSession(
   const previous = async () => {
     ctx.assertCurrent();
     const existing = await readOperation<ImportRecord>(journal);
+    checkDirectory(existing, transfer?.directory);
     check(
       !existing || existing.input === input,
       'operation_conflict',
@@ -379,6 +486,7 @@ export async function importSession(
     journal,
     async () => {
       const existing = await previous();
+      writer.assertCurrent();
       if (existing) {
         await reconcile(ctx, journal, existing);
         if (
@@ -389,9 +497,24 @@ export async function importSession(
       }
       const record: ImportRecord = {
         input,
+        ...(transfer && {
+          directory: transfer.directory,
+          transfer: {
+            receiverId: transfer.receiverId,
+            digest,
+            includeArtifacts: options.includeArtifacts,
+          },
+        }),
+        created: existing?.created?.filter(
+          (entry) =>
+            options.idPolicy === 'regenerate' &&
+            'relativePath' in entry &&
+            !entry.content &&
+            entry.relativePath === 'imports/' + existing.state.sessionId,
+        ),
         state: {
           operationId,
-          sessionId: existing?.state.sessionId,
+          sessionId: transfer?.sessionId ?? existing?.state.sessionId,
           workspaceCwd: runtime.workspaceCwd,
           workspaceId: runtime.workspaceId,
           status: 'pending',
@@ -402,7 +525,22 @@ export async function importSession(
       await recordOperation(journal, record);
       let reservation: RequestedSessionIdReservation | undefined;
       try {
-        const bundle = await readBundle(file, filename);
+        const bundle = await readBundle(
+          file,
+          filename,
+          options.includeArtifacts ? stage : undefined,
+        );
+        if (transfer) {
+          check(
+            bundle.sourceSessionId === transfer.sessionId &&
+              bundle.manifest?.artifactMode ===
+                (options.includeArtifacts ? 'complete' : 'excluded') &&
+              (!options.includeArtifacts ||
+                !bundle.manifest.artifactsIncomplete),
+            'transfer_mismatch',
+            'The session or its files do not match the transfer.',
+          );
+        }
         const regenerate = options.idPolicy === 'regenerate';
         const sessionId =
           record.state.sessionId ??
@@ -418,36 +556,18 @@ export async function importSession(
         if (bundle.manifest)
           check(
             claims.size === original.artifacts.length &&
-              original.artifacts.every((a) => claims.has(a.id)),
+              original.artifacts.every((a) => {
+                const item = claims.get(a.id);
+                if (!item || !transfer) return !!item;
+                if (!options.includeArtifacts)
+                  return item.status === 'excluded';
+                return (
+                  item.status ===
+                  (a.storage === 'external_url' ? 'reference' : 'included')
+                );
+              }),
           );
-        const artifacts = original.artifacts.map(({ id, title }) => {
-          const status = claims.get(id)?.status ?? 'excluded';
-          return {
-            artifactId: id,
-            title,
-            status: status === 'included' ? 'skipped' : status,
-          };
-        });
-        const { jsonl } = preparePortableSession(
-          original.jsonl,
-          bundle.sourceSessionId,
-          {
-            cwd: runtime.workspaceCwd,
-            sessionId,
-            skippedReasons: new Map(
-              artifacts.map((item) => [item.artifactId, item.status]),
-            ),
-          },
-        );
-        const { bavail, bsize } = await statfs(stage);
-        check(
-          bavail * bsize >= 2 * Buffer.byteLength(jsonl),
-          'insufficient_space',
-          'Not enough free space.',
-          507,
-        );
         ctx.assertCurrent();
-        record.state.artifacts = artifacts;
         reservation = await deps.requestedSessionIdAdmission.reserveCreate(
           sessionId,
           runtime,
@@ -455,20 +575,105 @@ export async function importSession(
         return await deps.archiveCoordinator.runExclusiveAfterShared(
           sessionId,
           async () => {
-            ctx.assertCurrent();
-            await publish(ctx, record, journal, jsonl, stage);
-            record.state.status = 'succeeded';
-            await recordOperation(journal, record);
+            writer.assertCurrent();
+            const lease = await createWorkspaceRuntimeSessionService(
+              runtime,
+            ).acquireSessionWriterLease(sessionId, {
+              processKind: 'daemon',
+              reclaimPolicy: 'local',
+            });
+            try {
+              record.created ??= [];
+              const save = () => recordOperation(journal, record);
+              if (bundle.files.size) await save();
+              const restoredArtifacts = await restoreFiles(
+                writer,
+                sessionId,
+                bundle,
+                original,
+                regenerate,
+                record.created,
+                save,
+              );
+              const artifacts = original.artifacts.map(({ id, title }) => {
+                const status = claims.get(id)?.status ?? 'excluded';
+                const restored = restoredArtifacts.get(id);
+                return {
+                  artifactId: id,
+                  title,
+                  status: restored
+                    ? 'restored'
+                    : status === 'included'
+                      ? 'skipped'
+                      : status,
+                  ...(restored?.workspacePath && {
+                    relativePath: restored.workspacePath,
+                  }),
+                };
+              });
+              record.state.artifacts = artifacts;
+              const { jsonl } = preparePortableSession(
+                original.jsonl,
+                bundle.sourceSessionId,
+                {
+                  cwd: runtime.workspaceCwd,
+                  sessionId,
+                  restoredArtifacts,
+                  skippedReasons: new Map(
+                    artifacts
+                      .filter((item) => item.status !== 'restored')
+                      .map((item) => [item.artifactId, item.status]),
+                  ),
+                },
+              );
+              const { bavail, bsize } = await statfs(stage);
+              check(
+                bavail * bsize >= 2 * Buffer.byteLength(jsonl),
+                'insufficient_space',
+                'Not enough free space.',
+                507,
+              );
+              ctx.assertCurrent();
+              await publish(writer, record, journal, jsonl, stage, lease);
+              record.state.status = 'succeeded';
+              await save();
+            } finally {
+              await lease.release();
+            }
             invalidateSessionListsAndMarkCatalog(runtime, ['active']);
             return record;
           },
         );
       } catch (error) {
+        let failure = error;
         if (record.state.status !== 'succeeded') {
-          failImport(record, error);
+          if (record.created?.length) {
+            ctx.assertCurrent();
+            const sessionId = importSessionId(record);
+            const service = createWorkspaceRuntimeSessionService(runtime);
+            // A crash after publication can leave the receipt pending. Preserve
+            // all copies while the target transcript may still reference them.
+            if (
+              !record.candidate ||
+              !(await service.getSessionLocation(sessionId))
+            ) {
+              try {
+                await checkImportFiles(
+                  ctx,
+                  sessionId,
+                  record.created,
+                  'rollback',
+                );
+              } catch (cleanupError) {
+                ctx.assertCurrent();
+                failure = cleanupError;
+              }
+            }
+          }
+          failImport(record, failure);
           await recordOperation(journal, record);
         }
-        throw error;
+        throw failure;
       } finally {
         reservation?.release();
       }
@@ -483,5 +688,7 @@ export async function importSession(
       );
       return record;
     },
+    // Wait out the first writer's slow initial receipt fsync on loaded hosts.
+    { retries: 10, minTimeout: 50, maxTimeout: 500 },
   );
 }

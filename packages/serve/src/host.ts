@@ -22,6 +22,7 @@ export type ServeUpdateCheckResult =
         update: {
           current: string;
           latest: string;
+          releaseTag?: string;
         };
       };
     }
@@ -68,6 +69,7 @@ export interface ServeSelfUpdateHost {
   prepareStandaloneUpdate(
     standaloneDir: string,
     latestVersion: string,
+    options?: { releaseTag?: string },
   ): Promise<ServeStagedUpdate>;
   stageManagedNpmUpdate(
     latestVersion: string,

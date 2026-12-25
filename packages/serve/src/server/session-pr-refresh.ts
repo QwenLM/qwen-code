@@ -518,6 +518,12 @@ function activityFromWatchState(
     ...(state.approvedByTotal !== undefined
       ? { approvedByTotal: state.approvedByTotal }
       : {}),
+    ...(state.changesRequestedBy !== undefined
+      ? { changesRequestedBy: [...state.changesRequestedBy] }
+      : {}),
+    ...(state.changesRequestedByTotal !== undefined
+      ? { changesRequestedByTotal: state.changesRequestedByTotal }
+      : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
       : {}),
@@ -529,6 +535,18 @@ function activityFromWatchState(
       : {}),
     ...(state.unresolvedReviewThreadsTruncated === true
       ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(state.unresolvedReviewThreadAuthors !== undefined
+      ? {
+          unresolvedReviewThreadAuthors:
+            state.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry })),
+        }
+      : {}),
+    ...(state.unresolvedReviewThreadAuthorsTotal !== undefined
+      ? {
+          unresolvedReviewThreadAuthorsTotal:
+            state.unresolvedReviewThreadAuthorsTotal,
+        }
       : {}),
   };
 }
@@ -576,6 +594,7 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
+      let watchHasNewerComments = false;
       if (activity && previousActivity) {
         // Approvers ride the comment query. A snapshot that never learned
         // them (a fresh watch directory, comment reads failing since, or a
@@ -592,6 +611,20 @@ async function watchProjectionForBinding(
             activity.approvedByTotal = previousActivity.approvedByTotal;
           }
         }
+        if (activity.changesRequestedBy === undefined) {
+          if (previousActivity.changesRequestedBy !== undefined) {
+            activity.changesRequestedBy = [
+              ...previousActivity.changesRequestedBy,
+            ];
+          }
+          if (
+            activity.changesRequestedByTotal === undefined &&
+            previousActivity.changesRequestedByTotal !== undefined
+          ) {
+            activity.changesRequestedByTotal =
+              previousActivity.changesRequestedByTotal;
+          }
+        }
         // Verification rides the comment query alongside commentsObservedAt.
         // Keep the entire comment slice at the sidecar's fresher stamp when the
         // watch snapshot's comment observation is strictly older (or absent) so
@@ -603,7 +636,7 @@ async function watchProjectionForBinding(
         const watchCommentsAt = activity.commentsObservedAt
           ? Date.parse(activity.commentsObservedAt)
           : NaN;
-        const watchHasNewerComments =
+        watchHasNewerComments =
           Number.isFinite(watchCommentsAt) &&
           (!Number.isFinite(sidecarCommentsAt) ||
             watchCommentsAt > sidecarCommentsAt);
@@ -622,6 +655,19 @@ async function watchProjectionForBinding(
             activity.approvedByTotal = previousActivity.approvedByTotal;
           } else {
             delete activity.approvedByTotal;
+          }
+          if (previousActivity.changesRequestedBy !== undefined) {
+            activity.changesRequestedBy = [
+              ...previousActivity.changesRequestedBy,
+            ];
+          } else {
+            delete activity.changesRequestedBy;
+          }
+          if (previousActivity.changesRequestedByTotal !== undefined) {
+            activity.changesRequestedByTotal =
+              previousActivity.changesRequestedByTotal;
+          } else {
+            delete activity.changesRequestedByTotal;
           }
           if (previousActivity.latestComment !== undefined) {
             activity.latestComment = { ...previousActivity.latestComment };
@@ -644,6 +690,22 @@ async function watchProjectionForBinding(
               previousActivity.unresolvedReviewThreadsTruncated;
           } else {
             delete activity.unresolvedReviewThreadsTruncated;
+          }
+          if (previousActivity.unresolvedReviewThreadAuthors !== undefined) {
+            activity.unresolvedReviewThreadAuthors =
+              previousActivity.unresolvedReviewThreadAuthors.map((entry) => ({
+                ...entry,
+              }));
+          } else {
+            delete activity.unresolvedReviewThreadAuthors;
+          }
+          if (
+            previousActivity.unresolvedReviewThreadAuthorsTotal !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthorsTotal =
+              previousActivity.unresolvedReviewThreadAuthorsTotal;
+          } else {
+            delete activity.unresolvedReviewThreadAuthorsTotal;
           }
         } else if (!watchHasNewerComments) {
           // Equal comment timestamps (or neither carries commentsObservedAt):
@@ -670,9 +732,33 @@ async function watchProjectionForBinding(
               activity.verification = { ...previousActivity.verification };
             }
           }
+          if (
+            activity.unresolvedReviewThreads !== undefined &&
+            activity.unresolvedReviewThreads ===
+              previousActivity.unresolvedReviewThreads &&
+            activity.unresolvedReviewThreadAuthors === undefined &&
+            previousActivity.unresolvedReviewThreadAuthors !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthors =
+              previousActivity.unresolvedReviewThreadAuthors.map((entry) => ({
+                ...entry,
+              }));
+            if (
+              activity.unresolvedReviewThreadAuthorsTotal === undefined &&
+              previousActivity.unresolvedReviewThreadAuthorsTotal !== undefined
+            ) {
+              activity.unresolvedReviewThreadAuthorsTotal =
+                previousActivity.unresolvedReviewThreadAuthorsTotal;
+            }
+          }
         }
       }
-      if (activity && previousActivity && preserveUnobservedComments) {
+      if (
+        activity &&
+        previousActivity &&
+        preserveUnobservedComments &&
+        !watchHasNewerComments
+      ) {
         if (activity.commentsObservedAt === undefined) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
         }
@@ -682,6 +768,22 @@ async function watchProjectionForBinding(
         if (activity.unresolvedReviewThreads === undefined) {
           activity.unresolvedReviewThreads =
             previousActivity.unresolvedReviewThreads;
+          if (
+            activity.unresolvedReviewThreads !== undefined &&
+            previousActivity.unresolvedReviewThreadAuthors !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthors =
+              previousActivity.unresolvedReviewThreadAuthors.map((entry) => ({
+                ...entry,
+              }));
+          }
+          if (
+            activity.unresolvedReviewThreads !== undefined &&
+            previousActivity.unresolvedReviewThreadAuthorsTotal !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthorsTotal =
+              previousActivity.unresolvedReviewThreadAuthorsTotal;
+          }
         }
         if (activity.unresolvedReviewThreadsTruncated === undefined) {
           activity.unresolvedReviewThreadsTruncated =
@@ -1723,6 +1825,7 @@ export async function refreshBoundSessionPr(
     signal?: AbortSignal;
     suppressTransitionFiles?: Set<string>;
     viewFailures?: Map<string, PrWatchViewFailureStreak>;
+    observePrs?: SessionPrRefreshOptions['observePrs'];
     now?: () => number;
   },
 ): Promise<RefreshBoundSessionPrResult> {
@@ -1950,6 +2053,17 @@ export async function refreshBoundSessionPr(
       503,
       'pr_refresh_readback_failed',
       'The committed pull request snapshot could not be read back.',
+    );
+  }
+  if (
+    location === 'active' &&
+    committed.status === 'ok' &&
+    !runtime.generationGuard?.closed
+  ) {
+    options.observePrs?.(
+      runtime,
+      sessionId,
+      committed.prs.map(toSessionPrInfo),
     );
   }
   return { kind: 'ok', pr: toSessionPrInfo(pr) };
@@ -2539,6 +2653,7 @@ export function startSessionPrRefreshTimer(deps: {
               ? { suppressTransitionFiles: pendingSwitchFiles }
               : {}),
             viewFailures: prWatchViewFailures,
+            observePrs: deps.observePrs,
             now: deps.now,
           });
         } finally {

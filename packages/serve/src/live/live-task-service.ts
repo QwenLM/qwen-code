@@ -53,6 +53,7 @@ import {
   StandaloneSessionServiceError,
   type StandaloneSessionService,
 } from '../conversations/standalone-session-service.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 const DEFAULT_LIST_LIMIT = 20;
 const DEFAULT_READ_TURN_LIMIT = 3;
@@ -1117,7 +1118,7 @@ export class LiveTaskService {
           sessionId,
           {
             sessionId,
-            _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+            _meta: { [META_KEYS.followupSuggestionCount]: 0 },
             prompt: [{ type: 'text', text: prompt }],
           },
           undefined,

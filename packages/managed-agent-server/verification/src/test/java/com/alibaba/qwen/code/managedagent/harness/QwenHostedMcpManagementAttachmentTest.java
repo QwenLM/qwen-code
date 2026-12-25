@@ -146,7 +146,8 @@ class QwenHostedMcpManagementAttachmentTest {
 
         dispatcher.connector.createOrLoad("tenant", SESSION, false);
         List<Map<String, Object>> input = List.of(Map.of("type", "text", "text", "first turn"));
-        dispatcher.connector.submit("tenant", SESSION, PROMPT, input, SubmitHarnessTurn.computePayloadDigest(input));
+        dispatcher.connector.submit("tenant", SESSION, PROMPT, input,
+                SubmitHarnessTurn.computePayloadDigest(input), "turn-1", () -> true);
 
         verify(dispatcher.client).submitTurn(any());
         verify(dispatcher.client, never()).loadMcpManagementSession(any());

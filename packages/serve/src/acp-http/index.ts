@@ -555,6 +555,7 @@ export interface MountAcpHttpOptions {
     req: IncomingMessage,
   ) => void;
   liveSessionIsolation?: LiveSessionIsolation;
+  isLiveSessionActive?: (sessionId: string) => boolean;
   standaloneSessionService?: LegacyStandaloneSessionRestorer;
   executionSandbox?: ExecutionSandboxSettings;
 }
@@ -956,6 +957,7 @@ export function mountAcpHttp(
     (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
     opts.workspaceRegistry,
     opts.executionSandbox,
+    opts.isLiveSessionActive,
     opts.subSessionPrepare,
   );
   dispatcherRef.current = dispatcher;
@@ -1502,6 +1504,7 @@ export function mountAcpHttp(
       (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
       opts.workspaceRegistry,
       opts.executionSandbox,
+      opts.isLiveSessionActive,
       opts.subSessionPrepare,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
