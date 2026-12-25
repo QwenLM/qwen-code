@@ -481,6 +481,69 @@ it('resolves default provider endpoints and default credential variables', async
     JSON.stringify({
       modelProviders: {
         openai: [
+          { id: 'gpt-4o' },
+          { id: 'gpt-4o', baseUrl: 'https://gateway.example/v1' },
+        ],
+      },
+      fastModel: 'openai:gpt-4o',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+    }),
+  ).toMatchObject({
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+  });
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [
+          { id: 'gpt-4o', baseUrl: 'https://gateway-one.example/v1' },
+          { id: 'gpt-4o', baseUrl: 'https://gateway-two.example/v1' },
+        ],
+      },
+      fastModel: 'openai:gpt-4o',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+    }),
+  ).toBeUndefined();
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [{ id: 'shared' }],
+        anthropic: [
+          {
+            id: 'shared',
+            baseUrl: 'https://anthropic-gw.example/v1',
+          },
+        ],
+      },
+      fastModel: 'shared',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+      ANTHROPIC_USAGE_TEST: 'anthropic-only',
+    }),
+  ).toBeUndefined();
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [
           {
             id: 'gpt-4o',
             envKey: 'LOCAL_USAGE_TEST',

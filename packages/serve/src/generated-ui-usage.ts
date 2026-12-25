@@ -224,7 +224,15 @@ function selectConfiguredModel(
         })()
       : pinDefault
         ? candidates.filter((model) => model.registryBaseUrl === undefined)
-        : candidates;
+        : (() => {
+            const plain = candidates.filter(
+              (model) => model.registryBaseUrl === undefined,
+            );
+            const sameAuthType =
+              new Set(candidates.map((model) => model.authType)).size <= 1;
+            if (sameAuthType && plain.length === 1) return plain;
+            return candidates.length === 1 ? candidates : [];
+          })();
   return matched.length === 1
     ? { model: matched[0], pinnedBaseUrl: baseUrl }
     : undefined;
