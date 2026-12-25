@@ -495,6 +495,8 @@ const SubagentExecutionRenderer: React.FC<{
         </Box>
         <SubagentApprovalContext data={data} />
         <ToolConfirmationMessage
+          // A new prompt starts at its first option.
+          key={data.pendingConfirmationCallId}
           confirmationDetails={data.pendingConfirmation}
           isFocused={isFocused}
           availableTerminalHeight={confirmationHeight}

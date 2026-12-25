@@ -142,7 +142,7 @@ async function openSession(page: Page, baseURL: string | undefined) {
 }
 
 for (const streaming of [true, false]) {
-  test(`collapsed ${streaming ? 'streaming' : 'batch'} dictation preserves a selected draft until explicit submit @smoke`, async ({
+  test(`collapsed ${streaming ? 'streaming' : 'batch'} dictation preserves a selected draft until explicit submit`, async ({
     page,
     baseURL,
   }) => {
@@ -180,7 +180,7 @@ test('a draft arriving during recording removes direct send @smoke', async ({
   await expectEditing(combined);
 });
 
-test('a selected file tag alone requires editing before send @smoke', async ({
+test('a selected file tag alone requires editing before send', async ({
   page,
   baseURL,
 }) => {
@@ -222,7 +222,7 @@ for (const { command, label } of [
   { command: '！pwd', label: 'fullwidth-plain' },
   { command: '　！pwd', label: 'fullwidth-ideographic-space' },
 ]) {
-  test(`a stopped ${label} command final requires review without Send @smoke`, async ({
+  test(`a stopped ${label} command final requires review without Send`, async ({
     page,
     baseURL,
   }) => {
@@ -244,8 +244,27 @@ for (const { command, label } of [
   });
 }
 
+test('a reviewed full-width command submits through the shell path', async ({
+  page,
+  baseURL,
+}) => {
+  const { start, voice, finalize, editor, submissions } = await openSession(
+    page,
+    baseURL,
+  );
+  await start(true);
+  await voice('pill').tap();
+  await finalize('！pwd');
+  await expect(voice('review-text')).toHaveJSProperty('textContent', '！pwd');
+  await voice('edit').tap();
+  await expect(editor).toHaveValue('！pwd ');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => submissions.length).toBe(1);
+  expect(submissions[0]).toMatch(/\/shell$/);
+});
+
 for (const stage of ['finalization', 'review']) {
-  test(`a session switch during collapsed ${stage} isolates the transcript @smoke`, async ({
+  test(`a session switch during collapsed ${stage} isolates the transcript`, async ({
     page,
     baseURL,
   }) => {
@@ -301,7 +320,7 @@ test('expanding after Stop preserves the selection made before final', async ({
   expect(submissions).toEqual([]);
 });
 
-test('a draft arriving during collapsed review leaves Edit and Discard but no Send @smoke', async ({
+test('a draft arriving during collapsed review leaves Edit and Discard but no Send', async ({
   page,
   baseURL,
 }) => {
@@ -319,7 +338,7 @@ test('a draft arriving during collapsed review leaves Edit and Discard but no Se
   await expectEditing(combined);
 });
 
-test('an empty shell draft cannot send or queue collapsed dictation @smoke', async ({
+test('an empty shell draft cannot send or queue collapsed dictation', async ({
   page,
   baseURL,
 }) => {
@@ -338,7 +357,7 @@ test('an empty shell draft cannot send or queue collapsed dictation @smoke', asy
   await expect(editor).toHaveAttribute('placeholder', 'Enter terminal command');
 });
 
-test('an image alone prevents collapsed dictation from sending unseen attachments @smoke', async ({
+test('an image alone prevents collapsed dictation from sending unseen attachments', async ({
   page,
   baseURL,
 }) => {
@@ -372,7 +391,7 @@ test('an image alone prevents collapsed dictation from sending unseen attachment
   await expect(image).toBeVisible();
 });
 
-test('an empty ordinary draft keeps direct send and submits the final transcript @smoke', async ({
+test('an empty ordinary draft keeps direct send and submits the final transcript', async ({
   page,
   baseURL,
 }) => {
@@ -387,7 +406,7 @@ test('an empty ordinary draft keeps direct send and submits the final transcript
   await expect(editor).toBeHidden();
 });
 
-test('an empty ordinary draft can discard then send a batch transcript in place @smoke', async ({
+test('an empty ordinary draft can discard then send a batch transcript in place', async ({
   page,
   baseURL,
 }) => {
@@ -414,7 +433,7 @@ for (const { command, label } of [
   { command: '！pwd', label: 'fullwidth-plain' },
   { command: '　！pwd', label: 'fullwidth-ideographic-space' },
 ]) {
-  test(`a ${label} command final requires review after direct Send @smoke`, async ({
+  test(`a ${label} command final requires review after direct Send`, async ({
     page,
     baseURL,
   }) => {
@@ -429,7 +448,7 @@ for (const { command, label } of [
   });
 }
 
-test('a hidden draft arriving during direct Send is retained for review @smoke', async ({
+test('a hidden draft arriving during direct Send is retained for review', async ({
   page,
   baseURL,
 }) => {
@@ -448,7 +467,7 @@ for (const { command, label } of [
   { command: ' ！pwd', label: 'fullwidth-ascii-space' },
   { command: '　！pwd', label: 'fullwidth-ideographic-space' },
 ]) {
-  test(`a ${label} command preview hides direct Send during recording @smoke`, async ({
+  test(`a ${label} command preview hides direct Send during recording`, async ({
     page,
     baseURL,
   }) => {

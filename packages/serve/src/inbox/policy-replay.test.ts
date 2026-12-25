@@ -66,6 +66,24 @@ function makeSettings(
 }
 
 describe('policy-replay', () => {
+  it('requires every PR signal to support read-only diagnosis on a reusable session', () => {
+    const report = replayInboxPolicies({
+      baselineSettings: makeSettings({ policies: [] }),
+      candidateSettings: makeSettings(),
+      episodes: [
+        makeEpisode({ id: 'active', prSignals: ['failingCi', 'conflict'] }),
+        makeEpisode({ id: 'merged', prSignals: ['failingCi', 'merged'] }),
+        makeEpisode({ id: 'cold', proposedAction: 'resume_session' }),
+        makeEpisode({ id: 'developer', sessionOwnership: 'developer' }),
+      ],
+      authorizedWorkspaceIds: ['ws-a'],
+    });
+    expect(report.eligibleCount).toBe(1);
+    expect(report.exactActionMatchCount).toBe(1);
+    expect(
+      report.samples.filter((s) => s.candidateAllowed).map((s) => s.episodeId),
+    ).toEqual(['active']);
+  });
   it('produces identical corpusDigest, id, and metrics regardless of input order or mutation', () => {
     const ep1 = makeEpisode({
       id: 'ep-b',
