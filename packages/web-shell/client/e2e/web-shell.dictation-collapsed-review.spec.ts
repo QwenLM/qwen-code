@@ -89,7 +89,8 @@ async function openSession(page: Page, baseURL: string | undefined) {
     }
     await voice('trigger').tap();
     await expect(voice('pill')).toBeVisible();
-    if (streaming) await expect(voice('interim')).toHaveText(text);
+    if (streaming)
+      await expect(voice('interim')).toHaveJSProperty('textContent', text);
   };
   const finalize = async (text = spoken) => {
     await expect.poll(() => Boolean(finish)).toBe(true);
@@ -393,7 +394,7 @@ test('an empty ordinary draft can discard then send a batch transcript in place 
   await expectSent(spoken);
 });
 
-for (const command of ['!pwd', ' !pwd', '　！pwd']) {
+for (const command of ['!pwd', ' !pwd', '！pwd', '　！pwd']) {
   test(`a ${JSON.stringify(command)} final requires review after direct Send @smoke`, async ({
     page,
     baseURL,
@@ -422,8 +423,8 @@ test('a hidden draft arriving during direct Send is retained for review @smoke',
   await expectEditing(combined);
 });
 
-for (const command of ['!pwd', '！pwd']) {
-  test(`a ${command} preview hides direct Send during recording @smoke`, async ({
+for (const command of ['!pwd', '！pwd', ' ！pwd', '　！pwd']) {
+  test(`a ${JSON.stringify(command)} preview hides direct Send during recording @smoke`, async ({
     page,
     baseURL,
   }) => {

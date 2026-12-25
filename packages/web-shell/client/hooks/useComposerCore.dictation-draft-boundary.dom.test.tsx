@@ -468,18 +468,21 @@ it('holds a collapsed direct send when an attachment arrives while waiting', asy
   expect(onTranscriptInserted).toHaveBeenCalledOnce();
 });
 
-it('does not auto-submit a collapsed command transcript', async () => {
-  const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
-    true,
-    false,
-    '',
-    true,
-  );
-  await finish('!pwd');
-  expect(onSubmit).not.toHaveBeenCalled();
-  expect(ref.current!.getText()).toBe('!pwd ');
-  expect(onTranscriptInserted).toHaveBeenCalledOnce();
-});
+it.each(['!pwd', '！pwd', '/clear'])(
+  'does not auto-submit a collapsed command transcript %s',
+  async (command) => {
+    const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
+      true,
+      false,
+      '',
+      true,
+    );
+    await finish(command);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe(`${command} `);
+    expect(onTranscriptInserted).toHaveBeenCalledOnce();
+  },
+);
 
 it('ignores a mobile final arriving after unmount', async () => {
   const { onInputTextChange, onSubmit, finish } = await startSend(true);
