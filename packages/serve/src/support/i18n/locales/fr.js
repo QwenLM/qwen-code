@@ -2263,6 +2263,8 @@ export default {
     "La porte du planificateur n'a pas vu l'horodatage de ce dream ; le prochain cycle de dream peut se relancer plus tôt que d'habitude.",
   '% used': '% utilisé',
   '% context used': '% de contexte utilisé',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Le texte du presse-papiers dépasse la limite de {{limit}} MiB. Essayez de coller moins de texte.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Le contexte dépasse la limite ! Utilisez /compress ou /clear pour le réduire.',
   // === History collapse/expand commands ===

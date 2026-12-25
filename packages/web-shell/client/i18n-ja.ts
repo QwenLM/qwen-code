@@ -2123,7 +2123,7 @@ ${v.url}`
   'daemon.usage.loading': '使用状況を読み込み中…',
   'daemon.usage.failed': '使用量の読み込みに失敗しました',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 日',
   'daemon.usage.rangeWordMonth': '30 日',
@@ -5186,6 +5186,7 @@ ${v.url}`
   'tasks.failed': '失敗',
   'tasks.cancelled': '停止済み',
   'tasks.paused': '一時停止中',
+  'tasks.starting': '起動中',
   'tasks.kind.shell': 'シェル',
   'tasks.kind.monitor': 'モニター',
   'tasks.kind.mcpEvents': 'MCP イベント',
