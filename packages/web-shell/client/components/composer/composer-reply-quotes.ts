@@ -31,6 +31,17 @@ const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
 const EMPTY_QUOTES: ReplyQuote[] = [];
 const composerReplyQuoteDrafts = new Map<string, ReplyQuote[]>();
 
+function areSameReplyQuotes(
+  left: readonly ReplyQuote[],
+  right: readonly ReplyQuote[],
+): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every((quote, index) => isSameReplyQuote(quote, right[index]!)))
+  );
+}
+
 export function loadReplyQuoteDraft(
   storageKey: string | undefined,
 ): ReplyQuote[] {
@@ -178,6 +189,7 @@ export function useComposerReplyQuotes({
   );
   const replyQuotesRef = useRef<ReplyQuote[]>([]);
   replyQuotesRef.current = replyQuotes;
+  const replyQuotesRevisionRef = useRef(0);
   const emitNoticeRef = useRef(emitNotice);
   emitNoticeRef.current = emitNotice;
   const tRef = useRef(t);
@@ -187,9 +199,12 @@ export function useComposerReplyQuotes({
     (update) => {
       const key = draftIdentityRef.current.storageKey;
       markDraftEdited(key);
-      const rawNext =
-        typeof update === 'function' ? update(replyQuotesRef.current) : update;
+      const previous = replyQuotesRef.current;
+      const rawNext = typeof update === 'function' ? update(previous) : update;
       const next = rawNext.length === 0 ? EMPTY_QUOTES : rawNext;
+      if (!areSameReplyQuotes(previous, next)) {
+        replyQuotesRevisionRef.current += 1;
+      }
       replyQuotesRef.current = next;
       saveReplyQuoteDraft(key, next);
       setReplyQuotesState(next);
@@ -199,8 +214,12 @@ export function useComposerReplyQuotes({
   );
 
   const replaceReplyQuotes = useCallback((quotes: readonly ReplyQuote[]) => {
-    if (quotes.length === 0 && replyQuotesRef.current.length === 0) return;
+    const current = replyQuotesRef.current;
+    if (quotes.length === 0 && current.length === 0) return;
     const next = quotes.length === 0 ? EMPTY_QUOTES : [...quotes];
+    if (!areSameReplyQuotes(current, next)) {
+      replyQuotesRevisionRef.current += 1;
+    }
     replyQuotesRef.current = next;
     setReplyQuotesState(next);
   }, []);
@@ -295,7 +314,6 @@ export function useComposerReplyQuotes({
     (primaryKey?: string, secondaryKey?: string) => {
       saveReplyQuoteDraft(primaryKey, EMPTY_QUOTES);
       saveReplyQuoteDraft(secondaryKey, EMPTY_QUOTES);
-      replyQuotesRef.current = EMPTY_QUOTES;
       setReplyQuotes(EMPTY_QUOTES);
     },
     [setReplyQuotes],
@@ -367,6 +385,7 @@ export function useComposerReplyQuotes({
     () => ({
       replyQuotes,
       replyQuotesRef,
+      replyQuotesRevisionRef,
       replaceReplyQuotes,
       addReplyQuote,
       restoreReplyQuotes,

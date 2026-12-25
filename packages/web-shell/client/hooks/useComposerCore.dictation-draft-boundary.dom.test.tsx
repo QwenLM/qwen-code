@@ -238,6 +238,28 @@ describe.each([
     expect(ref.current!.getReplyQuotes?.()).toEqual([]);
   });
 
+  it('does not submit after adding then removing the only quote while waiting', async () => {
+    const { ref, onSubmit, finish } = await startSend(touch);
+    const quote = createReplyQuote({
+      messageId: 'assistant-dictation-toggle',
+      text: 'Toggled quote during dictation',
+    })!;
+    act(() => {
+      ref.current!.addReplyQuote?.(quote);
+    });
+    const removeButton = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-quotes] [data-reply-quote-chip] button:last-child',
+    );
+    expect(removeButton).not.toBeNull();
+    act(() => removeButton!.click());
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
+
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft transcript ');
+    expect(ref.current!.getReplyQuotes?.()).toEqual([]);
+  });
+
   it('does not submit when removing a quote while waiting', async () => {
     const quote = createReplyQuote({
       messageId: 'assistant-dictation-remove',

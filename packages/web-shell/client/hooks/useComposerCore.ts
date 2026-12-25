@@ -3180,7 +3180,7 @@ export function useComposerCore(
         restoredInputAnnotationsRef.current,
         pastedImagesRef.current,
         pastedFilesRef.current,
-        qRef.current.replyQuotesRef.current,
+        qRef.current.replyQuotesRevisionRef.current,
         modeVersionRef.current,
       ];
     };
