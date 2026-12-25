@@ -28,6 +28,11 @@ export interface SearchDialogShellProps {
   onQueryChange: (value: string) => void;
   onClose: () => void;
   restoreFocus: HTMLElement | null;
+  shouldRestoreFocus?: () => boolean;
+  /** Optional custom dialog/input accessible label. */
+  ariaLabel?: string;
+  /** Optional custom search input placeholder. */
+  placeholder?: string;
   /** Show the header spinner while the active source is loading. */
   loading?: boolean;
   /** Show the up/down + enter footer hints (only when a listbox is active). */
@@ -36,8 +41,12 @@ export interface SearchDialogShellProps {
   contentRef?: RefObject<HTMLDivElement | null>;
   inputAriaControls?: string;
   inputActiveDescendant?: string;
+  /** Optional filter/tab bar rendered directly below the search header. */
+  filterBar?: ReactNode;
   /** Region rendered between the header and the scrollable body (progress). */
   statusRegion?: ReactNode;
+  /** Optional extra footer hint items rendered alongside navigate hints. */
+  footerExtraHints?: ReactNode;
   children: ReactNode;
 }
 
@@ -53,17 +62,24 @@ export function SearchDialogShell({
   onQueryChange,
   onClose,
   restoreFocus,
+  shouldRestoreFocus,
+  ariaLabel,
+  placeholder,
   loading = false,
   showNavigateHints = false,
   contentRef,
   inputAriaControls,
   inputActiveDescendant,
+  filterBar,
   statusRegion,
+  footerExtraHints,
   children,
 }: SearchDialogShellProps) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const resolvedLabel = ariaLabel ?? t('sidebar.search');
+  const resolvedPlaceholder = placeholder ?? t('sidebar.searchPlaceholder');
 
   useEffect(() => {
     // Radix dismisses on document capture and prevents the native IME
@@ -120,10 +136,12 @@ export function SearchDialogShell({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (restoreFocus?.isConnected) restoreFocus.focus();
+          if (restoreFocus?.isConnected && (shouldRestoreFocus?.() ?? true)) {
+            restoreFocus.focus();
+          }
         }}
       >
-        <DialogTitle className="sr-only">{t('sidebar.search')}</DialogTitle>
+        <DialogTitle className="sr-only">{resolvedLabel}</DialogTitle>
         <div className="flex h-16 shrink-0 items-center gap-3 border-b border-border/60 px-5">
           <SearchIcon
             className="size-5 shrink-0 text-muted-foreground"
@@ -132,8 +150,8 @@ export function SearchDialogShell({
           <Input
             ref={inputRef}
             value={query}
-            placeholder={t('sidebar.searchPlaceholder')}
-            aria-label={t('sidebar.search')}
+            placeholder={resolvedPlaceholder}
+            aria-label={resolvedLabel}
             autoComplete="off"
             aria-controls={inputAriaControls}
             aria-activedescendant={inputActiveDescendant}
@@ -156,6 +174,7 @@ export function SearchDialogShell({
             <XIcon className="size-4" />
           </DialogClose>
         </div>
+        {filterBar}
         {statusRegion}
         <div
           ref={listRef}
@@ -180,6 +199,7 @@ export function SearchDialogShell({
               </span>
             </>
           )}
+          {footerExtraHints}
           <span className="ms-auto flex items-center gap-1.5">
             <kbd className="rounded border border-border px-1">Esc</kbd>
             {t('common.close')}
