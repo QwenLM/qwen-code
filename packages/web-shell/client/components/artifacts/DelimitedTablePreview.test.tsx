@@ -477,4 +477,44 @@ describe('DelimitedTablePreview', () => {
       1,
     );
   });
+
+  it('clears copy confirmation when switching files and ignores a delayed write', async () => {
+    await renderPreview({ workspacePath: 'reports/first.csv' });
+    const copyButton = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent === 'Copy table' || b.textContent === 'Copied',
+      )!;
+    await act(async () => {
+      copyButton().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyButton().textContent).toBe('Copied');
+
+    await renderPreview({
+      workspacePath: 'reports/second.csv',
+      previewContent: 'Code,Name\n1,Alpha',
+    });
+    expect(copyButton().textContent).toBe('Copy table');
+
+    let finishWrite!: () => void;
+    const writeDone = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    mockWriteClipboardText.mockImplementationOnce(() => writeDone);
+    await act(async () => {
+      copyButton().click();
+      await Promise.resolve();
+    });
+    await renderPreview({
+      workspacePath: 'reports/third.csv',
+      previewContent: 'Code,Name\n2,Beta',
+    });
+    await act(async () => {
+      finishWrite();
+      await writeDone;
+      await Promise.resolve();
+    });
+    expect(copyButton().textContent).toBe('Copy table');
+  });
 });

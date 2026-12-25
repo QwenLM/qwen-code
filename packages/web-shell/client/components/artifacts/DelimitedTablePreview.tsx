@@ -114,18 +114,8 @@ export default function DelimitedTablePreview({
     col: number;
     anchor?: { row: number; col: number };
   }>();
-  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
-  useTableSelectionReset(() => {
-    pendingFocusRef.current = null;
-    setSelectedCoord(undefined);
-    copyGenRef.current += 1;
-    if (copyTimerRef.current !== undefined) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = undefined;
-    }
-    setTableCopied(false);
-  });
   const [tableCopied, setTableCopied] = useState(false);
+  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
 
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
@@ -135,6 +125,20 @@ export default function DelimitedTablePreview({
     undefined,
   );
   const copyGenRef = useRef(0);
+  const resetCopyConfirmation = useCallback(() => {
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setTableCopied(false);
+  }, []);
+
+  useTableSelectionReset(() => {
+    pendingFocusRef.current = null;
+    setSelectedCoord(undefined);
+    resetCopyConfirmation();
+  });
 
   useEffect(
     () => () => {
@@ -331,11 +335,7 @@ export default function DelimitedTablePreview({
 
   // Reset interactive view state when opening a different file.
   useEffect(() => {
-    copyGenRef.current += 1;
-    if (copyTimerRef.current !== undefined) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = undefined;
-    }
+    resetCopyConfirmation();
     setViewMode('table');
     setFirstRowHeader(true);
     setSearchQuery('');
@@ -343,8 +343,7 @@ export default function DelimitedTablePreview({
     pendingFocusRef.current = null;
     setSelectedCoord(undefined);
     resetWidths();
-    setTableCopied(false);
-  }, [workspacePath, artifactVersion, resetWidths]);
+  }, [workspacePath, artifactVersion, resetWidths, resetCopyConfirmation]);
 
   const handleSortToggle = useCallback((col: number) => {
     setSortState((prev) => {
