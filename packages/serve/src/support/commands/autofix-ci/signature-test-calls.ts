@@ -187,7 +187,7 @@ function looksLikeFunctionBrace(masked: string, braceIndex: number): boolean {
   if (/=>\s*$/.test(before)) return true;
   if (/\bfunction\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) return true;
   if (/\bstatic\s*$/.test(before)) return true;
-  return /(?:^|[;{}])\s*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\])\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
+  return /(?:^|[;{},\n])\s*(?:@[A-Za-z_$][\w$]*(?:\([^()]*\))?\s*)*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\]|(?=\())\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
     before,
   );
 }
