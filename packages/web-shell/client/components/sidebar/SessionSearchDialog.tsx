@@ -123,10 +123,23 @@ export interface SessionSearchDialogProps
   commandPalette?: CommandPaletteContextProps;
 }
 
+let cachedMatchQuery: string | null = null;
+let cachedMatchPattern: RegExp | null = null;
+
+function matchPattern(query: string): RegExp {
+  if (query !== cachedMatchQuery) {
+    cachedMatchQuery = query;
+    cachedMatchPattern = new RegExp(
+      query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      'i',
+    );
+  }
+  return cachedMatchPattern!;
+}
+
 function Match({ text, query }: { text: string; query: string }) {
   if (!query) return text;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(escaped, 'i').exec(text);
+  const match = matchPattern(query).exec(text);
   if (!match) return text;
   const start = match.index;
   const end = start + match[0].length;
@@ -517,6 +530,10 @@ export function SessionSearchDialog({
         }
       }
     }
+    if (activeIndex >= 0 && selectedRef.current !== activeIndex) {
+      selectedRef.current = activeIndex;
+      setSelectedState(activeIndex);
+    }
     selectionAnchorRef.current = { index: activeIndex, key: currentKey };
   }, [activeIndex, flatItems]);
 
@@ -572,6 +589,15 @@ export function SessionSearchDialog({
       );
     },
     [commandPalette, onClose, recordUsage],
+  );
+
+  const handleRowHover = useCallback(
+    (index: number) => setSelected(index),
+    [setSelected],
+  );
+  const handleRowActivate = useCallback(
+    (item: LocalPaletteItem) => activateLocalItem(item, false),
+    [activateLocalItem],
   );
 
   const activateFlatIndex = useCallback(
@@ -750,6 +776,96 @@ export function SessionSearchDialog({
       ? '⌘↵'
       : 'Ctrl↵';
 
+  const viewAllSections = localSections.filter(
+    (section) => section.viewAllFilter && section.totalCount !== undefined,
+  );
+  const showWorkspaceScope = showSessions && customContent === undefined;
+  const showSessionStatuses =
+    customContent === undefined &&
+    showSessions &&
+    Boolean(
+      daemonProgress?.timedOutWorkspaces.length ||
+        daemonStopped ||
+        daemonProgress?.truncatedWorkspaces.length ||
+        (includeManaged && trimmed && managedTruncated) ||
+        effectiveFailed,
+    );
+  const scopeSwitcher = showWorkspaceScope ? (
+    <div
+      role="group"
+      aria-label={t('sidebar.workspaceFilter')}
+      className="ms-auto flex shrink-0 overflow-hidden rounded-md border border-border/60"
+    >
+      {(['all', 'current'] as const).map((value) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={scope === value}
+          onClick={() => {
+            setScope(value);
+            resetSelected();
+            focusSearchInput();
+          }}
+          className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
+            scope === value
+              ? 'bg-accent text-foreground'
+              : 'text-muted-foreground hover:bg-accent/60'
+          }`}
+        >
+          {value === 'all'
+            ? t('sidebar.searchScopeAll')
+            : t('sidebar.searchScopeCurrent')}
+        </button>
+      ))}
+    </div>
+  ) : null;
+  const sessionNotices = showSessionStatuses ? (
+    <div
+      role="status"
+      data-palette-session-notices=""
+      className="shrink-0 space-y-1.5 border-b border-border/60 px-5 py-2 text-xs text-muted-foreground"
+    >
+      {Boolean(daemonProgress?.timedOutWorkspaces.length || daemonStopped) && (
+        <div className="flex items-center justify-between gap-3">
+          <span>
+            {daemonProgress?.timedOutWorkspaces.length && daemonStopped
+              ? `${t('sidebar.searchTimedOut')} ${t('sidebar.searchStopped')}`
+              : daemonProgress?.timedOutWorkspaces.length
+                ? t('sidebar.searchTimedOut')
+                : t('sidebar.searchStopped')}
+          </span>
+          <button
+            type="button"
+            onClick={retry}
+            className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+      {Boolean(daemonProgress?.truncatedWorkspaces.length) && (
+        <div className="text-[11px]">{t('sidebar.searchTruncated')}</div>
+      )}
+      {includeManaged && Boolean(trimmed) && managedTruncated && (
+        <div className="text-[11px]" data-managed-search-truncated>
+          {t('managed.searchTruncated')}
+        </div>
+      )}
+      {effectiveFailed && (
+        <div className="flex items-center justify-between gap-3">
+          <span>{t('sidebar.searchPartialFailure')}</span>
+          <button
+            type="button"
+            onClick={retryFailed}
+            className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
+          >
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   return (
     <SearchDialogShell
       query={query}
@@ -781,123 +897,154 @@ export function SessionSearchDialog({
       inputAriaControls={customContent === undefined ? id : undefined}
       inputActiveDescendant={customContent === undefined ? activeId : undefined}
       filterBar={
-        unifiedPaletteEnabled ? (
-          <CommandPaletteFilterBar
-            activeFilter={filter}
-            onSelectFilter={(next) => {
-              setFilter(next);
-              resetSelected();
-              focusSearchInput();
-            }}
-            counts={filterCounts}
-            showCounts={Boolean(trimmed)}
-            pt={pt}
-          />
+        unifiedPaletteEnabled || showWorkspaceScope ? (
+          <>
+            {unifiedPaletteEnabled && (
+              <CommandPaletteFilterBar
+                activeFilter={filter}
+                onSelectFilter={(next) => {
+                  setFilter(next);
+                  resetSelected();
+                  focusSearchInput();
+                }}
+                counts={filterCounts}
+                showCounts={Boolean(trimmed)}
+                pt={pt}
+              />
+            )}
+            {(viewAllSections.length > 0 || showWorkspaceScope) && (
+              <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-1.5">
+                {viewAllSections.map((section) => (
+                  <button
+                    key={section.id}
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setFilter(section.viewAllFilter!);
+                      resetSelected();
+                      focusSearchInput();
+                    }}
+                    className="rounded px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    {pt('palette.section.viewAll', {
+                      count: section.totalCount!,
+                    })}
+                  </button>
+                ))}
+                {scopeSwitcher}
+              </div>
+            )}
+          </>
         ) : undefined
       }
       statusRegion={
-        showSessionProgress ? (
-          <div
-            role="region"
-            aria-label={
-              daemonLoading
-                ? daemonProgress.stage === 'metadata'
-                  ? t('sidebar.searchStageMetadata')
-                  : t('sidebar.searchStageContent')
-                : t('sidebar.searchWorkspaceProgress', {
-                    completed: daemonProgress.completedWorkspaces,
-                    total: daemonProgress.totalWorkspaces,
-                  })
-            }
-            className="shrink-0 border-b border-border/60 px-5 py-2 text-[11px] text-muted-foreground"
-          >
-            {/* Stage changes are announced once while loading; frame-by-frame
+        showSessionProgress || showSessionStatuses ? (
+          <>
+            {showSessionProgress && (
+              <div
+                role="region"
+                aria-label={
+                  daemonLoading
+                    ? daemonProgress.stage === 'metadata'
+                      ? t('sidebar.searchStageMetadata')
+                      : t('sidebar.searchStageContent')
+                    : t('sidebar.searchWorkspaceProgress', {
+                        completed: daemonProgress.completedWorkspaces,
+                        total: daemonProgress.totalWorkspaces,
+                      })
+                }
+                className="shrink-0 border-b border-border/60 px-5 py-2 text-[11px] text-muted-foreground"
+              >
+                {/* Stage changes are announced once while loading; frame-by-frame
                 counters stay out of the live region so assistive tech is not
                 flooded, and a stopped search stops announcing active stages. */}
-            {daemonLoading && (
-              <span className="sr-only" role="status" aria-live="polite">
-                {daemonProgress.stage === 'metadata'
-                  ? t('sidebar.searchStageMetadata')
-                  : t('sidebar.searchStageContent')}
-              </span>
-            )}
-            <div className="flex items-center gap-2">
-              {daemonLoading && (
-                <span className="truncate">
-                  {daemonProgress.stage === 'metadata'
-                    ? t('sidebar.searchStageMetadata')
-                    : t('sidebar.searchStageContent')}
-                </span>
-              )}
-              <span className="ms-auto shrink-0 tabular-nums">
-                {t('sidebar.searchWorkspaceProgress', {
-                  completed: daemonProgress.completedWorkspaces,
-                  total: daemonProgress.totalWorkspaces,
-                })}
-              </span>
-              {daemonLoading && (
-                <button
-                  type="button"
-                  onClick={stop}
-                  className="shrink-0 rounded px-2 py-0.5 text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  {t('sidebar.searchStop')}
-                </button>
-              )}
-            </div>
-            {daemonProgress.activeWorkspace && (
-              <div className="mt-0.5 flex items-center gap-2">
-                <span className="truncate">
-                  {options.workspaces.find(
-                    (workspace) =>
-                      workspace.cwd === daemonProgress.activeWorkspace,
-                  )?.displayName ||
-                    daemonProgress.activeWorkspace
-                      .split(/[\\/]/)
-                      .filter(Boolean)
-                      .pop() ||
-                    daemonProgress.activeWorkspace}
-                </span>
-                {daemonProgress.totalFiles !== undefined && (
-                  <span className="ms-auto shrink-0 tabular-nums">
-                    {t('sidebar.searchFileProgress', {
-                      scanned: daemonProgress.scannedFiles ?? 0,
-                      total: daemonProgress.totalFiles,
-                    })}
+                {daemonLoading && (
+                  <span className="sr-only" role="status" aria-live="polite">
+                    {daemonProgress.stage === 'metadata'
+                      ? t('sidebar.searchStageMetadata')
+                      : t('sidebar.searchStageContent')}
                   </span>
                 )}
+                <div className="flex items-center gap-2">
+                  {daemonLoading && (
+                    <span className="truncate">
+                      {daemonProgress.stage === 'metadata'
+                        ? t('sidebar.searchStageMetadata')
+                        : t('sidebar.searchStageContent')}
+                    </span>
+                  )}
+                  <span className="ms-auto shrink-0 tabular-nums">
+                    {t('sidebar.searchWorkspaceProgress', {
+                      completed: daemonProgress.completedWorkspaces,
+                      total: daemonProgress.totalWorkspaces,
+                    })}
+                  </span>
+                  {daemonLoading && (
+                    <button
+                      type="button"
+                      onClick={stop}
+                      className="shrink-0 rounded px-2 py-0.5 text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      {t('sidebar.searchStop')}
+                    </button>
+                  )}
+                </div>
+                {daemonProgress.activeWorkspace && (
+                  <div className="mt-0.5 flex items-center gap-2">
+                    <span className="truncate">
+                      {options.workspaces.find(
+                        (workspace) =>
+                          workspace.cwd === daemonProgress.activeWorkspace,
+                      )?.displayName ||
+                        daemonProgress.activeWorkspace
+                          .split(/[\\/]/)
+                          .filter(Boolean)
+                          .pop() ||
+                        daemonProgress.activeWorkspace}
+                    </span>
+                    {daemonProgress.totalFiles !== undefined && (
+                      <span className="ms-auto shrink-0 tabular-nums">
+                        {t('sidebar.searchFileProgress', {
+                          scanned: daemonProgress.scannedFiles ?? 0,
+                          total: daemonProgress.totalFiles,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={daemonProgress.totalWorkspaces}
+                  aria-valuenow={daemonProgress.completedWorkspaces}
+                  aria-label={t('sidebar.searchWorkspaceProgress', {
+                    completed: daemonProgress.completedWorkspaces,
+                    total: daemonProgress.totalWorkspaces,
+                  })}
+                  className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"
+                >
+                  <div
+                    className="h-full rounded-full bg-primary transition-[width]"
+                    style={{
+                      width: `${
+                        daemonProgress.totalWorkspaces > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (daemonProgress.completedWorkspaces /
+                                  daemonProgress.totalWorkspaces) *
+                                  100,
+                              ),
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
               </div>
             )}
-            <div
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={daemonProgress.totalWorkspaces}
-              aria-valuenow={daemonProgress.completedWorkspaces}
-              aria-label={t('sidebar.searchWorkspaceProgress', {
-                completed: daemonProgress.completedWorkspaces,
-                total: daemonProgress.totalWorkspaces,
-              })}
-              className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"
-            >
-              <div
-                className="h-full rounded-full bg-primary transition-[width]"
-                style={{
-                  width: `${
-                    daemonProgress.totalWorkspaces > 0
-                      ? Math.min(
-                          100,
-                          Math.round(
-                            (daemonProgress.completedWorkspaces /
-                              daemonProgress.totalWorkspaces) *
-                              100,
-                          ),
-                        )
-                      : 0
-                  }%`,
-                }}
-              />
-            </div>
-          </div>
+            {sessionNotices}
+          </>
         ) : undefined
       }
     >
@@ -918,39 +1065,19 @@ export function SessionSearchDialog({
           >
             {localSections.map((section) => (
               <div key={section.id} data-palette-section={section.id}>
-                <PaletteSectionHeading
-                  label={section.label}
-                  action={
-                    section.viewAllFilter &&
-                    section.totalCount !== undefined ? (
-                      <button
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                          setFilter(section.viewAllFilter!);
-                          resetSelected();
-                          focusSearchInput();
-                        }}
-                        className="rounded px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        {pt('palette.section.viewAll', {
-                          count: section.totalCount,
-                        })}
-                      </button>
-                    ) : undefined
-                  }
-                />
+                <PaletteSectionHeading label={section.label} />
                 {section.items.map(({ item, index }) => (
                   <CommandPaletteRow
                     key={`${section.id}:${item.id}`}
                     id={`${id}-${index}`}
+                    index={index}
                     item={item}
                     query={trimmed}
                     active={index === activeIndex}
                     keyboardNavigating={keyboardMode}
                     pinned={isPalettePinned(item.id, paletteSnapshot)}
-                    onHover={() => setSelected(index)}
-                    onActivate={() => activateLocalItem(item, false)}
+                    onHover={handleRowHover}
+                    onActivate={handleRowActivate}
                     onTogglePin={togglePin}
                     pt={pt}
                   />
@@ -960,6 +1087,7 @@ export function SessionSearchDialog({
             {showSessions && (
               <>
                 <div
+                  role="presentation"
                   className={`flex items-center gap-2 px-3 pb-2 text-xs font-medium text-muted-foreground ${
                     localSections.length > 0 ? 'pt-3' : 'pt-2 pb-3'
                   }`}
@@ -969,86 +1097,7 @@ export function SessionSearchDialog({
                       ? t('sidebar.searchResults')
                       : t('sidebar.recentSessions')}
                   </span>
-                  <div
-                    role="group"
-                    aria-label={t('sidebar.workspaceFilter')}
-                    className="ms-auto flex shrink-0 overflow-hidden rounded-md border border-border/60"
-                  >
-                    {(['all', 'current'] as const).map((value) => (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-pressed={scope === value}
-                        onClick={() => {
-                          setScope(value);
-                          resetSelected();
-                          focusSearchInput();
-                        }}
-                        className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
-                          scope === value
-                            ? 'bg-accent text-foreground'
-                            : 'text-muted-foreground hover:bg-accent/60'
-                        }`}
-                      >
-                        {value === 'all'
-                          ? t('sidebar.searchScopeAll')
-                          : t('sidebar.searchScopeCurrent')}
-                      </button>
-                    ))}
-                  </div>
                 </div>
-                {Boolean(
-                  daemonProgress?.timedOutWorkspaces.length || daemonStopped,
-                ) && (
-                  <div
-                    role="status"
-                    className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
-                  >
-                    <span>
-                      {daemonProgress?.timedOutWorkspaces.length &&
-                      daemonStopped
-                        ? `${t('sidebar.searchTimedOut')} ${t('sidebar.searchStopped')}`
-                        : daemonProgress?.timedOutWorkspaces.length
-                          ? t('sidebar.searchTimedOut')
-                          : t('sidebar.searchStopped')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={retry}
-                      className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
-                    >
-                      {t('common.retry')}
-                    </button>
-                  </div>
-                )}
-                {Boolean(daemonProgress?.truncatedWorkspaces.length) && (
-                  <div className="px-3 pb-2 text-[11px] text-muted-foreground">
-                    {t('sidebar.searchTruncated')}
-                  </div>
-                )}
-                {includeManaged && Boolean(trimmed) && managedTruncated && (
-                  <div
-                    className="px-3 pb-2 text-[11px] text-muted-foreground"
-                    data-managed-search-truncated
-                  >
-                    {t('managed.searchTruncated')}
-                  </div>
-                )}
-                {effectiveFailed && (
-                  <div
-                    role="status"
-                    className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
-                  >
-                    <span>{t('sidebar.searchPartialFailure')}</span>
-                    <button
-                      type="button"
-                      onClick={retryFailed}
-                      className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
-                    >
-                      {t('common.retry')}
-                    </button>
-                  </div>
-                )}
                 {daemonEntries.map((entry, offset) => {
                   const index = sessionStartIndex + offset;
                   const title =

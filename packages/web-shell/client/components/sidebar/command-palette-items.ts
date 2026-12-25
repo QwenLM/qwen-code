@@ -109,7 +109,6 @@ export interface PaletteSettingItem {
   localKey?: LocalSettingKey;
   sectionKey?: SectionCardKey;
   target: CommandPaletteSettingTarget;
-  pinnable: true;
   icon: 'setting';
   settingDescriptor?: DaemonSettingDescriptor;
 }
@@ -124,7 +123,6 @@ export interface PaletteCommandItem {
   autoExecute: boolean;
   argumentHint?: string;
   keywords: readonly string[];
-  pinnable: true;
   icon: 'command' | 'skills';
 }
 
@@ -137,7 +135,6 @@ export interface PaletteActionItem {
   keywords: readonly string[];
   defaultPriority: number;
   disabled?: boolean;
-  pinnable: true;
   icon: CommandPaletteIconName;
   run: () => void;
 }
@@ -337,7 +334,6 @@ export function buildSettingPaletteItems({
         targetId: id,
         scope,
       },
-      pinnable: true,
       icon: 'setting',
       settingDescriptor: setting,
     });
@@ -361,7 +357,6 @@ export function buildSettingPaletteItems({
             category: category.id,
             targetId: `local:${entry.localKey}`,
           },
-          pinnable: true,
           icon: 'setting',
         });
       } else if (
@@ -382,7 +377,6 @@ export function buildSettingPaletteItems({
             category: category.id,
             targetId: `card:${entry.type}`,
           },
-          pinnable: true,
           icon: 'setting',
         });
       }
@@ -415,7 +409,6 @@ export function buildActionAndCommandPaletteItems(
       keywords: ['new', 'chat', 'session', 'task', '新建', '会话', '对话'],
       defaultPriority: 100,
       disabled: context.overloadPaused,
-      pinnable: true,
       icon: 'new-session',
       run: () => {
         void onNew();
@@ -432,7 +425,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openSkillsDesc'),
       keywords: ['skills', 'skill', '技能', 'plugins'],
       defaultPriority: 90,
-      pinnable: true,
       icon: 'skills',
       run: open,
     });
@@ -447,7 +439,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openScheduledTasksDesc'),
       keywords: ['cron', 'schedule', 'scheduled', 'tasks', '定时', '任务'],
       defaultPriority: 85,
-      pinnable: true,
       icon: 'scheduled-tasks',
       run: open,
     });
@@ -462,7 +453,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openEventInboxDesc'),
       keywords: ['inbox', 'event', 'events', 'notifications', '事件', '收件箱'],
       defaultPriority: 84,
-      pinnable: true,
       icon: 'event-inbox',
       run: open,
     });
@@ -477,7 +467,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openTokenUsageDesc'),
       keywords: ['usage', 'tokens', 'cost', 'stats', '用量', '统计'],
       defaultPriority: 82,
-      pinnable: true,
       icon: 'usage',
       run: open,
     });
@@ -492,7 +481,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openContextUsageDesc'),
       keywords: ['context', 'window', 'usage', 'compact', '上下文', '用量'],
       defaultPriority: 80,
-      pinnable: true,
       icon: 'usage',
       run: open,
     });
@@ -507,7 +495,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openSettingsDesc'),
       keywords: ['settings', 'preferences', 'config', '设置', '偏好'],
       defaultPriority: 78,
-      pinnable: true,
       icon: 'settings',
       run: open,
     });
@@ -522,7 +509,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openPluginsDesc'),
       keywords: ['plugins', 'extensions', 'mcp', '插件', '扩展'],
       defaultPriority: 72,
-      pinnable: true,
       icon: 'plugins',
       run: open,
     });
@@ -537,7 +523,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openSessionsOverviewDesc'),
       keywords: ['sessions', 'overview', 'history', '会话', '总览'],
       defaultPriority: 70,
-      pinnable: true,
       icon: 'sessions',
       run: open,
     });
@@ -552,7 +537,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openWorkspacesOverviewDesc'),
       keywords: ['workspaces', 'projects', 'folders', '工作区', '项目'],
       defaultPriority: 68,
-      pinnable: true,
       icon: 'workspaces',
       run: open,
     });
@@ -567,7 +551,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openPrWatchesDesc'),
       keywords: ['pr', 'pull request', 'watches', 'autofix', 'github'],
       defaultPriority: 66,
-      pinnable: true,
       icon: 'pr-watches',
       run: open,
     });
@@ -582,7 +565,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openGoalsDesc'),
       keywords: ['goals', 'goal', '目标'],
       defaultPriority: 64,
-      pinnable: true,
       icon: 'goals',
       run: open,
     });
@@ -597,7 +579,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openWorkflowsDesc'),
       keywords: ['workflows', 'workflow', '工作流'],
       defaultPriority: 62,
-      pinnable: true,
       icon: 'workflows',
       run: open,
     });
@@ -612,7 +593,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openArtifactsDesc'),
       keywords: ['artifacts', 'artifact', '产物', '文件'],
       defaultPriority: 60,
-      pinnable: true,
       icon: 'artifacts',
       run: open,
     });
@@ -627,7 +607,6 @@ export function buildActionAndCommandPaletteItems(
       description: pt('palette.action.openDaemonStatusDesc'),
       keywords: ['daemon', 'status', 'health', 'metrics', '状态', '健康'],
       defaultPriority: 58,
-      pinnable: true,
       icon: 'status',
       run: open,
     });
@@ -665,7 +644,6 @@ export function buildActionAndCommandPaletteItems(
           ws.cwd,
         ],
         defaultPriority: isCurrent ? 40 : 56,
-        pinnable: true,
         icon: 'workspace',
         run: () => selectWorkspace(targetCwd),
       });
@@ -695,7 +673,6 @@ export function buildActionAndCommandPaletteItems(
           command.argumentHint ?? '',
           commandCategory,
         ].filter(Boolean),
-        pinnable: true,
         icon: commandCategory === 'skill' ? 'skills' : 'command',
       });
     }

@@ -333,6 +333,33 @@ it('returns focus to the search input after keyboard-activating a filter tab', a
   }
 });
 
+it('keeps clamped selection sticky across list shrink and regrow', async () => {
+  await render();
+  await key('ArrowDown');
+  const activeIndex = () =>
+    Array.from(portal.querySelectorAll('[role="option"]')).findIndex(
+      (el) => el.getAttribute('aria-selected') === 'true',
+    );
+  expect(activeIndex()).toBe(1);
+
+  search = { ...search, entries: [search.entries[0]] };
+  await render();
+  expect(activeIndex()).toBe(0);
+
+  search = {
+    ...search,
+    entries: [
+      search.entries[0],
+      {
+        session: { sessionId: 'same', displayName: 'Second chat' },
+        workspaceCwd: '/b',
+      },
+    ],
+  };
+  await render();
+  expect(activeIndex()).toBe(0);
+});
+
 it('carries the markers that keep the mobile drawer from swallowing gestures', async () => {
   await render();
   const panel = portal.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -593,6 +620,7 @@ it('shows loading before the empty result and lets users retry partial failures'
   const retry = Array.from(portal.querySelectorAll('button')).find(
     (button) => button.textContent === 'Try again',
   )!;
+  expect(retry.closest('[role="listbox"]')).toBeNull();
   await act(async () => retry.click());
   expect(search.retry).toHaveBeenCalledOnce();
   expect(props.onClose).not.toHaveBeenCalled();
@@ -716,6 +744,7 @@ it('shows the 200-file cap notice only when at least one workspace was truncated
 it('switches the workspace scope and forwards it to the hook', async () => {
   await render({ client: fakeClient });
   const group = portal.querySelector('[role="group"]')!;
+  expect(group.closest('[role="listbox"]')).toBeNull();
   const buttons = [...group.querySelectorAll('button')];
   expect(buttons.map((button) => button.textContent)).toEqual([
     'All workspaces',

@@ -176,6 +176,8 @@ describe('SettingsMessage command palette focus', () => {
           requiresRestart: false,
         })),
       );
+      const scrollCallsBeforeRerender = scrollIntoView.mock.calls.length;
+      const activeBeforeRerender = document.activeElement;
       await renderPanel({
         focusRequest,
         chatWidthMode: 'wide',
@@ -185,6 +187,8 @@ describe('SettingsMessage command palette focus', () => {
         '[data-settings-focus-id="setting:model.reasoningEffort"]',
       );
       expect(rerenderedRow?.getAttribute('data-settings-focused')).toBe('true');
+      expect(scrollIntoView).toHaveBeenCalledTimes(scrollCallsBeforeRerender);
+      expect(document.activeElement).toBe(activeBeforeRerender);
     } finally {
       rafSpy.mockRestore();
       Element.prototype.scrollIntoView = originalScrollIntoView;

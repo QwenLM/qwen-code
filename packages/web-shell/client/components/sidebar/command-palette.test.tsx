@@ -542,6 +542,7 @@ describe('unified Cmd+K command palette', () => {
         <CommandPaletteRow
           ref={rowRef}
           id="row-0"
+          index={0}
           item={{
             kind: 'action',
             id: 'action:new-session',
@@ -549,7 +550,6 @@ describe('unified Cmd+K command palette', () => {
             description: 'Start a fresh conversation',
             keywords: ['new'],
             defaultPriority: 100,
-            pinnable: true,
             icon: 'new-session',
             run: vi.fn(),
           }}
@@ -825,11 +825,22 @@ describe('unified Cmd+K command palette', () => {
       '[data-palette-section="commands"]',
     )!;
     expect(commandSection.querySelectorAll('[role="option"]')).toHaveLength(6);
+    expect(
+      Array.from(commandSection.querySelectorAll('button')).filter(
+        (button) => !button.closest('[role="option"]'),
+      ),
+    ).toHaveLength(0);
 
-    const viewAll = Array.from(commandSection.querySelectorAll('button')).find(
-      (btn) => btn.textContent?.includes('View all 8'),
+    const viewAll = Array.from(portal.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('View all 8'),
     )!;
     expect(viewAll).toBeDefined();
+    expect(viewAll.closest('[role="listbox"]')).toBeNull();
+    expect(
+      Array.from(portal.querySelectorAll('[role="listbox"] button')).filter(
+        (button) => !button.closest('[role="option"]'),
+      ),
+    ).toHaveLength(0);
     viewAll.focus();
     expect(document.activeElement).toBe(viewAll);
 

@@ -157,6 +157,10 @@ export function useAppCommandPalette({
   );
 }
 
+export function gate<T>(visible: boolean, value: T | undefined): T | undefined {
+  return visible ? value : undefined;
+}
+
 export interface SidebarPaletteBridge {
   onNewSession: (workspaceCwd?: string) => Promise<boolean> | boolean;
   overloadPaused?: boolean;
@@ -176,6 +180,43 @@ export interface SidebarPaletteBridge {
   onOpenArtifacts?: () => void;
   onOpenDaemonStatus?: () => void;
   projectFeaturesEnabled?: boolean;
+  paletteNav?: SidebarPaletteNavInfo;
+}
+
+export interface SidebarPaletteNavInfo {
+  projectFeaturesEnabled: boolean;
+  primaryNavItems: ReadonlySet<string>;
+  footerItems: ReadonlySet<string>;
+}
+
+let cachedNavInfo: {
+  projectFeaturesEnabled: boolean;
+  primaryNavItems: ReadonlySet<string>;
+  footerItems: ReadonlySet<string>;
+  value: SidebarPaletteNavInfo;
+} | null = null;
+
+export function navInfo(
+  projectFeaturesEnabled: boolean,
+  primaryNavItems: ReadonlySet<string>,
+  footerItems: ReadonlySet<string>,
+): SidebarPaletteNavInfo {
+  if (
+    cachedNavInfo &&
+    cachedNavInfo.projectFeaturesEnabled === projectFeaturesEnabled &&
+    cachedNavInfo.primaryNavItems === primaryNavItems &&
+    cachedNavInfo.footerItems === footerItems
+  ) {
+    return cachedNavInfo.value;
+  }
+  const value = { projectFeaturesEnabled, primaryNavItems, footerItems };
+  cachedNavInfo = {
+    projectFeaturesEnabled,
+    primaryNavItems,
+    footerItems,
+    value,
+  };
+  return value;
 }
 
 export function mergeSidebarCommandPalette(
@@ -183,10 +224,14 @@ export function mergeSidebarCommandPalette(
   sidebar: SidebarPaletteBridge,
 ): CommandPaletteContextProps | undefined {
   if (!appPalette) return undefined;
+  const nav = sidebar.paletteNav;
   const project =
+    nav?.projectFeaturesEnabled ??
     sidebar.projectFeaturesEnabled ??
     appPalette.projectFeaturesAvailable ??
     true;
+  const navHas = (key: string) => nav?.primaryNavItems.has(key) ?? true;
+  const footerHas = (key: string) => nav?.footerItems.has(key) ?? true;
   return {
     ...appPalette,
     onNewSession: appPalette.onNewSession ?? sidebar.onNewSession,
@@ -200,35 +245,48 @@ export function mergeSidebarCommandPalette(
     onOpenSettings:
       appPalette.onOpenSettings ??
       (sidebar.canOpenSettings === false ||
-      appPalette.settingsAvailable === false
+      appPalette.settingsAvailable === false ||
+      !footerHas('settings')
         ? undefined
         : sidebar.onOpenSettings),
     onOpenPlugins:
-      appPalette.onOpenPlugins ?? (project ? sidebar.onOpenPlugins : undefined),
+      appPalette.onOpenPlugins ??
+      (project && navHas('plugins') ? sidebar.onOpenPlugins : undefined),
     onOpenScheduledTasks:
       appPalette.onOpenScheduledTasks ??
-      (project ? sidebar.onOpenScheduledTasks : undefined),
-    onOpenEventInbox: appPalette.onOpenEventInbox ?? sidebar.onOpenEventInbox,
+      (project && navHas('scheduledTasks')
+        ? sidebar.onOpenScheduledTasks
+        : undefined),
+    onOpenEventInbox:
+      appPalette.onOpenEventInbox ??
+      (project && navHas('eventInbox') ? sidebar.onOpenEventInbox : undefined),
     onOpenSessions:
       appPalette.onOpenSessions ??
-      (project && sidebar.canOpenSessionsOverview !== false
+      (project &&
+      sidebar.canOpenSessionsOverview !== false &&
+      footerHas('sessionsOverview')
         ? sidebar.onOpenSessions
         : undefined),
     onOpenWorkspacesOverview:
-      appPalette.onOpenWorkspacesOverview ?? sidebar.onOpenWorkspacesOverview,
+      appPalette.onOpenWorkspacesOverview ??
+      (footerHas('workspacesOverview')
+        ? sidebar.onOpenWorkspacesOverview
+        : undefined),
     onOpenPrWatches:
       appPalette.onOpenPrWatches ??
-      (project ? sidebar.onOpenPrWatches : undefined),
+      (project && navHas('prWatches') ? sidebar.onOpenPrWatches : undefined),
     onOpenGoals:
-      appPalette.onOpenGoals ?? (project ? sidebar.onOpenGoals : undefined),
+      appPalette.onOpenGoals ??
+      (project && navHas('goals') ? sidebar.onOpenGoals : undefined),
     onOpenWorkflows:
       appPalette.onOpenWorkflows ??
-      (project ? sidebar.onOpenWorkflows : undefined),
+      (project && navHas('workflows') ? sidebar.onOpenWorkflows : undefined),
     onOpenArtifacts:
       appPalette.onOpenArtifacts ??
-      (project ? sidebar.onOpenArtifacts : undefined),
+      (project && navHas('artifacts') ? sidebar.onOpenArtifacts : undefined),
     onOpenDaemonStatus:
-      appPalette.onOpenDaemonStatus ?? sidebar.onOpenDaemonStatus,
+      appPalette.onOpenDaemonStatus ??
+      (footerHas('daemonStatus') ? sidebar.onOpenDaemonStatus : undefined),
   };
 }
 
@@ -269,5 +327,72 @@ export function useSidebarPalette(
     onClose: handleClose,
   });
 
-  return mergeSidebarCommandPalette(appPalette, sidebar);
+  const {
+    onNewSession,
+    overloadPaused,
+    onSelectWorkspace,
+    selectedWorkspaceCwd,
+    onOpenSettings,
+    canOpenSettings,
+    onOpenPlugins,
+    onOpenScheduledTasks,
+    onOpenEventInbox,
+    onOpenSessions,
+    canOpenSessionsOverview,
+    onOpenWorkspacesOverview,
+    onOpenPrWatches,
+    onOpenGoals,
+    onOpenWorkflows,
+    onOpenArtifacts,
+    onOpenDaemonStatus,
+    projectFeaturesEnabled,
+    paletteNav,
+  } = sidebar;
+  const merged = useMemo(
+    () =>
+      mergeSidebarCommandPalette(appPalette, {
+        onNewSession,
+        overloadPaused,
+        onSelectWorkspace,
+        selectedWorkspaceCwd,
+        onOpenSettings,
+        canOpenSettings,
+        onOpenPlugins,
+        onOpenScheduledTasks,
+        onOpenEventInbox,
+        onOpenSessions,
+        canOpenSessionsOverview,
+        onOpenWorkspacesOverview,
+        onOpenPrWatches,
+        onOpenGoals,
+        onOpenWorkflows,
+        onOpenArtifacts,
+        onOpenDaemonStatus,
+        projectFeaturesEnabled,
+        paletteNav,
+      }),
+    [
+      appPalette,
+      onNewSession,
+      overloadPaused,
+      onSelectWorkspace,
+      selectedWorkspaceCwd,
+      onOpenSettings,
+      canOpenSettings,
+      onOpenPlugins,
+      onOpenScheduledTasks,
+      onOpenEventInbox,
+      onOpenSessions,
+      canOpenSessionsOverview,
+      onOpenWorkspacesOverview,
+      onOpenPrWatches,
+      onOpenGoals,
+      onOpenWorkflows,
+      onOpenArtifacts,
+      onOpenDaemonStatus,
+      projectFeaturesEnabled,
+      paletteNav,
+    ],
+  );
+  return merged;
 }

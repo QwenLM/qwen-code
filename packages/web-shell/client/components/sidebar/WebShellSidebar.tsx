@@ -254,7 +254,7 @@ import {
 } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
-import { useSidebarPalette } from './command-palette-app-wiring';
+import { gate, navInfo, useSidebarPalette } from './command-palette-app-wiring';
 import { useLivePresence } from '../../live/live-presence';
 import {
   selectEventInboxWorkspaceCwds,
@@ -8981,14 +8981,14 @@ export function WebShellSidebar({
       onOpenPlugins,
       onOpenScheduledTasks,
       onOpenEventInbox,
-      onOpenSessions:
-        canOpenSessionsOverview !== false ? onOpenSessions : undefined,
+      onOpenSessions: gate(canOpenSessionsOverview !== false, onOpenSessions),
       onOpenWorkspacesOverview,
       onOpenPrWatches,
       onOpenGoals,
-      onOpenWorkflows: workflowsEnabled ? onOpenWorkflows : undefined,
+      onOpenWorkflows: gate(workflowsEnabled, onOpenWorkflows),
       onOpenArtifacts,
       onOpenDaemonStatus,
+      paletteNav: navInfo(projectFeaturesEnabled, primaryNavItems, footerItems),
     },
   );
   const { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode } =

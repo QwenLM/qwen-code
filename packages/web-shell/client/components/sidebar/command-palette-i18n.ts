@@ -223,6 +223,9 @@ const ZH_TW_MESSAGES: Record<CommandPaletteMessageKey, PaletteMessage> = {
   'palette.hint.run': '執行',
 };
 
+// Staged locale rollout: the unified palette ships en / zh-CN / zh-TW copy
+// first; other WEB_SHELL_LANGUAGES (ru/ar/ja) deliberately fall back to
+// EN_MESSAGES until their palette translations land.
 const PALETTE_MESSAGES: Partial<
   Record<WebShellLanguage, Record<CommandPaletteMessageKey, PaletteMessage>>
 > = {

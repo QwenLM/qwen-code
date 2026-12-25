@@ -13,6 +13,7 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { CommandPaletteContextProps } from './command-palette-items';
 import {
   mergeSidebarCommandPalette,
+  navInfo,
   runPaletteSlashCommand,
   useAppCommandPalette,
   useSidebarPalette,
@@ -234,6 +235,71 @@ describe('mergeSidebarCommandPalette', () => {
     ).toBeUndefined();
   });
 
+  it('gates sidebar callbacks by the host-visible primary nav and footer sets', () => {
+    const allowed = mergeSidebarCommandPalette(
+      makeAppPalette(),
+      makeBridge({
+        paletteNav: navInfo(
+          true,
+          new Set([
+            'plugins',
+            'scheduledTasks',
+            'eventInbox',
+            'prWatches',
+            'goals',
+            'workflows',
+            'artifacts',
+          ]),
+          new Set([
+            'settings',
+            'sessionsOverview',
+            'workspacesOverview',
+            'daemonStatus',
+          ]),
+        ),
+      }),
+    )!;
+    expect(allowed.onOpenPlugins).toBeDefined();
+    expect(allowed.onOpenScheduledTasks).toBeDefined();
+    expect(allowed.onOpenEventInbox).toBeDefined();
+    expect(allowed.onOpenPrWatches).toBeDefined();
+    expect(allowed.onOpenGoals).toBeDefined();
+    expect(allowed.onOpenWorkflows).toBeDefined();
+    expect(allowed.onOpenArtifacts).toBeDefined();
+    expect(allowed.onOpenSessions).toBeDefined();
+    expect(allowed.onOpenWorkspacesOverview).toBeDefined();
+    expect(allowed.onOpenDaemonStatus).toBeDefined();
+    expect(allowed.onOpenSettings).toBeDefined();
+
+    const restricted = mergeSidebarCommandPalette(
+      makeAppPalette(),
+      makeBridge({
+        paletteNav: navInfo(true, new Set(['plugins']), new Set(['settings'])),
+      }),
+    )!;
+    expect(restricted.onOpenPlugins).toBeDefined();
+    expect(restricted.onOpenSettings).toBeDefined();
+    for (const key of [
+      'onOpenScheduledTasks',
+      'onOpenEventInbox',
+      'onOpenPrWatches',
+      'onOpenGoals',
+      'onOpenWorkflows',
+      'onOpenArtifacts',
+      'onOpenSessions',
+      'onOpenWorkspacesOverview',
+      'onOpenDaemonStatus',
+    ] as const) {
+      expect(restricted[key]).toBeUndefined();
+    }
+
+    const noSettingsFooter = mergeSidebarCommandPalette(
+      makeAppPalette(),
+      makeBridge({ paletteNav: navInfo(true, new Set(), new Set()) }),
+    )!;
+    expect(noSettingsFooter.onOpenSettings).toBeUndefined();
+  });
+
   it('gates project-scoped sidebar callbacks behind project features and session overview state', () => {
     const sidebar = makeBridge();
     const projectOff = mergeSidebarCommandPalette(
@@ -248,7 +314,7 @@ describe('mergeSidebarCommandPalette', () => {
     expect(projectOff.onOpenWorkflows).toBeUndefined();
     expect(projectOff.onOpenArtifacts).toBeUndefined();
     expect(projectOff.onOpenSettings).toBe(sidebar.onOpenSettings);
-    expect(projectOff.onOpenEventInbox).toBe(sidebar.onOpenEventInbox);
+    expect(projectOff.onOpenEventInbox).toBeUndefined();
     expect(projectOff.onOpenWorkspacesOverview).toBe(
       sidebar.onOpenWorkspacesOverview,
     );
@@ -408,6 +474,9 @@ describe('useSidebarPalette', () => {
       expect(result.current?.onOpenDaemonStatus).toBe(
         sidebar.onOpenDaemonStatus,
       );
+      const initialMerged = result.current;
+      rerender({ searchOpen: false, app: appPalette });
+      expect(result.current).toBe(initialMerged);
 
       await act(async () => {
         window.dispatchEvent(
