@@ -2152,6 +2152,8 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_PR_UNBIND -> "{\"sessionId\":\"" + session
                     + "\",\"number\":1,\"url\":\"https://github.com/octocat/hello-world/pull/1\"}";
             case SESSION_PR_REFRESH -> "{\"sessionId\":\"" + session + "\"}";
+            case WORKSPACE_GITHUB_CREDENTIALS_SET ->
+                    "{\"workspaceId\":\"ws\",\"clear\":true}";
             case SESSION_LIST -> "{}";
             case SESSION_SEARCH -> "{\"query\":\"surface-search-probe\"}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";

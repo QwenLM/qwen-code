@@ -625,6 +625,139 @@ class ManagedGitHubPrServiceTest {
         assertThat(prStore.findSessionPrs(TENANT, noWorkspaceSession)).hasSize(1);
     }
 
+    @Test
+    void recordCreatedPrsInternalRejectsBlankRequiredFieldsWith400() {
+        List<InternalCreatedPr> sample = List.of(
+                new InternalCreatedPr(7, "https://github.com/org/repo/pull/7", "open", "feat/7"));
+        for (Object[] invalid : List.of(
+                new Object[] {" ", "writer-1", 1L},
+                new Object[] {WORKSPACE, "", 1L},
+                new Object[] {WORKSPACE, "writer-1", 0L})) {
+            assertThatThrownBy(() -> service.recordCreatedPrsInternal(
+                    TENANT, SESSION, "tok", (String) invalid[0], (String) invalid[1],
+                    (Long) invalid[2], sample))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(400);
+                        assertThat(ex.getCode()).isEqualTo("invalid_request");
+                    });
+        }
+        verifyNoInteractions(internalSessions);
+    }
+
+    @Test
+    void sessionPrMutationsEnforceOperatorAccessAndRejectDeletedSessions() {
+        // READER on workspace-backed session is forbidden from bind/unbind/refresh and credential set.
+        when(workspaces.accessOf(TENANT, ACTOR, WORKSPACE)).thenReturn(WorkspaceAccess.READER);
+        assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/9",
+                null, null, null, null, null, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(403);
+                    assertThat(ex.getCode()).isEqualTo("session_operation_forbidden");
+                });
+        assertThatThrownBy(() -> service.setWorkspaceCredential(
+                TENANT, ACTOR, WORKSPACE, "ghp_tok", null, false))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(403);
+                    assertThat(ex.getCode()).isEqualTo("workspace_forbidden");
+                });
+
+        // Soft-deleted session returns 404 session_not_found even for OPERATOR.
+        when(workspaces.accessOf(TENANT, ACTOR, WORKSPACE)).thenReturn(WorkspaceAccess.OPERATOR);
+        ContextBinding binding = new ContextBinding(TENANT, WORKSPACE, 1L, "storage-1", ".", "cfg", 1);
+        SessionRecord deleted = new SessionRecord(
+                TENANT, SESSION, "agent-1", "1", "test", "ACTIVE", "boot", "ep",
+                0L, 0L, 0L, 1L, 1L, 999L, 1L, binding, "default", "workspace", null, 0);
+        when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(deleted);
+        assertThatThrownBy(() -> service.unbindSessionPr(TENANT, ACTOR, SESSION, 9, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(404);
+                    assertThat(ex.getCode()).isEqualTo("session_not_found");
+                });
+    }
+
+    @Test
+    void storeEnforces64KiBInlineLimitIntegrityChecksBatchReadAndRefreshActivityMerge() throws Exception {
+        // Oversized payload fails with HTTP 400 invalid_request (not 500 IllegalStateException).
+        var hugeActivity = json.createObjectNode().put("blob", "x".repeat(70_000));
+        WebShellSessionPr oversized = new WebShellSessionPr(
+                1, "https://github.com/org/repo/pull/1", "2026-12-20T00:00:00Z",
+                "open", "feat/1", "main", false, "clean", "manual", "author", hugeActivity);
+        assertThatThrownBy(() -> prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(oversized)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_request");
+                });
+
+        // Refresh without commentsObservedAt preserves stored comment-derived activity;
+        // a later refresh with commentsObservedAt replaces it.
+        var initialActivity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "checks":"passing","approvedBy":["alice"],"changesRequestedBy":["bob"],
+                 "unresolvedReviewThreads":2,"unresolvedReviewThreadAuthors":["bob"],
+                 "latestComment":{"author":"bob","at":"2026-12-20T00:59:00Z"}}""");
+        String prUrl = "https://github.com/org/repo/pull/50";
+        WebShellSessionPr initial = new WebShellSessionPr(
+                50, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/50", "main", false, "clean", "manual", "author", initialActivity);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+        assertThat(prStore.findSessionPrs(TENANT, List.of(SESSION, "missing"))).containsKey(SESSION);
+
+        var viewOnlyActivity = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","checks":"failing"}""");
+        List<WebShellSessionPr> afterDegraded = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        50, prUrl, initial.createdAt(), "open", "feat/50", "main",
+                        false, "dirty", "manual", "author", viewOnlyActivity)));
+        var mergedActivity = afterDegraded.getFirst().activity();
+        assertThat(mergedActivity.path("checks").asText()).isEqualTo("failing");
+        assertThat(mergedActivity.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T01:00:00Z");
+        assertThat(mergedActivity.path("approvedBy").get(0).asText()).isEqualTo("alice");
+        assertThat(mergedActivity.path("changesRequestedBy").get(0).asText()).isEqualTo("bob");
+        assertThat(mergedActivity.path("unresolvedReviewThreads").asInt()).isEqualTo(2);
+
+        var freshCommentsActivity = json.readTree("""
+                {"observedAt":"2026-12-20T03:00:00Z","commentsObservedAt":"2026-12-20T03:00:00Z",
+                 "checks":"passing","approvedBy":["alice"],"changesRequestedBy":[]}""");
+        List<WebShellSessionPr> afterFresh = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        50, prUrl, initial.createdAt(), "open", "feat/50", "main",
+                        false, "clean", "manual", "author", freshCommentsActivity)));
+        assertThat(afterFresh.getFirst().activity().has("unresolvedReviewThreads")).isFalse();
+        assertThat(afterFresh.getFirst().activity().path("changesRequestedBy")).isEmpty();
+
+        // Tampered digest fails closed instead of returning an empty list.
+        jdbc.update(
+                "UPDATE ma_resource SET sha256 = 'deadbeef' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThatThrownBy(() -> prStore.findSessionPrs(TENANT, SESSION))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("integrity verification");
+    }
+
+    @Test
+    void channelCredentialLookupMatchesMixedCaseGitHubPlatform() {
+        insertChannel("ch-mixed-case", "GitHub", "connected", 1L);
+        credentialStore.setChannelCredential(
+                TENANT, WORKSPACE, "ch-mixed-case", 1L, "ghp_mixed_tok", "ghe.example.com");
+        var resolved = credentialStore.resolve(TENANT, WORKSPACE, false);
+        assertThat(resolved.source()).isEqualTo(Source.CHANNEL);
+        assertThat(resolved.token()).isEqualTo("ghp_mixed_tok");
+        assertThat(resolved.host()).isEqualTo("ghe.example.com");
+    }
+
     private void insertChannel(String channelId, String platform, String state, long accountGeneration) {
         jdbc.update(
                 "INSERT INTO ma_channel_instance (tenant_id, channel_id, platform, account_id,"

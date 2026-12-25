@@ -156,4 +156,93 @@ describe('useManagedGitHubPrs', () => {
     expect(result.current.bindPrError).toBeUndefined();
     expect(result.current.unbindingPrNumber).toBeNull();
   });
+
+  it('refreshes session PRs, toggles workspace dialog, and gates sessionActions on mutability', async () => {
+    const refreshedPrs = [
+      {
+        number: 88,
+        url: 'https://github.com/org/repo/pull/88',
+        state: 'merged' as const,
+      },
+    ];
+    const refreshSessionPrs = vi
+      .fn()
+      .mockResolvedValue({ sessionId: 'sess-a', prs: refreshedPrs });
+    const applyOpenSessionPrs = vi.fn();
+    const setSessions = vi.fn();
+    const setListRevision = vi.fn();
+    const provider = makeProvider(makeGitHubPrs({ refreshSessionPrs }));
+
+    const { result } = renderHook(() =>
+      useManagedGitHubPrs({
+        provider,
+        interactive: true,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions,
+        setListRevision,
+        applyOpenSessionPrs,
+      }),
+    );
+
+    // Mutable session with PRs gets both bind and refresh actions.
+    const activeWithPrs: ManagedAgentSessionSummary = {
+      ...session('sess-a'),
+      prs: [
+        {
+          number: 88,
+          url: 'https://github.com/org/repo/pull/88',
+          state: 'open',
+        },
+      ],
+    };
+    const actions = result.current.sessionActions(activeWithPrs);
+    expect(actions.onBindPr).toBeTypeOf('function');
+    expect(actions.onRefreshPrs).toBeTypeOf('function');
+
+    await act(async () => {
+      actions.onRefreshPrs?.();
+      await Promise.resolve();
+    });
+    expect(refreshSessionPrs).toHaveBeenCalledWith('sess-a', {
+      clientId: 'client-1',
+    });
+    expect(applyOpenSessionPrs).toHaveBeenCalledWith('sess-a', refreshedPrs);
+    expect(setSessions).toHaveBeenCalled();
+
+    // Session without bound PRs gets onBindPr but omits onRefreshPrs.
+    const withoutPrsActions = result.current.sessionActions(
+      session('sess-empty'),
+    );
+    expect(withoutPrsActions.onBindPr).toBeTypeOf('function');
+    expect(withoutPrsActions.onRefreshPrs).toBeUndefined();
+
+    // Non-interactive mode hides sessionActions and openWorkspace.
+    const { result: nonInteractive } = renderHook(() =>
+      useManagedGitHubPrs({
+        provider,
+        interactive: false,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions: vi.fn(),
+        setListRevision: vi.fn(),
+      }),
+    );
+    expect(nonInteractive.current.sessionActions(activeWithPrs)).toEqual({});
+    expect(nonInteractive.current.openWorkspace).toBeUndefined();
+
+    // Workspace PRs dialog open/close state.
+    act(() => {
+      result.current.openWorkspace?.('ws-1', 'Workspace One', 'packages/core');
+    });
+    expect(result.current.githubPrsWorkspace).toEqual({
+      workspaceId: 'ws-1',
+      label: 'Workspace One',
+      cwdRelative: 'packages/core',
+    });
+    act(() => {
+      result.current.closeWorkspace();
+    });
+    expect(result.current.githubPrsWorkspace).toBeUndefined();
+  });
 });

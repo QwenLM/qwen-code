@@ -3577,16 +3577,16 @@ export interface components {
         };
         WebShellSessionPrBindRequest: {
             sessionId: string;
-            ref?: string | null;
-            number?: number | null;
-            url?: string | null;
+            ref?: string;
+            number?: number;
+            url?: string;
             state?: string | null;
             headRefName?: string | null;
             baseRefName?: string | null;
             isDraft?: boolean | null;
             /** @enum {string|null} */
             role?: "author" | "review" | "watch" | null;
-        } | unknown | unknown;
+        } & (unknown | unknown);
         WebShellSessionPrUnbindRequest: {
             sessionId: string;
             number: number;

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
@@ -35,7 +36,18 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     public static final String DOMAIN = "session_pr";
     public static final String RECORD_ID = "bindings";
     public static final String RESOURCE_KIND = "managed-session-pr-bindings";
-    private static final int MAX_PAYLOAD_BYTES = 131_072;
+    private static final List<String> COMMENT_ACTIVITY_FIELDS = List.of(
+            "commentsObservedAt",
+            "latestComment",
+            "verification",
+            "approvedBy",
+            "approvedByTotal",
+            "changesRequestedBy",
+            "changesRequestedByTotal",
+            "unresolvedReviewThreads",
+            "unresolvedReviewThreadsTruncated",
+            "unresolvedReviewThreadAuthors",
+            "unresolvedReviewThreadAuthorsTotal");
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -78,7 +90,8 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         args.addAll(distinct);
         Map<String, List<WebShellSessionPr>> result = new LinkedHashMap<>();
         jdbc.query(
-                "SELECT r.session_id, res.inline_bytes"
+                "SELECT r.session_id, res.kind, res.state, res.storage_kind,"
+                        + " res.byte_length, res.sha256, res.inline_bytes"
                         + " FROM ma_session_record r"
                         + " JOIN ma_resource res ON res.tenant_id = r.tenant_id"
                         + " AND res.session_id = r.session_id"
@@ -88,8 +101,23 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                         + " AND r.session_id IN (" + placeholders + ")",
                 row -> {
                     String sessionId = row.getString(1);
-                    byte[] bytes = row.getBytes(2);
-                    List<WebShellSessionPr> prs = decodePayload(bytes);
+                    String kind = row.getString(2);
+                    String state = row.getString(3);
+                    String storageKind = row.getString(4);
+                    long byteLength = row.getLong(5);
+                    String sha256 = row.getString(6);
+                    byte[] bytes = row.getBytes(7);
+                    if (!RESOURCE_KIND.equals(kind)
+                            || !"REFERENCED".equals(state)
+                            || !"MYSQL_INLINE".equals(storageKind)
+                            || bytes == null
+                            || byteLength != bytes.length
+                            || sha256 == null
+                            || !sha256.equals(DigestUtils.sha256Hex(bytes))) {
+                        throw new IllegalStateException(
+                                "Stored session PR bindings failed integrity verification for session " + sessionId);
+                    }
+                    List<WebShellSessionPr> prs = decodePayload(sessionId, bytes);
                     if (!prs.isEmpty()) {
                         result.put(sessionId, prs);
                     }
@@ -243,8 +271,9 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     private void writeRecord(String tenantId, String sessionId, String workspaceId,
             List<WebShellSessionPr> prs) {
         byte[] bytes = encodePayload(prs);
-        if (bytes.length > MAX_PAYLOAD_BYTES) {
-            throw new IllegalStateException("Session PR bindings payload exceeds 128 KiB.");
+        if (bytes.length > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "Session PR bindings payload exceeds maximum inline resource size.");
         }
         String digest = DigestUtils.sha256Hex(bytes);
         String resourceId = RESOURCE_KIND + ":" + digest;
@@ -312,16 +341,18 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         return root.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private List<WebShellSessionPr> decodePayload(byte[] bytes) {
+    private List<WebShellSessionPr> decodePayload(String sessionId, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
-            return List.of();
+            throw new IllegalStateException(
+                    "Stored session PR bindings payload is empty for session " + sessionId);
         }
         try {
             JsonNode root = json.readTree(bytes);
-            JsonNode array = root.path("prs");
-            if (!array.isArray()) {
-                return List.of();
+            if (root == null || !root.isObject() || !root.path("prs").isArray()) {
+                throw new IllegalStateException(
+                        "Malformed stored session PR bindings for session " + sessionId);
             }
+            JsonNode array = root.path("prs");
             List<WebShellSessionPr> prs = new ArrayList<>(array.size());
             for (JsonNode item : array) {
                 WebShellSessionPr parsed = json.treeToValue(item, WebShellSessionPr.class);
@@ -331,8 +362,9 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                 }
             }
             return List.copyOf(prs);
-        } catch (IOException ignored) {
-            return List.of();
+        } catch (IOException error) {
+            throw new IllegalStateException(
+                    "Malformed stored session PR bindings for session " + sessionId, error);
         }
     }
 
@@ -390,7 +422,33 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                 update.mergeStateStatus() != null ? update.mergeStateStatus() : existing.mergeStateStatus(),
                 existing.source(),
                 existing.role(),
-                update.activity() != null ? update.activity() : existing.activity());
+                mergeRefreshActivity(existing.activity(), update.activity()));
+    }
+
+    private static JsonNode mergeRefreshActivity(JsonNode existing, JsonNode incoming) {
+        if (incoming == null || incoming.isNull()) {
+            return existing;
+        }
+        if (existing == null || existing.isNull() || !existing.isObject() || !incoming.isObject()) {
+            return incoming;
+        }
+        JsonNode incomingCommentsAt = incoming.get("commentsObservedAt");
+        if (incomingCommentsAt != null && incomingCommentsAt.isTextual()
+                && !incomingCommentsAt.asText().isBlank()) {
+            return incoming;
+        }
+        ObjectNode merged = ((ObjectNode) incoming).deepCopy();
+        for (String field : COMMENT_ACTIVITY_FIELDS) {
+            if ((!merged.has(field) || merged.get(field).isNull())
+                    && existing.has(field) && !existing.get(field).isNull()) {
+                merged.set(field, existing.get(field).deepCopy());
+            }
+        }
+        if ((!merged.has("reviewDecision") || merged.get("reviewDecision").isNull())
+                && existing.has("reviewDecision") && !existing.get("reviewDecision").isNull()) {
+            merged.set("reviewDecision", existing.get("reviewDecision").deepCopy());
+        }
+        return merged;
     }
 
     private static WebShellSessionPr merge(WebShellSessionPr existing, WebShellSessionPr incoming) {
