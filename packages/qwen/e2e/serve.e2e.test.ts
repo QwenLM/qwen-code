@@ -140,6 +140,35 @@ async function startServe(sandbox: Sandbox, args: string[]) {
   };
 }
 
+/** Runs a command in a new terminal of Web Shell and waits for its output. */
+async function useTerminal(url: string, sandbox: Sandbox, terminalId: string) {
+  const target = new URL('/terminal', url.replace(/^http/, 'ws'));
+  target.search = new URLSearchParams({
+    terminalId,
+    cwd: sandbox.project,
+    replay: '1',
+  }).toString();
+  const ws = new WebSocket(target);
+  onTestFinished(() => ws.close());
+  ws.binaryType = 'arraybuffer';
+  let output = '';
+  ws.addEventListener('message', ({ data }) => {
+    output +=
+      typeof data === 'string'
+        ? data
+        : new TextDecoder().decode(data as ArrayBuffer);
+  });
+  await new Promise((resolve) => ws.addEventListener('open', resolve));
+  ws.send(new TextEncoder().encode('echo answer=$((6 * 7)); tty\r'));
+  await until('the output of the terminal', () => {
+    expect(output).not.toContain('PTY not available');
+    return /answer=42/.test(output) && /\/dev\/(ttys|pts\/)\d+/.test(output)
+      ? true
+      : undefined;
+  });
+  ws.close();
+}
+
 describe('qwen serve', () => {
   // `--profile` is not a fast path option, so it selects the full parser.
   it.each([
@@ -400,33 +429,31 @@ describe('qwen serve', () => {
     const { url, stop } = await startServe(sandbox, []);
     // The runtime that serves the terminal is up once a session can start.
     expect((await createSession(url)).status).toBe(200);
-    const target = new URL('/terminal', url.replace(/^http/, 'ws'));
-    target.search = new URLSearchParams({
-      terminalId: ID,
-      cwd: sandbox.project,
-      replay: '1',
-    }).toString();
-    const ws = new WebSocket(target);
-    onTestFinished(() => ws.close());
-    ws.binaryType = 'arraybuffer';
-    let output = '';
-    ws.addEventListener('message', ({ data }) => {
-      output +=
-        typeof data === 'string'
-          ? data
-          : new TextDecoder().decode(data as ArrayBuffer);
-    });
-    await new Promise((resolve) => ws.addEventListener('open', resolve));
-    ws.send(new TextEncoder().encode('echo answer=$((6 * 7)); tty\r'));
-    await until('the output of the terminal', () => {
-      expect(output).not.toContain('PTY not available');
-      return /answer=42/.test(output) && /\/dev\/(ttys|pts\/)\d+/.test(output)
-        ? true
-        : undefined;
-    });
-    ws.close();
+    await useTerminal(url, sandbox, ID);
     await stop();
   });
+
+  it.runIf(EXECUTABLE)(
+    'opens a terminal after its unpacked files were deleted',
+    async () => {
+      const sandbox = await newSandbox();
+      await sandbox.writeUserSettings(
+        fakeProviderSettings('http://127.0.0.1:9/v1'),
+      );
+      const { url, stop } = await startServe(sandbox, []);
+      expect((await createSession(url)).status).toBe(200);
+      await useTerminal(url, sandbox, ID);
+      // As the system does with files in the temporary directory over time.
+      const tmp = sandbox.env['TMPDIR']!;
+      for (const file of await fs.readdir(tmp, { recursive: true })) {
+        if (/\/(spawn-helper|pty\.node)$/.test(file)) {
+          await fs.rm(path.join(tmp, file));
+        }
+      }
+      await useTerminal(url, sandbox, ID.replaceAll('1', '2'));
+      await stop();
+    },
+  );
 
   it.runIf(EXECUTABLE)(
     'unpacks Web Shell once for two daemons and repairs it',

@@ -154,6 +154,37 @@ describe.runIf(EXECUTABLE)('the executable on its own', () => {
     expect(result).toContain('a.txt:1:a needle');
   });
 
+  it('searches again after its unpacked files were deleted', async () => {
+    const sandbox = await bareSandbox();
+    await fs.writeFile(path.join(sandbox.project, 'a.txt'), 'a needle\n');
+    const grep = toolCall('Grep', {
+      pattern: 'needle',
+      output_mode: 'content',
+    });
+    // As the system does with files in the temporary directory over time.
+    const command = `find '${sandbox.env['TMPDIR']}' -name rg -type f -delete -print`;
+    const r = await runQwen({
+      args: ['-p', 'go', '--yolo', '--output-format=stream-json'],
+      sandbox,
+      model: [
+        grep,
+        toolCall('Bash', { command, description: 'delete' }),
+        grep,
+        ...Array.from({ length: 5 }, () => reply('done')),
+      ],
+    });
+    // The fake model gives every call the same id, so the requests keep only
+    // the first result.
+    const results = frames(r.stdout)
+      .filter(({ type }) => type === 'user')
+      .map((frame) => JSON.stringify(frame['message']));
+    expect(results).toEqual([
+      expect.stringContaining('a.txt:1:a needle'),
+      expect.stringContaining('/rg'),
+      expect.stringContaining('a.txt:1:a needle'),
+    ]);
+  });
+
   it('does not take ripgrep from the directory it starts in', async () => {
     const sandbox = await bareSandbox();
     await fs.writeFile(path.join(sandbox.project, 'a.txt'), 'a needle\n');

@@ -304,6 +304,11 @@ export const ${name} = Object.fromEntries(
         'const npmRipgrepCommand = resolveNpmRipgrepBinary();',
         'const npmRipgrepCommand = null;',
       ],
+      // The system may empty the temporary directory during a long session.
+      [
+        'if (_ripgrepConfig) {',
+        "if (_ripgrepConfig && (_ripgrepConfig.mode === 'system' || existsSync(_ripgrepConfig.command))) {",
+      ],
     ),
     // The daemon gets the unpacked terminal addon and ripgrep, too. The resolver
     // of the kernel cannot read the package of the addon, whose `exports` is a
@@ -319,6 +324,12 @@ export const ${name} = Object.fromEntries(
       [
         'require.resolve(platformPackage);',
         "path.join(repairBunNativesRuntime() ?? '/dev/null', 'node_modules', platformPackage, 'lib/index.js');",
+      ],
+      // The system may empty the temporary directory while a daemon runs; every
+      // terminal on macOS starts through the helper there.
+      [
+        'if (cachedNative) return cachedNative;',
+        "if (cachedNative && (process.platform !== 'darwin' || fs.existsSync(cachedNative.helperPath))) return cachedNative;",
       ],
     ),
     patched(
