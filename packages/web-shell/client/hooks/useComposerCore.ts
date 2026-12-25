@@ -135,7 +135,22 @@ import {
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import type { ReplyQuote } from '../utils/reply-quote';
-import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
+import {
+  nextSlashSelectionIndex,
+  SLASH_COMMAND_PATTERN,
+} from '../utils/slash-command-action';
+import {
+  buildComposerPrompt,
+  replaceInlineTagPlacements,
+  serializeComposerTag,
+} from './composer-prompt-format';
+import { planInlineTagRestore } from './composer-inline-tag-restore';
+export {
+  buildComposerPrompt,
+  buildComposerPromptWithInlineTagPlacements,
+  replaceInlineTagPlacements,
+  serializeComposerTag,
+} from './composer-prompt-format';
 import * as composerReplyQuotes from '../components/composer/composer-reply-quotes';
 import {
   type InlineTagPlacement,
@@ -244,80 +259,6 @@ function nameNewFiles(
     taken.add(name);
     return { ...file, name };
   });
-}
-
-/**
- * Compute the next selected index for an open, composer-owned slash-command
- * menu. History-recalled slash commands suppress the menu before this runs, so
- * arrow keys can keep walking input history in that path.
- * Returns null when there is nothing to select.
- */
-function nextSlashSelectionIndex(
-  selectedIndex: number,
-  count: number,
-  direction: 'up' | 'down',
-): number | null {
-  if (count <= 0) return null;
-  const delta = direction === 'up' ? -1 : 1;
-  return (((selectedIndex + delta) % count) + count) % count;
-}
-
-// ---- Tag serialization (shared) ----
-
-export function serializeComposerTag(tag: WebShellComposerTag): string {
-  return getComposerTagSerialized(tag);
-}
-
-function serializeComposerTags(tags: readonly WebShellComposerTag[]): string {
-  return tags.map(serializeComposerTag).join('\n');
-}
-
-export function buildComposerPrompt(
-  text: string,
-  tags: readonly WebShellComposerTag[],
-): string {
-  const tagText = serializeComposerTags(tags);
-  if (!tagText) return text;
-  if (!text) return tagText;
-  return `${tagText}\n\n${text}`;
-}
-
-export function buildComposerPromptWithInlineTagPlacements(
-  text: string,
-  topTags: readonly WebShellComposerTag[],
-  inlineTags: readonly InlineTagPlacement[],
-): string {
-  return buildComposerPrompt(
-    replaceInlineTagPlacements(text, inlineTags),
-    topTags,
-  );
-}
-
-export function replaceInlineTagPlacements(
-  text: string,
-  inlineTags: readonly InlineTagPlacement[],
-): string {
-  const placements = inlineTags
-    .filter(
-      (placement) =>
-        placement.start >= 0 &&
-        placement.end > placement.start &&
-        placement.end <= text.length,
-    )
-    .slice()
-    .sort((left, right) => left.start - right.start);
-  if (placements.length === 0) return text;
-
-  let cursor = 0;
-  const parts: string[] = [];
-  for (const placement of placements) {
-    if (placement.start < cursor) continue;
-    parts.push(text.slice(cursor, placement.start));
-    parts.push(serializeComposerTag(placement.tag));
-    cursor = placement.end;
-  }
-  parts.push(text.slice(cursor));
-  return parts.join('');
 }
 
 // ---- Inline tag CodeMirror extension (shared) ----
@@ -2560,17 +2501,6 @@ export function useComposerCore(
   // like "/theme" keeps the slash menu closed while a freshly typed "/" lets
   // arrows drive the menu. See the ArrowUp/ArrowDown keymap handlers.
   const historyBrowseActiveRef = useRef(false);
-  const isDraftPersistencePaused = useCallback(
-    () => historyBrowseActiveRef.current || searchModeRef.current,
-    [],
-  );
-  const markReplyQuoteEdited = useCallback((key: string | undefined) => {
-    markComposerDraftEdited(key);
-    if (historyBrowseActiveRef.current) {
-      historyBrowseActiveRef.current = false;
-      scheduleDraftSaveRef.current();
-    }
-  }, []);
   const quoteState = composerReplyQuotes.useComposerReplyQuotes({
     initialStorageKey: composerDraftStorageKey,
     draftIdentityRef,
@@ -2580,8 +2510,10 @@ export function useComposerCore(
     focus: () => focus(),
     emitNotice: emitImageIngestionNotice,
     publishDraftContentRef,
-    markDraftEdited: markReplyQuoteEdited,
-    isDraftPersistencePaused,
+    markDraftEdited: markComposerDraftEdited,
+    historyBrowseActiveRef,
+    searchModeRef,
+    scheduleDraftSaveRef,
     t,
   });
   const qRef = useRef(quoteState);
@@ -6808,30 +6740,21 @@ export function useComposerCore(
     (tags: readonly WebShellComposerTag[]) => {
       const view = viewRef.current;
       if (!view || tags.length === 0) return;
-      const text = view.state.doc.toString();
-      const existing = new Set(
-        getInlineComposerTagPlacements(view).map(
-          ({ start, end, tag }) => `${start}:${end}:${tag.id}`,
-        ),
+      const ranges = planInlineTagRestore(
+        view.state.doc.toString(),
+        getInlineComposerTagPlacements(view),
+        tags,
+        getComposerTagSerialized,
       );
-      const ranges: InlineTagRange[] = [];
-      let searchFrom = 0;
-      for (const tag of tags) {
-        const serialized = getComposerTagSerialized(tag);
-        if (!serialized) continue;
-        let from = text.indexOf(serialized, searchFrom);
-        if (from < 0) from = text.indexOf(serialized);
-        if (from < 0) continue;
-        const to = from + serialized.length;
-        searchFrom = to;
-        const key = `${from}:${to}:${tag.id}`;
-        if (existing.has(key)) continue;
-        existing.add(key);
-        ranges.push({ from, to, tag: resolveComposerTagIcon(tag) });
-      }
       if (ranges.length > 0) {
         view.dispatch({
-          effects: ranges.map((range) => addInlineTagEffect.of(range)),
+          effects: ranges.map(({ from, to, tag }) =>
+            addInlineTagEffect.of({
+              from,
+              to,
+              tag: resolveComposerTagIcon(tag),
+            }),
+          ),
         });
       }
     },

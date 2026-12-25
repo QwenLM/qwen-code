@@ -207,7 +207,9 @@ interface UseComposerReplyQuotesOptions {
   emitNotice: (tone: 'warning' | 'error', message: string) => void;
   publishDraftContentRef: MutableRefObject<() => void>;
   markDraftEdited: (storageKey: string | undefined) => void;
-  isDraftPersistencePaused?: () => boolean;
+  historyBrowseActiveRef: MutableRefObject<boolean>;
+  searchModeRef: MutableRefObject<boolean>;
+  scheduleDraftSaveRef: MutableRefObject<() => void>;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
@@ -221,9 +223,21 @@ export function useComposerReplyQuotes({
   emitNotice,
   publishDraftContentRef,
   markDraftEdited,
-  isDraftPersistencePaused,
+  historyBrowseActiveRef,
+  searchModeRef,
+  scheduleDraftSaveRef,
   t,
 }: UseComposerReplyQuotesOptions) {
+  const handleDraftEdited = useCallback(
+    (key: string | undefined) => {
+      markDraftEdited(key);
+      if (historyBrowseActiveRef.current) {
+        historyBrowseActiveRef.current = false;
+        scheduleDraftSaveRef.current();
+      }
+    },
+    [historyBrowseActiveRef, markDraftEdited, scheduleDraftSaveRef],
+  );
   const [replyQuotes, setReplyQuotesState] = useState<ReplyQuote[]>(() =>
     loadReplyQuoteDraft(initialStorageKey),
   );
@@ -240,7 +254,7 @@ export function useComposerReplyQuotes({
   const setReplyQuotes = useCallback<typeof setReplyQuotesState>(
     (update) => {
       const key = draftIdentityRef.current.storageKey;
-      markDraftEdited(key);
+      handleDraftEdited(key);
       const previous = replyQuotesRef.current;
       const rawNext = typeof update === 'function' ? update(previous) : update;
       const next = rawNext.length === 0 ? EMPTY_QUOTES : rawNext;
@@ -248,15 +262,18 @@ export function useComposerReplyQuotes({
         replyQuotesRevisionRef.current += 1;
       }
       replyQuotesRef.current = next;
-      if (!isDraftPersistencePaused?.()) saveReplyQuoteDraft(key, next);
+      if (!historyBrowseActiveRef.current && !searchModeRef.current) {
+        saveReplyQuoteDraft(key, next);
+      }
       setReplyQuotesState(next);
       publishDraftContentRef.current();
     },
     [
       draftIdentityRef,
-      isDraftPersistencePaused,
-      markDraftEdited,
+      handleDraftEdited,
+      historyBrowseActiveRef,
       publishDraftContentRef,
+      searchModeRef,
     ],
   );
 
@@ -276,12 +293,12 @@ export function useComposerReplyQuotes({
         replyQuotesRevisionRef.current += 1;
       }
       replyQuotesRef.current = next;
-      if (!isDraftPersistencePaused?.()) {
+      if (!historyBrowseActiveRef.current && !searchModeRef.current) {
         saveReplyQuoteDraft(draftIdentityRef.current.storageKey, next);
       }
       setReplyQuotesState(next);
     },
-    [draftIdentityRef, isDraftPersistencePaused],
+    [draftIdentityRef, historyBrowseActiveRef, searchModeRef],
   );
 
   const decodeHistory = useCallback(

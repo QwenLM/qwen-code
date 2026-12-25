@@ -5,16 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useRef } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import {
   createReplyQuote,
   expandPromptWithReplyQuotes,
-  MAX_QUOTED_PROMPT_LENGTH,
-  MAX_REPLY_QUOTES_PER_MESSAGE,
-  type ReplyQuote,
 } from '../../utils/reply-quote';
 import type {
   WebShellComposerInput,
@@ -22,17 +19,12 @@ import type {
 } from '../../customization';
 import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
-import {
-  getPromptHistoryStorageKey,
-  getShellHistoryStorageKey,
-} from '../../hooks/useInputHistory';
+import { getPromptHistoryStorageKey } from '../../hooks/useInputHistory';
 import {
   getComposerDraftStorageKey,
   useComposerCore,
-  type EditorHandle,
   type UseComposerCoreReturn,
 } from '../../hooks/useComposerCore';
-import { ChatEditor } from '../ChatEditor';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
