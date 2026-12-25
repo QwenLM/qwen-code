@@ -8,6 +8,7 @@ import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
 import type { ArtifactWorkspaceOwner } from '../artifacts/artifact-workspace-target';
 import type { ExcelPreviewSheet } from '../artifacts/excel-preview-types';
+import { selectionRevision } from './selection';
 
 type MergedRange = ExcelPreviewSheet['merges'][number];
 
@@ -50,6 +51,8 @@ export function delimitedSelection(
   const left = focus && anchor ? Math.min(focus.col, anchor.col) : 0;
   const right =
     focus && anchor ? Math.max(focus.col, anchor.col) : headers.length - 1;
+  // The preview can shrink one render before its layout effect clears focus.
+  if (bottom >= rows.length || right >= headers.length) return undefined;
   return {
     includes: (row: number, col: number) =>
       Boolean(
@@ -63,6 +66,15 @@ export function delimitedSelection(
         : undefined,
       rowCount: bottom - top + 1,
       columns: Array.from({ length: right - left + 1 }, (_, i) => i + left),
+      dataRevision: selectionRevision([
+        rows,
+        headers,
+        focus,
+        top,
+        bottom,
+        left,
+        right,
+      ]),
       heading: (col: number) => headers[col]!,
       sourceRow: (i: number) => rows[top + i]!.sourceRowIndex + 1,
       value: (i: number, col: number) => rows[top + i]!.cells[col] ?? '',
