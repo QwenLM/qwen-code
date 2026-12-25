@@ -13,13 +13,14 @@ import {
   MockTool,
   MOCK_TOOL_GET_DEFAULT_PERMISSION,
 } from '../test-utils/mock-tool.js';
+import { runInForkContext } from '../tools/agent/fork-subagent.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { CoreToolScheduler } from './coreToolScheduler.js';
 import type { CompletedToolCall, ToolCall } from './coreToolScheduler.js';
 
-it.each(['background agent', 'teammate'] as const)(
+it.each(['background agent', 'teammate', 'detached fork'] as const)(
   'declines a %s approval when the client cannot answer it',
   async (kind) => {
     const agentId = 'observer';
@@ -95,6 +96,8 @@ it.each(['background agent', 'teammate'] as const)(
           },
           schedule,
         );
+      } else if (kind === 'detached fork') {
+        await runInForkContext(schedule);
       } else {
         await schedule();
       }

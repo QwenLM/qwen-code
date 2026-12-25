@@ -22,6 +22,7 @@ import type { Content, Part, PartListUnion } from '@google/genai';
 import type { ToolResultDisplay, AgentResultDisplay } from '../tools.js';
 import { ToolConfirmationOutcome } from '../tools.js';
 import type {
+  AgentTask,
   AgentTaskRegistration,
   ResidentBackgroundAgent,
 } from '../../agents/background-tasks.js';
@@ -357,6 +358,7 @@ describe('AgentTool', () => {
       queueMessage: vi.fn(),
       // agent.ts later calls the returned unsubscribe; vi.fn() would throw.
       bridgeApprovalEvents: vi.fn().mockReturnValue(vi.fn()),
+      hasInlineApprovalCallback: vi.fn().mockReturnValue(false),
     };
     const stubMonitorRegistry = {
       setAgentNotificationCallback: vi.fn(),
@@ -2532,6 +2534,17 @@ describe('AgentTool', () => {
       expect(registry.trackInlineApprovals).not.toHaveBeenCalled();
     });
 
+    it('disables prompts for nested Ink agents without a responder', async () => {
+      vi.mocked(config.isInteractive).mockReturnValue(true);
+      vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
+      const parent = { isBackgrounded: false } as AgentTask;
+      vi.mocked(config.getBackgroundTaskRegistry().get).mockImplementation(
+        (id) => (id === 'parent' ? parent : undefined),
+      );
+      await runWithAgentContext('parent', () => buildAndRun(fg()));
+      expect(childConfig().canPromptForSubagentApproval()).toBe(false);
+    });
+
     it.each(['success', 'throw', 'cancel', 'no-goal', 'nested'])(
       'meters direct foreground Goal work on %s',
       async (mode) => {
@@ -4282,6 +4295,7 @@ describe('AgentTool', () => {
       const [name, forkConfig, promptConfig] = createArgs();
       expect(name).toBe('fork');
       expect(forkConfig.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
+      expect(forkConfig.canPromptForSubagentApproval()).toBe(false);
       // First-turn fork (no cache params): the systemPrompt path.
       expect(promptConfig.renderedSystemPrompt).toBeUndefined();
       expect(promptConfig.systemPrompt).toBeDefined();

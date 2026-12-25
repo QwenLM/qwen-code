@@ -4856,6 +4856,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // need to see this subagent's id as their `parentAgentId`.
 
       if (isFork) {
+        agentConfig.canPromptForSubagentApproval = () => false;
         const forkMonitorInputs = createLocalExternalInputQueue();
         subagent.setExternalMessageProvider?.(() => forkMonitorInputs.drain());
         subagent.setExternalMessageWaiter?.((waitSignal) =>
@@ -5096,12 +5097,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               { nestedSource: true },
             )
           : undefined;
-      // ACP tracks approvals on the main conversation's Agent invocations.
+      // Nested inline approvals need a host callback or a background bridge.
       if (
-        this.config.getExperimentalZedIntegration?.() &&
         parentAgentId !== null &&
         !approvalAncestorId &&
-        registry.get(parentAgentId)?.isBackgrounded === false
+        registry.get(parentAgentId)?.isBackgrounded === false &&
+        !registry.hasInlineApprovalCallback()
       ) {
         agentConfig.canPromptForSubagentApproval = () => false;
       }

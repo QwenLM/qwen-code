@@ -206,12 +206,14 @@ describe('Auto-Edit with a host that answers approval requests', () => {
     });
   });
 
-  it('asks about the calls of a foreground subagent', async () => {
+  it('asks about calls from both levels of foreground subagents', async () => {
     const asked = await run(
       () => ({
+        'DEEP-TASK': [[fakeToolCall('skill', { skill: 'observe' })]],
         'HELPER-TASK': [
           [fakeToolCall('skill', { skill: 'helper' })],
           [delegate('helper', 'NESTED-TASK')],
+          [delegate('plain', 'DEEP-TASK')],
         ],
         'MAIN-TASK': [[delegate('plain')]],
       }),
@@ -219,10 +221,14 @@ describe('Auto-Edit with a host that answers approval requests', () => {
         '.qwen/agents/plain.md': definition('plain', ''),
         '.qwen/agents/helper.md': definition('helper', mcpServers),
         '.qwen/skills/helper/SKILL.md': definition('helper', hooks),
+        '.qwen/skills/observe/SKILL.md': definition(
+          'observe',
+          'allowedTools:\n  - Glob\n',
+        ),
       },
     );
     expect({ asked, started: existsSync(file(MARKER)) }).toEqual({
-      asked: ['skill', 'agent'],
+      asked: ['skill', 'agent', 'skill'],
       started: false,
     });
   });
