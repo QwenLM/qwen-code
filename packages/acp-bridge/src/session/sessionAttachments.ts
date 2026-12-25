@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
+import type { SessionAttachmentReference } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
@@ -21,6 +22,7 @@ import {
   readHistoryFile,
 } from './history-attachment-files.js';
 export { HistoryAttachmentUnsafeError };
+export type { SessionAttachmentReference };
 import {
   SessionAttachmentUploads,
   SessionAttachmentUploadError,
@@ -174,13 +176,6 @@ export class SessionAttachmentReferenceError extends Error {
     super(message);
     this.name = 'SessionAttachmentReferenceError';
   }
-}
-
-export interface SessionAttachmentReference {
-  type: 'image' | 'resource';
-  attachmentId: string;
-  mimeType: string;
-  size: number;
 }
 
 export function isSessionAttachmentReference(

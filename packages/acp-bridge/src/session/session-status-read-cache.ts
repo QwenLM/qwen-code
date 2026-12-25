@@ -13,6 +13,12 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS as control,
 } from '../status.js';
+import type {
+  DaemonToChildRequests,
+  MethodName,
+  ParamsOf,
+  ResultOf,
+} from '@qwen-code/acp-protocol/child/contract.js';
 import {
   PERMISSIONS_SET_RULES_METHOD,
   SESSION_SOURCES_METHODS,
@@ -28,6 +34,11 @@ const ttl = {
   stats: SESSION_STATS_CACHE_TTL_MS,
   sources: SESSION_SOURCES_CACHE_TTL_MS,
 };
+/** The protocol package has no types for these yet; the caller names one. */
+export type UntypedMethodName = Exclude<
+  MethodName,
+  keyof DaemonToChildRequests
+>;
 type Kind = keyof typeof ttl;
 type Kinds = Kind | readonly Kind[];
 const contextAndStats = ['context', 'stats'] as const;
@@ -342,6 +353,18 @@ export function createSessionStatusReadCoordinator<
       invalidateChannelContext(info);
     }
   }
+  function requestSessionStatus<M extends keyof DaemonToChildRequests>(
+    sessionId: string,
+    method: M,
+    params: Omit<ParamsOf<DaemonToChildRequests, M>, 'sessionId'>,
+    timeoutMs?: number,
+  ): Promise<ResultOf<DaemonToChildRequests, M>>;
+  function requestSessionStatus<T>(
+    sessionId: string,
+    method: UntypedMethodName,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T>;
   async function requestSessionStatus<T>(
     sessionId: string,
     method: string,
@@ -381,7 +404,7 @@ export function createSessionStatusReadCoordinator<
   }
   async function requestSessionSources<T>(
     sessionId: string,
-    method: string,
+    method: UntypedMethodName,
     params: Record<string, unknown> = {},
   ): Promise<T> {
     const result = await requestSessionStatus<

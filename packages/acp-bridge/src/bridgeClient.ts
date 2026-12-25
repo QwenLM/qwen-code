@@ -56,6 +56,13 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type {
+  BackgroundTurnStartResult,
+  MidTurnInputWaitResult,
+  MidTurnQueueDrainResult,
+  MidTurnQueueItem,
+  PublishVideoArtifactResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   parseBackgroundNotificationTurn,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -1787,18 +1794,22 @@ export class BridgeClient implements Client {
         typeof turnId !== 'string' ||
         !this.ownsSession(sessionId)
       )
-        return { accepted: false };
+        return { accepted: false } satisfies PublishVideoArtifactResult;
       const entry = this.resolveEntry(sessionId);
-      if (!entry?.artifactWorkspaceReady) return { accepted: false };
+      if (!entry?.artifactWorkspaceReady)
+        return { accepted: false } satisfies PublishVideoArtifactResult;
       await entry.prepareArtifactWorkspace?.();
       if (
         !this.ownsSession(sessionId) ||
         this.resolveEntry(sessionId) !== entry
       )
-        return { accepted: false };
+        return { accepted: false } satisfies PublishVideoArtifactResult;
       const result = await entry.artifacts.publishVideoArtifact(params);
       this.publishArtifactChanges(entry, result.changes, { promptId: turnId });
-      return { accepted: true, artifactId: result.artifactId };
+      return {
+        accepted: true,
+        artifactId: result.artifactId,
+      } satisfies PublishVideoArtifactResult;
     }
     if (method === WORKFLOW_ANCESTOR_TRUST_METHOD) {
       return this.handleWorkflowAncestorTrust(params);
@@ -1814,22 +1825,24 @@ export class BridgeClient implements Client {
         !turn ||
         (afterPromptId !== undefined && typeof afterPromptId !== 'string')
       )
-        return { accepted: false };
+        return { accepted: false } satisfies BackgroundTurnStartResult;
       const entry = this.resolveEntry(sessionId);
-      if (!entry) return { accepted: false };
+      if (!entry)
+        return { accepted: false } satisfies BackgroundTurnStartResult;
       const alreadyStarted = entry.backgroundTurn?.turnId === turn.turnId;
       if (this.onBackgroundTurnStart) {
         if (!(await this.onBackgroundTurnStart(sessionId, turn, afterPromptId)))
-          return { accepted: false };
+          return { accepted: false } satisfies BackgroundTurnStartResult;
       } else {
         if (
           !alreadyStarted &&
           (entry.promptActive || entry.goalTurnActive || entry.backgroundTurn)
         )
-          return { accepted: false };
+          return { accepted: false } satisfies BackgroundTurnStartResult;
         entry.backgroundTurn = turn;
       }
-      if (alreadyStarted) return { accepted: true };
+      if (alreadyStarted)
+        return { accepted: true } satisfies BackgroundTurnStartResult;
       clearSessionRetryStatus(entry);
       entry.events.publish({
         type: 'session_update',
@@ -1847,7 +1860,7 @@ export class BridgeClient implements Client {
           },
         },
       });
-      return { accepted: true };
+      return { accepted: true } satisfies BackgroundTurnStartResult;
     }
     // Reverse tool channel (issue #5626, Phase 2): the child's session
     // `McpClientManager` routes a client-hosted MCP server's
@@ -2022,9 +2035,15 @@ export class BridgeClient implements Client {
       );
       return {};
     }
-    if (method !== MID_TURN_QUEUE_DRAIN_METHOD) {
-      throw RequestError.methodNotFound(method);
+    if (method === MID_TURN_QUEUE_DRAIN_METHOD) {
+      return this.drainMidTurnQueue(params);
     }
+    throw RequestError.methodNotFound(method);
+  }
+
+  private async drainMidTurnQueue(
+    params: Record<string, unknown>,
+  ): Promise<MidTurnQueueDrainResult | MidTurnInputWaitResult> {
     const sessionId =
       typeof params['sessionId'] === 'string'
         ? (params['sessionId'] as string)
@@ -2134,14 +2153,7 @@ export class BridgeClient implements Client {
     // instead of once per message.
     const attachmentMemo = new Map<string, Promise<ContentBlock>>();
     const serializedAttachmentIds = new Set<string>();
-    const items: Array<{
-      messageId: string;
-      displayText: string;
-      content: ContentBlock[];
-      queueOnly?: true;
-      _meta?: Record<string, unknown>;
-      attachmentReferences?: SessionAttachmentReference[];
-    }> = [];
+    const items: MidTurnQueueItem[] = [];
     try {
       for (const item of drained) {
         let degraded = 0;

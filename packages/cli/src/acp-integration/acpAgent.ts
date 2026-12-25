@@ -619,6 +619,7 @@ import {
   SESSION_SOURCES_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { TurnSkillLeaseResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
@@ -10910,11 +10911,11 @@ class QwenAgent implements Agent {
           const session = this.sessions.get(sessionId)!;
           if (!session.collectActiveWorkHolds().length)
             await this.turnSkillLeases.collect(sessionId);
-          const expectedGeneration = params['expectedExtensionGeneration'];
+          const extensionGeneration = params['expectedExtensionGeneration'];
           if (
-            typeof expectedGeneration !== 'number' ||
-            !Number.isSafeInteger(expectedGeneration) ||
-            expectedGeneration < 0 ||
+            typeof extensionGeneration !== 'number' ||
+            !Number.isSafeInteger(extensionGeneration) ||
+            extensionGeneration < 0 ||
             params['expectedDigest'] !== undefined
           ) {
             throw RequestError.invalidParams(
@@ -10922,28 +10923,28 @@ class QwenAgent implements Agent {
               'Invalid expected extension generation',
             );
           }
-          let unavailable = false;
-          let unsupportedComponent = false;
+          let unavailable: TurnSkillLeaseResult | undefined;
           try {
             await this.turnSkillLeases.prepare(sessionId, key, async () => {
               try {
                 const dispose = await sessionConfig
                   .getExtensionManager()
-                  .acquireTurnExtensionLease(expectedGeneration);
+                  .acquireTurnExtensionLease(extensionGeneration);
                 return { dispose };
               } catch (error) {
-                unavailable = true;
-                unsupportedComponent =
-                  error instanceof UnsupportedTurnExtensionComponentError;
+                unavailable =
+                  error instanceof UnsupportedTurnExtensionComponentError
+                    ? { unsupportedExtensionComponent: true }
+                    : {};
                 throw error;
               }
             });
-            return { extensionGeneration: expectedGeneration };
+            return childResult(TURN_SKILL_LEASE_METHOD, {
+              extensionGeneration,
+            });
           } catch (error) {
             if (unavailable)
-              return unsupportedComponent
-                ? { unsupportedExtensionComponent: true }
-                : {};
+              return childResult(TURN_SKILL_LEASE_METHOD, unavailable);
             throw error;
           }
         } else
@@ -10974,14 +10975,14 @@ class QwenAgent implements Agent {
           this.activePromptCalls.get(sessionId) ?? [],
         );
         if (targetedCalls.size === 0) {
-          return { cancelled: false };
+          return childResult(PROMPT_CANCEL_METHOD, { cancelled: false });
         }
         const abortReason = getPromptCancelAbortReason(params['_meta']);
         targetedCalls.forEach((call) =>
           session.cancelPromptAdmission(call.controller, abortReason),
         );
         await Promise.all(Array.from(targetedCalls, (call) => call.settled));
-        return { cancelled: true };
+        return childResult(PROMPT_CANCEL_METHOD, { cancelled: true });
       }
       case MID_TURN_SEND_NOW_METHOD: {
         const sessionId = params['sessionId'];
@@ -14473,8 +14474,8 @@ class QwenAgent implements Agent {
             'Invalid or missing sessionId',
           );
         }
-        const session = this.sessionOrThrow(sessionId);
-        return { skipped: session.skipRetryDelay() };
+        const skipped = this.sessionOrThrow(sessionId).skipRetryDelay();
+        return childResult(SKIP_RETRY_DELAY_EXT_METHOD, { skipped });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
         return handleChapterTitle(params, this.sessionOrThrow.bind(this));
@@ -15342,6 +15343,8 @@ class QwenAgent implements Agent {
           );
         }
         const session = this.sessionOrThrow(sessionId);
+        const answer = (turnResult: TurnResultRecordPayload | null) =>
+          childResult(method, { v: 1, sessionId, turnResult });
         const readSettledTurnResult = async () => {
           try {
             await session.getConfig().getChatRecordingService()?.flush();
@@ -15357,17 +15360,13 @@ class QwenAgent implements Agent {
               typeof rawPromptId === 'string' ? rawPromptId : undefined,
               cwd,
             );
-            return {
-              v: 1,
-              sessionId,
-              turnResult: turnResult ?? null,
-            };
+            return answer(turnResult ?? null);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
               // Transcript file not written yet (no settled turn
               // persisted). Scoped to the read so an unrelated ENOENT
               // (settings/runtime resolution) still surfaces.
-              return { v: 1, sessionId, turnResult: null };
+              return answer(null);
             }
             if (
               error instanceof SessionTranscriptSnapshotUnavailableError &&
@@ -15378,11 +15377,11 @@ class QwenAgent implements Agent {
                   reader.getSessionFilePath(sessionId),
                 );
                 if (transcript.size === 0) {
-                  return { v: 1, sessionId, turnResult: null };
+                  return answer(null);
                 }
               } catch (statError) {
                 if ((statError as NodeJS.ErrnoException).code === 'ENOENT') {
-                  return { v: 1, sessionId, turnResult: null };
+                  return answer(null);
                 }
               }
             }
@@ -15495,7 +15494,7 @@ class QwenAgent implements Agent {
         debugLogger.info(
           `sessionContinue sessionId=${sessionId} accepted=${result.accepted} interruption=${result.interruption}`,
         );
-        return result;
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionContinue, result);
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd: {
         const request = readRuntimeMcpAddRequest(params);

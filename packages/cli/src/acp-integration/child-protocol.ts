@@ -7,6 +7,7 @@
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import type {
   ChildToDaemonNotifications,
+  ChildToDaemonRequests,
   DaemonToChildRequests,
   ParamsOf,
   ResultOf,
@@ -29,4 +30,19 @@ export function notifyDaemon<M extends keyof ChildToDaemonNotifications>(
     method,
     params as unknown as Record<string, unknown>,
   );
+}
+
+/**
+ * Sends one of the protocol's private requests. As with the daemon's requests,
+ * the result type is what the protocol promises, not something checked here.
+ */
+export function requestDaemon<M extends keyof ChildToDaemonRequests>(
+  connection: Pick<AgentSideConnection, 'extMethod'>,
+  method: M,
+  params: ParamsOf<ChildToDaemonRequests, M>,
+): Promise<ResultOf<ChildToDaemonRequests, M>> {
+  return connection.extMethod(
+    method,
+    params as unknown as Record<string, unknown>,
+  ) as Promise<ResultOf<ChildToDaemonRequests, M>>;
 }
