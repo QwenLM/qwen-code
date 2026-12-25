@@ -1831,6 +1831,29 @@ function testRuntimeTargetMappings() {
     npmRefusal < buildStage && npmRefusal < stagingRootCreation,
     'the npm_execpath refusal must precede the build stage and the staging root creation',
   );
+  // The target lookup refuses an unsupported QWEN_DESKTOP_TARGET; it has to
+  // stay above the build stage and the staging root as well — below either,
+  // such a run pays for the build and leaves an empty .prepare-* directory.
+  const targetLookup = positionOf(
+    'const target = desktopTarget();',
+    'the target lookup',
+  );
+  assert.ok(
+    targetLookup < buildStage && targetLookup < stagingRootCreation,
+    'the target lookup must precede the build stage and the staging root creation',
+  );
+  // The bundled-asset check reads what the build stage produces, and its
+  // refusal must come before the staging root exists: swapped with the
+  // mkdtemp line, a SKIP_BUILD run with a missing asset leaves an empty
+  // .prepare-* directory behind on every run.
+  const assetCheck = positionOf(
+    'Missing bundled runtime asset',
+    'the bundled-asset check',
+  );
+  assert.ok(
+    buildStage < assetCheck && assetCheck < stagingRootCreation,
+    'the bundled-asset check must run after the build and before staging',
+  );
   const literal =
     /const NODE_PTY_PREBUILD_PACKAGE = new Map\(\[([\s\S]*?)\]\);/.exec(
       prepareRuntime,
@@ -2267,9 +2290,16 @@ globalThis.fetch = async (url) => {
   for (const name of Object.keys(env)) {
     if (offlineSetting.test(name)) delete env[name];
   }
-  assert.equal(
-    Object.keys(env).some((name) => offlineSetting.test(name)),
-    false,
+  // A literal, not the loop's own regex: narrowing `offlineSetting` would
+  // narrow the witness with it and leave a leaked key unseen — on Windows,
+  // where environment names are case-insensitive, a leaked lowercase
+  // QWEN_DESKTOP_OFFLINE would send every networked arm offline.
+  const leftoverOfflineSettings = Object.keys(env).filter((name) =>
+    /^qwen_desktop_(offline|pty_tarballs)$/i.test(name),
+  );
+  assert.deepEqual(
+    leftoverOfflineSettings,
+    [],
     'the networked arms must not inherit an exported offline setting',
   );
   const first = spawnSync(process.execPath, [testScript], {
