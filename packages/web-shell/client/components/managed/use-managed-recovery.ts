@@ -172,8 +172,7 @@ export function useManagedRecovery(
     actionBlockRef.current = undefined;
     setActionBlock(undefined);
   }, []);
-  const invalidateActions = useCallback(() => {
-    const blockSeq = clock.latest();
+  const blockActionsThrough = useCallback((blockSeq: number) => {
     latestAcceptedOrderRef.current = Math.max(
       latestAcceptedOrderRef.current,
       blockSeq,
@@ -188,7 +187,10 @@ export function useManagedRecovery(
     };
     actionBlockRef.current = block;
     setActionBlock(block);
-  }, [clock]);
+  }, []);
+  const invalidateActions = useCallback(() => {
+    blockActionsThrough(clock.latest());
+  }, [blockActionsThrough, clock]);
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
@@ -249,9 +251,11 @@ export function useManagedRecovery(
       if (!hasSummaryRequestSeq) return;
       if (next.actions?.confirmReattach === true) return;
       if (querySeq !== latestIssuedQuerySeqRef.current) return;
-      invalidateActions();
+      // A query can only withdraw offers through its own read. A later
+      // summary may already be in flight when the query returns.
+      blockActionsThrough(querySeq);
     },
-    [hasSummaryRequestSeq, invalidateActions],
+    [blockActionsThrough, hasSummaryRequestSeq],
   );
 
   const markSessionEnded = useCallback(() => {
@@ -414,6 +418,8 @@ export function useManagedRecovery(
       });
       if (abort.signal.aborted) return;
       const queryScope = queryScopeFor(next);
+      if (queryScope !== 'closed' && querySeq <= latestAcceptedOrderRef.current)
+        return;
       if (
         queryScope !== 'closed' &&
         next.turnId !== summaryRef.current?.activeTurnId
@@ -443,8 +449,6 @@ export function useManagedRecovery(
         )
           return;
       }
-      if (queryScope !== 'closed' && querySeq <= latestAcceptedOrderRef.current)
-        return;
       const decision = accept(next);
       if (next.actions?.confirmReattach !== true) {
         confirmActionFloorRef.current = Math.max(

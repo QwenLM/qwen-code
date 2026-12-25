@@ -343,6 +343,43 @@ describe('useManagedRecovery cross-scope ordering', () => {
     expect(current.value?.actions.confirmReattach).toBeFalsy();
   });
 
+  it.each(['summary first', 'poll first'])(
+    'keeps a later summary grant when an older poll reports a different turn (%s)',
+    async (order) => {
+      const poll = Promise.withResolvers<ManagedSessionRecovery>();
+      vi.mocked(provider.recovery!.query).mockReturnValueOnce(poll.promise);
+      refresh.mockRejectedValue(new Error('HTTP 503'));
+      summary = { ...summary, recovery: withReattach };
+      summaryRequestSeq = clock.next();
+      interactive = true;
+      await render();
+      expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+      expect(current.value?.actions.confirmReattach).toBe(true);
+
+      const seq = clock.next();
+      const applySummary = async () => {
+        summaryRequestSeq = seq;
+        summary = {
+          ...summary,
+          updatedAt: 3,
+          recovery: {
+            ...ready,
+            actions: { ...ready.actions, confirmReattach: true },
+          },
+        };
+        await render();
+      };
+      if (order === 'summary first') await applySummary();
+      await act(async () => poll.resolve({ ...ready, turnId: 't0' }));
+      if (order === 'poll first') {
+        expect(current.value?.actions.confirmReattach).toBeFalsy();
+        await applySummary();
+      }
+      expect(current.value?.actions.confirmReattach).toBe(true);
+      expect(refresh).toHaveBeenCalledTimes(order === 'poll first' ? 1 : 0);
+    },
+  );
+
   it('revokes a ready confirmation when a newer query moves to another turn', async () => {
     summary = {
       ...summary,

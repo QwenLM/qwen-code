@@ -484,6 +484,9 @@ test.describe('reattach on a short touch viewport', () => {
     await page.locator('[data-web-shell-external-reattach-confirm]').click();
     const success = page.locator('[data-web-shell-external-reattach-success]');
     await expect(success).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toHaveCount(0);
     const textarea = page.locator('textarea[data-web-shell-composer-editor]');
     await textarea.fill('Первая\nВторая\nТретья\nЧетвёртая\nПятая');
     await expectTranscriptReadable(page);
