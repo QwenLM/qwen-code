@@ -825,6 +825,17 @@ export class EventBus {
     this.clearRetention();
   }
 
+  /**
+   * Retained live events currently in the ring, stripped of their bus ids so
+   * a restore can re-publish them after seeding the replayed history.
+   */
+  retainedEventsForReseed(): Array<Omit<BridgeEvent, 'id' | 'v'>> {
+    return this.ring.map(({ event }) => {
+      const { id: _id, v: _v, ...rest } = event;
+      return rest;
+    });
+  }
+
   seedReplayEvents(
     inputs: Array<Omit<BridgeEvent, 'id' | 'v'>>,
   ): BridgeEvent[] {

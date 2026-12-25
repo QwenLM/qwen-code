@@ -7,6 +7,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import {
   LOAD_REPLAY_MAX_BYTES,
+  LOAD_REPLAY_VERSION,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { Config } from '@qwen-code/qwen-code-core';
@@ -16,6 +17,9 @@ import {
   validateLoadReplayEnvelope,
 } from './session/history-replay-page.js';
 import {
+  collectInterruptedShells,
+  markInterruptedShellReported,
+  recordInterruptedShellNotice,
   reportInterruptedShells,
   type InterruptedShellNotice,
 } from './session/interrupted-shells.js';
@@ -53,9 +57,43 @@ export function appendReplayUpdatesWithinLimits(
   return true;
 }
 
+export async function appendRecoveredShellsToReplay(
+  config: Config,
+  sessionId: string,
+  replayEnvelope: BridgeLoadReplayEnvelope | undefined,
+  maxReplayBytes: number,
+): Promise<{
+  replayEnvelope: BridgeLoadReplayEnvelope | undefined;
+  liveNotices: InterruptedShellNotice[];
+}> {
+  const notices = await collectInterruptedShells(config);
+  if (notices.length === 0) {
+    return { replayEnvelope, liveNotices: [] };
+  }
+  let envelope = replayEnvelope;
+  const liveNotices: InterruptedShellNotice[] = [];
+  for (const notice of notices) {
+    const target = envelope ?? { v: LOAD_REPLAY_VERSION, updates: [] };
+    if (
+      appendReplayUpdatesWithinLimits(
+        sessionId,
+        target,
+        [notice.update],
+        maxReplayBytes,
+      )
+    ) {
+      envelope = target;
+      recordInterruptedShellNotice(config, notice);
+    } else {
+      await markInterruptedShellReported(config, notice.taskId);
+      liveNotices.push(notice);
+    }
+  }
+  return { replayEnvelope: envelope, liveNotices };
+}
+
 export interface RecoveredShellNotices {
-  interruptedShells: InterruptedShellNotice[];
-  deliveredInReplay: boolean;
+  liveNotices: InterruptedShellNotice[];
 }
 
 export async function restoreBackgroundAgentsOnResume(
@@ -64,17 +102,15 @@ export async function restoreBackgroundAgentsOnResume(
   recoveredShells?: RecoveredShellNotices,
 ): Promise<void> {
   if (recoveredShells) {
-    if (!recoveredShells.deliveredInReplay) {
-      for (const notice of recoveredShells.interruptedShells) {
-        try {
-          await session.sendUpdate(notice.update);
-        } catch (error) {
-          debugLogger.debug(
-            `Failed to publish recovered shell interruption: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
+    for (const notice of recoveredShells.liveNotices) {
+      try {
+        await session.sendUpdate(notice.update);
+      } catch (error) {
+        debugLogger.debug(
+          `Failed to publish recovered shell interruption: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }
     }
   } else {

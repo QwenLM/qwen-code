@@ -488,25 +488,19 @@ describe('interrupted shell restore', () => {
 
   it('reports a delegated shell once while its agent call stays active', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
-    const subagentDir = join(temp, 'subagents', mockConfig.getSessionId());
-    await mkdir(subagentDir, { recursive: true });
-    await writeFile(
-      join(subagentDir, `agent-${ownerAgentId}.meta.json`),
-      JSON.stringify({
-        agentId: ownerAgentId,
-        agentType: 'general-purpose',
-        parentSessionId: mockConfig.getSessionId(),
-        parentAgentId: null,
-        toolUseId: 'call_agent',
-        createdAt: new Date().toISOString(),
-      }),
-    );
-    mockConfig.storage.getProjectDir = () => temp;
+    const ownerPromptId = `${mockConfig.getSessionId()}########2`;
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_shell',
       ownerAgentId,
+      ownerPromptId,
+      ownerCallId: 'call_agent',
     });
     const activeChain = [
+      {
+        type: 'user',
+        promptId: ownerPromptId,
+        message: { parts: [{ text: 'delegate' }] },
+      },
       {
         type: 'assistant',
         message: {
@@ -540,6 +534,39 @@ describe('interrupted shell restore', () => {
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
 
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('ignores a delegated shell when a new turn reuses the root call id', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########3`,
+        message: { parts: [{ text: 'delegate again' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
     await reportInterruptedShells(mockConfig, session);
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });

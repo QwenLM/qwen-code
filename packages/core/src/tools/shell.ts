@@ -12,11 +12,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
-import {
-  getCurrentAgentId,
-  isTopLevelSession,
-} from '../agents/runtime/agent-context.js';
+import { isTopLevelSession } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import { shellOwnerIdentity } from './shell-owner-identity.js';
 import {
   runningShellGuidance,
   statusFileGuidance,
@@ -5000,7 +4998,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
-    const ownerAgentId = getCurrentAgentId();
+    const owner = shellOwnerIdentity(this.config);
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5012,7 +5010,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
-      ...(ownerAgentId ? { ownerAgentId } : {}),
+      ...owner,
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5361,7 +5359,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     });
 
     const startTime = Date.now();
-    const ownerAgentId = getCurrentAgentId();
+    const owner = shellOwnerIdentity(this.config);
     const registration: ShellTaskRegistration = {
       shellId,
       command: processedCommand,
@@ -5369,7 +5367,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
-      ...(ownerAgentId ? { ownerAgentId } : {}),
+      ...owner,
       cwd,
       status: 'running',
       startTime,

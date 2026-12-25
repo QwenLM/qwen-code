@@ -226,6 +226,10 @@ export interface ShellTask extends TaskBase {
   toolUseId?: string;
   /** Subagent that launched or promoted this shell; absent for the main session. */
   ownerAgentId?: string;
+  /** Root user turn that launched the owning subagent. */
+  ownerPromptId?: string;
+  /** Root delegating agent/call id in the main session that launched the owner. */
+  ownerCallId?: string;
 }
 
 /**
@@ -278,6 +282,8 @@ export interface PersistedShellTaskSidecar {
   error?: string;
   toolUseId?: string;
   ownerAgentId?: string;
+  ownerPromptId?: string;
+  ownerCallId?: string;
   outputFile: string;
 }
 
@@ -443,6 +449,12 @@ export function readEvictedShellTaskFromDisk(
         : {}),
       ...(typeof parsed['ownerAgentId'] === 'string' && parsed['ownerAgentId']
         ? { ownerAgentId: parsed['ownerAgentId'] }
+        : {}),
+      ...(typeof parsed['ownerPromptId'] === 'string' && parsed['ownerPromptId']
+        ? { ownerPromptId: parsed['ownerPromptId'] }
+        : {}),
+      ...(typeof parsed['ownerCallId'] === 'string' && parsed['ownerCallId']
+        ? { ownerCallId: parsed['ownerCallId'] }
         : {}),
       outputFile,
     };
@@ -725,6 +737,10 @@ export class BackgroundShellRegistry {
     if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
     if (entry.ownerAgentId !== undefined)
       payload['ownerAgentId'] = entry.ownerAgentId;
+    if (entry.ownerPromptId !== undefined)
+      payload['ownerPromptId'] = entry.ownerPromptId;
+    if (entry.ownerCallId !== undefined)
+      payload['ownerCallId'] = entry.ownerCallId;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();

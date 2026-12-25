@@ -9908,11 +9908,15 @@ export function createSessionControlPlane(
         };
       }
       if (replayUpdates.length > 0) {
+        const pendingLiveEvents = entry.events.retainedEventsForReseed();
         await ci.client.seedSessionUpdates(entry, replayUpdates, {
           ingestArtifacts:
             !deferArtifactWorkspace &&
             (restoredArtifactSnapshot === undefined || artifactRestoreFailed),
         });
+        for (const event of pendingLiveEvents) {
+          entry.events.publish(event);
+        }
         if (
           historyPageSize !== undefined &&
           entry.events

@@ -376,6 +376,79 @@ describe('createAcpSessionBridge — session restore replay', () => {
     await bridge.shutdown();
   });
 
+  it('keeps restore-time session updates after response-mode replay seeding', async () => {
+    let capturedConn: AgentSideConnection | undefined;
+    const factory: ChannelFactory = async () => {
+      const { clientStream, agentStream } = createInMemoryChannel();
+      const fakeAgent = new FakeAgent({
+        loadSessionImpl: async (p) => {
+          await capturedConn!.sessionUpdate({
+            sessionId: p.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'restore-time notice' },
+            },
+          });
+          await new Promise((r) => setTimeout(r, 20));
+          return {
+            _meta: {
+              'qwen.session.loadReplay': {
+                v: 1,
+                updates: [
+                  {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: { type: 'text', text: 'loaded answer' },
+                  },
+                ],
+              },
+            },
+          };
+        },
+      });
+      capturedConn = new AgentSideConnection(() => fakeAgent, agentStream);
+      return {
+        stream: clientStream,
+        exited: new Promise<
+          | { exitCode: number | null; signalCode: NodeJS.Signals | null }
+          | undefined
+        >(() => {}),
+        kill: async () => {},
+        killSync: () => {},
+      };
+    };
+    const bridge = makeBridge({ channelFactory: factory });
+
+    const loaded = await bridge.loadSession({
+      sessionId: 'bulk-replay-with-live-update',
+      workspaceCwd: WS_A,
+      historyReplay: 'response',
+    });
+
+    expect(loaded.compactedReplay?.map((event) => event.type)).toEqual([
+      'session_update',
+    ]);
+    expect(loaded.liveJournal?.map((event) => event.type)).toEqual([
+      'session_update',
+    ]);
+    expect(loaded.compactedReplay?.[0]?.data).toMatchObject({
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'loaded answer' },
+      },
+    });
+    expect(loaded.liveJournal?.[0]?.id).toBeGreaterThan(
+      loaded.compactedReplay?.[0]?.id ?? 0,
+    );
+    expect(loaded.liveJournal?.[0]?.data).toMatchObject({
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'restore-time notice' },
+      },
+    });
+
+    await bridge.shutdown();
+  });
+
   it('buffers load replay events until the restored session is registered', async () => {
     let capturedConn: AgentSideConnection | undefined;
     const factory: ChannelFactory = async () => {

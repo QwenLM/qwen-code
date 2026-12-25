@@ -302,11 +302,9 @@ import {
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
+import type { InterruptedShellNotice } from './session/interrupted-shells.js';
 import {
-  collectInterruptedShells,
-  type InterruptedShellNotice,
-} from './session/interrupted-shells.js';
-import {
+  appendRecoveredShellsToReplay,
   appendReplayUpdatesWithinLimits,
   restoreBackgroundAgentsOnResume,
 } from './acp-agent-load-replay.js';
@@ -6894,8 +6892,7 @@ class QwenAgent implements Agent {
       let recoveredGoalPublicationKey: string | undefined;
       let suppressedRecoveredGoalId: string | undefined;
       let streamGoalUpdates: SessionUpdate[] = [];
-      let interruptedShellNotices: InterruptedShellNotice[] = [];
-      let interruptedShellNoticesInReplay = false;
+      let interruptedShellLiveNotices: InterruptedShellNotice[] = [];
       let response: LoadSessionResponse | undefined;
       const buildResponse = () =>
         profiler.timeSync('response_build', () => {
@@ -7053,20 +7050,14 @@ class QwenAgent implements Agent {
                 // the subscription does not publish the same state twice.
                 if (!appended) streamGoalUpdates = rendered.updates;
               }
-              interruptedShellNotices = await collectInterruptedShells(config);
-              if (interruptedShellNotices.length > 0) {
-                replayEnvelope ??= {
-                  v: LOAD_REPLAY_VERSION,
-                  updates: [],
-                };
-                interruptedShellNoticesInReplay =
-                  appendReplayUpdatesWithinLimits(
-                    sessionId,
-                    replayEnvelope,
-                    interruptedShellNotices.map((notice) => notice.update),
-                    maxReplayBytes,
-                  );
-              }
+              const recoveredShells = await appendRecoveredShellsToReplay(
+                config,
+                sessionId,
+                replayEnvelope,
+                maxReplayBytes,
+              );
+              replayEnvelope = recoveredShells.replayEnvelope;
+              interruptedShellLiveNotices = recoveredShells.liveNotices;
               if (replayEnvelope) {
                 const staged = await buildLoadReplayMetaWithStaging(
                   replayEnvelope,
@@ -7154,10 +7145,7 @@ class QwenAgent implements Agent {
                   config,
                   createdSession,
                   bulkReplay
-                    ? {
-                        interruptedShells: interruptedShellNotices,
-                        deliveredInReplay: interruptedShellNoticesInReplay,
-                      }
+                    ? { liveNotices: interruptedShellLiveNotices }
                     : undefined,
                 );
               });

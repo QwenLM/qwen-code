@@ -4,15 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstat, opendir } from 'node:fs/promises';
+import { lstat, opendir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  getAgentMetaPath,
-  readAgentMeta,
-} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { readEvictedShellTaskFromDisk } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { Session } from './Session.js';
@@ -21,6 +17,9 @@ const logger = createDebugLogger('ACP_SHELL_RESTORE');
 const SHELL_TOOL_NAME = 'run_shell_command';
 const AGENT_TOOL_NAME = 'agent';
 const TOOL_CALL_TOOL_NAME = 'tool_call';
+const SHELL_STATUS_PATTERN = /^shell-(bg_[0-9a-f]{8})\.status$/;
+const SHELL_REPORTED_PATTERN = /^shell-(bg_[0-9a-f]{8})\.reported$/;
+const SHELL_ID_PATTERN = /^bg_[0-9a-f]{8}$/;
 
 function isAgentFunctionCall(functionCall: {
   name?: unknown;
@@ -71,45 +70,51 @@ function launchedShellId(output: string): string | undefined {
   return promoted?.[1] ?? promoted?.[2];
 }
 
-function resolveAgentParentCallId(
-  config: Config,
-  ownerAgentId: string,
-  cache: Map<string, string | undefined>,
-): string | undefined {
-  if (cache.has(ownerAgentId)) return cache.get(ownerAgentId);
-  const projectDir = config.storage.getProjectDir();
-  const sessionId = config.getSessionId();
-  let current: string | undefined = ownerAgentId;
-  let parentCallId: string | undefined;
-  const visited = new Set<string>();
-  while (current && !visited.has(current)) {
-    visited.add(current);
-    const meta = readAgentMeta(
-      getAgentMetaPath(projectDir, sessionId, current),
-    );
-    if (
-      !meta ||
-      meta.agentId !== current ||
-      meta.parentSessionId !== sessionId
-    ) {
-      break;
-    }
-    if (meta.parentAgentId === null) {
-      if (typeof meta.toolUseId === 'string' && meta.toolUseId) {
-        parentCallId = meta.toolUseId;
-      }
-      break;
-    }
-    if (typeof meta.parentAgentId !== 'string' || !meta.parentAgentId) break;
-    current = meta.parentAgentId;
-  }
-  cache.set(ownerAgentId, parentCallId);
-  return parentCallId;
+export interface InterruptedShellNotice {
+  taskId: string;
+  displayText: string;
+  backgroundTask: {
+    taskId: string;
+    kind: 'shell';
+    status: 'cancelled';
+    toolUseId?: string;
+    displayOnly: true;
+  };
+  update: SessionUpdate;
 }
 
-export interface InterruptedShellNotice {
-  displayText: string;
-  update: SessionUpdate;
+export function recordInterruptedShellNotice(
+  config: Config,
+  notice: InterruptedShellNotice,
+): void {
+  try {
+    config.getChatRecordingService()?.recordBackgroundTaskCompleted({
+      displayText: notice.displayText,
+      backgroundTask: notice.backgroundTask,
+    });
+  } catch (error) {
+    logger.debug('Could not record shell interruption', error);
+  }
+}
+
+export async function markInterruptedShellReported(
+  config: Config,
+  taskId: string,
+): Promise<void> {
+  if (!SHELL_ID_PATTERN.test(taskId)) return;
+  try {
+    const root = join(config.storage.getProjectTempDir(), 'background-shells');
+    const dir = join(root, config.getSessionId());
+    if (dirname(dir) !== root) return;
+    await writeFile(join(dir, `shell-${taskId}.reported`), '1\n', {
+      flag: 'wx',
+      mode: 0o600,
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      logger.debug('Could not mark shell interruption reported', error);
+    }
+  }
 }
 
 export async function collectInterruptedShells(
@@ -128,15 +133,26 @@ export async function collectInterruptedShells(
       !(await lstat(dir)).isDirectory()
     )
       return notices;
+    const reported = new Set<string>();
+    const statusNames: string[] = [];
+    for await (const file of await opendir(dir)) {
+      if (!file.isFile()) continue;
+      const reportedId = SHELL_REPORTED_PATTERN.exec(file.name)?.[1];
+      if (reportedId) {
+        reported.add(reportedId);
+      } else if (SHELL_STATUS_PATTERN.test(file.name)) {
+        statusNames.push(file.name);
+      }
+    }
+    statusNames.sort();
     let recorded: Set<string> | undefined;
     let launchReceipts: Map<string, Set<string>> | undefined;
     let resultCallIds: Set<string> | undefined;
     let calledShellIds: Set<string> | undefined;
-    let calledAgentIds: Set<string> | undefined;
-    let parentCallIds: Map<string, string | undefined> | undefined;
-    for await (const file of await opendir(dir)) {
-      const id = /^shell-(bg_[0-9a-f]{8})\.status$/.exec(file.name)?.[1];
-      if (!id || !file.isFile()) continue;
+    let calledAgentIds: Map<string, string | undefined> | undefined;
+    for (const name of statusNames) {
+      const id = SHELL_STATUS_PATTERN.exec(name)![1]!;
+      if (reported.has(id)) continue;
       const entry = readEvictedShellTaskFromDisk(dir, id);
       if (!entry?.interruptedBy) continue;
       if (!recorded) {
@@ -146,14 +162,17 @@ export async function collectInterruptedShells(
         launchReceipts = new Map();
         resultCallIds = new Set();
         calledShellIds = new Set();
-        calledAgentIds = new Set();
-        parentCallIds = new Map();
+        calledAgentIds = new Map();
         const addReceipt = (taskId: string, callIds: string[]) => {
           const calls = launchReceipts!.get(taskId) ?? new Set<string>();
           for (const callId of callIds) calls.add(callId);
           launchReceipts!.set(taskId, calls);
         };
+        let activePromptId: string | undefined;
         for (const record of await recorder.readActiveTranscriptChain()) {
+          if (record.type === 'user' && typeof record.promptId === 'string') {
+            activePromptId = record.promptId;
+          }
           if (
             record.subtype === 'background_task_completed' ||
             record.subtype === 'notification'
@@ -195,6 +214,10 @@ export async function collectInterruptedShells(
               if (launchId) addReceipt(launchId, partCallIds);
             }
           } else if (record.type === 'assistant') {
+            const promptId =
+              typeof record.promptId === 'string'
+                ? record.promptId
+                : activePromptId;
             for (const part of record.message?.parts ?? []) {
               const callId = part.functionCall?.id;
               if (typeof callId !== 'string') continue;
@@ -204,7 +227,7 @@ export async function collectInterruptedShells(
                 part.functionCall &&
                 isAgentFunctionCall(part.functionCall)
               ) {
-                calledAgentIds.add(callId);
+                calledAgentIds.set(callId, promptId);
               }
             }
           }
@@ -230,14 +253,10 @@ export async function collectInterruptedShells(
         anchored = calledShellIds?.has(entry.toolUseId) ?? false;
       }
       if (!anchored && entry.ownerAgentId) {
-        const parentCallId = resolveAgentParentCallId(
-          config,
-          entry.ownerAgentId,
-          parentCallIds!,
-        );
         anchored =
-          parentCallId !== undefined &&
-          (calledAgentIds?.has(parentCallId) ?? false);
+          entry.ownerCallId !== undefined &&
+          entry.ownerPromptId !== undefined &&
+          calledAgentIds?.get(entry.ownerCallId) === entry.ownerPromptId;
       }
       if (!anchored) continue;
       const reason =
@@ -248,13 +267,16 @@ export async function collectInterruptedShells(
       const backgroundTask = {
         taskId: id,
         kind: 'shell' as const,
-        status: 'cancelled',
-        toolUseId: entry.toolUseId,
+        status: 'cancelled' as const,
+        ...(entry.toolUseId !== undefined
+          ? { toolUseId: entry.toolUseId }
+          : {}),
         displayOnly: true as const,
       };
-      recorder.recordBackgroundTaskCompleted({ displayText, backgroundTask });
       notices.push({
+        taskId: id,
         displayText,
+        backgroundTask,
         update: {
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: displayText },
@@ -278,6 +300,7 @@ export async function reportInterruptedShells(
   session: Session,
 ): Promise<void> {
   for (const notice of await collectInterruptedShells(config)) {
+    recordInterruptedShellNotice(config, notice);
     try {
       await session.sendUpdate(notice.update);
     } catch (error) {
