@@ -181,7 +181,8 @@ function rewrite(
       oldProviders,
       newProviders,
       providerIds,
-      process.env,
+      // `env` can also hold a `.env` that the kernel has not loaded.
+      [process.env, env],
       hasNewType ||
         getCommentJsonProperty(before, namePath) !==
           getCommentJsonProperty(result, namePath),

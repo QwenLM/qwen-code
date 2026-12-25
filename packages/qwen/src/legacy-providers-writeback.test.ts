@@ -12,13 +12,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CustomProviderManager, Storage } from '@qwen-code/core';
 import type { SettingsService } from '@qwen-code/resource';
 import { customEnvKey } from './legacy-providers-writeback.js';
 import { stripJsonc } from './legacy-settings-migration.js';
-import { QwenSettingsService } from './settings-preparation.js';
+import {
+  QwenSettingsService,
+  type QwenSettingsOptions,
+} from './settings-preparation.js';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -31,7 +34,7 @@ afterEach(() => {
   }
 });
 
-function open(content: string | Json) {
+function open(content: string | Json, options: QwenSettingsOptions = {}) {
   const root = mkdtempSync(join(tmpdir(), 'qwen-providers-'));
   roots.push(root);
   const userDir = join(root, 'home', '.qwen');
@@ -47,7 +50,7 @@ function open(content: string | Json) {
     );
   write(content);
   const start = () => {
-    const service = new QwenSettingsService();
+    const service = new QwenSettingsService(options);
     service.configureDefaults(
       {
         schema: {},
@@ -75,7 +78,7 @@ function open(content: string | Json) {
   };
   const text = () => readFileSync(path, 'utf8');
   const disk = (): Json => JSON.parse(stripJsonc(text()));
-  return { ...start(), start, write, text, disk };
+  return { ...start(), start, write, text, disk, path };
 }
 
 const URL_A = 'https://a.example/v1';
@@ -421,6 +424,99 @@ describe('write-back of providers', () => {
       one: { apiKey: 'sk-1' },
       two: { apiKey: 'sk-2' },
     });
+  });
+
+  it('does not take a name the user .env sets to another key', () => {
+    const name = customEnvKey('openai', URL_A);
+    const session = open({}, { envAuth: true, env: {} });
+    writeFileSync(join(dirname(session.path), '.env'), `${name}=sk-dotenv\n`);
+    session.set('mine', {
+      baseUrl: URL_A,
+      apiKey: 'sk-new',
+      models: [{ model: 'm' }],
+    });
+    expect(session.disk()['env']).toEqual({ [`${name}_2`]: 'sk-new' });
+    expect(session.start().providers()['mine'].apiKey).toBe('sk-new');
+  });
+
+  it('keeps an outside edit made between its two steps', () => {
+    const session = open({});
+    const { host } = session.settings as unknown as {
+      host: { merge: (...args: unknown[]) => unknown };
+    };
+    const merge = host.merge;
+    // The kernel merges once the first step is over.
+    host.merge = (...args) => {
+      host.merge = merge;
+      session.write({
+        modelProviders: {
+          openai: [{ id: 'theirs', baseUrl: URL_B, envKey: 'K' }],
+        },
+      });
+      return merge(...args);
+    };
+    session.set('mine', {
+      baseUrl: URL_A,
+      apiKey: 'sk-new',
+      models: [{ model: 'm' }],
+    });
+    expect(Object.keys(session.disk()['modelProviders'])).toEqual([
+      'openai',
+      'mine',
+    ]);
+    expect(Object.keys(session.providers()).sort()).toEqual(['mine', 'openai']);
+  });
+
+  it('does not take its own save for an outside edit', async () => {
+    const session = open({});
+    const accept = vi.fn(async () => true);
+    const stop = await session.settings.watchChanges({
+      acceptChange: accept,
+      onChange: () => {},
+    });
+    try {
+      session.set('mine', {
+        baseUrl: URL_A,
+        apiKey: 'sk-new',
+        models: [{ model: 'm' }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(accept).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('reloads when it saved providers but could not read them back', async () => {
+    const session = open({});
+    const { host } = session.settings as unknown as {
+      host: { onPersisted?: () => void; onWriteError?: () => void };
+    };
+    host.onWriteError = () => {};
+    let saved = '';
+    host.onPersisted = () => {
+      saved = session.text();
+      session.write('{');
+    };
+    const stop = await session.settings.watchChanges({
+      acceptChange: async () => true,
+      onChange: () => {},
+    });
+    try {
+      session.settings.setValue('user', ['providers', 'mine'], {
+        baseUrl: URL_A,
+        apiKey: 'sk-new',
+        models: [{ model: 'm' }],
+      });
+      expect(session.providers()?.['mine']).toBeUndefined();
+      session.write(saved);
+      session.service.peekUserSettingsSource()!.invalidate();
+      await vi.waitFor(() =>
+        expect(session.providers()?.['mine']?.apiKey).toBe('sk-new'),
+      );
+    } finally {
+      stop();
+    }
   });
 
   it('keeps what 0.28 cannot express, for the model it belongs to', () => {

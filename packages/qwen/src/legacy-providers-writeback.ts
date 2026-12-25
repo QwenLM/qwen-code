@@ -282,6 +282,7 @@ function supplementFor(
  *
  * `root` is the file with its own `providers`; `before` and `after` are what
  * the kernel saw and wants, with keys resolved from the environment.
+ * `envs` are the places whose variables win over the `env` block.
  * `selectionChanged` tells that the model or auth type changes, which a
  * provider that only `security.auth` declares would follow.
  */
@@ -290,7 +291,7 @@ export function storeProviders(
   before: SettingsRoot,
   after: SettingsRoot,
   ids: ProviderIds,
-  env: Env,
+  envs: readonly Env[],
   selectionChanged: boolean,
 ): ProviderWrite | undefined {
   const derived = deriveProviders(root, ids);
@@ -325,7 +326,7 @@ export function storeProviders(
   const whole = new Set<string>();
   for (;;) {
     const attempt = new ProviderStore(
-      { root, before, after, stored, derived, env, isChanged },
+      { root, before, after, stored, derived, envs, isChanged },
       new Map(ids),
     );
     const expected = attempt.run(pending, whole);
@@ -377,7 +378,7 @@ class ProviderStore implements ProviderWrite {
       readonly after: SettingsRoot;
       readonly stored: SettingsRoot;
       readonly derived: readonly DerivedProvider[];
-      readonly env: Env;
+      readonly envs: readonly Env[];
       isChanged(id: string): boolean;
     },
     readonly ids: ProviderIds,
@@ -594,7 +595,7 @@ class ProviderStore implements ProviderWrite {
     protocol: Protocol,
     baseUrl: string,
   ): string | undefined {
-    const { before, stored, derived, env } = this.input;
+    const { before, stored, derived, envs } = this.input;
     let apiKey = provider['apiKey'];
     const old = isRecord(stored[id]) ? stored[id]['apiKey'] : undefined;
     const shown = isRecord(before[id]) ? before[id]['apiKey'] : undefined;
@@ -611,9 +612,10 @@ class ProviderStore implements ProviderWrite {
 
     const variables = isRecord(this.root['env']) ? this.root['env'] : {};
     const values = (name: string) =>
-      [hasOwn(variables, name) ? variables[name] : undefined, env[name]].filter(
-        (value) => value !== undefined,
-      );
+      [
+        hasOwn(variables, name) ? variables[name] : undefined,
+        ...envs.map((env) => env[name]),
+      ].filter((value) => value !== undefined);
     const priorEntries = derived.find((d) => d.id === id);
     const entries = this.entriesOf(priorEntries?.bucketId ?? id);
     const mine = new Set(

@@ -480,24 +480,25 @@ export class QwenSettingsService extends SettingsService {
       );
       const saved = mutateScope(scope, writeBack.edit);
       if (!saved || !writeBack.needsFile()) return saved;
+      let writeId: string | undefined;
       try {
-        const { changed, writeId } = mutateSettingsFile(
-          file.path,
-          writeBack.file,
-          {
-            newFileMode: 0o600,
-            onInfrastructureError: internals.host.onInfrastructureError,
-          },
-        );
-        // Otherwise the watcher takes this write for someone else's.
-        if (writeId) internals.ownWriteIds.add(writeId);
-        if (changed) internals.host.onPersisted?.();
+        // Only the user file stores providers this way; another scope would
+        // need its write root and protected paths here.
+        const written = mutateSettingsFile(file.path, writeBack.file, {
+          newFileMode: 0o600,
+          onInfrastructureError: internals.host.onInfrastructureError,
+        });
+        writeId = written.writeId;
+        if (written.changed) internals.host.onPersisted?.();
       } catch (error) {
         internals.host.onWriteError?.('save', error);
         return false;
       }
       writeBack.commit();
-      return mutateScope(scope, writeBack.refresh);
+      const refreshed = mutateScope(scope, writeBack.refresh);
+      // The watcher skips our own write, unless it still has to be read back.
+      if (refreshed && writeId) internals.ownWriteIds.add(writeId);
+      return refreshed;
     };
   }
 
