@@ -340,7 +340,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'Managed Runtime startup selects its deployment-owned MCP and Hook manifests and the delegated cgroup root for process isolation from the process environment; definitions are then scoped by tenant and workspace. Extension preflight and Shell children copy only the target Runtime environment allowlist through managedExtensionEnvironment, with settings from the selected extension.',
       accesses: {
         whole: 1,
-        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
+        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 2,
         'key:QWEN_MANAGED_HOOK_CONFIG': 1,
         'key:QWEN_MANAGED_MCP_CONFIG': 1,
       },
@@ -473,6 +473,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV': 1,
         whole: 2,
       },
+    },
+  ],
+  [
+    'packages/serve/src/managed-workspace-github.ts',
+    {
+      reason:
+        'The shared Workspace GitHub worker defaults its env argument to process.env so local_gh mode passes the daemon ambient environment through to gh; token mode instead builds an isolated env from a safe passthrough subset and never reads the whole environment for the token path.',
+      accesses: { whole: 1 },
     },
   ],
   [
