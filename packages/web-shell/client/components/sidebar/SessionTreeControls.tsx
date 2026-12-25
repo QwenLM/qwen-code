@@ -910,16 +910,23 @@ export function buildSessionTreeSection<Extra = undefined>(
       limit === undefined ? rows : sliceSessionTreeRows(rows, limit),
       (row, tree) => renderRow(row, tree, getExtra?.(row)),
     );
-  const focusedSessionId =
-    sessionTree.focusedChildSessionId ??
-    sessionTree.focusedDisclosureParentId ??
-    undefined;
-  const focusedRootIndex = focusedSessionId
-    ? findSessionTreeRootIndex(
-        rows,
-        (session) => session.sessionId === focusedSessionId,
-      )
-    : -1;
+  const focusedRootIndex = [
+    sessionTree.focusedChildSessionId,
+    sessionTree.focusedDisclosureParentId,
+    sessionTree.menuAnchorSessionId,
+  ].reduce(
+    (maxIndex, sessionId) =>
+      sessionId
+        ? Math.max(
+            maxIndex,
+            findSessionTreeRootIndex(
+              rows,
+              (session) => session.sessionId === sessionId,
+            ),
+          )
+        : maxIndex,
+    -1,
+  );
   return { rows, rootCount, focusedRootIndex, renderNodes };
 }
 

@@ -7953,7 +7953,10 @@ export function WebShellSidebar({
                         })}
                         {showMoreActions ? (
                           <SessionMenu
-                            onOpenChange={handleSessionMenuOpenChange}
+                            onOpenChange={(open) => {
+                              handleSessionMenuOpenChange(open);
+                              tree?.onRowMenuOpenChange?.(open);
+                            }}
                           >
                             <DropdownMenuTrigger asChild>
                               <SessionMenuTrigger
@@ -8142,6 +8145,7 @@ export function WebShellSidebar({
       sessionTree.focusedChildSessionId ??
       sessionTree.focusedDisclosureParentId ??
       undefined;
+    const menuAnchorSessionId = sessionTree.menuAnchorSessionId ?? undefined;
     const withLoadMore = workingFold.withLoadMore(buildSessionTreeRows);
     const renderFlatSessions = () => {
       const treeRows = sessionTree.buildRows(workingFold.filteredActive);
@@ -8151,6 +8155,7 @@ export function WebShellSidebar({
           baseRootLimit: projectSessionVisibleCount,
           activeSessionId: primaryActiveSessionId,
           focusedSessionId,
+          menuAnchorSessionId,
           canLimit: true,
           isEditingSession: isEditingRow,
         });
@@ -8234,6 +8239,7 @@ export function WebShellSidebar({
           SIDEBAR_SESSION_PREVIEW_LIMIT,
         activeSessionId: primaryActiveSessionId,
         focusedSessionId,
+        menuAnchorSessionId,
         canLimit: true,
         isEditingSession: isEditingRow,
       });

@@ -22,27 +22,58 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import { getShadowAwareActiveElement } from '../../utils/dom';
 import { deriveSessionStacks } from './session-stack';
 
-function isFocusedElement(element: HTMLElement): boolean {
-  const active = getShadowAwareActiveElement(element);
-  if (!element.isConnected || active === null) return false;
-  if (element.contains(active)) return true;
-  if (!(active instanceof Element)) return false;
-  const menu = active.closest<HTMLElement>('[role="menu"]');
-  const menuId = menu?.id;
-  return Boolean(
-    menuId &&
+function getDeepActiveElement(element: HTMLElement): Element | null {
+  let active: Element | null = element.ownerDocument.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function menuTriggeredByElement(menu: Element, element: HTMLElement): boolean {
+  const visited = new Set<Element>();
+  let current: Element | null = menu;
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const menuId: string = current.id;
+    if (!menuId) return false;
+    if (
       Array.from(element.querySelectorAll<HTMLElement>('[aria-controls]')).some(
         (trigger) => trigger.getAttribute('aria-controls') === menuId,
-      ),
-  );
+      )
+    ) {
+      return true;
+    }
+    const rootNode = current.getRootNode();
+    if (!(rootNode instanceof Document || rootNode instanceof ShadowRoot)) {
+      return false;
+    }
+    const trigger: HTMLElement | undefined = Array.from(
+      rootNode.querySelectorAll<HTMLElement>('[aria-controls]'),
+    ).find((node) => node.getAttribute('aria-controls') === menuId);
+    const parentMenu: HTMLElement | null =
+      trigger?.closest<HTMLElement>('[role="menu"]') ?? null;
+    if (!parentMenu || parentMenu === current) return false;
+    current = parentMenu;
+  }
+  return false;
+}
+
+function isFocusedElement(element: HTMLElement): boolean {
+  if (!element.isConnected) return false;
+  const active = getDeepActiveElement(element);
+  if (active === null) return false;
+  if (element.contains(active)) return true;
+  const menu = active.closest<HTMLElement>('[role="menu"]');
+  return menu !== null && menuTriggeredByElement(menu, element);
 }
 
 export interface SessionTreeControllers {
   focusedChildSessionId: string | null;
   focusedDisclosureParentId: string | null;
+  menuAnchorSessionId: string | null;
   focusDisclosure: (parentId: string, element: HTMLElement) => void;
   blurDisclosure: () => void;
   toggleAll: (parentId: string) => void;
@@ -94,6 +125,9 @@ export function useSessionTree(
   } = options;
   const [showAllParentIds, setShowAllParentIds] = useState<ReadonlySet<string>>(
     () => new Set(),
+  );
+  const [menuAnchorSessionId, setMenuAnchorSessionId] = useState<string | null>(
+    null,
   );
   const focusedChildRowRef = useRef<{
     sessionId: string;
@@ -180,6 +214,12 @@ export function useSessionTree(
       return next;
     });
   }, []);
+  const setRowMenuOpen = useCallback((sessionId: string, open: boolean) => {
+    setMenuAnchorSessionId((current) => {
+      if (open) return sessionId;
+      return current === sessionId ? null : current;
+    });
+  }, []);
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
@@ -207,6 +247,7 @@ export function useSessionTree(
     previousStorageIdRef.current = storageId;
     setExpandedParentIds(readSessionTreeExpanded(storageId));
     setShowAllParentIds(new Set());
+    setMenuAnchorSessionId(null);
     focusedChildRowRef.current = null;
     focusedDisclosureRef.current = null;
   }, [storageId]);
@@ -391,6 +432,7 @@ export function useSessionTree(
         activeSessionId,
         editingSessionId,
         focusedChildSessionId,
+        menuAnchorSessionId,
         showAllParentIds,
         childLimit: searchActive ? undefined : isTouchActions ? 3 : 5,
         ...(forcedExpandedParentIds
@@ -406,6 +448,7 @@ export function useSessionTree(
       editingSessionId,
       expandedParentIds,
       focusedChildSessionId,
+      menuAnchorSessionId,
       forcedExpandedParentIds,
       isSessionUnread,
       isTouchActions,
@@ -428,14 +471,17 @@ export function useSessionTree(
       onRowFocus: (element: HTMLElement) =>
         focusChildRow(row.session.sessionId, element),
       onRowBlur: blurChildRow,
+      onRowMenuOpenChange: (open: boolean) =>
+        setRowMenuOpen(row.session.sessionId, open),
     }),
-    [blurChildRow, focusChildRow, toggle],
+    [blurChildRow, focusChildRow, setRowMenuOpen, toggle],
   );
 
   return useMemo(
     () => ({
       focusedChildSessionId,
       focusedDisclosureParentId,
+      menuAnchorSessionId,
       focusDisclosure,
       blurDisclosure,
       buildRows,
@@ -450,6 +496,7 @@ export function useSessionTree(
       focusDisclosure,
       focusedChildSessionId,
       focusedDisclosureParentId,
+      menuAnchorSessionId,
       renderOptions,
       toggleAll,
     ],

@@ -184,6 +184,23 @@ describe('buildSessionTree', () => {
     });
   });
 
+  it('pins an open-menu anchor child inside the preview', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 6 }, (_, i) => session(`c-${i}`, 'p')),
+        session('r'),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        menuAnchorSessionId: 'c-5',
+      },
+    );
+    expect(ids(rows)).toContain('c-5:1');
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(5);
+  });
+
   it('summarizes child status with precedence approval > input > error > running > unread > null', () => {
     const unread = (s: DaemonSessionSummary) => s.sessionId === 'unread-child';
     const idleChild = session('idle', 'p');
@@ -289,6 +306,15 @@ describe('buildSessionTree', () => {
     expect(
       resolveSessionTreeVisibleRootCount(rows, 5, undefined, 'c5-active'),
     ).toBe(6);
+    expect(
+      resolveSessionTreeVisibleRootCount(
+        rows,
+        5,
+        undefined,
+        undefined,
+        'c5-active',
+      ),
+    ).toBe(6);
 
     const preview = resolveSessionTreePreview({
       rows,
@@ -320,6 +346,16 @@ describe('buildSessionTree', () => {
     expect(ids(focusedPreview.displayedRows)).toEqual(
       ids(preview.displayedRows),
     );
+
+    const menuPreview = resolveSessionTreePreview({
+      rows,
+      baseRootLimit: 5,
+      activeSessionId: undefined,
+      menuAnchorSessionId: 'c5-active',
+      canLimit: true,
+    });
+    expect(menuPreview.visibleCount).toBe(6);
+    expect(ids(menuPreview.displayedRows)).toEqual(ids(preview.displayedRows));
   });
 });
 

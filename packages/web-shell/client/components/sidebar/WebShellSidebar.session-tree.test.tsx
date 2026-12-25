@@ -286,7 +286,7 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(rowOf('Task 52')).toBeDefined();
     expect(rowOf('Task 53')).toBeDefined();
     expect(more().textContent).toContain('49');
-    more().focus();
+    act(() => more().focus());
     act(() => click(more()));
     expect(children()).toHaveLength(54);
     expect(document.activeElement).toBe(more());
@@ -346,6 +346,45 @@ describe('WebShellSidebar session tree enhancements', () => {
     await flushSidebar();
     expect(children()).toHaveLength(5);
     expect(rowOf(focusedLabel)).toBeUndefined();
+  });
+
+  it('keeps a mouse-opened row menu anchor mounted across preview updates', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const row = rowOf('Task 4')!;
+    const trigger = row.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    await act(async () => {
+      click(trigger, true);
+      await flushSidebar();
+    });
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.activeElement).not.toBe(row);
+
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === 'child-4'
+        ? session
+        : { ...session, hasActivePrompt: true },
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(rowOf('Task 4')).toBeDefined();
   });
 
   it('keeps a focused selection child when a background update changes preview', async () => {

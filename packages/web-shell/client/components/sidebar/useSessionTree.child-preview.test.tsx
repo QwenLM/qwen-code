@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,49 +49,70 @@ function Harness({
     activeSessionId,
     isTouchActions,
   });
+  const [openMenuFor, setOpenMenuFor] = useState<string | null>(null);
+  let menuOpenChange: ((open: boolean) => void) | undefined;
   const rows = tree.buildRows(items);
   return (
     <div>
-      {renderSessionTreeRows(tree, rows, (row, options) => (
-        <div
-          tabIndex={0}
-          data-row={row.session.sessionId}
-          data-depth={row.depth}
-          onFocus={
-            options.onRowFocus
-              ? (event) => options.onRowFocus?.(event.currentTarget)
-              : undefined
-          }
-          onBlur={
-            options.onRowBlur
-              ? (event) => {
-                  const next = event.relatedTarget;
-                  if (
-                    !(next instanceof Node) ||
-                    !event.currentTarget.contains(next)
-                  ) {
-                    options.onRowBlur?.();
+      {renderSessionTreeRows(tree, rows, (row, options) => {
+        if (menuFor === row.session.sessionId) {
+          menuOpenChange = options.onRowMenuOpenChange;
+        }
+        return (
+          <div
+            tabIndex={0}
+            data-row={row.session.sessionId}
+            data-depth={row.depth}
+            onFocus={
+              options.onRowFocus
+                ? (event) => options.onRowFocus?.(event.currentTarget)
+                : undefined
+            }
+            onBlur={
+              options.onRowBlur
+                ? (event) => {
+                    const next = event.relatedTarget;
+                    if (
+                      !(next instanceof Node) ||
+                      !event.currentTarget.contains(next)
+                    ) {
+                      options.onRowBlur?.();
+                    }
                   }
-                }
-              : undefined
-          }
-        >
-          {inputFor === row.session.sessionId && <input data-edit-input />}
-          {menuFor === row.session.sessionId && (
-            <button
-              type="button"
-              aria-controls="row-menu"
-              data-row-menu-trigger
-            >
-              More
-            </button>
-          )}
-        </div>
-      ))}
-      {menuFor && (
+                : undefined
+            }
+          >
+            {inputFor === row.session.sessionId && <input data-edit-input />}
+            {menuFor === row.session.sessionId && (
+              <button
+                type="button"
+                aria-controls="row-menu"
+                data-row-menu-trigger
+                onClick={() => {
+                  setOpenMenuFor(row.session.sessionId);
+                  options.onRowMenuOpenChange?.(true);
+                }}
+              >
+                More
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {menuFor && openMenuFor === menuFor && (
         <div role="menu" id="row-menu" tabIndex={-1}>
           <button type="button" data-menu-item>
             Action
+          </button>
+          <button
+            type="button"
+            data-menu-close
+            onClick={() => {
+              setOpenMenuFor(null);
+              menuOpenChange?.(false);
+            }}
+          >
+            Close
           </button>
         </div>
       )}
@@ -450,7 +471,7 @@ describe('sidebar child session preview', () => {
     }
   });
 
-  it('keeps a focused row pinned while focus is in its menu portal', async () => {
+  it('keeps a focused row pinned while focus is in its menu portal and clears on close', async () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
     render(sessions);
     act(() =>
@@ -465,20 +486,137 @@ describe('sidebar child session preview', () => {
     expect(childrenShown()).toContain('child-4');
 
     render(updated, false, undefined, undefined, undefined, 'child-4');
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row-menu-trigger]')!.click(),
+    );
     const item = container.querySelector<HTMLElement>('[data-menu-item]')!;
-    await act(async () => {
-      item.focus();
-      await Promise.resolve();
-    });
+    act(() => item.focus());
     expect(document.activeElement).toBe(item);
+    await flushTimers();
     expect(childrenShown()).toContain('child-4');
     expect(container.querySelector('[role="menu"]')).not.toBeNull();
 
+    render(updated, false, undefined, undefined, undefined, 'child-4');
+    await flushTimers();
+    expect(childrenShown()).toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+
+    act(() =>
+      container.querySelector<HTMLElement>('[data-menu-close]')!.click(),
+    );
     render(updated);
     await flushTimers();
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');
+  });
+
+  it('pins an unfocused row while its mouse-opened menu stays open', async () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions, false, undefined, undefined, undefined, 'child-4');
+    expect(document.activeElement).not.toBe(
+      container.querySelector('[data-row="child-4"]'),
+    );
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row-menu-trigger]')!.click(),
+    );
+    expect(container.querySelector('[role="menu"]')).not.toBeNull();
+
+    const updated = sessions.map((session) =>
+      ['child-0', 'child-1', 'child-2', 'child-3', 'child-5'].includes(
+        session.sessionId,
+      )
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated, false, undefined, undefined, undefined, 'child-4');
+    await flushTimers();
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).toContain('child-4');
+    expect(childrenShown()).not.toContain('child-5');
+    expect(container.querySelector('[role="menu"]')).not.toBeNull();
+
+    act(() =>
+      container.querySelector<HTMLElement>('[data-menu-close]')!.click(),
+    );
+    render(updated);
+    await flushTimers();
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+  });
+
+  it('keeps a focused row pinned while focus is in a nested submenu', async () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions, false, undefined, undefined, undefined, 'child-4');
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
+    );
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.id = 'row-menu';
+    const subTrigger = document.createElement('button');
+    subTrigger.type = 'button';
+    subTrigger.setAttribute('aria-controls', 'sub-menu');
+    const submenu = document.createElement('div');
+    submenu.setAttribute('role', 'menu');
+    submenu.id = 'sub-menu';
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.dataset.submenuItem = '';
+    submenu.appendChild(item);
+    menu.appendChild(subTrigger);
+    document.body.append(menu, submenu);
+    try {
+      act(() => item.focus());
+      expect(document.activeElement).toBe(item);
+      await flushTimers();
+      const updated = sessions.map((session) =>
+        session.sessionId === 'child-5'
+          ? { ...session, hasActivePrompt: true }
+          : session,
+      );
+      render(updated, false, undefined, undefined, undefined, 'child-4');
+      await flushTimers();
+      expect(childrenShown()).toContain('child-4');
+    } finally {
+      menu.remove();
+      submenu.remove();
+    }
+  });
+
+  it('keeps a focused row pinned while focus is in a menu portaled in a shadow root', async () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions, false, undefined, undefined, undefined, 'child-4');
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.id = 'row-menu';
+    const item = document.createElement('button');
+    item.type = 'button';
+    menu.appendChild(item);
+    shadow.appendChild(menu);
+    try {
+      act(() => item.focus());
+      expect(shadow.activeElement).toBe(item);
+      expect(document.activeElement).toBe(host);
+      await flushTimers();
+      const updated = sessions.map((session) =>
+        session.sessionId === 'child-5'
+          ? { ...session, hasActivePrompt: true }
+          : session,
+      );
+      render(updated, false, undefined, undefined, undefined, 'child-4');
+      await flushTimers();
+      expect(childrenShown()).toContain('child-4');
+    } finally {
+      host.remove();
+    }
   });
 
   it('resets full disclosure before a synchronous reopen of the family', () => {

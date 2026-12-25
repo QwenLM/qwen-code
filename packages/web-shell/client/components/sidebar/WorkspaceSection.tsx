@@ -1210,6 +1210,7 @@ export function WorkspaceSection({
       sessionTree.focusedChildSessionId ??
       sessionTree.focusedDisclosureParentId ??
       undefined,
+    menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
     canLimit: limitSessions && !searchActive,
     isEditingSession: isEditingSessionRow,
   });
@@ -1312,6 +1313,7 @@ export function WorkspaceSection({
         sessionTree.focusedChildSessionId ??
         sessionTree.focusedDisclosureParentId ??
         undefined,
+      menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
       canLimit: limitSessions && !searchActive,
       isEditingSession: isEditingSessionRow,
     });

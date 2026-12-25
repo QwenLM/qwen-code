@@ -38,6 +38,7 @@ export interface SessionTreeOptions {
   activeSessionId?: string;
   editingSessionId?: string;
   focusedChildSessionId?: string | null;
+  menuAnchorSessionId?: string | null;
   expandedParentIds?: ReadonlySet<string>;
   /**
    * Parent ids rendered expanded regardless of the stored toggle. A search or
@@ -85,6 +86,7 @@ export interface SessionTreeRenderOptions {
   onToggle: () => void;
   onRowFocus?: (rowElement: HTMLElement) => void;
   onRowBlur?: () => void;
+  onRowMenuOpenChange?: (open: boolean) => void;
 }
 
 function childStatusOf(
@@ -126,6 +128,7 @@ function previewChildren(
     activeSessionId,
     editingSessionId,
     focusedChildSessionId,
+    menuAnchorSessionId,
     isSessionUnread,
   } = options;
   if (!childLimit || ordered.length <= childLimit) return { visible: ordered };
@@ -139,7 +142,8 @@ function previewChildren(
     const pinned =
       child.sessionId === activeSessionId ||
       child.sessionId === editingSessionId ||
-      child.sessionId === focusedChildSessionId;
+      child.sessionId === focusedChildSessionId ||
+      child.sessionId === menuAnchorSessionId;
     const status = childStatusOf(child, isSessionUnread);
     return {
       child,
@@ -318,9 +322,14 @@ export function resolveSessionTreeVisibleRootCount(
   baseRootLimit: number,
   activeSessionId: string | undefined,
   focusedSessionId?: string,
+  menuAnchorSessionId?: string,
 ): number {
   let visibleCount = baseRootLimit;
-  for (const sessionId of [activeSessionId, focusedSessionId]) {
+  for (const sessionId of [
+    activeSessionId,
+    focusedSessionId,
+    menuAnchorSessionId,
+  ]) {
     if (!sessionId) continue;
     const rootIndex = findSessionTreeRootIndex(
       rows,
@@ -343,6 +352,7 @@ export function resolveSessionTreePreview(options: {
   baseRootLimit: number;
   activeSessionId: string | undefined;
   focusedSessionId?: string | null;
+  menuAnchorSessionId?: string | null;
   canLimit: boolean;
   isEditingSession?: (session: DaemonSessionSummary) => boolean;
 }): {
@@ -358,6 +368,7 @@ export function resolveSessionTreePreview(options: {
     options.baseRootLimit,
     options.activeSessionId,
     options.focusedSessionId ?? undefined,
+    options.menuAnchorSessionId ?? undefined,
   );
   const editingBeyondBound =
     options.isEditingSession !== undefined &&
