@@ -223,6 +223,7 @@ export function makeFakeBridge(opts?: {
         workspaceCwd: '/tmp/ws',
         effectiveCwd: '/tmp/ws',
       },
+    registerSessionSource: vi.fn().mockResolvedValue(undefined),
     appendExternalRecord: async (sessionId: string, request: unknown) => {
       externalRecords.push({ sessionId, request });
       return { sessionId, recordId: `record-${externalRecords.length}` };
@@ -473,6 +474,7 @@ export function makeFakeBridge(opts?: {
   };
   return {
     bridge: bridge as unknown as AcpSessionBridge,
+    registerSessionSource: bridge.registerSessionSource,
     spawns,
     prompts,
     promptMetas,
@@ -493,4 +495,18 @@ export function makeFakeBridge(opts?: {
     changeApprovalMode,
     subscribeCalls: () => subscribeCalls,
   };
+}
+
+export function expectLocalSource(
+  parent: ReturnType<typeof makeFakeBridge>,
+  workspaceCwd: string,
+  sessionId: string,
+) {
+  expect(parent.registerSessionSource).toHaveBeenCalledExactlyOnceWith(
+    'caller',
+    expect.objectContaining({
+      locator: { type: 'session', scope: 'local', workspaceCwd, sessionId },
+      acceptedAt: expect.any(String),
+    }),
+  );
 }

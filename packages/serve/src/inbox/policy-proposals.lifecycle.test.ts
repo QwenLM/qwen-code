@@ -851,6 +851,15 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         (p) => p.kind !== 'create_policy',
       ),
     ).toBe(true);
+    const signalLess = createHarness();
+    signalLess.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: [],
+      proposedAction: 'escalate_human',
+      outcome: 'escalated',
+    });
+    expect((await signalLess.service.mine()).created).toHaveLength(0);
   });
   it('does not learn inapplicable archive actions from manual-archive history', async () => {
     const auto = makePolicy({
@@ -942,6 +951,36 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(next.created[0]!.evidenceEpisodeIds).not.toContain(
       tighten.evidenceEpisodeIds[0],
     );
+    const multi = harnessWith([
+      makePolicy({
+        id: 'p1',
+        eventKinds: ['turn_completed'],
+        prSignals: undefined,
+        allowedActions: ['escalate_human'],
+        allowedPlaybooks: [],
+      }),
+      makePolicy({
+        id: 'p2',
+        eventKinds: ['turn_completed'],
+        prSignals: undefined,
+        allowedActions: ['defer'],
+        allowedPlaybooks: [],
+      }),
+    ]);
+    multi.addEpisodes(2, {
+      ...dismissTurn,
+      proposedAction: 'escalate_human',
+      humanAction: 'reject',
+      outcome: 'escalated',
+      policyIds: ['p1', 'p2'],
+    });
+    const [multiTighten] = (await multi.service.mine()).created;
+    expect(multiTighten!.targetPolicyId).toBe('p1');
+    multi.service.decide(multiTighten!.id, {
+      choice: 'accept',
+      settingsRevision: multi.state.revision,
+    });
+    expect((await multi.service.mine()).created).toHaveLength(0);
   });
   it('keeps adopted experience idempotent and reevaluates after new or deleted evidence', async () => {
     const h = createHarness();

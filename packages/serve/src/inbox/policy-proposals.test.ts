@@ -645,6 +645,18 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     expect(second.created).toHaveLength(0);
     expect(second.skippedExisting).toBe(1);
   });
+  it('does not regenerate a dismissed proposal on the next mine', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, dismissTurn);
+    const [proposal] = (await h.service.mine()).created;
+    h.service.decide(proposal!.id, {
+      choice: 'dismiss',
+      settingsRevision: h.state.revision,
+    });
+    const next = await h.service.mine();
+    expect(next.created).toHaveLength(0);
+    expect(next.skippedExisting).toBe(1);
+  });
 });
 describe('Edited acceptance replay', () => {
   it('replays the edited candidate policy and persists its report', async () => {
@@ -766,6 +778,29 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
     ).toThrowError(expect.objectContaining({ status: 403 }));
     expect(h.service.get(proposal!.id).status).toBe('pending');
     expect(h.state.revision).toBe(10);
+  });
+  it('rejects wildcard drafts that disable signal-specific policy actions', () => {
+    const pci = makePolicy({
+      id: 'p-ci',
+      prSignals: ['failingCi'],
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const wildcard = makePolicy({
+      id: 'p-wild',
+      prSignals: undefined,
+      allowedActions: ['escalate_human'],
+      allowedPlaybooks: [],
+    });
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'create_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: wildcard,
+        currentSettings: makeSettings({ policies: [pci] }),
+        isWorkspaceVisible: () => true,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
   });
   it('rejects workspace/mode/action/tighten escalations with 403 and permits valid automatic & create_session grants', () => {
     const visible = (ws: string) => ws === 'ws-a' || ws === 'ws-b';
