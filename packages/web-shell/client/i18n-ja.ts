@@ -36,6 +36,7 @@ import { SESSION_STACK_MESSAGES_JA } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_JA } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_JA } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_JA } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
@@ -62,6 +63,7 @@ import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messag
 import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
@@ -1571,6 +1573,9 @@ ${v.url}`
   'restartRecovery.inFlight': 'プロセスが中断されました',
   'restartRecovery.daemonShutdown': 'デーモンを再起動しました',
   'restartRecovery.interrupted': '中断',
+  'restartRecovery.workspaceRemoved': 'ワークスペースが削除されました',
+  'restartRecovery.trustReconfigured':
+    'ワークスペースの信頼設定が変更されました',
   'restartRecovery.cancellationNeedsConversation':
     'このキャンセルを確認するには、会話を開いてください。',
   'restartRecovery.notContinuable': 'このタスクは復旧待ちではなくなりました。',
@@ -5479,6 +5484,13 @@ ${v?.facts ?? ''}`,
     'メッセージを送信してセッションを開始し、ここでステータスを追跡します。',
   'changeOverview.emptyUncommitted':
     'ワークスペースのファイルを編集した後は、更新して未コミットの変更を確認してください。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'ターン',
+        'changes.unifiedDescription':
+          'ターンの差分、未コミットの変更、PR を表示します。',
+      }),
   'sessionsOverview.loadFailed': 'セッションの読み込みに失敗しました',
   'sessionsOverview.loading': 'セッションを読み込み中…',
   'sessionsOverview.noData': '一致するセッションがありません',
@@ -6282,6 +6294,7 @@ ${v?.facts ?? ''}`,
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_JA),
   ...WORKSPACE_PAGINATION_MESSAGES_JA,
+  ...WORKING_FOLD_MESSAGES_JA,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_JA,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
@@ -6308,6 +6321,7 @@ ${v?.facts ?? ''}`,
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,
+  ...TEAM_PANEL_MESSAGES_JA,
   ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,

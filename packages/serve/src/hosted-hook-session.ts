@@ -65,6 +65,7 @@ import {
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
+  isBrokerContention,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -573,6 +574,7 @@ export function parseHostedHookPin(value: unknown): ManagedHookCatalogPin {
 export class HostedHookSession {
   readonly broker: HostedWorkspaceBroker;
   private ownsBroker: boolean;
+  private detachDrainOwed = false;
   private acquired = false;
   private acquiring?: Promise<void>;
   private readonly aggregator = new HookAggregator();
@@ -903,6 +905,24 @@ export class HostedHookSession {
     return isHostedConfigScopedOwner(this.broker.runtimeSessionId);
   }
 
+  recordBackgroundShell(runtimeSessionId: string): void {
+    if (
+      this.ownsBroker &&
+      this.deterministicOwner &&
+      this.broker.runtimeSessionId === runtimeSessionId
+    )
+      this.detachDrainOwed = true;
+  }
+
+  get claimedDetachOwner(): string | undefined {
+    return this.ownsBroker &&
+      this.deterministicOwner &&
+      this.mountHeld &&
+      this.broker.mountClaim() !== undefined
+      ? this.broker.runtimeSessionId
+      : undefined;
+  }
+
   delegateBrokerToMcp(): void {
     if (this.mountWorkUnproven()) throw new HostedHookRecoveryRequiredError();
     this.ownsBroker = false;
@@ -1027,9 +1047,13 @@ export class HostedHookSession {
    * not be tombstoned by an unrelated fence's reconciliation. A child whose
    * own occurrence marker is pending is reached through the marker's fan-out
    * rather than polled again here. Poll only: a fenced occurrence is never
-   * re-dispatched.
+   * re-dispatched. With `cancelDeadline` the same records are cancelled, and
+   * observed until then.
    */
-  async reconcileUnsettled(signal?: AbortSignal): Promise<void> {
+  async reconcileUnsettled(
+    signal?: AbortSignal,
+    cancelDeadline?: number,
+  ): Promise<void> {
     const pending = this.pendingRecords();
     const markers = new Set(
       pending
@@ -1039,7 +1063,14 @@ export class HostedHookSession {
     for (const record of pending) {
       if (record.hookId !== '__plan__' && markers.has(record.occurrenceId))
         continue;
-      await waitForTurn(this.status(record.hookExecutionId), signal);
+      await waitForTurn(
+        this.status(
+          record.hookExecutionId,
+          cancelDeadline !== undefined,
+          cancelDeadline,
+        ),
+        signal,
+      );
     }
   }
 
@@ -1966,8 +1997,10 @@ export class HostedHookSession {
             };
           }
           try {
-            response = await broker!.hookControl(operation);
-          } catch {
+            response = await broker!.hookControl(operation, executionSignal);
+          } catch (cause) {
+            if (executionSignal.aborted && isBrokerContention(cause))
+              return cancelBeforeDispatch();
             response = await this.lookup(record);
           }
         }
@@ -2141,8 +2174,17 @@ export class HostedHookSession {
     record: HookExecution,
     cancel = false,
   ): Promise<ManagedHookOperationView> {
+    // Only a Prompt Hook has no Runtime. It ran inside the Harness that wrote
+    // this record; once another one owns the Session, its result can never be
+    // saved, so a cancellation may settle it.
     if (record.run.runtime === null)
-      return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
+      return cancel
+        ? {
+            operationId: record.hookExecutionId,
+            state: 'settled',
+            result: cancelledResult(),
+          }
+        : { operationId: record.hookExecutionId, state: 'outcome_unknown' };
     let broker =
       record.runtimeSessionId === this.broker.runtimeSessionId
         ? this.broker
@@ -2342,8 +2384,9 @@ export class HostedHookSession {
       await this.settleExecution(record, response.result);
     else if (!this.pending.has(id) && response.state !== 'running') {
       const unavailable = executionUnavailable(response);
+      // The cancelled dispatch can settle as never started during the lookup.
       await this.commit('hook_execution', id, (latest) =>
-        latest.resultRef
+        latest.resultRef || latest.run.execution === 'not_started_proven'
           ? latest
           : {
               ...latest,
@@ -2572,7 +2615,9 @@ export class HostedHookSession {
     }
   }
 
-  async close(opts: { terminal?: boolean } = {}): Promise<void> {
+  async close(
+    opts: { terminal?: boolean; detach?: boolean } = {},
+  ): Promise<void> {
     // A detach keeps the deterministic owner re-acquirable (R13-1).
     // Public close/delete opt into terminal release after lifecycle effects;
     // applying it to a detach would fence every later same-revision load.
@@ -2611,9 +2656,12 @@ export class HostedHookSession {
     // arm off the transient mount hold alone would orphan the owner on every
     // load -> detach -> reload -> delete cycle. broker.release() resolves stored
     // rows and needs no prior acquisition.
+    const drainForDetach = opts.detach === true && this.detachDrainOwed;
     if (
       this.ownsBroker &&
-      (this.mountHeld || (terminal && this.deterministicOwner))
+      (this.mountHeld ||
+        drainForDetach ||
+        (terminal && this.deterministicOwner))
     ) {
       if (!terminal && this.deterministicOwner) {
         // R13-1: a detach hands the mount back but keeps the deterministic
@@ -2624,17 +2672,22 @@ export class HostedHookSession {
         // mount is the scarce shared resource; releasing it lets other
         // Sessions acquire while this owner's row stays re-acquirable.
         const claim = this.broker.mountClaim();
+        if (drainForDetach && claim === undefined)
+          throw new HostedHookRecoveryRequiredError();
         if (claim !== undefined) {
+          let operation = drainForDetach
+            ? 'background drain'
+            : 'mount handback';
           try {
+            if (drainForDetach) await this.broker.drain(claim);
+            operation = 'mount handback';
             await this.broker.releaseMount(claim);
           } catch (cause) {
-            // The handback sweeps nothing, so live or unproven work refuses
-            // it (R14-2). Name that condition the way the terminal arm names
-            // its hold fence: the Session stays attached and retryable rather
-            // than letting a bare Broker rejection escape as a close failure.
-            if (!fencedMountHandback(cause)) throw cause;
+            // Keep the Session attached and retryable until the Broker confirms
+            // the drain and handback, including when a response is lost.
+            if (!drainForDetach && !fencedMountHandback(cause)) throw cause;
             writeStderrLineSafe(
-              `qwen serve: Hook owner mount handback held by unfinished work: ${
+              `qwen serve: Hook owner ${operation} could not be confirmed: ${
                 this.broker.runtimeSessionId
               } ${
                 cause instanceof HostedWorkspaceBrokerRejection
@@ -2645,6 +2698,7 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           }
         }
+        if (drainForDetach) this.detachDrainOwed = false;
         this.acquired = false;
         return;
       }

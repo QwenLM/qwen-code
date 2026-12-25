@@ -32,6 +32,7 @@ import {
 import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
+import { MCP_SERVER_COMMAND_NAME } from '../config/mcp-server-config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
@@ -1886,7 +1887,7 @@ export function populateMcpServerCommand(
     }
     result = {
       ...result,
-      mcp: {
+      [MCP_SERVER_COMMAND_NAME]: {
         command: args[0],
         args: args.slice(1),
         cwd,

@@ -494,6 +494,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/working-fold-messages.ts',
+      './client/components/sidebar/working-fold-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/background-status-messages.ts',
       './client/components/background-status-messages.transcript-stub.ts',
     ],
@@ -628,6 +632,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/workflow/goal-stages-messages.ts',
       './client/components/workflow/goal-stages-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/team-messages.ts',
+      './client/components/team/team-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/TeamOpenActions.tsx',
+      './client/components/team/TeamOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',

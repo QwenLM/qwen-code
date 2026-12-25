@@ -32,6 +32,7 @@ import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_RU } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
@@ -59,6 +60,7 @@ import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observab
 import { NEW_SESSION_POLICY_MESSAGES_RU } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_RU } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_RU } from './components/team/team-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -114,6 +116,7 @@ export const RU: Messages = {
     ? {}
     : BACKGROUND_STATUS_MESSAGES_RU),
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
+  ...WORKING_FOLD_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...DAEMON_CLEANUP_MESSAGES_RU,
@@ -141,6 +144,7 @@ export const RU: Messages = {
   ...NEW_SESSION_POLICY_MESSAGES_RU,
   ...PORTABLE_SESSION_MESSAGES_RU,
   ...GOAL_STAGES_MESSAGES_RU,
+  ...TEAM_PANEL_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
