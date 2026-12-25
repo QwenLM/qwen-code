@@ -340,6 +340,51 @@ function maskForBraceScan(source: string): string {
   return out;
 }
 
+function flattenTypeBraces(text: string): string {
+  let out = text;
+  for (let n = 0; n < 4; n++) {
+    const next = out.replace(/\{[^{}]*\}/g, '()');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function isFunctionHeadWithTypedParams(before: string): boolean {
+  // A parameter or return type can carry brace groups (`a: { b: number }`)
+  // that the plain `[^{};]*` function-head pattern cannot cross; match the
+  // parameter list by paren depth instead.
+  let from = 0;
+  for (;;) {
+    const fnIdx = before.indexOf('function', from);
+    if (fnIdx < 0) return false;
+    from = fnIdx + 8;
+    if (fnIdx > 0 && /[\w$.#]/.test(before[fnIdx - 1]!)) continue;
+    if (from < before.length && /[\w$]/.test(before[from]!)) continue;
+    const open = before.indexOf('(', from);
+    if (open < 0 || /[{};]/.test(before.slice(from, open))) continue;
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < before.length; i++) {
+      const c = before[i]!;
+      if (c === '(') depth++;
+      else if (c === ')') {
+        depth--;
+        if (depth === 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    if (close < 0) continue;
+    let tail = before.slice(close + 1);
+    if (/^\s*:/.test(tail)) {
+      tail = ':' + flattenTypeBraces(tail.replace(/^\s*:/, ''));
+    }
+    if (/^\s*(?::[^{};]*)?\s*$/.test(tail)) return true;
+  }
+}
+
 function looksLikeFunctionBrace(
   masked: string,
   braceIndex: number,
@@ -347,7 +392,12 @@ function looksLikeFunctionBrace(
 ): boolean {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
   if (/=>\s*$/.test(before)) return true;
-  if (/\bfunction\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) return true;
+  if (/(?:^|[^\w$.#])function\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) {
+    return true;
+  }
+  if (/\bfunction\b/.test(before) && isFunctionHeadWithTypedParams(before)) {
+    return true;
+  }
   if (/\bstatic\s*$/.test(before)) return true;
   if (
     !/(?:^|[;{},\n])\s*(?:@[A-Za-z_$][\w$]*(?:\([^()]*\))?\s*)*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\]|(?=\())\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
@@ -375,9 +425,15 @@ function frameKindBeforeBrace(
   parentKind: string,
 ): string {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
+  // A class header longer than the narrow window still names the body.
+  let classBefore = before;
+  if (!/\bclass\b/.test(classBefore) && braceIndex > 400) {
+    const wide = masked.slice(Math.max(0, braceIndex - 2048), braceIndex - 400);
+    if (/\bclass\b/.test(wide)) classBefore = wide + before;
+  }
   // Braces inside generic constraints or heritage call arguments must not
   // hide the class keyword from the body classification.
-  let flat = before.replace(/=>/g, '= ');
+  let flat = classBefore.replace(/=>/g, '= ');
   for (let n = 0; n < 4; n++) {
     const next = flat
       .replace(/<[^<>]*(?:<[^<>]*>[^<>]*)*>/g, '')
@@ -386,8 +442,14 @@ function frameKindBeforeBrace(
     flat = next;
   }
   if (/\bclass\b[^{};]*$/.test(flat)) return 'class';
-  // Unquoted `case` labels open bare blocks, not object literals.
-  if (/(?:^|[;{}\n])\s*case\b[^{};]*:\s*$/.test(before)) return 'other';
+  // Unquoted `case` labels open bare blocks, not object literals; `case` is
+  // also a legal object property name, so object bodies are excluded.
+  if (
+    parentKind !== 'object' &&
+    /(?:^|[;{}\n])\s*case\b[^{};]*:\s*$/.test(before)
+  ) {
+    return 'other';
+  }
   // A statement label (`loop: {`, `default: {`, `if (x) loop: {`) opens a
   // bare block; `default:` is only a label outside an object body, where it
   // is a property.
