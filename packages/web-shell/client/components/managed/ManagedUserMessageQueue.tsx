@@ -70,6 +70,18 @@ export function ManagedUserMessageQueue({
           .map((block) => block.text ?? '')
           .join('\n');
         const parsedMessage = parseReplyQuotesFromMessage(messageText);
+        const attachmentNames = message.input.flatMap((block) =>
+          block.type !== 'text' && block.resource
+            ? [
+                decodeURIComponent(
+                  block.resource.uri.slice('managed-input:///'.length),
+                ),
+              ]
+            : [],
+        );
+        const previewLines = [parsedMessage.body, ...attachmentNames].filter(
+          Boolean,
+        );
         return (
           <div
             key={message.id}
@@ -93,19 +105,7 @@ export function ManagedUserMessageQueue({
                     {formatReplyQuotePreview(quote.text)}
                   </div>
                 ))}
-                {parsedMessage.body ||
-                  message.input
-                    .filter((block) => block.type !== 'text')
-                    .map((block) =>
-                      block.resource
-                        ? decodeURIComponent(
-                            block.resource.uri.slice(
-                              'managed-input:///'.length,
-                            ),
-                          )
-                        : '',
-                    )
-                    .join('\n')}
+                {previewLines.join('\n')}
               </div>
             )}
             {message.state === 'recovery_blocked' && message.turnId && (

@@ -1,6 +1,11 @@
 import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
+import type { WebShellComposerTag } from '../../customization';
 import type { ManagedInputBlock } from './managed-agent-provider';
 import type { EditorHandle } from '../../hooks/useComposerCore';
+import {
+  isSameReplyQuote,
+  parseReplyQuotesFromMessage,
+} from '../../utils/reply-quote';
 
 const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const TEXT_EXTENSIONS = new Set([
@@ -205,38 +210,87 @@ export function managedInputText(input: readonly ManagedInputBlock[]): string {
     .join('\n');
 }
 
+export function restoreManagedDraftText(
+  editor: EditorHandle | null,
+  rawText: string,
+  draftText: string,
+): boolean {
+  if (!editor) return false;
+  if (editor.getText() === draftText) {
+    const parsed = parseReplyQuotesFromMessage(rawText);
+    if (parsed.quotes.length > 0) {
+      const currentQuotes = editor.getReplyQuotes?.() ?? [];
+      const missingQuotes = parsed.quotes.filter(
+        (quote) =>
+          !currentQuotes.some((existing) => isSameReplyQuote(existing, quote)),
+      );
+      if (missingQuotes.length > 0) {
+        if (editor.restoreReplyQuotes) {
+          editor.restoreReplyQuotes(missingQuotes);
+        } else {
+          editor.setText(rawText);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  editor.setText(rawText);
+  return true;
+}
+
+export function restoreManagedDraftTags(
+  editor: EditorHandle | null,
+  draftTags?: readonly WebShellComposerTag[],
+  draftInlineTags?: readonly WebShellComposerTag[],
+): void {
+  if (!editor) return;
+  const existing = new Set((editor.getTags?.() ?? []).map((tag) => tag.id));
+  const missingTopTags =
+    draftTags?.filter((tag) => !existing.has(tag.id)) ?? [];
+  if (missingTopTags.length > 0) editor.addTags(missingTopTags);
+  if (draftInlineTags?.length) editor.restoreInlineTags?.(draftInlineTags);
+}
+
 export function restoreManagedAttachments(
   editor: EditorHandle | null,
   input?: readonly ManagedInputBlock[],
 ): void {
-  if (
-    !editor ||
-    !input?.some(
-      (block) => block.type === 'input_image' || block.type === 'input_file',
-    ) ||
-    editor.hasAttachments()
-  )
-    return;
-  editor.restoreImages(
-    input.flatMap((block) =>
-      block.type === 'input_image'
-        ? [
-            {
-              data: block.data,
-              media_type:
-                block.mime_type === 'image/jpg'
-                  ? 'image/jpeg'
-                  : block.mime_type,
-            },
-          ]
-        : [],
-    ),
-  );
-  editor.restoreFiles(
-    input.flatMap((block) =>
-      block.type === 'input_file'
-        ? [{ name: block.name, media_type: block.mime_type, text: block.text }]
-        : [],
-    ),
-  );
+  const images = input
+    ? input.flatMap((block) =>
+        block.type === 'input_image'
+          ? [
+              {
+                data: block.data,
+                media_type:
+                  block.mime_type === 'image/jpg'
+                    ? 'image/jpeg'
+                    : block.mime_type,
+              },
+            ]
+          : [],
+      )
+    : [];
+  const files = input
+    ? input.flatMap((block) =>
+        block.type === 'input_file'
+          ? [
+              {
+                name: block.name,
+                media_type: block.mime_type,
+                text: block.text,
+              },
+            ]
+          : [],
+      )
+    : [];
+  if (!editor || (images.length === 0 && files.length === 0)) return;
+  const hasExistingImages = editor.getImages
+    ? editor.getImages().length > 0
+    : editor.hasAttachments();
+  const hasExistingFiles = editor.getFiles
+    ? editor.getFiles().length > 0
+    : editor.hasAttachments();
+  if (images.length > 0 && !hasExistingImages) editor.restoreImages(images);
+  if (files.length > 0 && !hasExistingFiles) editor.restoreFiles(files);
 }

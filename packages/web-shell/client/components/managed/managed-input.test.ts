@@ -3,8 +3,38 @@ import {
   encodeManagedInput,
   isManagedInput,
   restoreManagedAttachments,
+  restoreManagedDraftTags,
+  restoreManagedDraftText,
 } from './managed-input';
 import type { EditorHandle } from '../../hooks/useComposerCore';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
+
+function createEditor(overrides: Partial<EditorHandle> = {}): EditorHandle {
+  return {
+    clearText: vi.fn(),
+    focus: vi.fn(),
+    getText: vi.fn(() => ''),
+    hasAttachments: vi.fn(() => false),
+    hasInput: vi.fn(() => false),
+    isShellMode: vi.fn(() => false),
+    editShellCommand: vi.fn(),
+    retryLast: vi.fn(),
+    restoreImages: vi.fn(),
+    restoreFiles: vi.fn(),
+    retainDraftDuringSessionCreation: (operation) => operation(vi.fn()),
+    insertText: vi.fn(),
+    setText: vi.fn(),
+    saveCurrentDraftToHistory: vi.fn(),
+    addTags: vi.fn(),
+    removeTag: vi.fn(),
+    clear: vi.fn(),
+    submit: vi.fn(),
+    ...overrides,
+  };
+}
 
 describe('Managed composer input snapshots', () => {
   it.each([
@@ -29,26 +59,7 @@ describe('Managed composer input snapshots', () => {
   );
 
   it('restores a JPEG alias with its canonical display MIME', () => {
-    const editor: EditorHandle = {
-      clearText: vi.fn(),
-      focus: vi.fn(),
-      getText: vi.fn(() => ''),
-      hasAttachments: vi.fn(() => false),
-      hasInput: vi.fn(() => false),
-      isShellMode: vi.fn(() => false),
-      editShellCommand: vi.fn(),
-      retryLast: vi.fn(),
-      restoreImages: vi.fn(),
-      restoreFiles: vi.fn(),
-      retainDraftDuringSessionCreation: (operation) => operation(vi.fn()),
-      insertText: vi.fn(),
-      setText: vi.fn(),
-      saveCurrentDraftToHistory: vi.fn(),
-      addTags: vi.fn(),
-      removeTag: vi.fn(),
-      clear: vi.fn(),
-      submit: vi.fn(),
-    };
+    const editor = createEditor();
     const data = btoa('\xff\xd8\xff');
     restoreManagedAttachments(editor, [
       { type: 'input_image', mime_type: 'image/jpg', data },
@@ -56,6 +67,110 @@ describe('Managed composer input snapshots', () => {
     expect(editor.restoreImages).toHaveBeenCalledWith([
       { data, media_type: 'image/jpeg' },
     ]);
+  });
+
+  it('restores files and images independently even when quote chips report attachments', () => {
+    const editor = createEditor({
+      hasAttachments: vi.fn(() => true),
+      getImages: vi.fn(() => []),
+      getFiles: vi.fn(() => []),
+    });
+    const data = btoa('\x89PNG\r\n\x1a\n');
+    restoreManagedAttachments(editor, [
+      { type: 'input_image', mime_type: 'image/png', data },
+      {
+        type: 'input_file',
+        name: 'notes.md',
+        mime_type: 'text/markdown',
+        text: 'pinned',
+      },
+    ]);
+    expect(editor.restoreImages).toHaveBeenCalledWith([
+      { data, media_type: 'image/png' },
+    ]);
+    expect(editor.restoreFiles).toHaveBeenCalledWith([
+      { name: 'notes.md', media_type: 'text/markdown', text: 'pinned' },
+    ]);
+  });
+
+  it('restores only the missing attachment kind', () => {
+    const editor = createEditor({
+      hasAttachments: vi.fn(() => true),
+      getImages: vi.fn(() => [{ data: 'cG5n', media_type: 'image/png' }]),
+      getFiles: vi.fn(() => []),
+    });
+    restoreManagedAttachments(editor, [
+      { type: 'input_image', mime_type: 'image/png', data: 'cG5n' },
+      {
+        type: 'input_file',
+        name: 'notes.md',
+        mime_type: 'text/markdown',
+        text: 'pinned',
+      },
+    ]);
+    expect(editor.restoreImages).not.toHaveBeenCalled();
+    expect(editor.restoreFiles).toHaveBeenCalledWith([
+      { name: 'notes.md', media_type: 'text/markdown', text: 'pinned' },
+    ]);
+  });
+
+  it('skips replacing an intact managed draft so inline file tags survive failures', () => {
+    const intact = createEditor({
+      getText: vi.fn(() => '@report.bin Explain'),
+    });
+    restoreManagedDraftText(
+      intact,
+      'expanded quote prompt',
+      '@report.bin Explain',
+    );
+    expect(intact.setText).not.toHaveBeenCalled();
+
+    const missing = createEditor({ getText: vi.fn(() => '') });
+    restoreManagedDraftText(missing, 'expanded quote prompt', '@report.bin');
+    expect(missing.setText).toHaveBeenCalledWith('expanded quote prompt');
+  });
+
+  it('restores missing quote chips without replacing an intact managed draft', () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-managed-failure',
+      text: 'Quoted managed excerpt',
+    })!;
+    const editor = createEditor({
+      getText: vi.fn(() => 'Why?'),
+      getReplyQuotes: vi.fn(() => []),
+      restoreReplyQuotes: vi.fn(),
+    });
+    expect(
+      restoreManagedDraftText(
+        editor,
+        expandPromptWithReplyQuotes([quote], 'Why?'),
+        'Why?',
+      ),
+    ).toBe(false);
+    expect(editor.setText).not.toHaveBeenCalled();
+    expect(editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
+  });
+
+  it('restores missing managed draft tags when a failed draft needed full replacement', () => {
+    const editor = createEditor({
+      getTags: vi.fn(() => [
+        { id: 'existing', value: 'existing', serialized: '@existing' },
+      ]),
+      restoreInlineTags: vi.fn(),
+    });
+    const topTag = { id: 'missing', value: 'missing', serialized: '@missing' };
+    const inlineTag = {
+      id: 'file:@report.bin',
+      value: 'report.bin',
+      serialized: '@report.bin',
+    };
+    restoreManagedDraftTags(
+      editor,
+      [{ id: 'existing', value: 'existing', serialized: '@existing' }, topTag],
+      [inlineTag],
+    );
+    expect(editor.addTags).toHaveBeenCalledWith([topTag]);
+    expect(editor.restoreInlineTags).toHaveBeenCalledWith([inlineTag]);
   });
 
   it.each([

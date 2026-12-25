@@ -27,6 +27,7 @@ import {
   parseStoredReplyQuotes,
   type ReplyQuote,
 } from '../../utils/reply-quote';
+import { SLASH_COMMAND_PATTERN } from '../../utils/slash-command-action';
 
 const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
 const REPLY_QUOTE_DRAFT_SUFFIX = ':reply-quotes';
@@ -114,6 +115,7 @@ export type BuildSubmittedPromptResult =
       exceeded: false;
       promptText: string;
       inputAnnotations: DaemonInputAnnotation[];
+      quotesExpanded: boolean;
     };
 
 export function buildSubmittedPromptAndAnnotations({
@@ -131,7 +133,7 @@ export function buildSubmittedPromptAndAnnotations({
   const basePromptText =
     isShellMode && basePrompt ? `!${basePrompt}` : basePrompt;
   const isSlashCommand =
-    !isShellMode && basePromptText.trimStart().startsWith('/');
+    !isShellMode && SLASH_COMMAND_PATTERN.test(basePromptText.trimStart());
   const usesQuotes = activeReplyQuotes.length > 0 && !isSlashCommand;
   const promptText = usesQuotes
     ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
@@ -187,7 +189,12 @@ export function buildSubmittedPromptAndAnnotations({
       : baseAnnotations;
   inputAnnotations.sort((left, right) => left.start - right.start);
 
-  return { exceeded: false, promptText, inputAnnotations };
+  return {
+    exceeded: false,
+    promptText,
+    inputAnnotations,
+    quotesExpanded: usesQuotes,
+  };
 }
 
 interface UseComposerReplyQuotesOptions {
@@ -200,6 +207,7 @@ interface UseComposerReplyQuotesOptions {
   emitNotice: (tone: 'warning' | 'error', message: string) => void;
   publishDraftContentRef: MutableRefObject<() => void>;
   markDraftEdited: (storageKey: string | undefined) => void;
+  isDraftPersistencePaused?: () => boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
@@ -213,6 +221,7 @@ export function useComposerReplyQuotes({
   emitNotice,
   publishDraftContentRef,
   markDraftEdited,
+  isDraftPersistencePaused,
   t,
 }: UseComposerReplyQuotesOptions) {
   const [replyQuotes, setReplyQuotesState] = useState<ReplyQuote[]>(() =>
@@ -239,12 +248,24 @@ export function useComposerReplyQuotes({
         replyQuotesRevisionRef.current += 1;
       }
       replyQuotesRef.current = next;
-      saveReplyQuoteDraft(key, next);
+      if (!isDraftPersistencePaused?.()) saveReplyQuoteDraft(key, next);
       setReplyQuotesState(next);
       publishDraftContentRef.current();
     },
-    [draftIdentityRef, markDraftEdited, publishDraftContentRef],
+    [
+      draftIdentityRef,
+      isDraftPersistencePaused,
+      markDraftEdited,
+      publishDraftContentRef,
+    ],
   );
+
+  const persistReplyQuotes = useCallback(() => {
+    saveReplyQuoteDraft(
+      draftIdentityRef.current.storageKey,
+      replyQuotesRef.current,
+    );
+  }, [draftIdentityRef]);
 
   const replaceReplyQuotes = useCallback(
     (quotes: readonly ReplyQuote[]) => {
@@ -255,10 +276,12 @@ export function useComposerReplyQuotes({
         replyQuotesRevisionRef.current += 1;
       }
       replyQuotesRef.current = next;
-      saveReplyQuoteDraft(draftIdentityRef.current.storageKey, next);
+      if (!isDraftPersistencePaused?.()) {
+        saveReplyQuoteDraft(draftIdentityRef.current.storageKey, next);
+      }
       setReplyQuotesState(next);
     },
-    [draftIdentityRef],
+    [draftIdentityRef, isDraftPersistencePaused],
   );
 
   const decodeHistory = useCallback(
@@ -472,6 +495,7 @@ export function useComposerReplyQuotes({
       replyQuotesRef,
       replyQuotesRevisionRef,
       replaceReplyQuotes,
+      persistReplyQuotes,
       addReplyQuote,
       restoreReplyQuotes,
       removeReplyQuote,
@@ -497,6 +521,7 @@ export function useComposerReplyQuotes({
       encodeHistory,
       getReplyQuotes,
       hasActiveQuotes,
+      persistReplyQuotes,
       prepareRestore,
       removeReplyQuote,
       replaceReplyQuotes,

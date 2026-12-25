@@ -39,6 +39,7 @@ import { ManagedConversationSearch } from './ManagedConversationSearch';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
 import { useWebShellCustomization } from '../../customization';
+import type { WebShellComposerTag } from '../../customization';
 import { ChatContextHeader } from '../ChatContextHeader';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
 import type {
@@ -184,6 +185,8 @@ import {
   encodeManagedInput,
   isManagedInput,
   restoreManagedAttachments,
+  restoreManagedDraftTags,
+  restoreManagedDraftText,
 } from './managed-input';
 import {
   readManagedPending,
@@ -242,6 +245,8 @@ interface PendingPrompt {
   idempotencyKey: string;
   text: string;
   draftText?: string;
+  draftTags?: readonly WebShellComposerTag[];
+  draftInlineTags?: readonly WebShellComposerTag[];
   queued?: boolean;
   sessionId?: string;
   // Captured at submit time: the owner can be absent from the filtered or
@@ -305,6 +310,13 @@ function readPending(
     if (
       pending['workspaceId'] !== undefined &&
       typeof pending['workspaceId'] !== 'string'
+    )
+      return undefined;
+    if (
+      (pending['draftTags'] !== undefined &&
+        !Array.isArray(pending['draftTags'])) ||
+      (pending['draftInlineTags'] !== undefined &&
+        !Array.isArray(pending['draftInlineTags']))
     )
       return undefined;
     return value as PendingPrompt;
@@ -2451,6 +2463,7 @@ function ManagedSessionsContent({
         setBusy(false);
       }
       if (abort.signal.aborted || selection.current !== sessionId) return;
+      const draftInlineTags = composerRef.current?.getInlineTags?.() ?? [];
       attempt = {
         idempotencyKey: managedRequestId(),
         queued:
@@ -2461,6 +2474,12 @@ function ManagedSessionsContent({
             !!userMessages.snapshot?.paused),
         text: submittedText,
         draftText: composerRef.current?.getText(),
+        ...(metadata?.draftTags?.length
+          ? { draftTags: [...metadata.draftTags] }
+          : {}),
+        ...(draftInlineTags.length > 0
+          ? { draftInlineTags: [...draftInlineTags] }
+          : {}),
         sessionId,
         workspaceId: summary?.workspace?.workspaceId,
         ...(input.some(
@@ -2625,11 +2644,17 @@ function ManagedSessionsContent({
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
         if (selection.current === selectedAtSubmit && submittedFromComposer) {
-          setText(
-            attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body,
+          const draftText =
+            attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body;
+          setText(draftText);
+          const editor = composerRef.current;
+          restoreManagedDraftText(editor, attempt.text, draftText);
+          restoreManagedDraftTags(
+            editor,
+            attempt.draftTags,
+            attempt.draftInlineTags,
           );
-          composerRef.current?.setText(attempt.text);
-          restoreManagedAttachments(composerRef.current, attempt.input);
+          restoreManagedAttachments(editor, attempt.input);
         }
       }
       if (selection.current === selectedAtSubmit) {
@@ -2891,11 +2916,13 @@ function ManagedSessionsContent({
     pendingRef.current = undefined;
     setPending(undefined);
     setOptimisticMessage(undefined);
-    setText(
-      current.draftText ?? parseReplyQuotesFromMessage(current.text).body,
-    );
-    composerRef.current?.setText(current.text);
-    restoreManagedAttachments(composerRef.current, current.input);
+    const draftText =
+      current.draftText ?? parseReplyQuotesFromMessage(current.text).body;
+    setText(draftText);
+    const editor = composerRef.current;
+    restoreManagedDraftText(editor, current.text, draftText);
+    restoreManagedDraftTags(editor, current.draftTags, current.draftInlineTags);
+    restoreManagedAttachments(editor, current.input);
     composerCommit.current = undefined;
     setError(undefined);
     // A create that committed server-side before an unconfirmed failure is

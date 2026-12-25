@@ -66,6 +66,37 @@ function button(container: HTMLElement, label: string) {
   return found;
 }
 describe('ManagedUserMessageQueue', () => {
+  it('shows attachment names alongside quoted body previews', () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-queue-attachment',
+      text: 'Quoted attachment excerpt',
+    })!;
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
+    const { container } = render({
+      paused: false,
+      messages: [
+        {
+          ...snapshot.messages[0],
+          input: [
+            { type: 'text', text: rawPrompt },
+            {
+              type: 'resource',
+              resource: {
+                uri: 'managed-input:///notes.md',
+                mimeType: 'text/markdown',
+                text: 'pinned content',
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(container.textContent).toContain('Why?');
+    expect(container.textContent).toContain('Quoted attachment excerpt');
+    expect(container.textContent).toContain('notes.md');
+    expect(container.textContent).not.toContain('qwen-quote://');
+  });
+
   it('withdraws using the exact message revision', async () => {
     const { container, command } = render(snapshot);
     await act(async () => button(container, 'managed.queue.withdraw').click());

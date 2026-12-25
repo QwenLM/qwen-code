@@ -235,6 +235,20 @@ it('uses the full selection length when resolving compact cross-block matches', 
   expect(range?.toString()).toBe(text);
 });
 
+it('scores compact duplicate matches with the context after the full selection', () => {
+  const root = document.createElement('div');
+  const base = `xx${'y'.repeat(103)}`;
+  root.innerHTML = `<p>${base} suffix-one</p><p>${base} suffix-two</p>`;
+  const range = findConversationSearchRange(root, {
+    snippet: 'xx y suffix-two',
+    matchStart: 0,
+    matchEnd: 4,
+    matchLength: base.length,
+  });
+  expect(range?.toString()).toBe(base);
+  expect(range?.startContainer.parentElement).toBe(root.children[1]);
+});
+
 it('keeps suffix scoring aligned across collapsed whitespace for long selections', () => {
   const root = document.createElement('div');
   const rendered = Array.from(
