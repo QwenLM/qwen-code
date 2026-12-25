@@ -5419,6 +5419,21 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       );
     });
 
+    it('stops after three truncated structured_output rejections', async () => {
+      const rejection =
+        'Your previous response was truncated due to max_tokens limit, which produced incomplete structured_output arguments.';
+      const { dispatch } = dispatchWith([
+        { success: false, error: rejection },
+        { success: false, error: rejection },
+        { success: false, error: rejection },
+      ]);
+      await expect(
+        dispatch('extract', { schema: { type: 'object' } }),
+      ).rejects.toThrow(
+        `subagent stopped after 3 failed structured_output submissions without a valid result. Last error: ${rejection}`,
+      );
+    });
+
     it('counts a reported success without an observed call as a failed submission', async () => {
       const { dispatch } = dispatchWith([{ success: true, paired: false }]);
       await expect(

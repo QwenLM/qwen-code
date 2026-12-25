@@ -21,6 +21,7 @@ import {
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
   VALIDATION_RETRY_LOOP_THRESHOLD,
 } from './retry-loop-directives.js';
+import { getStructuredOutputRejection } from './structured-output-truncation.js';
 export {
   INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
@@ -3729,19 +3730,31 @@ export class CoreToolScheduler {
             };
           }
 
-          // Reject file-modifying calls whose arguments arrived incomplete, to
-          // prevent writing partial content even when repair made the params
-          // schema-valid. Keyed on the fact rather than on the diagnosis: a
+          // Reject file-modifying calls and structured_output submissions
+          // whose arguments arrived incomplete, even when repair made the
+          // params schema-valid. For structured_output this keeps a repaired,
+          // truncated payload from being captured as the workflow agent's
+          // final result. Keyed on the fact rather than on the diagnosis: a
           // correct "this was not a max_tokens cut" verdict must withdraw the
-          // misleading note without disarming this guard (#12970).
+          // misleading note without disarming this guard (#12970, #22336).
+          const structuredOutputRejection =
+            getStructuredOutputRejection(reqInfo);
           if (
-            (reqInfo.wasOutputTruncated || reqInfo.hadIncompleteArguments) &&
-            toolInstance.kind === Kind.Edit
+            ((reqInfo.wasOutputTruncated || reqInfo.hadIncompleteArguments) &&
+              toolInstance.kind === Kind.Edit) ||
+            structuredOutputRejection !== undefined
           ) {
             const truncated = reqInfo.wasOutputTruncated === true;
-            const rejectionMessage = truncated
-              ? TRUNCATION_EDIT_REJECTION
-              : INCOMPLETE_ARGS_EDIT_REJECTION;
+            const rejectionMessage =
+              structuredOutputRejection?.rejectionMessage ??
+              (truncated
+                ? TRUNCATION_EDIT_REJECTION
+                : INCOMPLETE_ARGS_EDIT_REJECTION);
+            const retryLoopDirective =
+              structuredOutputRejection?.retryLoopDirective ??
+              (truncated
+                ? TRUNCATION_RETRY_LOOP_DIRECTIVE
+                : INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE);
             const count = recordBatchRetryableToolError(
               reqInfo.name,
               rejectionMessage,
@@ -3765,7 +3778,7 @@ export class CoreToolScheduler {
               truncated && budget
                 ? ` This response used ${budget.usedTokens} of the ` +
                   `${budget.limitTokens}-token output limit.` +
-                  (usageCorroboratesCut
+                  (!structuredOutputRejection && usageCorroboratesCut
                     ? ` No single response can carry the whole file — size ` +
                       `each part well under that limit.`
                     : '')
@@ -3779,11 +3792,7 @@ export class CoreToolScheduler {
             // ... re-examine the tool schema" would misdiagnose the cause.
             const truncationError = new Error(
               count >= VALIDATION_RETRY_LOOP_THRESHOLD
-                ? `${rejectionMessage}${
-                    truncated
-                      ? TRUNCATION_RETRY_LOOP_DIRECTIVE
-                      : INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE
-                  }`
+                ? `${rejectionMessage}${retryLoopDirective}`
                 : `${rejectionMessage}${budgetNote}`,
             );
             return {

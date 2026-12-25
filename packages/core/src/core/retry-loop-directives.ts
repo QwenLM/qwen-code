@@ -28,3 +28,14 @@ export const INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE =
   '\n\n⚠ RETRY LOOP DETECTED: The same incomplete file write has been rejected multiple times. ' +
   'STOP resending the entire content in a single call. Write a skeleton first and fill in the rest with ' +
   'incremental edit calls, or explain to the user why the content cannot be written safely.';
+
+/** Directive injected when a truncated structured_output call repeats. */
+export const TRUNCATION_STRUCTURED_OUTPUT_RETRY_LOOP_DIRECTIVE =
+  '\n\n⚠ RETRY LOOP DETECTED: The same truncated structured_output submission has been rejected multiple times. ' +
+  'STOP resending the same large structured result. Return a smaller or simpler valid JSON result that fits ' +
+  'within the output limit, or explain to the user why the complete result cannot fit.';
+
+/** Directive injected when an incomplete-args structured_output call repeats. */
+export const INCOMPLETE_ARGS_STRUCTURED_OUTPUT_RETRY_LOOP_DIRECTIVE =
+  '\n\n⚠ RETRY LOOP DETECTED: The same incomplete structured_output submission has been rejected multiple times. ' +
+  'STOP resending malformed arguments. Resend one complete structured_output call with the full validated JSON result.';
