@@ -91,6 +91,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     static final String STATUS_PATH = "/internal/managed-runtime/v2/status";
     static final String CANCEL_PATH = "/internal/managed-runtime/v2/cancel";
     static final String ACKNOWLEDGE_PATH = "/internal/managed-runtime/v2/acknowledge";
+    static final String FENCE_PATH = "/internal/managed-runtime/v2/fence";
     static final String V3_EXECUTE_PATH = "/internal/managed-runtime/v3/execute";
     static final String V3_STATUS_PATH = "/internal/managed-runtime/v3/status";
     static final String V3_CANCEL_PATH = "/internal/managed-runtime/v3/cancel";
@@ -1179,6 +1180,26 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return post(lease, STATUS_PATH, encoded, TOOL_RESULT_LIMIT_BYTES)
                 .thenApply(bytes -> projectClosedStatus(
                         parseToolResponse(bytes, "status"), "status"));
+    }
+
+    @Override
+    public CompletionStage<String> fence(RuntimeLease lease,
+            RuntimeSession session, Map<String, Object> reference) {
+        return post(lease, FENCE_PATH,
+                encodeToolRequest(Map.of("protocolVersion", 2, "reference", referenceIdentity(reference)),
+                        BODY_LIMIT_BYTES), BODY_LIMIT_BYTES)
+                .thenApply(bytes -> {
+                    Map<String, Object> answer = ManagedContextProtocol.parse(bytes);
+                    requireProtocol(answer, "fence");
+                    if ("unknown".equals(answer.get("state")) && answer.size() == 2) {
+                        return null;
+                    }
+                    if (!"lost".equals(answer.get("state")) || answer.size() != 3
+                            || !(answer.get("evidenceId") instanceof String evidenceId)) {
+                        throw protocol("Managed Runtime fence response is invalid.");
+                    }
+                    return BrokerValues.requireId(evidenceId, "evidenceId");
+                });
     }
 
     /** Asks the Runtime to cancel one call by its original reference. */

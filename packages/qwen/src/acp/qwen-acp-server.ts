@@ -14,20 +14,27 @@ import {
   type NewSessionResponse,
 } from '@agentclientprotocol/sdk';
 import {
+  CHANNEL_LIVENESS_META_KEY,
+  EXTERNAL_TOOL_GUARD_READY_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REQUESTED_SESSION_ID_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
 import { getSessionTranscriptPath } from '@qwen-code/core';
 import {
-  CHANNEL_LIVENESS_META_KEY,
   CHANNEL_LIVENESS_VERSION,
-  PRIVATE_PARENT_CAPABILITY_META_KEY,
-  REQUESTED_SESSION_ID_META_KEY,
-  TOOL_GUARD_READY_META_KEY,
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import { handleChannelPing } from './ext/channel-ping.js';
+import {
+  describeApprovalMode,
+  handleSessionApprovalMode,
+} from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { parseRequestedSessionId, sessionIdConflict } from './session-id.js';
@@ -44,6 +51,7 @@ export interface QwenAcpServerOptions {
 
 export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
+  private readonly reportedModes = new WeakMap<object, string>();
   private readonly startingSessionIds = new Set<string>();
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
 
@@ -68,6 +76,21 @@ export class QwenAcpServer extends AcpServer {
             close: (sessionId) => this.closeSession({ sessionId }),
           }),
       ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
+        (request) =>
+          handleSessionApprovalMode(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            config: (sessionId) =>
+              this.manager.requireSession(sessionId).requireConfig(),
+            setPlanMode: (sessionId, active) =>
+              this.manager.setPlanMode(
+                this.getCallContext(sessionId),
+                sessionId,
+                active,
+              ),
+          }),
+      ],
     ]);
   }
 
@@ -85,7 +108,7 @@ export class QwenAcpServer extends AcpServer {
       meta[CHANNEL_LIVENESS_META_KEY] = { v: CHANNEL_LIVENESS_VERSION };
     }
     if (this.options.toolGuardInstalled) {
-      meta[TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
+      meta[EXTERNAL_TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
     }
     return Object.keys(meta).length > 0
       ? { ...response, _meta: { ...response._meta, ...meta } }
@@ -125,6 +148,39 @@ export class QwenAcpServer extends AcpServer {
 
   protected override resolveNewSessionId(params: NewSessionRequest): string {
     return requestedSessionId(params) ?? super.resolveNewSessionId(params);
+  }
+
+  /**
+   * Tells the daemon about a mode the session changed by itself, such as by
+   * leaving plan. The kernel's own ACP update does not cover plan.
+   */
+  protected override onThreadEvent(
+    sessionId: string,
+    event: { kind: string; notice?: { kind: string } },
+  ): void {
+    if (
+      this.options.parentCapability === undefined ||
+      (event.notice?.kind !== 'statusChanged' &&
+        event.notice?.kind !== 'planModeChanged') ||
+      !this.manager.isLive(sessionId)
+    ) {
+      return;
+    }
+    const config = this.manager.requireSession(sessionId).requireConfig();
+    const { mode, planExecutionMode } = describeApprovalMode(config);
+    const key = `${mode}:${planExecutionMode}`;
+    if (this.reportedModes.get(config) === key) return;
+    this.reportedModes.set(config, key);
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+        v: 1,
+        sessionId,
+        currentModeId: mode,
+        ...(planExecutionMode ? { planExecutionMode } : {}),
+      })
+      .catch(() => {
+        // Advisory: the connection is gone, and the daemon with it.
+      });
   }
 
   private verifyParent(supplied: unknown): void {

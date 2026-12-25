@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
 import { selectionMessages } from './messages';
-import { selectionTag, type TableSelection } from './selection';
+import {
+  isChartEligible,
+  selectionTag,
+  type TableSelection,
+} from './selection';
 import { markdownSelection } from './markdown';
 import {
   delimitedSelection,
@@ -153,6 +157,24 @@ function data(selection: TableSelection) {
 }
 
 describe('table selection snapshot', () => {
+  it('shares chart eligibility rules across Markdown producers and actions', () => {
+    expect(
+      isChartEligible({ rowCount: 0, columns: [0, 1], filtered: true }),
+    ).toBe(false);
+    expect(
+      isChartEligible({ rowCount: 1, columns: [0, 1], filtered: false }),
+    ).toBe(false);
+    expect(
+      isChartEligible({ rowCount: 2, columns: [0], filtered: false }),
+    ).toBe(false);
+    expect(
+      isChartEligible({ rowCount: 2, columns: [0, 1], filtered: false }),
+    ).toBe(true);
+    expect(isChartEligible({ rowCount: 1, columns: [0], filtered: true })).toBe(
+      true,
+    );
+  });
+
   it('maps sorted rows to the original Markdown body and skips hidden columns and filter lists', () => {
     const rows = [
       row('X', 'hidden', '1'),
@@ -463,6 +485,31 @@ describe('table selection snapshot', () => {
     expect(east.rowCount).toBe(west.rowCount);
     expect(east.filters).toEqual(west.filters);
     expect(west.dataRevision).not.toBe(east.dataRevision);
+    const emptyRow = row('East', '8');
+    let emptyReads = 0;
+    Object.defineProperty(emptyRow.cells[0], 'text', {
+      get: () => {
+        emptyReads += 1;
+        return 'East';
+      },
+    });
+    const emptyTable = {
+      rows: [emptyRow],
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const empty = markdownSelection(
+      emptyTable,
+      [],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(empty.rowCount).toBe(0);
+    expect(empty.dataRevision).toBeUndefined();
+    expect(emptyReads).toBe(0);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {

@@ -24,6 +24,8 @@ const ERROR_KEYS: Record<string, string> = {
     'voice.error.unsupportedBrowser',
   'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.':
     'voice.error.insecureContext',
+  'Recording interrupted. Check your microphone and retry.':
+    'voice.error.captureInterrupted',
   'Voice capture timed out while starting.': 'voice.error.startTimeout',
   'Voice capture buffer limit reached while starting.':
     'voice.error.bufferLimit',

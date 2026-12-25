@@ -568,7 +568,7 @@ class SessionRecoveryServiceTest {
         assertThat(recovery.state()).isEqualTo("awaiting_evidence");
         assertThat(recovery.reasonCode()).isEqualTo("recovery_evidence_unavailable");
         assertThat(recovery.nextTurnAllowed()).isFalse();
-        assertThat(recovery.actions().recheck()).isFalse();
+        assertThat(recovery.actions().recheck()).isTrue();
         assertThat(recovery.actions().cancel()).isTrue();
         verifyNoInteractions(harness, coordinator);
     }

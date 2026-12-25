@@ -130,7 +130,7 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void pullChannelDisablesPerSessionSdkHeartbeatsEvenWhenConfigured() {
+    void pullChannelDisablesPerSessionSdkHeartbeats() {
         var placements = placementStore();
         var clientA = client("a");
         var owner = new Placement("tenant", "session", "workspace", "a", clientA.capabilities().getBootId(), 1, "ACTIVE");
@@ -141,7 +141,6 @@ class HarnessPoolConnectorTest {
         var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
         when(builder.build()).thenReturn(clientA);
         var properties = settings();
-        properties.getHarness().setHeartbeatInterval(Duration.ofSeconds(30));
         var created = new AtomicInteger();
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = new HarnessPoolConnector(properties, placements, mock(HarnessRequestStore.class),
