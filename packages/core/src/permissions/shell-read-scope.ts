@@ -324,6 +324,10 @@ function hasWindowsNetworkOrDevicePrefix(filePath: string): boolean {
   return /^[\\/]{2}/.test(filePath) || /^\\\?\?\\/.test(filePath);
 }
 
+/** Programs on Windows disagree about `..` after a link, as in `link\..\x`. */
+const GOES_UP_AFTER_NAME =
+  /(?:^|[\\/])(?!\.{1,2}[\\/])[^\\/]+[\\/]+\.\.(?:[\\/]|$)/;
+
 function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
   if (hasWindowsNetworkOrDevicePrefix(filePath) || hops > MAX_LINK_HOPS)
     return null;
@@ -341,7 +345,11 @@ function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
       if (!entry && hops > 0) return null;
       if (!entry?.isSymbolicLink()) continue;
       const target = fs.readlinkSync(current);
-      if (hasWindowsNetworkOrDevicePrefix(target)) return null;
+      if (
+        hasWindowsNetworkOrDevicePrefix(target) ||
+        GOES_UP_AFTER_NAME.test(target)
+      )
+        return null;
       const resolved = resolveLocalWindowsPath(
         path.resolve(path.dirname(current), target),
         hops + 1,

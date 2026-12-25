@@ -112,7 +112,7 @@ How should we handle database migration?
 
 Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over all potentially risky operations - Qwen Code will ask for your approval before making any file changes or executing shell commands.
 
-Shell commands that only read, such as `ls` or `git status`, run without a prompt as long as they stay inside the workspace. A command asks first when it names a path that the file tools could not read without approval, such as `cat ~/.ssh/config`, or a path that is only known once the command runs, such as `cat "$FILE"`. It also asks when it uses an uncommon option, or one that follows links or reads a list of files. The same applies to the commands that `monitor` runs and to `!{...}` in [custom commands](./commands.md). To skip the prompt, add a rule for the command, such as `Shell(tail *)`, to `permissions.allow`; it covers whatever the command reads.
+Shell commands that only read, such as `ls` or `git status`, run without a prompt as long as they read only what the file tools may read without approval, such as files in the workspace. A command asks first when it names any other path, such as `cat ~/.ssh/config`, or a path that is only known once the command runs, such as `cat "$FILE"`. It also asks when an option follows links or reads a list of files, or when a search command such as `grep` or `find` gets an option that Qwen Code does not know. The same applies to the commands that `monitor` runs and to `!{...}` in [custom commands](./commands.md). To skip the prompt, add a rule for the command, such as `Shell(tail *)`, to `permissions.allow`; it covers whatever the command reads.
 
 ### When to use Ask Permissions Mode
 

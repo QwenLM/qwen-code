@@ -409,6 +409,13 @@ describe('isUnpromptedShellRead', () => {
       link('src/deep', 'into');
       fs.writeFileSync(path.join(workspace, 'src', 'notes.txt'), 'src notes');
       link('inside/../notes.txt', 'linked-notes');
+      link('src/notes.txt', 'plain-notes');
+    });
+
+    it('asks on Windows for a link target that goes up after a name', async () => {
+      shell.windows = true;
+      expect(await runs('cat plain-notes')).toBe(true);
+      expect(await runs('cat linked-notes')).toBe(false);
     });
 
     it('checks reads from the filesystem-resolved starting directory', async () => {
