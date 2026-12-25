@@ -274,7 +274,7 @@ export interface ManagedEventIngestRequest {
   readonly afterSequence: number;
   readonly throughSequence: number;
   readonly events: readonly unknown[];
-  readonly end?: 'parked' | 'recovery_blocked';
+  readonly end?: 'parked' | 'handed_over' | 'recovery_blocked';
 }
 
 export interface ManagedEventIngestReceipt {
@@ -364,6 +364,8 @@ export interface HttpManagedSessionStores {
   supportsWakeActionParking(): boolean;
   /** Whether a clean wake-sealed suspension may release its placement. */
   supportsSuspensionPlacementRelease(): boolean;
+  /** Whether a sealed writer may hand a running Turn to another Harness. */
+  supportsStepHandOver(): boolean;
   /** Whether events:ingest accepts anchored ephemeral text deltas. */
   supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
@@ -603,6 +605,7 @@ export function createHttpManagedSessionStores(
     supportsWakeActionParking: () => client.supportsWakeActionParking(),
     supportsSuspensionPlacementRelease: () =>
       client.supportsSuspensionPlacementRelease(),
+    supportsStepHandOver: () => client.supportsStepHandOver(),
     supportsEphemeralTextDeltas: () => client.supportsEphemeralTextDeltas(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
@@ -1399,6 +1402,10 @@ class ManagedSessionStoreHttpClient {
 
   supportsSuspensionPlacementRelease(): boolean {
     return this.grant?.suspensionPlacementRelease === true;
+  }
+
+  supportsStepHandOver(): boolean {
+    return this.grant?.stepHandOver === true;
   }
 
   supportsEphemeralTextDeltas(): boolean {
@@ -3925,7 +3932,7 @@ class ManagedSessionStoreHttpClient {
     let grant: WriterGrant;
     if (this.sealed) {
       if (
-        request.end !== 'parked' ||
+        (request.end !== 'parked' && request.end !== 'handed_over') ||
         this.grant === undefined ||
         this.locallyStopped ||
         this.ownershipRelease
@@ -4299,6 +4306,7 @@ class ManagedSessionStoreHttpClient {
         backgroundActionParking: renewed.backgroundActionParking,
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
+        stepHandOver: renewed.stepHandOver,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,

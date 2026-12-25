@@ -72,6 +72,27 @@ function stubCreation() {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('send now', () => {
+  const SEND_NOW = 'craft/midTurnSendNow';
+
+  it('leaves a session that is gone alone', async () => {
+    const { server } = setup();
+    await expect(
+      server.extMethod(SEND_NOW, { sessionId: ID }),
+    ).resolves.toEqual({});
+  });
+
+  it.each([{}, { sessionId: '' }, { sessionId: 1 }])(
+    'rejects %j',
+    async (params) => {
+      const { server } = setup();
+      await expect(server.extMethod(SEND_NOW, params)).rejects.toMatchObject({
+        code: -32602,
+      });
+    },
+  );
+});
+
 describe('initialize', () => {
   it('leaves a direct client’s response unchanged', async () => {
     const { server } = setup();

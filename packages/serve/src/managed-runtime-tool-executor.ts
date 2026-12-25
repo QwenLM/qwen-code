@@ -389,6 +389,7 @@ export interface ManagedShellCapturePublisher {
  */
 export class ManagedToolExecutor {
   private readonly entries = new Map<string, JournalEntry>();
+  private readonly fencedCalls = new Set<string>();
   private readonly entryIndex = new ManagedToolEntryIndex<JournalEntry>();
   private readonly sessionRegistrations =
     new ManagedSessionRegistrationTracker();
@@ -1153,7 +1154,25 @@ export class ManagedToolExecutor {
     return executor;
   }
 
+  /**
+   * Refuses every later execute of a call this process never saw. Returns
+   * false for a call it knows, whose own state is the answer.
+   */
+  fence(callId: string): boolean {
+    if (this.entries.has(callId) || this.mcpCalls.has(callId)) return false;
+    this.fencedCalls.add(callId);
+    return true;
+  }
+
+  private assertNotFenced(callId: string): void {
+    if (this.fencedCalls.has(callId))
+      throw new ManagedToolUnavailableError(
+        'Managed Runtime call was given up after a worker restart.',
+      );
+  }
+
   private registerEntry(callId: string, entry: JournalEntry): void {
+    this.assertNotFenced(callId);
     this.entries.set(callId, entry);
     this.entryIndex.register(entry);
   }
@@ -1351,6 +1370,7 @@ export class ManagedToolExecutor {
           throw new ManagedToolInvalidError(
             'Managed MCP tool input is invalid.',
           );
+        this.assertNotFenced(reference.callId);
         this.mcpCalls.set(reference.callId, {
           reference,
           input: structuredClone(input),
@@ -2993,6 +3013,12 @@ export class ManagedToolExecutor {
                   entry.captureSink,
                 );
               const ledger = this.options.ledger;
+              if (
+                [ShellTool.Name, ManagedAutomationGateTool.Name].includes(
+                  entry.toolName,
+                )
+              )
+                ledger?.beginStart(entry.reference.callId);
               const trackGroup = (pid: number) => {
                 if (!ledger) return;
                 // Before any settle step of this call can run, the group is
@@ -3056,6 +3082,7 @@ export class ManagedToolExecutor {
             tools.projectDir,
           );
         } finally {
+          this.options.ledger?.endStart(entry.reference.callId);
           if (executionStartedAt !== undefined)
             executionDurationMs = Math.max(
               0,

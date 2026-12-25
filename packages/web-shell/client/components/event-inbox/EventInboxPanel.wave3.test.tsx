@@ -915,12 +915,12 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
         await waitFor(() =>
           expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull(),
         );
-        expect(
-          screen.queryByRole('button', { name: 'Re-check status' }),
-        ).toBeNull();
         const pendingHistorySummary = screen.getByText('History');
-        const pendingProgress =
-          pendingHistorySummary.closest('details')?.parentElement;
+        const pendingHistoryDetails = pendingHistorySummary.closest('details');
+        const pendingProgress = pendingHistoryDetails?.parentElement;
+        expect(screen.getByText('Dispatch failed').closest('details')).toBe(
+          pendingHistoryDetails,
+        );
         expect(pendingProgress?.querySelector('strong')?.textContent).toBe(
           'Pending',
         );
