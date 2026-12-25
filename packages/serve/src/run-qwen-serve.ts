@@ -595,6 +595,7 @@ export function createBoundChannelDeliveryHandler(
           channelName: target.channelName,
           target: { type: target.type, id: target.id },
           text: info.text,
+          ...(info.replyStarts ? { replyStarts: info.replyStarts } : {}),
         });
         return { status: 'delivered' };
       } catch (err) {
