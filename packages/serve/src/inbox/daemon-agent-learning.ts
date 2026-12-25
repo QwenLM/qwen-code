@@ -555,6 +555,9 @@ export function createDaemonInboxLearning(
           summary: event.summary ?? (c.title || 'Inbox Agent outcome'),
         });
       }),
-    reconcileScope: () => safe(() => proposalService.reconcile(), void 0),
+    reconcileScope: () => {
+      if (!proposalService.hasEntries()) return;
+      safe(() => proposalService.reconcile(), void 0);
+    },
   };
 }

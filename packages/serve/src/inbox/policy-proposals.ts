@@ -956,6 +956,7 @@ export function createInboxPolicyProposalService(
     }
   }
   return {
+    hasEntries: () => rows.size > 0,
     policyEvidence,
     reconcile: () => reconcileWithView(readSettings(true)).counts,
     list(filter: unknown = {}, mode?: 'preview'): InboxProposalListResult {
