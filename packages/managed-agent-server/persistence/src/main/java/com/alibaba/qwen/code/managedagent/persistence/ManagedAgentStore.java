@@ -35,7 +35,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SyncRename;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
-import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -239,12 +238,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String idempotencyKey, String requestDigest, String title, List<Map<String, Object>> input,
             String payloadDigest, StoreModels.SessionLineage lineage, JsonNode snapshot) {
         return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertPublicChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage, snapshot));
-    }
-
-    @Override
-    public Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
-            List<Map<String, Object>> packages) {
-        return sessionPolicies.externalPackageChildMcpServers(session, binding, packages);
     }
 
     @Override
@@ -718,9 +711,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public void handOverTurn(String tenantId, String sessionId, String turnId, String owner,
-            String harnessBootId) {
-        turnExecution.handOverTurn(tenantId, sessionId, turnId, owner, harnessBootId);
+    public void handOverTurn(String tenantId, String sessionId, String turnId, String owner, String harnessBootId) {
+        turnHandOff.handOverTurn(tenantId, sessionId, turnId, owner, harnessBootId);
     }
 
     @Override

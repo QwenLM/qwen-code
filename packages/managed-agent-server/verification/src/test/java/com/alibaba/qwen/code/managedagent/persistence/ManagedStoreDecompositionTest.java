@@ -239,7 +239,7 @@ class ManagedStoreDecompositionTest {
                 "isHarnessSettledPrompt/3:-",
                 "findLeasedTurn/3:-", "actionParkingMetrics/0:-",
                 "supportsPlanMode/1:-", "planModeSupportedSessions/3:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
-                "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-",
+                "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-", "externalPackageChildMcpServers/3:-",
                 "contextCompressionState/2:-", "contextCompressionStates/2:-",
                 "contextCompressionRequest/3:-", "findContextCompressions/1:-",
                 "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
