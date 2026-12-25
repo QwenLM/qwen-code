@@ -21,7 +21,7 @@ import {
   MAX_GLOB_CANDIDATES,
   MAX_MATCH_WORK,
 } from './manifest-repository-context.js';
-import { MAX_ARRAY_ITEMS, MAX_IDENTITY_BYTES } from './repository-context.js';
+import { MAX_IDENTITY_BYTES } from './repository-context.js';
 import { arePermissionBitsEnforced } from '../../../test-utils/permission-bits.js';
 
 let worktrees: string[] = [];
@@ -190,12 +190,7 @@ describe('manifest repository context provider', () => {
     // so the total across rules — not each rule's array — is capped.
     const worktree = temp();
     const rules = [
-      {
-        paths: Array.from(
-          { length: MAX_ARRAY_ITEMS },
-          (_, index) => `area-${index}.ts`,
-        ),
-      },
+      { paths: Array.from({ length: 512 }, (_, index) => `area-${index}.ts`) },
       { paths: ['src/**'] },
     ];
     expect(() =>
@@ -205,7 +200,7 @@ describe('manifest repository context provider', () => {
 
   it('fails closed when merged fields or glob lists outgrow the wire bound', () => {
     const worktree = temp();
-    // Every single rule honors the array bound; the MERGE does not.
+    // Every single rule honors the 512-item bound; the MERGE does not.
     expect(() =>
       provide(
         worktree,
@@ -215,14 +210,14 @@ describe('manifest repository context provider', () => {
             {
               paths: ['src/**'],
               domains: Array.from(
-                { length: MAX_ARRAY_ITEMS },
+                { length: 512 },
                 (_, index) => `domain-a-${String(index).padStart(3, '0')}`,
               ),
             },
             {
               paths: ['src/**'],
               domains: Array.from(
-                { length: MAX_ARRAY_ITEMS },
+                { length: 512 },
                 (_, index) => `domain-b-${String(index).padStart(3, '0')}`,
               ),
             },
@@ -235,18 +230,14 @@ describe('manifest repository context provider', () => {
         worktree,
         ['src/change.ts'],
         manifest({
-          rules: Array.from(
-            { length: Math.ceil((MAX_ARRAY_ITEMS + 1) / 4) },
-            (_, index) => ({
-              paths: ['src/**'],
-              verificationNotes: [
-                `note-a-${String(index).padStart(3, '0')}`,
-                `note-b-${String(index).padStart(3, '0')}`,
-                `note-c-${String(index).padStart(3, '0')}`,
-                `note-d-${String(index).padStart(3, '0')}`,
-              ],
-            }),
-          ),
+          rules: Array.from({ length: 65 }, (_, index) => ({
+            paths: ['src/**'],
+            verificationNotes: Array.from(
+              { length: 8 },
+              (_, noteIndex) =>
+                `note-${noteIndex}-${String(index).padStart(3, '0')}`,
+            ),
+          })),
         }),
       ),
     ).toThrow('verificationNotes exceeds limit');
@@ -262,14 +253,14 @@ describe('manifest repository context provider', () => {
               {
                 paths: ['src/**'],
                 relatedPaths: Array.from(
-                  { length: MAX_ARRAY_ITEMS },
+                  { length: 512 },
                   (_, index) => `p-a/${index}.ts`,
                 ),
               },
               {
                 paths: ['src/**'],
                 relatedPaths: Array.from(
-                  { length: MAX_ARRAY_ITEMS },
+                  { length: 512 },
                   (_, index) => `p-b/${index}.ts`,
                 ),
               },
@@ -396,15 +387,14 @@ describe('manifest repository context provider', () => {
   );
 
   it('accepts a scan sitting exactly at the resolved-file bound', () => {
-    // The reject side pins bound + 1 matches; this accept pin sits exactly at
-    // MAX_ARRAY_ITEMS, where a `>` → `>=` regression would fail a legal
-    // manifest closed at the source's own calibration point. MAX_ARRAY_ITEMS - 1
-    // wildcard matches plus one static entry also exercise the cap check in
-    // BOTH branches.
+    // The reject side pins 513 matches; this accept pin sits exactly at
+    // 512, where a `>` → `>=` regression would fail a legal manifest
+    // closed at the source's own calibration point. 511 wildcard matches
+    // plus one static entry also exercise the cap check in BOTH branches.
     const worktree = temp();
     const source = join(worktree, 'src');
     mkdirSync(source);
-    for (let index = 0; index < MAX_ARRAY_ITEMS - 1; index++) {
+    for (let index = 0; index < 511; index++) {
       writeFileSync(join(source, `${String(index).padStart(3, '0')}.ts`), '');
     }
     write(join(worktree, 'zz', 'extra.ts'));
@@ -421,7 +411,7 @@ describe('manifest repository context provider', () => {
           ],
         }),
       )?.relatedPaths,
-    ).toHaveLength(MAX_ARRAY_ITEMS);
+    ).toHaveLength(512);
   });
 
   it('accepts a scan visiting exactly the visited-entry ceiling', () => {
@@ -450,7 +440,7 @@ describe('manifest repository context provider', () => {
     const worktree = temp();
     const source = join(worktree, 'src');
     mkdirSync(source);
-    for (let index = 0; index < MAX_ARRAY_ITEMS + 1; index++) {
+    for (let index = 0; index < 513; index++) {
       writeFileSync(join(source, `${String(index).padStart(3, '0')}.ts`), '');
     }
     expect(() =>
@@ -465,14 +455,13 @@ describe('manifest repository context provider', () => {
   });
 
   it('fails closed on the static branch when merged matches exceed the bound', () => {
-    // MAX_ARRAY_ITEMS wildcard matches sit exactly at the bound, then a static
-    // root adds one more — the static-file branch enforces the same cap the
-    // directory branch does, or the wire validator reports a schema shape error
-    // instead.
+    // 512 wildcard matches sit exactly at the bound, then a static root adds
+    // one more — the static-file branch enforces the same cap the directory
+    // branch does, or the wire validator reports a schema shape error instead.
     const worktree = temp();
     const source = join(worktree, 'src');
     mkdirSync(source);
-    for (let index = 0; index < MAX_ARRAY_ITEMS; index++) {
+    for (let index = 0; index < 512; index++) {
       writeFileSync(join(source, `${String(index).padStart(3, '0')}.ts`), '');
     }
     write(join(worktree, 'zz', 'extra.ts'));
@@ -583,10 +572,11 @@ describe('manifest repository context provider', () => {
   });
 
   it('deduplicates related patterns before applying the merge bound', () => {
-    // 128 rules each contribute the same three patterns: 384 pre-dedup
-    // (OVER the cap) and 3 post-dedup (under it). A cap-before-dedup
-    // regression throws here; under it, two matching rules sharing one
-    // 200-pattern list would reject a legal, human-authored manifest.
+    // 128 rules each contribute the same five patterns: 640 pre-dedup
+    // (OVER the cap) and 5 post-dedup (under it). The pre-dedup count has
+    // to stay above MAX_ARRAY_ITEMS or a cap-before-dedup regression stops
+    // throwing here; under it, two matching rules sharing one 200-pattern
+    // list would reject a legal, human-authored manifest.
     const worktree = temp();
     for (let index = 0; index < 5; index++) {
       write(join(worktree, 'src', `${index}.ts`));
@@ -596,7 +586,7 @@ describe('manifest repository context provider', () => {
     }
     const rules = Array.from({ length: 128 }, () => ({
       paths: ['src/**'],
-      relatedPaths: ['src/**', 'docs/**', 'extra/**'],
+      relatedPaths: ['src/**', 'docs/**', 'extra/**', 'more/**', 'other/**'],
     }));
     expect(
       provide(worktree, ['src/change.ts'], manifest({ rules }))?.relatedPaths,
