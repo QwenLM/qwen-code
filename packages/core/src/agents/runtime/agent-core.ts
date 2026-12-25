@@ -221,11 +221,11 @@ function resolveEmptyTaskListBatchSignature(
 interface ApprovalDeliveryState {
   readonly callId: string;
   readonly confirmationDetails: ToolCallConfirmationDetails;
+  readonly abortController: AbortController;
   event: AgentApprovalRequestEvent;
   attempts: number;
   delivered: boolean;
   responded: boolean;
-  active: boolean;
   failedListeners?: Array<
     AgentEventListener<AgentEventType.TOOL_WAITING_APPROVAL>
   >;
@@ -585,6 +585,11 @@ export class AgentCore {
   readonly modelConfig: ModelConfig;
   readonly runConfig: RunConfig;
   readonly toolConfig?: ToolConfig;
+  private activeModel?: string;
+  private lastGenerationConfig?: GenerateContentConfig & {
+    systemInstruction?: string | Content;
+  };
+  private lastInteractiveOption = false;
   private readonly executionAllowedTools?: readonly string[];
   private readonly executionAllowedExactTools?: ReadonlySet<string>;
   private readonly executionAllowedMcpPatterns?: readonly string[];
@@ -605,7 +610,11 @@ export class AgentCore {
    * to the agent's values — even from tools that captured the parent
    * Config at construction.
    */
-  readonly runtimeView?: RuntimeContentGeneratorView;
+  private _runtimeView?: RuntimeContentGeneratorView;
+
+  get runtimeView(): RuntimeContentGeneratorView | undefined {
+    return this._runtimeView;
+  }
 
   // Observable state lives on Core (not a wrapper) so headless and
   // background agents can be observed with the same accessors as
@@ -677,6 +686,7 @@ export class AgentCore {
     this.runtimeContext = runtimeContext;
     this.promptConfig = promptConfig;
     this.modelConfig = modelConfig;
+    this.activeModel = modelConfig.model;
     this.runConfig = runConfig;
     this.toolConfig = toolConfig;
     if (toolConfig?.executionAllowedTools !== undefined) {
@@ -697,7 +707,7 @@ export class AgentCore {
     }
     this.eventEmitter = eventEmitter ?? new AgentEventEmitter();
     this.hooks = hooks;
-    this.runtimeView = runtimeView;
+    this._runtimeView = runtimeView;
     this.setupStateListeners();
   }
 
@@ -770,6 +780,8 @@ export class AgentCore {
     }
 
     try {
+      this.lastGenerationConfig = generationConfig;
+      this.lastInteractiveOption = Boolean(options?.interactive);
       const chat = new LlmChat(
         this.runtimeContext,
         generationConfig,
@@ -793,6 +805,80 @@ export class AgentCore {
         'Error initializing chat session.',
         startHistory,
         'startChat',
+      );
+      return undefined;
+    }
+  }
+
+  /** Returns the currently configured model identifier for this agent. */
+  getModel(): string {
+    return (
+      this.activeModel ||
+      this.modelConfig.model ||
+      this.runtimeContext.getModel() ||
+      DEFAULT_QWEN_MODEL
+    );
+  }
+
+  /**
+   * Snapshots an existing chat's curated history and recreates an `LlmChat`
+   * bound to `newModel`, updating the agent's model and optional runtime view.
+   * Caller must ensure no reasoning loop is currently running.
+   */
+  async switchModel(
+    existingChat: LlmChat | undefined,
+    newModel: string,
+    options?: {
+      runtimeView?: RuntimeContentGeneratorView;
+      interactive?: boolean;
+    },
+  ): Promise<LlmChat | undefined> {
+    const trimmed = newModel.trim();
+    if (!trimmed) {
+      throw new Error('Target model name must be a non-empty string.');
+    }
+
+    const preservedHistory: Content[] = existingChat
+      ? existingChat.getHistory(true)
+      : [];
+    const generationConfig: GenerateContentConfig & {
+      systemInstruction?: string | Content;
+    } = this.lastGenerationConfig ? { ...this.lastGenerationConfig } : {};
+    const interactive = options?.interactive ?? this.lastInteractiveOption;
+
+    const prevModel = this.activeModel;
+    const prevConfigModel = this.modelConfig.model;
+    const prevRuntimeView = this._runtimeView;
+
+    this.activeModel = trimmed;
+    this.modelConfig.model = trimmed;
+    if (options && 'runtimeView' in options) {
+      this._runtimeView = options.runtimeView;
+    }
+
+    try {
+      const nextChat = new LlmChat(
+        this.runtimeContext,
+        generationConfig,
+        preservedHistory,
+      );
+      if (this.promptConfig.renderedSystemPrompt !== undefined) {
+        nextChat.scopeInheritedSystemInstructionToModel();
+      }
+      if (interactive) {
+        nextChat.enableManualPlanExitNotices();
+      }
+      nextChat.setLastPromptTokenCount(this.lastPromptTokenCount);
+      return nextChat;
+    } catch (error) {
+      this.activeModel = prevModel;
+      this.modelConfig.model = prevConfigModel;
+      this._runtimeView = prevRuntimeView;
+      await reportError(
+        error,
+        'Error recreating chat session for model switch.',
+        preservedHistory,
+        'switchModel',
       );
       return undefined;
     }
@@ -1709,41 +1795,35 @@ export class AgentCore {
         thought,
         timestamp: Date.now(),
       });
-    const turnRound = turnModelRound(
-      params.chat,
-      this.modelConfig.model ||
-        this.runtimeContext.getModel() ||
-        DEFAULT_QWEN_MODEL,
-      {
-        requestConfig: {
-          tools,
-          ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-        },
-        // A failed request ends the run.
-        throwErrors: true,
-        onStreamReady: () => {
-          this.eventEmitter?.emit(AgentEventType.ROUND_START, {
-            subagentId: this.subagentId,
-            round,
-            promptId,
-            timestamp: Date.now(),
-          });
-        },
-        onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
-          if (responseId) model.responseId = responseId;
-          if (usageMetadata) model.usageMetadata = usageMetadata;
-          // A loop stop on Thought can close the stream before Content.
-          if (thoughtText) {
-            model.thoughtText += thoughtText;
-            emitText(thoughtText, true);
-          }
-          if (text) {
-            model.text += text;
-            emitText(text, false);
-          }
-        },
+    const turnRound = turnModelRound(params.chat, this.getModel(), {
+      requestConfig: {
+        tools,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       },
-    );
+      // A failed request ends the run.
+      throwErrors: true,
+      onStreamReady: () => {
+        this.eventEmitter?.emit(AgentEventType.ROUND_START, {
+          subagentId: this.subagentId,
+          round,
+          promptId,
+          timestamp: Date.now(),
+        });
+      },
+      onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
+        if (responseId) model.responseId = responseId;
+        if (usageMetadata) model.usageMetadata = usageMetadata;
+        // A loop stop on Thought can close the stream before Content.
+        if (thoughtText) {
+          model.thoughtText += thoughtText;
+          emitText(thoughtText, true);
+        }
+        if (text) {
+          model.text += text;
+          emitText(text, false);
+        }
+      },
+    });
     // The request and its stream run under this round's retry-wait observer,
     // and the batch gets this agent's requests for the round's calls.
     const source: ModelRoundSource = {
@@ -2616,7 +2696,7 @@ export class AgentCore {
     >();
     const currentApprovalDeliveries = new Map<string, ApprovalDeliveryState>();
     const retireApprovalDelivery = (state: ApprovalDeliveryState) => {
-      state.active = false;
+      state.abortController.abort();
       if (state.retryTimer !== undefined) {
         clearTimeout(state.retryTimer);
         state.retryTimer = undefined;
@@ -2673,7 +2753,7 @@ export class AgentCore {
     const deliverApproval = (state: ApprovalDeliveryState) => {
       if (
         isFinished?.() ||
-        !state.active ||
+        state.abortController.signal.aborted ||
         state.delivered ||
         state.responded ||
         state.attempts >= APPROVAL_DELIVERY_MAX_ATTEMPTS ||
@@ -2937,7 +3017,7 @@ export class AgentCore {
           const { confirmationDetails } = waiting;
           let deliveryState =
             approvalDeliveryByDetails.get(confirmationDetails);
-          if (!deliveryState || !deliveryState.active) {
+          if (!deliveryState || deliveryState.abortController.signal.aborted) {
             const { onConfirm: _onConfirm, ...rest } = confirmationDetails;
             // Snapshot the ambient runtime view here, while the loop frame
             // is still live. For inheriting agents (no own runtimeView)
@@ -2957,13 +3037,14 @@ export class AgentCore {
             // can restore it. See `runInAgentFrames` for why this matters
             // (mis-attributed `from="leader"` + leader-guard bypass).
             const inheritedTeammateIdentity = getTeammateContext();
+            const approvalAbortController = new AbortController();
             const newDeliveryState: ApprovalDeliveryState = {
               callId,
               confirmationDetails,
+              abortController: approvalAbortController,
               attempts: 0,
               delivered: false,
               responded: false,
-              active: true,
               event: {
                 subagentId: this.subagentId,
                 round: currentRound,
@@ -2975,6 +3056,7 @@ export class AgentCore {
                 ),
                 args: waiting.request.args,
                 confirmationDetails: rest,
+                approvalSignal: approvalAbortController.signal,
                 respond: async (
                   outcome: ToolConfirmationOutcome,
                   payload?: Parameters<
@@ -2983,7 +3065,7 @@ export class AgentCore {
                 ) => {
                   if (
                     newDeliveryState.responded ||
-                    !newDeliveryState.active ||
+                    approvalAbortController.signal.aborted ||
                     currentApprovalDeliveries.get(callId) !== newDeliveryState
                   ) {
                     return;

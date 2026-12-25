@@ -3138,6 +3138,7 @@ export function createServeApp(
   });
   registerRemoteOAuthSessionRoutes(app, deps.remoteOAuth, {
     strictMutationGate: mutate({ strict: true }),
+    daemonLog,
   });
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
@@ -3229,6 +3230,9 @@ export function createServeApp(
     deviceFlowRegistry,
     sessionShellCommandEnabled,
     oauthEnabled: deps.remoteOAuth !== undefined,
+    getOAuthSecurityIssues: deps.remoteOAuth
+      ? () => deps.remoteOAuth!.alertMonitor.toDaemonIssues()
+      : undefined,
     getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
     getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
     getChannelRestoreFailures: deps.getChannelRestoreFailures,

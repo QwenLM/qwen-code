@@ -139,6 +139,30 @@ it.each(['openai', 'anthropic', 'gemini'] as const)(
     expect(fetcher).toHaveBeenCalledTimes(2);
   },
 );
+it('stops planning a verified ready review when archiving is turned off', async () => {
+  const input = fixture();
+  const kind = 'pr_ready_to_merge';
+  const choice = { action: 'complete_case' } as const;
+  const run = vi
+    .spyOn(model, 'completeInboxDecision')
+    .mockResolvedValue(JSON.stringify({ ...reply, choice }));
+  input.facts = [{ event: { ...event, kind }, evidence }];
+  input.archiveReview = true;
+  input.verifiedComplete = true;
+  input.eligible = [choice];
+  input.settings.policies = [
+    {
+      ...policy,
+      eventKinds: ['pr_attention', kind],
+      allowedActions: [choice.action, 'archive_session'],
+    },
+  ];
+  input.settings.session.archive = 'on_completion';
+  expect((await planInboxCase(input)).state).toBe('ready');
+  input.settings.session.archive = 'never';
+  expect((await planInboxCase(input)).state).toBe('awaiting_user');
+  expect(run).toHaveBeenCalledTimes(1);
+});
 it('does not send knowledge after the runtime changes', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
