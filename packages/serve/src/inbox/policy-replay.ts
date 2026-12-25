@@ -232,6 +232,20 @@ function isKnownPrSignal(value: string): value is InboxPrSignal {
   return KNOWN_PR_SIGNALS.has(value);
 }
 
+export function isReplayActionableEpisode(episode: {
+  eventKind: string;
+  prSignals: readonly string[];
+  hadActiveWatch: boolean;
+}): boolean {
+  return (
+    KNOWN_EVENT_KINDS.has(episode.eventKind) &&
+    !HARD_BLOCKER_EVENT_KINDS.has(episode.eventKind) &&
+    !episode.hadActiveWatch &&
+    !(episode.eventKind === 'pr_attention' && !episode.prSignals.length) &&
+    episode.prSignals.every(isKnownPrSignal)
+  );
+}
+
 function canonicalJson(value: unknown): string {
   if (value === undefined) return 'null';
   if (value === null || typeof value !== 'object') {
@@ -324,11 +338,7 @@ function evaluateEpisode(
     !match ||
     conflict ||
     mode === 'off' ||
-    !KNOWN_EVENT_KINDS.has(episode.eventKind) ||
-    HARD_BLOCKER_EVENT_KINDS.has(episode.eventKind) ||
-    episode.hadActiveWatch ||
-    (episode.eventKind === 'pr_attention' && !episode.prSignals.length) ||
-    !episode.prSignals.every(isKnownPrSignal)
+    !isReplayActionableEpisode(episode)
   ) {
     return {
       matched,

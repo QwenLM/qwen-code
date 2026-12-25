@@ -26,6 +26,7 @@ interface EffectiveAccess {
   actions: Set<string>;
   playbooks: Set<string>;
   conflicted: boolean;
+  uncovered: boolean;
 }
 
 const modeRank = (mode: InboxAgentMode) => INBOX_AGENT_MODES.indexOf(mode);
@@ -60,6 +61,7 @@ function effectiveAccess(
       actions: new Set(),
       playbooks: new Set(),
       conflicted: false,
+      uncovered: false,
     };
   }
   const instructions = new Set(
@@ -91,6 +93,7 @@ function effectiveAccess(
       ? intersect((policy) => policy.allowedPlaybooks)
       : new Set(),
     conflicted: instructions.size > 1,
+    uncovered: false,
   };
 }
 
@@ -103,7 +106,6 @@ function scopeAccess(
   const matched = policies.filter((policy) =>
     matchesScope(policy, workspaceId, scope),
   );
-  if (!matched.length) return effectiveAccess(settings, [], false);
   const uncovered =
     scope.eventKind === 'pr_attention' &&
     (!scope.signals.length ||
@@ -115,7 +117,9 @@ function scopeAccess(
               policy.prSignals.includes(signal),
           ),
       ));
-  return effectiveAccess(settings, matched, uncovered);
+  if (!matched.length)
+    return { ...effectiveAccess(settings, [], false), uncovered };
+  return { ...effectiveAccess(settings, matched, uncovered), uncovered };
 }
 
 function resolvesConflict(
@@ -227,20 +231,23 @@ export function candidatePolicyActionsAreEffective(
       ? true
       : candidate.prSignals === undefined
         ? true
-        : scope.signals.length > 0 &&
-          scope.signals.every((signal) =>
-            candidate.prSignals!.includes(signal),
-          ),
+        : scope.signals.some((signal) => candidate.prSignals!.includes(signal)),
   );
   return relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
+    const requiredModeRank = access.uncovered
+      ? Math.min(modeRank(candidate.mode), modeRank('assist'))
+      : modeRank(candidate.mode);
     return (
       !access.conflicted &&
-      access.mode >= modeRank(candidate.mode) &&
+      access.mode >= requiredModeRank &&
       requiredActions.every((action) => access.actions.has(action)) &&
       requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) &&
-      (candidate.allowedActions.length === 0 ||
-        candidate.allowedActions.some((action) => access.actions.has(action)))
+      (!candidate.enabled ||
+        (candidate.allowedActions.length > 0 &&
+          candidate.allowedActions.some((action) =>
+            access.actions.has(action),
+          )))
     );
   });
 }
