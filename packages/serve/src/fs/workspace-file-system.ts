@@ -6,12 +6,13 @@
 
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, promises as fsp } from 'node:fs';
+import { constants as fsConstants, existsSync, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   findLazyWorktreeRoot,
   isLazyWorktree,
+  isLazyWorktreeSync,
 } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import {
   Glob,
@@ -190,12 +191,21 @@ async function materializeLazyWorktreeInput(
     hasSuspiciousPathPattern(input)
   )
     return false;
+  const lazyWorkspaces = workspaces.filter(workspaceMayContainLazyWorktree);
+  if (lazyWorkspaces.length === 0) return false;
   const absolute = path.resolve(primaryWorkspace, input);
   const candidates = [absolute];
   const canonical = await canonicalizeLazyInputPath(absolute);
   if (canonical && canonical !== absolute) candidates.push(canonical);
-  const roots = await collectLazyRoots(candidates, workspaces);
+  const roots = await collectLazyRoots(candidates, lazyWorkspaces);
   return materializeLazyRoots(roots, generationGuard);
+}
+
+function workspaceMayContainLazyWorktree(workspace: string): boolean {
+  return (
+    isLazyWorktreeSync(workspace) ||
+    existsSync(path.join(workspace, '.qwen', 'worktrees'))
+  );
 }
 
 async function preverifyGlobFixedPrefixAncestors(
@@ -1012,7 +1022,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
   private async materializeLazyCanonical(p: string): Promise<boolean> {
     if (!this.deps.trusted) return false;
     const workspace = this.workspaceForPath(p);
-    if (!workspace) return false;
+    if (!workspace || !workspaceMayContainLazyWorktree(workspace.path)) {
+      return false;
+    }
     const roots = await collectLazyRoots([p], [workspace.path]);
     return materializeLazyRoots(roots, this.deps.generationGuard);
   }
@@ -1060,7 +1072,13 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         }
         resolved = await resolveWithinWorkspace(input, workspaces, intent);
       }
-      await this.materializeLazyCanonical(resolved);
+      const lazyWorkspace = this.workspaceForPath(resolved);
+      if (
+        lazyWorkspace &&
+        workspaceMayContainLazyWorktree(lazyWorkspace.path)
+      ) {
+        await this.materializeLazyCanonical(resolved);
+      }
       if (
         this.deps.scoped &&
         (path.isAbsolute(input) ||
@@ -1384,7 +1402,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         });
       if (opts.cwd === undefined) {
         for (const workspace of this.deps.workspaces) {
-          await this.materializeLazyCanonical(workspace.path);
+          if (workspaceMayContainLazyWorktree(workspace.path)) {
+            await this.materializeLazyCanonical(workspace.path);
+          }
           searchRoots.push({ cwd: workspace.path, workspace });
         }
       } else {
@@ -1416,7 +1436,6 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             }
           }
         }
-        await this.materializeLazyCanonical(cwdReal);
         const workspace = this.workspaceForPath(cwdReal);
         if (!workspace) {
           throw new FsError(
@@ -1424,6 +1443,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             `glob cwd is outside workspace: ${cwd}`,
             { hint: 'opts.cwd must be a path obtained from fs.resolve()' },
           );
+        }
+        if (workspaceMayContainLazyWorktree(workspace.path)) {
+          await this.materializeLazyCanonical(cwdReal);
         }
         searchRoots.push({ cwd: cwdReal, workspace });
       }
