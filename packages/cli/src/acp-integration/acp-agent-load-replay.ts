@@ -45,6 +45,22 @@ const RECENT_RESUME_REPLAY_LIMIT = 200;
 const RESUME_REPLAY_UPDATE_MARGIN = 8;
 const RESUME_REPLAY_BYTE_MARGIN = 16 * 1024;
 const RESUME_RECORD_REPLAY_BYTE_MARGIN = 1024;
+const RESUME_RESPONSE_FRAME_HEADROOM = 2 * 1024 * 1024;
+
+function responseHeadroomForProjection(
+  projection: SessionRestoreProjection,
+): number {
+  const artifact = projection.runtime?.artifactSnapshot;
+  if (artifact === undefined) return RESUME_RESPONSE_FRAME_HEADROOM;
+  try {
+    return (
+      RESUME_RESPONSE_FRAME_HEADROOM +
+      Buffer.byteLength(JSON.stringify(artifact), 'utf8')
+    );
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
 
 function goalBootstrapForProjection(
   projection: SessionRestoreProjection,
@@ -144,7 +160,9 @@ async function buildReplayEnvelopeForSelection(
     | { kind: 'all'; hideInheritedHistory: boolean }
     | { kind: 'recent'; limit: number; hideInheritedHistory: boolean },
   maxReplayBytes: number,
-): Promise<BridgeLoadReplayEnvelope | undefined> {
+): Promise<
+  { envelope: BridgeLoadReplayEnvelope; responseHeadroom: number } | undefined
+> {
   try {
     const projection = await config
       .getSessionService?.()
@@ -178,7 +196,10 @@ async function buildReplayEnvelopeForSelection(
       updates: replay.updates,
     };
     validateLoadReplayEnvelope(sessionId, envelope, maxReplayBytes);
-    return envelope;
+    return {
+      envelope,
+      responseHeadroom: responseHeadroomForProjection(projection),
+    };
   } catch (error) {
     debugLogger.debug(
       `Could not size replay for recovered shells: ${
@@ -202,7 +223,10 @@ async function buildReplayCapacityEnvelope(
     UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
   );
   if (full) {
-    return { envelope: full, maxBytes: UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES };
+    return {
+      envelope: full.envelope,
+      maxBytes: UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES - full.responseHeadroom,
+    };
   }
   const recent = await buildReplayEnvelopeForSelection(
     config,
@@ -215,7 +239,10 @@ async function buildReplayCapacityEnvelope(
     LOAD_REPLAY_MAX_BYTES,
   );
   return recent
-    ? { envelope: recent, maxBytes: LOAD_REPLAY_MAX_BYTES }
+    ? {
+        envelope: recent.envelope,
+        maxBytes: LOAD_REPLAY_MAX_BYTES - recent.responseHeadroom,
+      }
     : undefined;
 }
 
