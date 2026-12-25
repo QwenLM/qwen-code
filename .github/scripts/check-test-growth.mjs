@@ -36,6 +36,13 @@ export const BYPASS_LABEL = 'large-test-approved';
 
 export const PACKAGES = ['core', 'cli', 'serve', 'settings', 'web-shell'];
 
+// Exempt from PR test-growth limits:
+// - `harness` is synced from upstream and its unit tests do not run in this
+//   repository's CI.
+// - `qwen` is temporarily exempt while the new CLI and its isolated Harness CI
+//   suite are actively being built out.
+export const EXEMPT_PACKAGES = new Set(['harness', 'qwen']);
+
 // Test code: test and spec files, test helpers, fixtures, mocks, snapshots.
 const TEST_PATTERNS = [
   /\.(test|spec)\.[^/]+$/,
@@ -86,7 +93,7 @@ export function tally(entries) {
   for (const { added, deleted, path } of entries) {
     const name = packageOf(path);
     const kind = classify(path);
-    if (!name || kind === 'other') continue;
+    if (!name || EXEMPT_PACKAGES.has(name) || kind === 'other') continue;
     byPackage[name] ??= zero();
     for (const bucket of [byPackage[name][kind], total[kind]]) {
       bucket.added += added;
