@@ -180,6 +180,7 @@ function broadensAccess(
 const PENDING_PR_SIGNALS = INBOX_AGENT_PR_SIGNALS.filter(
   (signal) => signal !== 'mergeReady' && signal !== 'merged',
 );
+// Matches pr-evidence observation signals[0], the primary signal checked by case-result actionable.
 const PRIMARY_PR_SIGNAL_ORDER: readonly InboxAgentPrSignal[] = [
   'failingCi',
   'conflict',
