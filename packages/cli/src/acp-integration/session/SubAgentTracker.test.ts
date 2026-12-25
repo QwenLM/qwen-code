@@ -21,6 +21,7 @@ import type {
   ToolInfoConfirmationDetails,
   AnyDeclarativeTool,
 } from '@qwen-code/qwen-code-core';
+import { BackgroundTaskRegistry } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
@@ -130,8 +131,10 @@ describe('SubAgentTracker', () => {
   let tracker: SubAgentTracker;
   let eventEmitter: AgentEventEmitter;
   let abortController: AbortController;
+  let registry: BackgroundTaskRegistry;
 
   beforeEach(() => {
+    registry = new BackgroundTaskRegistry();
     sendUpdateSpy = vi.fn().mockResolvedValue(undefined);
     requestPermissionSpy = vi.fn().mockResolvedValue({
       outcome: { optionId: ToolConfirmationOutcome.ProceedOnce },
@@ -145,6 +148,7 @@ describe('SubAgentTracker', () => {
       sessionId: 'test-session-id',
       config: {
         getToolRegistry: () => mockToolRegistry,
+        getBackgroundTaskRegistry: () => registry,
       } as unknown as Config,
       sendUpdate: sendUpdateSpy,
     };
@@ -740,6 +744,75 @@ describe('SubAgentTracker', () => {
           }),
         }),
       );
+    });
+
+    it('asks for the calls of agents that its agent starts, at any depth', async () => {
+      const waitIn = (agentId: string, parentAgentId: string | null) => {
+        registry.register({
+          agentId,
+          parentAgentId,
+          description: agentId,
+          isBackgrounded: false,
+          status: 'running',
+          startTime: 1,
+          abortController: new AbortController(),
+          outputFile: `/tmp/${agentId}.jsonl`,
+        });
+        const emitter = new EventEmitter() as unknown as AgentEventEmitter;
+        registry.trackInlineApprovals(agentId, emitter);
+        return (callId: string) => {
+          const respond = vi.fn().mockResolvedValue(undefined);
+          emitter.emit(
+            AgentEventType.TOOL_WAITING_APPROVAL,
+            createApprovalEvent({
+              subagentId: agentId,
+              name: 'run_shell_command',
+              callId,
+              args: { command: `touch ${callId}` },
+              confirmationDetails: createInfoConfirmation(),
+              respond,
+            }),
+          );
+          return respond;
+        };
+      };
+      const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
+      eventEmitter.emit(AgentEventType.START, {
+        subagentId: 'root',
+        name: 'root',
+        timestamp: 1,
+      } as AgentStartEvent);
+      const [root, child, grandchild] = [
+        waitIn('root', null),
+        waitIn('child', 'root'),
+        waitIn('grandchild', 'child'),
+      ];
+      waitIn('other-root', null);
+      const otherChild = waitIn('other-child', 'other-root');
+
+      // The tracker already hears its own agent on the agent's emitter.
+      const unasked = [root('root-call'), otherChild('other-call')];
+      const asked = [child('child-call'), grandchild('grandchild-call')];
+      for (const respond of asked) {
+        await vi.waitFor(() =>
+          expect(respond).toHaveBeenCalledExactlyOnceWith(
+            ToolConfirmationOutcome.ProceedOnce,
+            { answers: undefined },
+          ),
+        );
+      }
+      cleanup();
+      unasked.push(child('late-call'));
+
+      expect(
+        requestPermissionSpy.mock.calls.map(
+          ([{ toolCall }]) => [toolCall.toolCallId, toolCall.rawInput] as const,
+        ),
+      ).toEqual([
+        ['child-call', { command: 'touch child-call' }],
+        ['grandchild-call', { command: 'touch grandchild-call' }],
+      ]);
+      for (const respond of unasked) expect(respond).not.toHaveBeenCalled();
     });
 
     it('stamps machine-title provenance on the subagent permission frame', async () => {

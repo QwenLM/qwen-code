@@ -13,6 +13,7 @@ import type {
   AgentApprovalRequestEvent,
   AgentUsageEvent,
   AgentStreamTextEvent,
+  AgentTask,
   ToolCallConfirmationDetails,
   AnyDeclarativeTool,
   AnyToolInvocation,
@@ -79,6 +80,7 @@ export class SubAgentTracker {
     }
   >();
   private readonly approvalNotified = new Set<string>();
+  private agentId?: string;
 
   constructor(
     private readonly ctx: SessionContext,
@@ -133,6 +135,7 @@ export class SubAgentTracker {
     const onStart = (...args: unknown[]) => {
       const event = args[0] as AgentStartEvent;
       if (abortSignal.aborted) return;
+      this.agentId = event.subagentId;
       this.subagentMeta.subagentType = event.name;
       this.subagentMeta.agent = deriveSubagentIdentity(
         event.name,
@@ -189,6 +192,13 @@ export class SubAgentTracker {
     eventEmitter.on(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
     eventEmitter.on(AgentEventType.USAGE_METADATA, onUsageMetadata);
     eventEmitter.on(AgentEventType.STREAM_TEXT, onStreamText);
+    // The calls of an agent that this agent starts, at any depth, wait on the
+    // emitter of that agent.
+    const stopNestedApprovals = this.ctx.config
+      .getBackgroundTaskRegistry()
+      .onInlineApproval((event, entry) => {
+        if (this.isAncestorOf(entry)) void onApproval(event);
+      });
 
     return [
       () => {
@@ -203,6 +213,7 @@ export class SubAgentTracker {
           drainTimer.unref();
         }
         eventEmitter.off(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
+        stopNestedApprovals();
         eventEmitter.off(AgentEventType.USAGE_METADATA, onUsageMetadata);
         eventEmitter.off(AgentEventType.STREAM_TEXT, onStreamText);
         // Clean up any remaining states
@@ -324,6 +335,16 @@ export class SubAgentTracker {
     };
   }
 
+  private isAncestorOf(entry: AgentTask): boolean {
+    if (this.agentId === undefined) return false;
+    const registry = this.ctx.config.getBackgroundTaskRegistry();
+    let parentId = entry.parentAgentId;
+    while (parentId && parentId !== this.agentId) {
+      parentId = registry.get(parentId)?.parentAgentId;
+    }
+    return parentId === this.agentId;
+  }
+
   /**
    * Creates a handler for tool approval request events.
    */
@@ -335,6 +356,7 @@ export class SubAgentTracker {
       if (abortSignal.aborted) return;
 
       const state = this.toolStates.get(this.toolKey(event));
+      const toolArgs = state?.args ?? event.args;
 
       // Update parent progress to indicate permission is needed
       if (!this.approvalNotified.has(event.callId) && !abortSignal.aborted) {
@@ -364,7 +386,7 @@ export class SubAgentTracker {
       } as unknown as ToolCallConfirmationDetails;
 
       const { title, titleIsMachine, locations, kind } =
-        this.toolCallEmitter.resolveToolMetadata(event.name, state?.args);
+        this.toolCallEmitter.resolveToolMetadata(event.name, toolArgs);
 
       const structuredQuestions = hasStructuredQuestionsCapability(
         this.ctx.clientCapabilities,
@@ -391,7 +413,7 @@ export class SubAgentTracker {
           ),
           locations,
           kind,
-          rawInput: state?.args,
+          rawInput: toolArgs,
           // Mirror the tool name so consumers can give specific tools (e.g. the
           // Agent tool) dedicated permission UI without relying on a protocol
           // `kind` ACP can't carry. This is the second producer path (nested
