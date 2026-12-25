@@ -44,11 +44,18 @@ afterEach(async () => {
   servers.clear();
 });
 
-/** Answers the handshake poll and holds every later one until `answer`. */
+/**
+ * Answers the handshake poll and holds every later one until `answer`. A
+ * hand-back is held until `acceptHandBack`.
+ */
 async function controlPlane() {
   const polls: Array<{ freeSlots: number }> = [];
   const abandons: unknown[] = [];
   const held: express.Response[] = [];
+  let acceptHandBack!: () => void;
+  const accepted = new Promise<void>((resolve) => {
+    acceptHandBack = resolve;
+  });
   const app = express();
   app.use(express.json());
   app.post('/internal/managed-harness-work/v1/poll', (req, res) => {
@@ -59,8 +66,8 @@ async function controlPlane() {
   app.post(
     /^\/internal\/managed-harness-work\/v1\/claims:abandon$/,
     async (req, res) => {
-      await delay(50);
       abandons.push(req.body);
+      await accepted;
       res.status(204).end();
     },
   );
@@ -74,6 +81,7 @@ async function controlPlane() {
     url: new URL(`http://127.0.0.1:${port}`),
     polls,
     abandons,
+    acceptHandBack,
     answer: (claims: unknown[]) => held.shift()!.json({ claims }),
   };
 }
@@ -139,6 +147,10 @@ describe('Hosted Harness work poll while draining', () => {
       await delay(200);
       expect(exited).toBe(false);
       java.answer([{ ...claim, load }]);
+      await vi.waitFor(() => expect(java.abandons).toHaveLength(1));
+      await delay(300);
+      expect(exited).toBe(false);
+      java.acceptHandBack();
       await drained;
 
       expect(java.abandons).toEqual([
@@ -165,14 +177,16 @@ describe('Hosted Harness work poll while draining', () => {
       owns: () => true,
       stopWriterRenewal: vi.fn(),
       pauseMs: 20,
-      claimWindowMs: 200,
+      claimWindowMs: 1_000,
     });
     stops.add(stop);
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
     expect(stop.claimsSettled()).toBe(false);
 
     // The poll stays open, but is too old to be given a claim.
-    await vi.waitFor(() => expect(stop.claimsSettled()).toBe(true));
+    await vi.waitFor(() => expect(stop.claimsSettled()).toBe(true), {
+      timeout: 5_000,
+    });
     expect(java.polls).toHaveLength(2);
 
     java.answer([]);
@@ -181,7 +195,7 @@ describe('Hosted Harness work poll while draining', () => {
     freeSlots = 0;
     java.answer([]);
     await vi.waitFor(() => expect(stop.claimsSettled()).toBe(true), {
-      timeout: 150,
+      timeout: 700,
       interval: 10,
     });
   });

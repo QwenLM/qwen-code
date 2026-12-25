@@ -137,14 +137,11 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_transcript_compact: LEGACY_ONLY(
     'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
-  turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
-    'Checks the captured native skill files before prompt enqueue',
+  turn_extension_lease_only: NO_MANAGED_EQUIVALENT(
+    'Reserves a local extension generation with live Skill discovery.',
   ),
   turn_extension_store_lease: NO_MANAGED_EQUIVALENT(
     'A local Serve child holds an installed extension generation through its turn.',
-  ),
-  turn_skill_file_snapshot: NO_MANAGED_EQUIVALENT(
-    'optional snapshot support is restricted to trusted local daemon sessions',
   ),
   session_turn_status: NO_MANAGED_EQUIVALENT(
     'Managed reads Turns by list and get, not a status route',
@@ -200,6 +197,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'Managed workspace artifact reads are JSON cursor pages without progressive streaming or session-summary updates',
   ),
   session_sources: NO_MANAGED_EQUIVALENT('no Managed session source list'),
+  session_source_sessions: NO_MANAGED_EQUIVALENT(
+    'no Managed session source list',
+  ),
   generated_ui_state: NO_MANAGED_EQUIVALENT(
     'no Managed Generated UI view state store',
   ),

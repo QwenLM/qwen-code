@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   ChartRendererRegistry,
+  normalizeFenceLanguage,
   type JsonPrimitive,
   type JsonValue,
   type MarkdownChartLabelOverrides,
@@ -31,6 +32,7 @@ import type {
   CodeBlockRenderer,
   WebShellCodeBlockRenderInfo,
   WebShellMarkdownChartCustomization,
+  WebShellMarkdownCustomization,
 } from '../../customization';
 import { useI18n } from '../../i18n';
 import type { WebShellTheme } from '../../themeContext';
@@ -128,6 +130,180 @@ export const DEFAULT_WEB_SHELL_MARKDOWN_CHART: WebShellMarkdownChartCustomizatio
   {
     registry: createMarkdownChartRegistry(),
   };
+
+export type ChartLanguageRegistry = Pick<ChartRendererRegistry, 'has'>;
+
+export function resolveChartRegistry(
+  registry: ChartLanguageRegistry | null | undefined,
+): ChartLanguageRegistry | null {
+  return registry === undefined
+    ? DEFAULT_WEB_SHELL_MARKDOWN_CHART.registry
+    : registry;
+}
+
+export function resolveAssistantChartRegistry(
+  markdown: WebShellMarkdownCustomization | undefined,
+  documentMode: boolean,
+): ChartLanguageRegistry | null {
+  return (
+    resolveAssistantMarkdownChart(markdown, documentMode)?.registry ?? null
+  );
+}
+
+export function hasAssistantChartBlock(
+  content: string | undefined,
+  chartRegistry?: ChartLanguageRegistry | null,
+): boolean {
+  // The transcript entry's only consumer renders with `renderMode="document"`,
+  // where `resolveAssistantMarkdownChart` yields no chart customization, so
+  // every caller passes a null registry and this already returned false. The
+  // guard keeps the fence scanner out of that bundle's byte budget.
+  if (import.meta.env.MODE === 'transcript') return false;
+  return hasRenderedChartBlock(content, resolveChartRegistry(chartRegistry));
+}
+
+export function resolveAssistantMarkdownChart(
+  markdown: WebShellMarkdownCustomization | undefined,
+  documentMode: boolean,
+): WebShellMarkdownChartCustomization | undefined {
+  if (documentMode || markdown?.components?.code || markdown?.components?.pre) {
+    return undefined;
+  }
+  return (
+    markdown?.chart ??
+    (markdown?.renderCodeBlock ? undefined : DEFAULT_WEB_SHELL_MARKDOWN_CHART)
+  );
+}
+
+const MARKDOWN_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const MARKDOWN_BLOCKQUOTE_MARKER = /^ {0,3}>[ \t]?/;
+
+function stripBlockquotePrefix(line: string): {
+  readonly depth: number;
+  readonly content: string;
+} {
+  let depth = 0;
+  let content = line;
+  while (true) {
+    const marker = MARKDOWN_BLOCKQUOTE_MARKER.exec(content)?.[0];
+    if (!marker) break;
+    depth += 1;
+    content = content.slice(marker.length);
+  }
+  return { depth, content };
+}
+
+function stripExactBlockquoteDepth(
+  line: string,
+  depth: number,
+): string | undefined {
+  let content = line;
+  for (let i = 0; i < depth; i += 1) {
+    const marker = MARKDOWN_BLOCKQUOTE_MARKER.exec(content)?.[0];
+    if (!marker) return undefined;
+    content = content.slice(marker.length);
+  }
+  return content;
+}
+
+function isClosingFenceLine(
+  trimmedStart: string,
+  markerChar: '`' | '~',
+  markerLength: number,
+): boolean {
+  let i = 0;
+  while (i < trimmedStart.length && trimmedStart[i] === markerChar) {
+    i += 1;
+  }
+  if (i < markerLength) return false;
+  while (i < trimmedStart.length) {
+    const ch = trimmedStart[i];
+    if (ch !== ' ' && ch !== '\t') return false;
+    i += 1;
+  }
+  return true;
+}
+
+export function hasRenderedChartBlock(
+  content: string | undefined,
+  registry: ChartLanguageRegistry | null | undefined,
+): boolean {
+  if (
+    !registry ||
+    !content ||
+    (!content.includes('```') && !content.includes('~~~'))
+  ) {
+    return false;
+  }
+
+  let open:
+    | {
+        readonly markerChar: '`' | '~';
+        readonly markerLength: number;
+        readonly blockquoteDepth: number;
+        readonly isChart: boolean;
+        hasBody: boolean;
+      }
+    | undefined;
+
+  let lineStart = 0;
+  while (lineStart <= content.length) {
+    const newline = content.indexOf('\n', lineStart);
+    const lineEnd = newline === -1 ? content.length : newline;
+    let line = content.slice(lineStart, lineEnd);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+
+    if (open) {
+      const inner = stripExactBlockquoteDepth(line, open.blockquoteDepth);
+      if (inner === undefined) {
+        open = undefined;
+      } else {
+        const trimmedStart = inner.replace(/^ {0,3}/, '');
+        if (
+          trimmedStart.length >= open.markerLength &&
+          isClosingFenceLine(trimmedStart, open.markerChar, open.markerLength)
+        ) {
+          if (open.isChart && open.hasBody) return true;
+          open = undefined;
+          if (newline === -1) break;
+          lineStart = newline + 1;
+          continue;
+        }
+        if (inner.trim().length > 0) {
+          open.hasBody = true;
+        }
+        if (newline === -1) break;
+        lineStart = newline + 1;
+        continue;
+      }
+    }
+
+    const { depth, content: stripped } = stripBlockquotePrefix(line);
+    const opening = MARKDOWN_FENCE_OPEN.exec(stripped);
+    if (opening) {
+      const marker = opening[1]!;
+      const info = opening[2]!;
+      const markerChar = marker[0] as '`' | '~';
+      if (markerChar !== '`' || !info.includes('`')) {
+        const language = normalizeFenceLanguage(info);
+        open = {
+          markerChar,
+          markerLength: marker.length,
+          blockquoteDepth: depth,
+          isChart:
+            language.length > 0 &&
+            isRegisteredChartLanguage(language, registry),
+          hasBody: false,
+        };
+      }
+    }
+
+    if (newline === -1) break;
+    lineStart = newline + 1;
+  }
+
+  return false;
+}
 
 interface ChartPreChildProps {
   readonly className?: string;
