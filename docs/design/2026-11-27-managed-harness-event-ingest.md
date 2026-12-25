@@ -153,7 +153,9 @@ The reply is `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false
 
 For a refused `recovery_blocked` marker, `journal_behind` keeps retrying and
 backs off if the sequence does not advance; `turn_state_unsupported` stops
-immediately. Any other or missing reason allows one retry at the same sequence.
+immediately, except while the Turn is `CANCELLING`: the Harness then drops the
+marker, never repeats it, and keeps pushing so that the cancelled result
+arrives. Any other or missing reason allows one retry at the same sequence.
 
 ## 5. Dispatcher changes
 
@@ -211,7 +213,7 @@ immediately. Any other or missing reason allows one retry at the same sequence.
 | A heartbeat overlaps a recording                        | Both serialize on the Turn row lock and guard on `dispatch_owner` and the lease deadline, not on `version`, so neither invalidates the other                                                                                  |
 | Park marker lost                                        | The lease lapses, and today's recovery handles the sealed, unparked Turn, as when a dispatcher dies between stream end and park                                                                                               |
 | Cursor short of the committed sequence at an end marker | Refused with `journal_behind` and `committedSequence`. The Harness backs off while a `recovery_blocked` marker stays at the same cursor; a refused `parked` marker is not retried.                                            |
-| End marker refused on an unsupported Turn state         | Refused with `turn_state_unsupported` and the current `turnStatus`. The Harness stops pushing, and the cancel path or the lease lapse recovers the Turn.                                                                      |
+| End marker refused on an unsupported Turn state         | Refused with `turn_state_unsupported` and the current `turnStatus`. The Harness stops pushing, and the lease lapse recovers the Turn. While the Turn is `CANCELLING`, it drops the marker and keeps pushing.                  |
 
 ## 9. Affected files
 
