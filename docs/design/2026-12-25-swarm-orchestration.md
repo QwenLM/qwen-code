@@ -141,7 +141,7 @@ All state lives under `~/.qwen/swarms/<sessionId>/<swarmId>/` (`0o700` dirs, `0o
      waitingOn?: string[]; // optional peer names this member is currently waiting on (for Hive)
      postsCount: number;
      lastPostSeq: number;
-     lastReadSeq: number; // advanced ONLY by the member's own read_board
+     lastReadSeq: number; // advanced by read_board and by swarm_wait consuming posts
      lastNudgedSeq: number; // advanced ONLY by SwarmWakeEngine when delivering a wake
      waitSince?: number; // set by swarm_wait
      waitMentionsOnly?: boolean; // defaults to true
@@ -242,7 +242,7 @@ All state lives under `~/.qwen/swarms/<sessionId>/<swarmId>/` (`0o700` dirs, `0o
 5. **`swarm_wait`**:
    - Input: `{ since?: number, mentions_only?: boolean, waiting_on?: string[] }`
    - **Strictly non-blocking:** Never `await`s inside the tool execution body (so the Coordinator yields cleanly back to the user prompt without blocking user input or hitting tool timeouts).
-   - Records wait intent (`waitSince`, `waitMentionsOnly`, optional `waitingOn`) and checks immediately whether a qualifying post already exists with `seq > effectiveSince`; if so, returns those unseen posts immediately so the agent continues in the current turn.
+   - Records wait intent (`waitSince`, `waitMentionsOnly`, optional `waitingOn`) and checks immediately whether a qualifying post already exists with `seq > effectiveSince`; if so, returns those unseen posts immediately so the agent continues in the current turn. Returning them advances `lastReadSeq` to the latest returned `seq`, which is what keeps the wake engine's `max(lastReadSeq, lastNudgedSeq)` floor from re-nudging a post the member already consumed. Unlike `read_board`, that advance also covers posts excluded by `mentions_only`: the member asked not to be woken for them, and they remain readable through an explicit `seqs` request.
    - Otherwise returns a deferred-park acknowledgment so the agent can conclude its turn cleanly.
 
 ### 4.4 Bidirectional Wake Engine, Safe Parking, and Stall Watchdog

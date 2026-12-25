@@ -141,7 +141,7 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
      waitingOn?: string[]; // 可选，当前正在等待的成员名列表（供 Phase 3 Hive 等待箭头使用）
      postsCount: number;
      lastPostSeq: number;
-     lastReadSeq: number; // 仅由成员自身调用 read_board 推进
+     lastReadSeq: number; // 由 read_board 与 swarm_wait 消费帖子时推进
      lastNudgedSeq: number; // 仅由 SwarmWakeEngine 投递唤醒时推进
      waitSince?: number; // 由 swarm_wait 记录
      waitMentionsOnly?: boolean; // 默认为 true
@@ -242,7 +242,7 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 5. **`swarm_wait`**：
    - 入参：`{ since?: number, mentions_only?: boolean, waiting_on?: string[] }`
    - **严格非阻塞：** 绝不在工具执行体内 `await` 阻塞（确保 Coordinator 能立刻把控制权交还给用户输入框，既不卡死用户插话也不会触发工具超时）。
-   - 记录等待意图（`waitSince`、`waitMentionsOnly` 及可选 `waitingOn`），并立即检查是否已存在 `seq > effectiveSince` 的合格新帖；若有则立即返回这些未读帖让模型当轮继续处理，否则返回延迟挂起确认，等待回合自然结束。
+   - 记录等待意图（`waitSince`、`waitMentionsOnly` 及可选 `waitingOn`），并立即检查是否已存在 `seq > effectiveSince` 的合格新帖；若有则立即返回这些未读帖让模型当轮继续处理，否则返回延迟挂起确认，等待回合自然结束。返回即视为已读：`lastReadSeq` 推进到本次返回的最大 `seq`，唤醒引擎的 `max(lastReadSeq, lastNudgedSeq)` 下界因此不会把成员已消费的帖子重复唤醒。与 `read_board` 不同，这一推进也会覆盖被 `mentions_only` 过滤掉的帖子——成员本就声明不需要被它们唤醒，且这些帖子仍可通过显式 `seqs` 读取。
 
 ### 4.4 双向唤醒引擎、安全挂起与停滞看门狗
 

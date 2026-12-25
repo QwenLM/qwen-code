@@ -14,6 +14,7 @@ import { readSwarmSnapshot } from '@qwen-code/qwen-code-core/agents/swarm/swarm-
 import { SwarmActivation } from '@qwen-code/qwen-code-core/tools/swarm-activation.js';
 import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
+import { SettingScope } from '../../config/settings.js';
 import {
   CommandKind,
   type CommandContext,
@@ -148,6 +149,23 @@ async function buildCoordinatorPrompt(
   );
 }
 
+export function syncSwarmEnabledFromSettings(
+  config: Config,
+  settings?: CommandContext['services']['settings'],
+): void {
+  if (!settings || config.getBareMode?.() || config.isSafeMode?.()) {
+    return;
+  }
+  settings.reloadScopesFromDiskAtomically?.([
+    SettingScope.User,
+    SettingScope.Workspace,
+  ]);
+  const liveFlag = settings.merged?.experimental?.swarm;
+  if (typeof liveFlag === 'boolean') {
+    config.setSwarmEnabled?.(liveFlag);
+  }
+}
+
 export const swarmCommand: SlashCommand = {
   name: 'swarm',
   get description() {
@@ -160,7 +178,7 @@ export const swarmCommand: SlashCommand = {
     context: CommandContext,
     args: string,
   ): Promise<SlashCommandActionReturn> => {
-    const { config } = context.services;
+    const { config, settings } = context.services;
     if (!config) return errorMessage('Configuration is not available.');
 
     const parsed = parseSwarmCommand(args);
@@ -168,6 +186,8 @@ export const swarmCommand: SlashCommand = {
     if (parsed.kind === 'help') {
       return infoMessage(SWARM_USAGE_MESSAGE);
     }
+
+    syncSwarmEnabledFromSettings(config, settings);
 
     if (!config.isSwarmEnabled?.()) {
       return errorMessage(SWARM_DISABLED_MESSAGE);
