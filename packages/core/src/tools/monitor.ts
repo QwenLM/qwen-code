@@ -344,7 +344,8 @@ class MonitorToolInvocation extends BaseToolInvocation<
     };
 
     // Spawn the process
-    const { executable, argsPrefix } = getShellConfiguration();
+    const isWindows = os.platform() === 'win32';
+    const { executable, argsPrefix, shell } = getShellConfiguration();
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
@@ -353,6 +354,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
+          // Skip Node's MSVC CRT escaping for cmd.exe: it turns inner quotes
+          // into \", which cmd.exe /s /c mangles so quoted payloads never
+          // reach the target interpreter. PowerShell/.NET still needs the
+          // default escaping. Matches ShellExecutionService.
+          windowsVerbatimArguments: isWindows && shell === 'cmd',
           env: {
             ...sanitizeChildEnv(process.env),
             QWEN_CODE: '1',
