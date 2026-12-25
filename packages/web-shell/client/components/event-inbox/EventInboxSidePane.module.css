@@ -147,11 +147,15 @@
 }
 
 .headerNarrow .contextBar {
+  flex-direction: column;
+  align-items: stretch;
   flex-wrap: nowrap;
+  gap: 6px;
 }
 
 .headerNarrow .contextLeft {
   flex-wrap: nowrap;
+  width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
@@ -162,6 +166,13 @@
 
 .headerNarrow .contextOps {
   flex-wrap: nowrap;
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.headerNarrow .contextOps > * {
+  flex-shrink: 0;
 }
 
 .actionError {

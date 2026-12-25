@@ -71,6 +71,8 @@ function createScenario() {
         'workspace_session_live_state',
         'session_archive',
         'workspace_session_metadata',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
       ],
     },
   });
@@ -111,9 +113,15 @@ test('undo toast leaves a swipeable composer area for a tall touch PR header @sm
 
   await fixCard(page).tap();
   const narrowOverlay = page.getByTestId('event-inbox-narrow-overlay');
+  const sidePane = page.getByTestId('event-inbox-side-pane');
   await expect(narrowOverlay).toBeVisible();
   await expect(page.getByTestId('event-inbox-side-title')).toContainText(
     'Fix flaky parser',
+  );
+  const summary = sidePane.getByTestId('event-inbox-side-summary');
+  await expect(summary).toBeVisible();
+  expect(await summary.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(
+    180,
   );
   await page.getByTestId('event-inbox-done-and-next').tap();
   const undoToast = page.getByTestId('event-inbox-undo-toast');
@@ -122,6 +130,45 @@ test('undo toast leaves a swipeable composer area for a tall touch PR header @sm
   await expect(page.getByTestId('event-inbox-side-title')).toContainText(
     'PR #20433 CI triage',
   );
+  await expect(summary).toBeVisible();
+  expect(await summary.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(
+    180,
+  );
+  const summaryHeadline = sidePane.getByTestId(
+    'event-inbox-side-summary-headline',
+  );
+  await expect(summaryHeadline).toHaveText('PR #20433 needs action');
+  const headlineVisibleRatio = await summaryHeadline.evaluate((el) => {
+    const container = el.closest('[data-testid="event-inbox-side-summary"]');
+    if (!(container instanceof HTMLElement)) return 0;
+    const rect = el.getBoundingClientRect();
+    const clip = container.getBoundingClientRect();
+    const visible = Math.max(
+      0,
+      Math.min(rect.right, clip.right) - Math.max(rect.left, clip.left),
+    );
+    return rect.width > 0 ? visible / rect.width : 0;
+  });
+  expect(headlineVisibleRatio).toBeGreaterThan(0.9);
+  const ops = sidePane.getByTestId('event-inbox-side-ops');
+  const doneButton = sidePane.getByTestId('event-inbox-side-ack');
+  await expect(ops).toBeVisible();
+  await expect(doneButton).toBeVisible();
+  await ops.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth - el.clientWidth;
+  });
+  const doneReachable = await doneButton.evaluate((target) => {
+    const rect = target.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      rect.x + rect.width / 2,
+      rect.y + rect.height / 2,
+    );
+    return Boolean(hit && (target === hit || target.contains(hit)));
+  });
+  expect(doneReachable).toBe(true);
+  await ops.evaluate((el) => {
+    el.scrollLeft = 0;
+  });
 
   // Short touch viewport with the taller PR header and the toast row visible.
   await page.setViewportSize({ width: 390, height: 320 });
@@ -137,7 +184,6 @@ test('undo toast leaves a swipeable composer area for a tall touch PR header @sm
   expect(undoBox!.y).toBeGreaterThanOrEqual(0);
   expect(undoBox!.y + undoBox!.height).toBeLessThanOrEqual(320);
 
-  const sidePane = page.getByTestId('event-inbox-side-pane');
   const chatPane = sidePane.locator('[data-testid="chat-pane"]').first();
   const dims = await chatPane.evaluate((el) => ({
     clientHeight: el.clientHeight,

@@ -817,10 +817,13 @@ describe('EventInboxPanel module CSS', () => {
       /\.headerNarrow \.metaRow\s*\{[^}]*max-height:\s*44px[^}]*overflow-y:\s*auto/,
     );
     expect(sidePaneCss).toMatch(
-      /\.headerNarrow \.contextBar\s*\{[^}]*flex-wrap:\s*nowrap/,
+      /\.headerNarrow \.contextBar\s*\{[^}]*flex-direction:\s*column/,
     );
     expect(sidePaneCss).toMatch(
       /\.headerNarrow \.contextLeft\s*\{[^}]*overflow-x:\s*auto/,
+    );
+    expect(sidePaneCss).toMatch(
+      /\.headerNarrow \.contextOps\s*\{[^}]*overflow-x:\s*auto/,
     );
   });
 });

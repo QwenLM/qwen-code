@@ -611,7 +611,10 @@ export function EventInboxSidePane({
           className={`${styles.contextBar} ${contextToneClass}`}
           data-testid="event-inbox-side-context"
         >
-          <div className={styles.contextLeft}>
+          <div
+            className={styles.contextLeft}
+            data-testid="event-inbox-side-summary"
+          >
             <Badge
               variant={
                 isResolved
@@ -629,7 +632,10 @@ export function EventInboxSidePane({
                   )
                 : t(`eventInbox.severity.${item.severity}`)}
             </Badge>
-            <span className={styles.contextHeadline}>
+            <span
+              className={styles.contextHeadline}
+              data-testid="event-inbox-side-summary-headline"
+            >
               {isResolved ? t('eventInbox.side.eventResolvedBanner') : headline}
             </span>
             {detailChip && !isResolved ? (
@@ -637,7 +643,7 @@ export function EventInboxSidePane({
             ) : null}
           </div>
 
-          <div className={styles.contextOps}>
+          <div className={styles.contextOps} data-testid="event-inbox-side-ops">
             {item.ackable && !isResolved ? (
               <Button
                 type="button"
