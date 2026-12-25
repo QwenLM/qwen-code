@@ -495,6 +495,7 @@ function computePrSuggestions({
         label: text.labels[kind],
         shortLabel: text.shortLabels[kind],
         prompt: resolved.prompt,
+        prNumberOffset: resolved.prNumberOffset,
         ...(resolved.templateKey
           ? {
               templateKey: resolved.templateKey,
@@ -519,11 +520,26 @@ function computePrSuggestions({
     const barActions: PrSuggestionBarAction[] =
       activeKinds.map(resolveBarAction);
 
+    const fillRecord = ({
+      kind,
+      prompt,
+      prNumberOffset,
+    }: PrSuggestionBarAction): PrSuggestionFillRecord => ({
+      owner,
+      key,
+      kind,
+      prompt,
+      prNumberOffset,
+      sessionId: session.sessionId,
+      workspaceCwd: session.workspaceCwd,
+      prUrl: target.url,
+      prHeadSha: attention.headSha,
+    });
+
     if (needDetails || needBar) {
-      const detailActions = barActions.map(({ kind, prompt }) => ({
-        kind,
-        label: `PR #${target.number}: ${text.labels[kind]}`,
-        prompt,
+      const detailActions = barActions.map((action) => ({
+        ...action,
+        label: `PR #${target.number}: ${action.label}`,
       }));
       const renderDetails = () => (
         <FollowupSuggestions
@@ -536,19 +552,7 @@ function computePrSuggestions({
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
             const textToSend = edited ?? action.prompt;
-            fillTracker?.trackDetails(
-              {
-                owner,
-                key,
-                kind: action.kind,
-                prompt: action.prompt,
-                sessionId: session.sessionId,
-                workspaceCwd: session.workspaceCwd,
-                prUrl: target.url,
-                prHeadSha: attention.headSha,
-              },
-              textToSend,
-            );
+            fillTracker?.trackDetails(fillRecord(action), textToSend);
             // Editor commit only clears the draft; handled marking and inbox
             // sync run at daemon admission and skip a retargeted prompt.
             return submit(textToSend, () => {
@@ -709,18 +713,8 @@ function computePrSuggestions({
             individualActions={individualActions}
             directActions={directActions}
             onFill={(action) => {
-              const record: PrSuggestionFillRecord = {
-                owner,
-                key,
-                kind: action.kind,
-                prompt: action.prompt,
-                sessionId: session.sessionId,
-                workspaceCwd: session.workspaceCwd,
-                prUrl: target.url,
-                prHeadSha: attention.headSha,
-              };
               return options.fillRecord
-                ? options.fillRecord(record)
+                ? options.fillRecord(fillRecord(action))
                 : options.fill(action.prompt);
             }}
             onFallbackInspect={onInspect}

@@ -6,12 +6,12 @@
 
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { PrSuggestionKind } from '../../utils/pr-suggestions';
+import type { RenderedPrActionPrompt } from './pr-prompt-templates';
 
-export interface PrSuggestionFillRecord {
+export interface PrSuggestionFillRecord extends RenderedPrActionPrompt {
   readonly owner: string;
   readonly key: string;
   readonly kind: PrSuggestionKind;
-  readonly prompt: string;
   readonly sessionId?: string;
   readonly workspaceCwd?: string;
   readonly prUrl?: string;
@@ -104,7 +104,9 @@ function isStoredPrSuggestionFillRecord(
     typeof record['kind'] !== 'string' ||
     !PR_SUGGESTION_FILL_KINDS.has(record['kind']) ||
     typeof record['prompt'] !== 'string' ||
-    !record['prompt'].trim()
+    !record['prompt'].trim() ||
+    (record['prNumberOffset'] !== undefined &&
+      !Number.isSafeInteger(record['prNumberOffset']))
   ) {
     return false;
   }
@@ -221,6 +223,7 @@ function sameFillRecord(
       a.key === b.key &&
       a.kind === b.kind &&
       a.prompt === b.prompt &&
+      a.prNumberOffset === b.prNumberOffset &&
       a.sessionId === b.sessionId &&
       a.workspaceCwd === b.workspaceCwd &&
       a.prUrl === b.prUrl &&
@@ -287,6 +290,13 @@ function mentionsPrUrl(text: string, url: string): boolean {
   return new RegExp(`${escaped}(?!\\d)`).test(text);
 }
 
+function nonEmptyLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 export function isDerivedFromPrSuggestionFill(
   submittedText: string,
   record: PrSuggestionFillRecord,
@@ -298,6 +308,7 @@ export function isDerivedFromPrSuggestionFill(
   if (submittedText.length > 50_000) {
     return submittedText.includes(record.prompt);
   }
+  const promptLines = nonEmptyLines(record.prompt);
   if (record.prUrl) {
     const recordMatch = /\/pull\/(\d+)/.exec(record.prUrl);
     const recordNumber = recordMatch ? Number(recordMatch[1]) : NaN;
@@ -333,62 +344,34 @@ export function isDerivedFromPrSuggestionFill(
     // different PR number retargets the prompt. Align the contiguous prompt
     // block by positional score so pre-existing draft lines neither shift the
     // offset nor supply candidate lines themselves.
-    const recordLines = record.prompt
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
-    let targetIdx = recordLines.findIndex((line) =>
-      line.includes(record.prUrl!),
-    );
-    if (targetIdx < 0) {
-      targetIdx = recordLines.findIndex((line) =>
-        line.includes(`#${recordNumber}`),
+    let targetOffset = record.prompt.indexOf(record.prUrl);
+    if (targetOffset < 0) {
+      // Prefer the rendered %pr% over an unrelated occurrence of the same
+      // number. Older persisted fills have only the rendered text.
+      targetOffset =
+        record.prNumberOffset ?? record.prompt.indexOf(`#${recordNumber}`);
+    }
+    if (targetOffset < 0) {
+      targetOffset = record.prompt.search(
+        new RegExp(`(?<!\\d)${recordNumber}(?!\\d)`),
       );
     }
-    if (targetIdx < 0) {
-      const bareNumRe = new RegExp(`(^|\\D)${recordNumber}(?!\\d)`);
-      targetIdx = recordLines.findIndex((line) => bareNumRe.test(line));
-    }
-    const recordTargetLine =
-      targetIdx >= 0 ? recordLines[targetIdx] : undefined;
-    const prefixes = new Set<string>();
-    if (recordTargetLine) {
-      if (recordTargetLine.includes(record.prUrl!)) {
-        const p = recordTargetLine
-          .slice(0, recordTargetLine.indexOf(record.prUrl!))
-          .trimEnd();
-        if (p) prefixes.add(p);
-      } else {
-        const hashPos = recordTargetLine.indexOf(`#${recordNumber}`);
-        const numMatch = new RegExp(`(^|\\D)${recordNumber}(?!\\d)`).exec(
-          recordTargetLine,
-        );
-        const prefixEnd =
-          hashPos >= 0
-            ? hashPos + 1
-            : numMatch
-              ? numMatch.index + (numMatch[1]?.length ?? 0)
-              : -1;
-        if (prefixEnd >= 0) {
-          const p = recordTargetLine.slice(0, prefixEnd).trimEnd();
-          if (p) prefixes.add(p);
-        }
-      }
-    }
-    const subLines = submittedText
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const before = record.prompt.slice(0, Math.max(0, targetOffset));
+    const lineStart = before.lastIndexOf('\n') + 1;
+    const targetIdx =
+      targetOffset < 0 ? -1 : nonEmptyLines(before.slice(0, lineStart)).length;
+    const prefix = before.slice(lineStart).trim();
+    const subLines = nonEmptyLines(submittedText);
     let delta = 0;
     let bestScore = -1;
     for (let start = 0; start < subLines.length; start++) {
       let score = 0;
-      for (let i = 0; i < recordLines.length; i++) {
-        if (
-          start + i < subLines.length &&
-          subLines[start + i] === recordLines[i]
-        )
-          score++;
+      for (
+        let i = 0;
+        i < promptLines.length && start + i < subLines.length;
+        i++
+      ) {
+        if (subLines[start + i] === promptLines[i]) score++;
       }
       if (score > bestScore) {
         bestScore = score;
@@ -402,14 +385,11 @@ export function isDerivedFromPrSuggestionFill(
       candidates.push({ line: alignedTargetLine, aligned: true });
     }
     const windowStart = Math.max(0, delta);
-    const windowEnd = Math.min(subLines.length, delta + recordLines.length);
+    const windowEnd = Math.min(subLines.length, delta + promptLines.length);
     for (let w = windowStart; w < windowEnd; w++) {
       const line = subLines[w]!;
-      for (const prefix of prefixes) {
-        if (line.includes(prefix)) {
-          candidates.push({ line, aligned: false });
-          break;
-        }
+      if (prefix && line.includes(prefix) && w !== targetIdx + delta) {
+        candidates.push({ line, aligned: false });
       }
     }
     if (explicitIds.length === 0) {
@@ -418,14 +398,10 @@ export function isDerivedFromPrSuggestionFill(
       for (const { line, aligned } of candidates) {
         if (mentionsPrUrl(line, record.prUrl!)) continue;
         let num: number | undefined;
-        for (const prefix of prefixes) {
-          const pos = line.indexOf(prefix);
-          if (pos < 0) continue;
+        const pos = line.indexOf(prefix);
+        if (pos >= 0) {
           const m = /^\s*#?\s*(\d+)/.exec(line.slice(pos + prefix.length));
-          if (m) {
-            num = Number(m[1]);
-            break;
-          }
+          if (m) num = Number(m[1]);
         }
         if (num === undefined) {
           if (aligned) {
@@ -447,10 +423,6 @@ export function isDerivedFromPrSuggestionFill(
     if (mentionsOther && !mentionsRecord) return false;
   }
   if (submittedText.includes(record.prompt)) return true;
-  const promptLines = record.prompt
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
   if (
     record.prUrl &&
     mentionsPrUrl(submittedText, record.prUrl) &&

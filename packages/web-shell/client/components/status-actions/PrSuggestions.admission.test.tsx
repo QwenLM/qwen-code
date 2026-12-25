@@ -87,6 +87,7 @@ function HookHarness({
   portalRoot,
   details,
   submit,
+  actionTemplates,
 }: {
   session: DaemonSessionSummary;
   watch: AutofixPrContextValue;
@@ -96,12 +97,14 @@ function HookHarness({
   portalRoot: HTMLElement;
   details?: boolean;
   submit?: (prompt: string, commit: () => void) => boolean;
+  actionTemplates?: Record<string, string>;
 }) {
   const result = usePrSuggestions(
     session,
     'en',
     {
       watch,
+      actionTemplates,
       fill: () => true,
       clear: () => undefined,
       fillRecord: (record) => tracker.fill(editor, record),
@@ -176,6 +179,74 @@ afterEach(() => {
 });
 
 describe('usePrSuggestions admission inbox sync on stable identity', () => {
+  it.each([
+    ['built-in', undefined],
+    ['URL line', 'Fix CI\n%url%\nCheck tests\nPush changes'],
+    ['PR number', 'Run gh pr checkout %pr%\nCheck tests\nPush changes'],
+    ['number line', '%pr%\nCheck tests\nPush changes'],
+    [
+      'repeated number',
+      'Preserve HTTP 123 responses\nRun gh pr checkout %pr%\nCheck tests\nPush changes',
+    ],
+    [
+      'same-line number',
+      'Keep port 123 then run gh pr checkout %pr%\nCheck tests\nPush changes',
+    ],
+  ])('ignores a retargeted %s after a draft and reload', (_, template) => {
+    const tracker = createPrSuggestionFillTracker();
+    const stage = mountStage();
+    const session = makeSession('s1', makePr(123, PR_A_URL, HEAD_A));
+    let draft = 'Keep the patch minimal for issue #53.';
+    try {
+      stage.render(
+        <HookHarness
+          session={session}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={{
+            getText: () => draft,
+            insertText: (chunk) => {
+              draft += chunk;
+            },
+            isShellMode: () => false,
+            focus: vi.fn(),
+          }}
+          client={createInboxClient([]).client}
+          portalRoot={stage.portalRoot}
+          actionTemplates={
+            template ? { 'fix:ci_failure': template } : undefined
+          }
+        />,
+      );
+      const button = stage.host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="ci"]',
+      );
+      act(() => button!.click());
+      if (template) {
+        expect(draft).toContain(
+          template.replace('%pr%', '123').replace('%url%', PR_A_URL),
+        );
+      }
+      const edited = draft.includes(PR_A_URL)
+        ? draft.replace(/^.*\/pull\/123.*$/m, '#999')
+        : draft.replace('123\nCheck tests', '999\nCheck tests');
+      expect(edited).toContain('999');
+      const restored = createPrSuggestionFillTracker();
+      expect(restored.prepareSubmit(edited, session)).toBeUndefined();
+      expect(restored.prepareSubmit(draft, session)).toBeDefined();
+      if (draft.includes('HTTP 123')) {
+        expect(
+          restored.prepareSubmit(
+            draft.replace('HTTP 123', 'HTTP 204'),
+            session,
+          ),
+        ).toBeDefined();
+      }
+    } finally {
+      stage.cleanup();
+    }
+  });
+
   it('still syncs on unchanged head when watch state becomes unready and volatile keys change', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
     const cases = [
