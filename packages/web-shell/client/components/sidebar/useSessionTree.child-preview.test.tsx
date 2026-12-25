@@ -53,7 +53,7 @@ function Harness({
   let menuOpenChange: ((open: boolean) => void) | undefined;
   const rows = tree.buildRows(items);
   return (
-    <div>
+    <div data-web-shell-sidebar-body="">
       {renderSessionTreeRows(tree, rows, (row, options) => {
         if (menuFor === row.session.sessionId) {
           menuOpenChange = options.onRowMenuOpenChange;
@@ -426,7 +426,148 @@ describe('sidebar child session preview', () => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
       scrollIntoView.mockClear();
       render([...sessions]);
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'scrollIntoView',
+          descriptor,
+        );
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown })
+          .scrollIntoView;
+      }
+    }
+  });
+
+  it('preserves the user scroll position when the focused disclosure is scrolled away', () => {
+    const box = (top: number, height: number) =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 300,
+        width: 300,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    let visible = true;
+    let scrollTop = 0;
+    const scrollHeight = 1000;
+    const scrollIntoView = vi.fn(() => {
+      visible = true;
+      scrollTop = 600;
+    });
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      writeSessionTreeExpanded('ws-1', new Set(['parent']));
+      render(sessions);
+      const scroller = container.querySelector<HTMLElement>(
+        '[data-web-shell-sidebar-body]',
+      )!;
+      Object.defineProperty(scroller, 'scrollTop', {
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(scroller, 'scrollHeight', {
+        get: () => scrollHeight,
+        configurable: true,
+      });
+      scroller.getBoundingClientRect = () => box(100, 200);
+      const button = disclosure();
+      button.getBoundingClientRect = () =>
+        visible ? box(250, 20) : box(400, 20);
+
+      act(() => button.focus());
+      // Expanding pushes the focused button below the viewport; it must
+      // scroll back into view (same contract as keyboard toggling).
+      visible = false;
+      act(() => button.click());
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollTop).toBe(600);
+      expect(visible).toBe(true);
+
+      scrollIntoView.mockClear();
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      // The user scrolls back to the top; a render triggered by the scroll
+      // (e.g. unfreezing the list order) must not pull the viewport back.
+      scrollTop = 0;
+      visible = false;
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(scrollTop).toBe(0);
+
+      // Later unrelated renders keep respecting the user's position.
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(scrollTop).toBe(0);
+
+      // Scrolling back to the disclosure and then a layout change that pushes
+      // it out while it was visible still restores visibility.
+      scrollTop = 600;
+      visible = true;
+      render([...sessions]);
+      scrollIntoView.mockClear();
+      visible = false;
+      render([...sessions]);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(visible).toBe(true);
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'scrollIntoView',
+          descriptor,
+        );
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown })
+          .scrollIntoView;
+      }
+    }
+  });
+
+  it('does not scroll when a background update changes the hidden count while focused', () => {
+    const scrollIntoView = vi.fn();
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      writeSessionTreeExpanded('ws-1', new Set(['parent']));
+      render(sessions);
+      const button = disclosure();
+      expect(button.textContent).toBe('Show 1 more');
+      act(() => button.focus());
+      scrollIntoView.mockClear();
+
+      render([
+        ...sessions,
+        makeSession('child-6', { parentSessionId: 'parent' }),
+      ]);
+      expect(disclosure().textContent).toBe('Show 2 more');
+      expect(document.activeElement).toBe(button);
+      expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       if (descriptor) {
         Object.defineProperty(

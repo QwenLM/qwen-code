@@ -22,6 +22,7 @@ import {
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { findScrollContainer } from './use-sidebar-order-freeze';
 import { RunningRingIcon } from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 import {
@@ -205,6 +206,19 @@ export function SessionTreeToggleButton({
   );
 }
 
+function disclosureVisibleInScroller(
+  element: HTMLElement,
+  scroller: HTMLElement,
+): boolean | null {
+  const elementRect = element.getBoundingClientRect();
+  const scrollerRect = scroller.getBoundingClientRect();
+  if (elementRect.height <= 0 || scrollerRect.height <= 0) return null;
+  return (
+    elementRect.bottom > scrollerRect.top &&
+    elementRect.top < scrollerRect.bottom
+  );
+}
+
 function SessionChildDisclosure({
   disclosure,
   onToggle,
@@ -221,11 +235,42 @@ function SessionChildDisclosure({
   const { t } = useI18n();
   const { hidden, parentId, status, count } = disclosure;
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const toggleRequestedRef = useRef(false);
+  const scrollStateRef = useRef<{
+    top: number;
+    height: number;
+    visible: boolean | null;
+  } | null>(null);
   useLayoutEffect(() => () => onUnmount(parentId), [onUnmount, parentId]);
   useLayoutEffect(() => {
     const button = buttonRef.current;
-    if (!button || getShadowAwareActiveElement(button) !== button) return;
+    const toggled = toggleRequestedRef.current;
+    toggleRequestedRef.current = false;
+    if (!button) return;
+    if (getShadowAwareActiveElement(button) !== button) {
+      scrollStateRef.current = null;
+      return;
+    }
+    const scroller = findScrollContainer(button);
+    const top = scroller?.scrollTop ?? 0;
+    const height = scroller?.scrollHeight ?? 0;
+    const visible = scroller
+      ? disclosureVisibleInScroller(button, scroller)
+      : null;
+    const previous = scrollStateRef.current;
+    const externallyScrolled =
+      previous !== null && previous.height === height && previous.top !== top;
+    const pushedOut = previous?.visible === true && visible === false;
+    scrollStateRef.current = { top, height, visible };
+    if (!toggled && (!pushedOut || externallyScrolled)) return;
     button.scrollIntoView?.({ block: 'nearest' });
+    if (scroller) {
+      scrollStateRef.current = {
+        top: scroller.scrollTop,
+        height: scroller.scrollHeight,
+        visible: disclosureVisibleInScroller(button, scroller),
+      };
+    }
   });
   return (
     <button
@@ -236,7 +281,10 @@ function SessionChildDisclosure({
       aria-expanded={!hidden}
       onFocus={(event) => onFocus(parentId, event.currentTarget)}
       onBlur={onBlur}
-      onClick={() => onToggle(parentId)}
+      onClick={() => {
+        toggleRequestedRef.current = true;
+        onToggle(parentId);
+      }}
     >
       {hidden
         ? t('sidebar.showMoreSessions', { count: hidden })
