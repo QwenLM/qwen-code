@@ -3481,6 +3481,24 @@ describe('CoreToolScheduler', () => {
       expect(execute).toHaveBeenCalledOnce();
     });
 
+    it('approves no info call of a one-shot run', async () => {
+      const execute = vi.fn().mockResolvedValue(textResult('executed'));
+      const { calls } = await runLoneTool(
+        askingInfoTool(execute),
+        'headless-no-rule-read',
+        'prompt-headless-no-rule-read',
+        {
+          approvalMode: ApprovalMode.AUTO_EDIT,
+          permissionManager: askingPm(false),
+          isInteractive: false,
+          waitForCompletion: true,
+        },
+      );
+
+      expect(calls[0].status).toBe('error');
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it('denies an ask-rule match when no one can be asked', async () => {
       const execute = vi.fn().mockResolvedValue(textResult('executed'));
       const { calls } = await runLoneTool(
@@ -14962,13 +14980,13 @@ describe('CoreToolScheduler telemetry spans', () => {
       preToolUseIds: Map<string, string>;
       preToolUseAsks: Map<string, string>;
       preToolUseSessionHookIds: Map<string, Set<string>>;
-      hookReplacedInputCallIds: Set<string>;
+      replacedInputCallIds: Set<string>;
       toolSpans: Map<string, unknown>;
     };
     expect(internals.preToolUseIds.size).toBe(0);
     expect(internals.preToolUseAsks.size).toBe(0);
     expect(internals.preToolUseSessionHookIds.size).toBe(0);
-    expect(internals.hookReplacedInputCallIds.size).toBe(0);
+    expect(internals.replacedInputCallIds.size).toBe(0);
     expect(internals.toolSpans.size).toBe(0);
   });
 
@@ -15706,7 +15724,11 @@ describe('CoreToolScheduler telemetry spans', () => {
       new MockEditTool(),
       'noninteractive-1',
       'prompt-noninteractive',
-      { isInteractive: () => false, getInputFormat: () => undefined },
+      {
+        isInteractive: () => false,
+        getInputFormat: () => undefined,
+        getSessionApprovalMode: () => ApprovalMode.DEFAULT,
+      },
       'non_interactive_denied',
     );
     // The only denial a headless front end may answer with an approval-mode
@@ -17193,7 +17215,9 @@ describe('CoreToolScheduler IDE interaction', () => {
       fileDiff: 'diff',
       originalContent: 'originalContent',
       newContent: 'newContent',
-      onConfirm: vi.fn(),
+      onConfirm: vi
+        .fn()
+        .mockRejectedValue(new Error('confirmation handling failed')),
     } satisfies ToolCallConfirmationDetails;
     const internals = scheduler as unknown as {
       toolCalls: WaitingToolCall[];
@@ -17212,10 +17236,6 @@ describe('CoreToolScheduler IDE interaction', () => {
         confirmationDetails,
       },
     ];
-    vi.spyOn(scheduler, 'handleConfirmationResponse').mockRejectedValue(
-      new Error('confirmation handling failed'),
-    );
-
     await expect(
       internals.openIdeDiffIfEnabled(
         confirmationDetails,

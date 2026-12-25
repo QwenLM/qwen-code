@@ -15,6 +15,7 @@
 
 import { diffArrays } from 'diff';
 import type * as hljsNamespace from 'highlight.js';
+import { LRUCache } from 'mnemonist';
 import { basename, extname } from 'node:path';
 import stringWidthFn from 'string-width';
 
@@ -60,6 +61,55 @@ const stringWidth: (str: string) => number = stringWidthFn;
 function logError(error: unknown): void {
   // eslint-disable-next-line no-console
   console.error(error instanceof Error ? error.message : String(error));
+}
+
+// ---------------------------------------------------------------------------
+// Rendering bounds & budgets (aligned with CC color-diff safeguards)
+// ---------------------------------------------------------------------------
+
+/** Max characters per diff/file line before truncating prior to diff/highlight/wrap. */
+export const MAX_DIFF_LINE_LENGTH = 2000;
+
+/** Lines longer than this incur quadratic highlight cost checks and bypass cache. */
+export const MAX_HIGHLIGHT_LINE_LENGTH = 256;
+
+/** Per-render quadratic highlight cost budget; exceeding degrades long lines to plain text. */
+export const HIGHLIGHT_QUADRATIC_BUDGET = 16_000_000;
+
+/** Module-level LRU cache size for syntax-highlighted short lines. */
+export const HIGHLIGHT_CACHE_SIZE = 2048;
+
+/** Max tokens per line for word-level diffArrays (guards O(N*D) spikes). */
+export const MAX_WORD_DIFF_TOKENS = 400;
+
+const ASCII_PRINTABLE_RE = /^[\x20-\x7e]*$/;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, {
+  granularity: 'grapheme',
+});
+
+export function truncateDiffLine(
+  line: string,
+  maxLength: number = MAX_DIFF_LINE_LENGTH,
+): { code: string; truncatedChars: number } {
+  if (line.length <= maxLength) {
+    return { code: line, truncatedChars: 0 };
+  }
+  let cut = maxLength;
+  // Avoid splitting a UTF-16 surrogate pair
+  if (cut > 0) {
+    const prev = line.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) {
+      cut -= 1;
+    }
+  }
+  return {
+    code: line.slice(0, cut),
+    truncatedChars: line.length - cut,
+  };
+}
+
+function formatTruncationSuffix(truncatedChars: number): string {
+  return ` \u2026 [+${truncatedChars} chars]`;
 }
 
 // ---------------------------------------------------------------------------
@@ -462,21 +512,85 @@ function scopeColor(
   );
 }
 
-function flattenHljs(
+type HighlightToken = readonly [scope: string | undefined, text: string];
+type HighlightState = { lang: string | null; squares: number };
+
+const HIGHLIGHT_CACHE = new LRUCache<string, HighlightToken[]>(
+  HIGHLIGHT_CACHE_SIZE,
+);
+
+const MARKDOWN_SPECIAL_CHARS = '[`~<';
+const MARKDOWN_EMBEDDED_TAG_RE = /<(?:script|style)(?=\s|>)/iu;
+
+function countSpecialChars(
+  code: string,
+  start: number,
+  specialChars: string | undefined,
+): number {
+  if (specialChars === undefined) return code.length - start;
+  let count = 0;
+  for (let i = start; i < code.length; i++) {
+    if (specialChars.includes(code[i])) count++;
+  }
+  return count;
+}
+
+function estimateHighlightCost(code: string, lang: string): number {
+  if (code.length <= MAX_HIGHLIGHT_LINE_LENGTH) return 0;
+  let start = 0;
+  while (start < code.length && code.charCodeAt(start) <= 32) {
+    start++;
+  }
+  const specialChars =
+    lang === 'markdown' && !MARKDOWN_EMBEDDED_TAG_RE.test(code)
+      ? MARKDOWN_SPECIAL_CHARS
+      : undefined;
+  let cost = 0;
+  if (start > MAX_HIGHLIGHT_LINE_LENGTH) {
+    cost += start * start;
+  }
+  const restLen = code.length - start;
+  if (restLen > MAX_HIGHLIGHT_LINE_LENGTH) {
+    cost += countSpecialChars(code, start, specialChars) * restLen;
+  }
+  return cost;
+}
+
+function flattenHljsTokens(
   node: HljsNode | string,
-  theme: Theme,
   parentScope: string | undefined,
-  out: Block[],
+  out: HighlightToken[],
 ): void {
   if (typeof node === 'string') {
-    const fg = scopeColor(parentScope, node, theme);
-    out.push([{ foreground: fg, background: theme.background }, node]);
+    out.push([parentScope, node]);
     return;
   }
   const scope = node.scope ?? node.kind ?? parentScope;
   for (const child of node.children) {
-    flattenHljs(child, theme, scope, out);
+    flattenHljsTokens(child, scope, out);
   }
+}
+
+function tokensToBlocks(
+  tokens: readonly HighlightToken[],
+  theme: Theme,
+): Block[] {
+  const blocks: Block[] = new Array(tokens.length);
+  for (let i = 0; i < tokens.length; i++) {
+    const [scope, text] = tokens[i];
+    blocks[i] = [
+      {
+        foreground: scopeColor(scope, text, theme),
+        background: theme.background,
+      },
+      text,
+    ];
+  }
+  return blocks;
+}
+
+export function clearHighlightCache(): void {
+  HIGHLIGHT_CACHE.clear();
 }
 
 function hasRootNode(emitter: unknown): emitter is { rootNode: HljsNode } {
@@ -493,7 +607,7 @@ function hasRootNode(emitter: unknown): emitter is { rootNode: HljsNode } {
 let loggedEmitterShapeError = false;
 
 function highlightLine(
-  state: { lang: string | null },
+  state: HighlightState,
   line: string,
   theme: Theme,
 ): Block[] {
@@ -502,11 +616,29 @@ function highlightLine(
   if (!state.lang) {
     return [[defaultStyle(theme), code]];
   }
-  let result;
   const h = hljs();
   if (!h) {
     return [[defaultStyle(theme), code]];
   }
+
+  const cost = estimateHighlightCost(code, state.lang);
+  if (cost > 0) {
+    state.squares += cost;
+    if (state.squares > HIGHLIGHT_QUADRATIC_BUDGET) {
+      return [[defaultStyle(theme), code]];
+    }
+  }
+
+  const cacheable = code.length <= MAX_HIGHLIGHT_LINE_LENGTH;
+  const cacheKey = cacheable ? `${state.lang}\0${code}` : '';
+  if (cacheable) {
+    const cached = HIGHLIGHT_CACHE.get(cacheKey);
+    if (cached !== undefined) {
+      return tokensToBlocks(cached, theme);
+    }
+  }
+
+  let result;
   try {
     result = h.highlight(code, {
       language: state.lang,
@@ -514,6 +646,7 @@ function highlightLine(
     });
   } catch {
     // hljs throws on unknown language despite ignoreIllegals
+    state.lang = null;
     return [[defaultStyle(theme), code]];
   }
   // hljs types vary across versions: emitter vs _emitter
@@ -531,9 +664,12 @@ function highlightLine(
     }
     return [[defaultStyle(theme), code]];
   }
-  const blocks: Block[] = [];
-  flattenHljs(emitter.rootNode, theme, undefined, blocks);
-  return blocks;
+  const tokens: HighlightToken[] = [];
+  flattenHljsTokens(emitter.rootNode, undefined, tokens);
+  if (cacheable) {
+    HIGHLIGHT_CACHE.set(cacheKey, tokens);
+  }
+  return tokensToBlocks(tokens, theme);
 }
 
 // ---------------------------------------------------------------------------
@@ -544,10 +680,13 @@ type Range = { start: number; end: number };
 
 const CHANGE_THRESHOLD = 0.4;
 
-function tokenize(text: string): string[] {
+function tokenize(text: string, maxTokens?: number): string[] | null {
   const tokens: string[] = [];
   let i = 0;
   while (i < text.length) {
+    if (maxTokens !== undefined && tokens.length >= maxTokens) {
+      return null;
+    }
     const ch = text[i];
     if (/[\p{L}\p{N}_]/u.test(ch)) {
       let j = i + 1;
@@ -598,8 +737,16 @@ function findAdjacentPairs(markers: Marker[]): Array<[number, number]> {
 }
 
 function wordDiffStrings(oldStr: string, newStr: string): [Range[], Range[]] {
-  const oldTokens = tokenize(oldStr);
-  const newTokens = tokenize(newStr);
+  if (
+    oldStr.length > MAX_DIFF_LINE_LENGTH ||
+    newStr.length > MAX_DIFF_LINE_LENGTH
+  ) {
+    return [[], []];
+  }
+  const oldTokens = tokenize(oldStr, MAX_WORD_DIFF_TOKENS);
+  if (!oldTokens) return [[], []];
+  const newTokens = tokenize(newStr, MAX_WORD_DIFF_TOKENS);
+  if (!newTokens) return [[], []];
   const ops = diffArrays(oldTokens, newTokens);
 
   const totalLen = oldStr.length + newStr.length;
@@ -652,52 +799,82 @@ function removeNewlines(h: Highlight): void {
   );
 }
 
-function charWidth(ch: string): number {
-  return stringWidth(ch);
-}
-
 function wrapText(h: Highlight, width: number, theme: Theme): void {
+  const safeWidth = Math.max(1, width);
   const newLines: Block[][] = [];
+  const lineWidths: number[] = [];
+
   for (const line of h.lines) {
-    const queue: Block[] = line.slice();
     let cur: Block[] = [];
     let curW = 0;
-    while (queue.length > 0) {
-      const [style, text] = queue.shift()!;
-      const tw = stringWidth(text);
-      if (curW + tw <= width) {
-        cur.push([style, text]);
-        curW += tw;
-      } else {
-        const remaining = width - curW;
-        let bytePos = 0;
-        let accW = 0;
-        for (const ch of text) {
-          const cw = charWidth(ch);
-          if (accW + cw > remaining) break;
-          accW += cw;
-          bytePos += ch.length;
-        }
-        if (bytePos === 0) {
-          if (curW === 0) {
-            const firstCp = text.codePointAt(0)!;
-            bytePos = firstCp > 0xffff ? 2 : 1;
+
+    for (const [style, text] of line) {
+      if (text.length === 0) continue;
+
+      if (ASCII_PRINTABLE_RE.test(text)) {
+        // Fast O(L) cursor slicing for printable ASCII (1 code unit === 1 cell)
+        let pos = 0;
+        const len = text.length;
+        while (pos < len) {
+          const remaining = safeWidth - curW;
+          const avail = len - pos;
+          if (avail <= remaining) {
+            cur.push([style, pos === 0 ? text : text.slice(pos)]);
+            curW += avail;
+            pos = len;
           } else {
+            if (remaining > 0) {
+              cur.push([style, text.slice(pos, pos + remaining)]);
+              curW += remaining;
+              pos += remaining;
+            }
             newLines.push(cur);
-            queue.unshift([style, text]);
+            lineWidths.push(curW);
             cur = [];
             curW = 0;
-            continue;
           }
         }
-        cur.push([style, text.slice(0, bytePos)]);
-        newLines.push(cur);
-        queue.unshift([style, text.slice(bytePos)]);
-        cur = [];
-        curW = 0;
+        continue;
+      }
+
+      // Single-pass O(L) grapheme cursor for Unicode / wide / control chars
+      let segStart = 0;
+      let segEnd = 0;
+      for (const { segment, index } of GRAPHEME_SEGMENTER.segment(text)) {
+        const cw = stringWidth(segment);
+        if (curW + cw <= safeWidth) {
+          segEnd = index + segment.length;
+          curW += cw;
+          continue;
+        }
+        if (segEnd > segStart) {
+          cur.push([style, text.slice(segStart, segEnd)]);
+          segStart = segEnd;
+        }
+        if (curW > 0) {
+          newLines.push(cur);
+          lineWidths.push(curW);
+          cur = [];
+          curW = 0;
+        }
+        if (cw > safeWidth) {
+          cur.push([style, segment]);
+          curW = cw;
+          segStart = index + segment.length;
+          segEnd = segStart;
+        } else {
+          segStart = index;
+          segEnd = index + segment.length;
+          curW = cw;
+        }
+      }
+      if (segEnd > segStart) {
+        cur.push([style, text.slice(segStart, segEnd)]);
       }
     }
+
     newLines.push(cur);
+    lineWidths.push(curW);
   }
   h.lines = newLines;
 
@@ -705,10 +882,10 @@ function wrapText(h: Highlight, width: number, theme: Theme): void {
   if (h.marker && h.marker !== ' ') {
     const bg = lineBackground(h.marker, theme);
     const padStyle: Style = { foreground: theme.foreground, background: bg };
-    for (const line of h.lines) {
-      const curW = line.reduce((s, [, t]) => s + stringWidth(t), 0);
-      if (curW < width) {
-        line.push([padStyle, ' '.repeat(width - curW)]);
+    for (let i = 0; i < h.lines.length; i++) {
+      const curW = lineWidths[i];
+      if (curW < safeWidth) {
+        h.lines[i].push([padStyle, ' '.repeat(safeWidth - curW)]);
       }
     }
   }
@@ -848,18 +1025,23 @@ export class ColorDiff {
     const mode = detectColorMode(themeName);
     const theme = buildTheme(themeName, mode);
     const lang = detectLanguage(this.filePath, this.firstLine);
-    const hlState = { lang };
+    const hlState: HighlightState = { lang, squares: 0 };
 
     const maxDigits = String(maxLineNumber(this.hunk)).length;
     let oldLine = this.hunk.oldStart;
     let newLine = this.hunk.newStart;
     const effectiveWidth = Math.max(1, width - maxDigits - 2 - 1);
 
-    // First pass: assign markers + line numbers
-    type Entry = { lineNumber: number; marker: Marker; code: string };
+    // First pass: assign markers + line numbers + pre-truncate overly long lines
+    type Entry = {
+      lineNumber: number;
+      marker: Marker;
+      code: string;
+      truncatedChars: number;
+    };
     const entries: Entry[] = this.hunk.lines.map((rawLine) => {
       const marker = parseMarker(rawLine.slice(0, 1));
-      const code = rawLine.slice(1);
+      const { code, truncatedChars } = truncateDiffLine(rawLine.slice(1));
       let lineNumber: number;
       switch (marker) {
         case '+':
@@ -877,7 +1059,7 @@ export class ColorDiff {
           lineNumber = newLine;
           break;
       }
-      return { lineNumber, marker, code };
+      return { lineNumber, marker, code, truncatedChars };
     });
 
     // Word-diff ranges (skip when dim — too loud)
@@ -897,11 +1079,17 @@ export class ColorDiff {
     // Second pass: highlight + transform pipeline
     const out: string[] = [];
     for (let i = 0; i < entries.length; i++) {
-      const { lineNumber, marker, code } = entries[i];
+      const { lineNumber, marker, code, truncatedChars } = entries[i];
       const tokens: Block[] =
         marker === '-'
           ? [[defaultStyle(theme), code]]
           : highlightLine(hlState, code, theme);
+      if (truncatedChars > 0) {
+        tokens.push([
+          defaultStyle(theme),
+          formatTruncationSuffix(truncatedChars),
+        ]);
+      }
 
       const h: Highlight = { marker, lineNumber, lines: [tokens] };
       removeNewlines(h);
@@ -935,14 +1123,21 @@ export class ColorFile {
     if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
     const firstLine = lines[0] ?? null;
     const lang = detectLanguage(this.filePath, firstLine);
-    const hlState = { lang };
+    const hlState: HighlightState = { lang, squares: 0 };
 
     const maxDigits = String(lines.length).length;
     const effectiveWidth = Math.max(1, width - maxDigits - 2);
 
     const out: string[] = [];
     for (let i = 0; i < lines.length; i++) {
-      const tokens = highlightLine(hlState, lines[i], theme);
+      const { code, truncatedChars } = truncateDiffLine(lines[i]);
+      const tokens = highlightLine(hlState, code, theme);
+      if (truncatedChars > 0) {
+        tokens.push([
+          defaultStyle(theme),
+          formatTruncationSuffix(truncatedChars),
+        ]);
+      }
       const h: Highlight = { marker: null, lineNumber: i + 1, lines: [tokens] };
       removeNewlines(h);
       wrapText(h, effectiveWidth, theme);

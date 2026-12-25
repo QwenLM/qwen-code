@@ -62,7 +62,7 @@ export const SESSION_PR_WATCH_WAKE_DORMANT_ENV =
   'QWEN_SESSION_PR_WATCH_WAKE_DORMANT';
 
 /** The transition types as the template-key vocabulary. */
-const ACTION_VOCABULARY: BoundActionKeyVocabulary = {
+export const SESSION_PR_WATCH_ACTION_VOCABULARY: BoundActionKeyVocabulary = {
   isEventClass: (event) => PR_TRANSITION_TYPES.has(event as PrTransitionType),
   eventClassDescription: `a transition type (${[...PR_TRANSITION_TYPES].join(', ')})`,
 };
@@ -261,7 +261,11 @@ export function resolveSessionPrWatchConfig(
     actions =
       entries === undefined
         ? undefined
-        : validateBoundActionEntries(entries, source, ACTION_VOCABULARY);
+        : validateBoundActionEntries(
+            entries,
+            source,
+            SESSION_PR_WATCH_ACTION_VOCABULARY,
+          );
   } catch (error) {
     throw new InvalidSessionPrWatchConfigError(
       error instanceof Error ? error.message : String(error),

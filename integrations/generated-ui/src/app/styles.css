@@ -130,10 +130,10 @@ footer button {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-#continuation-status {
+#message-status {
   margin-top: 6px;
 }
-#continuation-status[data-state='unconfirmed'] {
+#message-status[data-state='unconfirmed'] {
   color: var(--frame-warning);
 }
 [hidden] {

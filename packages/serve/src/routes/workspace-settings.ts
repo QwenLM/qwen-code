@@ -6,6 +6,11 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import type { WorkspaceGeneratedUiReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import {
+  boundActionTemplateEntries,
+  validateBoundActionEntries,
+} from '@qwen-code/channel-base/bound-session-prompt';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
@@ -41,7 +46,9 @@ import {
   validateBrandSetting,
 } from '../support/services/web-shell-brand.js';
 import {
+  isSessionEffortPolicy,
   isSessionModelPolicy,
+  isSessionPolicyKey,
   policyOptions,
   validPolicyWrite,
 } from '../session-model-policy.js';
@@ -52,6 +59,7 @@ import {
 } from '../support/i18n/languageUtils.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import { SESSION_PR_WATCH_ACTION_VOCABULARY } from '../server/pr-watch-config.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -72,6 +80,11 @@ import {
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
+  validateWorkspaceVoiceState,
+  WorkspaceVoiceError,
+} from '../support/services/voice-service.js';
+import { validateVoiceLanguageValue } from '../support/services/voice-settings.js';
+import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrite,
   type WorkspaceSettingsWrites,
@@ -86,6 +99,7 @@ import {
   isAutofixPrRestrictedKey,
   validateAutofixPrSettingValue,
 } from '../server/autofix-round-precompress.js';
+import { sendVoiceError } from './workspace-voice.js';
 import {
   readEffectiveUiLanguage,
   syncUserLanguage,
@@ -129,17 +143,73 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
 const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
+const DICTATION_SETTINGS = new Set([
+  'general.voice.enabled',
+  'general.voice.mode',
+  'general.voice.language',
+]);
+
+const SESSION_PR_WATCH_ACTIONS_KEY = 'serve.sessionPrWatch.actions';
+const SESSION_PR_WATCH_ACTION_SOURCE = {
+  settingName: SESSION_PR_WATCH_ACTIONS_KEY,
+  ownerLabel: 'in workspace settings',
+} as const;
+
+function validateSessionPrWatchActionsSetting(
+  value: unknown,
+): string | undefined {
+  try {
+    const entries = boundActionTemplateEntries(
+      value,
+      SESSION_PR_WATCH_ACTION_SOURCE,
+    );
+    if (entries) {
+      validateBoundActionEntries(
+        entries,
+        SESSION_PR_WATCH_ACTION_SOURCE,
+        SESSION_PR_WATCH_ACTION_VOCABULARY,
+      );
+    }
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+function normalizeSessionPrWatchActionsSetting(
+  value: unknown,
+): Record<string, string> {
+  const entries = boundActionTemplateEntries(
+    value,
+    SESSION_PR_WATCH_ACTION_SOURCE,
+  );
+  const validated = validateBoundActionEntries(
+    entries ?? [],
+    SESSION_PR_WATCH_ACTION_SOURCE,
+    SESSION_PR_WATCH_ACTION_VOCABULARY,
+  );
+  const normalized: Record<string, string> = {};
+  for (const [k, v] of validated) {
+    normalized[k] = v;
+  }
+  return normalized;
+}
+
 const WEB_SHELL_SETTINGS = new Set([
   ...BRAND_SETTINGS,
   'serve.newSessionModel',
   'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
   // its row; without this the follow-up chip opt-in is unreachable from the UI.
   'ui.followupSuggestionCount',
   'serve.maxSessions',
+  SESSION_PR_WATCH_ACTIONS_KEY,
   'voiceModel',
+  ...DICTATION_SETTINGS,
   'imageModel',
   'videoModel',
   'advisorModel',
@@ -214,6 +284,7 @@ interface SettingsResponse {
     recovered: boolean;
   }>;
   settings: SettingDescriptor[];
+  dictationSettings?: SettingDescriptor[];
   fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
@@ -244,6 +315,13 @@ function validateWebShellSettingValue(
   value: unknown,
 ): string | undefined {
   if (
+    key === 'general.voice.language' &&
+    typeof value === 'string' &&
+    !validateVoiceLanguageValue(value).ok
+  ) {
+    return 'Expected a single voice language';
+  }
+  if (
     key === 'general.outputLanguage' &&
     typeof value === 'string' &&
     (!value.trim() || /[\p{Cc}\u2028\u2029]|--/u.test(value))
@@ -256,6 +334,12 @@ function validateWebShellSettingValue(
       value,
     );
   }
+  if (key === SESSION_PR_WATCH_ACTIONS_KEY) {
+    return (
+      validateSettingValue(def, value) ??
+      validateSessionPrWatchActionsSetting(value)
+    );
+  }
   return validateSettingValue(def, value);
 }
 
@@ -264,6 +348,7 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   ...BRAND_SETTINGS,
+  SESSION_PR_WATCH_ACTIONS_KEY,
   ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
@@ -386,7 +471,10 @@ function decideWorkspaceTightenOnlyWrite(
 }
 
 /** Keys the daemon may serve to Web Shell clients; exported for tests. */
-export function getAllowedKeys(includeLiveVoice = false): Set<string> {
+export function getAllowedKeys(
+  includeLiveVoice = false,
+  includeDictation = true,
+): Set<string> {
   const keys = new Set(
     getDialogSettingKeys().filter(
       (k) => !TUI_ONLY_SETTINGS.has(k) && !SECURITY_SENSITIVE_SETTINGS.has(k),
@@ -394,6 +482,9 @@ export function getAllowedKeys(includeLiveVoice = false): Set<string> {
   );
   for (const key of WEB_SHELL_SETTINGS) {
     keys.add(key);
+  }
+  if (!includeDictation) {
+    for (const key of DICTATION_SETTINGS) keys.delete(key);
   }
   if (includeLiveVoice) {
     for (const key of LIVE_WEB_SHELL_SETTINGS) keys.add(key);
@@ -417,6 +508,7 @@ function buildSettingsResponse(
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
   policyEnvAvailable = true,
+  qualified = false,
 ): SettingsResponse {
   const loaded = readSettingsSnapshot(boundWorkspace, {
     environment,
@@ -431,26 +523,44 @@ function buildSettingsResponse(
     unknown
   >;
   const settings: SettingDescriptor[] = [];
+  // Older clients render unknown rows but route their edits to the primary.
+  const dictationSettings: SettingDescriptor[] = [];
   for (const key of keys) {
+    const dictation = DICTATION_SETTINGS.has(key);
+    if (dictation && qualified && loaded.workspaceSettingsActive === false)
+      continue;
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionPolicyKey(key) && !policyEnvAvailable) continue;
+    if (dictation && (!workspaceTrusted || !policyEnvAvailable)) continue;
     if (isSessionModelPolicy(key)) {
-      if (!workspaceTrusted || !policyEnvAvailable) continue;
       const options = policyOptions(loaded, key, environment);
-      const saved = getNestedProperty(
-        loaded.workspace.settings as Record<string, unknown>,
-        key,
+      const validValues = new Set(options.map((option) => option.value));
+      const normalizeSaved = (raw: unknown): string | undefined => {
+        if (typeof raw !== 'string') return undefined;
+        const normalized = raw.trim();
+        if (!normalized) return undefined;
+        return validValues.has(normalized) ? normalized : 'unavailable';
+      };
+      const user = normalizeSaved(
+        getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
       );
-      const effective =
-        saved === undefined
-          ? 'default'
-          : (options.find((option) => option.value === saved)?.value ??
-            'unavailable');
-      if (effective === 'unavailable')
+      const workspace = workspaceTrusted
+        ? normalizeSaved(
+            getNestedProperty(
+              loaded.workspace.settings as Record<string, unknown>,
+              key,
+            ),
+          )
+        : undefined;
+      const userEffective = user ?? 'default';
+      const effective = workspace ?? userEffective;
+      if (user === 'unavailable' || workspace === 'unavailable') {
         options.push({
-          value: effective,
+          value: 'unavailable',
           label: 'Channel unavailable — select another',
         });
+      }
       settings.push({
         key,
         type: 'enum',
@@ -460,10 +570,55 @@ function buildSettingsResponse(
         requiresRestart: false,
         default: def.default,
         options,
-        writableScopes: ['workspace'],
+        writableScopes: ['workspace', 'user'],
         values: {
           effective,
-          ...(saved !== undefined ? { workspace: effective } : {}),
+          userEffective,
+          ...(user !== undefined ? { user } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
+        },
+      });
+      continue;
+    }
+
+    if (isSessionEffortPolicy(key)) {
+      const options = optionsForWebShellSetting(key, def) ?? [];
+      const validValues = new Set(options.map((option) => option.value));
+      const normalizeSaved = (raw: unknown): string | undefined => {
+        if (typeof raw !== 'string') return undefined;
+        const normalized = raw.trim();
+        return normalized && validValues.has(normalized)
+          ? normalized
+          : undefined;
+      };
+      const user = normalizeSaved(
+        getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
+      );
+      const workspace = workspaceTrusted
+        ? normalizeSaved(
+            getNestedProperty(
+              loaded.workspace.settings as Record<string, unknown>,
+              key,
+            ),
+          )
+        : undefined;
+      const userEffective = user ?? 'default';
+      const effective = workspace ?? userEffective;
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace', 'user'],
+        values: {
+          effective,
+          userEffective,
+          ...(user !== undefined ? { user } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
         },
       });
       continue;
@@ -525,19 +680,20 @@ function buildSettingsResponse(
           ? 'tighten-only'
           : undefined;
     const writableScopes: ReadonlyArray<'workspace' | 'user'> =
-      key === 'general.outputLanguage'
+      key === 'general.outputLanguage' || (qualified && dictation)
         ? ['workspace']
         : LIVE_MANAGED_SETTINGS.has(key) || SECURITY_SENSITIVE_SETTINGS.has(key)
           ? []
-          : WORKSPACE_RESTRICTED_KEYS.has(key)
+          : WORKSPACE_RESTRICTED_KEYS.has(key) ||
+              (dictation && loaded.workspaceSettingsActive === false)
             ? ['user']
             : ['workspace', 'user'];
 
-    settings.push({
+    (dictation ? dictationSettings : settings).push({
       key,
       type: def.type,
       label: def.label,
-      category: def.category,
+      category: dictation ? 'Model' : def.category,
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: key !== 'general.outputLanguage' && def.requiresRestart,
       ...(scopePolicy ? { scopePolicy } : {}),
@@ -565,6 +721,7 @@ function buildSettingsResponse(
   return {
     v: 1,
     settings,
+    ...(dictationSettings.length ? { dictationSettings } : {}),
     ...(fastModelDiagnostic ? { fastModelDiagnostic } : {}),
   };
 }
@@ -586,8 +743,11 @@ export function prepareSettingWrites(
   publicValue: unknown;
   companionWriteFactory?: (fresh: LoadedSettings) => WorkspaceSettingsWrite[];
 } {
+  if (key === 'general.voice.language' && typeof value === 'string') {
+    return { persistedValue: value.trim(), publicValue: value.trim() };
+  }
   if (key !== 'mcpServers') {
-    const { persistedValue, companionWriteFactory } =
+    const { persistedValue: resolvedPersistedValue, companionWriteFactory } =
       resolveAuxModelSettingWrites({
         workspace,
         scope,
@@ -598,6 +758,10 @@ export function prepareSettingWrites(
             : value,
         workspaceTrusted,
       });
+    const persistedValue =
+      key === SESSION_PR_WATCH_ACTIONS_KEY
+        ? normalizeSessionPrWatchActionsSetting(resolvedPersistedValue)
+        : resolvedPersistedValue;
     return {
       persistedValue,
       // Aux-model selectors persist with their endpoint suffix (runtime
@@ -743,6 +907,7 @@ function settingUpdateResponse(params: {
 
 async function persistSettingWithCompanions(params: {
   workspace: string;
+  environment: Readonly<NodeJS.ProcessEnv>;
   scope: SettingScope;
   key: string;
   value: unknown;
@@ -761,6 +926,44 @@ async function persistSettingWithCompanions(params: {
     persistSettings,
     assertGenerationOpen,
   } = params;
+  if (DICTATION_SETTINGS.has(key)) {
+    if (!persistSettings) throw new Error('Dictation settings unavailable');
+    const { environment } = params;
+    await persistSettings(
+      workspace,
+      (fresh) => {
+        if (
+          scope === SettingScope.Workspace &&
+          (fresh.workspaceSettingsActive === false || fresh.isTrusted === false)
+        ) {
+          throw new WorkspaceVoiceError(
+            403,
+            'workspace_settings_unavailable',
+            'Workspace settings cannot be edited',
+          );
+        }
+        if (key === 'general.voice.enabled' && value === true) {
+          // A workspace-only provider must not authorize global dictation.
+          const settings =
+            scope === SettingScope.User
+              ? readSettingsSnapshot(workspace, {
+                  environment,
+                  workspaceTrusted: false,
+                })
+              : fresh;
+          validateWorkspaceVoiceState(
+            settings,
+            { enabled: true },
+            { env: environment },
+          );
+        }
+        return [{ scope, key, value }];
+      },
+      assertGenerationOpen,
+      environment,
+    );
+    return;
+  }
   if (companionWriteFactory) {
     if (!persistSettings) {
       throw new Error(
@@ -863,12 +1066,10 @@ async function reloadLiveGeneratedUi(
   const restart = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
-        const result = await bridge.invokeWorkspaceCommand<{
-          restartRequired?: unknown;
-        }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
-          cwd: workspaceCwd,
-          generatedUiOnly: true,
-        });
+        const result = (await bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          { cwd: workspaceCwd, generatedUiOnly: true },
+        )) as WorkspaceGeneratedUiReloadResult;
         return result?.restartRequired === true;
       } catch (err) {
         if (err instanceof SessionNotFoundError) return false;
@@ -920,6 +1121,7 @@ export interface WorkspaceSettingsRouteDeps {
     workspace: string,
     writes: WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
+    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
   syncAuxModel?: (
     scope: SettingScope,
@@ -1026,7 +1228,10 @@ export function registerWorkspaceSettingsRoutes(
     parseAndValidateClientId,
   } = deps;
 
-  const allowedKeys = getAllowedKeys(deps.includeLiveVoice === true);
+  const allowedKeys = getAllowedKeys(
+    deps.includeLiveVoice === true,
+    !!deps.persistSettings,
+  );
 
   app.get('/workspace/settings', (_req: Request, res: Response) => {
     try {
@@ -1092,7 +1297,11 @@ export function registerWorkspaceSettingsRoutes(
       return;
     }
 
-    if (scope === 'workspace' && deps.isWorkspaceTrusted?.() === false) {
+    if (
+      (scope === 'workspace' ||
+        (typeof key === 'string' && DICTATION_SETTINGS.has(key))) &&
+      deps.isWorkspaceTrusted?.() === false
+    ) {
       res.status(403).json({
         error: 'Workspace is not trusted.',
         code: 'untrusted_workspace',
@@ -1174,17 +1383,21 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (
-      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      ((isSessionPolicyKey(key) || DICTATION_SETTINGS.has(key)) &&
+        deps.policyEnvAvailable?.() === false) ||
       !validPolicyWrite(
         boundWorkspace,
         deps.env,
         key,
         scope,
         mode === 'set' ? value : undefined,
+        deps.isWorkspaceTrusted?.() ?? true,
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in Workspace settings.',
+        error: isSessionEffortPolicy(key)
+          ? 'Session effort policy is unavailable for this workspace.'
+          : 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;
@@ -1245,6 +1458,7 @@ export function registerWorkspaceSettingsRoutes(
             }
             await persistSettingWithCompanions({
               workspace: boundWorkspace,
+              environment: deps.env,
               scope: settingScope,
               key,
               value: persistedValue,
@@ -1271,6 +1485,9 @@ export function registerWorkspaceSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
+          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
+            return 'unchanged_failure';
+          }
           writeStderrLine(
             `qwen serve: ${routeLabel} persist error (key=${key}, scope=${scope}, workspace=${boundWorkspace}): ${
               err instanceof Error ? err.message : String(err)
@@ -1496,7 +1713,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     invalidateServeFeaturesCache: () => void;
   },
 ): void {
-  const allowedKeys = getAllowedKeys(false);
+  const allowedKeys = getAllowedKeys(false, !!deps.persistSettings);
 
   app.get('/workspaces/:workspace/settings', (req: Request, res: Response) => {
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -1512,14 +1729,13 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       const modelPolicyEnv = runtime.env?.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
-        runtime.routeFileSystemFactory?.sshWorkspace ||
-          runtime.provenance === 'live-conversation' ||
-          !modelPolicyEnv
-          ? new Set(
-              [...allowedKeys].filter((key) => !isSessionModelPolicy(key)),
-            )
-          : allowedKeys,
+        allowedKeys,
         modelPolicyEnv ?? {},
+        runtime.trusted,
+        !!modelPolicyEnv &&
+          !runtime.routeFileSystemFactory?.sshWorkspace &&
+          runtime.provenance !== 'live-conversation',
+        !runtime.primary,
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1630,7 +1846,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     }
     const modelPolicyEnv = runtime.env?.effectiveEnv;
     if (
-      (isSessionModelPolicy(key) &&
+      ((isSessionPolicyKey(key) || DICTATION_SETTINGS.has(key)) &&
         (runtime.routeFileSystemFactory?.sshWorkspace ||
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv)) ||
@@ -1640,10 +1856,13 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         key,
         scope,
         mode === 'set' ? value : undefined,
+        runtime.trusted !== false,
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in Workspace settings.',
+        error: isSessionEffortPolicy(key)
+          ? 'Session effort policy is unavailable for this workspace.'
+          : 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;
@@ -1707,6 +1926,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             }
             await persistSettingWithCompanions({
               workspace: runtime.workspaceCwd,
+              environment: modelPolicyEnv ?? {},
               scope: settingScope,
               key,
               value: persistedValue,
@@ -1731,6 +1951,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               ? err.cause
               : err;
           if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
+          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
+            return 'unchanged_failure';
+          }
           writeStderrLine(
             `qwen serve: ${routeLabel} persist error (key=${key}, scope=${scope}, workspace=${runtime.workspaceCwd}): ${
               err instanceof Error ? err.message : String(err)

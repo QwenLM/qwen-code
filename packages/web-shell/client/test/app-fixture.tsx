@@ -434,6 +434,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  modelPolicyHint?: string;
   onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
@@ -593,6 +594,18 @@ function sessionWorkflowSetting(): DaemonSettingDescriptor {
     label: 'Session Workflow Plan & Review',
     category: 'Experimental',
     requiresRestart: false,
+    default: false,
+    values: { effective: true },
+  };
+}
+
+function goalStagesSetting(): DaemonSettingDescriptor {
+  return {
+    key: 'experimental.goalStages',
+    type: 'boolean',
+    label: 'Goal Stages Workflow',
+    category: 'Experimental',
+    requiresRestart: true,
     default: false,
     values: { effective: true },
   };
@@ -906,6 +919,9 @@ const {
     getGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
+    getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
+    getTeam: vi.fn().mockResolvedValue({ state: 'not_found', team: null }),
+    acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
@@ -1132,6 +1148,13 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestCommandPalette: null as
+        | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
+        | null,
+      latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      latestSidebarOnSelectWorkspace: undefined as
+        | ((workspaceCwd: string | undefined) => void)
+        | undefined,
       lastChatEditorSetTextOptions: undefined as
         | { isolateHistory?: boolean; fillToken?: string }
         | undefined,
@@ -2774,7 +2797,12 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       managedWorkspaces?: ReactNode;
       onSearchQueryChange?: (query: string) => void;
       currentSessionActive?: boolean;
+      selectedWorkspaceCwd?: string;
+      commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
     }) => {
+      testState.latestCommandPalette = props.commandPalette ?? null;
+      testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
@@ -4945,6 +4973,9 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestCommandPalette = null;
+  testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
@@ -5147,6 +5178,12 @@ beforeEach(() => {
   mockSessionActions.getGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
+  mockSessionActions.getGoalStages.mockResolvedValue({ stages: [] });
+  mockSessionActions.getTeam.mockResolvedValue({
+    state: 'not_found',
+    team: null,
+  });
+  mockSessionActions.acknowledgeGoalStage.mockResolvedValue({ stages: [] });
   mockSessionActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
@@ -5407,6 +5444,7 @@ export {
   voiceSetting,
   voiceWorkspaceStatus,
   sessionWorkflowSetting,
+  goalStagesSetting,
   mockCollectSystemInfo,
   mockConnection,
   mockPaneSessionActions,

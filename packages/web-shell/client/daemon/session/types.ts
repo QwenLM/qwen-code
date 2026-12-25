@@ -60,6 +60,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonTranscriptStore,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonStandaloneCreationRecovery,
   DaemonStandaloneWorkingDirectory,
@@ -67,6 +68,10 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -188,6 +193,7 @@ export interface DaemonConnectionState {
   tokenCount?: number;
   contextWindow?: number;
   providers?: DaemonWorkspaceProvidersStatus;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
@@ -749,12 +755,16 @@ export interface DaemonSessionActions {
        * in the header before the load response lands. Omit when unknown. */
       displayNameHint?: string;
       /**
-       * Hydrated client returned by restoreWorktreeSession. Ownership moves
-       * to this load; the provider consumes its replay instead of loading again.
+       * Hydrated client from a prior load. Ownership moves to this load;
+       * the provider consumes its replay instead of loading again.
        */
       restoredSession?: DaemonSessionClient;
     },
   ): Promise<void>;
+  prepareSessionLoad(
+    sessionId: string,
+    context: Exclude<DaemonProductSessionContext, { kind: 'standalone' }>,
+  ): Promise<{ session: DaemonSessionClient; discard(): Promise<void> }>;
   /**
    * Restore a retained worktree into a hydrated client without binding it to
    * this provider. Pass the result to loadSession, or detach it if navigation
@@ -1019,6 +1029,11 @@ export interface DaemonSessionActions {
     name: string,
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
+  getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse | undefined>;
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse>;
   /**
    * Install a Goal snapshot obtained outside the session action layer — a
@@ -1038,7 +1053,9 @@ export interface DaemonSessionActions {
   addArtifact(
     artifact: DaemonSessionArtifactInput,
   ): Promise<DaemonSessionArtifactMutationResult>;
-  listSources(): Promise<SessionSourcesResult>;
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult>;
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult>;
   removeSource(sourceId: string): Promise<SessionSourceRemoveResult>;
   branchSession(options?: DaemonBranchSessionRequest): Promise<{
@@ -1070,6 +1087,7 @@ export interface DaemonWorkspaceEventSignals {
   agentsVersion: number;
   toolsVersion: number;
   settingsVersion: number;
+  voiceSettingsVersion?: number;
   skillsVersion: number;
   lastSkillMutation?: DaemonSkillToggleMutation;
   skillMutationsByCwd?: Record<string, DaemonSkillToggleMutation[]>;

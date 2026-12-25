@@ -12,6 +12,11 @@ import type {
 import { buildBackgroundEntryLabel } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
 import type { SlashCommand } from './types.js';
 import { CommandKind } from './types.js';
+import {
+  videoDiagnostic,
+  videoOperationLabel,
+  videoOutputLabel,
+} from '../utils/video-task-labels.js';
 import { t } from '../../i18n/index.js';
 import { formatDuration } from '../utils/formatters.js';
 import { stripUnsafeCharacters } from '../utils/textUtils.js';
@@ -191,19 +196,19 @@ export const tasksCommand: SlashCommand = {
           return {
             type: 'message',
             messageType: 'error',
-            content: 'No failed video download to retry.',
+            content: t('No failed video download to retry.'),
           };
         }
         return {
           type: 'message',
           messageType: 'info',
-          content: 'Video download retry started.',
+          content: t('Video download retry started.'),
         };
       } catch {
         return {
           type: 'message',
           messageType: 'error',
-          content: 'Could not retry the video download.',
+          content: t('Could not retry the video download.'),
         };
       }
     }
@@ -228,7 +233,7 @@ export const tasksCommand: SlashCommand = {
       return {
         type: 'message' as const,
         messageType: 'info' as const,
-        content: 'No background tasks.',
+        content: t('No background tasks.'),
       };
     }
 
@@ -252,7 +257,9 @@ export const tasksCommand: SlashCommand = {
       );
     }
     lines.push(
-      `Background tasks (${entries.length + videos.length} total)`,
+      t('Background tasks ({{count}} total)', {
+        count: String(entries.length + videos.length),
+      }),
       '',
     );
     for (const entry of entries) {
@@ -280,11 +287,13 @@ export const tasksCommand: SlashCommand = {
           formatDuration(now - task.createdAt, { hideTrailingZeros: true })
         : '';
       lines.push(
-        `[${task.taskId}] ${task.phase}${elapsed}  video (${task.operation})`,
+        `[${task.taskId}] ${t(task.phase)}${elapsed}  ${t('video')} (${videoOperationLabel(task.operation)})`,
       );
-      if (task.error) lines.push('  ' + task.error);
+      if (task.error) lines.push('  ' + videoDiagnostic(task.error));
       for (const output of task.outputs)
-        lines.push(`  ${output.role}: ${output.workspacePath ?? output.state}`);
+        lines.push(
+          `  ${videoOutputLabel(output.role)}: ${output.workspacePath ?? t(output.state)}`,
+        );
       if (task.canRetry) lines.push(`  /tasks retry ${task.taskId}`);
     }
 

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sessionSourceSessionsEnabled } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
@@ -31,7 +32,6 @@ export {
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
   requireAuth?: boolean;
-  turnSkillFileSnapshotAvailable?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
   /**
@@ -168,12 +168,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
-    'turn_skill_file_snapshot',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
-  ],
-  [
-    'turn_skill_session_effects_check',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+    'turn_extension_lease_only',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
   ],
   [
     'turn_extension_store_lease',
@@ -254,6 +250,12 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_sources',
     (toggles) => toggles.sessionArtifactsPersistenceAvailable === true,
+  ],
+  [
+    'session_source_sessions',
+    (toggles) =>
+      toggles.sessionArtifactsPersistenceAvailable === true &&
+      sessionSourceSessionsEnabled(),
   ],
   [
     'generated_ui_state',
@@ -486,6 +488,7 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
     'workspace_session_bundle_export_v1',
     'workspace_session_bundle_export_files_v1',
     'workspace_session_import_v1',
+    'workspace_session_import_files_v1',
     'multi_workspace_session_rewind',
     'workspace_qualified_memory',
     'workspace_skills_config_runtime',
@@ -499,7 +502,6 @@ function applyExecutionSandboxFeatureToggles(
   if (toggles.executionSandboxEnabled !== true) return toggles;
   return {
     ...toggles,
-    turnSkillFileSnapshotAvailable: false,
     turnExtensionStoreLeaseAvailable: false,
     mcpPoolActive: false,
     externalToolGuardActive: false,

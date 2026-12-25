@@ -1089,6 +1089,24 @@ class ManagedChannelServiceTest {
     }
 
     @Test
+    void resendForwardsTheStableIdempotencyKeyAndConvergesOnTheSameChain() {
+        InboundAdmission admitted = service.submitInbound(TENANT, channel,
+                event(1, "1700:192", "please reply"));
+        String deliveryId = admitted.inputId() + ":reply";
+        plannedDelivery(admitted.sessionId(), deliveryId, admitted.routeId(),
+                "The build is green.", 1);
+        service.claimDeliveries(TENANT, channel, 16);
+        expire(deliveryId);
+        service.reconcile();
+
+        ResendResponse first = service.resend(TENANT, channel, deliveryId, "stable-key");
+        ResendResponse replay = service.resend(TENANT, channel, deliveryId, "stable-key");
+        ResendResponse other = service.resend(TENANT, channel, deliveryId, "other-key");
+        assertThat(replay.deliveryId()).isEqualTo(first.deliveryId());
+        assertThat(other.deliveryId()).isNotEqualTo(first.deliveryId());
+    }
+
+    @Test
     void aResendAfterAPartialReceiptCarriesOnlyTheUnsentSegments() {
         InboundAdmission admitted = service.submitInbound(TENANT, channel,
                 event(1, "1700:103", "please reply"));
@@ -2359,13 +2377,8 @@ class ManagedChannelServiceTest {
         @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                String payloadDigest, String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -2492,7 +2505,11 @@ class ManagedChannelServiceTest {
                     answer.put("delivery", delivery(deliveryId, "cancelled"));
                 }
                 case "resend_delivery" -> {
-                    String resent = deliveryId + ":r1";
+                    Object resendKeyValue = body.get("resendKey");
+                    String resent = resendKeyValue == null
+                            ? deliveryId + ":r1"
+                            : deliveryId + ":r" + Integer.toHexString(
+                                    String.valueOf(resendKeyValue).hashCode());
                     List<Map<String, Object>> carried;
                     if (chainSegments.containsKey(resent)) {
                         // A replayed resend converges on the chain already

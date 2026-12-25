@@ -104,6 +104,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
   fetchManagedSessionCatalogOrSearch,
@@ -334,6 +335,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange,
   managedAgentProvider,
   enableDeploymentUpgrade,
+  enableServiceStatus = false,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -367,6 +369,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
   enableDeploymentUpgrade?: boolean;
+  enableServiceStatus?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -406,6 +409,7 @@ export function ManagedSessionsPage({
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
         showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
+        enableServiceStatus={enableServiceStatus === true}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -541,6 +545,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange,
   provider,
   showUpgrade,
+  enableServiceStatus,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -575,6 +580,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
   showUpgrade: boolean;
+  enableServiceStatus: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -1149,6 +1155,7 @@ function ManagedSessionsContent({
   // clicked any other element inside that pane.
   const discardParked = useRef<HTMLElement | null>(null);
   const composerRef = useRef<EditorHandle | null>(null);
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
@@ -2271,7 +2278,13 @@ function ManagedSessionsContent({
       await runUserShellCommand(
         submittedText.slice(1),
         commit,
-        Boolean(images?.length || files?.length),
+        Boolean(
+          images?.length ||
+            files?.length ||
+            metadata?.inputAnnotations?.some(
+              ({ reference }) => reference.kind === 'table-selection',
+            ),
+        ),
       );
       return;
     }
@@ -3205,7 +3218,16 @@ function ManagedSessionsContent({
     <ManagedSheetContext.Provider
       value={sidebarHostFilters?.useActionSheet === true}
     >
-      {navigation}
+      <div className="flex min-h-0 flex-col gap-2">
+        {navigation}
+        {enableServiceStatus && !gateway && !home && !hostSessionOnly && (
+          <ManagedStatusEmbeddedEntry
+            provider={provider}
+            clientId={clientId}
+            onSelectSession={openSession}
+          />
+        )}
+      </div>
     </ManagedSheetContext.Provider>
   );
   // The host composer footer must not disagree with the composer it sits under,
@@ -4078,6 +4100,25 @@ function ManagedSessionsContent({
                     </div>
                   </>
                 }
+                tableComposer={
+                  sessionId && currentSummary
+                    ? {
+                        scope: JSON.stringify([
+                          provider.storageKey,
+                          sessionWorkspaceId,
+                          sessionId,
+                        ]),
+                        editor: composerRef,
+                        enabled:
+                          !composerDisabled &&
+                          !composerShellMode &&
+                          !detail.loading &&
+                          currentSummary.capabilities.canSend === true &&
+                          (!workspaceId || workspaceId === sessionWorkspaceId),
+                        isCurrent: () => selection.current === sessionId,
+                      }
+                    : undefined
+                }
                 composerVisible={composerVisible}
                 composerContainerRef={composerContainerRef}
                 composerClassName={`${shellStyles.footer} flex flex-col gap-2`}
@@ -4183,6 +4224,7 @@ function ManagedSessionsContent({
                     currentSummary?.capabilities.userShell === true &&
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,
+                  onShellModeChange: setComposerShellMode,
                   composerInput:
                     pending && pending.sessionId === sessionId
                       ? { text: pending.text }
@@ -4838,6 +4880,11 @@ function ManagedSessionsContent({
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      statusContext={
+        provider.status
+          ? { provider, clientId, onSelectSession: openSession }
+          : undefined
+      }
       searchSessions={sessions}
       unfilteredSessions={unfilteredSessions}
       settledSearchQuery={settledListQuery}

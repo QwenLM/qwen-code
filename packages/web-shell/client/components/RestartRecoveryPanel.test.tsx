@@ -77,6 +77,20 @@ describe('RestartRecoveryPanel', () => {
     return recoveryButtonByText(container, text);
   }
 
+  it('translates workspace interruptions in the recovery list', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([
+        { sessionId: SESSION_A, interruption: 'workspace_removed' },
+        { sessionId: SESSION_B, interruption: 'trust_reconfigured' },
+      ]),
+    );
+    render({ language: 'zh-CN' });
+    await waitFor(() => expect(container.textContent).toContain('查看'));
+    act(() => buttonByText('查看').click());
+    expect(container.textContent).toContain('工作区已移除');
+    expect(container.textContent).toContain('工作区信任设置已更改');
+  });
+
   it('lists interrupted tasks and continues one without opening the session', async () => {
     client.getRestartRecoveries.mockResolvedValue(
       recoveryResult([

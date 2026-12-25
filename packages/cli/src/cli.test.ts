@@ -817,7 +817,14 @@ describe('runCliEntry', () => {
   });
 
   it('prints the version without loading the full CLI graph', async () => {
-    await runCliEntry(['--version']);
+    process.env['QWEN_SERVE_PROCESS_STARTED_AT'] =
+      `${process.pid}:2026-12-23T00:00:00.000Z`;
+    try {
+      await runCliEntry(['--version']);
+      expect(process.env['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
+    } finally {
+      delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
+    }
 
     expect(stdout.join('')).toContain('9.9.9');
     expect(mocks.main).not.toHaveBeenCalled();
@@ -954,6 +961,7 @@ describe('runCliEntry', () => {
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
       undefined,
+      undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
   });
@@ -968,6 +976,7 @@ describe('runCliEntry', () => {
       expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
         '/boot.json',
         4096,
+        undefined,
       );
       expect(mocks.main).not.toHaveBeenCalled();
     },
@@ -976,13 +985,21 @@ describe('runCliEntry', () => {
   it('runs a managed update worker without starting the CLI', async () => {
     process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'] = '2.0.0';
     process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'] = 'guard-secret';
+    process.env['QWEN_SERVE_PROCESS_STARTED_AT'] =
+      `${process.pid}:2026-12-23T00:00:00.000Z`;
     mocks.installManagedNpmUpdate.mockImplementationOnce(async () => {
       expect(
         process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
       ).toBeUndefined();
+      expect(process.env['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
     });
 
-    await runCliEntry([]);
+    try {
+      await runCliEntry([]);
+      expect(process.env['QWEN_SERVE_PROCESS_STARTED_AT']).toBeUndefined();
+    } finally {
+      delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
+    }
 
     expect(mocks.installManagedNpmUpdate).toHaveBeenCalledWith('2.0.0');
     expect(process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION']).toBeUndefined();
