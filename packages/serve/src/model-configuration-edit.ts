@@ -619,6 +619,7 @@ export function planModelConfigurationPatch(
     !updatedResolved.videoOnly &&
     !updatedResolved.voiceOnly &&
     !updatedResolved.visionOnly &&
+    !updatedResolved.fastOnly &&
     !updatedResolved.realtimeOnly;
 
   if (channelChanged) {
@@ -766,12 +767,7 @@ export function planModelConfigurationPatch(
           rawServe &&
           (rawServe.newSessionModel || rawServe.subSessionModel)
         ) {
-          const scopeSnapshot = {
-            merged:
-              prefScope === SettingScope.User
-                ? loaded.user.settings
-                : loaded.merged,
-          };
+          const scopeSnapshot = { merged: loaded.merged };
           const oldChannel = computeSessionModelPolicyChannel(
             {
               authType: oldAuthType,
@@ -877,11 +873,12 @@ export function planModelConfigurationPatch(
       const scopeResolvedModel = selectionFile.settings.model;
       const userResolvedModel = loaded.forScope(SettingScope.User).settings
         .model;
+      // User selection is judged against User auth so a workspace auth
+      // override cannot veto keeping User settings consistent; Workspace
+      // selection uses the effective merged auth.
       const selectedAuth =
         selectionScope === SettingScope.Workspace
-          ? (selectionFile.settings.security?.auth?.selectedType ??
-            loaded.forScope(SettingScope.User).settings.security?.auth
-              ?.selectedType)
+          ? loaded.merged.security?.auth?.selectedType
           : selectionFile.settings.security?.auth?.selectedType;
       const authMatches =
         selectedAuth === undefined ||

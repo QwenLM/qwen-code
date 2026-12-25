@@ -9,7 +9,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
-import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   loadSettings,
   SettingScope,
@@ -19,7 +18,7 @@ import {
   parseModelConfigurationPatch,
   planModelConfigurationPatch,
 } from './model-configuration-edit.js';
-import { computeSessionModelPolicyChannel } from './session-model-policy.js';
+import { policyOptions } from './session-model-policy.js';
 
 const SAMPLE_KEY = 'a'.repeat(64);
 
@@ -107,6 +106,17 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     });
   }
 
+  function policyChannel(
+    loaded: ReturnType<typeof load>,
+    labelPrefix: string,
+  ): string {
+    const option = policyOptions(loaded, 'serve.newSessionModel', {}).find(
+      (o) => o.label.startsWith(labelPrefix),
+    );
+    expect(option).toBeDefined();
+    return option!.value;
+  }
+
   it('rejects changing modelId on qwen-subscription entries', () => {
     writeUser({
       modelProviders: {
@@ -175,15 +185,7 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     });
 
     const beforeLoaded = load();
-    const oldChannel = computeSessionModelPolicyChannel(
-      {
-        authType: AuthType.USE_OPENAI,
-        id: 'old-model',
-        baseUrl: oldUrl,
-        envKey: 'OPENAI_API_KEY',
-      },
-      { merged: beforeLoaded.user.settings },
-    );
+    const oldChannel = policyChannel(beforeLoaded, 'Old Display · openai · ');
     writeUser({
       ...readUser(),
       serve: {
@@ -207,15 +209,7 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
 
     loaded.setValues(plan.writes);
     const saved = readUser();
-    const newChannel = computeSessionModelPolicyChannel(
-      {
-        authType: AuthType.USE_OPENAI,
-        id: 'new-model',
-        baseUrl: newUrl,
-        envKey: 'OPENAI_API_KEY',
-      },
-      { merged: load().user.settings },
-    );
+    const newChannel = policyChannel(load(), 'New Display · openai · ');
 
     expect(saved.modelProviders.openai[0]).toMatchObject({
       id: 'new-model',
@@ -307,6 +301,7 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
       model: { name: 'ws-model', baseUrl: oldUrl },
       fastModel: 'openai:ws-model',
       modelFallbacks: 'ws-model',
+      serve: { newSessionModel: 'user-policy-must-stay' },
       modelProviders: {
         openai: [{ id: 'ws-model', baseUrl: oldUrl }],
       },
@@ -316,6 +311,11 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
       modelProviders: {
         openai: [{ id: 'ws-model', baseUrl: oldUrl }],
       },
+    });
+    const wsOldChannel = policyChannel(load(), 'ws-model · openai · ');
+    writeWorkspace({
+      ...readWorkspace(),
+      serve: { newSessionModel: wsOldChannel },
     });
 
     const loaded = load();
@@ -335,8 +335,12 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     expect(readUser().model.name).toBe('ws-model');
     expect(readUser().fastModel).toBe('openai:ws-model');
     expect(readUser().modelFallbacks).toBe('ws-model');
+    expect(readUser().serve.newSessionModel).toBe('user-policy-must-stay');
     expect(readWorkspace().model.name).toBe('ws-model-v2');
     expect(readWorkspace().fastModel).toBe('openai:ws-model-v2');
+    expect(readWorkspace().serve.newSessionModel).toBe(
+      policyChannel(load(), 'ws-model-v2 · openai · '),
+    );
   });
 
   it('migrates serve.newSessionModel when envKey changes on a selectable model', () => {
@@ -346,15 +350,7 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
         openai: [{ id: 'gpt-4o', baseUrl, envKey: 'OLD_KEY' }],
       },
     });
-    const oldChannel = computeSessionModelPolicyChannel(
-      {
-        authType: AuthType.USE_OPENAI,
-        id: 'gpt-4o',
-        baseUrl,
-        envKey: 'OLD_KEY',
-      },
-      { merged: load().user.settings },
-    );
+    const oldChannel = policyChannel(load(), 'gpt-4o · openai · ');
     writeUser({
       ...readUser(),
       serve: { newSessionModel: oldChannel, subSessionModel: 'default' },
@@ -369,15 +365,7 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     if (!plan.ok) return;
     loaded.setValues(plan.writes);
 
-    const newChannel = computeSessionModelPolicyChannel(
-      {
-        authType: AuthType.USE_OPENAI,
-        id: 'gpt-4o',
-        baseUrl,
-        envKey: 'NEW_KEY',
-      },
-      { merged: load().user.settings },
-    );
+    const newChannel = policyChannel(load(), 'gpt-4o · openai · ');
     expect(readUser().serve.newSessionModel).toBe(newChannel);
     expect(readUser().serve.subSessionModel).toBe('default');
   });
@@ -421,5 +409,171 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     loaded.setValues(plan.writes);
     expect(readUser().model.name).toBe('gpt-4.1');
     expect(readWorkspace().model).toBeUndefined();
+  });
+
+  it('migrates User session policy hashes using merged workspace auth overrides', () => {
+    writeUser({
+      security: {
+        auth: {
+          selectedType: 'openai',
+          baseUrl: 'https://user-auth.example.com/v1',
+        },
+      },
+      modelProviders: {
+        openai: [{ id: 'gpt-no-url', name: 'Gpt No Url' }],
+      },
+      serve: { newSessionModel: 'placeholder' },
+    });
+    writeWorkspace({
+      security: {
+        auth: { baseUrl: 'https://ws-auth.example.com/v1' },
+      },
+    });
+
+    const before = load();
+    const storedOption = policyOptions(before, 'serve.newSessionModel', {})
+      .filter((o) => o.label.startsWith('Gpt No Url · openai · '))
+      .at(0);
+    expect(storedOption).toBeDefined();
+    const stored = storedOption!.value;
+    writeUser({ ...readUser(), serve: { newSessionModel: stored } });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-renamed',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes).toContainEqual({
+      scope: SettingScope.User,
+      key: 'serve.newSessionModel',
+      value: expect.any(String),
+    });
+    loaded.setValues(plan.writes);
+
+    const saved = readUser();
+    const after = load();
+    const expectedNewOption = policyOptions(after, 'serve.newSessionModel', {})
+      .filter((o) => o.label.startsWith('Gpt No Url · openai · '))
+      .at(0);
+    expect(expectedNewOption).toBeDefined();
+    expect(saved.serve.newSessionModel).toBe(expectedNewOption!.value);
+    expect(saved.serve.newSessionModel).not.toBe(stored);
+  });
+
+  it('does not migrate session policies or fallbacks to a model edited into fast-only purpose', () => {
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      modelFallbacks: 'chat-model',
+      modelProviders: {
+        openai: [
+          {
+            id: 'chat-model',
+            name: 'Chat Model',
+            baseUrl: 'https://gw.example.com/v1',
+          },
+        ],
+      },
+    });
+    const before = load();
+    const storedOption = policyOptions(before, 'serve.newSessionModel', {})
+      .filter((o) => o.label.startsWith('Chat Model · openai · '))
+      .at(0);
+    expect(storedOption).toBeDefined();
+    const stored = storedOption!.value;
+    writeUser({
+      ...readUser(),
+      serve: { newSessionModel: stored, subSessionModel: stored },
+    });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'fast-model',
+      purpose: 'fast',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.some((w) => w.key === 'serve.newSessionModel')).toBe(
+      false,
+    );
+    expect(plan.writes.some((w) => w.key === 'serve.subSessionModel')).toBe(
+      false,
+    );
+    expect(plan.writes.some((w) => w.key === 'modelFallbacks')).toBe(false);
+  });
+
+  it('renames modelId and switches wireApi while migrating selectors and session policy', () => {
+    const baseUrl = 'https://gw.example.com/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-chat', baseUrl },
+      fastModel: `openai:gpt-chat\0${baseUrl}`,
+      compactionModel: 'openai:gpt-chat',
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-chat',
+            name: 'Gpt Chat',
+            baseUrl,
+            envKey: 'OPENAI_API_KEY',
+          },
+        ],
+      },
+    });
+    const oldChannel = policyChannel(load(), 'Gpt Chat · openai · ');
+    writeUser({ ...readUser(), serve: { newSessionModel: oldChannel } });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-resp',
+      wireApi: 'responses',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+
+    const saved = readUser();
+    expect(saved.modelProviders.openai[0]).toMatchObject({
+      id: 'gpt-resp',
+      wireApi: 'responses',
+    });
+    expect(saved.model.name).toBe('gpt-resp');
+    expect(saved.fastModel).toBe(`openai-responses:gpt-resp\0${baseUrl}`);
+    expect(saved.compactionModel).toBe('openai-responses:gpt-resp');
+    expect(saved.serve.newSessionModel).toBe(
+      policyChannel(load(), 'Gpt Chat · openai-responses · '),
+    );
+    expect(saved.serve.newSessionModel).not.toBe(oldChannel);
+  });
+
+  it('renames modelId and clears baseUrl while migrating pinned active selection and advisor', () => {
+    const oldUrl = 'https://old.example.com/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-pinned', baseUrl: oldUrl },
+      advisorModel: `openai:gpt-pinned\0${oldUrl}`,
+      modelProviders: {
+        openai: [{ id: 'gpt-pinned', baseUrl: oldUrl }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-default',
+      baseUrl: null,
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+
+    const saved = readUser();
+    expect(saved.modelProviders.openai[0].id).toBe('gpt-default');
+    expect(saved.modelProviders.openai[0].baseUrl).toBeUndefined();
+    expect(saved.model.name).toBe('gpt-default');
+    expect(saved.model.baseUrl).toBe('');
+    expect(saved.advisorModel).toBe('openai:gpt-default\0');
   });
 });

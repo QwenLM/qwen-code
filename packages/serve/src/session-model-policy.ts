@@ -338,8 +338,14 @@ export function computeSessionModelPolicyChannel(
   loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv> = {},
 ): string {
+  // Mirror ModelRegistry.getDefaultBaseUrl so persisted session-policy hashes
+  // match the live catalog for every auth family.
   const defaultBaseUrl =
-    entry.authType === AuthType.USE_OPENAI ? DEFAULT_OPENAI_BASE_URL : '';
+    entry.authType === AuthType.QWEN_OAUTH
+      ? 'DYNAMIC_QWEN_OAUTH_BASE_URL'
+      : entry.authType === AuthType.USE_OPENAI
+        ? DEFAULT_OPENAI_BASE_URL
+        : '';
   return channel(
     entry.authType,
     entry.id,

@@ -32,7 +32,7 @@
   - 未修改字段完整保留原始 `${VAR}` 占位符及其它属性（`apiKey`、`customHeaders`、`samplingParams` 等）。
   - 当 `modelId`、`baseUrl` 或 `authType` 变化时，将匹配的 `model.preferences` 键（由 `getModelPreferenceKey` 计算）迁移至新键（若目标键已存在或该作用域仍有同路由存活条目则不覆盖）。
   - 当 `modelId` 或 `baseUrl` 变化且符合条件的作用域当前选中模型（`model.name` / `model.baseUrl`，含同协议族及未显式固定 `model.baseUrl` 且无同 ID 兄弟条目的场景）指向旧条目时，在同一次 `setValues` 批写中原子更新 `model.name` 与/或 `model.baseUrl`，避免当前选中模型孤立。编辑工作区所属模型绝不修改用户作用域的选中模型、辅助模型、回退列表或会话策略；若工作区继承了指向旧条目的未改动用户选中项，则在工作区本地固定更新后的选中项。
-  - 辅助模型配置（`fastModel`、`compactionModel`、`visionModel`、`advisorModel`、`imageModel`、`videoModel`、`voiceModel`）在路由变化时迁移精确固定端点选择器（`authType:modelId\0baseUrl`），在 `modelId`/`authType` 变化且该作用域无其它存活条目满足旧选择器时迁移带协议（`authType:modelId`）或裸 ID（`modelId`）选择器；`modelFallbacks` 在 `modelId` 变化且无兄弟条目保留旧 ID 时原位改名并去重；`serve.newSessionModel` 与 `serve.subSessionModel` 在可选会话模型的 `modelId`、`baseUrl`、`authType` 或 `envKey` 变化时同步迁移通道哈希（`computeSessionModelPolicyChannel`）。
+  - 辅助模型配置（`fastModel`、`compactionModel`、`visionModel`、`advisorModel`、`imageModel`、`videoModel`、`voiceModel`）在路由变化时迁移精确固定端点选择器（`authType:modelId\0baseUrl`），在 `modelId`/`authType` 变化且该作用域无其它存活条目满足旧选择器时迁移带协议（`authType:modelId`）或裸 ID（`modelId`）选择器；`modelFallbacks` 在 `modelId` 变化且无兄弟条目保留旧 ID 时原位改名并去重；`serve.newSessionModel` 与 `serve.subSessionModel` 在模型仍可作为会话聊天模型选用时，基于有效合并设置快照同步迁移匹配的通道哈希（`computeSessionModelPolicyChannel`，测试将其与各协议族及端点解析分支下真实 `policyOptions` 目录哈希钉死）；image/video/voice/vision/fast/realtime 专属路由不做迁移。
   - 就地编辑**绝不**清空 `modelFallbacks` 或任何辅助模型配置。
 - **返回体与列表元数据**：
   - PATCH 返回 `{ updated: true, key: nextKey, requiresRestart: true, runtimeSync? }`，便于前端在 `modelId`、`baseUrl` 或 `wireApi` 变更后追踪刷新后的路由 `key`。
