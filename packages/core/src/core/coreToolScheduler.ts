@@ -317,12 +317,10 @@ import {
 } from './tool-span-helpers.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
-  getCurrentAgentId,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from '../agents/runtime/agent-context.js';
-import { isInForkExecution } from '../tools/agent/fork-subagent.js';
 import {
   isImagePart,
   normalizeParts,
@@ -4873,30 +4871,15 @@ export class CoreToolScheduler {
               continue;
             }
 
-            const isNonInteractive =
-              !this.config.isInteractive() &&
-              !this.config.getExperimentalZedIntegration();
-            const isStreamJson =
-              isNonInteractive &&
-              this.config.getInputFormat() === InputFormat.STREAM_JSON;
-            const agentId = getCurrentAgentId();
-            // The stream-JSON host only gets requests from the main scheduler.
-            const cannotAskSubagentApproval =
-              approvalMode === ApprovalMode.AUTO_EDIT &&
-              confirmationDetails.type === 'info' &&
-              confirmationDetails.autoEditAsks === true &&
-              agentId !== null &&
-              !this.config.getShouldAvoidPermissionPrompts?.() &&
-              (isStreamJson ||
-                (this.config.canPromptForSubagentApproval?.() === false &&
-                  (isInForkExecution() ||
-                    this.config.getBackgroundTaskRegistry().get(agentId) !==
-                      undefined)));
             const isNonInteractiveDeny =
-              isNonInteractive &&
-              // A programmatic host cannot provide a human-only confirmation.
-              (!isStreamJson ||
-                cannotAskSubagentApproval ||
+              !this.config.isInteractive() &&
+              !this.config.getExperimentalZedIntegration() &&
+              // STREAM_JSON is exempt because a host can answer
+              // `can_use_tool` — but that host is programmatic, so it cannot
+              // give the human-only confirmation the destructive guard
+              // escalated to. Deny here rather than hand it a dialog it is
+              // allowed to approve.
+              (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
                 autoModeFallbackRequiresHuman);
 
             const portableAllow =
@@ -5221,19 +5204,14 @@ export class CoreToolScheduler {
               }
             }
 
-            // Decline if no hook approved and there is nobody to ask.
-            if (isNonInteractiveDeny || cannotAskSubagentApproval) {
-              const subagentDenialReason = isStreamJson
-                ? 'the stream-JSON host cannot answer approval requests from subagents.'
-                : 'the client cannot answer approval requests from this subagent.';
+            // In non-interactive mode, deny what no hook approved.
+            if (isNonInteractiveDeny) {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
-                  : cannotAskSubagentApproval
-                    ? `Tool "${reqInfo.name}" was not run because ${subagentDenialReason}`
-                    : modAsk
-                      ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
-                      : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+                  : modAsk
+                    ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
+                    : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
               if (planShellDecision.classification === 'unknown') {
                 rejectPlanShell(errorMessage);
                 continue;
@@ -5252,12 +5230,8 @@ export class CoreToolScheduler {
               setToolSpanApproval(toolSpan, 'denied', 'policy');
               setToolSpanFailure(
                 toolSpan,
-                isNonInteractiveDeny
-                  ? TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED
-                  : TOOL_FAILURE_KIND_PERMISSION_DENIED,
-                isNonInteractiveDeny
-                  ? TOOL_SPAN_STATUS_NON_INTERACTIVE_DENIED
-                  : TOOL_SPAN_STATUS_PERMISSION_DENIED,
+                TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+                TOOL_SPAN_STATUS_NON_INTERACTIVE_DENIED,
               );
               this.finalizeToolSpan(reqInfo.callId);
               continue;

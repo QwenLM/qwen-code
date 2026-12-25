@@ -13810,11 +13810,6 @@ export class Config {
     return false;
   }
 
-  /** Whether subagent confirmations can reach an approval UI. */
-  canPromptForSubagentApproval(): boolean {
-    return true;
-  }
-
   getSkillManager(): SkillManager | null {
     return this.skillManager;
   }

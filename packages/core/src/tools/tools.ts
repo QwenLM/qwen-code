@@ -851,7 +851,6 @@ export interface AgentResultDisplay {
   // If the subagent is awaiting approval for a tool call,
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
-  pendingConfirmationCallId?: string;
 
   toolCalls?: Array<{
     callId: string;

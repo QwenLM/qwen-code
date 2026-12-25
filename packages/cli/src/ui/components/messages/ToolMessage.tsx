@@ -495,7 +495,6 @@ const SubagentExecutionRenderer: React.FC<{
         </Box>
         <SubagentApprovalContext data={data} />
         <ToolConfirmationMessage
-          key={data.pendingConfirmationCallId}
           confirmationDetails={data.pendingConfirmation}
           isFocused={isFocused}
           availableTerminalHeight={confirmationHeight}
