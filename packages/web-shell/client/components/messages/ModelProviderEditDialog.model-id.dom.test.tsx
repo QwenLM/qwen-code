@@ -292,4 +292,191 @@ describe('ModelProviderEditDialog modelId editing', () => {
       openDialog.querySelector<HTMLInputElement>('input[type="url"]')?.value,
     ).toBe('https://external.example.com/v1');
   });
+
+  it('rejects reserved, provider-qualified, and comma modelId values inline', () => {
+    const config: DaemonModelConfiguration = {
+      key: 'bare-key-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://api.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    renderSection({ configurations: [config], onUpdateConfiguration: vi.fn() });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const input = modelIdInput(dialog);
+    for (const bad of ['fast', 'inherit', 'openai:gpt-4', 'gpt-4,mini']) {
+      setInputValue(input, bad);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(submitDisabled(dialog)).toBe(true);
+    }
+    for (const good of ['gpt-4o:online', 'openrouter/qwen3-coder:free']) {
+      setInputValue(input, good);
+      expect(input.getAttribute('aria-invalid')).toBe('false');
+      expect(submitDisabled(dialog)).toBe(false);
+    }
+  });
+
+  it('explains why the Model ID field is disabled for a subscription model', () => {
+    const subConfig: DaemonModelConfiguration = {
+      key: 'sub-hint-1',
+      authType: 'qwen-subscription',
+      modelId: 'qwen-image-3.0',
+      name: 'Qwen Image',
+      purpose: 'image',
+      canEditContextWindow: true,
+    };
+    renderSection({
+      configurations: [subConfig],
+      onUpdateConfiguration: vi.fn(),
+    });
+    const dialog = openProviderConfiguration('Qwen Image');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const input = modelIdInput(dialog);
+    expect(input.disabled).toBe(true);
+    expect(dialog.textContent).toContain(
+      'Model ID cannot be changed for Qwen subscription models.',
+    );
+    const describedBy = input.getAttribute('aria-describedby') ?? '';
+    const hintId = describedBy
+      .split(' ')
+      .find((id) => id.endsWith('-model-id-locked'));
+    expect(hintId).toBeDefined();
+    expect(document.getElementById(hintId!)?.textContent).toContain(
+      'Model ID cannot be changed for Qwen subscription models.',
+    );
+  });
+
+  it('follows an external modelId rename and preserves a typed name draft', () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'ren-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotated: DaemonModelConfiguration = {
+      ...initial,
+      key: 'ren-2',
+      modelId: 'gpt-4.1',
+    };
+    const onUpdateConfiguration = vi.fn();
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const nameInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="gpt-4o"]',
+    )!;
+    setInputValue(nameInput, 'My GPT');
+
+    renderSection({ configurations: [rotated], onUpdateConfiguration });
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(openDialog.querySelector('form')).not.toBeNull();
+    expect(modelIdInput(openDialog).value).toBe('gpt-4.1');
+    const rebasedName = openDialog.querySelector<HTMLInputElement>(
+      'input[placeholder="gpt-4.1"]',
+    );
+    expect(rebasedName?.value).toBe('My GPT');
+  });
+
+  it('stays anchored to the renamed entry when the save resolves without a key', async () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'nk-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://x.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const renamed: DaemonModelConfiguration = {
+      ...initial,
+      key: 'nk-2',
+      modelId: 'gpt-4.1',
+      name: 'GPT-4.1',
+    };
+    const onUpdateConfiguration = vi.fn(async () => {
+      renderSection({ configurations: [renamed], onUpdateConfiguration });
+      return { updated: true as const, requiresRestart: true };
+    });
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(modelIdInput(dialog), 'gpt-4.1');
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    const settled = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settled.textContent).toContain('gpt-4.1');
+    expect(settled.textContent).toContain('GPT-4.1');
+  });
+
+  it('anchors to the refreshed configuration row when providers still carry the pre-save row', async () => {
+    const provider = {
+      kind: 'model_provider' as const,
+      status: 'ok' as const,
+      authType: 'openai',
+      current: false,
+      models: [
+        {
+          configurationKey: 'ck-old',
+          modelId: 'gpt-4o',
+          baseModelId: 'gpt-4o',
+          name: 'GPT-4o',
+          baseUrl: 'https://x.example.com/v1',
+          isCurrent: false,
+          isRuntime: false,
+        },
+      ],
+    };
+    const initial: DaemonModelConfiguration = {
+      key: 'ck-old',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://x.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const refreshed: DaemonModelConfiguration = {
+      ...initial,
+      key: 'ck-new',
+      modelId: 'gpt-4.1',
+      name: 'GPT-4.1',
+    };
+    const onUpdateConfiguration = vi.fn(async () => {
+      renderSection({
+        providers: [provider],
+        configurations: [refreshed],
+        onUpdateConfiguration,
+      });
+      return { updated: true as const, key: 'ck-new', requiresRestart: true };
+    });
+    renderSection({
+      providers: [provider],
+      configurations: [initial],
+      onUpdateConfiguration,
+    });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(modelIdInput(dialog), 'gpt-4.1');
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    const settled = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settled.textContent).toContain('GPT-4.1');
+    expect(settled.textContent).toContain('gpt-4.1');
+  });
 });

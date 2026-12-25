@@ -26,7 +26,10 @@ import {
 } from './model-configuration.js';
 import { resolveDefaultBaseUrl } from './model-connection-probe.js';
 import { isBlockedAuthProviderHost } from './server/auth-provider-helpers.js';
-import { computeSessionModelPolicyChannel } from './session-model-policy.js';
+import {
+  computeSessionModelPolicyChannel,
+  modelRegistryDefaultBaseUrl,
+} from './session-model-policy.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 
 export type EditableModelPurpose =
@@ -80,6 +83,29 @@ function hasControlChar(value: string): boolean {
     if (code <= 0x1f || code === 0x7f) return true;
   }
   return false;
+}
+
+/**
+ * A renamed model id is written back into bare-id consumers (`model.name`,
+ * `modelFallbacks`, bare aux selectors), so it must round-trip through
+ * `resolveModelId` as a bare id: the reserved `fast`/`inherit` keywords and any
+ * `<AuthType>:`-qualified string would be reinterpreted as a different selector.
+ * Comma is the `modelFallbacks` delimiter and would split the id on load. Colons
+ * and slashes with a non-AuthType prefix (e.g. `gpt-4o:online`,
+ * `openrouter/qwen3-coder:free`) stay legal.
+ */
+function isBareRoundTripModelId(value: string): boolean {
+  if (value.includes(',')) return false;
+  try {
+    const parsed = resolveModelId(value);
+    return (
+      parsed !== undefined &&
+      parsed.authType === undefined &&
+      parsed.modelId === value
+    );
+  } catch {
+    return false;
+  }
 }
 
 const EDITABLE_PURPOSES = new Set<string>([
@@ -148,7 +174,8 @@ export function parseModelConfigurationPatch(
     if (
       trimmed.length === 0 ||
       trimmed.length > MAX_MODEL_ID_LENGTH ||
-      hasControlChar(trimmed)
+      hasControlChar(trimmed) ||
+      !isBareRoundTripModelId(trimmed)
     ) {
       return {
         ok: false,
@@ -638,10 +665,17 @@ export function planModelConfigurationPatch(
       newModelId,
       resolvePreferenceEndpoint(nextAuthType, newBaseUrl, loaded, env),
     );
-    const oldPinnedSelector = `${oldAuthType}:${oldModelId}\0${oldBaseUrl ?? ''}`;
-    const newPinnedSelector = `${nextAuthType}:${newModelId}\0${newBaseUrl ?? ''}`;
+    // Pickers persist the *effective* endpoint (declared baseUrl, else the
+    // registry default) into `model.baseUrl` and aux `\0` pins, and the registry
+    // resolves such a pin via `plain.baseUrl === suffix`. Match and rewrite pins
+    // against that effective endpoint, not just the declared baseUrl.
+    const oldEffectiveBaseUrl =
+      oldBaseUrl || modelRegistryDefaultBaseUrl(oldAuthType);
+    const newEffectiveBaseUrl =
+      newBaseUrl || modelRegistryDefaultBaseUrl(nextAuthType);
     const oldQualifiedSelector = `${oldAuthType}:${oldModelId}`;
     const newQualifiedSelector = `${nextAuthType}:${newModelId}`;
+    const newPinnedSelector = `${nextAuthType}:${newModelId}\0${newEffectiveBaseUrl}`;
     const scopes = [SettingScope.User, SettingScope.Workspace];
     for (const prefScope of scopes) {
       const prefFile = loaded.forScope(prefScope);
@@ -653,23 +687,29 @@ export function planModelConfigurationPatch(
       if (
         routeChanged &&
         canMutateScopeReferences &&
-        patch.purpose === undefined
+        (patch.purpose === undefined || modelIdChanged)
       ) {
-        // An exact-route duplicate would make the configuration key ambiguous
-        // and is rejected at entry, so this guard is defensive; it is kept for
-        // symmetry with the qualified/bare sibling guards below, which are
-        // reachable when a sibling shares the id at a different endpoint.
         const hasOtherOldRoute = scopeRemaining.some(
           (e) =>
             e.authType === oldAuthType &&
             e.model.id === oldModelId &&
-            (e.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
+            (e.model.baseUrl || modelRegistryDefaultBaseUrl(e.authType)) ===
+              oldEffectiveBaseUrl,
         );
         const hasOtherOldAuthAndId = scopeRemaining.some(
           (e) => e.authType === oldAuthType && e.model.id === oldModelId,
         );
         const hasOtherOldId = scopeRemaining.some(
           (e) => e.model.id === oldModelId,
+        );
+        // Renaming onto an id a sibling already uses at another endpoint would
+        // make a bare/qualified selector resolve to that sibling; pin the
+        // endpoint so the reference stays on the edited entry.
+        const siblingHasNewId = scopeRemaining.some(
+          (e) =>
+            e.model.id === newModelId &&
+            (e.authType === nextAuthType ||
+              (isOpenAiFamily(e.authType) && isOpenAiFamily(nextAuthType))),
         );
         for (const auxKey of [
           'videoModel',
@@ -682,8 +722,13 @@ export function planModelConfigurationPatch(
         ] as const) {
           const rawAux = prefFile.originalSettings[auxKey];
           if (typeof rawAux !== 'string') continue;
-          if (rawAux === oldPinnedSelector) {
-            if (!hasOtherOldRoute) {
+          const nulIdx = rawAux.indexOf('\0');
+          if (nulIdx >= 0) {
+            if (
+              rawAux.slice(0, nulIdx) === oldQualifiedSelector &&
+              rawAux.slice(nulIdx + 1) === oldEffectiveBaseUrl &&
+              !hasOtherOldRoute
+            ) {
               writes.push({
                 scope: prefScope,
                 key: auxKey,
@@ -692,7 +737,6 @@ export function planModelConfigurationPatch(
             }
             continue;
           }
-          if (rawAux.includes('\0')) continue;
           const trimmedAux = rawAux.trim();
           if (
             (modelIdChanged || authTypeChanged) &&
@@ -702,7 +746,9 @@ export function planModelConfigurationPatch(
               writes.push({
                 scope: prefScope,
                 key: auxKey,
-                value: newQualifiedSelector,
+                value: siblingHasNewId
+                  ? newPinnedSelector
+                  : newQualifiedSelector,
               });
             }
             continue;
@@ -722,7 +768,7 @@ export function planModelConfigurationPatch(
               writes.push({
                 scope: prefScope,
                 key: auxKey,
-                value: newModelId,
+                value: siblingHasNewId ? newPinnedSelector : newModelId,
               });
             }
           }
@@ -749,7 +795,31 @@ export function planModelConfigurationPatch(
           const seen = new Set<string>();
           const nextItems: string[] = [];
           for (const item of items) {
-            const mapped = item === oldModelId ? newModelId : item;
+            // Fallback items may be bare, `authType:id`, or endpoint-pinned
+            // `authType:id\0baseUrl`; rewrite the id in each form the runtime
+            // resolves, preserving the prefix and updating a matched endpoint.
+            const nulIdx = item.indexOf('\0');
+            const selectorPart = nulIdx >= 0 ? item.slice(0, nulIdx) : item;
+            const suffix = nulIdx >= 0 ? item.slice(nulIdx + 1) : undefined;
+            let parsed: ReturnType<typeof resolveModelId>;
+            try {
+              parsed = resolveModelId(selectorPart);
+            } catch {
+              parsed = undefined;
+            }
+            let mapped = item;
+            if (parsed && parsed.modelId === oldModelId) {
+              const prefix = parsed.authType ? `${parsed.authType}:` : '';
+              const newSelector = `${prefix}${newModelId}`;
+              mapped =
+                suffix === undefined
+                  ? newSelector
+                  : `${newSelector}\0${
+                      suffix === oldEffectiveBaseUrl
+                        ? newEffectiveBaseUrl
+                        : suffix
+                    }`;
+            }
             if (mapped !== item) changed = true;
             if (!seen.has(mapped)) {
               seen.add(mapped);
@@ -841,13 +911,36 @@ export function planModelConfigurationPatch(
         sourceKey !== newResolvedKey &&
         !Object.hasOwn(rawPrefs, newResolvedKey)
       ) {
-        const stillHasOldRoute = remainingEntries.some(
-          (entry) =>
-            entry.scope === prefScope &&
-            entry.authType === oldAuthType &&
-            entry.model.id === oldModelId &&
-            (entry.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
-        );
+        // Judge against this scope's OWN provider entries: modelEntries()
+        // deduplicates providers across scopes, so a workspace shadow would
+        // hide a User entry that still serves the old route in User scope and
+        // wrongly delete the User preference key.
+        const scopeRawProviders =
+          prefFile.originalSettings.modelProviders ?? {};
+        let stillHasOldRoute = false;
+        for (const [prov, list] of Object.entries(scopeRawProviders)) {
+          if (!Array.isArray(list)) continue;
+          for (let i = 0; i < list.length; i += 1) {
+            if (prefScope === scope && prov === provider && i === index) {
+              continue;
+            }
+            const m = list[i] as ProviderModelConfig;
+            const at = tryResolveModelProtocol(
+              prov,
+              m,
+              loaded.merged.providerProtocol,
+            );
+            if (
+              at === oldAuthType &&
+              m.id === oldModelId &&
+              (m.baseUrl ?? '') === (oldBaseUrl ?? '')
+            ) {
+              stillHasOldRoute = true;
+              break;
+            }
+          }
+          if (stillHasOldRoute) break;
+        }
         if (stillHasOldRoute) continue;
         const nextPrefs = { ...rawPrefs };
         nextPrefs[newResolvedKey] = rawPrefs[sourceKey];
@@ -862,6 +955,13 @@ export function planModelConfigurationPatch(
   }
 
   if (modelIdChanged || baseUrlChanged) {
+    // The picker persists the effective endpoint into `model.baseUrl`, so match
+    // the selection against the old route's effective endpoint, not only its
+    // declared baseUrl.
+    const oldSelEffectiveBaseUrl =
+      oldBaseUrl || modelRegistryDefaultBaseUrl(oldAuthType);
+    const newSelEffectiveBaseUrl =
+      newBaseUrl || modelRegistryDefaultBaseUrl(nextAuthType);
     for (const selectionScope of [SettingScope.User, SettingScope.Workspace]) {
       if (selectionScope === SettingScope.Workspace && !loaded.isTrusted) {
         continue;
@@ -907,13 +1007,19 @@ export function planModelConfigurationPatch(
         selectionScope === SettingScope.Workspace &&
         !declaresName &&
         Boolean(effectiveName);
+      // A workspace that pins only the endpoint inherits the user's model name;
+      // a user-scope rename must still update that inherited name locally while
+      // preserving the workspace's own endpoint pin.
+      const workspacePinsEndpointInheritsName =
+        selectionScope === SettingScope.Workspace &&
+        declaresBaseUrl &&
+        !declaresName;
       if (!authMatches || effectiveName !== oldModelId) continue;
 
       const scopeRemaining = remainingForScope(selectionScope);
-      const exactUrlMatch = (effectiveBaseUrl ?? '') === (oldBaseUrl ?? '');
+      const exactUrlMatch = (effectiveBaseUrl ?? '') === oldSelEffectiveBaseUrl;
       const unpinnedIdMatch =
         !effectiveBaseUrl &&
-        Boolean(oldBaseUrl) &&
         !scopeRemaining.some(
           (entry) =>
             entry.model.id === oldModelId &&
@@ -925,33 +1031,159 @@ export function planModelConfigurationPatch(
         exactUrlMatch &&
         scopeRemaining.some(
           (entry) =>
-            entry.authType === oldAuthType &&
             entry.model.id === oldModelId &&
-            (entry.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
+            (entry.model.baseUrl ||
+              modelRegistryDefaultBaseUrl(entry.authType)) ===
+              oldSelEffectiveBaseUrl &&
+            (entry.authType === oldAuthType ||
+              // The selection prefers its selected authType: a same-route
+              // OpenAI-family sibling with that auth still owns it, so renaming
+              // the non-preferred sibling must not rewrite the selection.
+              (selectedAuth !== undefined &&
+                entry.authType === selectedAuth &&
+                isOpenAiFamily(entry.authType) &&
+                isOpenAiFamily(oldAuthType))),
         )
       ) {
         continue;
       }
 
-      if (
+      const siblingHasNewId = scopeRemaining.some(
+        (entry) =>
+          entry.model.id === newModelId &&
+          (entry.authType === nextAuthType ||
+            (isOpenAiFamily(entry.authType) && isOpenAiFamily(nextAuthType))),
+      );
+      const writesName =
         modelIdChanged &&
-        (declaresName || workspaceInheritedFromUnchangedUser)
-      ) {
+        (declaresName ||
+          workspaceInheritedFromUnchangedUser ||
+          workspacePinsEndpointInheritsName);
+      const writesBaseUrl =
+        baseUrlChanged &&
+        exactUrlMatch &&
+        (declaresSelection || workspaceInheritedFromUnchangedUser);
+      if (writesName) {
         writes.push({
           scope: selectionScope,
           key: 'model.name',
           value: newModelId,
         });
+        // Renaming onto an id a sibling already uses at another endpoint would
+        // let the bare selection resolve to that sibling; pin the endpoint so
+        // the active selection stays on the edited entry.
+        if (siblingHasNewId && !writesBaseUrl) {
+          writes.push({
+            scope: selectionScope,
+            key: 'model.baseUrl',
+            value: newSelEffectiveBaseUrl,
+          });
+        }
       }
-      if (
-        baseUrlChanged &&
-        exactUrlMatch &&
-        (declaresSelection || workspaceInheritedFromUnchangedUser)
-      ) {
+      if (writesBaseUrl) {
         writes.push({
           scope: selectionScope,
           key: 'model.baseUrl',
           value: newBaseUrl ?? '',
+        });
+      }
+    }
+  }
+
+  // Other persisted settings also reference a model by id and would dangle on a
+  // rename: batch / web-search / explore / live-voice selectors and the
+  // per-model concurrency and pricing maps. Migrate them in each eligible scope
+  // unless a sibling there still serves the old id.
+  if (modelIdChanged) {
+    const renameSelector = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      let parsed: ReturnType<typeof resolveModelId>;
+      try {
+        parsed = resolveModelId(value);
+      } catch {
+        parsed = undefined;
+      }
+      if (!parsed || parsed.modelId !== oldModelId) return undefined;
+      const prefix = parsed.authType ? `${parsed.authType}:` : '';
+      return `${prefix}${newModelId}`;
+    };
+    const renameRecordKey = (
+      record: unknown,
+    ): Record<string, unknown> | undefined => {
+      if (!record || typeof record !== 'object') return undefined;
+      const rec = record as Record<string, unknown>;
+      if (!Object.hasOwn(rec, oldModelId) || Object.hasOwn(rec, newModelId)) {
+        return undefined;
+      }
+      const next = { ...rec };
+      next[newModelId] = next[oldModelId];
+      delete next[oldModelId];
+      return next;
+    };
+    for (const refScope of [SettingScope.User, SettingScope.Workspace]) {
+      if (refScope === SettingScope.Workspace && !loaded.isTrusted) continue;
+      if (scope === SettingScope.Workspace && refScope === SettingScope.User) {
+        continue;
+      }
+      if (remainingForScope(refScope).some((e) => e.model.id === oldModelId)) {
+        continue;
+      }
+      const raw = loaded.forScope(refScope).originalSettings as Record<
+        string,
+        unknown
+      >;
+      const batch = raw['batch'] as Record<string, unknown> | undefined;
+      if (batch && batch['model'] === oldModelId) {
+        writes.push({ scope: refScope, key: 'batch.model', value: newModelId });
+      }
+      const tools = raw['tools'] as Record<string, unknown> | undefined;
+      const webSearch = tools?.['webSearch'] as
+        | Record<string, unknown>
+        | undefined;
+      const webSearchModel = renameSelector(webSearch?.['model']);
+      if (webSearchModel !== undefined) {
+        writes.push({
+          scope: refScope,
+          key: 'tools.webSearch.model',
+          value: webSearchModel,
+        });
+      }
+      const agents = raw['agents'] as Record<string, unknown> | undefined;
+      const builtin = agents?.['builtin'] as
+        | Record<string, unknown>
+        | undefined;
+      const exploreModel = renameSelector(builtin?.['exploreModel']);
+      if (exploreModel !== undefined) {
+        writes.push({
+          scope: refScope,
+          key: 'agents.builtin.exploreModel',
+          value: exploreModel,
+        });
+      }
+      const maxParallel = renameRecordKey(agents?.['maxParallelAgentsByModel']);
+      if (maxParallel) {
+        writes.push({
+          scope: refScope,
+          key: 'agents.maxParallelAgentsByModel',
+          value: maxParallel,
+        });
+      }
+      const pricing = renameRecordKey(raw['modelPricing']);
+      if (pricing) {
+        writes.push({ scope: refScope, key: 'modelPricing', value: pricing });
+      }
+      const experimental = raw['experimental'] as
+        | Record<string, unknown>
+        | undefined;
+      const liveVoice = experimental?.['liveVoice'] as
+        | Record<string, unknown>
+        | undefined;
+      const liveVoiceModel = renameSelector(liveVoice?.['model']);
+      if (liveVoiceModel !== undefined) {
+        writes.push({
+          scope: refScope,
+          key: 'experimental.liveVoice.model',
+          value: liveVoiceModel,
         });
       }
     }

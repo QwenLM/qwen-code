@@ -1038,15 +1038,24 @@ export class LoadedSettings {
       const scope = scopeList[i]!;
       try {
         assertCanCommit?.();
-        const replacePath = writes.some(
-          (write) => write.scope === scope && write.key === 'model.preferences',
-        )
-          ? ['model', 'preferences']
-          : undefined;
+        // These keys are whole maps whose entries can be removed by a rename
+        // (model preferences, per-model concurrency caps, per-model pricing);
+        // replace the subtree instead of deep-merging so retired keys do not
+        // linger on disk.
+        const wholeRecordKeys = new Set([
+          'model.preferences',
+          'agents.maxParallelAgentsByModel',
+          'modelPricing',
+        ]);
+        const replacePaths = writes
+          .filter(
+            (write) => write.scope === scope && wholeRecordKeys.has(write.key),
+          )
+          .map((write) => write.key.split('.'));
         saveSettings(
           this.forScope(scope),
           updatesByScope.get(scope) ?? {},
-          replacePath,
+          replacePaths.length > 0 ? replacePaths : undefined,
           {
             throwOnWriteFailure: true,
           },
@@ -2083,7 +2092,7 @@ export function saveSettings(
     string,
     unknown
   >,
-  replacePath: readonly string[] = [],
+  replacePath: readonly string[] | ReadonlyArray<readonly string[]> = [],
   opts: { throwOnWriteFailure?: boolean } = {},
 ): void {
   try {

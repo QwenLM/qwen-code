@@ -15,6 +15,7 @@ import type {
   DaemonModelEditablePurpose,
   DaemonModelWireApi,
 } from '@qwen-code/sdk/daemon';
+import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import {
@@ -49,6 +50,23 @@ function getModelIdErrorKey(value: string): string | undefined {
     return 'settings.models.modelIdTooLong';
   }
   if (hasControlChar(trimmed)) return 'settings.models.invalidModelId';
+  // Mirror the server: the id must round-trip as a bare selector, so commas,
+  // reserved keywords (`fast`/`inherit`) and `<AuthType>:`-qualified strings are
+  // rejected.
+  let parsed: ReturnType<typeof resolveModelId>;
+  try {
+    parsed = resolveModelId(trimmed);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    trimmed.includes(',') ||
+    !parsed ||
+    parsed.authType !== undefined ||
+    parsed.modelId !== trimmed
+  ) {
+    return 'settings.models.modelIdNotBare';
+  }
   return undefined;
 }
 
@@ -385,11 +403,13 @@ export function ModelProviderEditDialog({
       configuration
     ) {
       const existing = draftsByKey[previousKey];
+      // Identity is authType + scope: modelId is now mutable, so an external
+      // rename rotates the key and the id; rebaseDraftForExternalUpdate keeps a
+      // user-edited id and adopts the new baseline id otherwise.
       if (
         existing &&
         !draftsByKey[configKey] &&
         existing.baseline.authType === configuration.authType &&
-        existing.baseline.modelId === configuration.modelId &&
         (!existing.baseline.scope ||
           !configuration.scope ||
           existing.baseline.scope === configuration.scope)
@@ -934,7 +954,14 @@ export function ModelProviderEditDialog({
                       disabled={!canEditModelId || saving || busy}
                       aria-invalid={!modelIdValid}
                       aria-describedby={
-                        modelIdValid ? undefined : `${baseId}-model-id-error`
+                        [
+                          modelIdValid ? undefined : `${baseId}-model-id-error`,
+                          canEditFull && !canEditModelId
+                            ? `${baseId}-model-id-locked`
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(' ') || undefined
                       }
                       onChange={(event) => {
                         invalidateProbe();
@@ -948,6 +975,11 @@ export function ModelProviderEditDialog({
                     {modelIdError && (
                       <FieldDescription id={`${baseId}-model-id-error`}>
                         {t(modelIdError)}
+                      </FieldDescription>
+                    )}
+                    {canEditFull && !canEditModelId && (
+                      <FieldDescription id={`${baseId}-model-id-locked`}>
+                        {t('settings.models.modelIdSubscriptionLocked')}
                       </FieldDescription>
                     )}
                   </Field>

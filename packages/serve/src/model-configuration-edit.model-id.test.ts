@@ -8,7 +8,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   loadSettings,
   readSettingsSnapshot,
@@ -19,7 +21,10 @@ import {
   parseModelConfigurationPatch,
   planModelConfigurationPatch,
 } from './model-configuration-edit.js';
-import { policyOptions } from './session-model-policy.js';
+import {
+  computeSessionModelPolicyChannel,
+  policyOptions,
+} from './session-model-policy.js';
 
 const SAMPLE_KEY = 'a'.repeat(64);
 
@@ -575,7 +580,11 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     expect(saved.modelProviders.openai[0].baseUrl).toBeUndefined();
     expect(saved.model.name).toBe('gpt-default');
     expect(saved.model.baseUrl).toBe('');
-    expect(saved.advisorModel).toBe('openai:gpt-default\0');
+    // Clearing baseUrl makes the entry's effective endpoint the registry
+    // default; the pin must carry that effective endpoint to keep resolving.
+    expect(saved.advisorModel).toBe(
+      `openai:gpt-default\0${DEFAULT_OPENAI_BASE_URL}`,
+    );
   });
 
   it('vetoes workspace selection migration when System scope declares an incompatible selectedType', () => {
@@ -625,5 +634,442 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
           (w.key === 'model.name' || w.key === 'model.baseUrl'),
       ),
     ).toBe(false);
+  });
+
+  it('rejects modelId values that do not round-trip as bare selectors or contain commas', () => {
+    for (const bad of [
+      'fast',
+      'inherit',
+      'openai:gpt-4o',
+      'anthropic:claude',
+      'gpt-4,mini',
+    ]) {
+      expect(
+        parseModelConfigurationPatch({ key: SAMPLE_KEY, modelId: bad }),
+      ).toMatchObject({ ok: false, code: 'invalid_model_id' });
+    }
+    for (const good of ['gpt-4o:online', 'openrouter/qwen3-coder:free']) {
+      expect(
+        parseModelConfigurationPatch({ key: SAMPLE_KEY, modelId: good }),
+      ).toMatchObject({ ok: true });
+    }
+  });
+
+  it('migrates endpoint-pinned aux selectors that use the effective default endpoint', () => {
+    writeUser({
+      fastModel: `openai:gpt-4o\0${DEFAULT_OPENAI_BASE_URL}`,
+      visionModel: `openai:gpt-4o\0${DEFAULT_OPENAI_BASE_URL}`,
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.fastModel).toBe(`openai:gpt-4.1\0${DEFAULT_OPENAI_BASE_URL}`);
+    expect(saved.visionModel).toBe(
+      `openai:gpt-4.1\0${DEFAULT_OPENAI_BASE_URL}`,
+    );
+  });
+
+  it('migrates aux selectors when a rename is combined with a purpose change', () => {
+    writeUser({
+      fastModel: 'openai:old-model',
+      modelProviders: {
+        openai: [{ id: 'old-model', baseUrl: 'https://gw.example/v1' }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+      purpose: 'fast',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().fastModel).toBe('openai:new-model');
+  });
+
+  it('pins aux selectors when renaming onto an id a sibling uses at another endpoint', () => {
+    writeUser({
+      visionModel: 'openai:src',
+      modelProviders: {
+        openai: [
+          { id: 'src', baseUrl: 'https://a.example/v1' },
+          { id: 'target', baseUrl: 'https://b.example/v1' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'src',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'target',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().visionModel).toBe('openai:target\0https://a.example/v1');
+  });
+
+  it('migrates other model-id reference stores on rename', () => {
+    writeUser({
+      batch: { model: 'old-model' },
+      tools: { webSearch: { model: 'old-model' } },
+      agents: {
+        builtin: { exploreModel: 'old-model' },
+        maxParallelAgentsByModel: { 'old-model': 2 },
+      },
+      modelPricing: { 'old-model': { input: 1, output: 2 } },
+      experimental: { liveVoice: { model: 'old-model' } },
+      modelProviders: {
+        openai: [{ id: 'old-model', baseUrl: 'https://gw.example/v1' }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.batch.model).toBe('new-model');
+    expect(saved.tools.webSearch.model).toBe('new-model');
+    expect(saved.agents.builtin.exploreModel).toBe('new-model');
+    expect(saved.agents.maxParallelAgentsByModel).toEqual({ 'new-model': 2 });
+    expect(saved.modelPricing).toEqual({
+      'new-model': { input: 1, output: 2 },
+    });
+    expect(saved.experimental.liveVoice.model).toBe('new-model');
+  });
+
+  it('does not delete a User preference when a workspace shadows the provider', () => {
+    const oldUrl = 'https://gw.example/v1';
+    const prefKey = getModelPreferenceKey('openai', 'shared', oldUrl);
+    writeUser({
+      model: { preferences: { [prefKey]: { contextWindowSize: 12345 } } },
+      modelProviders: { openai: [{ id: 'shared', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({
+      modelProviders: { openai: [{ id: 'shared', baseUrl: oldUrl }] },
+    });
+    const loaded = load();
+    const wsKey = listModelConfigurations(loaded).find(
+      (c) => c.scope === 'workspace',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, wsKey, {
+      modelId: 'shared-v2',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().model.preferences[prefKey]).toEqual({
+      contextWindowSize: 12345,
+    });
+  });
+
+  it('migrates a workspace endpoint-pinned selection that inherits the user model name', () => {
+    const oldUrl = 'https://gw.example/v1';
+    writeUser({
+      model: { name: 'old-model', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'old-model', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { baseUrl: oldUrl } });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.scope === 'user',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().model.name).toBe('new-model');
+    expect(readWorkspace().model.name).toBe('new-model');
+    expect(readWorkspace().model.baseUrl).toBe(oldUrl);
+  });
+
+  it('migrates the active selection whose baseUrl is the effective default endpoint', () => {
+    writeUser({
+      model: { name: 'gpt-4o', baseUrl: DEFAULT_OPENAI_BASE_URL },
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().model.name).toBe('gpt-4.1');
+  });
+
+  it('pins model.baseUrl when renaming onto an id a sibling uses at another endpoint', () => {
+    writeUser({
+      model: { name: 'src', baseUrl: 'https://a.example/v1' },
+      modelProviders: {
+        openai: [
+          { id: 'src', baseUrl: 'https://a.example/v1' },
+          { id: 'target', baseUrl: 'https://b.example/v1' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'src',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'target',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.model.name).toBe('target');
+    expect(saved.model.baseUrl).toBe('https://a.example/v1');
+  });
+
+  it('leaves session policies unchanged when editing a subscription endpoint', () => {
+    const subChannel = computeSessionModelPolicyChannel(
+      {
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        id: 'qwen3-coder',
+        baseUrl: 'https://old.example/v1',
+        envKey: 'OLD',
+      },
+      { merged: load().merged },
+      {},
+    );
+    writeUser({
+      serve: { newSessionModel: subChannel },
+      modelProviders: {
+        'qwen-subscription': [
+          {
+            id: 'qwen3-coder',
+            baseUrl: 'https://old.example/v1',
+            envKey: 'OLD',
+          },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.authType === 'qwen-subscription',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      baseUrl: 'https://new.example/v1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.some((w) => w.key === 'serve.newSessionModel')).toBe(
+      false,
+    );
+  });
+
+  it('migrates auth-qualified and endpoint-pinned modelFallbacks items', () => {
+    writeUser({
+      modelFallbacks:
+        'openai:old-model\0https://old.example/v1, openai:old-model, backup',
+      modelProviders: {
+        openai: [
+          { id: 'old-model', baseUrl: 'https://old.example/v1' },
+          { id: 'backup', baseUrl: 'https://backup.example/v1' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'old-model',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+      baseUrl: 'https://new.example/v1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().modelFallbacks).toBe(
+      'openai:new-model\0https://new.example/v1, openai:new-model, backup',
+    );
+  });
+
+  it('does not rewrite the selection when renaming a non-preferred OpenAI-family sibling', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt', baseUrl },
+      modelProviders: {
+        openai: [{ id: 'gpt', baseUrl }],
+        'openai-responses': [{ id: 'gpt', baseUrl }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.authType === 'openai-responses',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-resp',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().model.name).toBe('gpt');
+  });
+
+  it('migrates model.preferences for a modelId-only rename', () => {
+    const baseUrl = 'https://gw.example/v1';
+    const oldKey = getModelPreferenceKey('openai', 'old-model', baseUrl);
+    const newKey = getModelPreferenceKey('openai', 'new-model', baseUrl);
+    writeUser({
+      model: { preferences: { [oldKey]: { contextWindowSize: 4096 } } },
+      modelProviders: { openai: [{ id: 'old-model', baseUrl }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const prefs = readUser().model.preferences;
+    expect(prefs[oldKey]).toBeUndefined();
+    expect(prefs[newKey]).toEqual({ contextWindowSize: 4096 });
+  });
+
+  it('does not migrate serve policies or fallbacks for non-chat purpose models', () => {
+    const purposeConfigs: Array<Record<string, unknown>> = [
+      { imageOnly: true, supportsImageGeneration: true },
+      {
+        videoOnly: true,
+        videoProtocol: 'dashscope-video',
+        envKey: 'VIDEO_KEY',
+      },
+      { voiceOnly: true },
+      { realtimeOnly: true },
+    ];
+    for (const flags of purposeConfigs) {
+      writeUser({
+        modelFallbacks: 'old-model',
+        modelProviders: {
+          openai: [
+            { id: 'old-model', baseUrl: 'https://gw.example/v1', ...flags },
+          ],
+        },
+      });
+      const loaded = load();
+      const key = listModelConfigurations(loaded)[0]!.key;
+      const plan = planModelConfigurationPatch(loaded, key, {
+        modelId: 'new-model',
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) continue;
+      expect(plan.writes.some((w) => w.key === 'modelFallbacks')).toBe(false);
+      expect(plan.writes.some((w) => w.key.startsWith('serve.'))).toBe(false);
+    }
+  });
+
+  it('deduplicates modelFallbacks when the renamed id already appears', () => {
+    writeUser({
+      modelFallbacks: 'old-model, new-model, backup',
+      modelProviders: {
+        openai: [
+          { id: 'old-model', baseUrl: 'https://gw.example/v1' },
+          { id: 'backup', baseUrl: 'https://backup.example/v1' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'old-model',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().modelFallbacks).toBe('new-model, backup');
+  });
+
+  it('migrates both session policies on an envKey-only change', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', baseUrl, envKey: 'OLD_KEY' }],
+      },
+    });
+    const oldChannel = policyChannel(load(), 'gpt-4o · openai · ');
+    writeUser({
+      ...readUser(),
+      serve: { newSessionModel: oldChannel, subSessionModel: oldChannel },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      envKey: 'NEW_KEY',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const newChannel = policyChannel(load(), 'gpt-4o · openai · ');
+    const saved = readUser();
+    expect(saved.serve.newSessionModel).toBe(newChannel);
+    expect(saved.serve.subSessionModel).toBe(newChannel);
+    expect(newChannel).not.toBe(oldChannel);
+  });
+
+  it('does not migrate workspace serve policies when the workspace is untrusted', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl }] },
+    });
+    const oldChannel = policyChannel(load(), 'gpt-4o · openai · ');
+    writeWorkspace({ serve: { newSessionModel: oldChannel } });
+    const loaded = load(false);
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(
+      plan.writes.some(
+        (w) => w.scope === SettingScope.Workspace && w.key.startsWith('serve.'),
+      ),
+    ).toBe(false);
+  });
+
+  it('migrates a workspace baseUrl-only selection inherited from an unchanged user selection', () => {
+    const oldUrl = 'https://gw.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeUser({
+      model: { name: 'ws-model', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'ws-model', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({
+      modelProviders: { openai: [{ id: 'ws-model', baseUrl: oldUrl }] },
+    });
+    const loaded = load();
+    const wsKey = listModelConfigurations(loaded).find(
+      (c) => c.scope === 'workspace',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, wsKey, {
+      baseUrl: newUrl,
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readWorkspace().model.baseUrl).toBe(newUrl);
   });
 });

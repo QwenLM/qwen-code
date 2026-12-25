@@ -30,9 +30,11 @@
   - 写入前在 `persistSettings` 锁内对所有受影响作用域的 `originalSettings` 执行乐观并发快照比对。
 - **原子迁移与非破坏性约束**：
   - 未修改字段完整保留原始 `${VAR}` 占位符及其它属性（`apiKey`、`customHeaders`、`samplingParams` 等）。
-  - 当 `modelId`、`baseUrl` 或 `authType` 变化时，将匹配的 `model.preferences` 键（由 `getModelPreferenceKey` 计算）迁移至新键（若目标键已存在或该作用域仍有同路由存活条目则不覆盖）。
-  - 当 `modelId` 或 `baseUrl` 变化且符合条件的作用域当前选中模型（`model.name` / `model.baseUrl`，含同协议族及未显式固定 `model.baseUrl` 且无同 ID 兄弟条目的场景）指向旧条目时，在同一次 `setValues` 批写中原子更新 `model.name` 与/或 `model.baseUrl`，避免当前选中模型孤立。编辑工作区所属模型绝不修改用户作用域的选中模型、辅助模型、回退列表或会话策略；若工作区继承了指向旧条目的未改动用户选中项，则在工作区本地固定更新后的选中项。
-  - 辅助模型配置（`fastModel`、`compactionModel`、`visionModel`、`advisorModel`、`imageModel`、`videoModel`、`voiceModel`）在路由变化时迁移精确固定端点选择器（`authType:modelId\0baseUrl`），在 `modelId`/`authType` 变化且该作用域无其它存活条目满足旧选择器时迁移带协议（`authType:modelId`）或裸 ID（`modelId`）选择器；`modelFallbacks` 在 `modelId` 变化且无兄弟条目保留旧 ID 时原位改名并去重；`serve.newSessionModel` 与 `serve.subSessionModel` 在模型仍可作为会话聊天模型选用时，基于有效合并设置快照同步迁移匹配的通道哈希（`computeSessionModelPolicyChannel`，测试将其与各协议族及端点解析分支下真实 `policyOptions` 目录哈希钉死）；image/video/voice/vision/fast/realtime 专属路由不做迁移。
+  - `modelId` 校验拒绝无法作为裸选择器原样往返的值（`fast`、`inherit`、任何 `<AuthType>:` 限定串）以及 `modelFallbacks` 的分隔符 `,`；非 AuthType 前缀的冒号/斜杠（`gpt-4o:online`、`openrouter/qwen3-coder:free`）仍合法。客户端镜像同一规则。
+  - 当 `modelId`、`baseUrl` 或 `authType` 变化时，将匹配的 `model.preferences` 键（由 `getModelPreferenceKey` 计算）迁移至新键（若目标键已存在，或该作用域**自身** provider 列表中仍有同路由条目则不覆盖；按作用域自身判断而非跨作用域去重后的目录，避免工作区遮蔽误删用户偏好）。
+  - 选择器会把**有效**端点（声明的 `baseUrl`，否则 registry 默认值）持久化到 `model.baseUrl` 与辅助 `\0` pin，因此选中项与 pin 的匹配都对照该有效端点。当 `modelId` 或 `baseUrl` 变化且符合条件的作用域当前选中项指向被改路由（含同协议族、未固定或默认端点的 `model.baseUrl`）时，在同一次 `setValues` 批写中原子更新 `model.name` 与/或 `model.baseUrl`；若改名后的 id 已被另一兄弟条目在其它端点使用，则同时固定 `model.baseUrl` 使选中项留在被改条目。仅固定端点而继承用户模型名的工作区，会在本地更新继承名并保留其端点 pin。编辑工作区所属模型绝不修改用户作用域的选中模型、辅助模型、回退列表或会话策略。
+  - 辅助模型配置（`fastModel`、`compactionModel`、`visionModel`、`advisorModel`、`imageModel`、`videoModel`、`voiceModel`）在路由变化时迁移固定端点选择器（`authType:modelId\0<有效端点>`，含改名同时变更 `purpose` 的情形），在 `modelId`/`authType` 变化且该作用域无其它存活条目满足旧选择器时迁移带协议（`authType:modelId`）或裸 ID（`modelId`）选择器；若兄弟条目已在其它端点使用新 id，则迁移后的选择器固定到被改条目的端点。`modelFallbacks` 在 `modelId` 变化且该作用域无兄弟保留旧 ID 时，对裸、带协议、固定端点三种项都重写其中的 id 并去重。`serve.newSessionModel` 与 `serve.subSessionModel` 在模型仍可作为会话聊天模型选用时，基于有效合并设置快照同步迁移匹配的通道哈希（`computeSessionModelPolicyChannel`，测试将其与各协议族及端点解析分支下真实 `policyOptions` 目录哈希钉死，订阅条目归一化到固定订阅端点/envKey）；image/video/voice/vision/fast/realtime 专属路由不做迁移。
+  - 其它按模型 id 引用的存储在改名时于各符合条件的作用域迁移（除非该作用域有兄弟保留旧 id）：`batch.model`、`tools.webSearch.model`、`agents.builtin.exploreModel`、`experimental.liveVoice.model`（重写选择器 id、保留前缀），以及按模型映射的 `agents.maxParallelAgentsByModel` 与 `modelPricing`（整体替换映射以改名键，避免旧键残留）。
   - 就地编辑**绝不**清空 `modelFallbacks` 或任何辅助模型配置。
 - **返回体与列表元数据**：
   - PATCH 返回 `{ updated: true, key: nextKey, requiresRestart: true, runtimeSync? }`，便于前端在 `modelId`、`baseUrl` 或 `wireApi` 变更后追踪刷新后的路由 `key`。

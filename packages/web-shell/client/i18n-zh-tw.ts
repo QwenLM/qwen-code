@@ -7022,6 +7022,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.modelIdRequired': '模型 ID 不能為空。',
   'settings.models.modelIdTooLong': '模型 ID 不能超過 256 個字元。',
   'settings.models.invalidModelId': '模型 ID 不能包含控制字元。',
+  'settings.models.modelIdNotBare':
+    '模型 ID 須為普通識別符（不能含逗號、保留字或供應方前綴）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen 訂閱模型的模型 ID 不可修改。',
   'settings.models.displayName': '顯示名稱',
   'settings.models.wireApi': '介面協定',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',

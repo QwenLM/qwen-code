@@ -866,6 +866,18 @@ export function ModelManagementSection({
             entry.configuration.scope === openDialogTarget.scope),
       );
       if (logicalMatches.length === 1) return logicalMatches[0];
+      // An external modelId rename rotates both the key and the id, so the
+      // exact-id match above misses. Follow the renamed row when it is the only
+      // configuration for this authType + scope; stay ambiguous (no re-anchor)
+      // when several candidates exist.
+      const routeScopeMatches = entries.filter(
+        (entry) =>
+          entry.configuration?.authType === openDialogTarget.authType &&
+          (!openDialogTarget.scope ||
+            !entry.configuration?.scope ||
+            entry.configuration.scope === openDialogTarget.scope),
+      );
+      if (routeScopeMatches.length === 1) return routeScopeMatches[0];
     }
     return undefined;
   })();

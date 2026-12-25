@@ -366,6 +366,10 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.modelIdTooLong': 'Model ID cannot exceed 256 characters.',
   'settings.models.invalidModelId':
     'Model ID cannot contain control characters.',
+  'settings.models.modelIdNotBare':
+    'Model ID must be a plain identifier (no comma, reserved word, or provider prefix).',
+  'settings.models.modelIdSubscriptionLocked':
+    'Model ID cannot be changed for Qwen subscription models.',
   'settings.models.displayName': 'Display name',
   'settings.models.wireApi': 'Wire API',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -851,6 +855,10 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.models.modelIdTooLong':
     'モデル ID は 256 文字以内で入力してください。',
   'settings.models.invalidModelId': 'モデル ID に制御文字は使用できません。',
+  'settings.models.modelIdNotBare':
+    'モデル ID は通常の識別子にしてください（カンマ・予約語・プロバイダー接頭辞は不可）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen サブスクリプションモデルのモデル ID は変更できません。',
   'settings.models.displayName': '表示名',
   'settings.models.media': 'マルチメディア',
   'settings.models.addRole': (v) => `${v?.role ?? ''}を追加`,
@@ -1567,6 +1575,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.modelIdRequired': '模型 ID 不能为空。',
   'settings.models.modelIdTooLong': '模型 ID 不能超过 256 个字符。',
   'settings.models.invalidModelId': '模型 ID 不能包含控制字符。',
+  'settings.models.modelIdNotBare':
+    '模型 ID 须为普通标识符（不能含逗号、保留字或供应方前缀）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen 订阅模型的模型 ID 不可修改。',
   'settings.models.displayName': '显示名称',
   'settings.models.wireApi': '接口协议',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -2365,6 +2377,10 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'ID модели не может превышать 256 символов.',
   'settings.models.invalidModelId':
     'ID модели не может содержать управляющие символы.',
+  'settings.models.modelIdNotBare':
+    'ID модели должен быть обычным идентификатором (без запятых, зарезервированных слов и префикса провайдера).',
+  'settings.models.modelIdSubscriptionLocked':
+    'ID модели нельзя изменить для моделей подписки Qwen.',
   'settings.models.displayName': 'Отображаемое имя',
   'settings.models.wireApi': 'Протокол API',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -3130,6 +3146,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'لا يمكن أن يتجاوز معرّف النموذج 256 حرفًا.',
   'settings.models.invalidModelId':
     'لا يمكن أن يحتوي معرّف النموذج على أحرف تحكم.',
+  'settings.models.modelIdNotBare':
+    'يجب أن يكون معرّف النموذج معرّفًا عاديًا (بدون فاصلة أو كلمة محجوزة أو بادئة مزوّد).',
+  'settings.models.modelIdSubscriptionLocked':
+    'لا يمكن تغيير معرّف النموذج لنماذج اشتراك Qwen.',
   'settings.models.displayName': 'الاسم المعروض',
   'settings.models.wireApi': 'بروتوكول الواجهة',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
