@@ -224,6 +224,7 @@ export function registerCapabilitiesRoutes(
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,
+        sessionCloseRequireIdle: true,
         modelServices: [],
         // Surface the primary workspace so clients can omit `cwd` on
         // `POST /session`; multi-workspace clients use `workspaces[]`.
