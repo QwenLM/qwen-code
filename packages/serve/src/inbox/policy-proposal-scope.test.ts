@@ -372,6 +372,66 @@ it('blocks disabling a ready guard that unlocks archive_review execution', () =>
   expect(hasDisableEscalation(archiveOff, 'ws', guard, true)).toBe(false);
   // Disabling the archive policy itself removes (not unlocks) archive access.
   expect(hasDisableEscalation(cur, 'ws', auto, true)).toBe(false);
+  // Mode upgrade: a ready observe guard blocking automatic archive execution.
+  const observeGuard = ready({
+    id: 'p_observe',
+    allowedActions: ['defer', 'archive_session'],
+    mode: 'observe',
+  });
+  expect(
+    hasDisableEscalation(
+      { ...cur, policies: [observeGuard, auto] },
+      'ws',
+      observeGuard,
+      true,
+    ),
+  ).toBe(true);
+  // Conflict resolution: a conflicting ready guard blocking archive execution.
+  const conflictGuard = ready({
+    id: 'p_conflict',
+    instructions: 'GUARD',
+    allowedActions: ['defer', 'archive_session'],
+  });
+  const conflictAuto = ready({
+    id: 'p_conflict_auto',
+    instructions: 'AUTO',
+    allowedActions: ['archive_session'],
+  });
+  expect(
+    hasDisableEscalation(
+      { ...cur, policies: [conflictGuard, conflictAuto] },
+      'ws',
+      conflictGuard,
+      true,
+    ),
+  ).toBe(true);
+  // A guard that does not restrict archive, mode or conflict is not an escalation.
+  const permissiveGuard = ready({
+    id: 'p_permissive',
+    allowedActions: [
+      'archive_session',
+      'complete_case',
+      'defer',
+      'escalate_human',
+    ],
+  });
+  const permissiveAuto = ready({
+    id: 'p_permissive_auto',
+    allowedActions: [
+      'archive_session',
+      'complete_case',
+      'defer',
+      'escalate_human',
+    ],
+  });
+  expect(
+    hasDisableEscalation(
+      { ...cur, policies: [permissiveGuard, permissiveAuto] },
+      'ws',
+      permissiveGuard,
+      true,
+    ),
+  ).toBe(false);
   // A ready-only bystander must not block disabling an unrelated PR rule.
   const prTarget = ready({
     id: 'p_pr',

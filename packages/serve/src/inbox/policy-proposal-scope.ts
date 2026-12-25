@@ -200,10 +200,16 @@ function readyArchiveBroadens(
 ): boolean {
   if (settings.session.archive !== 'on_completion') return false;
   if (after.conflicted || after.mode <= modeRank('off')) return false;
+  const archiveAvailable =
+    after.actions.has('archive_session') || after.actions.has('complete_case');
+  if (!archiveAvailable) return false;
   return (
     (after.actions.has('archive_session') &&
       !before.actions.has('archive_session')) ||
-    (after.actions.has('complete_case') && !before.actions.has('complete_case'))
+    (after.actions.has('complete_case') &&
+      !before.actions.has('complete_case')) ||
+    after.mode > before.mode ||
+    (before.conflicted && !after.conflicted)
   );
 }
 
