@@ -11,7 +11,10 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import type { CronTaskDelivery } from '@qwen-code/qwen-code-core';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { normalizeChannelDeliveryText } from '../../runtime/channel-delivery.js';
+import {
+  MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
+  normalizeChannelDeliveryText,
+} from '../../runtime/channel-delivery.js';
 
 const debugLogger = createDebugLogger('SESSION');
 
@@ -24,18 +27,19 @@ export interface ScheduledRunDelivery {
 interface OpenRun {
   delivery: ScheduledRunDelivery;
   interim: Promise<void>;
-  lastReply?: string;
+  laterReplies?: string;
+  replyStarts: number[];
 }
 
 /**
  * Submits a session's results for Channel delivery.
  *
  * A scheduled run can end its first turn while work it started is still
- * running. That reply goes out at once, and the run's last reply follows when
- * the work has settled.
+ * running. That reply goes out at once, and the replies the run writes after it
+ * follow in one message when the work has settled.
  */
 export class SessionChannelDeliveries {
-  /** Runs that still owe their last reply, by work chain. */
+  /** Runs that still owe their second message, by work chain. */
   readonly #openRuns = new Map<string, OpenRun>();
   #settleQueued = false;
 
@@ -81,7 +85,7 @@ export class SessionChannelDeliveries {
       return;
     }
     const interim = this.#submitScheduled(delivery, reply, 'interim');
-    this.#openRuns.set(workChainId, { delivery, interim });
+    this.#openRuns.set(workChainId, { delivery, interim, replyStarts: [] });
   }
 
   owesLastReply(workChainId: string | undefined): boolean {
@@ -91,10 +95,32 @@ export class SessionChannelDeliveries {
   recordReply(workChainId: string | undefined, reply: string): void {
     const run =
       workChainId === undefined ? undefined : this.#openRuns.get(workChainId);
-    if (run && reply.trim()) run.lastReply = reply;
+    if (!run || !reply.trim()) return;
+    // The report may not be the last reply: a late notice from other work of
+    // the run can start one more turn. Over the limit, the oldest text goes.
+    const previous = run.laterReplies;
+    if (!previous) {
+      run.laterReplies = reply;
+      return;
+    }
+    const combined = `${previous}\n\n${reply}`;
+    let dropped = Math.max(
+      0,
+      combined.length - MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
+    );
+    // A code point starting just before the cut may span both sides of it.
+    if ((combined.codePointAt(dropped - 1) ?? 0) > 0xffff) dropped++;
+    run.laterReplies = combined.slice(dropped);
+    const start = run.laterReplies.length - reply.length;
+    if (dropped > 0) {
+      run.replyStarts = run.replyStarts
+        .filter((offset) => offset > dropped)
+        .map((offset) => offset - dropped);
+    }
+    if (start > 0) run.replyStarts.push(start);
   }
 
-  /** Sends the last reply of every open run whose work has settled. */
+  /** Sends the later replies of every open run whose work has settled. */
   settleRuns(): void {
     if (this.#openRuns.size === 0 || this.#settleQueued) return;
     this.#settleQueued = true;
@@ -105,10 +131,10 @@ export class SessionChannelDeliveries {
       for (const [workChainId, run] of this.#openRuns) {
         if (this.host.hasPendingWork(workChainId)) continue;
         this.#openRuns.delete(workChainId);
-        const { delivery, interim, lastReply } = run;
-        if (lastReply) {
+        const { delivery, interim, laterReplies, replyStarts } = run;
+        if (laterReplies) {
           void interim.then(() =>
-            this.#submitScheduled(delivery, lastReply, 'final'),
+            this.#submitScheduled(delivery, laterReplies, 'final', replyStarts),
           );
         }
       }
@@ -119,6 +145,7 @@ export class SessionChannelDeliveries {
     { taskId, firedAt, targets }: ScheduledRunDelivery,
     text: string,
     stage?: ScheduledDeliveryStage,
+    replyStarts?: number[],
   ): Promise<void> {
     return this.submit({
       deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
@@ -128,6 +155,7 @@ export class SessionChannelDeliveries {
       taskId,
       firedAt,
       ...(stage ? { stage } : {}),
+      ...(replyStarts?.length ? { replyStarts } : {}),
     });
   }
 }

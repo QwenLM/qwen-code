@@ -354,9 +354,17 @@ export class ManagedSessionRecordSink {
     ) {
       throw new ManagedSessionUnmappedRecordError(record);
     }
+    const usage = getManagedSessionDiagnostics(this.authority)?.turnUsage(
+      turnId,
+    );
     const resultRef = await this.resources.publish(
       'managed-turn-result',
-      Buffer.from(JSON.stringify(record), 'utf8'),
+      Buffer.from(
+        JSON.stringify(
+          usage ? { ...record, systemPayload: { ...payload, usage } } : record,
+        ),
+        'utf8',
+      ),
     );
     const actor = this.actor();
     const held = actor.activation;

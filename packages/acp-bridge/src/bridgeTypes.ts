@@ -815,6 +815,7 @@ export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
  */
 export type ActiveWorkHoldCategory =
   | 'agent'
+  | 'monitor'
   | 'notification'
   | 'shell'
   | 'session'
@@ -828,6 +829,7 @@ export const ACTIVE_WORK_LEGACY_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory
 
 export const ACTIVE_WORK_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory[] = [
   'agent',
+  'monitor',
   'notification',
   'shell',
   'session',
