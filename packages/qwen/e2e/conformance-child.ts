@@ -17,7 +17,7 @@ import {
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
-import { CLI, fakeProviderSettings } from './helpers/run-qwen.js';
+import { fakeProviderSettings, qwen } from './helpers/run-qwen.js';
 
 const NOT_YET = 'not ported yet';
 
@@ -31,7 +31,7 @@ const child: ChildUnderTest = {
       path.join(qwenHome, 'settings.json'),
       JSON.stringify(fakeProviderSettings(modelBaseUrl)),
     );
-    return { command: process.execPath, args: [CLI, '--acp'], env };
+    return { ...qwen('--acp'), env };
   },
   toolCalls: {
     readFile: (input) => ({ name: 'Read', input: { file_path: input.path } }),
