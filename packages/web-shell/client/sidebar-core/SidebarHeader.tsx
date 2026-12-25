@@ -109,6 +109,9 @@ export function SidebarHeader({
   const brand = useBrand();
   const brandName = useBrandName();
   const browser = useContext(BrowserAppearanceContext);
+  // Hosts without browser appearance settings keep the compact icon-only header.
+  const hideOnMobile =
+    !browser || browser.appearance.showMobileBrandName === false;
   return (
     <div className={styles.topRow}>
       {leading}
@@ -134,9 +137,7 @@ export function SidebarHeader({
           {showBrandName && (
             <span
               className={styles.brandName}
-              data-hide-on-mobile={
-                browser?.appearance.showMobileBrandName === false || undefined
-              }
+              data-hide-on-mobile={hideOnMobile || undefined}
             >
               {brandName}
             </span>

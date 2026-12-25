@@ -27,13 +27,17 @@ test('mobile sidebar shows custom names unless opted out @smoke', async ({
   expect(
     await label.evaluate((el) => {
       const row = el.parentElement!;
-      return (
-        el.clientWidth > 20 &&
-        el.scrollWidth > el.clientWidth &&
-        row.scrollWidth <= row.clientWidth
-      );
+      const sidebar = row.closest('aside')!;
+      const actions = row.lastElementChild!.getBoundingClientRect();
+      const bounds = sidebar.getBoundingClientRect();
+      return {
+        nameTruncated: el.clientWidth > 20 && el.scrollWidth > el.clientWidth,
+        rowFits: row.scrollWidth <= row.clientWidth,
+        actionsInside:
+          actions.left >= bounds.left && actions.right <= bounds.right,
+      };
     }),
-  ).toBe(true);
+  ).toEqual({ nameTruncated: true, rowFits: true, actionsInside: true });
 
   const settings = '/settings?category=UI&scope=user&language=en';
   const toggle = page.getByRole('switch', {
@@ -41,13 +45,47 @@ test('mobile sidebar shows custom names unless opted out @smoke', async ({
   });
   await page.goto(settings);
   await expect(toggle).toBeChecked();
+  const hitArea = await toggle.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const after = getComputedStyle(el, '::after');
+    return {
+      width: rect.width - parseFloat(after.left) - parseFloat(after.right),
+      height: rect.height - parseFloat(after.top) - parseFloat(after.bottom),
+    };
+  });
+  expect(hitArea.width).toBeGreaterThanOrEqual(44);
+  expect(hitArea.height).toBeGreaterThanOrEqual(44);
   await toggle.tap();
   await page.reload();
   await expect(toggle).not.toBeChecked();
   await openSidebar();
   await expect(label).toHaveCSS('clip-path', 'inset(50%)');
+  expect(
+    await label.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { width, height } = el.getBoundingClientRect();
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        width <= 1 &&
+        height <= 1
+      );
+    }),
+  ).toBe(true);
   await page.setViewportSize({ width: 1280, height: 844 });
   await expect(label).toHaveCSS('clip-path', 'none');
+  expect(
+    await label.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { width, height } = el.getBoundingClientRect();
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        width > 20 &&
+        height > 0
+      );
+    }),
+  ).toBe(true);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(settings);
   await toggle.tap();
