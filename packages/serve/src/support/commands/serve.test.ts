@@ -1807,6 +1807,9 @@ describe('serve rate limit env parsing', () => {
         databaseUsername: 'qwen',
         databasePassword: 'top-secret-db-pass',
       }),
+      expect.objectContaining({
+        updateRestartArgv: process.argv.slice(2),
+      }),
     );
 
     stderrWrites.length = 0;
@@ -1843,6 +1846,9 @@ describe('serve rate limit env parsing', () => {
       expect.objectContaining({
         port: 0,
         managedOnly: true,
+      }),
+      expect.objectContaining({
+        updateRestartArgv: process.argv.slice(2),
       }),
     );
   });
@@ -1909,6 +1915,9 @@ describe('serve rate limit env parsing', () => {
       ).rejects.toThrow('process.exit(1) called');
       expect(mockRunManagedLocalServe).toHaveBeenLastCalledWith(
         expect.objectContaining(expected),
+        expect.objectContaining({
+          updateRestartArgv: process.argv.slice(2),
+        }),
       );
     }
     expect(mockRunManagedLocalServe).toHaveBeenCalledTimes(2);
