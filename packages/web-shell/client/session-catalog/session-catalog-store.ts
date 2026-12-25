@@ -773,16 +773,17 @@ export class SessionCatalogStore {
       options: DaemonSessionListPageOptions,
     ) => void,
   ): () => void {
-    let seen = this.queueSequence;
+    const baseline = this.queueSequence;
+    const seenByKey = new Map<string, number>();
     return this.subscribeWorkspacePages(workspaceCwd, () => {
-      let latest:
-        | {
-            page: DaemonSessionListPage;
-            options: DaemonSessionListPageOptions;
-            sequence: number;
-          }
-        | undefined;
+      const ready: Array<{
+        key: string;
+        page: DaemonSessionListPage;
+        options: DaemonSessionListPageOptions;
+        sequence: number;
+      }> = [];
       for (const entry of this.entries.values()) {
+        const seen = seenByKey.get(entry.key) ?? baseline;
         if (
           entry.loadedRequest === undefined ||
           entry.loadedRequest <= seen ||
@@ -796,16 +797,18 @@ export class SessionCatalogStore {
           !entry.snapshot.page
         )
           continue;
-        if (!latest || entry.loadedRequest > latest.sequence) {
-          latest = {
-            page: entry.snapshot.page,
-            options: entry.query.options,
-            sequence: entry.loadedRequest,
-          };
-        }
-        seen = Math.max(seen, entry.loadedRequest);
+        ready.push({
+          key: entry.key,
+          page: entry.snapshot.page,
+          options: entry.query.options,
+          sequence: entry.loadedRequest,
+        });
       }
-      if (latest) listener(latest.page, latest.sequence, latest.options);
+      ready.sort((a, b) => a.sequence - b.sequence);
+      for (const item of ready) {
+        seenByKey.set(item.key, item.sequence);
+        listener(item.page, item.sequence, item.options);
+      }
     });
   }
 

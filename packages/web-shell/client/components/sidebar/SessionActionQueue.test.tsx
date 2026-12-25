@@ -17,7 +17,7 @@ const row: SessionActionQueueRow = {
   title: 'Fix build',
   state: 'todo',
   primaryPriority: 2,
-  reasons: ['ci', 'review', 'changes'],
+  reasons: ['ci', 'changes', 'review'],
   pullRequests: ['app#1', 'lib#2'],
   current: true,
 };
@@ -58,14 +58,16 @@ function Harness({
   scope = 'a',
   coverage = 'complete',
   data = rows,
+  language = 'zh-CN',
 }: {
   scope?: string;
   coverage?: SessionActionQueueProps['coverage'];
   data?: SessionActionQueueRow[];
+  language?: 'zh-CN' | 'en' | 'ja' | 'ru' | 'ar';
 }) {
   const view = useSessionActionView(scope);
   return (
-    <I18nProvider language="zh-CN">
+    <I18nProvider language={language}>
       <div data-enabled={view.enabled}>
         <SessionActionQueue
           view={view}
@@ -140,7 +142,11 @@ it('leaves the tree alone without reading the catalog until requested', () => {
 
 it('replaces the tree, sorts by primary priority stably and opens the exact workspace', () => {
   render();
+  expect(button('全部').getAttribute('aria-pressed')).toBe('true');
+  expect(button('待我处理').getAttribute('aria-pressed')).toBe('false');
   click('待我处理');
+  expect(button('全部').getAttribute('aria-pressed')).toBe('false');
+  expect(button('待我处理').getAttribute('aria-pressed')).toBe('true');
   expect(host.textContent).not.toContain('tree');
   expect(
     Array.from(
@@ -148,11 +154,16 @@ it('replaces the tree, sorts by primary priority stably and opens the exact work
       (el) => el.textContent,
     ),
   ).toEqual(['Resolve', 'Fix build', 'Resume']);
-  expect(button('Fix build').getAttribute('aria-current')).toBe('page');
-  expect(button('Fix build').textContent).toContain(
-    'CI 失败 · 评审评论 · 需修改',
+  const currentRow = button('Fix build');
+  expect(currentRow.getAttribute('aria-current')).toBe('page');
+  expect(currentRow.className).toContain('aria-[current=page]:bg-accent');
+  expect(currentRow.className).not.toContain('aria-current:bg-accent');
+  expect(button('Resolve').hasAttribute('aria-current')).toBe(false);
+  expect(currentRow.textContent).toContain('CI 失败 · 需修改 · 评审评论');
+  expect(button('Resume').textContent).toContain(
+    '人工介入 · 回合异常 · 验证失败',
   );
-  expect(button('Fix build').textContent).toContain('Alpha · app#1 · lib#2');
+  expect(currentRow.textContent).toContain('Alpha · app#1 · lib#2');
   click('Resolve');
   expect(onSelect).toHaveBeenCalledWith(rows[1]);
   click('全部');
@@ -165,12 +176,9 @@ it('counts each pending row once per reason and matches secondary reasons', () =
     data: [{ ...row, reasons: [...row.reasons, 'ci'] }, ...rows.slice(1)],
   });
   menu();
-  expect(
-    Array.from(
-      document.querySelectorAll('[role="menuitemradio"]'),
-      (el) => el.textContent,
-    ),
-  ).toEqual([
+  const items = Array.from(document.querySelectorAll('[role="menuitemradio"]'));
+  expect(items.map((el) => el.textContent)).toEqual([
+    '全部',
     '待我处理3',
     '处理中1',
     '等待外部1',
@@ -182,11 +190,25 @@ it('counts each pending row once per reason and matches secondary reasons', () =
     '人工介入1',
     '回合异常1',
   ]);
+  expect(items[0]?.getAttribute('aria-checked')).toBe('true');
   click('CI 失败');
   expect(host.querySelectorAll('li')).toHaveLength(2);
   expect(host.textContent).toContain('Resolve');
   expect(host.textContent).not.toContain('Busy');
   menu();
+  const radioItems = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+  );
+  expect(
+    radioItems
+      .find((el) => el.textContent?.startsWith('CI 失败'))
+      ?.getAttribute('aria-checked'),
+  ).toBe('true');
+  expect(
+    radioItems
+      .find((el) => el.textContent?.startsWith('待我处理'))
+      ?.getAttribute('aria-checked'),
+  ).toBe('false');
   click('处理中');
   expect(host.querySelectorAll('li')).toHaveLength(1);
   expect(host.textContent).toContain('Busy');
@@ -195,6 +217,11 @@ it('counts each pending row once per reason and matches secondary reasons', () =
   expect(button('Waiting').textContent).toContain(
     '等待 CI · 等待评审 · 等待验证',
   );
+  menu();
+  act(() => {
+    document.querySelector<HTMLElement>('[role="menuitemradio"]')!.click();
+  });
+  expect(host.textContent).toContain('tree');
 });
 
 it.each([
@@ -215,7 +242,23 @@ it.each([
   expect(host.textContent).toContain(message);
   expect(host.textContent).not.toContain('没有匹配');
   expect(host.textContent).not.toContain('0');
-  if (coverage === 'error') {
+  if (coverage === 'loading') {
+    expect(
+      Array.from(host.querySelectorAll('button')).some(
+        (b) => b.textContent === '重试',
+      ),
+    ).toBe(false);
+  } else {
+    const retryBtn = button('重试');
+    act(() => retryBtn.focus());
+    click('重试');
+    expect(onRetry).toHaveBeenCalledOnce();
+    // Stay mounted and focused while loading so keyboard users do not drop to body.
+    render({ coverage: 'loading', data: [] });
+    const loadingRetry = button('重试');
+    expect(loadingRetry).toBe(retryBtn);
+    expect(document.activeElement).toBe(loadingRetry);
+    expect(loadingRetry.getAttribute('aria-disabled')).toBe('true');
     click('重试');
     expect(onRetry).toHaveBeenCalledOnce();
   }
@@ -271,4 +314,40 @@ it('falls back to English when the language context is absent', () => {
   act(() => root.render(<NoLanguage />));
   expect(host.textContent).toContain('Needs me');
   expect(button('Filter sessions')).toBeTruthy();
+});
+
+it('renders RTL menus for Arabic, complete Russian todo label and Japanese total-error copy', () => {
+  render({ language: 'ar' });
+  act(() => {
+    button('تصفية الجلسات').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  expect(document.querySelector('[role="menu"]')?.getAttribute('dir')).toBe(
+    'rtl',
+  );
+
+  render({ language: 'zh-CN' });
+  expect(document.querySelector('[role="menu"]')?.getAttribute('dir')).toBe(
+    'ltr',
+  );
+  act(() => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+
+  render({ language: 'ru' });
+  expect(host.textContent).toContain('Ждёт меня');
+  expect(
+    Array.from(host.querySelectorAll('button')).some(
+      (b) => b.textContent === 'Мне',
+    ),
+  ).toBe(false);
+
+  render({ language: 'ja', coverage: 'error', data: [] });
+  click('要対応');
+  expect(host.textContent).toContain(
+    'すべてのセッションを読み込めませんでした。',
+  );
 });

@@ -26,6 +26,7 @@ const filters = ['all', ...states, ...reasons] as const;
 type Filter = (typeof filters)[number];
 type Reason =
   | (typeof reasons)[number]
+  | 'fixing'
   | 'pendingCi'
   | 'pendingReview'
   | 'pendingVerify';
@@ -98,6 +99,14 @@ export function SessionActionQueue({
   const labels = sessionActionMessages[language] ?? sessionActionMessages.en;
   const { filter, open } = view;
   const complete = coverage === 'complete';
+  const [retrying, setRetrying] = useState<'idle' | 'pending' | 'active'>(
+    'idle',
+  );
+  if ((complete || filter === 'all') && retrying !== 'idle')
+    setRetrying('idle');
+  else if (retrying === 'pending' && coverage === 'loading')
+    setRetrying('active');
+  else if (retrying === 'active' && coverage !== 'loading') setRetrying('idle');
   const visible = useMemo(
     () =>
       filter === 'all'
@@ -185,6 +194,14 @@ export function SessionActionQueue({
               </DropdownMenuLabel>
             )}
             <DropdownMenuRadioGroup value={filter}>
+              <DropdownMenuRadioItem
+                value="all"
+                onSelect={() => view.select('all')}
+                className="min-h-8 pointer-coarse:min-h-11"
+              >
+                {labels.all}
+              </DropdownMenuRadioItem>
+              <DropdownMenuSeparator />
               {states.map(option)}
               <DropdownMenuSeparator />
               <DropdownMenuLabel>{labels.reasons}</DropdownMenuLabel>
@@ -206,11 +223,16 @@ export function SessionActionQueue({
             {!complete && (
               <div>
                 {labels[coverage]}
-                {coverage !== 'loading' && onRetry && (
+                {(coverage !== 'loading' || retrying !== 'idle') && onRetry && (
                   <button
                     type="button"
-                    className={`${control} underline`}
-                    onClick={onRetry}
+                    className={`${control} underline aria-disabled:opacity-50`}
+                    aria-disabled={coverage === 'loading' || undefined}
+                    onClick={() => {
+                      if (coverage === 'loading') return;
+                      setRetrying('pending');
+                      onRetry();
+                    }}
                   >
                     {labels.retry}
                   </button>
@@ -224,7 +246,7 @@ export function SessionActionQueue({
               <li key={JSON.stringify([row.workspaceCwd, row.sessionId])}>
                 <button
                   type="button"
-                  className="grid min-h-11 w-full gap-0.5 rounded-md px-2 py-2 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-current:bg-accent"
+                  className="grid min-h-11 w-full gap-0.5 rounded-md px-2 py-2 text-start hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent"
                   aria-current={row.current ? 'page' : undefined}
                   onClick={() => onSelect(row)}
                 >

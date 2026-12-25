@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
   DaemonSessionLiveState,
+  DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { autofixPrWatchesKey } from '../../hooks/useAutofixPrWatches';
@@ -52,6 +53,7 @@ const categories: Partial<Record<SessionActionReason, Reason>> = {
   threads: 'review',
   comment: 'review',
   turnError: 'turn',
+  fixing: 'fixing',
   pendingCi: 'pendingCi',
   pendingReview: 'pendingReview',
   pendingVerify: 'pendingVerify',
@@ -64,6 +66,7 @@ const priority: Reason[] = [
   'changes',
   'review',
   'turn',
+  'fixing',
   'pendingCi',
   'pendingReview',
   'pendingVerify',
@@ -81,6 +84,7 @@ export function useSidebarActionQueue({
   autofix,
   currentIdentity,
   onSelect,
+  onStandaloneSessions,
   ...catalog
 }: Omit<SessionActionCatalogOptions, 'enabled' | 'scopeKey' | 'workspaces'> & {
   visible: boolean;
@@ -89,6 +93,9 @@ export function useSidebarActionQueue({
   autofix: AutofixPrContextValue | null;
   currentIdentity: string | null;
   onSelect: (session: SessionActionItem['session'], current: boolean) => void;
+  onStandaloneSessions?: (
+    sessions: readonly DaemonSessionSummary[] | null,
+  ) => void;
 }): Omit<SessionActionQueueProps, 'children'> | undefined {
   const { t } = useI18n();
   const view = useSessionActionView(daemonScope);
@@ -120,6 +127,26 @@ export function useSidebarActionQueue({
     workspaces: authorized,
     refreshKey: (catalog.refreshKey ?? 0) + retry,
   });
+  const standaloneReport = useMemo(() => {
+    if (!enabled || !catalog.includeStandalone || catalog.lockedWorkspaceCwd)
+      return null;
+    const standaloneRows = entries
+      .filter(({ workspaceCwd }) => !workspaceCwd)
+      .map(({ session }) => session);
+    if (loading && standaloneRows.length === 0) return undefined;
+    return standaloneRows;
+  }, [
+    enabled,
+    catalog.includeStandalone,
+    catalog.lockedWorkspaceCwd,
+    entries,
+    loading,
+  ]);
+  useEffect(() => {
+    if (!onStandaloneSessions || standaloneReport === undefined) return;
+    onStandaloneSessions(standaloneReport);
+  }, [onStandaloneSessions, standaloneReport]);
+  useEffect(() => () => onStandaloneSessions?.(null), [onStandaloneSessions]);
   const store = getSessionCatalogStore(catalog.client);
   const [version, setVersion] = useState(0);
   useEffect(() => {

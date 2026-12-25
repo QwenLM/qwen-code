@@ -55,7 +55,10 @@ function pr(
 function session(...prs: DaemonSessionPrInfo[]): DaemonSessionSummary {
   return { sessionId: 's', workspaceCwd: '/a', prs };
 }
-function watches(overrides: Partial<DaemonAutofixPrWatch> = {}) {
+function watches(
+  overrides: Partial<DaemonAutofixPrWatch> = {},
+  workspaceCwd = '/a',
+) {
   const watch: DaemonAutofixPrWatch = {
     pr: 7,
     repo: 'Team/Repo',
@@ -81,6 +84,7 @@ function watches(overrides: Partial<DaemonAutofixPrWatch> = {}) {
   };
   return indexAutofixPrWatches(
     new Map([['a', { available: true, watches: [watch] }]]),
+    new Map([['a', workspaceCwd]]),
   );
 }
 
@@ -279,10 +283,19 @@ describe('buildSessionActionQueue', () => {
         latestComment,
         unresolvedReviewThreads: 3,
         unresolvedReviewThreadsTruncated: true,
+        unresolvedReviewThreadAuthors: [{ login: 'alice', count: 3 }],
+        approvedBy: ['alice'],
+        changesRequestedBy: ['alice'],
       }),
     );
     const cleared = session(
-      pr({ observedAt: old, commentsObservedAt: '2026-12-24T02:00:00Z' }),
+      pr({
+        observedAt: old,
+        commentsObservedAt: '2026-12-24T02:00:00Z',
+        unresolvedReviewThreads: 2,
+        unresolvedReviewThreadAuthors: [{ login: 'bob', count: 2 }],
+        approvedBy: [],
+      }),
     );
     const invalid = session(
       pr({ observedAt: old, commentsObservedAt: 'invalid', latestComment }),
@@ -293,10 +306,15 @@ describe('buildSessionActionQueue', () => {
     const [item] = build([current, cleared, earlier, invalid], {
       newCommentIds,
     });
-    expect(item?.reasons).toEqual(['ci']);
+    expect(item?.reasons).toEqual(['ci', 'threads']);
     expect(
       item?.pr?.activity?.unresolvedReviewThreadsTruncated,
     ).toBeUndefined();
+    expect(item?.pr?.activity?.changesRequestedBy).toBeUndefined();
+    expect(item?.pr?.activity?.unresolvedReviewThreadAuthors).toEqual([
+      { login: 'bob', count: 2 },
+    ]);
+    expect(item?.pr?.activity?.approvedBy).toEqual([]);
   });
   it('rejects a stale head even with a later comment poll, and respects explicit head selection', () => {
     const rows = [
@@ -388,8 +406,13 @@ describe('buildSessionActionQueue', () => {
     { author: ' Me ' },
     { author: 'ci[bot]' },
     { excerpt: 'Released in v2' },
-    { excerpt: '<!-- pr-ui-verify --> PASS' },
-    { excerpt: '**Sandboxed verification: passed**' },
+    {
+      excerpt:
+        'Sandboxed verification: ✅ passed — merge-ready (agent verdict)',
+    },
+    {
+      excerpt: '🔬 Sandboxed verification is running — watch live progress.',
+    },
   ])('filters comment noise %o', (fields) => {
     expect(
       build([session(pr({ latestComment: { ...latestComment, ...fields } }))], {
@@ -462,12 +485,65 @@ describe('buildSessionActionQueue', () => {
     };
     const watchIndex = watches();
     expect(build([first, second], { watchIndex })[0]?.session).toBe(first);
-    const scoped = new Map([
-      [key, { ...watchIndex.get(key)!, workspaceCwd: '/b' }],
-    ]);
+    const scoped = watches({}, '/b');
     expect(build([first, second], { watchIndex: scoped })[0]?.session).toBe(
       second,
     );
+    expect(
+      build([first, second], {
+        watchIndex: watches({ health: 'needs_human' }, '/b'),
+      })[0]?.session,
+    ).toBe(second);
+    // Equal-ownership ties keep input order.
+    const a = { ...session(pr({ checks: 'failing' })), sessionId: 'a' };
+    const b = {
+      ...session(pr({ checks: 'failing' })),
+      sessionId: 'b',
+      workspaceCwd: '/b',
+    };
+    expect(build([a, b])[0]?.session).toBe(a);
+    expect(build([b, a])[0]?.session).toBe(b);
+  });
+  it('enforces watch terminal vetoes, clone head mismatch, head guard and quiet-fixing (R1-26..28)', () => {
+    for (const stopped of ['merged', 'closed'] as const) {
+      expect(
+        build([session(pr({ checks: 'failing' }))], {
+          watchIndex: watches({ stopped }),
+        }),
+      ).toEqual([]);
+    }
+    const mismatched = indexAutofixPrWatches(
+      new Map([
+        ['a', { available: true, watches: [watches().get(key)!.watch] }],
+        [
+          'b',
+          {
+            available: true,
+            watches: [{ ...watches().get(key)!.watch, headSha: other }],
+          },
+        ],
+      ]),
+      new Map([
+        ['a', '/a'],
+        ['b', '/b'],
+      ]),
+    );
+    expect(
+      build([session(pr({ checks: 'failing' }))], { watchIndex: mismatched }),
+    ).toMatchObject([{ state: 'actionable', reasons: ['ci'] }]);
+    expect(
+      build([session(pr({ checks: 'pending', headSha: undefined }))], {
+        watchIndex: watches(),
+      }),
+    ).toMatchObject([{ state: 'waiting', reasons: ['pendingCi'] }]);
+    expect(
+      build([session(pr({ checks: 'passing' }))], { watchIndex: watches() }),
+    ).toMatchObject([{ state: 'processing', prKey: key, reasons: ['fixing'] }]);
+    expect(
+      build([session(pr({ checks: 'passing' }))], {
+        watchIndex: watches({ health: 'watching' }),
+      }),
+    ).toEqual([]);
   });
   it('does not bury new comments under a fix or accept a stale or passive watch', () => {
     expect(
@@ -514,5 +590,23 @@ describe('buildSessionActionQueue', () => {
         { inboxAcks },
       ).map((item) => item.reasons),
     ).toEqual([['turnError'], ['turnError'], ['question']]);
+    const createdOnly = {
+      ...session(),
+      hasTurnError: true,
+      updatedAt: undefined,
+      createdAt: old,
+    };
+    const createdAck = sessionErrorInboxKey(
+      getSessionIdentity(createdOnly),
+      undefined,
+      old,
+    );
+    expect(
+      build([createdOnly], {
+        inboxAcks: {
+          [createdAck.id]: { fingerprint: createdAck.fingerprint, ackedAt: 1 },
+        },
+      }),
+    ).toEqual([]);
   });
 });

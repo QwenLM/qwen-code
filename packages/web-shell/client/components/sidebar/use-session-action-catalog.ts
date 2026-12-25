@@ -50,32 +50,41 @@ function belongsTo(session: DaemonSessionSummary, cwd?: string) {
 interface Update {
   sessions: DaemonSessionSummary[];
   sidebar?: SourceRows;
+  walkSidebar?: SourceRows;
   complete: boolean;
   fromSubscription?: boolean;
   reusedHead?: boolean;
+  reusedIds?: Set<string>;
 }
 
 interface Source {
   rows: SourceRows;
   sidebar: SourceRows;
+  reused: Set<string>;
 }
 
 function applyUpdate(previous: Source | undefined, update: Update): Source {
   const rows = new Map(update.complete ? undefined : previous?.rows);
+  const reused = new Set(update.complete ? undefined : previous?.reused);
   // A fresh complete walk supersedes the sidebar rows it began with, while a
   // reused cache, partial page, or failure must keep uncovered sidebar rows.
-  const baseline =
+  const memberBaseline =
     update.fromSubscription || (update.complete && !update.reusedHead)
-      ? update.sidebar
+      ? update.walkSidebar
       : previous?.sidebar;
-  const sidebar = new Map(update.complete ? baseline : previous?.sidebar);
+  const sidebar = new Map(update.complete ? memberBaseline : previous?.sidebar);
   for (const session of update.sessions) {
     const id = session.sessionId;
     const prior = rows.get(id) ?? previous?.rows.get(id);
+    const fromCache = update.reusedIds?.has(id) ?? false;
     rows.set(
       id,
-      prior ? mergeActionSummary(prior, session, 'server') : session,
+      prior
+        ? mergeActionSummary(prior, session, fromCache ? undefined : 'server')
+        : session,
     );
+    if (fromCache) reused.add(id);
+    else reused.delete(id);
     const visible =
       session.prs === undefined && prior
         ? previous?.sidebar.get(id)
@@ -83,7 +92,7 @@ function applyUpdate(previous: Source | undefined, update: Update): Source {
     if (visible) sidebar.set(id, visible);
     else sidebar.delete(id);
   }
-  return { rows, sidebar };
+  return { rows, sidebar, reused };
 }
 
 export function useSessionActionCatalog({
@@ -143,6 +152,10 @@ export function useSessionActionCatalog({
   // Live patches retain the PR array. Compare against the bindings visible
   // when a read began, not the sidebar visible when its last page resolves.
   const sidebar = useRef<SidebarSnapshot>(new Map());
+  const sidebarHistory = useRef<{
+    client: DaemonClient | undefined;
+    entries: Array<{ seq: number; snapshot: SidebarSnapshot }>;
+  }>({ client: undefined, entries: [] });
   useEffect(() => {
     const snapshot: SidebarSnapshot = new Map();
     function record(cwd: string | undefined, session: DaemonSessionSummary) {
@@ -164,10 +177,31 @@ export function useSessionActionCatalog({
           if (belongsTo(s)) record(undefined, s);
     }
     sidebar.current = snapshot;
+    const history = sidebarHistory.current;
+    if (!active) {
+      history.client = scope.client;
+      history.entries = [];
+      return;
+    }
+    const seq = getSessionCatalogStore(
+      scope.client,
+    ).getWorkspaceRequestSequence();
+    if (history.client !== scope.client) {
+      history.client = scope.client;
+      history.entries = [{ seq, snapshot }];
+    } else {
+      const last = history.entries[history.entries.length - 1];
+      if (last && last.seq === seq) last.snapshot = snapshot;
+      else {
+        history.entries.push({ seq, snapshot });
+        if (history.entries.length > 128) history.entries.shift();
+      }
+    }
   }, [active, scope, sessions, standalone, standaloneSessions]);
 
   // The shared store is keyed by client, not by the host's authorization epoch.
   const cacheOwners = useRef(new WeakMap<DaemonClient, string | null>());
+  const lastRefreshKey = useRef<number | undefined>(0);
   useEffect(() => {
     const owner = cacheOwners.current.get(scope.client);
     const sameOwner = owner === undefined || owner === scope.scopeKey;
@@ -176,6 +210,9 @@ export function useSessionActionCatalog({
       setResult(undefined);
       return;
     }
+    const refreshed =
+      Boolean(refreshKey) && lastRefreshKey.current !== refreshKey;
+    lastRefreshKey.current = refreshKey;
     const controller = new AbortController();
     const { signal } = controller;
     const store = getSessionCatalogStore(scope.client);
@@ -184,13 +221,31 @@ export function useSessionActionCatalog({
     // null requests a full read even when every live ID is already known.
     let pending = new Map<string | undefined, Set<string> | null>();
     // A newer head can land while an older walk is still paging. A complete
-    // head supersedes that walk; partial heads protect only their own rows.
+    // head supersedes that walk; partial heads keep their fresher rows while
+    // allowing a complete walk to still drop absent stale rows.
     const walking = new Map<
       string | undefined,
-      { covered: Set<string>; degraded: boolean }
+      {
+        covered: Map<
+          string,
+          { session: DaemonSessionSummary; sidebar?: DaemonSessionSummary }
+        >;
+        degraded: boolean;
+      }
     >();
     const scanStart = new Map<string, number>();
     let running = false;
+
+    function sidebarBefore(sequence: number, cwd: string) {
+      const history = sidebarHistory.current;
+      if (history.client !== scope.client) return undefined;
+      for (let i = history.entries.length - 1; i >= 0; i -= 1) {
+        if (history.entries[i]!.seq < sequence) {
+          return history.entries[i]!.snapshot.get(cwd);
+        }
+      }
+      return undefined;
+    }
 
     function publish(updates: Map<string | undefined, Update>) {
       for (const [cwd, update] of updates) {
@@ -239,13 +294,16 @@ export function useSessionActionCatalog({
             ? { ...previous, refreshing: true }
             : previous,
         );
+      // Capture member baseline once at walk start so queued sources beyond
+      // CONCURRENCY do not absorb rows added while earlier sources are paging.
+      const walkStartSidebar = sidebar.current;
       const queue = sources.values();
       const pages = new Map<string | undefined, Update>();
       async function worker() {
         for (const workspaceCwd of queue) {
           if (signal.aborted) return;
           const entries: DaemonSessionSummary[] = [];
-          walking.set(workspaceCwd, { covered: new Set(), degraded: false });
+          walking.set(workspaceCwd, { covered: new Map(), degraded: false });
           const forceRead =
             !!workspaceCwd &&
             (batch.get(workspaceCwd) === null ||
@@ -254,12 +312,14 @@ export function useSessionActionCatalog({
             if (forceRead) pending.delete(workspaceCwd);
             scanStart.set(workspaceCwd, store.getWorkspaceRequestSequence());
           }
-          const update = {
+          const update: Update = {
             sessions: entries,
             sidebar: sidebar.current.get(workspaceCwd),
+            walkSidebar: walkStartSidebar.get(workspaceCwd),
             fromSubscription: forceRead,
             complete: true,
             reusedHead: false,
+            reusedIds: undefined,
           };
           pages.set(workspaceCwd, update);
           const seen = new Set<string>();
@@ -273,7 +333,7 @@ export function useSessionActionCatalog({
                 !forceRead &&
                 !cursor &&
                 sameOwner &&
-                !refreshKey
+                !refreshed
                   ? await store.getFreshOrInFlightWorkspacePage(
                       workspaceCwd,
                       scope.workspaceOptions,
@@ -302,8 +362,13 @@ export function useSessionActionCatalog({
               if (page.truncated || page.liveMergeFailed)
                 update.complete = false;
               for (const session of page.sessions) {
-                if (belongsTo(session, workspaceCwd)) entries.push(session);
-                else update.complete = false;
+                if (belongsTo(session, workspaceCwd)) {
+                  entries.push(session);
+                  if (head) {
+                    update.reusedIds ??= new Set();
+                    update.reusedIds.add(session.sessionId);
+                  }
+                } else update.complete = false;
               }
               cursor = page.nextCursor;
               if (cursor && seen.has(cursor)) {
@@ -329,11 +394,25 @@ export function useSessionActionCatalog({
         }
         if (update.complete && !walk.degraded) incomplete.delete(cwd);
         else incomplete.add(cwd);
-        if (walk.covered.size || walk.degraded) {
+        if (walk.degraded) {
           update.sessions = update.sessions.filter(
             (s) => !walk.covered.has(s.sessionId),
           );
           update.complete = false;
+        } else if (walk.covered.size) {
+          const combined = new Map<string, DaemonSessionSummary>();
+          const mergedSidebar = new Map(update.sidebar);
+          for (const [id, item] of walk.covered) {
+            combined.set(id, item.session);
+            update.reusedIds?.delete(id);
+            if (item.sidebar) mergedSidebar.set(id, item.sidebar);
+            else mergedSidebar.delete(id);
+          }
+          for (const s of update.sessions) {
+            if (!combined.has(s.sessionId)) combined.set(s.sessionId, s);
+          }
+          update.sessions = [...combined.values()];
+          update.sidebar = mergedSidebar;
         }
       }
       walking.clear();
@@ -381,23 +460,37 @@ export function useSessionActionCatalog({
               page.liveMergeFailed ||
               sessions.length !== page.sessions.length;
             const complete = !page.nextCursor && !degraded;
+            const requestSidebar = sidebarBefore(sequence, cwd);
             if (complete) {
               walking.delete(cwd);
               incomplete.delete(cwd);
+              scanStart.set(cwd, Math.max(scanStart.get(cwd) ?? 0, sequence));
             } else {
               if (degraded) incomplete.add(cwd);
               const walk = walking.get(cwd);
               if (walk) {
                 walk.degraded ||= degraded;
-                for (const session of sessions)
-                  walk.covered.add(session.sessionId);
+                for (const session of sessions) {
+                  const id = session.sessionId;
+                  const prior = walk.covered.get(id);
+                  walk.covered.set(id, {
+                    session: prior
+                      ? mergeActionSummary(prior.session, session, 'server')
+                      : session,
+                    sidebar:
+                      session.prs === undefined && prior
+                        ? prior.sidebar
+                        : requestSidebar?.get(id),
+                  });
+                }
               }
             }
-            const update = {
+            const update: Update = {
               sessions,
               complete,
               fromSubscription: true,
-              sidebar: sidebar.current.get(cwd),
+              sidebar: requestSidebar,
+              walkSidebar: requestSidebar,
             };
             publish(new Map([[cwd, update]]));
           },
@@ -440,6 +533,7 @@ export function useSessionActionCatalog({
       const id = session.sessionId;
       const prior = source.get(id);
       const baseline = current?.rows.get(cwd)?.sidebar.get(id);
+      const fromCache = current?.rows.get(cwd)?.reused.has(id) ?? false;
       // A metadata patch cannot restore membership removed by a complete page.
       if (
         !prior &&
@@ -455,7 +549,9 @@ export function useSessionActionCatalog({
               prior,
               session,
               remembered || baseline?.prs === session.prs
-                ? 'previous'
+                ? fromCache
+                  ? undefined
+                  : 'previous'
                 : 'incoming',
             )
           : session,

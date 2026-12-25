@@ -65,6 +65,13 @@ describe('mergeActionSummary', () => {
       expect(mergeActionSummary(scan, sidebar, 'server').prs?.[0].state).toBe(
         state === 'closed' ? 'open' : 'merged',
       );
+      expect(
+        mergeActionSummary(
+          { ...scan, updatedAt: later },
+          { ...sidebar, updatedAt: old },
+          'server',
+        ).prs?.[0].state,
+      ).toBe(state === 'closed' ? 'open' : 'merged');
       expect(buildSessionActionQueue([merged])).toEqual([]);
       expect(mergeActionSummary(sidebar, scan).prs?.[0].state).toBe(state);
       expect(mergeActionSummary(scan, { ...sidebar, prs: [] }).prs).toEqual([]);

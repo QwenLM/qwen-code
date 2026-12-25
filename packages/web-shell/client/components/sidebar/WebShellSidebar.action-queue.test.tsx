@@ -247,7 +247,13 @@ it.each([false, true])(
     try {
       await mount();
       await tick();
-      expect(client.getWorkspaceSessionLiveState).toHaveBeenCalledWith('/b');
+      expect(
+        Array.from(
+          new Set(
+            client.getWorkspaceSessionLiveState.mock.calls.map(([cwd]) => cwd),
+          ),
+        ).sort(),
+      ).toEqual(['/b', '/tmp/project']);
       expect(list).not.toHaveBeenCalled();
       await click('Needs me');
       const fallback = summaryError ? 'Secondary' : 'No matching sessions';
@@ -290,6 +296,8 @@ it.each([false, true])(
       act(() =>
         writeInboxAckMap({ [id]: { fingerprint, ackedAt: Date.now() } }),
       );
+      expect(queue().textContent).toContain('No matching sessions');
+      await tick({ hasTurnError: true, updatedAt: '2025-12-31T00:00:00.000Z' });
       expect(queue().textContent).toContain('No matching sessions');
       await tick({ hasTurnError: true, updatedAt: '2026-01-02T00:00:00.000Z' });
       expect(queue().textContent).toContain('Secondary');
@@ -373,6 +381,7 @@ it('routes standalone sessions without a project and observes Inbox acknowledgem
   standalone.mockResolvedValue({ sessions: [session] });
   const open = vi.fn();
   await mount({ onLoadStandaloneSession: open, onStandaloneNotice: vi.fn() });
+  expect(queue().textContent).toContain('No-workspace sessions');
   expect(queue().textContent).not.toContain('/private');
   await act(async () =>
     queue().querySelector<HTMLButtonElement>('li button')!.click(),
@@ -449,4 +458,146 @@ it('does not activate the saved view for managed content', async () => {
     host.querySelector('[data-web-shell-session-action-queue]'),
   ).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+it('hides the regular session tree while filtered, suppresses hidden compact drawer scans and preserves standalone Event Inbox attention (R1-16, R1-20..23, R1-44)', async () => {
+  const savedActive = mocks.active;
+  mocks.active = {
+    ...mocks.active,
+    sessions: [makeSidebarSession('tree-row', { displayName: 'Tree Row' })],
+  };
+  const solo = makeSidebarSession('solo', {
+    sourceType: 'standalone',
+    workspaceCwd: '/private',
+    isWaitingForPermission: true,
+  });
+  standalone.mockResolvedValue({ sessions: [solo] });
+  localStorage.setItem('qwen.sidebar.actionQueue:https://host.test', 'todo');
+  try {
+    // Hidden compact drawer must not scan until mobileOpen is true.
+    await mount({
+      containerWidth: 600,
+      mobileOpen: false,
+      onOpenEventInbox: vi.fn(),
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    expect(list).not.toHaveBeenCalled();
+    expect(
+      standalone.mock.calls.filter(([opts]) => opts?.pageSize === 100),
+    ).toHaveLength(0);
+
+    // Opening the compact drawer scans, hides tree rows and preserves Event Inbox standalone attention.
+    await render({
+      containerWidth: 600,
+      mobileOpen: true,
+      onOpenEventInbox: vi.fn(),
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    expect(list).toHaveBeenCalled();
+    expect(host.textContent).not.toContain('Tree Row');
+    expect(queue().textContent).toContain('Session solo');
+    const inboxNav = host.querySelector<HTMLElement>(
+      'button[aria-label*="Event Inbox"]',
+    );
+    expect(inboxNav?.getAttribute('aria-label')).toContain('1');
+
+    // Clicking the current standalone session routes to onSelectCurrentSession.
+    const onSelectCurrentSession = vi.fn();
+    const onLoadStandaloneSession = vi.fn();
+    mocks.connection.sessionContext = { kind: 'standalone' };
+    mocks.connection.sessionId = 'solo';
+    await render({
+      containerWidth: 600,
+      mobileOpen: true,
+      onSelectCurrentSession,
+      onLoadStandaloneSession,
+      onStandaloneNotice: vi.fn(),
+    });
+    const currentBtn = queue().querySelector<HTMLButtonElement>('li button')!;
+    expect(currentBtn.getAttribute('aria-current')).toBe('page');
+    await act(async () => currentBtn.click());
+    expect(onSelectCurrentSession).toHaveBeenCalledOnce();
+    expect(onLoadStandaloneSession).not.toHaveBeenCalled();
+    expect(mocks.loadSession).not.toHaveBeenCalled();
+
+    // Switching back to All restores the regular tree.
+    await click('All');
+    expect(host.textContent).toContain('Tree Row');
+  } finally {
+    mocks.active = savedActive;
+    delete mocks.connection.sessionContext;
+    mocks.connection.sessionId = null;
+  }
+});
+
+it('maps total source failure with zero entries to error coverage and skips excluded surfaces (R1-20, R1-44)', async () => {
+  localStorage.setItem('qwen.sidebar.actionQueue:https://host.test', 'todo');
+  const caps = mocks.connection.capabilities!;
+  mocks.connection.capabilities = {
+    ...caps,
+    features: [...caps.features!, 'session_source_metadata'],
+  };
+  try {
+    await mount({ activePage: 'channels', layout: 'rail' });
+    expect(list).not.toHaveBeenCalled();
+
+    list.mockRejectedValue(new Error('down'));
+    standalone.mockRejectedValue(new Error('down'));
+    await render({ activePage: 'home', layout: 'rail' });
+    expect(queue().textContent).toContain('Could not load all');
+    const callsBeforeRetry = list.mock.calls.length;
+    await click('Retry');
+    expect(list.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+  } finally {
+    mocks.connection.capabilities = caps;
+  }
+});
+
+it('keeps the collapsed hover switcher and action-queue dropdown open on pointermove outside (R1-1)', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount({ layout: 'classic', collapsed: true });
+    const trigger = host.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-trigger]',
+    )!;
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    });
+    const switcher = document.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-switcher]',
+    )!;
+    expect(switcher).not.toBeNull();
+    const filterBtn = switcher.querySelector<HTMLElement>(
+      'button[aria-label="Filter sessions"]',
+    )!;
+    expect(filterBtn).not.toBeNull();
+    act(() => {
+      filterBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const menu = document.querySelector<HTMLElement>(
+      '[data-slot="dropdown-menu-content"]',
+    )!;
+    expect(menu).not.toBeNull();
+    act(() => {
+      menu.focus();
+      document.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true }),
+      );
+      vi.advanceTimersByTime(300);
+    });
+    expect(
+      document.querySelector('[data-web-shell-collapsed-session-switcher]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-slot="dropdown-menu-content"]'),
+    ).not.toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  } finally {
+    vi.useRealTimers();
+  }
 });

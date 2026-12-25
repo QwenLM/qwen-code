@@ -9327,6 +9327,7 @@ export function WebShellSidebar({
       !archivedExpanded &&
       !searchOpen &&
       !activityOpen &&
+      ((containerWidth ?? viewportWidth) > 760 || Boolean(mobileOpen)) &&
       (railLayout
         ? !homeHidden || homePreviewOpen
         : !collapsed || collapsedSessionsOpen),
@@ -9339,7 +9340,8 @@ export function WebShellSidebar({
     organizationEnabled,
     sortBy: recencySort,
     sessions: statusSessions,
-    standaloneSessions: standaloneAttention.sessions,
+    standaloneSessions: standaloneAttention.treeSessions,
+    onStandaloneSessions: standaloneAttention.onQueue,
     refreshKey: workspaceSessionsReloadToken,
     standaloneRefreshKey: standaloneRefreshKey + standaloneSessionsReloadToken,
     autofix: autofixPrCtx,

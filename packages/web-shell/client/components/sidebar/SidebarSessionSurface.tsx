@@ -28,6 +28,14 @@ import {
 import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import styles from './WebShellSidebar.module.css';
 
+function isFocusInsideNestedOverlay(): boolean {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return Boolean(active?.closest(SIDEBAR_NESTED_OVERLAY_SELECTOR));
+}
+
 export function SidebarSessionSurface({
   collapsed,
   label,
@@ -99,17 +107,22 @@ export function SidebarSessionSurface({
     () => window.clearTimeout(closeTimerRef.current),
     [],
   );
+  const actionQueueOpenRef = useRef(Boolean(actionQueue?.view.open));
+  actionQueueOpenRef.current = Boolean(actionQueue?.view.open);
   const closeAfterDelay = useCallback(() => {
     cancelClose();
     if (!pointerOpenRef.current) return;
     closeTimerRef.current = window.setTimeout(() => {
       // A hover-out must not unmount the surface while it holds keyboard
-      // focus (search or rename inputs): the close would drop focus to body.
+      // focus (search or rename inputs) or an open portaled overlay (such as
+      // the action-queue filter menu): the close would drop focus to body.
       // document.activeElement retargets to the shadow host in shadow-DOM
-      // portal mode, so also probe the surface's own tree for :focus.
+      // portal mode, so also probe the surface's own tree and shadow roots.
       if (
+        actionQueueOpenRef.current ||
         contentRef.current?.contains(document.activeElement) ||
-        contentRef.current?.querySelector(':focus')
+        contentRef.current?.querySelector(':focus') ||
+        isFocusInsideNestedOverlay()
       ) {
         return;
       }

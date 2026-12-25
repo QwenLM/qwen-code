@@ -15,6 +15,7 @@ import {
   summarizeSessionPrWatchStatus,
 } from '../../utils/autofixPrWatches';
 import {
+  copyCommentDerivedPrActivityFields,
   derivePrAttention,
   matchesHexShaPrefix,
   mergePrActivitySnapshots,
@@ -123,10 +124,7 @@ export function mergeActionActivity(
     const comments = mergePrActivitySnapshots(polls);
     if (comments) {
       activity.commentsObservedAt = comments.commentsObservedAt;
-      activity.latestComment = comments.latestComment;
-      activity.unresolvedReviewThreads = comments.unresolvedReviewThreads;
-      activity.unresolvedReviewThreadsTruncated =
-        comments.unresolvedReviewThreadsTruncated;
+      copyCommentDerivedPrActivityFields(comments, activity);
     }
   }
   return { activity, head };
@@ -194,7 +192,7 @@ function prAction(
           comment.author?.trim().toLowerCase()) &&
       !isNoisePrComment(comment) &&
       comment.id !== attention.verification?.commentId &&
-      !/^\s*(?:<!--\s*(?:pr-ui-verify|qwen-triage:verify)|(?:\*\*)?Sandboxed verification:\s*pass(?:ed)?\b)/i.test(
+      !/^\s*(?:🔬\s*)?Sandboxed verification(?::\s|\s+is running\b)/i.test(
         comment.excerpt ?? '',
       )
     )
@@ -240,7 +238,7 @@ export function buildSessionActionQueue(
       const error = sessionErrorInboxKey(
         getSessionIdentity(session),
         session.parentSessionId,
-        session.updatedAt,
+        session.updatedAt || session.createdAt,
       );
       if (!isEventAcked({ ...error, ackable: true }, context.inboxAcks ?? {}))
         reasons.push('turnError');
