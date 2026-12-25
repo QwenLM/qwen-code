@@ -7742,7 +7742,11 @@ export function WebShellSidebar({
               openRow();
             }
           }}
-          onFocus={tree?.onRowFocus ? () => tree.onRowFocus?.() : undefined}
+          onFocus={
+            tree?.onRowFocus
+              ? (event) => tree.onRowFocus?.(event.currentTarget)
+              : undefined
+          }
           onBlur={
             tree?.onRowBlur
               ? (event) => {

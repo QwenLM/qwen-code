@@ -348,6 +348,64 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(rowOf(focusedLabel)).toBeUndefined();
   });
 
+  it('keeps a focused selection child when a background update changes preview', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const selectButton = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find(
+      (button) => button.getAttribute('aria-label') === 'Select sessions',
+    )!;
+    act(() => click(selectButton));
+    await flushSidebar();
+    const checkbox = (label: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[role="checkbox"][aria-label="Select ${label}"]`,
+      );
+    const labels = Array.from({ length: 6 }, (_, i) => `Task ${i}`);
+    const focusedLabel = labels.filter((label) => checkbox(label)).at(-1)!;
+    const hiddenLabel = labels.find((label) => !checkbox(label))!;
+    const focused = checkbox(focusedLabel)!;
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    const hiddenId = active.sessions.find(
+      (session) => session.displayName === hiddenLabel,
+    )!.sessionId;
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === hiddenId
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(labels.filter((label) => checkbox(label))).toHaveLength(5);
+    expect(checkbox(focusedLabel)).not.toBeNull();
+    expect(checkbox(hiddenLabel)).not.toBeNull();
+    expect(document.activeElement).toBe(focused);
+  });
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;

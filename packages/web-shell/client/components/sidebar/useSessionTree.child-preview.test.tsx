@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { Fragment, act } from 'react';
+import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { useSessionTree } from './useSessionTree';
 import { writeSessionTreeExpanded } from './sessionTree';
+import { renderSessionTreeRows } from './SessionTreeControls';
 
 function makeSession(
   sessionId: string,
@@ -46,49 +48,55 @@ function Harness({
   const rows = tree.buildRows(items);
   return (
     <div>
-      {rows.map((row) => {
-        const options = tree.renderOptions(row);
-        return (
-          <Fragment key={row.session.sessionId}>
-            <div
-              tabIndex={0}
-              data-row={row.session.sessionId}
-              data-depth={row.depth}
-              onFocus={options.onRowFocus}
-              onBlur={
-                options.onRowBlur
-                  ? (event) => {
-                      const next = event.relatedTarget;
-                      if (
-                        !(next instanceof Node) ||
-                        !event.currentTarget.contains(next)
-                      ) {
-                        options.onRowBlur?.();
-                      }
-                    }
-                  : undefined
-              }
-            />
-            {row.disclosure && (
-              <button
-                data-expand-all={row.disclosure.parentId}
-                aria-expanded={row.disclosure.hidden === 0}
-                onClick={() => tree.toggleAll(row.disclosure.parentId)}
-              >
-                {row.disclosure.hidden === 0
-                  ? 'Collapse'
-                  : `Show ${row.disclosure.hidden} more`}
-              </button>
-            )}
-          </Fragment>
-        );
-      })}
+      {renderSessionTreeRows(tree, rows, (row, options) => (
+        <div
+          tabIndex={0}
+          data-row={row.session.sessionId}
+          data-depth={row.depth}
+          onFocus={
+            options.onRowFocus
+              ? (event) => options.onRowFocus?.(event.currentTarget)
+              : undefined
+          }
+          onBlur={
+            options.onRowBlur
+              ? (event) => {
+                  const next = event.relatedTarget;
+                  if (
+                    !(next instanceof Node) ||
+                    !event.currentTarget.contains(next)
+                  ) {
+                    options.onRowBlur?.();
+                  }
+                }
+              : undefined
+          }
+        />
+      ))}
     </div>
   );
 }
 
 let root: Root;
 let container: HTMLDivElement;
+
+function treeView(
+  items: readonly DaemonSessionSummary[],
+  searchActive = false,
+  activeSessionId?: string,
+  isTouchActions?: boolean,
+) {
+  return (
+    <I18nProvider language="en">
+      <Harness
+        items={items}
+        searchActive={searchActive}
+        activeSessionId={activeSessionId}
+        isTouchActions={isTouchActions}
+      />
+    </I18nProvider>
+  );
+}
 
 function render(
   items: readonly DaemonSessionSummary[],
@@ -97,16 +105,7 @@ function render(
   isTouchActions?: boolean,
 ) {
   act(() => {
-    root.render(
-      <I18nProvider language="en">
-        <Harness
-          items={items}
-          searchActive={searchActive}
-          activeSessionId={activeSessionId}
-          isTouchActions={isTouchActions}
-        />
-      </I18nProvider>,
-    );
+    root.render(treeView(items, searchActive, activeSessionId, isTouchActions));
   });
 }
 
@@ -116,9 +115,9 @@ function childrenShown() {
   );
 }
 
-function disclosure(parentId = 'parent') {
+function disclosure() {
   return container.querySelector<HTMLButtonElement>(
-    `[data-expand-all="${parentId}"]`,
+    '[data-web-shell-child-preview]',
   )!;
 }
 
@@ -173,6 +172,29 @@ describe('sidebar child session preview', () => {
     expect(disclosure().textContent).toBe('Show 1 more');
   });
 
+  it('resets full disclosure after a persisted family is hidden or shrinks', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions);
+    act(() => disclosure().click());
+    expect(childrenShown()).toHaveLength(6);
+
+    render([other]);
+    expect(childrenShown()).toHaveLength(0);
+    render(sessions);
+    expect(childrenShown()).toHaveLength(5);
+    expect(disclosure().textContent).toBe('Show 1 more');
+
+    act(() => disclosure().click());
+    render([parent, other, ...children.slice(0, 5)]);
+    expect(childrenShown()).toHaveLength(5);
+    expect(
+      container.querySelector('[data-web-shell-child-preview]'),
+    ).toBeNull();
+    render(sessions);
+    expect(childrenShown()).toHaveLength(5);
+    expect(disclosure().textContent).toBe('Show 1 more');
+  });
+
   it('keeps a focused child visible when a status update changes the preview', () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
     render(sessions);
@@ -197,5 +219,81 @@ describe('sidebar child session preview', () => {
     render(updated);
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
+  });
+
+  it('drops a focus pin when the focused element is removed without a blur event', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions);
+    const focused = container.querySelector<HTMLElement>(
+      '[data-row="child-4"]',
+    )!;
+    act(() => focused.focus());
+    const input = document.createElement('input');
+    focused.appendChild(input);
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    act(() => input.remove());
+    expect(document.activeElement).toBe(document.body);
+
+    const updated = sessions.map((session) =>
+      session.sessionId === 'child-5'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated);
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+  });
+
+  it('drops a focus pin when the surface unmounts and remounts', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions);
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
+    );
+    render([other]);
+    const updated = sessions.map((session) =>
+      session.sessionId === 'child-5'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated);
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+  });
+
+  it('drops a focus pin after a missing parent flattens its child and focus leaves', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions);
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
+    );
+    render([other, ...children]);
+    const flat = container.querySelector<HTMLElement>('[data-row="child-4"]')!;
+    expect(flat.dataset.depth).toBe('0');
+    act(() => flat.blur());
+    const updated = sessions.map((session) =>
+      session.sessionId === 'child-5'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated);
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+  });
+
+  it('resets full disclosure before a synchronous reopen of the family', () => {
+    render(sessions, false, 'child-5');
+    act(() => disclosure().click());
+    expect(childrenShown()).toHaveLength(6);
+    act(() => {
+      flushSync(() => root.render(treeView(sessions, false, 'other')));
+      flushSync(() => root.render(treeView(sessions, false, 'child-5')));
+    });
+    expect(childrenShown()).toHaveLength(5);
+    expect(disclosure().textContent).toBe('Show 1 more');
   });
 });

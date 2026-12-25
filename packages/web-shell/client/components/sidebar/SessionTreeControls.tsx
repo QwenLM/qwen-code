@@ -7,6 +7,7 @@
 import {
   Fragment,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -205,12 +206,15 @@ export function SessionTreeToggleButton({
 function SessionChildDisclosure({
   disclosure,
   onToggle,
+  onUnmount,
 }: {
   disclosure: NonNullable<SessionTreeRow['disclosure']>;
   onToggle: (parentId: string) => void;
+  onUnmount: (parentId: string) => void;
 }) {
   const { t } = useI18n();
   const { hidden, parentId, status, count } = disclosure;
+  useLayoutEffect(() => () => onUnmount(parentId), [onUnmount, parentId]);
   return (
     <button
       type="button"
@@ -913,6 +917,7 @@ export function renderSessionTreeRows(
           key={`more:${row.disclosure.parentId}`}
           disclosure={row.disclosure}
           onToggle={sessionTree.toggleAll}
+          onUnmount={sessionTree.clearShowAll}
         />,
       );
   }

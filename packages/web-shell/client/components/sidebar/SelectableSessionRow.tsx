@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type FocusEvent, type HTMLAttributes } from 'react';
 import { CheckIcon } from 'lucide-react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
@@ -8,6 +8,25 @@ import styles from './WebShellSidebar.module.css';
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ');
+}
+
+function treeRowFocusHandlers<T extends HTMLElement>(
+  tree?: SessionTreeRenderOptions,
+): Pick<HTMLAttributes<T>, 'onFocus' | 'onBlur'> {
+  if (!tree?.onRowFocus && !tree?.onRowBlur) return {};
+  return {
+    onFocus: tree.onRowFocus
+      ? (event: FocusEvent<T>) => tree.onRowFocus?.(event.currentTarget)
+      : undefined,
+    onBlur: tree.onRowBlur
+      ? (event: FocusEvent<T>) => {
+          const next = event.relatedTarget;
+          if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
+            tree.onRowBlur?.();
+          }
+        }
+      : undefined,
+  };
 }
 
 export function SelectableSessionRow({
@@ -93,6 +112,7 @@ export function SelectableSessionRow({
           checked && styles.selectionRowChecked,
         )}
         {...treeAttrs}
+        {...treeRowFocusHandlers<HTMLDivElement>(tree)}
       >
         <button
           type="button"
@@ -128,6 +148,7 @@ export function SelectableSessionRow({
       )}
       onClick={onToggle}
       {...treeAttrs}
+      {...treeRowFocusHandlers<HTMLButtonElement>(tree)}
     >
       {inner}
     </button>

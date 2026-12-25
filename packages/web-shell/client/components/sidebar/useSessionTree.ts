@@ -18,6 +18,7 @@ import { deriveSessionStacks } from './session-stack';
 
 export interface SessionTreeControllers {
   toggleAll: (parentId: string) => void;
+  clearShowAll: (parentId: string) => void;
   /** Rows for one surface (a flat list or one group section). */
   buildRows: (sessions: readonly DaemonSessionSummary[]) => SessionTreeRow[];
   /** Per-row state to hand to the session row renderer. */
@@ -66,23 +67,33 @@ export function useSessionTree(
   const [showAllParentIds, setShowAllParentIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [focusedChildSessionId, setFocusedChildSessionId] = useState<
-    string | null
-  >(null);
-  const focusChildRow = useCallback((sessionId: string | null) => {
-    setFocusedChildSessionId((current) =>
-      current === sessionId ? current : sessionId,
-    );
-  }, []);
+  const focusedChildRowRef = useRef<{
+    sessionId: string;
+    element: HTMLElement;
+  } | null>(null);
+  const focusChildRow = useCallback(
+    (sessionId: string, element: HTMLElement) => {
+      focusedChildRowRef.current = { sessionId, element };
+    },
+    [],
+  );
   const blurChildRow = useCallback((sessionId: string) => {
-    setFocusedChildSessionId((current) =>
-      current === sessionId ? null : current,
-    );
+    if (focusedChildRowRef.current?.sessionId === sessionId) {
+      focusedChildRowRef.current = null;
+    }
   }, []);
   const toggleAll = useCallback((parentId: string) => {
     setShowAllParentIds((current) => {
       const next = new Set(current);
       if (!next.delete(parentId)) next.add(parentId);
+      return next;
+    });
+  }, []);
+  const clearShowAll = useCallback((parentId: string) => {
+    setShowAllParentIds((current) => {
+      if (!current.has(parentId)) return current;
+      const next = new Set(current);
+      next.delete(parentId);
       return next;
     });
   }, []);
@@ -113,7 +124,7 @@ export function useSessionTree(
     previousStorageIdRef.current = storageId;
     setExpandedParentIds(readSessionTreeExpanded(storageId));
     setShowAllParentIds(new Set());
-    setFocusedChildSessionId(null);
+    focusedChildRowRef.current = null;
   }, [storageId]);
 
   useEffect(() => {
@@ -176,7 +187,7 @@ export function useSessionTree(
       const isSearchForced =
         !isSearchDismissed && searchForced.parentIds.has(parentId);
       if (isStored || isAutoExpanded || isSearchForced) {
-        if (showAllParentIds.has(parentId)) toggleAll(parentId);
+        clearShowAll(parentId);
         if (
           activeSessionId &&
           (isStored || (!isSearchForced && activeChildParentId === parentId))
@@ -245,11 +256,10 @@ export function useSessionTree(
       activeAutoExpandedParentId,
       activeChildParentId,
       activeSessionId,
+      clearShowAll,
       dismissedAutoExpand,
       searchDismissedParentIds,
       searchForced,
-      showAllParentIds,
-      toggleAll,
       storageId,
     ],
   );
@@ -265,41 +275,14 @@ export function useSessionTree(
     return parents.size > 0 ? parents : undefined;
   }, [activeAutoExpandedParentId, searchDismissedParentIds, searchForced]);
 
-  useEffect(() => {
-    setShowAllParentIds((current) => {
-      if (current.size === 0) return current;
-      const next = new Set<string>();
-      for (const parentId of current) {
-        if (
-          expandedParentIds.has(parentId) ||
-          forcedExpandedParentIds?.has(parentId)
-        ) {
-          next.add(parentId);
-        }
-      }
-      return next.size === current.size ? current : next;
-    });
-  }, [expandedParentIds, forcedExpandedParentIds]);
-
-  useEffect(() => {
-    if (!focusedChildSessionId) return;
-    const parentId = searchedSessions.find(
-      (session) => session.sessionId === focusedChildSessionId,
-    )?.parentSessionId;
-    if (
-      parentId &&
-      (expandedParentIds.has(parentId) ||
-        forcedExpandedParentIds?.has(parentId))
-    ) {
-      return;
-    }
-    setFocusedChildSessionId(null);
-  }, [
-    expandedParentIds,
-    focusedChildSessionId,
-    forcedExpandedParentIds,
-    searchedSessions,
-  ]);
+  const focusedRow = focusedChildRowRef.current;
+  const focusedChildSessionId =
+    focusedRow &&
+    focusedRow.element.isConnected &&
+    typeof document !== 'undefined' &&
+    focusedRow.element.contains(document.activeElement)
+      ? focusedRow.sessionId
+      : null;
 
   // One derivation for the whole page, shared by every group section: a chain
   // must not break because a surface renders a subset of the rows.
@@ -349,17 +332,19 @@ export function useSessionTree(
       childStatusCount: row.childStatusCount,
       ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
-      onRowFocus: () =>
-        focusChildRow(row.depth === 1 ? row.session.sessionId : null),
       ...(row.depth === 1
-        ? { onRowBlur: () => blurChildRow(row.session.sessionId) }
+        ? {
+            onRowFocus: (element: HTMLElement) =>
+              focusChildRow(row.session.sessionId, element),
+            onRowBlur: () => blurChildRow(row.session.sessionId),
+          }
         : {}),
     }),
     [blurChildRow, focusChildRow, toggle],
   );
 
   return useMemo(
-    () => ({ buildRows, renderOptions, toggleAll }),
-    [buildRows, renderOptions, toggleAll],
+    () => ({ buildRows, renderOptions, toggleAll, clearShowAll }),
+    [buildRows, clearShowAll, renderOptions, toggleAll],
   );
 }

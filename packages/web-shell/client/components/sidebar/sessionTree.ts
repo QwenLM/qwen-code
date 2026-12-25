@@ -83,7 +83,7 @@ export interface SessionTreeRenderOptions {
   childStatusCount?: number;
   stack?: SessionStackInfo;
   onToggle: () => void;
-  onRowFocus?: () => void;
+  onRowFocus?: (rowElement: HTMLElement) => void;
   onRowBlur?: () => void;
 }
 
