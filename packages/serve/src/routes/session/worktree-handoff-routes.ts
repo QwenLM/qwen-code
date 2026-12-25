@@ -290,6 +290,7 @@ export function registerSessionWorktreeHandoffRoutes(
                 runtime.bridge.getSessionSummary(storageSessionId);
               if (
                 localBusySummary.hasActivePrompt ||
+                localBusySummary.hasActiveSideRequest === true ||
                 (localBusySummary.pendingPromptCount ?? 0) > 0
               ) {
                 throw new CdWhilePromptActiveError(storageSessionId);
@@ -885,6 +886,7 @@ export function registerSessionWorktreeHandoffRoutes(
               runtime.bridge.getSessionSummary(storageSessionId);
             if (
               wtBusySummary.hasActivePrompt ||
+              wtBusySummary.hasActiveSideRequest === true ||
               (wtBusySummary.pendingPromptCount ?? 0) > 0
             ) {
               throw new CdWhilePromptActiveError(storageSessionId);

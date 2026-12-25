@@ -13775,13 +13775,24 @@ class QwenAgent implements Agent {
           if (
             (error as NodeJS.ErrnoException).code === 'ENOENT' &&
             conversationDirectoryExpectation === undefined &&
-            (await materializeLazyCdTarget(
-              config.getTargetDir(),
-              targetPath,
-              allowedRoots,
-            ))
+            managedRelocation !== 'live-conversation' &&
+            (!config.getFolderTrust() ||
+              loadTrustedFolders().isPathTrusted(path.resolve(targetPath)) ===
+                true)
           ) {
-            stats = await fs.stat(targetPath).catch(() => undefined);
+            try {
+              if (
+                await materializeLazyCdTarget(
+                  config.getTargetDir(),
+                  targetPath,
+                  allowedRoots,
+                )
+              ) {
+                stats = await fs.stat(targetPath).catch(() => undefined);
+              }
+            } catch {
+              stats = undefined;
+            }
           }
           if (!stats) {
             if (conversationDirectoryExpectation !== undefined) {
@@ -17386,8 +17397,15 @@ class QwenAgent implements Agent {
         let canonicalPath: string;
         if (action === 'add') {
           try {
-            const stats = await fs.stat(rawPath);
-            if (!stats.isDirectory()) {
+            let stats = await fs.stat(rawPath).catch(() => undefined);
+            if (!stats?.isDirectory()) {
+              await materializeLazyCdTarget(
+                this.config.getTargetDir(),
+                rawPath,
+              ).catch(() => false);
+              stats = await fs.stat(rawPath).catch(() => undefined);
+            }
+            if (!stats?.isDirectory()) {
               throw new Error('not a directory');
             }
             canonicalPath = await fs.realpath(rawPath);

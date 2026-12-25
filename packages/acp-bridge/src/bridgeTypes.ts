@@ -1262,6 +1262,8 @@ export interface BridgeSessionSummary {
    * synchronously at admission, before promptActive — covers the
    * attachment-resolution window hasActivePrompt alone misses. */
   pendingPromptCount?: number;
+  /** True while a daemon-owned side request, including a running shell command, is active. */
+  hasActiveSideRequest?: boolean;
   /** Per-session active-work observation. `idle` is emitted only from a
    * fresh snapshot that covers every negotiated hold category. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';

@@ -540,6 +540,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                   if (
                     newSummary &&
                     (newSummary.hasActivePrompt ||
+                      newSummary.hasActiveSideRequest === true ||
                       (newSummary.pendingInteractionCount ?? 0) > 0)
                   ) {
                     throw new WorktreeResetActiveError(replacementId);
@@ -616,6 +617,7 @@ export function registerSessionWorktreeOwnershipRoutes(
               if (
                 oldSummary &&
                 (oldSummary.hasActivePrompt ||
+                  oldSummary.hasActiveSideRequest === true ||
                   (oldSummary.pendingInteractionCount ?? 0) > 0)
               ) {
                 throw new WorktreeResetActiveError(sessionId);
@@ -725,6 +727,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                 if (
                   windingDown &&
                   (windingDown.hasActivePrompt ||
+                    windingDown.hasActiveSideRequest === true ||
                     (windingDown.pendingInteractionCount ?? 0) > 0)
                 ) {
                   throw new WorktreeResetActiveError(sessionId);
@@ -982,6 +985,7 @@ export function registerSessionWorktreeOwnershipRoutes(
           liveOnBridge = true;
           busy =
             summary.hasActivePrompt ||
+            summary.hasActiveSideRequest === true ||
             (summary.pendingPromptCount ?? 0) > 0 ||
             (summary.pendingInteractionCount ?? 0) > 0;
           break;
@@ -1138,6 +1142,7 @@ export function registerSessionWorktreeOwnershipRoutes(
             runtime.bridge.getSessionSummary(storageSessionId);
           if (
             branchBusySummary.hasActivePrompt ||
+            branchBusySummary.hasActiveSideRequest === true ||
             (branchBusySummary.pendingPromptCount ?? 0) > 0
           ) {
             throw new BranchWhilePromptActiveError(storageSessionId);

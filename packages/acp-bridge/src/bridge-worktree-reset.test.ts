@@ -75,6 +75,19 @@ async function sendActiveWorkSnapshot(
   );
 }
 
+const materializeLazyWorktreeMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/services/lazy-worktree.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/lazy-worktree.js')
+    >()),
+    materializeLazyWorktree: materializeLazyWorktreeMock,
+  }),
+);
+
 describe('worktree reset session transfer', () => {
   describe('parked deferred restore prompt activity', () => {
     it('reports a parked deferred restore prompt as active in getSessionSummary', async () => {
@@ -492,6 +505,7 @@ describe('worktree reset session transfer', () => {
           }),
         });
       try {
+        materializeLazyWorktreeMock.mockClear();
         const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
         const context = { clientId: session.clientId };
         const waiting = bridge.executeShellCommand(
@@ -502,7 +516,64 @@ describe('worktree reset session transfer', () => {
         );
         expect(bridge.setSessionResetPending?.(session.sessionId)).toBe(true);
         await expect(waiting).rejects.toBeInstanceOf(SessionResetPendingError);
+        expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
+      } finally {
+        execute.mockRestore();
+        await bridge.shutdown();
+      }
+    });
+
+    it('keeps a running shell command visible as active side work', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        sessionShellCommandEnabled: true,
+        channelFactory: async () => handle.channel,
+      });
+      let resolveResult!: (value: {
+        rawOutput: Buffer;
+        output: string;
+        exitCode: number;
+        signal: null;
+        error: null;
+        aborted: boolean;
+        pid: number;
+        executionMethod: string;
+      }) => void;
+      const result = new Promise<Parameters<typeof resolveResult>[0]>(
+        (resolve) => {
+          resolveResult = resolve;
+        },
+      );
+      const execute = vi
+        .spyOn(ShellExecutionService, 'execute')
+        .mockResolvedValue({ pid: 123, result });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const shell = bridge.executeShellCommand(
+          session.sessionId,
+          'sleep 1',
+          undefined,
+          { clientId: session.clientId },
+        );
+        await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+        expect(
+          bridge.getSessionSummary(session.sessionId).hasActiveSideRequest,
+        ).toBe(true);
+        resolveResult({
+          rawOutput: Buffer.from('ok'),
+          output: 'ok',
+          exitCode: 0,
+          signal: null,
+          error: null,
+          aborted: false,
+          pid: 123,
+          executionMethod: 'none',
+        });
+        await expect(shell).resolves.toMatchObject({ exitCode: 0 });
+        expect(
+          bridge.getSessionSummary(session.sessionId).hasActiveSideRequest,
+        ).toBeUndefined();
       } finally {
         execute.mockRestore();
         await bridge.shutdown();

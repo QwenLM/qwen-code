@@ -1287,7 +1287,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         await this.materializeLazyInput(opts.cwd as string);
       }
       const patternParts = pattern
-        .split(/[\\/]+/)
+        .split('/')
         .filter((part) => part !== '' && part !== '.');
       if (opts.cwd === undefined) {
         for (const workspace of this.deps.workspaces) {
@@ -1332,7 +1332,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         patternParts[0] === '.qwen' &&
         patternParts[1] === 'worktrees' &&
         patternParts[2] &&
-        !/[*?[\]]/.test(patternParts[2])
+        !/[*?[\]{}()|!+@]/.test(patternParts[2])
       ) {
         for (const searchRoot of searchRoots) {
           await this.materializeLazyInput(

@@ -10,6 +10,7 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { WorkspaceChangeResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { materializeLazyCdTarget } from './acp-agent-lazy-cd.js';
 
 export interface WorkspaceRuntimeConfigOwner {
   getConfig(): Config;
@@ -98,7 +99,11 @@ async function resolveDirectoryMutation(
     : path.resolve(cwd, expanded);
   let canonicalPath = absolute;
   if (action === 'add') {
-    const stat = await fs.stat(absolute).catch(() => undefined);
+    let stat = await fs.stat(absolute).catch(() => undefined);
+    if (!stat?.isDirectory()) {
+      await materializeLazyCdTarget(cwd, absolute).catch(() => false);
+      stat = await fs.stat(absolute).catch(() => undefined);
+    }
     if (!stat?.isDirectory()) {
       throw RequestError.invalidParams(
         undefined,

@@ -7,6 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { materializeLazyCdTarget } from './acp-agent-lazy-cd.js';
 import type {
   Config,
   ConfigInitializeOptions,
@@ -108,10 +109,19 @@ export async function resolveInitialSessionWorkingDir(options: {
   try {
     stats = await fs.stat(targetPath);
   } catch {
-    throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
-      errorKind: 'directory_not_found',
-      path: targetPath,
-    });
+    try {
+      if (await materializeLazyCdTarget(targetPath, targetPath, allowedRoots)) {
+        stats = await fs.stat(targetPath).catch(() => undefined);
+      }
+    } catch {
+      stats = undefined;
+    }
+    if (!stats) {
+      throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
+        errorKind: 'directory_not_found',
+        path: targetPath,
+      });
+    }
   }
   if (!stats.isDirectory()) {
     throw new RequestError(-32002, `Not a directory: ${targetPath}`, {
