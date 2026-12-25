@@ -305,6 +305,10 @@ const CLOSED_FINISH_REASONS: ReadonlySet<string> = new Set([
   FinishReason.BLOCKLIST,
   FinishReason.PROHIBITED_CONTENT,
   FinishReason.SPII,
+  FinishReason.IMAGE_SAFETY,
+  FinishReason.IMAGE_RECITATION,
+  FinishReason.IMAGE_PROHIBITED_CONTENT,
+  FinishReason.IMAGE_OTHER,
 ]);
 
 function hasCandidateOutput(response: GenerateContentResponse): boolean {
@@ -5987,6 +5991,7 @@ export class LlmChat {
               rollback: () => self.popPendingPartialAssistantTurn(),
             }))) {
               if (event.type === StreamEventType.RETRY) {
+                recoveryFinishReason = undefined;
                 yield event;
                 continue;
               }
@@ -6133,6 +6138,7 @@ export class LlmChat {
                 { type: StreamEventType.RETRY, isContinuation: true },
               )) {
                 if (event.type === StreamEventType.RETRY) {
+                  recoveryFinishReason = undefined;
                   yield event;
                   continue;
                 }
@@ -6153,18 +6159,18 @@ export class LlmChat {
               debugLogger.warn(
                 `Recovery attempt ${recoveryCount} failed: ${recoveryError}`,
               );
-              // Emit a synthetic finish-reason chunk so the UI gets a
-              // terminal signal (Finished event) instead of a partial
-              // response with no end marker. Uses STOP because partial
-              // chunks from prior successful iterations are already in
-              // the transcript and represent the user-visible response.
+              // A failed continuation leaves the answer truncated unless the model already closed it.
               yield {
                 type: StreamEventType.CHUNK,
                 value: {
                   candidates: [
                     {
                       content: { role: 'model', parts: [] },
-                      finishReason: FinishReason.STOP,
+                      finishReason:
+                        recoveryFinishReason &&
+                        CLOSED_FINISH_REASONS.has(recoveryFinishReason)
+                          ? recoveryFinishReason
+                          : FinishReason.MAX_TOKENS,
                     },
                   ],
                 } as unknown as GenerateContentResponse,

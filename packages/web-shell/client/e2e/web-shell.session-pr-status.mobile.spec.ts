@@ -307,7 +307,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(more).toBeFocused();
 });
 
-test('keeps single-row compact PR action and readable title at 320px and hands off cleanly to desktop sidebar/collapsed rules @smoke', async ({
+test('keeps single-row compact PR action and readable title at 320px and hands off cleanly to desktop sidebar/collapsed rules', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
@@ -429,7 +429,7 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   await expect(summary).toBeFocused();
 });
 
-test('keeps the exact same single-row compact header height whether or not a PR is bound @smoke', async ({
+test('keeps the exact same single-row compact header height whether or not a PR is bound', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
