@@ -95,12 +95,12 @@ import {
   getShellConfiguration,
   getShellDisplayName,
   hasShellSubstitution,
-  normalizeMonitorCommand,
   SHELL_SELF_KILL_REJECTION,
   type ShellConfiguration,
   type ShellType,
   splitCommands,
   stripShellWrapper,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { parse, type ControlOperator } from 'shell-quote';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -3317,7 +3317,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
   /**
    * AST-based permission check for the shell command.
    * - An explicit `directory` outside the workspace → 'ask'
-   * - Substitution-bearing commands and shell wrappers → 'ask'
+   * - Substitution-bearing commands → 'ask'
    * - Read-only commands on paths `read_file` may read unasked → 'allow'
    * - All other commands → 'ask'
    */
@@ -3326,10 +3326,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const { command } = this.params;
-    if (hasShellSubstitution(command)) return 'ask';
+    if (hasShellSubstitution(this.params.command)) {
+      return 'ask';
+    }
 
-    // A wrapper can change the shell or environment used by its script.
+    // Not `stripShellWrapper`: it drops leading assignments and everything
+    // after the script, so `bash -c 'ls' && rm x` would be judged as `ls`.
+    const command = unwrapPlainShell(this.params.command);
+
+    // AST-based read-only detection
     try {
       const isReadOnly = await isUnpromptedShellRead(
         command,
@@ -3356,10 +3361,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     _abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
     const command = stripShellWrapper(this.params.command);
-    const { safetyCommand, spawnCommand } = normalizeMonitorCommand(
-      this.params.command,
-    );
-    const wrapped = safetyCommand !== spawnCommand;
     const pm = this.config.getPermissionManager?.();
     const cwd = this.params.directory || this.config.getTargetDir();
     const sedInfo = this.getSedEditInfo();
@@ -3411,7 +3412,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const subCommands = splitCommands(command);
     const confirmableSubCommands: string[] = [];
     for (const sub of subCommands) {
-      if (wrapped || this.config.getShellExecutionSandbox?.()) {
+      if (this.config.getShellExecutionSandbox?.()) {
         confirmableSubCommands.push(sub);
         continue;
       }
@@ -3459,17 +3460,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Extract minimum-scope permission rules only for sub-commands that
     // actually need confirmation.
     let permissionRules: string[] = [];
-    if (!wrapped) {
-      try {
-        const allRules: string[] = [];
-        for (const sub of effectiveSubCommands) {
-          const rules = await extractCommandRules(sub);
-          allRules.push(...rules);
-        }
-        permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
-      } catch (e) {
-        debugLogger.warn('Failed to extract command rules:', e);
+    try {
+      const allRules: string[] = [];
+      for (const sub of effectiveSubCommands) {
+        const rules = await extractCommandRules(sub);
+        allRules.push(...rules);
       }
+      permissionRules = [...new Set(allRules)].map((rule) => `Bash(${rule})`);
+    } catch (e) {
+      debugLogger.warn('Failed to extract command rules:', e);
     }
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
@@ -3493,7 +3492,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
       command: this.params.command,
       rootCommand: rootCommands.join(', '),
       permissionRules,
-      ...(wrapped ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,

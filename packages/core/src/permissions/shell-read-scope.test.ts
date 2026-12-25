@@ -72,6 +72,8 @@ describe('isUnpromptedShellRead', () => {
     'ls',
     'pwd',
     'ls -la src 2>/dev/null',
+    'ls src -la',
+    'cat notes.txt -n',
     'ls missing 2>&1 | head -5',
     'cat notes.txt',
     'cat "notes.txt" \'src/a b.ts\'',
@@ -85,6 +87,7 @@ describe('isUnpromptedShellRead', () => {
     'cd src && cd deep && ls',
     '(cd src && ls) | sort',
     'echo done $?',
+    'LABEL=x',
     'echo ../notes.txt',
     'which node',
     'head -n 5 notes.txt',
@@ -167,6 +170,9 @@ describe('isUnpromptedShellRead', () => {
     'cat <<< "$TOKEN"',
     'cat src/{a,b}.ts',
     'cat {notes.txt,../secret.txt}',
+    // Variables set for the rest of the command
+    '{ PATH=.; }; cat notes.txt',
+    '! PATH=.; cat notes.txt',
     // Directory changes
     'cd ..',
     'cd .. && cat secret.txt',
@@ -212,6 +218,8 @@ describe('isUnpromptedShellRead', () => {
     'git shortlog',
     // Programs that read no options after the first operand
     'sed p notes.txt -e ../secret.txt',
+    'cat notes.txt -n/../../secret.txt',
+    'grep foo src --include=x/../../../secret.txt',
     "awk '{print}' notes.txt -v ../secret.txt",
     // `-l` takes no value on macOS
     'sed -l p ../secret.txt',

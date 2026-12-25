@@ -212,6 +212,7 @@ describe('Unattended writes in a one-shot run', () => {
       ['wc -l < FILE', 'Shell(node *)', false],
       ['cd "OUTSIDE" && cat secret.txt', 'Shell(node *)', false],
       ['node -v && cat FILE', 'Shell(node *)', false],
+      ["bash -c 'ls' && cat FILE", 'Shell(node *)', false],
       ['cat FILE', 'Shell(cat *)', true],
     ])('decides about %s with the rule %s', async (template, rule, runs) => {
       command = template
@@ -222,13 +223,13 @@ describe('Unattended writes in a one-shot run', () => {
       expect(toolResults.includes('OUTSIDE CONTENT')).toBe(runs);
     });
 
-    it('runs a read inside the workspace without a rule for it', async () => {
-      command = 'git --version && ls -a . 2>/dev/null | grep -c qwen';
+    it('runs a read inside the workspace next to a command with a rule', async () => {
+      command = 'node -v 2>&1 | head -1; cat .qwen/settings.json';
       await run('default', [], undefined, {
         permissions: { allow: ['Shell(node *)'] },
       });
       expect(refusals).toBe(0);
-      expect(toolResults).toContain('git version');
+      expect(toolResults).toContain('folderTrust');
     });
   });
 

@@ -15,7 +15,6 @@ import {
 } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 
 import { executeRuntimeShell } from '@qwen-code/qwen-code-core/sandbox/runtime-shell.js';
-import { shellCommandMayChangePaths } from '@qwen-code/qwen-code-core/permissions/shell-read-scope.js';
 
 import type { CommandContext } from '../../ui/commands/types.js';
 import type { IPromptProcessor, PromptPipelineContent } from './types.js';
@@ -155,11 +154,7 @@ export class ShellProcessor implements IPromptProcessor {
     );
 
     const cwd = config.getTargetDir();
-    const pm = config.getPermissionManager?.();
-    const sandboxed = config.getShellExecutionSandbox?.();
     const commandsToConfirm = new Set<string>();
-    let previousCommand: string | undefined;
-    let shellPathsMayChange = false;
     for (const injection of resolvedInjections) {
       const command = injection.resolvedCommand;
 
@@ -169,16 +164,9 @@ export class ShellProcessor implements IPromptProcessor {
       const { allAllowed, disallowedCommands, blockReason, isHardDenial } =
         await checkCommandPermissions(command, config, sessionShellAllowlist);
 
-      if (pm && previousCommand && !shellPathsMayChange && !sandboxed) {
-        shellPathsMayChange = await shellCommandMayChangePaths(
-          previousCommand,
-          cwd,
-        );
-      }
-      previousCommand = command;
       const decision = isHardDenial
         ? 'deny'
-        : await pm?.isCommandAllowed(command, cwd, shellPathsMayChange);
+        : await config.getPermissionManager?.()?.isCommandAllowed(command, cwd);
       if (decision === 'deny') {
         throw new Error(
           `${this.commandName} cannot be run. Blocked command: "${command}". Reason: ${blockReason || 'Blocked by configuration.'}`,

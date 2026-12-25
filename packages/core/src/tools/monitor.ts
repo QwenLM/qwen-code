@@ -47,6 +47,7 @@ import {
   hasUnsafeMonitorBackgroundOperator,
   normalizeMonitorCommand as normalizeMonitorShellCommand,
   splitCommands,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isSubpaths } from '../utils/paths.js';
@@ -140,8 +141,8 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const { spawnCommand: command } = normalizeMonitorShellCommand(
-      this.params.command,
+    const command = unwrapPlainShell(
+      normalizeMonitorShellCommand(this.params.command).spawnCommand,
     );
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();

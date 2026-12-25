@@ -7,7 +7,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type Parser from 'web-tree-sitter';
 import { isNodeError } from '../utils/errors.js';
 import { hasShellBraceExpansion } from '../utils/shell-safety-rules.js';
 import {
@@ -16,7 +15,6 @@ import {
   type ShellType,
 } from '../utils/shell-utils.js';
 import {
-  classifyShellCommandSafetyInDirectory,
   collectDescendants,
   getArgumentNodes,
   getCommandName,
@@ -24,7 +22,6 @@ import {
   hasUnreadQuoting,
   isShellCommandReadOnlyASTInDirectory,
   parseShellCommand,
-  SHELL_ASSIGNMENT_TYPES,
   SHELL_EXPANSION_TYPES,
 } from '../utils/shellAstParser.js';
 
@@ -302,7 +299,6 @@ const MAX_DIRECTORIES = 32;
 const MAX_LINK_HOPS = 32;
 
 const SEPARATOR = process.platform === 'win32' ? /[\\/]/ : '/';
-const SHELL_OPERATION_TYPES = new Set(['command', 'file_redirect']);
 
 interface Word {
   value: string;
@@ -361,50 +357,6 @@ function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
 
 export function canInspectShellDirectory(directory: string): boolean {
   return !isWindows() || resolveLocalWindowsPath(directory) !== null;
-}
-
-function hasAssignmentWithOperation(
-  root: Parser.SyntaxNode,
-  operations = collectDescendants(root, SHELL_OPERATION_TYPES),
-): boolean {
-  return (
-    operations.length > 0 &&
-    collectDescendants(root, SHELL_ASSIGNMENT_TYPES).length > 0
-  );
-}
-
-async function assignmentsMayAffectOperations(
-  command: string,
-): Promise<boolean> {
-  const tree = await parseShellCommand(command);
-  try {
-    return hasAssignmentWithOperation(tree.rootNode);
-  } finally {
-    tree.delete();
-  }
-}
-
-export async function shellCommandMayChangePaths(
-  command: string,
-  cwd: string,
-): Promise<boolean> {
-  if (
-    !canInspectShellDirectory(cwd) ||
-    (await classifyShellCommandSafetyInDirectory(command, cwd)) !== 'read-only'
-  ) {
-    return true;
-  }
-  if (!command.includes('=')) return false;
-
-  try {
-    return (
-      (await assignmentsMayAffectOperations(command)) ||
-      (command.includes('\\\n') &&
-        (await assignmentsMayAffectOperations(command.replaceAll('\\\n', ''))))
-    );
-  } catch {
-    return true;
-  }
 }
 
 function resolveShellPath(filePath: string): string | null {
@@ -479,12 +431,11 @@ function readOperands(
   const operands: Word[] = [];
   let firstIsPattern = COMMANDS_WITH_PATTERN.has(program);
   let noConfig = false;
-  const optionsMayEndAtFirstOperand = program === 'sed' || program === 'awk';
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
-    // Some implementations already treat option-shaped words here as files.
+    // Most programs on macOS, and `awk` everywhere, take no options after the
+    // first operand and open these words as files.
     if (
-      optionsMayEndAtFirstOperand &&
       operands.length > 0 &&
       word.value.startsWith('-') &&
       !isReadable(word)
@@ -533,8 +484,7 @@ function readOperands(
     const value = words[++i];
     // A wildcard can turn into several words, of which only one is the value.
     if (!value || value.wildcard) return null;
-    // Some programs take no options after the first operand and open these
-    // words as files (`sed` on macOS, `awk`).
+    // After the first operand, the value can be a file too.
     if ((kind === 'file' || operands.length > 0) && !isReadable(value)) {
       return null;
     }
@@ -567,9 +517,18 @@ async function namesOnlyReadablePaths(
     const expansions = collectDescendants(rootNode, SHELL_EXPANSION_TYPES);
     if (expansions.some(({ text }) => text !== '$?')) return false;
 
-    const operations = collectDescendants(rootNode, SHELL_OPERATION_TYPES);
-    // File arguments can depend on environment changes made inside the shell.
-    if (hasAssignmentWithOperation(rootNode, operations)) return false;
+    const operations = collectDescendants(
+      rootNode,
+      new Set(['command', 'file_redirect']),
+    );
+    // A variable can change what a command reads (`HOME`), or which program
+    // runs (`PATH`).
+    if (
+      operations.length > 0 &&
+      collectDescendants(rootNode, new Set(['variable_assignment'])).length > 0
+    ) {
+      return false;
+    }
 
     const windows = isWindows();
     const windowsBash = windows && shell === 'bash';

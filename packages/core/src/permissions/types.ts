@@ -119,8 +119,6 @@ export interface PermissionCheckContext {
    * relative virtual file operations extracted from the command.
    */
   cwd?: string;
-  /** An earlier step may change paths before this shell command runs. */
-  shellPathsMayChange?: boolean;
   /**
    * The file path being accessed (only for Read / Edit / Write tools).
    * Should be an absolute path for matching against path patterns.

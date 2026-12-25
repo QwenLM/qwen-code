@@ -673,10 +673,6 @@ type SyntaxNode = Parser.SyntaxNode;
 export const SHELL_EXPANSION_TYPES = new Set(
   'simple_expansion expansion arithmetic_expansion'.split(' '),
 );
-export const SHELL_ASSIGNMENT_TYPES = new Set([
-  'variable_assignment',
-  'variable_assignments',
-]);
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
 /** Collect all descendant nodes of given types. */
@@ -708,46 +704,6 @@ export function getCommandName(commandNode: SyntaxNode): string | null {
   const nameNode = commandNode.childForFieldName('name');
   if (!nameNode) return null;
   return nameNode.text.toLowerCase();
-}
-
-const EXTERNAL_COMMAND_CONTEXT_NODES = new Set([
-  ...SHELL_EXPANSION_TYPES,
-  'command_substitution',
-  'process_substitution',
-  'variable_assignment',
-]);
-
-/** A known external program invoked directly by Bash with literal arguments. */
-export async function isKnownExternalBashCommand(
-  command: string,
-): Promise<boolean> {
-  try {
-    const tree = await parseShellCommand(command);
-    try {
-      const root = tree.rootNode;
-      const statements = root.namedChildren.filter(
-        (node) => node.type !== 'comment',
-      );
-      const node = statements[0];
-      if (
-        root.hasError ||
-        statements.length !== 1 ||
-        node?.type !== 'command'
-      ) {
-        return false;
-      }
-      const name = node.childForFieldName('name')?.text;
-      return (
-        name !== undefined &&
-        Object.hasOwn(KNOWN_SUBCOMMANDS, name) &&
-        collectDescendants(node, EXTERNAL_COMMAND_CONTEXT_NODES).length === 0
-      );
-    } finally {
-      tree.delete();
-    }
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -1296,7 +1252,7 @@ export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
         .map((child) => evaluateStatementSafety(child)),
       evaluateRedirectionSafety(node),
     );
-  if (SHELL_ASSIGNMENT_TYPES.has(node.type))
+  if (/^variable_assignments?$/.test(node.type))
     return mergeSafety(
       node.parent?.namedChildCount === 1 ? 'read-only' : 'unknown',
       evaluateSubstitutions(node),

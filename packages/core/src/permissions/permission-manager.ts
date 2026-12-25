@@ -25,21 +25,17 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
-import {
-  isUnpromptedShellRead,
-  shellCommandMayChangePaths,
-} from './shell-read-scope.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
   classifyShellCommandSafetyInDirectory,
   collectDescendants,
   getCommandName,
-  isKnownExternalBashCommand,
   parseShellCommand,
-  SHELL_ASSIGNMENT_TYPES,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
   normalizeMonitorCommand,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -182,7 +178,14 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   return splitCompoundCommand(command);
 }
 
-async function mayChangeShellContext(command: string): Promise<boolean> {
+/**
+ * A variable of the command's own. Bash and the environment use longer names
+ * in capitals, such as `HOME` and `PATH`.
+ */
+const OWN_VARIABLE = /^(?:\w{1,2}|\w*[a-z]\w*)$/;
+
+/** Whether a step can change what a later one reads, or which program it is. */
+async function mayChangeShellState(command: string): Promise<boolean> {
   try {
     const tree = await parseShellCommand(command);
     try {
@@ -190,42 +193,20 @@ async function mayChangeShellContext(command: string): Promise<boolean> {
         tree.rootNode.hasError ||
         collectDescendants(
           tree.rootNode,
-          new Set(['command', ...SHELL_ASSIGNMENT_TYPES]),
+          new Set(['command', 'variable_assignment']),
         ).some((node) => {
-          if (SHELL_ASSIGNMENT_TYPES.has(node.type)) return true;
-          const name = getCommandName(node);
-          return name === 'cd' || name === 'pushd' || name === 'popd';
+          if (node.type === 'command') {
+            const name = getCommandName(node);
+            return name === 'cd' || name === 'pushd';
+          }
+          const variable = node.childForFieldName('name')?.text ?? '';
+          return (
+            // `A=1 command` sets it for that command only.
+            node.parent?.type !== 'command' &&
+            (!OWN_VARIABLE.test(variable) || variable in process.env)
+          );
         })
       );
-    } finally {
-      tree.delete();
-    }
-  } catch {
-    return true;
-  }
-}
-
-async function overlappingCommandsMayChangePaths(
-  command: string,
-  cwd: string,
-): Promise<boolean> {
-  if (!/[|&]/.test(command)) return false;
-  try {
-    const tree = await parseShellCommand(command);
-    try {
-      const root = tree.rootNode;
-      if (root.hasError) return true;
-      if (
-        collectDescendants(root, new Set(['&'])).some(
-          (operator) => operator.parent?.type !== 'binary_expression',
-        )
-      ) {
-        return await shellCommandMayChangePaths(command, cwd);
-      }
-      for (const pipeline of collectDescendants(root, new Set(['pipeline']))) {
-        if (await shellCommandMayChangePaths(pipeline.text, cwd)) return true;
-      }
-      return false;
     } finally {
       tree.delete();
     }
@@ -485,20 +466,24 @@ export class PermissionManager {
    * @returns A PermissionDecision indicating how to handle this tool call.
    */
   async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
-    const monitorCommand = this.getMonitorCommand(ctx);
-    ctx = this.normalizePermissionContext(ctx, monitorCommand);
+    // Rules see the script inside any monitor wrapper. Without a rule, only the
+    // script of a plain wrapper can be judged on its own.
+    const spawned =
+      ctx.toolName === 'monitor' && ctx.command !== undefined
+        ? normalizeMonitorCommand(ctx.command)
+        : undefined;
+    const asksByDefault =
+      spawned !== undefined &&
+      spawned.spawnCommand !== spawned.safetyCommand &&
+      unwrapPlainShell(spawned.spawnCommand) === spawned.spawnCommand;
+    ctx = this.normalizePermissionContext(ctx);
     const { command, toolName } = ctx;
-    const resolveDefault = (
-      subCommand: string,
-      pathsMayChange = false,
-    ): Promise<'allow' | 'ask'> =>
-      monitorCommand &&
-      monitorCommand.safetyCommand !== monitorCommand.spawnCommand
+    const resolveDefault = (part: string): Promise<'allow' | 'ask'> =>
+      asksByDefault
         ? Promise.resolve('ask')
         : this.resolveDefaultPermission(
-            subCommand,
+            part,
             ctx.cwd ?? this.config.getCwd?.(),
-            ctx.shellPathsMayChange || pathsMayChange,
           );
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
@@ -850,10 +835,7 @@ export class PermissionManager {
   private async evaluateCompoundCommand(
     ctx: PermissionCheckContext,
     subCommands: string[],
-    resolveDefault: (
-      command: string,
-      pathsMayChange?: boolean,
-    ) => Promise<'allow' | 'ask'>,
+    resolveDefault: (command: string) => Promise<'allow' | 'ask'>,
   ): Promise<PermissionDecision> {
     // Type for resolved decisions (excludes 'default' since it's resolved)
     type ResolvedDecision = 'allow' | 'ask' | 'deny';
@@ -864,15 +846,10 @@ export class PermissionManager {
     };
 
     let mostRestrictive: ResolvedDecision = 'allow';
-    let changesShellContext: boolean | undefined =
-      subCommands.some((command) =>
-        /^\s*(?:cd|pushd|popd)(?:\s|$)/.test(command),
-      ) || undefined;
+    let changesShellState: boolean | undefined =
+      subCommands.some((command) => /^\s*(?:cd|pushd)(?:\s|$)/.test(command)) ||
+      undefined;
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
-    const uncheckedAllowedCommands: string[] = [];
-    const cwd = ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
-    const sandboxed = this.config.getShellExecutionSandbox?.();
-    let pathsMayChange: boolean | undefined;
 
     for (const subCmd of subCommands) {
       const subCtx: PermissionCheckContext = {
@@ -880,42 +857,10 @@ export class PermissionManager {
         command: subCmd,
       };
       const rawDecision = this.evaluateSingle(subCtx);
-      if (rawDecision === 'allow') uncheckedAllowedCommands.push(subCmd);
-
-      // Even steps that run in a separate process can replace paths before a
-      // later step with no rule gets to use them.
-      if (
-        rawDecision === 'default' &&
-        mostRestrictive === 'allow' &&
-        !sandboxed
-      ) {
-        // Pipelines and backgrounded commands can overlap later steps.
-        pathsMayChange ??= await overlappingCommandsMayChangePaths(
-          ctx.command!,
-          cwd,
-        );
-        for (const earlier of uncheckedAllowedCommands) {
-          if (!(await shellCommandMayChangePaths(earlier, cwd))) {
-            continue;
-          }
-          if (!pathsMayChange) {
-            pathsMayChange = true;
-            fullCommandDefaultDecision = undefined;
-          }
-          if (
-            getShellConfiguration().shell !== 'bash' ||
-            !(await isKnownExternalBashCommand(earlier))
-          ) {
-            mostRestrictive = 'ask';
-            break;
-          }
-        }
-        uncheckedAllowedCommands.length = 0;
-      }
 
       // Resolve 'default' to actual permission using AST analysis
       // (same logic as ShellToolInvocation.getDefaultPermission).
-      // Memoize the full-command check when steps can change shell context, and
+      // Memoize the full-command AST parse when `changesShellState` is true, and
       // skip further AST calls once `mostRestrictive` is already `'ask'` since
       // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
       let decision: ResolvedDecision;
@@ -923,15 +868,12 @@ export class PermissionManager {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
         } else if (
-          (changesShellContext ??= await mayChangeShellContext(ctx.command!))
+          (changesShellState ??= await mayChangeShellState(ctx.command!))
         ) {
-          fullCommandDefaultDecision ??= await resolveDefault(
-            ctx.command!,
-            pathsMayChange,
-          );
+          fullCommandDefaultDecision ??= await resolveDefault(ctx.command!);
           decision = fullCommandDefaultDecision;
         } else {
-          decision = await resolveDefault(subCmd, pathsMayChange);
+          decision = await resolveDefault(subCmd);
         }
       } else {
         decision = rawDecision as ResolvedDecision;
@@ -1295,16 +1237,11 @@ export class PermissionManager {
   private async resolveDefaultPermission(
     command: string,
     cwd?: string,
-    pathsMayChange = false,
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
       if (
-        await isUnpromptedShellRead(
-          command,
-          cwd ?? process.cwd(),
-          pathsMayChange ? () => false : this.canRead,
-        )
+        await isUnpromptedShellRead(command, cwd ?? process.cwd(), this.canRead)
       ) {
         return 'allow';
       }
@@ -1320,18 +1257,12 @@ export class PermissionManager {
     return 'ask';
   }
 
-  private getMonitorCommand(ctx: PermissionCheckContext) {
-    if (ctx.toolName === 'monitor' && ctx.command !== undefined) {
-      return normalizeMonitorCommand(ctx.command);
-    }
-    return undefined;
-  }
-
   private normalizePermissionContext(
     ctx: PermissionCheckContext,
-    monitorCommand = this.getMonitorCommand(ctx),
   ): PermissionCheckContext {
-    if (!monitorCommand) return ctx;
+    if (ctx.toolName !== 'monitor' || ctx.command === undefined) {
+      return ctx;
+    }
 
     // Note on cwd: callers wired through `buildPermissionCheckContext`
     // already populate `ctx.cwd` from the monitor's `directory` parameter
@@ -1342,7 +1273,7 @@ export class PermissionManager {
     // of `evaluate()` that bypass that helper must pass `cwd` themselves.
     return {
       ...ctx,
-      command: monitorCommand.safetyCommand,
+      command: normalizeMonitorCommand(ctx.command).safetyCommand,
     };
   }
 
@@ -1798,13 +1729,11 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
-    shellPathsMayChange = false,
   ): Promise<PermissionDecision> {
     return this.evaluate({
       toolName: 'run_shell_command',
       command,
       cwd,
-      shellPathsMayChange,
     });
   }
 

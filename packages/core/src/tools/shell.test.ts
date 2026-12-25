@@ -6563,15 +6563,6 @@ describe('ShellTool', () => {
       expect(await build('cat notes.txt').getDefaultPermission()).toBe('allow');
     });
 
-    it('asks when a shell wrapper supplies the read command’s environment', async () => {
-      const wrapped = build("LABEL=workspace bash -c 'cat notes.txt'");
-      expect(await wrapped.getDefaultPermission()).toBe('ask');
-      expect(await detailsOf(wrapped)).toMatchObject({
-        hideAlwaysAllow: true,
-        permissionRules: [],
-      });
-    });
-
     it('should request confirmation for a non-read-only command and return details', async () => {
       const invocation = build('npm install');
       expect(await invocation.getDefaultPermission()).toBe('ask');

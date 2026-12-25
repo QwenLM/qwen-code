@@ -26,7 +26,6 @@ import { MonitorTool } from '../tools/monitor.js';
 import { ShellToolInvocation } from '../tools/shell.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { applySkillAllowedTools } from '../tools/skill-utils.js';
-import * as gitConfigSafety from '../utils/git-config-safety.js';
 
 // The comment fast path is Bash-only, so pin the shell type the way
 // `permission-manager.test.ts` does rather than depending on the host OS.
@@ -331,9 +330,9 @@ describe('evaluatePermissionFlow', () => {
     expect(result.denyMessage).toContain('denied by permission rules');
   });
 
-  // Bash never executes the trailing comment, so its deny rule cannot match.
-  // The wrapper still needs approval under the tool's default permission.
-  it('asks for a wrapper and ignores a deny rule that only matches its trailing comment', async () => {
+  // Bash never runs the trailing comment, so its deny rule does not match. The
+  // wrapper asks because something follows its script.
+  it('asks for a wrapper with a trailing comment that a deny rule names', async () => {
     const command = 'bash -c "ls" # ; rm -rf /tmp/x';
     const pm = new PermissionManager({
       getPermissionsAllow: () => undefined,
@@ -719,62 +718,68 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
     });
 
-    it('checks the whole compound when an assignment can change shell state', async () => {
-      const command = 'LABEL=ready && cat notes.txt && echo ready';
-      expect(await decide(command, [rule('echo ready')])).toBe('ask');
-      expect(await decide(command, [toolName])).toBe('allow');
-      expect(await decide('LABEL=ready')).toBe('allow');
-    });
-
-    it('asks about a file read after an assignment inside a group without rules', async () => {
-      expect(await decide('{ LABEL=ready; }; cat notes.txt')).toBe('ask');
-    });
-
-    it.each([
-      ['cat notes.txt | npm test', 'ask'],
-      ['cat notes.txt |& npm test', 'ask'],
-      ['npm test | cat notes.txt', 'ask'],
-      ['cat notes.txt && npm test', 'allow'],
-      ['cat notes.txt | wc -l', 'allow'],
-    ])('checks overlapping stages in %s', async (command, expected) => {
-      expect(await decide(command, [rule('npm test')])).toBe(expected);
-    });
-
-    if (toolName === ToolNames.SHELL) {
-      it.each([
-        ['cat notes.txt & npm test quiet', 'ask'],
-        ['npm test quiet & cat notes.txt', 'ask'],
-        ['cat notes.txt & wc -l', 'allow'],
-        ["cat 'notes&draft.txt' && npm test quiet", 'allow'],
-        ['cat notes.txt && npm test $((3 & 1))', 'allow'],
-      ])(
-        'checks file reads around background steps in %s',
-        async (command, expected) => {
-          expect(
-            await decide(command, [rule('npm test *'), rule('wc -l')]),
-          ).toBe(expected);
-        },
-      );
-    }
-
     it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
-      'asks for unruled file reads after an allowed step that may write (%#)',
+      'checks the parts next to an allowed command (%#)',
       async ({ allowOnly }) => {
         const allow = [rule('npm test')];
         const beside = (command: string) =>
           decide(`npm test && ${command}`, allow, allowOnly);
-        expect(await beside('cat notes.txt')).toBe('ask');
+        expect(await beside('cat notes.txt')).toBe('allow');
         expect(await beside('cat ../secret.txt')).toBe('ask');
-        expect(await beside('echo done')).toBe('allow');
-        expect(
-          await decide(
-            'npm test && cat notes.txt',
-            [...allow, rule('cat notes.txt')],
-            allowOnly,
-          ),
-        ).toBe('allow');
       },
     );
+
+    // What an allowed step does to a later one is covered by its rule.
+    it.each([
+      'npm test | tail -5',
+      'npm test 2>&1 | grep -c ok',
+      'cat notes.txt | npm test',
+      'npm test && git status',
+      'NODE_ENV=test npm test | head -3',
+      'n=5; npm test; cat notes.txt',
+    ])('runs %j with a rule for npm test only', async (command) => {
+      expect(await decide(command, [rule('npm test')])).toBe('allow');
+    });
+
+    it.each([
+      'HOME=..',
+      'PATH=.',
+      'PATH+=:.',
+      '! PATH=.',
+      'n=1 PATH=.',
+      'PAGER=./pager',
+      'BASH_CMDS[cat]=./cat',
+    ])('asks for a read after %j', async (assignment) => {
+      const command = `${assignment}; npm test; cat notes.txt`;
+      expect(await decide(command, [rule('npm test')])).toBe('ask');
+    });
+
+    it('takes a lower-case name of the environment for a shell variable', async () => {
+      const command = 'http_proxy=x; npm test; cat notes.txt';
+      vi.stubEnv('http_proxy', undefined);
+      expect(await decide(command, [rule('npm test')])).toBe('allow');
+      vi.stubEnv('http_proxy', 'y');
+      expect(await decide(command, [rule('npm test')])).toBe('ask');
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      ["bash -c 'cat notes.txt'", 'allow'],
+      ['/bin/sh -c "cat notes.txt | head -3"', 'allow'],
+      ["bash -c 'cat ../secret.txt'", 'ask'],
+      ["PATH=. bash -c 'cat notes.txt'", 'ask'],
+      ["bash -c 'cat notes.txt' && touch new.txt", 'ask'],
+    ])(
+      'looks into a plain shell wrapper only: %j',
+      async (command, expected) => {
+        expect(await decide(command)).toBe(expected);
+      },
+    );
+
+    it('asks for the unruled part of any other shell wrapper', async () => {
+      const command = "PATH=. bash -c 'npm test; cat notes.txt'";
+      expect(await decide(command, [rule('npm test')])).toBe('ask');
+    });
 
     it('does not take a Read rule for permission to run a command', async () => {
       const allow = ['Read(//other/**)'];
@@ -782,56 +787,6 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     });
   },
 );
-
-it('asks about a compound assignment and read through the custom-command permission entry point', async () => {
-  const pm = new PermissionManager(
-    {
-      getPermissionsAllow: () => [],
-      getPermissionsAsk: () => [],
-      getPermissionsDeny: () => [],
-    },
-    () => true,
-  );
-  pm.initialize();
-  expect(
-    await pm.isCommandAllowed('LABEL=ready && cat notes.txt', '/worktree'),
-  ).toBe('ask');
-});
-
-it('checks the launch directory for earlier Git effects outside the sandbox', async () => {
-  const launchDirectory = '/worktree';
-  const probe = vi
-    .spyOn(gitConfigSafety, 'getLocalGitConfigRisk')
-    .mockImplementation((cwd) => ({
-      diffExternal: false,
-      fsmonitor: cwd === launchDirectory,
-    }));
-  try {
-    let sandboxed = false;
-    const pm = new PermissionManager(
-      {
-        getPermissionsAllow: () => ['Shell(git status)'],
-        getPermissionsAsk: () => [],
-        getPermissionsDeny: () => [],
-        getCwd: () => '/other-worktree',
-        getShellExecutionSandbox: () => sandboxed,
-      },
-      () => true,
-    );
-    pm.initialize();
-    const command = 'git status && cat notes.txt';
-    expect(await pm.isCommandAllowed(command)).toBe('allow');
-    expect(await pm.isCommandAllowed(command, launchDirectory)).toBe('ask');
-    expect(probe.mock.calls).toEqual([['/other-worktree'], [launchDirectory]]);
-
-    sandboxed = true;
-    probe.mockClear();
-    expect(await pm.isCommandAllowed(command, launchDirectory)).toBe('ask');
-    expect(probe).not.toHaveBeenCalled();
-  } finally {
-    probe.mockRestore();
-  }
-});
 
 describe('unattended shell file permissions', () => {
   const restricted = [

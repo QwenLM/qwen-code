@@ -1937,12 +1937,6 @@ describe('PermissionManager', () => {
       expect(await pm2.evaluate(mon('echo hello'))).toBe('allow');
     });
 
-    it('asks for a readonly monitor script inside a shell wrapper', async () => {
-      const pm2 = makePm({});
-      const command = "bash -c 'echo hello'";
-      expect(await pm2.evaluate(mon(command))).toBe('ask');
-    });
-
     it('applies relative virtual file deny rules using the monitor cwd', async () => {
       // As for run_shell_command above: a monitor's explicit `directory`
       // (forwarded as `cwd` by buildPermissionCheckContext) must anchor
@@ -1978,16 +1972,6 @@ describe('PermissionManager', () => {
       });
       const ctx = sh('safe-cmd arg1 && one-cmd arg2');
       expect(await pm.evaluate(ctx)).toBe('allow');
-    });
-
-    it('asks for a later default read after an allowed step with unknown effects', async () => {
-      pm = makePm({ permissionsAllow: ['Bash(prepare-workspace)'] });
-      expect(await pm.evaluate(sh('prepare-workspace && cat notes.txt'))).toBe(
-        'ask',
-      );
-      expect(await pm.evaluate(sh('cat notes.txt && prepare-workspace'))).toBe(
-        'allow',
-      );
     });
 
     it('one sub-command unmatched (non-readonly) → ask (resolved from default)', async () => {
@@ -2189,7 +2173,8 @@ describe('PermissionManager', () => {
       expect(await pm.evaluate(mon("sh -c $(printf -- --) 'echo run'"))).toBe(
         'ask',
       );
-      expect(await pm.evaluate(mon("bash -c 'echo hi'"))).toBe('ask');
+      expect(await pm.evaluate(mon("bash -c 'echo hi'"))).toBe('allow');
+      expect(await pm.evaluate(mon("LABEL=x bash -c 'echo hi'"))).toBe('ask');
     });
 
     // The comment fast path is sound only when the scanned string is what the
@@ -3974,7 +3959,8 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     });
 
     expect(decision).toBe('ask');
-    expect(resolveSpy.mock.calls).toEqual([[fallbackCmd, '/repo', false]]);
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo');
 
     // Also verify `fullCommandDefaultDecision ??=` memoization directly when
     // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
@@ -3991,7 +3977,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
           cwd: '/repo',
         }),
       ).toBe('allow');
-      expect(resolveSpy.mock.calls).toEqual([[command, '/repo', false]]);
+      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(command, '/repo');
     }
   });
 
@@ -4019,7 +4005,8 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     ).toBe('deny');
     // Only the first default segment (`node a.js`) invokes AST resolution;
     // `node b.js` and `node c.js` skip it once `ask`, and `rm -rf` still denies.
-    expect(resolveSpy.mock.calls).toEqual([['node a.js', '/repo', false]]);
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo');
   });
 
   it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs while keeping L4 authoritative over L3 (R5-2)', async () => {
