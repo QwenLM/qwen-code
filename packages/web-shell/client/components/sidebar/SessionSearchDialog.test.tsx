@@ -748,6 +748,15 @@ it('re-scrolls the active option after a scope change keeps index 0', async () =
     );
     expect(active).not.toBeNull();
     expect(scrolled.at(-1)).toBe(active);
+
+    scrolled.length = 0;
+    buttons[1]!.focus();
+    await act(async () => buttons[1]!.click());
+    const activeAfterReselect = portal.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(activeAfterReselect).not.toBeNull();
+    expect(scrolled.at(-1)).toBe(activeAfterReselect);
   } finally {
     Element.prototype.scrollIntoView = original;
   }

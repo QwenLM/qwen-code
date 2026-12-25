@@ -195,6 +195,7 @@ export function SessionSearchDialog({
   const pt = useCommandPaletteI18n();
   const [query, setQuery] = useState('');
   const [selected, setSelectedState] = useState(0);
+  const [selectionResetNonce, setSelectionResetNonce] = useState(0);
   const selectedRef = useRef(0);
   const selectionAnchorRef = useRef<{ index: number; key?: string }>({
     index: 0,
@@ -209,6 +210,7 @@ export function SessionSearchDialog({
     selectedRef.current = 0;
     selectionAnchorRef.current = { index: 0 };
     setSelectedState(0);
+    setSelectionResetNonce((nonce) => nonce + 1);
   }, []);
   const [scope, setScope] = useState<SessionSearchScope>('all');
   const [filter, setFilter] = useState<CommandPaletteFilter>('all');
@@ -523,7 +525,7 @@ export function SessionSearchDialog({
     panelRef.current
       ?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
       ?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeId, filter, normalizedQuery, scope]);
+  }, [activeId, filter, normalizedQuery, scope, selectionResetNonce]);
 
   const select = useCallback(
     (entry: SearchEntry) => {
