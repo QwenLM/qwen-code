@@ -135,6 +135,10 @@ import {
 } from '../utils/composerTag';
 import { isSafeImageSrc } from './messages/Markdown';
 import { ModeIcon } from './ModeIcon';
+import {
+  ApprovalModeContent,
+  ApprovalModeMeasurements,
+} from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
@@ -2951,6 +2955,7 @@ export const ChatEditor = memo(
       workspace: false,
       gitBranchDetails: false,
       gitBranch: false,
+      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -3843,6 +3848,9 @@ export const ChatEditor = memo(
                 },
               ]
             : []),
+          ...(showModeAction
+            ? [{ id: 'mode', expansionWidth: expansionWidth('mode') }]
+            : []),
           ...(showPlanToolbarControl
             ? [{ id: 'plan', expansionWidth: expansionWidth('plan') }]
             : []),
@@ -3911,6 +3919,7 @@ export const ChatEditor = memo(
           workspace: itemVisibility.workspace ?? false,
           gitBranchDetails: itemVisibility.gitBranchDetails ?? false,
           gitBranch: itemVisibility.gitBranch ?? false,
+          mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
           model: itemVisibility.model ?? false,
@@ -3982,6 +3991,7 @@ export const ChatEditor = memo(
       isSimple,
       isMobile,
       showMobileControlsRow,
+      modeLabel,
       planLabel,
       normalizedModelChipLabel,
       sessionName,
@@ -4157,11 +4167,14 @@ export const ChatEditor = memo(
         />
       );
 
+    const showModeLabel = !showMobileControlsRow && toolbarLabelVisibility.mode;
     const sessionControls = (
       <>
         {showModeAction && (
           <div
-            className={`${styles.dropdownWrapper} ${styles.dropdownWrapperCompact}`}
+            className={`${styles.dropdownWrapper} ${
+              showModeLabel ? '' : styles.dropdownWrapperCompact
+            }`}
             onFocus={(event) => {
               modeControlHadFocusRef.current = true;
               if (event.target instanceof HTMLElement) {
@@ -4195,7 +4208,9 @@ export const ChatEditor = memo(
               tooltip={modeLabel}
               trigger={
                 <button
-                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact} ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
+                    showModeLabel ? '' : styles.toolBtnCompact
+                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
                   {...touchDownGuard}
                   disabled={modeControlGone}
@@ -4208,9 +4223,10 @@ export const ChatEditor = memo(
                   aria-label={t('status.mode')}
                   aria-description={modeLabel}
                 >
-                  <span className={styles.toolBtnModeIcon}>
-                    <ModeIcon mode={currentMode} />
-                  </span>
+                  <ApprovalModeContent
+                    mode={currentMode}
+                    label={showModeLabel ? modeLabel : undefined}
+                  />
                 </button>
               }
             />
@@ -5785,6 +5801,12 @@ export const ChatEditor = memo(
                   {renderGitBranchMeasure(false, false, 'gitBranch:label')}
                   {renderGitBranchMeasure(false, true, 'gitBranch:expanded')}
                 </>
+              )}
+              {showModeAction && (
+                <ApprovalModeMeasurements
+                  mode={currentMode}
+                  label={modeLabel}
+                />
               )}
               {showPlanChip && (
                 <>
