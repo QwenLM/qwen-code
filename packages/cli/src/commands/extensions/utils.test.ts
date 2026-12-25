@@ -278,7 +278,9 @@ describe('extensionToOutputString', () => {
       expect(render()).not.toContain('Name:');
 
       await initializeI18n('zh');
-      expect(render()).toContain('示例工具 (1.0.0)\n 名称： test-extension\n');
+      expect(render()).toContain(
+        `示例工具 (1.0.0)\n ${t('Name:')} test-extension\n`,
+      );
     } finally {
       await initializeI18n(previousLanguage);
     }
