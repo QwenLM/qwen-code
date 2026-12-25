@@ -91,14 +91,32 @@ import {
   isSafeHttpUrl,
   type FilesLoadState,
 } from './PrPanelSections';
+import {
+  allocateDiscussionActionSeq,
+  applyReactionGroupsToDiscussion,
+  applyReviewThreadReplyToDiscussion,
+  applyReviewThreadResolutionToDiscussion,
+  createEmptyDiscussionActionLedger,
+  reconcileDiscussionActions,
+  usePrDiscussionActions,
+  type PendingDiscussionActionLedger,
+} from './pr-discussion-reconcile.js';
 import type {
   PrCreateCommentResult,
   PrDiscussionAddToChatPayload,
   PrDiscussionComment,
   PrDiscussionData,
   PrDiscussionResponse,
+  PrReactionContent,
+  PrReactionGroup,
+  PrReactionMutationResult,
+  PrReviewThreadComment,
+  PrReviewThreadReplyResult,
+  PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
+import type { PrPanelDraftStore, PrPostedComment } from './pr-panel-drafts';
 import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
+import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrPanelView.module.css';
 
 export type { PrPanelSection };
@@ -141,8 +159,23 @@ export interface PrPanelViewProps {
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  discussionActionsSupported?: boolean;
+  replyToReviewThread?: (
+    threadId: string,
+    body: string,
+  ) => Promise<PrReviewThreadReplyResult>;
+  setReviewThreadResolution?: (
+    threadId: string,
+    resolved: boolean,
+  ) => Promise<PrReviewThreadResolutionResult>;
+  toggleReaction?: (
+    subjectId: string,
+    content: PrReactionContent,
+    action: 'add' | 'remove',
+  ) => Promise<PrReactionMutationResult>;
   fileDiffSupported?: boolean;
   fetchFileDiff?: PrFileDiffFetcher;
+  draftStore?: PrPanelDraftStore | null;
 }
 
 interface PendingViewedMutation {
@@ -411,8 +444,13 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
+  discussionActionsSupported = false,
+  replyToReviewThread,
+  setReviewThreadResolution,
+  toggleReaction,
   fileDiffSupported,
   fetchFileDiff,
+  draftStore,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -498,8 +536,13 @@ export function PrPanelView({
   const discussionAbortRef = useRef<AbortController | null>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
+  const discussionInFlightRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
-  const discussionEventSeqRef = useRef(0);
+  const discussionActionLedgerRef = useRef<PendingDiscussionActionLedger>(
+    createEmptyDiscussionActionLedger(),
+  );
+  const activePrKeyRef = useRef('');
+  activePrKeyRef.current = `${workspaceCwd}\u0000${repo ?? ''}\u0000${prNumber}`;
   const postedCommentsRef = useRef<
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
@@ -534,6 +577,16 @@ export function PrPanelView({
   onMetadataLoadedRef.current = onMetadataLoaded;
   const fetchDiscussionRef = useRef(fetchDiscussion);
   fetchDiscussionRef.current = fetchDiscussion;
+
+  const decision = decisionResponse?.decision;
+  const effectivePrUrl = decision?.url || prUrl;
+  const discussionIdentityKey = useMemo(() => {
+    const parsed = parseGitHubPrUrl(effectivePrUrl);
+    const repoKey = parsed
+      ? `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase()
+      : (repo ?? '').toLowerCase();
+    return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
+  }, [effectivePrUrl, prNumber, repo, workspaceCwd]);
 
   const clearPendingViewedMutations = useCallback(() => {
     pendingViewedMutationsRef.current.clear();
@@ -655,7 +708,8 @@ export function PrPanelView({
       const controller = new AbortController();
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
-      const startedAtSeq = ++discussionEventSeqRef.current;
+      const startedAtSeq = allocateDiscussionActionSeq();
+      discussionInFlightRef.current = true;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
       setLoadingOlder(false);
@@ -676,7 +730,7 @@ export function PrPanelView({
             !fetched.comments.some((c) => c.id === entry.comment.id),
         );
         postedCommentsRef.current = stillNewerPosted;
-        const nextDiscussion =
+        const withComments =
           stillNewerPosted.length > 0
             ? {
                 ...fetched,
@@ -690,16 +744,25 @@ export function PrPanelView({
                     : undefined,
               }
             : fetched;
-        discussionRef.current = nextDiscussion;
-        setDiscussion(nextDiscussion);
+        const reconciled = reconcileDiscussionActions(
+          withComments,
+          startedAtSeq,
+          discussionActionLedgerRef.current,
+        );
+        discussionActionLedgerRef.current = reconciled.nextLedger;
+        discussionRef.current = reconciled.discussion;
+        setDiscussion(reconciled.discussion);
       } catch (err) {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
         setDiscussionError(extractPrActionErrorMessage(err));
       } finally {
-        if (discussionGenRef.current === gen && aliveRef.current) {
-          setDiscussionLoading(false);
+        if (discussionGenRef.current === gen) {
+          discussionInFlightRef.current = false;
+          if (aliveRef.current) {
+            setDiscussionLoading(false);
+          }
         }
       }
     },
@@ -917,6 +980,7 @@ export function PrPanelView({
     headMismatchLatchedRef.current = false;
     mismatchDecisionHeadRef.current = undefined;
     postedCommentsRef.current = [];
+    discussionActionLedgerRef.current = createEmptyDiscussionActionLedger();
     setDecisionResponse(null);
     setDecisionError(null);
     discussionRef.current = null;
@@ -1159,16 +1223,83 @@ export function PrPanelView({
       });
   }, [discussionSupported, discussion]);
 
+  const deliverCommentSuccess = useCallback(
+    (comment: PrPostedComment, postedAtSeq: number) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingCommentSuccesses: [
+          ...(state.pendingCommentSuccesses ?? []),
+          { comment, postedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverReplySuccess = useCallback(
+    (threadId: string, comment: PrReviewThreadComment, postedAtSeq: number) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingReplySuccesses: [
+          ...(state.pendingReplySuccesses ?? []),
+          { threadId, comment, postedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverResolutionSuccess = useCallback(
+    (
+      thread: PrReviewThreadResolutionResult['thread'],
+      updatedAtSeq: number,
+    ) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingResolutionSuccesses: [
+          ...(state.pendingResolutionSuccesses ?? []),
+          { thread, updatedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverReactionSuccess = useCallback(
+    (
+      subjectId: string,
+      reactionGroups: readonly PrReactionGroup[],
+      updatedAtSeq: number,
+    ) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingReactionSuccesses: [
+          ...(state.pendingReactionSuccesses ?? []),
+          { subjectId, reactionGroups, updatedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
+      const prKey = activePrKeyRef.current;
       const result = await createComment(body);
-      if (!aliveRef.current) return;
+      const postedAtSeq = allocateDiscussionActionSeq();
       const appended: PrDiscussionComment = {
         ...result.comment,
         kind: 'issue_comment',
       };
-      const postedAtSeq = ++discussionEventSeqRef.current;
+      if (!aliveRef.current || activePrKeyRef.current !== prKey) {
+        deliverCommentSuccess(result.comment, postedAtSeq);
+        return;
+      }
       postedCommentsRef.current = [
         ...postedCommentsRef.current.filter(
           (entry) => entry.comment.id !== appended.id,
@@ -1191,8 +1322,175 @@ export function PrPanelView({
         void loadDiscussion(true);
       }
     },
-    [createComment, loadDiscussion],
+    [createComment, deliverCommentSuccess, loadDiscussion],
   );
+
+  const {
+    handleReplyToReviewThread,
+    handleSetReviewThreadResolution,
+    handleToggleReaction,
+    pendingReactionSubjectIds,
+  } = usePrDiscussionActions({
+    aliveRef,
+    activePrKeyRef,
+    discussionActionLedgerRef,
+    discussionRef,
+    fetchDiscussionRef,
+    setDiscussion,
+    loadDiscussion,
+    loadDecision,
+    replyToReviewThread,
+    deliverReplySuccess,
+    deliverResolutionSuccess,
+    deliverReactionSuccess,
+    setReviewThreadResolution,
+    toggleReaction,
+    draftStore,
+    draftKey: discussionIdentityKey,
+    formatErrorMessage: extractPrActionErrorMessage,
+  });
+
+  useEffect(() => {
+    if (!draftStore) return;
+    const applyPendingSuccesses = () => {
+      const state = draftStore.get(discussionIdentityKey);
+      const pendingReplies = state.pendingReplySuccesses ?? [];
+      const pendingComments = state.pendingCommentSuccesses ?? [];
+      const pendingResolutions = state.pendingResolutionSuccesses ?? [];
+      const pendingReactions = state.pendingReactionSuccesses ?? [];
+      if (
+        pendingReplies.length === 0 &&
+        pendingComments.length === 0 &&
+        pendingResolutions.length === 0 &&
+        pendingReactions.length === 0
+      ) {
+        return;
+      }
+      draftStore.update(discussionIdentityKey, (current) => {
+        if (
+          (current.pendingReplySuccesses?.length ?? 0) === 0 &&
+          (current.pendingCommentSuccesses?.length ?? 0) === 0 &&
+          (current.pendingResolutionSuccesses?.length ?? 0) === 0 &&
+          (current.pendingReactionSuccesses?.length ?? 0) === 0
+        ) {
+          return current;
+        }
+        const next = { ...current };
+        delete next.pendingReplySuccesses;
+        delete next.pendingCommentSuccesses;
+        delete next.pendingResolutionSuccesses;
+        delete next.pendingReactionSuccesses;
+        return next;
+      });
+      for (const entry of pendingReplies) {
+        const ledger = discussionActionLedgerRef.current;
+        ledger.threadReplies = [
+          ...ledger.threadReplies.filter(
+            (e) => e.comment.id !== entry.comment.id,
+          ),
+          {
+            threadId: entry.threadId,
+            comment: entry.comment,
+            postedAtSeq: entry.postedAtSeq,
+          },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReviewThreadReplyToDiscussion(
+            prev,
+            entry.threadId,
+            entry.comment,
+          );
+          discussionRef.current = next;
+          setDiscussion(next);
+        } else if (
+          fetchDiscussionRef.current &&
+          !discussionInFlightRef.current
+        ) {
+          void loadDiscussion(true);
+        }
+      }
+      for (const entry of pendingComments) {
+        const appended: PrDiscussionComment = {
+          ...entry.comment,
+          kind: 'issue_comment',
+        };
+        postedCommentsRef.current = [
+          ...postedCommentsRef.current.filter(
+            (item) => item.comment.id !== appended.id,
+          ),
+          { comment: appended, postedAtSeq: entry.postedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const alreadyPresent = prev.comments.some(
+            (c) => c.id === appended.id,
+          );
+          const next: PrDiscussionData = {
+            ...prev,
+            comments: mergeCommentsById(prev.comments, [appended]),
+            commentsTotalCount:
+              !alreadyPresent && prev.commentsTotalCount !== undefined
+                ? prev.commentsTotalCount + 1
+                : prev.commentsTotalCount,
+          };
+          discussionRef.current = next;
+          setDiscussion(next);
+        } else if (
+          fetchDiscussionRef.current &&
+          !discussionInFlightRef.current
+        ) {
+          void loadDiscussion(true);
+        }
+      }
+      for (const entry of pendingResolutions) {
+        const ledger = discussionActionLedgerRef.current;
+        ledger.threadResolutions = [
+          ...ledger.threadResolutions.filter(
+            (e) => e.thread.id !== entry.thread.id,
+          ),
+          { thread: entry.thread, updatedAtSeq: entry.updatedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReviewThreadResolutionToDiscussion(
+            prev,
+            entry.thread,
+          );
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+        void loadDecision(true);
+      }
+      for (const entry of pendingReactions) {
+        const ledger = discussionActionLedgerRef.current;
+        ledger.reactions = [
+          ...ledger.reactions.filter((e) => e.subjectId !== entry.subjectId),
+          {
+            subjectId: entry.subjectId,
+            reactionGroups: [...entry.reactionGroups],
+            updatedAtSeq: entry.updatedAtSeq,
+          },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReactionGroupsToDiscussion(prev, entry.subjectId, [
+            ...entry.reactionGroups,
+          ]);
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+      }
+    };
+    applyPendingSuccesses();
+    return draftStore.subscribe(discussionIdentityKey, applyPendingSuccesses);
+  }, [
+    discussionIdentityKey,
+    draftStore,
+    loadDecision,
+    loadDiscussion,
+    setDiscussion,
+  ]);
 
   const handleRefreshAll = useCallback(() => {
     setManualRefreshEpoch((n) => n + 1);
@@ -1236,8 +1534,6 @@ export function PrPanelView({
     setDiffHeadMismatch(true);
   }, []);
 
-  const decision = decisionResponse?.decision;
-  const effectivePrUrl = decision?.url || prUrl;
   const safePrUrl = isSafeHttpUrl(effectivePrUrl) ? effectivePrUrl : undefined;
   const effectiveTitle =
     decision?.title || discussion?.title || initialTitle || `#${prNumber}`;
@@ -2211,6 +2507,9 @@ export function PrPanelView({
           <PrDiscussionTimeline
             prNumber={prNumber}
             prUrl={effectivePrUrl}
+            identityKey={discussionIdentityKey}
+            draftStore={draftStore}
+            pendingReactionSubjects={pendingReactionSubjectIds}
             now={effectiveNow}
             discussion={discussion}
             discussionLoading={discussionLoading}
@@ -2236,6 +2535,28 @@ export function PrPanelView({
             onSubmitComment={
               discussionSupported && createComment
                 ? handleCreateComment
+                : undefined
+            }
+            canReplyToThreads={Boolean(
+              discussionActionsSupported && replyToReviewThread,
+            )}
+            onReplyToThread={
+              discussionActionsSupported && replyToReviewThread
+                ? handleReplyToReviewThread
+                : undefined
+            }
+            canResolveThreads={Boolean(
+              discussionActionsSupported && setReviewThreadResolution,
+            )}
+            onSetThreadResolution={
+              discussionActionsSupported && setReviewThreadResolution
+                ? handleSetReviewThreadResolution
+                : undefined
+            }
+            canReact={Boolean(discussionActionsSupported && toggleReaction)}
+            onToggleReaction={
+              discussionActionsSupported && toggleReaction
+                ? handleToggleReaction
                 : undefined
             }
             hidden={activeSection !== 'summary'}

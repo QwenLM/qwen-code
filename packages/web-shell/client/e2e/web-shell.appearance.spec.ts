@@ -154,7 +154,7 @@ test('browser appearance remembers preset customizations, care mode, and reset @
   expect(writes).toEqual([]);
 });
 
-test('browser appearance follows system changes, resets mode, and ignores CLI theme @smoke', async ({
+test('browser appearance follows system changes, resets mode, and ignores CLI theme', async ({
   page,
   baseURL,
 }, info) => {
