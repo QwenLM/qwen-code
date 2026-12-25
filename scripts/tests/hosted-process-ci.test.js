@@ -1782,20 +1782,23 @@ describe('Hosted real-process gates', () => {
   // 295.6s on one macOS host), bringing it to 11760s.
   // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
   // one macOS host), bringing it to 11820s. HostedExternalWorkerRestartIT
-  // reserves 120s for its three cases, bringing it to 11940s: CI measured 40s
-  // for two, and the third took ~60s on one macOS host. The FG13f drain
-  // handover case adds 17s (2x its measured 8.4s), bringing it to 11957s. The
-  // FG11f slice 2 publisher-death cases add 240s (2x their measured 119.7s on
-  // Linux JDK 21 + MySQL 8.0.46), bringing it to 12197s. The largest ceiling
-  // (900s) plus that healthy sum still fits the fork. A larger ceiling lets
-  // failsafe kill the fork mid-run, and the classes left unrun never report,
-  // failing the gate undiagnosably (#13780).
+  // reserves 120s for its first three cases, bringing it to 11940s: CI measured
+  // 69s. The FG13f drain handover case adds 17s (2x its measured 8.4s),
+  // bringing it to 11957s. The FG11f slice 2 publisher-death cases add 240s (2x
+  // their measured 119.7s on Linux JDK 21 + MySQL 8.0.46), bringing it to
+  // 12197s. The fourth HostedExternalWorkerRestartIT case, a command on a killed
+  // worker, adds 17s to the 51s that the first three leave unused, bringing it
+  // to 12214s: CI measured 134s for all four. The largest ceiling (900s) plus
+  // that healthy sum still fits the fork. A larger ceiling lets failsafe kill
+  // the fork mid-run, and the classes left unrun never report, failing the gate
+  // undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
   // HostedWorkspaceFileEditingIT adds a 60 s budget (measured well under its
   // 90 s per-method ceiling; the fork contingency covers the remainder),
-  // bringing the healthy sum to 12257s.
-  const hostedForkHealthySeconds = 12257;
+  // bringing the healthy sum to 12274s. The largest ceiling (900s) plus that
+  // sum fills the 13174 s fork exactly.
+  const hostedForkHealthySeconds = 12274;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1850,6 +1853,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
+    expect(hostedForkHealthySeconds).toBe(12274);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).

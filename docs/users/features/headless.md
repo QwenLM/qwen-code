@@ -272,7 +272,7 @@ The `--input-format` parameter controls how Qwen Code consumes input from standa
 - **`text`** (default): Standard text input from stdin or command-line arguments
 - **`stream-json`**: JSON message protocol via stdin for bidirectional communication
 
-> **Note:** Stream-json input mode is currently under construction and is intended for SDK integration. It requires `--output-format stream-json` to be set.
+> **Note:** Stream-json input mode is currently under construction and is intended for SDK integration. It requires `--output-format stream-json` to be set. Send an `initialize` control request before the first message to receive `can_use_tool` requests for calls that need approval. Without it, such calls are declined, as in a `qwen -p` run.
 
 ### File Redirection
 
