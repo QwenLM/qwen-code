@@ -100,6 +100,7 @@ export {
   type InboxProposalKind,
 } from './policy-proposal-rules.js';
 import {
+  collapseInboxOutcomeEpisodes,
   MAX_INBOX_REPLAY_SAMPLES,
   replayInboxPolicies,
   type InboxReplayReport,
@@ -393,7 +394,8 @@ function collectWorkspaceCandidates(
   narrowedHistory: readonly NarrowedPolicyHistoryEntry[] = [],
   lockedTightenIds: ReadonlySet<string> = new Set(),
 ) {
-  const groups = groupEpisodes(episodes);
+  const learningEpisodes = collapseInboxOutcomeEpisodes(episodes);
+  const groups = groupEpisodes(learningEpisodes);
   const enabledPolicies = settings.policies
     .filter((p) => p.enabled && p.workspaceIds.includes(ws))
     .sort((a, b) => cmp(a.id, b.id));
@@ -459,7 +461,7 @@ function collectWorkspaceCandidates(
             settings,
             plannedSettings,
             isWorkspaceVisible,
-            episodes,
+            learningEpisodes,
           );
           const pushed = push(tightenDraft);
           if (
@@ -510,7 +512,7 @@ function collectWorkspaceCandidates(
         passExistingIds,
         plannedSettings,
         narrowedHistory,
-        episodes,
+        learningEpisodes,
         tightenLocked,
         excludedFps,
       );
@@ -571,7 +573,7 @@ function collectWorkspaceCandidates(
           draft.draftPolicy,
           target,
           undefined,
-          episodes,
+          learningEpisodes,
           { evidenceEpisodeIds: draft.evidenceEpisodeIds },
         )
       ) {

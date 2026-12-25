@@ -201,12 +201,46 @@ export function sanitizeInboxEpisodeSummary(raw: string | undefined): string {
     .join('')}…`;
 }
 
+export function inboxEpisodeUndoCorrelationKey(
+  workspaceId: string,
+  executionId: string,
+): string {
+  return JSON.stringify([workspaceId, 'undo', executionId]);
+}
+
+function isUndoCorrelationKey(
+  workspaceId: string,
+  correlationKey: string,
+): boolean {
+  try {
+    const parsed: unknown = JSON.parse(correlationKey);
+    return (
+      Array.isArray(parsed) &&
+      parsed.length === 3 &&
+      parsed[0] === workspaceId &&
+      parsed[1] === 'undo' &&
+      typeof parsed[2] === 'string' &&
+      parsed[2].length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function computeInboxEpisodeDedupKey(
   episode: Pick<
     InboxEpisode,
     'source' | 'workspaceId' | 'correlationKey' | 'recordedAt'
   >,
 ): string {
+  if (isUndoCorrelationKey(episode.workspaceId, episode.correlationKey)) {
+    // Live capture and backfill share one stable identity per undo execution.
+    return createHash('sha256')
+      .update(
+        JSON.stringify(['undo', episode.workspaceId, episode.correlationKey]),
+      )
+      .digest('hex');
+  }
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -515,10 +549,6 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
         throw new InboxEpisodeError(503, 'Inbox episode store is too large');
       }
       const dedupKey = computeInboxEpisodeDedupKey(normalized);
-      if (dedupKeys.has(dedupKey)) {
-        skippedDuplicates++;
-        continue;
-      }
       const existing = existingById.get(normalized.id);
       if (existing) {
         const canReplace =
@@ -529,11 +559,18 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
           skippedDuplicates++;
           continue;
         }
+        if (dedupKey !== existing.dedupKey && dedupKeys.has(dedupKey)) {
+          skippedDuplicates++;
+          continue;
+        }
         const index = nextRows.indexOf(existing);
         if (index >= 0) nextRows.splice(index, 1);
         dedupKeys.delete(existing.dedupKey);
         existingById.delete(normalized.id);
         replacedExisting = true;
+      } else if (dedupKeys.has(dedupKey)) {
+        skippedDuplicates++;
+        continue;
       }
       const row = {
         seq: seqCursor++,
@@ -659,6 +696,17 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
           ? { nextCursor: encodeCursor(page.at(-1)!) }
           : {}),
       };
+    },
+    listVisible(): InboxEpisode[] {
+      const { retentionDays } = deps.learning();
+      const cutoff = now() - retentionDays * DAY_MS;
+      return rows
+        .filter(
+          (row) =>
+            row.episode.recordedAt >= cutoff &&
+            deps.visible(row.episode.workspaceId),
+        )
+        .map((row) => structuredClone(row.episode));
     },
     clear(workspaceId?: string): { deletedCount: number } {
       if (

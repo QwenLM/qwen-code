@@ -657,8 +657,15 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       d.id,
       async (archiveSession) => {
         try {
-          const { request, result, archive, allowed, snapshot, policy } =
-            guard();
+          const {
+            request,
+            result,
+            archive,
+            allowed,
+            snapshot,
+            policy,
+            journal,
+          } = guard();
           if (action === 'complete_case') {
             const finished = store.finish(id, c.revision, 'completed');
             emitOutcome({
@@ -667,7 +674,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               eventKind: snapshot.facts[0]?.event.kind,
               prSignals: result.evidence.signals,
               proposedAction: d.action,
-              proposedMode: policy.mode,
+              proposedMode: journal.proposedMode ?? policy.mode,
               policyIds: finished.policyIds,
               decisionId: d.id,
             });
@@ -936,6 +943,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             outcome,
             prSignals: journal.evidence?.signals,
             proposedAction: intent.action,
+            proposedMode: journal.proposedMode,
             policyIds: c.policyIds,
             decisionId: intent.decisionId,
           });
@@ -1192,6 +1200,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           prSignals: intent.signals ?? result.evidence.signals,
           proposedAction: intent.action,
           proposedPlaybook: intent.playbookId,
+          proposedMode: journal.proposedMode,
           policyIds: intent.policyIds ?? c.policyIds,
           summary: intent.title ?? c.title,
           decisionId: intent.decisionId,
@@ -1234,6 +1243,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         prSignals: result.evidence.signals,
         proposedAction: intent.action,
         proposedPlaybook: intent.playbookId,
+        proposedMode: journal.proposedMode,
         policyIds: finished.policyIds,
         decisionId: intent.decisionId,
       });

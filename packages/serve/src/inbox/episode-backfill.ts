@@ -37,6 +37,7 @@ import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
   computeInboxEpisodeDedupKey,
+  inboxEpisodeUndoCorrelationKey,
   InboxEpisodeError,
   MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH,
   sanitizeInboxEpisodeSummary,
@@ -204,6 +205,7 @@ const caseJournalEntrySchema = z.object({
       signals: z.array(z.string()).optional(),
     })
     .optional(),
+  proposedMode: z.enum(['assist', 'automatic']).optional(),
   case: z.object({
     id: opaqueId,
     correlationKey: correlationKeySchema,
@@ -631,12 +633,15 @@ function scanAuditLog(
       ...(auditUndoId ? { id: auditUndoId } : {}),
       source: 'backfill',
       workspaceId: entry.workspaceId,
-      correlationKey: JSON.stringify([
-        entry.workspaceId,
-        'audit',
-        entry.sessionId,
-        entry.eventId,
-      ]),
+      correlationKey:
+        entry.kind === 'archive_session' && entry.status === 'undone'
+          ? inboxEpisodeUndoCorrelationKey(entry.workspaceId, entry.executionId)
+          : JSON.stringify([
+              entry.workspaceId,
+              'audit',
+              entry.sessionId,
+              entry.eventId,
+            ]),
       // Archive receipts do not prove that a PR was merged.
       eventKind:
         entry.kind === 'archive_session' ? 'turn_completed' : 'pr_attention',
@@ -823,13 +828,16 @@ function scanCaseJournal(
           : {}),
         source: 'backfill',
         workspaceId: row.case.workspaceId,
-        correlationKey: row.case.correlationKey,
+        correlationKey: undoReceiptId
+          ? inboxEpisodeUndoCorrelationKey(row.case.workspaceId, undoReceiptId)
+          : row.case.correlationKey,
         eventKind,
         prSignals,
         sessionOwnership: 'developer',
         hadActiveWatch: false,
         ...(proposedAction ? { proposedAction } : {}),
         ...(proposedPlaybook ? { proposedPlaybook } : {}),
+        ...(row.proposedMode ? { proposedMode: row.proposedMode } : {}),
         policyIds: row.case.policyIds,
         humanAction,
         outcome: mapFeedbackOutcome(humanAction),
@@ -894,6 +902,7 @@ function scanCaseJournal(
         hadActiveWatch: false,
         proposedAction: 'dispatch_playbook',
         ...(histPlaybook ? { proposedPlaybook: histPlaybook } : {}),
+        ...(row.proposedMode ? { proposedMode: row.proposedMode } : {}),
         policyIds:
           histIntent.policyIds ?? (ownContext ? row.case.policyIds : []),
         humanAction: 'none',

@@ -73,6 +73,8 @@ export interface InboxReplayEpisode {
   readonly humanAction: InboxReplayHumanAction;
   readonly selectedTargetKind?: InboxReplayTargetKind;
   readonly outcome?: InboxReplayOutcome;
+  readonly caseId?: string;
+  readonly decisionId?: string;
   readonly recordedAt: number;
 }
 
@@ -566,6 +568,41 @@ function resolveScopedWorkspaces(
   return [...authorized].sort(compareCodeUnits);
 }
 
+export function collapseInboxOutcomeEpisodes<
+  T extends {
+    readonly workspaceId: string;
+    readonly humanAction: InboxReplayHumanAction;
+    readonly caseId?: string;
+    readonly decisionId?: string;
+  },
+>(episodes: readonly T[]): T[] {
+  // Outcome milestones stay stored; learning counts the linked human choice once.
+  const humanDecisionKeys = new Set<string>();
+  for (const episode of episodes) {
+    if (
+      episode.humanAction === 'none' ||
+      !episode.caseId ||
+      !episode.decisionId
+    )
+      continue;
+    humanDecisionKeys.add(
+      JSON.stringify([episode.workspaceId, episode.caseId, episode.decisionId]),
+    );
+  }
+  if (humanDecisionKeys.size === 0) return [...episodes];
+  return episodes.filter((episode) => {
+    if (
+      episode.humanAction !== 'none' ||
+      !episode.caseId ||
+      !episode.decisionId
+    )
+      return true;
+    return !humanDecisionKeys.has(
+      JSON.stringify([episode.workspaceId, episode.caseId, episode.decisionId]),
+    );
+  });
+}
+
 function freezeCorpus(
   episodes: readonly InboxReplayEpisode[],
 ): FrozenEpisode[] {
@@ -601,10 +638,12 @@ export function replayInboxPolicies(
       : undefined;
 
   const frozenEpisodes = freezeCorpus(
-    input.episodes.filter(
-      (episode) =>
-        scopedSet.has(episode.workspaceId) &&
-        (cutoffMs === undefined || episode.recordedAt >= cutoffMs),
+    collapseInboxOutcomeEpisodes(
+      input.episodes.filter(
+        (episode) =>
+          scopedSet.has(episode.workspaceId) &&
+          (cutoffMs === undefined || episode.recordedAt >= cutoffMs),
+      ),
     ),
   );
 

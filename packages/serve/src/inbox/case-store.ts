@@ -88,6 +88,7 @@ const evidence = z.strictObject({
 const entry = z.strictObject({
   evidence: evidence.optional(),
   verified: z.strictObject({ head: id, at: revision }).optional(),
+  proposedMode: z.enum(['assist', 'automatic']).optional(),
   diagnosedHead: id.optional(),
   diagnosedSummary: z.string().max(2048).optional(),
   diagnosedScope: z.array(id).max(32).optional(),
@@ -609,6 +610,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         review,
         evidence,
         verified,
+        proposedMode,
         diagnosedHead,
         diagnosedSummary,
         diagnosedScope,
@@ -621,6 +623,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         evidence,
         failureReviewHead,
         verified,
+        proposedMode,
         diagnosedHead,
         diagnosedSummary,
         diagnosedScope,
@@ -676,6 +679,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       row.evidence = snapshot;
       row.case.decision = d;
       row.case.policyIds = policyIds;
+      row.proposedMode = mode;
       if (d.action === 'defer') return save(row, 'deferred', 'defer');
       if (mode === 'assist' || d.action === 'escalate_human')
         return save(row, 'awaiting_user', 'proposed');

@@ -34,11 +34,9 @@ import { createInboxEpisodeBackfill } from './episode-backfill.js';
 import {
   createInboxEpisodeRecorder,
   createInboxEpisodeStore,
-  MAX_INBOX_EPISODE_PAGE_LIMIT,
+  inboxEpisodeUndoCorrelationKey,
   resolveInboxEpisodesFilePath,
-  type InboxEpisode,
   type InboxEpisodeSessionOwnership,
-  type InboxEpisodeStore,
   type InboxEpisodeTargetKind,
 } from './episode-store.js';
 import type { InboxEvent } from './events.js';
@@ -168,21 +166,6 @@ const isAgentPrivate = (
       ),
   );
 
-function collectEpisodes(
-  store: Pick<InboxEpisodeStore, 'list'>,
-  workspaceIds: readonly string[],
-): InboxEpisode[] {
-  const episodes: InboxEpisode[] = [];
-  const allowed = new Set(workspaceIds);
-  let cursor: string | undefined;
-  do {
-    const page = store.list({ cursor, limit: MAX_INBOX_EPISODE_PAGE_LIMIT });
-    episodes.push(...page.items.filter((ep) => allowed.has(ep.workspaceId)));
-    cursor = page.nextCursor;
-  } while (cursor);
-  return episodes;
-}
-
 export function mountUnavailableLearningRoutes(
   app: IRouter,
   gate: RequestHandler,
@@ -224,14 +207,27 @@ export function createDaemonInboxLearning(
       ? rt
       : undefined;
   };
-  const isAuthorized = (id: string) =>
-    Boolean(resolveLocal(id)) &&
-    safe(() => readUserInboxAgentSettings().workspaceIds.includes(id), false);
-  const readLearning = () =>
-    safe(
+  let replaySnapshotContext:
+    | {
+        learning: ReturnType<typeof resolveInboxAgentLearningSettings>;
+        authorized: Map<string, boolean>;
+      }
+    | undefined;
+  const isAuthorized = (id: string) => {
+    if (replaySnapshotContext)
+      return replaySnapshotContext.authorized.get(id) === true;
+    return (
+      Boolean(resolveLocal(id)) &&
+      safe(() => readUserInboxAgentSettings().workspaceIds.includes(id), false)
+    );
+  };
+  const readLearning = () => {
+    if (replaySnapshotContext) return replaySnapshotContext.learning;
+    return safe(
       () => resolveInboxAgentLearningSettings(readUserInboxAgentSettings()),
       DEFAULT_INBOX_AGENT_LEARNING,
     );
+  };
 
   let episodeStore: ReturnType<typeof createInboxEpisodeStore>;
   let experienceStore: ReturnType<typeof createInboxExperienceStore>;
@@ -336,15 +332,31 @@ export function createDaemonInboxLearning(
       ...gates,
       now,
       snapshot: () => {
-        const baselineSettings = readUserInboxAgentSettings();
-        const workspaceIds = baselineSettings.workspaceIds.filter((id) =>
-          Boolean(resolveLocal(id)),
-        );
-        return {
-          workspaceIds,
-          baselineSettings,
-          episodes: collectEpisodes(episodeStore, workspaceIds),
+        const baselineSettings = deps.service.current().settings;
+        const authorized = new Map<string, boolean>();
+        const workspaceIds: string[] = [];
+        for (const id of new Set(baselineSettings.workspaceIds)) {
+          const allowed = Boolean(resolveLocal(id));
+          authorized.set(id, allowed);
+          if (allowed) workspaceIds.push(id);
+        }
+        const previous = replaySnapshotContext;
+        replaySnapshotContext = {
+          learning: resolveInboxAgentLearningSettings(baselineSettings),
+          authorized,
         };
+        try {
+          const allowed = new Set(workspaceIds);
+          return {
+            workspaceIds,
+            baselineSettings,
+            episodes: episodeStore
+              .listVisible()
+              .filter((episode) => allowed.has(episode.workspaceId)),
+          };
+        } finally {
+          replaySnapshotContext = previous;
+        }
       },
     });
     registerInboxAgentLearningProposalRoutes(app, {
@@ -456,10 +468,9 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             beforeCase.decision?.playbookId,
           ).data,
-          proposedMode: effectiveMode(
-            beforeCase.workspaceId,
-            beforeCase.policyIds,
-          ),
+          proposedMode:
+            journal?.proposedMode ??
+            effectiveMode(beforeCase.workspaceId, beforeCase.policyIds),
           policyIds: beforeCase.policyIds,
           choice: choiceBody.choice,
           selectedTargetKind: resolveTargetKind(
@@ -469,8 +480,7 @@ export function createDaemonInboxLearning(
           ),
           caseId: beforeCase.id,
           decisionId,
-          summary:
-            updatedCase.summary || beforeCase.summary || beforeCase.title,
+          summary: beforeCase.title || 'Inbox case decision',
         });
       }),
     recordUndo: (entry) =>
@@ -478,17 +488,12 @@ export function createDaemonInboxLearning(
         if (!isAuthorized(entry.workspaceId)) return;
         const matched = findCaseForUndo(entry);
         const journal = matched ? safeJournal(matched.id) : undefined;
-        const correlationKey =
-          matched?.correlationKey ??
-          JSON.stringify([
-            entry.workspaceId,
-            'archive',
-            entry.sessionId,
-            entry.eventId,
-          ]);
         recorder.recordExecutorAction({
           workspaceId: entry.workspaceId,
-          correlationKey,
+          correlationKey: inboxEpisodeUndoCorrelationKey(
+            entry.workspaceId,
+            entry.executionId,
+          ),
           eventKind: inferEventKind(
             deps.inbox.current(),
             entry.workspaceId,
@@ -547,7 +552,7 @@ export function createDaemonInboxLearning(
           outcome: event.outcome,
           caseId: c.id,
           decisionId: event.decisionId,
-          summary: event.summary ?? (c.summary || c.title),
+          summary: event.summary ?? (c.title || 'Inbox Agent outcome'),
         });
       }),
     reconcileScope: () => safe(() => proposalService.reconcile(), void 0),
