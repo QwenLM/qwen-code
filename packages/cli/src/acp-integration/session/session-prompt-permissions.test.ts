@@ -1444,6 +1444,7 @@ describe('Session', () => {
         content: {
           type: 'text',
           text: 'Rewriting a commit requires manual approval in AUTO mode.',
+          _meta: { autoModeFallback: { reason: 'safety_check' } },
         },
       });
       expect(onConfirm).toHaveBeenCalledWith(
