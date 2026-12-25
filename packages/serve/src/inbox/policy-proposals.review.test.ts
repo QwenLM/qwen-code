@@ -868,4 +868,60 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
       ['dispatch_playbook'],
     );
   });
+  it('verifies stale replay identifiers before sample-dependent acceptance checks', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          allowCreate: true,
+          useWorktree: false,
+        },
+      }),
+    });
+    h.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      sessionOwnership: 'none',
+      proposedAction: 'create_session',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal?.kind).toBe('create_policy');
+    expect(proposal?.draftPolicy?.allowedActions).toEqual(['create_session']);
+    const staleReplayId = proposal!.replaySummary.id!;
+    h.episodeStore.clear('ws-a');
+    h.addEpisodes(1, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi', 'behind'],
+      sessionOwnership: 'none',
+      proposedAction: 'create_session',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    expectStatus(
+      () =>
+        h.service.decide(proposal!.id, {
+          choice: 'accept',
+          settingsRevision: h.state.revision,
+          expectedReplayId: staleReplayId,
+        }),
+      409,
+    );
+    const refreshed = h.service.get(proposal!.id);
+    expect(refreshed.status).toBe('pending');
+    expect(refreshed.replaySummary.id).not.toBe(staleReplayId);
+    expectStatus(
+      () =>
+        h.service.decide(proposal!.id, {
+          choice: 'accept',
+          settingsRevision: h.state.revision,
+          expectedReplayId: refreshed.replaySummary.id,
+        }),
+      403,
+    );
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+  });
 });

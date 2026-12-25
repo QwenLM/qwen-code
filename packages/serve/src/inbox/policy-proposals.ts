@@ -1715,15 +1715,18 @@ export function createInboxPolicyProposalService(
         previousPolicy = structuredClone(target);
       }
       const validationEpisodes = loadEpisodes(existing.workspaceId);
-      assertDraftPolicyNoEscalation({
-        kind: existing.kind,
-        workspaceId: existing.workspaceId,
-        draftPolicy: candidate,
-        currentSettings: cfg,
-        isWorkspaceVisible: deps.isWorkspaceVisible,
-        targetPolicy: previousPolicy ?? undefined,
-        episodes: validationEpisodes,
-      });
+      const proposalKind = existing.kind;
+      const assertCandidate = () =>
+        assertDraftPolicyNoEscalation({
+          kind: proposalKind,
+          workspaceId: existing.workspaceId,
+          draftPolicy: candidate,
+          currentSettings: cfg,
+          isWorkspaceVisible: deps.isWorkspaceVisible,
+          targetPolicy: previousPolicy ?? undefined,
+          episodes: validationEpisodes,
+        });
+      if (req.editedPolicy !== undefined) assertCandidate();
       const nextSettings: InboxAgentSettings = {
         ...cfg,
         policies:
@@ -1762,6 +1765,7 @@ export function createInboxPolicyProposalService(
           'Proposal replay changed; review and confirm again',
         );
       }
+      if (req.editedPolicy === undefined) assertCandidate();
       const replaySummary = freshReplaySummary;
       return commitSettingsAndProposal(
         activeView,
