@@ -7,7 +7,6 @@
 import { describe, expect, it } from 'vitest';
 import { REPOSITORY_CONTEXT_ROLES } from './agent-briefs.js';
 import {
-  MAX_ARRAY_ITEMS,
   repositoryContextOf,
   validateRepositoryContext,
 } from './repository-context.js';
@@ -120,10 +119,7 @@ describe('repository context validation', () => {
     expect(() =>
       validateRepositoryContext({
         ...valid,
-        domains: Array.from(
-          { length: MAX_ARRAY_ITEMS + 1 },
-          (_, index) => `d${index}`,
-        ),
+        domains: Array.from({ length: 513 }, (_, index) => `d${index}`),
       }),
     ).toThrow('domains is invalid');
   });
@@ -214,13 +210,13 @@ describe('repository context validation', () => {
   });
 
   it('accepts the item-count bound exactly', () => {
-    // The reject side pins MAX_ARRAY_ITEMS + 1 items; this accept pin sits
-    // exactly at MAX_ARRAY_ITEMS, where a `>` → `>=` regression would reject
-    // the maximum valid manifest at the documented bound.
+    // The reject side pins 513 items; this accept pin sits exactly at
+    // MAX_ARRAY_ITEMS, where a `>` → `>=` regression would reject the
+    // maximum valid manifest at the documented bound.
     const atBound = {
       ...valid,
       domains: Array.from(
-        { length: MAX_ARRAY_ITEMS },
+        { length: 512 },
         (_, index) => `d-${String(index).padStart(3, '0')}`,
       ),
     };
