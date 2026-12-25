@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const installer = path.resolve('scripts/installation/install-qwen-next.sh');
 const target = `${process.platform}-${process.arch}`;
@@ -195,6 +195,69 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     writeFileSync(previous, '#!/bin/sh\nexit 1\n');
     expect(run(['--rollback']).output).toContain('nothing was changed');
     expect(versionIn('current')).toBe('1.0.0-beta.1');
+  });
+
+  it('keeps the previous version when none is installed', () => {
+    install(pack('1.0.0-beta.0'));
+    install(pack('1.0.0-beta.1'));
+    // As after a crash between the two moves of an upgrade.
+    rmSync(path.join(dir, 'current'), { recursive: true });
+    const broken = pack('1.0.0-beta.2', { script: onlyStaged('1.0.0-beta.2') });
+    expect(install(broken).status).toBe(1);
+    expect(installed()).toEqual([undefined, '1.0.0-beta.0']);
+    expect(install(pack('1.0.0-beta.2')).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.2', '1.0.0-beta.0']);
+
+    rmSync(path.join(dir, 'current'), { recursive: true });
+    expect(run(['--rollback']).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.0', undefined]);
+  });
+
+  it.each([
+    ['SIGHUP', 129],
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ])('leaves nothing behind when %s stops it', async (signal, code) => {
+    const started = path.join(root, 'started');
+    const archive = pack('1.0.0-beta.1', {
+      script: `#!/bin/sh\n: > '${started}'\nsleep 1\necho 1.0.0-beta.1\n`,
+    });
+    // On Linux `sh` is often dash, which skips the EXIT trap on a signal that
+    // has no trap of its own.
+    const shell = existsSync('/bin/dash') ? '/bin/dash' : 'sh';
+    const child = spawn(
+      shell,
+      [installer, '--archive', archive, '--sha256', sha256(archive)],
+      {
+        stdio: 'ignore',
+        env: { PATH: process.env.PATH, HOME: home, TMPDIR: root },
+      },
+    );
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), 10_000);
+    child.kill(signal);
+    expect(await exited).toBe(code);
+    expect(installed()).toEqual([undefined, undefined]);
+  });
+
+  it('does not take the owner of the files from the archive', () => {
+    const bin = path.join(root, 'bin');
+    const log = path.join(root, 'tar.log');
+    const tar = execFileSync('sh', ['-c', 'command -v tar'], {
+      encoding: 'utf8',
+    }).trim();
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, 'tar'),
+      `#!/bin/sh\necho "$1" >> '${log}'\nexec '${tar}' "$@"\n`,
+      { mode: 0o755 },
+    );
+    const archive = pack('1.0.0-beta.1');
+    const result = run(['--archive', archive, '--sha256', sha256(archive)], {
+      PATH: `${bin}:${process.env.PATH}`,
+    });
+    expect(result.status).toBe(0);
+    expect(readFileSync(log, 'utf8')).toMatch(/^-xzof$/m);
   });
 
   it('leaves a directory it did not create and a running installation alone', () => {

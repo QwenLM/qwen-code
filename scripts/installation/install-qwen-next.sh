@@ -166,6 +166,7 @@ cleanup() {
     exit "${status}"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -216,7 +217,8 @@ if [ "${rollback}" -eq 1 ]; then
         fail "the previous version does not run; nothing was changed"
 else
     mkdir "${incoming}"
-    tar -xzf "${archive}" -C "${incoming}" || fail "cannot extract ${archive}"
+    # -o: as root, tar would give the files to the user id of the build machine.
+    tar -xzof "${archive}" -C "${incoming}" || fail "cannot extract ${archive}"
     check_version "${incoming}/qwen" "${expected_version}" ||
         fail "the new version does not run; nothing was changed"
 fi
@@ -224,7 +226,7 @@ expected_version="${version}"
 
 # The installed version moves to `previous` before the new one takes its place,
 # so after a crash in between, --rollback brings it back.
-trap '' INT TERM
+trap '' HUP INT TERM
 restore() {
     keep_stage=1
     if [ -n "${activated}" ]; then
@@ -242,7 +244,8 @@ restore() {
 
 had_current=""
 activated=""
-if [ -d "${dir}/previous" ]; then
+# Without an installed version, an install leaves the one before it in place.
+if [ -d "${dir}/previous" ] && { [ "${rollback}" -eq 1 ] || [ -d "${dir}/current" ]; }; then
     mv "${dir}/previous" "${stage}/previous" || fail "cannot move ${dir}/previous"
 fi
 if [ -d "${dir}/current" ]; then
