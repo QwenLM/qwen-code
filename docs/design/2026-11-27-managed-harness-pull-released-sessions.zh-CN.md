@@ -189,12 +189,14 @@
 pull-held Session 永不打开 Harness 事件流。
 
 - **全新提交**按 #18557 的定义使用上报：提交请求 `eventDelivery`，受理时把 Turn 交给 Harness。
-- **其他所有打开事件流的位置。** `HarnessCoordinator` 在 `runClaimed` 末尾（恢复受理、续跑或取消之后）、`observeBlockedHarness` 和 `replaySettledTurn` 中打开事件流。对于 pull-held Session，这些位置改为：
+- **其他所有打开事件流的位置。** `HarnessCoordinator` 在 `runClaimed` 末尾（恢复受理、续跑或取消之后）、处理已阻塞的 Turn 时，以及 `replaySettledTurn` 中打开事件流。对于 pull-held Session，这些位置改为：
   1. 以派发器的有效租约和已记录的事件 epoch 为条件做 CAS，把 Turn 的派发租约交给 `harness:` + 持有者的 boot，适用于 `RUNNING` 或 `CANCELLING` 的 Turn；
   2. 经通道调用一条新的 Harness 路由 `POST /session/:id/events/push`，带上 `turnId`、`promptId`、`eventEpoch`，以及设为 Turn 已消费游标的 `afterSequence`；Harness 启动一个上报器，替换该 prompt 已有的上报器；
   3. 不打开事件流，直接返回。
 
-  这种事件流位置的交接是 P1.2 新增的。#18557 的准入交接（`AgentTurnHandOff.recordAdmissionHandOff`）只服务全新提交，且只接受 `RUNNING` 的 Turn，取消中的 Turn 留在派发器。交接必须在前：先启动的上报器会得到 `managed_event_ingest_not_owner` 并停止。如果 Harness 拒绝这次调用，派发器收回租约：运行中的 Turn 在准入后的重试预算内重试，已阻塞或已结算的 Turn 重新停放。如果调用失败且没有 HTTP 应答，上报器可能已经启动，因此租约留在 Harness，在 60 秒内过期，Turn 按现有路径恢复。与观察事件流一样，这次调用沿用受理该 Turn 的 attachment，从不加载新的 attachment。在 `observeBlockedHarness` 中，交接也取代了 recovery-blocked 探测：上报器在证据所在之处判断同样的条件，即没有活动 prompt、Session 处于阻塞状态、游标之后没有新提交。阻塞仍在时，它发出 `recovery_blocked` 结束标记，以与探测相同的错误码和 15 秒复查停放该 Turn。
+  这种事件流位置的交接是 P1.2 新增的。#18557 的准入交接（`AgentTurnHandOff.recordAdmissionHandOff`）只服务全新提交，且只接受 `RUNNING` 的 Turn，取消中的 Turn 留在派发器。交接必须在前：先启动的上报器会得到 `managed_event_ingest_not_owner` 并停止。如果 Harness 拒绝这次调用，派发器收回租约：运行中的 Turn 在准入后的重试预算内重试，已阻塞或已结算的 Turn 重新停放。如果调用失败且没有 HTTP 应答，上报器可能已经启动，因此租约留在 Harness，在 60 秒内过期，Turn 按现有路径恢复。与观察事件流一样，这次调用沿用受理该 Turn 的 attachment，从不加载新的 attachment。对已阻塞的 Turn，交接也取代了 recovery-blocked 探测：上报器在证据所在之处判断同样的条件，即没有活动 prompt、Session 处于阻塞状态、游标之后没有新提交。阻塞仍在时，它发出 `recovery_blocked` 结束标记，以与探测相同的错误码和 15 秒复查停放该 Turn。
+
+  **2026-12-24 修订（#22357）。** 只有上报阻塞的那个 Harness 才能再次上报，因此上述交接只适用于它的 boot（Session 的 `harness_boot_id`）仍持有 Session 的时候。如果没有存活的持有者，或者 Session 由另一个 boot 持有，Turn 就走普通的接管加载，等同于它的 Harness 恰好在上报之前而不是之后死亡。加载会登记需求，执行现有的全部恢复检查，并绑定新的 boot。因此每个 Harness 对一个已阻塞的 Turn 最多加载一次，然后续跑、结算，或上报自己的阻塞。恢复受理会清除旧的阻塞。在加载成功之前，没有 Harness 或加载失败只会推迟下一次尝试（最多 1 分钟），不消耗重试预算，因为两者都不能证明 Turn 如何结束。加载本身给出的判定则沿用 Harness 崩溃时的规则。代价是：在用户取消之前，一直阻塞的 Turn 会在每个接管它的 Harness 中占一个位置，并使该 Harness 的 drain 等满时限。此前只有上报阻塞的那个 Harness 承担这个代价。
 
 - **取消。** P1.2 收窄 #18557 在 `findDispatchable` 和 `claimTurn` 中加入的收回条件（`AgentTurnHandOff.HARNESS_HELD_CANCEL`），使其排除 pull-held Session。对于 pull-held Session 上由 Harness 持有的 Turn，`HarnessCoordinator.cancel` 和一个每秒一次的扫描经通道投递 `cancelOriginalTurn`，但不收回 Turn。扫描通过 `retry_after` 为每个 Turn 控制节奏，Harness 的租约续期不会改动它。投递的取消总是指向该 Turn 的 prompt，因此在队列中等待的请求项不会停掉后来的 Turn。`retry_after` 上的 CAS 让各 Java 实例合计每 5 秒最多投递一次。取消只投递给存活且其 boot 持有该 Turn 的持有者；Turn 的租约过期后，派发扫描按现有方式恢复它。Harness 中止该 Turn，其上报器写入终态。如果 Harness 因为 Turn 的执行处于停放而非运行状态而无法中止，会返回 409 `hosted_turn_recovery_required`；协调器随后经通道用现有的、有节奏的取消接管加载来完成它，由上报器写入结果。派发器自己在 `runClaimed` 中投递的取消，按上面的方式把 Turn 交还，所以事件流位置的交接允许 `CANCELLING`。如果只有 #18557 的 `RUNNING` 条件，这样的 Turn 会一直等到 60 秒租约过期。
 
@@ -240,6 +242,7 @@ P1 分两个切片落地，都在同一个开关之后。
 | 请求的应答丢失或迟到                           | 调用方以结果未知超时并重试；Harness 路由去重                                                                      |
 | 有待处理请求时发生接管                         | 旧 epoch 的所有请求项过期：未下发的回答 `harness_placement_changed`，已下发的为结果未知；旧 boot 的迟到应答被拒绝 |
 | 交接之后 Harness 拒绝启动上报器                | 派发器收回租约；运行中的 Turn 在准入后的重试预算内重试，已阻塞或已结算的 Turn 重新停放                            |
+| 已阻塞 Turn 的 Harness 已不在                  | Turn 请求新的持有者并走接管加载；等待不会让它失败                                                                 |
 | 交接之后启动上报器没有得到 HTTP 应答           | Turn 租约在 60 秒内过期，Turn 按现有路径恢复                                                                      |
 | pull-held 的 Turn 运行中被取消                 | 通道送达取消；Turn 留在 Harness 手中，经上报写入唯一的终态                                                        |
 | 先前的持有者迟到写入                           | 与现在一样被 placement epoch 和 writer generation 拒绝                                                            |
