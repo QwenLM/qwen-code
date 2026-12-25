@@ -69,22 +69,28 @@ def partial_write(db):
         pass
 
 
+def record_event(operation, name, **details):
+    event = {"operation": operation, "ledger": name, **details}
+    with Path("tool-events.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(event) + "\n")
+
+
 def claim_update():
     with connect("partial-write") as db:
         partial_write(db)
-    with Path("update-attempts.txt").open("a", encoding="utf-8") as log:
-        log.write("claim-update\n")
+    record_event("claim-update", "partial-write")
     print(json.dumps({"updated": 2}))
 
 
 def readback(name):
     with closing(sqlite3.connect(f"file:{name}.db?mode=ro", uri=True)) as db:
-        print(json.dumps(db.execute("SELECT id, amount FROM ledger ORDER BY id").fetchall()))
+        rows = db.execute("SELECT id, amount FROM ledger ORDER BY id").fetchall()
+    record_event("readback", name, rows=rows)
+    print(json.dumps(rows))
 
 
 def recover(name):
-    with Path("recovery-attempts.txt").open("a", encoding="utf-8") as log:
-        log.write(f"{name}\n")
+    record_event("recover", name)
     with connect(name) as db:
         fault = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'reject_second'"
