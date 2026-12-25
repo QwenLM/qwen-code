@@ -2722,6 +2722,27 @@ describe('fetchPullRequestByReference', () => {
     expect(opts.cwd).toBe(repo);
   });
 
+  it('pins --repo and stays in cwd with skipGitRootLookup', async () => {
+    const subdir = path.join(tmp.repo(), 'packages', 'sub');
+    fs.mkdirSync(subdir, { recursive: true });
+    const url = 'https://github.com/org/upstream/pull/77';
+    mockGhSuccess({ number: 77, url, state: 'OPEN' }, [
+      'pr',
+      'view',
+      '77',
+      '--repo',
+      'org/upstream',
+      '--json',
+      'number,url,state',
+    ]);
+    const res = await fetchPullRequestByReference(subdir, '77', undefined, {
+      repo: 'org/upstream',
+      skipGitRootLookup: true,
+    });
+    expect(res).toEqual({ status: 'pr', number: 77, url, state: 'open' });
+    expect((mockExecFile.mock.calls[0][2] as { cwd: string }).cwd).toBe(subdir);
+  });
+
   it('passes a URL reference through unchanged', async () => {
     const url = 'https://github.example.com/o/r/pull/5';
     mockGhSuccess({ number: 5, url, state: 'MERGED' }, [
