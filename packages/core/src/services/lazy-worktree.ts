@@ -28,6 +28,7 @@ import {
 import { getQwenIgnoreFileNames } from '../utils/qwenIgnoreParser.js';
 import {
   findLazyWorktreeRoot,
+  isLazyWorktreeSupportedPlatform,
   lazyWorktreePendingPath as pendingPath,
 } from './lazy-worktree-paths.js';
 
@@ -121,7 +122,7 @@ export async function planLazyCheckout(
   root: string,
   base: string,
 ): Promise<LazyPlan | string> {
-  if (process.platform !== 'linux' || !commit.test(base))
+  if (!isLazyWorktreeSupportedPlatform() || !commit.test(base))
     return 'platform-or-base';
   try {
     const gitDir = path.join(root, '.git');

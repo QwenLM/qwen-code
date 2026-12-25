@@ -40,6 +40,11 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 
+const materializeLazyWorktreeMock = vi.hoisted(() => vi.fn());
+vi.mock('@qwen-code/qwen-code-core/services/lazy-worktree.js', () => ({
+  materializeLazyWorktree: materializeLazyWorktreeMock,
+}));
+
 describe('QwenAgent MCP SSE/HTTP support', () => {
   it('publishes a session with Generated UI disabled before pending MCP discovery settles', async () => {
     const { Config } = await vi.importActual<
@@ -745,6 +750,43 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       });
     },
   );
+
+  it('materializes a deferred worktree directory before the first cd into it', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-lazy-cd-')),
+    );
+    const worktree = path.join(root, '.qwen/worktrees/lazy');
+    const target = path.join(worktree, 'src');
+    await fs.mkdir(worktree, { recursive: true });
+    materializeLazyWorktreeMock.mockReset();
+    materializeLazyWorktreeMock.mockImplementation(async () => {
+      await fs.mkdir(target, { recursive: true });
+    });
+    const { agent, agentPromise, sessionId, innerConfig } =
+      await bootRelocatableSession(makeSessionSettings({ mcpServers: {} }));
+    innerConfig.getTargetDir.mockReturnValue(worktree);
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
+          sessionId,
+          path: target,
+          allowedRoots: [root],
+        }),
+      ).resolves.toMatchObject({ newCwd: target });
+      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+      expect(
+        innerConfig.relocateWorkingDirectory,
+      ).toHaveBeenCalledExactlyOnceWith(target, target, {
+        skipProcessChdir: true,
+        skipArtifactMigration: true,
+      });
+    } finally {
+      materializeLazyWorktreeMock.mockReset();
+      mockConnectionState.resolve();
+      await agentPromise;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('refuses to move a Managed session, whose Runtime worker is bound to its directory', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';

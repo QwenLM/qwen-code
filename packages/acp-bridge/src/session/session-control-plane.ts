@@ -17316,6 +17316,9 @@ export function createSessionControlPlane(
         return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
       assertSessionAdmitsSideRequest(entry);
+      assertSessionResetNotPending(sessionId);
+      if (byId.get(sessionId) !== entry)
+        throw new SessionNotFoundError(sessionId);
       if (entry.effectiveCwd !== cwd)
         throw new Error('Session directory changed');
       const executionId = context.shellExecutionId?.trim() || randomUUID();

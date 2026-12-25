@@ -45,6 +45,7 @@ async function createLazyHarness(): Promise<{
   await fsp.writeFile(path.join(workspace, 'AGENTS.md'), 'Use local tools');
   await fsp.mkdir(path.join(workspace, 'src'));
   await fsp.writeFile(path.join(workspace, 'src/a'), 'original');
+  await fsp.writeFile(path.join(workspace, 'src/thing.ts'), 'export {};\n');
   await fsp.writeFile(path.join(workspace, 'README.md'), 'readme');
   git(workspace, 'add', '.');
   git(workspace, 'commit', '-qm', 'initial');
@@ -148,5 +149,23 @@ describe.runIf(process.platform === 'linux')(
         await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
       ).toBe('readme');
     });
+
+    it.each(['./', ''])(
+      'materializes for a lazy worktree glob with prefix %j',
+      async (prefix) => {
+        const h = await createLazyHarness();
+        scratch = h.scratch;
+        const fs = h.factory.forRequest({
+          originatorClientId: 'client',
+          sessionId: 'session',
+          route: 'TEST',
+        });
+        const hits = await fs.glob(`${prefix}${h.worktreeRel}/src/**/*.ts`, {
+          includeIgnored: true,
+        });
+        expect(hits).toContain(path.join(h.worktree, 'src/thing.ts'));
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+      },
+    );
   },
 );

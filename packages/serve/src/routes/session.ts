@@ -57,6 +57,7 @@ import {
   createWorktreeSessionMarkerExclusive,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import { isLazyWorktreeSupportedPlatform } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import {
   SessionIdCaseConflictError,
   SessionStorageEntryError,
@@ -3081,7 +3082,8 @@ export function registerSessionRoutes(
           worktreeRootParsed.isDefault &&
           source.sourceType === 'default' &&
           source.sourceId === undefined &&
-          !runtime.routeFileSystemFactory.sshWorkspace;
+          !runtime.routeFileSystemFactory.sshWorkspace &&
+          isLazyWorktreeSupportedPlatform();
         const canUseStandby =
           !lazy &&
           worktreeStandbyPools !== undefined &&

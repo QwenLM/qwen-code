@@ -1275,7 +1275,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       if (opts.cwd !== undefined) {
         await this.materializeLazyInput(opts.cwd as string);
       }
-      const patternParts = pattern.split(/[\\/]/);
+      const patternParts = pattern
+        .split(/[\\/]+/)
+        .filter((part) => part !== '' && part !== '.');
       if (
         patternParts[0] === '.qwen' &&
         patternParts[1] === 'worktrees' &&

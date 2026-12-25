@@ -40,3 +40,9 @@ export async function isLazyWorktree(cwd: string) {
   const pending = lazyWorktreePendingPath(cwd);
   return pending !== undefined && existsSync(pending);
 }
+
+export function isLazyWorktreeSupportedPlatform(
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'linux';
+}

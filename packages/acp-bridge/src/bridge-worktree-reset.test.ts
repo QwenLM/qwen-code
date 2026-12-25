@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type { InitializeResponse } from '@agentclientprotocol/sdk';
+import { ShellExecutionService } from '@qwen-code/qwen-code-core';
 import {
   makeBridge,
   makeChannel,
@@ -465,6 +466,45 @@ describe('worktree reset session transfer', () => {
           }),
         );
       } finally {
+        await bridge.shutdown();
+      }
+    });
+
+    it('refuses a shell command when worktree handoff starts while materialization waits', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        sessionShellCommandEnabled: true,
+        channelFactory: async () => handle.channel,
+      });
+      const execute = vi
+        .spyOn(ShellExecutionService, 'execute')
+        .mockResolvedValue({
+          pid: 123,
+          result: Promise.resolve({
+            rawOutput: Buffer.from('ok'),
+            output: 'ok',
+            exitCode: 0,
+            signal: null,
+            error: null,
+            aborted: false,
+            pid: 123,
+            executionMethod: 'none',
+          }),
+        });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const context = { clientId: session.clientId };
+        const waiting = bridge.executeShellCommand(
+          session.sessionId,
+          'touch written-after-materialize',
+          undefined,
+          context,
+        );
+        expect(bridge.setSessionResetPending?.(session.sessionId)).toBe(true);
+        await expect(waiting).rejects.toBeInstanceOf(SessionResetPendingError);
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        execute.mockRestore();
         await bridge.shutdown();
       }
     });

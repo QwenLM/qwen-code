@@ -444,6 +444,23 @@ describe('POST /session worktree creation with a standby pool', () => {
     expect(existsSync(path.join(worktreePath, 'dirty.txt'))).toBe(true);
   });
 
+  it('keeps standby claim for a lazy request on an unsupported platform', async () => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const { pools, claimCalls, warmCalls } = makeStubPools();
+      const fixture = makeFixture(pools);
+      const created = await request(fixture.app)
+        .post('/session')
+        .send({ sourceType: 'default', worktree: { lazy: true } });
+      expect(created.status).toBe(200);
+      expect(claimCalls).toHaveLength(1);
+      expect(warmCalls).toEqual([fixture.repoRoot]);
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+    }
+  });
+
   it('bypasses the standby claim for an explicit baseRef', async () => {
     const { pools, claimCalls, warmCalls } = makeStubPools();
     const fixture = makeFixture(pools);
