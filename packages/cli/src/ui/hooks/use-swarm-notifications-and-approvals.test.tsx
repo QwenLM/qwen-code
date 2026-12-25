@@ -21,6 +21,7 @@ import {
   coalesceNotificationInQueue,
   formatSwarmCoordinatorWakeNotification,
   isProtectedNotification,
+  subscribeSwarmCoordinatorWakes,
   type QueuedNotification,
 } from './use-llm-stream-notifications.js';
 import { useSwarmApprovals } from './use-swarm-approvals.js';
@@ -77,6 +78,46 @@ describe('Swarm Coordinator wake notifications', () => {
       ts: 3000,
     });
     expect(coalesceNotificationInQueue(queue, otherSwarm)).toBe(false);
+  });
+
+  it('subscribes coordinator wakes via Config and detaches on unsubscribe', () => {
+    let wakeCb: ((event: Record<string, unknown>) => void) | null = null;
+    const detach = vi.fn();
+    const manager = {
+      onCoordinatorWake: (cb: (event: Record<string, unknown>) => void) => {
+        wakeCb = cb;
+        return detach;
+      },
+    };
+    const config = {
+      getSwarmManager: () => manager,
+      onSwarmManagerChange: vi.fn(),
+    } as unknown as Config;
+    const admitted: QueuedNotification[] = [];
+    const unsubscribe = subscribeSwarmCoordinatorWakes(config, (item) =>
+      admitted.push(item),
+    );
+    expect(config.onSwarmManagerChange).toHaveBeenCalledWith(
+      expect.any(Function),
+    );
+    wakeCb!({
+      swarmId: 'sw-1',
+      sessionId: 'sess-1',
+      latestSeq: 2,
+      unreadCount: 1,
+      fromAgents: ['worker-a'],
+      reason: 'mention',
+      summary: 'Done',
+      ts: 1000,
+    });
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]!.kind).toBe('peer');
+    unsubscribe();
+    expect(detach).toHaveBeenCalled();
+    expect(config.onSwarmManagerChange).toHaveBeenLastCalledWith(
+      null,
+      expect.any(Function),
+    );
   });
 });
 

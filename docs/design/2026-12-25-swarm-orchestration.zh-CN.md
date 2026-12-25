@@ -1,8 +1,8 @@
-# Swarm：基于共享消息板的多会话编排（Phase 1）
+# Swarm：基于共享消息板的多会话编排（Phase 1–3）
 
 [English](2026-12-25-swarm-orchestration.md) | [简体中文](2026-12-25-swarm-orchestration.zh-CN.md)
 
-- **状态：** 提案阶段（Phase 1 设计稿；尚未实现）
+- **状态：** 已实现（Phase 1–3 于 #22438 一并交付，受 `experimental.swarm` 开关门控）
 - **日期：** 2026-12-25
 - **关联跟踪：** Epic #22251 · Phase 1 #22378 · Phase 2 #22379 · Phase 3 #22380
 - **特性开关：** `experimental.swarm`（默认 `false`）
@@ -36,7 +36,7 @@ Phase 1 刻意不另起一套平行的 Agent 执行器或守护进程框架：
 
 ## 3. 范围边界
 
-### 本期包含（Phase 1 — #22378）
+### 本期包含（Phase 1–3 — #22378 / #22379 / #22380）
 
 - 在 CLI 设置 schema 与 `Config` 中新增特性开关 `experimental.swarm`（`swarmEnabled`，默认 `false`），与 `experimental.agentTeam`、`experimental.agentCollaboration` 相互独立。
 - 新增内置 `/swarm` Coordinator 策略 skill（`packages/core/src/skills/bundled/swarm/SKILL.md`）、会话激活钩子、会话中途工具声明热刷新，以及 `/resume` 时自动重挂磁盘活跃 Swarm。
@@ -44,11 +44,11 @@ Phase 1 刻意不另起一套平行的 Agent 执行器或守护进程框架：
 - 5 个原生 Swarm 工具：`swarm`、`post_message`、`read_board`、`swarm_wait`（Coordinator 与 Worker 共用），外加仅 Coordinator 可见的 `swarm_plan` 工具用于结构化更新 `plan.json` —— 仅在 `experimental.swarm` 开启且当前会话激活 Swarm 时暴露。
 - 覆盖 CLI TUI 与 ACP / headless 双模式的按会话隔离 Worker 工具审批转发。
 - 跨 ACP（`qwen/status/session/swarm`）、Daemon（`GET /session/:id/swarm`）、SSE 变更失效通知及 TypeScript SDK（`DaemonClient.sessionSwarm` / `DaemonSessionClient.swarm`）的只读快照与增量同步接口。
+- Web Shell Swarm 面板（`Open Swarm` 入口、`Overview`、`Board`、`Members`、独立于生命周期的页首 `Live / Reconnecting`、成员完整会话抽屉 / `@worker` 直聊）与 CLI `/swarm board` 三栏 TUI —— Phase 2（#22379），基于 §4.7 的只读快照接口构建。
+- Web Shell `Graph` 页签（`Hive` 主题蜂巢图、`Mentions` 定向互动图）与 `#1..#k` 时间轴 `Replay` —— Phase 3（#22380），由 `waitingOn` 与板帖前缀推导。
 
-### 暂不包含（留待 Phase 2 与 Phase 3）
+### 暂不包含
 
-- Web Shell Swarm 面板（`Open Swarm` 入口、`Overview`、`Board`、`Members`、独立于生命周期的页首 `Live / Reconnecting`、成员完整会话抽屉 / `@worker` 直聊）与 CLI `/swarm board` 三栏 TUI —— 跟踪于 Phase 2（#22379）。
-- Web Shell `Graph` 页签（`Hive` 主题蜂巢图、`Mentions` 定向互动图）与 `#1..#k` 时间轴 `Replay` —— 跟踪于 Phase 3（#22380），待 Phase 1–2 真实使用验证后再推进。
 - 跨主机远程异构 Worker（跨机 Claude/Codex 协作继续由 `experimental.agentCollaboration` 承载）。
 - 由 Swarm 运行时自动合并 Git 分支或推送远端。
 
@@ -278,7 +278,7 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 
 ### 4.7 只读快照与增量同步接口
 
-作为 Phase 2 Web Shell 面板与 CLI `/swarm board` 的统一数据契约：
+作为 Web Shell 面板与 CLI `/swarm board` 的统一数据契约：
 
 - **ACP 扩展方法：** `qwen/status/session/swarm`（`SERVE_STATUS_EXT_METHODS.sessionSwarm`）直接读取所属 ACP 会话内存中的 `SwarmManager` 与 `SwarmStore`（包含实时 `activity`、`awaitingApproval` 与 `state`，避免每次工具调用都写盘）。
 - **守护进程路由：** `GET /session/:id/swarm?swarmId=<id>&sinceSeq=<n>&etag=<tag>`
@@ -293,7 +293,7 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 
 1. **在 `experimental.swarm` 下作为 Core 原生多智能体能力独立演进，不强塞进 `agentTeam` 或 `agentCollaboration`：** 同时保证独立 CLI 与 Web Shell 行为一致，又不破坏 `agentCollaboration` 的主聊内联多 CLI 定位和 `agentTeam` 的任务表语义。
 2. **基于 `AgentInteractive` + 根会话 `BackgroundNotification` 实现双向唤醒：** Worker 通过自身 `AsyncMessageQueue` 唤醒，Coordinator 通过现有 CLI/ACP 后台通知队列自动唤醒，且不卡死用户输入框。
-3. **从首日即落盘 Worker 持久化转录本：** 规避纯内存 Worker 一重启就丢上下文、Phase 2 Web Shell/CLI 无法打开真实成员对话的隐患。
+3. **从首日即落盘 Worker 持久化转录本：** 规避纯内存 Worker 一重启就丢上下文、Web Shell 面板/CLI 无法打开真实成员对话的隐患。
 4. **分离 `lastReadSeq` 与 `lastNudgedSeq` 双游标：** “帖子落盘”“唤醒已发出”“模型实际读到”是三件事。双游标既能防止重复唤醒风暴，也能确保延迟送达的未读提及不会被跳过。
 5. **不在 `plan.json` 中把提交等同于验收通过：** 保持 `submissionState` 与 `verificationState` 独立，与多智能体独立验收原则及 #22225 的数据语义保持一致。
 6. **将仅 Coordinator 可见的 `swarm_plan` 与 `swarm` 拆开：** 让 `swarm` 严格聚焦成员生命周期（`add`、`status`、`models`、`model`、`kill`、`title`）、保持扁平参数精简，避免把计划 schema token 注入 Worker 上下文，并为 `plan.json` 提供强类型局部 upsert 能力，替代易出错的直接文件编辑。
@@ -340,4 +340,4 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 - **默认活跃成员上限（已定）：** `8` 名活跃 Worker（不含 Coordinator），与现有 `subagent` 并发上限对齐。
 - **计划更新工具形态（已定）：** 独立且仅 Coordinator 可见的 `swarm_plan` 工具，支持对 `plan.json` 的原子局部 upsert；Worker 侧仍仅保留 4 个核心工具（`swarm`、`post_message`、`read_board`、`swarm_wait`）。
 - **多智能体运行架构（已定）：** 以持久化 `AgentInteractive` Worker + `agent-transcript` 复活 + 根会话 `BackgroundNotification` 唤醒为核心的平级多智能体编排（而非一次性 `AgentHeadless` subagent）。
-- **后续阶段衔接：** Phase 2（#22379）直接基于 §4.7 的只读快照接口交付 Web Shell 面板（`Overview`、`Board <head>`、`Members <count>` 及可点开的成员会话视图）和 CLI `/swarm board`；Phase 3（#22380）在 Phase 1–2 验证通过后，结合 `waitingOn` 与 `#1..#k` 板帖前缀补充 `Graph`（`Hive` / `Mentions`）与 `Replay`。
+- **阶段打包（已定）：** Phase 1–3 于 #22438 一并交付，以保持跨包契约（核心运行时、ACP/daemon/SDK、CLI 看板、Web Shell 面板）同步。Phase 2（#22379）基于 §4.7 的只读快照接口交付 Web Shell 面板（`Overview`、`Board <head>`、`Members <count>` 及可点开的成员会话视图）和 CLI `/swarm board`；Phase 3（#22380）结合 `waitingOn` 与 `#1..#k` 板帖前缀补充 `Graph`（`Hive` / `Mentions`）与 `Replay`。
