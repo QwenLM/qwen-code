@@ -1210,6 +1210,64 @@ describe('usage salvage incremental coverage index', () => {
     expect(bytesRead).toBeLessThanOrEqual(2 * 262_144 + 1024);
   });
 
+  it('aborts the append scan when the merged window count passes the budget', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const recordFor = (start: number, padding: boolean) =>
+      makeRecord({
+        sessionId: 'sess-merged-budget',
+        project: '/p',
+        startTime: base + start,
+        timestamp: base + start + 500,
+        runScoped: true,
+        ...(padding
+          ? {
+              requestExecutionIds: Array.from(
+                { length: 8 },
+                (_, j) => `exec-${start}-${j}-abcdef0123`,
+              ),
+            }
+          : {}),
+      });
+
+    // Warm index at 1,999 of 2,000 windows; the next two disjoint windows
+    // exceed the merged budget. A guard that drops cached.windowCount only
+    // aborts once the appended tail itself reaches 2,000 windows.
+    const warm = Array.from({ length: 1999 }, (_, i) =>
+      recordFor(i * 2000, false),
+    );
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 2000 });
+    await writeFile(
+      usageFile,
+      `${warm.map((r) => JSON.stringify(r)).join('\n')}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, warm[0]!)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const appended = `${Array.from({ length: 2000 }, (_, i) =>
+      JSON.stringify(recordFor(10_000_000 + i * 2000, true)),
+    ).join('\n')}\n`;
+    expect(Buffer.byteLength(appended)).toBeGreaterThan(2 * 262_144);
+    fs.appendFileSync(usageFile, appended, 'utf8');
+
+    const readSyncSpy = vi.spyOn(fs, 'readSync');
+    readSyncSpy.mockClear();
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, warm[0]!)).toBe(
+      true,
+    );
+    const bytesRead = readSyncSpy.mock.calls.reduce((sum, call) => {
+      const length = (call as unknown as unknown[])[3];
+      return sum + (typeof length === 'number' ? length : 0);
+    }, 0);
+    readSyncSpy.mockRestore();
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+    expect(bytesRead).toBeLessThanOrEqual(2 * 262_144 + 1024);
+  });
+
   it('keeps a warm index at the window cap when an append adds no retained windows', async () => {
     const base = Date.parse('2026-12-23T10:00:00Z');
     const windowRecord = (start: number, timestamp: number) =>
