@@ -78,6 +78,14 @@ const NEW_EVENT_BOUNDARY_REASONS = new Set([
 
 const NO_DECISION_KEY = '__no_decision__';
 
+export function isInboxDeliveryBoundary(reason: string | undefined): boolean {
+  return (
+    reason === 'retry' ||
+    reason === 'redirect' ||
+    (reason !== undefined && NEW_EVENT_BOUNDARY_REASONS.has(reason))
+  );
+}
+
 function normalizeAttempts(attempts: number): number {
   if (
     typeof attempts !== 'number' ||
@@ -142,12 +150,7 @@ function resolveRelevantDelivery(
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const entry = history[i];
     if (!entry) continue;
-    if (
-      entry.reason === 'retry' ||
-      entry.reason === 'redirect' ||
-      NEW_EVENT_BOUNDARY_REASONS.has(entry.reason)
-    )
-      return undefined;
+    if (isInboxDeliveryBoundary(entry.reason)) return undefined;
     if (DELIVERY_REASONS.has(entry.reason)) {
       return entry;
     }
@@ -329,7 +332,11 @@ export function classifyInboxCaseOutcome(
   const lastEntry = entries.at(-1);
 
   const unresolvedByDecision = decisionId
-    ? deliveryByDecision
+    ? latestDeliveryByDecision(
+        entries
+          .slice(decisionWindowStart(entries, decisionId))
+          .filter((entry) => matchesDecisionScope(entry, decisionId)),
+      )
     : latestDeliveryByDecision(entries, latestRetryIndex(entries) + 1);
   const unresolvedUnknown = hasUnresolvedReceiptUnknown(unresolvedByDecision);
   const cancelledWithUnresolvedIntent =

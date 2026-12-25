@@ -46,6 +46,7 @@ import {
 } from './inbox-case-wake';
 import { InboxBriefingBar } from './InboxBriefingBar';
 import type { InboxBriefing } from './inbox-briefing';
+import { isInboxDeliveryBoundary } from './inbox-case-outcome';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseOutcomeCard } from './InboxCaseOutcomeCard';
 import { InboxCaseProgress } from './InboxCaseProgress';
@@ -186,7 +187,7 @@ function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
   for (let i = history.length - 1; i >= 0; i--) {
     const reason = history[i]?.reason;
     if (
-      reason === 'retry' ||
+      isInboxDeliveryBoundary(reason) ||
       reason === 'not_delivered' ||
       reason === 'dispatch_failed' ||
       reason === 'receipt' ||
@@ -326,6 +327,8 @@ export function InboxScheduler({
   const activeSelectionRef = useRef<number | null>(null);
   const detailRef = useRef(detail);
   detailRef.current = detail;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const decisionsRef = useRef(decisions);
   decisionsRef.current = decisions;
   const openRef = useRef(open);
@@ -816,7 +819,13 @@ export function InboxScheduler({
     );
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
-      if (signal.aborted || !workspaceVisible) return;
+      if (
+        signal.aborted ||
+        !workspaceVisible ||
+        !viewRef.current?.settings.workspaceIds.includes(workspaceId)
+      ) {
+        return;
+      }
       const current = detailRef.current;
       if (
         !current ||

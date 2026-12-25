@@ -544,6 +544,85 @@ describe('classifyInboxCaseOutcome', () => {
     });
   });
 
+  it('scopes unresolved receipt_unknown checks to the current decision window', () => {
+    const decision = {
+      ...baseDecision,
+      id: 'dec-2',
+      targetSessionId: 'worker-2',
+    };
+    const oldUnknown = [
+      entry('dispatching', 'intent', 20_000, 'dec-1'),
+      entry('awaiting_user', 'receipt_unknown', 30_000, 'dec-1'),
+      entry('pending', 'retry', 40_000, undefined),
+    ];
+
+    const proposedNewDecision = classifyInboxCaseOutcome(
+      makeCase({ state: 'awaiting_user', decision, attempts: 1 }),
+      oldUnknown,
+    );
+    expect(proposedNewDecision).toMatchObject({
+      kind: 'none',
+      isAnomaly: false,
+    });
+
+    const runningAfterRetry = classifyInboxCaseOutcome(
+      makeCase({
+        state: 'running',
+        sessionId: 'worker-2',
+        decision,
+        attempts: 1,
+      }),
+      [
+        ...oldUnknown,
+        entry('dispatching', 'intent', 50_000, 'dec-2'),
+        entry('running', 'receipt', 60_000, 'dec-2'),
+      ],
+    );
+    expect(runningAfterRetry).toMatchObject({
+      kind: 'in_progress',
+      severity: 'info',
+      isAnomaly: false,
+      evidencedSessionId: 'worker-2',
+    });
+
+    const failedNewDecision = classifyInboxCaseOutcome(
+      makeCase({ state: 'awaiting_user', decision, attempts: 1 }),
+      [
+        ...oldUnknown,
+        entry('dispatching', 'intent', 50_000, 'dec-2'),
+        entry('awaiting_user', 'not_delivered', 60_000, 'dec-2'),
+      ],
+    );
+    expect(failedNewDecision).toMatchObject({
+      kind: 'not_delivered',
+      severity: 'error',
+      isAnomaly: true,
+      latestReason: 'not_delivered',
+    });
+
+    const completedNewDecision = classifyInboxCaseOutcome(
+      makeCase({
+        state: 'completed',
+        sessionId: 'worker-2',
+        decision,
+        attempts: 1,
+      }),
+      [
+        ...oldUnknown,
+        entry('dispatching', 'intent', 50_000, 'dec-2'),
+        entry('running', 'receipt', 60_000, 'dec-2'),
+        entry('verifying', 'verify', 70_000, 'dec-2'),
+        entry('completed', 'completed', 80_000, 'dec-2'),
+      ],
+    );
+    expect(completedNewDecision).toMatchObject({
+      kind: 'verified_completed',
+      severity: 'ok',
+      isAnomaly: false,
+      evidencedSessionId: 'worker-2',
+    });
+  });
+
   it('stops previous delivery lookups when a new event clears the old plan', () => {
     const notDelivered = [
       entry('dispatching', 'intent', 20_000),
@@ -651,6 +730,22 @@ describe('classifyInboxCaseOutcome', () => {
       ],
     );
     expect(diagnosedAfterRedirect.evidencedSessionId).toBeUndefined();
+
+    const diagnosedFromOtherDecision = classifyInboxCaseOutcome(
+      makeCase({
+        state: 'awaiting_user',
+        sessionId: 'other-worker',
+        attempts: 1,
+        decision: undefined,
+      }),
+      [
+        entry('dispatching', 'intent', 20_000, 'dec-other'),
+        entry('running', 'receipt', 25_000, 'dec-other'),
+        entry('awaiting_user', 'readonly_diagnosis_ready', 75_000, 'dec-diag'),
+      ],
+    );
+    expect(diagnosedFromOtherDecision.kind).toBe('readonly_diagnosed');
+    expect(diagnosedFromOtherDecision.evidencedSessionId).toBeUndefined();
   });
 
   it('flags repeated attempts >= 2 as anomalies on waiting and in-progress cases but not verified_completed', () => {

@@ -9,6 +9,7 @@ import type {
   DaemonInboxCaseDetail,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { isInboxDeliveryBoundary } from './inbox-case-outcome';
 import styles from './InboxCaseProgress.module.css';
 
 const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -56,8 +57,15 @@ export function InboxCaseProgress({
     if (reason === 'not_delivered') return label('notDelivered');
     return reason;
   }
-  let delivery;
+  let delivery: DaemonInboxCaseDetail['history'][number] | undefined;
   for (const entry of history ?? []) {
+    if (
+      isInboxDeliveryBoundary(entry.reason) &&
+      (!decision || entry.decisionId === decision.id)
+    ) {
+      delivery = undefined;
+      continue;
+    }
     if (
       entry.decisionId === decision?.id &&
       [

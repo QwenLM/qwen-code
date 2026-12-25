@@ -210,6 +210,7 @@ function makeCase(
 describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Reflect.deleteProperty(mockClient, 'inboxLearning');
     window.localStorage.removeItem(PREFERENCE_SIGNALS_STORAGE_KEY);
     mocks.scopedSessions = [];
     mocks.outerConnection.capabilities = {
@@ -1281,6 +1282,199 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     );
     expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
     expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+  });
+
+  it.each(['redirect', 'evidence'] as const)(
+    'clears the unconfirmed retry lock at a %s boundary',
+    async (reason) => {
+      const initial = makeCase(`boundary-${reason}`, {
+        state: 'awaiting_user',
+        decision: undefined,
+        sessionId: 'source-session',
+        title: `Boundary Reset ${reason}`,
+        attempts: 1,
+      });
+      const detail: DaemonInboxCaseDetail = {
+        case: initial,
+        history: [
+          {
+            at: 10_000,
+            state: 'dispatching',
+            reason: 'intent',
+            decisionId: 'dec-old',
+          },
+          { at: 20_000, state: 'awaiting_user', reason },
+        ],
+      };
+      mockClient.listInboxCases.mockImplementation(
+        async ({ state }: { state?: string }) =>
+          state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+      );
+      mockClient.getInboxCase.mockReset();
+      mockClient.decideInboxCase.mockReset();
+      mockClient.getInboxCase.mockResolvedValueOnce(detail);
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Needs my decision' }),
+      );
+      fireEvent.click(
+        await screen.findByRole('button', { name: /Boundary Reset/ }),
+      );
+      const retry = (await screen.findByRole('button', {
+        name: 'Retry',
+      })) as HTMLButtonElement;
+      expect(retry.disabled).toBe(false);
+      expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
+      expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull();
+    },
+  );
+
+  it('revalidates workspace visibility after a settings update during recheck', async () => {
+    mocks.outerConnection.capabilities = {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'beta', cwd: '/repo/beta', trusted: true },
+      ],
+      features: ['session_live_state'],
+    };
+    const initialSettingsView = {
+      revision: 1,
+      settings: {
+        mode: 'assist' as const,
+        workspaceIds: ['alpha', 'beta'],
+        modelServiceId: 'local',
+        instructions: '',
+        session: { archiveDelayMinutes: 30 },
+        limits: {
+          maxModelCallsPerHour: 10,
+          maxSessionsCreatedPerDay: 2,
+          maxConcurrentCases: 2,
+          maxAttemptsPerCase: 2,
+        },
+        knowledge: [],
+        policies: [],
+      },
+      workspaceIds: ['alpha', 'beta'],
+      modelServiceIds: ['local'],
+    };
+    mockClient.getInboxAgentSettings.mockResolvedValue(initialSettingsView);
+    const updatedView = {
+      ...initialSettingsView,
+      revision: 2,
+      settings: { ...initialSettingsView.settings, workspaceIds: ['alpha'] },
+      workspaceIds: ['alpha'],
+    };
+    const initial = makeCase('beta-recheck', {
+      workspaceId: 'beta',
+      state: 'awaiting_user',
+      sessionId: 'source-session',
+      title: 'Beta Recheck Race',
+      attempts: 1,
+    });
+    const decisionId = initial.decision?.id;
+    const initialDetail: DaemonInboxCaseDetail = {
+      case: initial,
+      history: [
+        { at: 10_000, state: 'dispatching', reason: 'intent', decisionId },
+        {
+          at: 20_000,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId,
+        },
+      ],
+    };
+    const failedDetail: DaemonInboxCaseDetail = {
+      case: { ...initial, revision: initial.revision + 1, updatedAt: 130_000 },
+      history: [
+        ...initialDetail.history,
+        {
+          at: 130_000,
+          state: 'awaiting_user',
+          reason: 'dispatch_failed',
+          decisionId,
+        },
+      ],
+    };
+    let resolveRecheck: ((value: DaemonInboxCaseDetail) => void) | undefined;
+    const recheckResponse = new Promise<DaemonInboxCaseDetail>((resolve) => {
+      resolveRecheck = resolve;
+    });
+    const listInboxProposals = vi.fn(async () => ({ items: [] }));
+    const askInboxAgentManager = vi.fn(async () => ({
+      kind: 'proposal' as const,
+      proposal: {
+        id: 'prop-1',
+        settingsRevision: 1,
+        operation: 'patch_mode' as const,
+        summary: 'Scope inbox to alpha',
+        diffPreview: '',
+        expiresAt: Date.now() + 60_000,
+      },
+    }));
+    const applyInboxAgentProposal = vi.fn(async () => ({
+      applied: true as const,
+      settingsView: updatedView,
+    }));
+    Reflect.set(mockClient, 'inboxLearning', {
+      listInboxProposals,
+      askInboxAgentManager,
+      applyInboxAgentProposal,
+    });
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [initial] } : { items: [] },
+    );
+    mockClient.getInboxCase.mockReset();
+    mockClient.decideInboxCase.mockReset();
+    mockClient.getInboxCase
+      .mockResolvedValueOnce(initialDetail)
+      .mockReturnValueOnce(recheckResponse);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Needs my decision' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Beta Recheck Race/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('delivery_uncertain');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Re-check status' }),
+    );
+    await waitFor(() =>
+      expect(mockClient.getInboxCase).toHaveBeenCalledTimes(2),
+    );
+    const input = await screen.findByLabelText('Manage policies and learning');
+    fireEvent.change(input, { target: { value: 'Scope inbox to alpha' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByTestId('inbox-manage-proposal');
+    fireEvent.click(screen.getByTestId('inbox-manage-confirm'));
+    await screen.findByText('Change applied.');
+    expect(applyInboxAgentProposal).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveRecheck?.(failedDetail);
+      await recheckResponse;
+    });
+    expect(
+      screen
+        .getByTestId('inbox-case-outcome-card')
+        .getAttribute('data-outcome-kind'),
+    ).toBe('delivery_uncertain');
+    expect(screen.queryByText('Dispatch failed')).toBeNull();
   });
 
   it.each([

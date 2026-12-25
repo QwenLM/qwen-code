@@ -173,6 +173,28 @@ describe('InboxCaseProgress', () => {
     },
   );
 
+  it('clears prior intent uncertainty at a redirect boundary without a current decision', () => {
+    const history: DaemonInboxCaseDetail['history'] = [
+      {
+        at: 5000,
+        state: 'dispatching',
+        reason: 'intent',
+      },
+      { at: 7000, state: 'pending', reason: 'redirect' },
+    ];
+    const cancelled = { ...item, state: 'cancelled' as const, revision: 7 };
+    const { container, rerender } = render(
+      view({ ...cancelled, decision: undefined }, history),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe('Cancelled');
+    expect(container.textContent).not.toContain('Delivery uncertain');
+    rerender(view({ state: 'awaiting_user', decision: undefined }, history));
+    expect(container.querySelector('strong')?.textContent).toBe(
+      'Needs decision',
+    );
+    expect(container.textContent).not.toContain('Delivery uncertain');
+  });
+
   it('clears uncertain delivery when the same decision records dispatch_failed', () => {
     const awaitingHistory: DaemonInboxCaseDetail['history'] = [
       {

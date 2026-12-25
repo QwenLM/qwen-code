@@ -488,6 +488,46 @@ describe('InboxCaseOutcomeCard', () => {
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
 
+  it('omits Re-check status while keeping Open session when onRecheck is absent', () => {
+    const detail = makeDetail(
+      { state: 'completed', sessionId: 'worker-1', attempts: 1 },
+      [
+        {
+          at: 20_000,
+          state: 'running',
+          reason: 'receipt',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 90_000,
+          state: 'verifying',
+          reason: 'verify',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 135_000,
+          state: 'completed',
+          reason: 'completed',
+          decisionId: baseDecision.id,
+        },
+      ],
+    );
+    const { container } = renderCard({
+      detail,
+      onOpenSession: vi.fn(),
+    });
+    expect(
+      screen
+        .getByTestId('inbox-case-outcome-card')
+        .getAttribute('data-outcome-kind'),
+    ).toBe('verified_completed');
+    expect(
+      Array.from(container.querySelectorAll('button')).map(
+        (button) => button.textContent,
+      ),
+    ).toEqual(['Open session']);
+  });
+
   it('provides complete locale catalogs with zero simplified glyphs in zh-TW and renders across locales', () => {
     const en = outcomeMessages(0);
     const enKeys = Object.keys(en).sort();
