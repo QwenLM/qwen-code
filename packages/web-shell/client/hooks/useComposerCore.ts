@@ -4368,7 +4368,9 @@ export function useComposerCore(
     const continuationReferenceId = continuationDraft?.reference.id;
     const continuationCommand =
       continuationReferenceId &&
-      (isShellMode || text.startsWith('/') || text.startsWith('!')) &&
+      (isShellMode ||
+        text.startsWith('/') ||
+        shellModeInput.startsWithShellBang(text)) &&
       tags.some(({ id }) => id === continuationReferenceId)
         ? {
             text: isShellMode ? `!${text}` : text,
