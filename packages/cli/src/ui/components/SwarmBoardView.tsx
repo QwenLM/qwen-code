@@ -81,6 +81,56 @@ export function filterBoardPosts(
   });
 }
 
+function extractPartsText(parts: readonly unknown[]): string {
+  const chunks: string[] = [];
+  for (const part of parts) {
+    if (typeof part !== 'object' || part === null) continue;
+    const obj = part as Record<string, unknown>;
+    if (typeof obj['text'] === 'string' && obj['text'].trim()) {
+      chunks.push(obj['text'].trim());
+    } else if (
+      typeof obj['functionCall'] === 'object' &&
+      obj['functionCall'] !== null
+    ) {
+      const fc = obj['functionCall'] as Record<string, unknown>;
+      const name = typeof fc['name'] === 'string' ? fc['name'] : 'tool';
+      chunks.push(`[tool_call: ${name}]`);
+    } else if (
+      typeof obj['functionResponse'] === 'object' &&
+      obj['functionResponse'] !== null
+    ) {
+      const fr = obj['functionResponse'] as Record<string, unknown>;
+      const name = typeof fr['name'] === 'string' ? fr['name'] : 'tool';
+      const response = fr['response'] as Record<string, unknown> | undefined;
+      const out =
+        typeof response?.['output'] === 'string'
+          ? response['output'].trim()
+          : '';
+      chunks.push(
+        out ? `[tool_result: ${name}] ${out}` : `[tool_result: ${name}]`,
+      );
+    }
+  }
+  return chunks.join('\n');
+}
+
+function parseTimestampMs(raw: Record<string, unknown>): number | undefined {
+  if (typeof raw['ts'] === 'number' && Number.isFinite(raw['ts'])) {
+    return raw['ts'];
+  }
+  if (
+    typeof raw['timestamp'] === 'number' &&
+    Number.isFinite(raw['timestamp'])
+  ) {
+    return raw['timestamp'];
+  }
+  if (typeof raw['timestamp'] === 'string' && raw['timestamp'].trim()) {
+    const parsed = Date.parse(raw['timestamp']);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return undefined;
+}
+
 export function parseTranscriptLines(raw: string): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
   for (const line of raw.split('\n')) {
@@ -88,32 +138,30 @@ export function parseTranscriptLines(raw: string): TranscriptEntry[] {
     if (!trimmed) continue;
     try {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const msgObj =
+        typeof parsed['message'] === 'object' &&
+        parsed['message'] !== null &&
+        !Array.isArray(parsed['message'])
+          ? (parsed['message'] as Record<string, unknown>)
+          : null;
       const role =
         typeof parsed['role'] === 'string'
           ? parsed['role']
           : typeof parsed['type'] === 'string'
             ? parsed['type']
-            : 'event';
-      const ts =
-        typeof parsed['ts'] === 'number'
-          ? parsed['ts']
-          : typeof parsed['timestamp'] === 'number'
-            ? parsed['timestamp']
-            : undefined;
+            : typeof msgObj?.['role'] === 'string'
+              ? msgObj['role']
+              : 'event';
+      const ts = parseTimestampMs(parsed);
       let text = '';
-      if (typeof parsed['text'] === 'string') {
+      if (msgObj && Array.isArray(msgObj['parts'])) {
+        text = extractPartsText(msgObj['parts']);
+      } else if (typeof parsed['text'] === 'string') {
         text = parsed['text'];
       } else if (typeof parsed['content'] === 'string') {
         text = parsed['content'];
       } else if (Array.isArray(parsed['parts'])) {
-        text = parsed['parts']
-          .map((p) =>
-            typeof p === 'object' && p !== null && 'text' in p
-              ? String((p as { text?: unknown }).text ?? '')
-              : '',
-          )
-          .filter(Boolean)
-          .join('\n');
+        text = extractPartsText(parsed['parts']);
       } else if (typeof parsed['message'] === 'string') {
         text = parsed['message'];
       }

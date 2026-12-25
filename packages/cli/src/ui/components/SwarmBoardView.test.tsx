@@ -120,23 +120,66 @@ describe('SwarmBoardView helpers and rendering', () => {
     ).toEqual([1]);
   });
 
-  it('parses JSONL transcript lines and ignores truncated trailing lines', () => {
+  it('parses ChatRecord and plain JSONL transcript lines and ignores truncated trailing lines', () => {
+    const isoTs = '2026-12-25T15:30:00.000Z';
     const raw = [
-      JSON.stringify({ role: 'user', text: 'Check auth.ts', ts: 1000 }),
       JSON.stringify({
-        role: 'model',
-        parts: [{ text: 'Found race condition' }],
-        ts: 2000,
+        uuid: 'u1',
+        type: 'user',
+        timestamp: isoTs,
+        message: { role: 'user', parts: [{ text: 'Check auth.ts' }] },
       }),
+      JSON.stringify({
+        uuid: 'u2',
+        type: 'assistant',
+        timestamp: '2026-12-25T15:30:05.000Z',
+        message: {
+          role: 'model',
+          parts: [
+            { text: 'Found race condition' },
+            { functionCall: { name: 'edit', args: { file: 'auth.ts' } } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        uuid: 'u3',
+        type: 'tool_result',
+        timestamp: '2026-12-25T15:30:06.000Z',
+        message: {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'edit',
+                response: { output: 'Applied edit' },
+              },
+            },
+          ],
+        },
+      }),
+      JSON.stringify({ role: 'model', text: 'Legacy plain text', ts: 2000 }),
       '{"role":"model","text":"truncated',
     ].join('\n');
 
     const entries = parseTranscriptLines(raw);
-    expect(entries).toHaveLength(2);
-    expect(entries[0]).toMatchObject({ role: 'user', text: 'Check auth.ts' });
+    expect(entries).toHaveLength(4);
+    expect(entries[0]).toEqual({
+      role: 'user',
+      text: 'Check auth.ts',
+      ts: Date.parse(isoTs),
+    });
     expect(entries[1]).toMatchObject({
+      role: 'assistant',
+      text: 'Found race condition\n[tool_call: edit]',
+    });
+    expect(entries[2]).toMatchObject({
+      role: 'tool_result',
+      text: '[tool_result: edit] Applied edit',
+    });
+    expect(entries[3]).toEqual({
       role: 'model',
-      text: 'Found race condition',
+      text: 'Legacy plain text',
+      ts: 2000,
     });
   });
 
