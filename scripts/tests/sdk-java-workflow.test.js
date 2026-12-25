@@ -6618,10 +6618,15 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(verify.env.MYSQL_VALIDATION_MODE).toBe(
       '${{ steps.managed_validation.outputs.mode }}',
     );
-    expect(
-      mysql.steps.find((s) => s.name === 'Build native producer prerequisites')
-        .if,
-    ).toBe(active);
+    for (const stepName of [
+      'Install native producer dependencies',
+      'Download the built tree',
+      'Unpack the built tree',
+    ]) {
+      const step = mysql.steps.find((s) => s.name === stepName);
+      expect(step, stepName).toBeDefined();
+      expect(step.if, stepName).toBe(active);
+    }
     const command = verify.run
       .replace(/\\\n/g, ' ')
       .match(/^\s*mvn .*-Pmysql-integration.*$/m)[0];
