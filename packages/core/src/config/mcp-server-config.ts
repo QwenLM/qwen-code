@@ -39,6 +39,13 @@ export type McpServerUnavailableReason =
   | 'pending_approval';
 
 /**
+ * The name of the server `mcp.serverCommand` starts. Discovery adds it to
+ * the configured servers, so anything that asks which names a session
+ * connects has to count it in as well (#17323).
+ */
+export const MCP_SERVER_COMMAND_NAME = 'mcp';
+
+/**
  * Scopes whose servers are checked-in / shareable and therefore untrusted: they
  * must be approved before the discovery layer connects them. `'system'`
  * (enterprise-enforced) and unset (user/default/CLI/extension) scopes are
