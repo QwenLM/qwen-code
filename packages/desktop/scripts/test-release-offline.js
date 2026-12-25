@@ -76,7 +76,11 @@ export function testOfflineRuntimePreparation(fixture) {
 
   // Networked, the Node stage itself refuses a Node that does not match
   // .nvmrc — the same helper the offline gate calls, at its second site.
+  // The fetch log starts empty: a wrong Node must be refused before the
+  // checksum list is fetched, and the removal below must not erase that
+  // evidence before it is asserted.
   {
+    fs.rmSync(fetchLog, { force: true });
     const networkedNvmrcPath = path.join(directory, '.nvmrc');
     const networkedNvmrcBefore = fs.readFileSync(networkedNvmrcPath, 'utf8');
     fs.writeFileSync(
@@ -93,9 +97,46 @@ export function testOfflineRuntimePreparation(fixture) {
         wrongNodeNetworked.stderr,
         /does not match \.nvmrc major version \d+\. Run the correct Node/,
       );
+      assert.equal(
+        fs.existsSync(fetchLog),
+        false,
+        'a wrong Node must refuse before fetching',
+      );
     } finally {
       fs.writeFileSync(networkedNvmrcPath, networkedNvmrcBefore);
     }
+  }
+
+  // Without npm_execpath the script refuses before anything is built or
+  // staged: no npm call, no .prepare-* directory left behind. The build
+  // stage runs npm, and the staging root is created outside the try whose
+  // finally removes it — the refusal has to sit above both.
+  {
+    const npmLogBeforeNoNpm = fs.readFileSync(npmLog, 'utf8');
+    const noNpmEnv = { ...env };
+    delete noNpmEnv.npm_execpath;
+    delete noNpmEnv.QWEN_DESKTOP_SKIP_BUILD;
+    const noNpm = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: noNpmEnv,
+    });
+    assert.equal(noNpm.status, 1, noNpm.stderr);
+    assert.match(
+      noNpm.stderr,
+      /npm_execpath is unavailable\. Run through npm\./,
+    );
+    assert.equal(
+      fs.readFileSync(npmLog, 'utf8'),
+      npmLogBeforeNoNpm,
+      'a run without npm_execpath must refuse before npm is called',
+    );
+    assert.deepEqual(
+      fs
+        .readdirSync(runtimeDir)
+        .filter((entry) => entry.startsWith('.prepare-')),
+      [],
+      'a run without npm_execpath must not leave a staging directory behind',
+    );
   }
 
   // Offline without an explicitly named cache is refused before anything is
@@ -460,8 +501,9 @@ export function testOfflineRuntimePreparation(fixture) {
   );
   assertNoStagingLeft('a corrupt cache must be refused before any staging');
   // An archive that exists but cannot be read is not a checksum mismatch:
-  // the read error is its own cause, as the gate's comment promises. (File
-  // modes are honoured only where this runs: not on Windows, not as root.)
+  // the gate names the cause (EACCES) instead of handing the entry to a
+  // read. (File modes are honoured only where this runs: not on Windows, not
+  // as root.)
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     fs.chmodSync(cachedArchivePath, 0o000);
     try {
@@ -531,6 +573,77 @@ export function testOfflineRuntimePreparation(fixture) {
     /is missing/,
     'a cache path through a regular file must not be reported as missing',
   );
+  // Present is not usable: a directory, or a mode-000 file, where the
+  // checksum list or the archive belongs is refused in the gate's own words
+  // — not by a raw EISDIR/EACCES from a read further down. (Modes only where
+  // they count: not on Windows, not as root.)
+  const replaceWithDirectory = (entryPath) => {
+    fs.rmSync(entryPath, { force: true });
+    fs.mkdirSync(entryPath);
+  };
+  const offlineListPath = path.join(cacheDir, 'SHASUMS256.txt');
+  replaceWithDirectory(offlineListPath);
+  const offlineDirectoryList = spawnSync(
+    process.execPath,
+    [testScript],
+    offlineArgs(),
+  );
+  assert.equal(offlineDirectoryList.status, 1, offlineDirectoryList.stderr);
+  assert.match(
+    offlineDirectoryList.stderr,
+    /cache entry .*SHASUMS256\.txt cannot be inspected: not a regular file/,
+  );
+  assert.doesNotMatch(
+    offlineDirectoryList.stderr,
+    /EISDIR/,
+    'a directory in place of the list must be refused by the gate, not by a read',
+  );
+  fs.rmdirSync(offlineListPath);
+  restoreCache();
+  replaceWithDirectory(cachedArchivePath);
+  const offlineDirectoryArchive = spawnSync(
+    process.execPath,
+    [testScript],
+    offlineArgs(),
+  );
+  assert.equal(
+    offlineDirectoryArchive.status,
+    1,
+    offlineDirectoryArchive.stderr,
+  );
+  assert.match(
+    offlineDirectoryArchive.stderr,
+    /cache entry .*cannot be inspected: not a regular file/,
+  );
+  assert.doesNotMatch(offlineDirectoryArchive.stderr, /EISDIR/);
+  fs.rmdirSync(cachedArchivePath);
+  restoreCache();
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(offlineListPath, 0o000);
+    try {
+      const offlineUnreadableList = spawnSync(
+        process.execPath,
+        [testScript],
+        offlineArgs(),
+      );
+      assert.equal(
+        offlineUnreadableList.status,
+        1,
+        offlineUnreadableList.stderr,
+      );
+      assert.match(
+        offlineUnreadableList.stderr,
+        /cache entry .*SHASUMS256\.txt cannot be inspected: EACCES/,
+      );
+      assert.doesNotMatch(
+        offlineUnreadableList.stderr,
+        /is missing/,
+        'an unreadable list must not be reported as missing',
+      );
+    } finally {
+      fs.chmodSync(offlineListPath, 0o644);
+    }
+  }
 
   // Foreign checksum list: the good archive must survive the failure.
   fs.copyFileSync(archivePath, cachedArchivePath);

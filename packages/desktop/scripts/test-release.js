@@ -1812,6 +1812,18 @@ function testRuntimeTargetMappings() {
     buildStage < stagingRootCreation,
     'the build stage must precede the staging root creation',
   );
+  // The npm_execpath refusal has to sit above both as well: the build stage
+  // runs npm, and the staging root is created outside the try whose finally
+  // removes it — below either, a run without npm_execpath leaves a permanent
+  // .prepare-* directory behind.
+  const npmRefusal = positionOf(
+    'npm_execpath is unavailable',
+    'the npm_execpath refusal',
+  );
+  assert.ok(
+    npmRefusal < buildStage && npmRefusal < stagingRootCreation,
+    'the npm_execpath refusal must precede the build stage and the staging root creation',
+  );
   const literal =
     /const NODE_PTY_PREBUILD_PACKAGE = new Map\(\[([\s\S]*?)\]\);/.exec(
       prepareRuntime,
@@ -2459,12 +2471,24 @@ globalThis.fetch = async (url) => {
   assert.match(cacheHitWritesList.stdout, /Using cached Node\.js runtime/);
   assert.equal(fs.readFileSync(cachedListPath, 'utf8'), freshList);
   fs.writeFileSync(cachedListPath, `${poisonedHash}  ${archiveName}\n`);
+  // The fetch log starts empty here: the earlier runs downloaded the archive,
+  // and this arm has to show that a stale list does not cost a download.
+  fs.rmSync(fetchLog, { force: true });
   const cacheHitReplacesList = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env,
   });
   assert.equal(cacheHitReplacesList.status, 0, cacheHitReplacesList.stderr);
   assert.equal(fs.readFileSync(cachedListPath, 'utf8'), freshList);
+  // …by reusing the cached runtime, not by deleting and re-downloading it:
+  // exit status and final list alone hold after a download as well.
+  assert.match(cacheHitReplacesList.stdout, /Using cached Node\.js runtime/);
+  assert.equal(
+    fs.existsSync(fetchLog) &&
+      fs.readFileSync(fetchLog, 'utf8').includes(archiveName),
+    false,
+    'a stale cached list must not cost a download of the archive',
+  );
 
   // A foreign list in a NETWORKED run aborts before the download as well,
   // and costs neither the good cached archive nor the cached list: without

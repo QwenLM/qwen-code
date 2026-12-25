@@ -479,24 +479,43 @@ function assertNodeMatchesNvmrc() {
 
 // "Missing" means ENOENT — nothing else. Every other stat failure on a cache
 // entry (a directory the build user cannot traverse, a path through a regular
-// file, a link loop) is reported with its own code: the instruction to
+// file, a link loop) is reported with its cause: the instruction to
 // repopulate the cache would send the user after a cache that may be present
 // and correct.
+function uninspectableCacheEntryError(entryPath, cause) {
+  return (
+    `QWEN_DESKTOP_OFFLINE=1 and the cache entry ${entryPath} cannot be ` +
+    `inspected: ${cause}. Make it readable to this user (or point ` +
+    'QWEN_DESKTOP_NODE_CACHE_DIR at a readable cache) before building ' +
+    'offline.'
+  );
+}
+
+// Present is not the same as usable: a directory, a FIFO or a file this user
+// cannot read passes a bare stat and then fails inside readFileSync with a
+// raw EISDIR/EACCES — a FIFO blocks the gate. Regular and readable, as the
+// PTY-tarball gate requires of its entries.
 function offlineCacheEntryIsMissing(entryPath) {
+  let entryStat;
   try {
-    fs.statSync(entryPath);
-    return false;
+    entryStat = fs.statSync(entryPath);
   } catch (error) {
     if (error.code === 'ENOENT') {
       return true;
     }
+    throw new Error(uninspectableCacheEntryError(entryPath, error.code));
+  }
+  if (!entryStat.isFile()) {
     throw new Error(
-      `QWEN_DESKTOP_OFFLINE=1 and the cache entry ${entryPath} cannot be ` +
-        `inspected: ${error.code}. Make it readable to this user (or point ` +
-        'QWEN_DESKTOP_NODE_CACHE_DIR at a readable cache) before building ' +
-        'offline.',
+      uninspectableCacheEntryError(entryPath, 'not a regular file'),
     );
   }
+  try {
+    fs.accessSync(entryPath, fs.constants.R_OK);
+  } catch (error) {
+    throw new Error(uninspectableCacheEntryError(entryPath, error.code));
+  }
+  return false;
 }
 
 // The offline cache preconditions of the Node stage. The gate runs this
