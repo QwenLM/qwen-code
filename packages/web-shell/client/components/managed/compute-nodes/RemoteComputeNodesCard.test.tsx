@@ -612,7 +612,30 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(
       request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
     ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com?'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
     await act(async () => setInputValue(server, 'https://gw.example.com'));
+    await act(async () => setInputValue(server, 'https://gw.example.com/a\tx'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com'));
+    await act(async () => setInputValue(input, '/srv/bad\tpath'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(input, '/srv/requested'));
     vi.useFakeTimers();
     await act(async () =>
       findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
@@ -691,6 +714,117 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(
       portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
     ).toBeNull();
+  });
+
+  it('keeps polling after local expiry while the gateway still reports pending', async () => {
+    vi.useFakeTimers();
+    let checks = 0;
+    const request = async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'pair-skew',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      if (path.endsWith('/pairings/pair-skew/node')) {
+        checks++;
+        if (checks <= 2) return jsonResponse({ node: null });
+        return jsonResponse({
+          node: makeNode({
+            nodeId: 'new-skew',
+            online: true,
+            onlineState: 'ONLINE',
+            allowedRoots: ['/srv/new'],
+          }),
+        });
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+    await startEnrollment(request);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(portalRoot.textContent).toContain('Expired');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+  });
+
+  it('keeps the workspace binding dialog open while creation is in flight', async () => {
+    let resolveCreate!: (response: Response) => void;
+    const createResponse = new Promise<Response>((resolve) => {
+      resolveCreate = resolve;
+    });
+    const onOpenChange = vi.fn();
+    const onWorkspaceCreated = vi.fn();
+    const client = createWorkerGatewayClient({
+      request: async (path: string, init?: RequestInit) => {
+        if (path.endsWith('/probe-directory')) {
+          return jsonResponse({
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+            canonicalPath: '/srv/repos',
+          });
+        }
+        if (path.endsWith('/workspaces') && init?.method === 'POST') {
+          return createResponse;
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    await renderWithShell(
+      <WorkerWorkspaceBindDialog
+        open
+        onOpenChange={onOpenChange}
+        node={makeNode()}
+        client={client}
+        onWorkspaceCreated={onWorkspaceCreated}
+        fromWizard
+      />,
+    );
+    const dialog = portalRoot.querySelector(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    await act(async () => {
+      findButtonByText(dialog, 'Probe directory')!.click();
+    });
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(
+        false,
+      );
+    });
+    await act(async () => {
+      findButtonByText(dialog, 'Create workspace')!.click();
+    });
+    const closeButton = dialog.querySelector<HTMLButtonElement>(
+      '[data-slot="dialog-close"]',
+    )!;
+    await act(async () => closeButton.click());
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(
+      portalRoot.querySelector('[data-testid="worker-workspace-bind-dialog"]'),
+    ).not.toBeNull();
+    await act(async () => {
+      resolveCreate(
+        jsonResponse({
+          workspaceId: 'ws-busy',
+          nodeId: 'node-alpha',
+          canonicalRoot: '/srv/repos',
+          virtualMountRoot: '/mnt/ws-busy',
+          aliasPath: '/mnt/ws-busy',
+          displayName: 'repo',
+          isolationClass: 'session',
+        }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(onWorkspaceCreated).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('stops waiting when the registered worker is revoked', async () => {

@@ -5,7 +5,7 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
@@ -40,14 +40,26 @@ import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 const PAIRING_STATUS_POLL_INTERVAL_MS = 2_500;
 const PAIRING_STATUS_REQUEST_TIMEOUT_MS = 10_000;
 
+function hasControlCharacters(value: string) {
+  return Array.from(value).some((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  });
+}
+
 function validGateway(value: string) {
+  if (
+    hasControlCharacters(value) ||
+    value.includes('?') ||
+    value.includes('#')
+  ) {
+    return false;
+  }
   try {
     const url = new URL(value);
     return (
       !url.username &&
       !url.password &&
-      !url.search &&
-      !url.hash &&
       (url.protocol === 'https:' ||
         (url.protocol === 'http:' &&
           ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
@@ -55,6 +67,11 @@ function validGateway(value: string) {
   } catch {
     return false;
   }
+}
+
+function validRootPath(value: string) {
+  if (hasControlCharacters(value)) return false;
+  return /^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/])[^\r\n]+$/i.test(value);
 }
 
 export interface WorkerPairingDialogProps {
@@ -98,6 +115,7 @@ export const WorkerPairingDialog = React.forwardRef<
   const [enrollError, setEnrollError] = useState<string | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const resultRef = useRef<HTMLDivElement>(null);
   const [tokenCopied, flashTokenCopied] = useCopiedFlash();
   const [cmdCopied, flashCmdCopied] = useCopiedFlash();
   const enrollmentExpired =
@@ -106,6 +124,10 @@ export const WorkerPairingDialog = React.forwardRef<
   const canRetry =
     lookupError === 'transient' ||
     (lookupError === 'unsupported' && (!enrollmentExpired || registered));
+
+  useEffect(() => {
+    if (open && enrollment) resultRef.current?.focus();
+  }, [open, enrollment]);
 
   useEffect(() => {
     if (!open) return;
@@ -152,7 +174,7 @@ export const WorkerPairingDialog = React.forwardRef<
           timeoutPromise,
           abortedPromise,
         ]);
-        if (signal.aborted || (!node && enrollmentExpired)) return;
+        if (signal.aborted) return;
         if (
           node?.online &&
           node.status === 'ACTIVE' &&
@@ -247,10 +269,7 @@ export const WorkerPairingDialog = React.forwardRef<
     event: React.FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
-    if (
-      !validGateway(server.trim()) ||
-      !/^(?:\/|[a-z]:[\\/])[^\r\n]+$/i.test(root.trim())
-    ) {
+    if (!validGateway(server.trim()) || !validRootPath(root.trim())) {
       setEnrollError(copy.invalidSettings);
       return;
     }
@@ -271,6 +290,7 @@ export const WorkerPairingDialog = React.forwardRef<
     }
   };
 
+  const invalidSettings = enrollError === copy.invalidSettings;
   const enrollCommand =
     enrollment && !enrollmentExpired && !registered
       ? buildWorkerEnrollCommand(
@@ -443,6 +463,10 @@ export const WorkerPairingDialog = React.forwardRef<
                       value={root}
                       onChange={(event) => setRoot(event.target.value)}
                       placeholder={copy.workspacePathPlaceholder}
+                      aria-invalid={invalidSettings || undefined}
+                      aria-describedby={
+                        invalidSettings ? 'worker-enrollment-error' : undefined
+                      }
                     />
                   </div>
                   <div className="space-y-1">
@@ -456,7 +480,12 @@ export const WorkerPairingDialog = React.forwardRef<
                       value={server}
                       onChange={(event) => setServer(event.target.value)}
                       placeholder="https://gateway.example.com"
-                      aria-describedby="worker-server-hint"
+                      aria-invalid={invalidSettings || undefined}
+                      aria-describedby={
+                        invalidSettings
+                          ? 'worker-server-hint worker-enrollment-error'
+                          : 'worker-server-hint'
+                      }
                     />
                     <p
                       id="worker-server-hint"
@@ -477,6 +506,7 @@ export const WorkerPairingDialog = React.forwardRef<
                 </Button>
                 {enrollError && (
                   <p
+                    id="worker-enrollment-error"
                     role="alert"
                     className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
                   >
@@ -488,6 +518,8 @@ export const WorkerPairingDialog = React.forwardRef<
 
             {enrollment && (
               <div
+                ref={resultRef}
+                tabIndex={-1}
                 data-testid="enrollment-token-result"
                 className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/30 p-3"
               >

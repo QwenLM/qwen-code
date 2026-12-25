@@ -213,8 +213,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         ? 'not_a_directory'
         : 'local_policy_denied');
 
+  const handleOpenChange = (next: boolean) => {
+    if (!next && createBusy) return;
+    onOpenChange(next);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         ref={ref}
         data-testid="worker-workspace-bind-dialog"

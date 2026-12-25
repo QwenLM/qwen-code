@@ -12,7 +12,7 @@ The managed Web Shell pairing dialog produces a command with a placeholder root.
 2. Copy the complete command and run it on the worker. Poll only while waiting. Stop on close, unused token expiry or success. At expiry check once more for a registered worker that may still be connecting. Never store the command in persistent UI state.
 3. Reuse `WorkerWorkspaceBindDialog` for the online node, defaulting to its reported root. Let the user probe and explicitly create the workspace or close without binding.
 
-Names and paths are not unique. The worker gateway reads its existing pairing record by ID, tenant and actor. `GET /v1/personal-workers/pairings/:id/node` returns a nullable public node, not credentials. Check ownership again on the node. Never select a candidate from list order. On older gateways, retain manual refresh and binding.
+Names and paths are not unique. The worker gateway reads its existing pairing record by ID, tenant and actor. `GET /v1/personal-workers/pairings/:id/node` returns a nullable public node, not credentials. A consumed pairing stays queryable while its node is active, even after normal pairing cleanup. Check ownership again on the node. Never select a candidate from list order. On older gateways, retain manual refresh and binding.
 
 ## Acceptance
 

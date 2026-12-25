@@ -601,8 +601,17 @@ export class SqliteGatewayStore implements GatewayStore {
       .prepare(
         `DELETE FROM pairing_sessions
          WHERE pairing_id IN (
-           SELECT pairing_id FROM pairing_sessions
-           WHERE state IN ('CONSUMED', 'DENIED', 'EXPIRED') AND updated_at <= ?
+           SELECT p.pairing_id FROM pairing_sessions AS p
+           LEFT JOIN worker_nodes AS n
+             ON n.tenant_id = p.tenant_id AND n.node_id = p.node_id
+           WHERE p.updated_at <= ?
+             AND (
+               p.state IN ('DENIED', 'EXPIRED')
+               OR (
+                 p.state = 'CONSUMED'
+                 AND (n.status IS NULL OR n.status <> 'ACTIVE')
+               )
+             )
            LIMIT ?
          )`,
       )

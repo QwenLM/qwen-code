@@ -488,7 +488,10 @@ export function buildWorkerEnrollCommand(
     /^[a-zA-Z0-9_./:@-]+$/.test(arg)
       ? arg
       : `'${arg.replaceAll("'", `'"'"'`)}'`;
-  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${quote(root)} --start`;
+  const rootArg = /^(?:[a-z]:[\\/]|\\\\)/i.test(root)
+    ? `"${root.replaceAll('"', '\\"')}"`
+    : quote(root);
+  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${rootArg} --start`;
 }
 
 export function createWorkerGatewayClient(

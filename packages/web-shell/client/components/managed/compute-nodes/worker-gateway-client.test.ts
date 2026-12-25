@@ -324,6 +324,27 @@ describe('worker-gateway-client', () => {
         "/srv/Bob's $repo",
       ),
     ).toContain(`--root '/srv/Bob'"'"'s $repo' --start`);
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        'C:\\Users\\Alice\\My Project',
+      ),
+    ).toContain('--root "C:\\Users\\Alice\\My Project" --start');
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        'C:\\Projects\\R&D',
+      ),
+    ).toContain('--root "C:\\Projects\\R&D" --start');
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        '\\\\server\\share\\repo',
+      ),
+    ).toContain('--root "\\\\server\\share\\repo" --start');
     expect(isCandidateEligible({ nodeId: 'a', score: 0.8 })).toBe(true);
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),

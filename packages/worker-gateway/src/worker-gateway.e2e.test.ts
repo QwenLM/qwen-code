@@ -61,6 +61,44 @@ describe('Worker Gateway E2E', () => {
     });
   });
 
+  it('keeps consumed pairings queryable while the node remains active', async () => {
+    let now = Date.now();
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'prov-secret-1',
+      managementToken: 'mgmt-secret-1',
+      now: () => now,
+      sweepIntervalMs: 0,
+    });
+    activeCleanups.push(() => gateway.close());
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const base = `${gateway.publicUrl}/v1/personal-workers`;
+    const issued = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      { enrollmentToken: issued.json['enrollmentToken'] },
+    );
+    expect(enrolled.status).toBe(200);
+    const url = `${base}/pairings/${issued.json['pairingId']}/node`;
+
+    now += 2 * 60 * 60 * 1000;
+    gateway.workerService.sweepStaleState();
+    const lookup = await fetch(url, { headers });
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toMatchObject({
+      node: { nodeId: enrolled.json['nodeId'], online: false },
+    });
+
+    const revoked = await postJson(
+      `${base}/nodes/${enrolled.json['nodeId']}/revoke`,
+      {},
+      headers,
+    );
+    expect(revoked.status).toBe(200);
+    gateway.workerService.sweepStaleState();
+    expect((await fetch(url, { headers })).status).toBe(404);
+  });
+
   it('supports Device Flow pairing, enrollment tokens, 4409 replacement, and 4401 rotation/revocation eviction', async () => {
     const gateway = await createWorkerGateway({
       dbPath: ':memory:',
