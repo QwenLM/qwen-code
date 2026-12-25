@@ -7,6 +7,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
+
+vi.mock('@qwen-code/qwen-code-core/agents/swarm/types.js', () => ({
+  SwarmEventType: {
+    SWARM_UPDATED: 'swarm_updated',
+    SWARM_APPROVAL_REQUEST: 'swarm_approval_request',
+    SWARM_COORDINATOR_WAKE: 'swarm_coordinator_wake',
+    SWARM_MEMBER_STATE_CHANGE: 'swarm_member_state_change',
+    SWARM_BOARD_MESSAGE: 'swarm_board_message',
+  },
+}));
+
+import {
+  SwarmEventType,
+  type SwarmCoordinatorWakeEvent,
+  type SwarmEventMap,
+} from '@qwen-code/qwen-code-core/agents/swarm/types.js';
 import {
   bindSwarmManagerToSession,
   buildSwarmWakeNotification,
@@ -76,7 +92,7 @@ describe('swarm-session-bridge', () => {
       },
     });
     const finishApprovalToolCall = vi.fn().mockResolvedValue(undefined);
-    const respond = vi.fn();
+    const respond = vi.fn().mockResolvedValue(undefined);
 
     const makeDeps = (sessionId: string) => ({
       sessionId,
@@ -121,7 +137,6 @@ describe('swarm-session-bridge', () => {
           type: 'info',
           title: 'Edit a.ts',
           prompt: 'Allow?',
-          onConfirm: async () => {},
         },
         respond,
         timestamp: 1000,
@@ -146,7 +161,6 @@ describe('swarm-session-bridge', () => {
           type: 'info',
           title: 'Edit a.ts',
           prompt: 'Allow?',
-          onConfirm: async () => {},
         },
         respond,
         timestamp: 1001,
@@ -171,7 +185,7 @@ describe('swarm-session-bridge', () => {
     );
 
     // Channel failure must still respond Cancel so worker never hangs.
-    const respondFail = vi.fn();
+    const respondFail = vi.fn().mockResolvedValue(undefined);
     requestPermissionQueued.mockRejectedValueOnce(new Error('channel closed'));
     await routeSwarmApprovalRequest(
       {
@@ -186,7 +200,6 @@ describe('swarm-session-bridge', () => {
           type: 'info',
           title: 'Edit',
           prompt: 'Allow?',
-          onConfirm: async () => {},
         },
         respond: respondFail,
         timestamp: 1002,
@@ -197,57 +210,29 @@ describe('swarm-session-bridge', () => {
   });
 
   it('binds swarm_updated, swarm_approval_request, and coordinator wake and unbinds cleanly via off()', () => {
-    type FullSwarmEventMap = {
-      swarm_updated: {
-        swarmId: string;
-        sessionId: string;
-        head: number;
-        revision: number;
-        reason:
-          | 'board'
-          | 'member'
-          | 'plan'
-          | 'title'
-          | 'approval'
-          | 'lifecycle';
-        ts: number;
-      };
-      swarm_approval_request: Parameters<
-        Parameters<typeof bindSwarmManagerToSession>[1]['onApprovalRequest']
-      >[0];
-      swarm_coordinator_wake: {
-        swarmId: string;
-        sessionId: string;
-        latestSeq: number;
-        unreadCount: number;
-        fromAgents: string[];
-        reason: 'mention' | 'all' | 'board' | 'stall';
-        summary: string;
-        ts: number;
-      };
-      swarm_board_message: { seq: number };
-    };
     const listeners = new Map<string, Set<(payload: unknown) => void>>();
-    const wakeListeners = new Set<(event: unknown) => void>();
+    const wakeListeners = new Set<(event: SwarmCoordinatorWakeEvent) => void>();
     const concreteManager = {
       getSwarmId: () => 'sw-1',
-      on<E extends keyof FullSwarmEventMap>(
+      on<E extends keyof SwarmEventMap>(
         event: E,
-        fn: (payload: FullSwarmEventMap[E]) => void,
+        fn: (payload: SwarmEventMap[E]) => void,
       ): void {
         const set = listeners.get(event) ?? new Set();
         set.add(fn as (payload: unknown) => void);
         listeners.set(event, set);
       },
-      off<E extends keyof FullSwarmEventMap>(
+      off<E extends keyof SwarmEventMap>(
         event: E,
-        fn: (payload: FullSwarmEventMap[E]) => void,
+        fn: (payload: SwarmEventMap[E]) => void,
       ): void {
         listeners.get(event)?.delete(fn as (payload: unknown) => void);
       },
-      onCoordinatorWake: (cb: (event: unknown) => void) => {
+      onCoordinatorWake: (cb: (event: SwarmCoordinatorWakeEvent) => void) => {
         wakeListeners.add(cb);
-        return () => wakeListeners.delete(cb);
+        return () => {
+          wakeListeners.delete(cb);
+        };
       },
     };
     const manager: SwarmManagerEventSource = concreteManager;
@@ -265,7 +250,7 @@ describe('swarm-session-bridge', () => {
       onCoordinatorWake,
     });
 
-    for (const fn of listeners.get('swarm_updated') ?? []) {
+    for (const fn of listeners.get(SwarmEventType.SWARM_UPDATED) ?? []) {
       fn({
         swarmId: 'sw-1',
         sessionId: 'sess-1',
@@ -300,8 +285,10 @@ describe('swarm-session-bridge', () => {
     expect(onCoordinatorWake).toHaveBeenCalledOnce();
 
     unbind();
-    expect(listeners.get('swarm_updated')?.size ?? 0).toBe(0);
-    expect(listeners.get('swarm_approval_request')?.size ?? 0).toBe(0);
+    expect(listeners.get(SwarmEventType.SWARM_UPDATED)?.size ?? 0).toBe(0);
+    expect(
+      listeners.get(SwarmEventType.SWARM_APPROVAL_REQUEST)?.size ?? 0,
+    ).toBe(0);
     expect(wakeListeners.size).toBe(0);
   });
 });

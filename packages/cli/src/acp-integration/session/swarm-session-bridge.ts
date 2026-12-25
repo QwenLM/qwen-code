@@ -13,10 +13,11 @@ import type {
 } from '@agentclientprotocol/sdk';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core/tools/tools.js';
-import type {
-  SwarmApprovalRequestEvent,
-  SwarmCoordinatorWakeEvent,
-  SwarmUpdateEvent,
+import {
+  SwarmEventType,
+  type SwarmApprovalRequestEvent,
+  type SwarmCoordinatorWakeEvent,
+  type SwarmUpdateEvent,
 } from '@qwen-code/qwen-code-core/agents/swarm/types.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
@@ -35,7 +36,7 @@ export interface SwarmWakeQueueEntry {
   displayText: string;
   modelText: string;
   taskId: string;
-  status: 'completed' | 'failed' | 'killed' | 'running';
+  status: string;
   kind: 'agent' | 'shell' | 'workflow' | 'monitor' | 'video' | 'peer';
   label?: string;
   structured?: {
@@ -45,9 +46,9 @@ export interface SwarmWakeQueueEntry {
 }
 
 export interface SwarmSessionEventMap {
-  swarm_updated: SwarmUpdateEvent;
-  swarm_approval_request: SwarmApprovalRequestEvent;
-  swarm_coordinator_wake: SwarmCoordinatorWakeEvent;
+  [SwarmEventType.SWARM_UPDATED]: SwarmUpdateEvent;
+  [SwarmEventType.SWARM_APPROVAL_REQUEST]: SwarmApprovalRequestEvent;
+  [SwarmEventType.SWARM_COORDINATOR_WAKE]: SwarmCoordinatorWakeEvent;
 }
 
 export type SwarmSessionEventName = keyof SwarmSessionEventMap;
@@ -381,7 +382,7 @@ export function bindSwarmManagerToSession(
 ): () => void {
   const unsubUpdate = subscribeManagerEvent(
     manager,
-    'swarm_updated',
+    SwarmEventType.SWARM_UPDATED,
     (event) => {
       if (handlers.isDisposed()) return;
       handlers.sendSwarmUpdatedNotification({
@@ -395,7 +396,7 @@ export function bindSwarmManagerToSession(
 
   const unsubApproval = subscribeManagerEvent(
     manager,
-    'swarm_approval_request',
+    SwarmEventType.SWARM_APPROVAL_REQUEST,
     (event) => {
       if (handlers.isDisposed()) return;
       handlers.onApprovalRequest(event);
@@ -411,7 +412,7 @@ export function bindSwarmManagerToSession(
   } else {
     unsubWake = subscribeManagerEvent(
       manager,
-      'swarm_coordinator_wake',
+      SwarmEventType.SWARM_COORDINATOR_WAKE,
       (event) => {
         if (handlers.isDisposed()) return;
         handlers.onCoordinatorWake(event);
