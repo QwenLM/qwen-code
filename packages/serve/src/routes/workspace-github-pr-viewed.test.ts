@@ -1191,138 +1191,126 @@ describe('workspace GitHub PR viewed files routes', () => {
     try {
       const configPath = path.join(repoDir, '.git', 'config');
       fs.mkdirSync(path.dirname(configPath), { recursive: true });
-      const config = (name: string, hidden = false) =>
-        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n${hidden ? '[include]\n\tpath = extra.inc\n' : ''}`;
-      const switchToB = () => fs.writeFileSync(configPath, config('b'));
-      const resolver = vi.fn(async () => {
-        const name = /org\/([a-z]+)\.git/.exec(
-          fs.readFileSync(configPath, 'utf8'),
-        )![1]!;
-        return {
-          kind: 'ok' as const,
-          url: `https://github.com/org/${name}/pull/42`,
-          host: 'github.com',
-          number: 42,
-          state: 'open' as const,
-        };
-      });
-      const makeQueryApp = (
-        fetchViewedFiles: ReturnType<typeof vi.fn>,
-        options: {
-          budget?: number;
-          guard?: ReturnType<typeof createWorkspaceGenerationGuard>;
-          resolve?: typeof resolver;
-        } = {},
-      ) =>
-        makeApp({
-          runtimes: [
-            makeRuntime('primary', repoDir, true, {
-              ...(options.guard ? { generationGuard: options.guard } : {}),
-            }),
-          ],
-          fetchViewedFiles: fetchViewedFiles as never,
-          viewedFilesEnrichmentBudgetMs: options.budget,
-          ...(options.resolve
-            ? { deps: { resolvePullRequestUrl: options.resolve } }
-            : {}),
-        }).app;
-      const expectRepositoryChanged = async (app: express.Express) => {
-        const res = await getWorkspaceFiles(app);
-        expect(res.status).toBe(409);
-        expect(res.body.code).toBe('github_repository_changed');
-      };
-      const fileA = singleFileFilesResult('https://github.com/org/a/pull/42');
-      const viewedA = viewedFilesResult(
-        'PR_A',
-        'https://github.com/org/a/pull/42',
-      );
-      const error = {
-        kind: 'error' as const,
-        reason: 'failed' as const,
-        message: 'boom',
-      };
-      const notFound = { ...error, reason: 'not_found' as const };
-      fetchGitHubPullRequestFilesMock.mockReset();
-      fetchGitHubPullRequestFilesMock.mockResolvedValue(fileA);
-      for (const fetchViewedFiles of [
-        vi.fn(async () => {
-          switchToB();
-          return error;
-        }),
-        vi.fn(() => {
-          switchToB();
-          return new Promise(() => {});
-        }),
-      ]) {
-        fs.writeFileSync(configPath, config('a'));
-        await expectRepositoryChanged(
-          makeQueryApp(fetchViewedFiles, { budget: 25 }),
+      const setRepo = (name: string, hidden = false) =>
+        fs.writeFileSync(
+          configPath,
+          `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n${hidden ? '[include]\n\tpath = extra.inc\n' : ''}`,
         );
-      }
-      fs.writeFileSync(configPath, config('a'));
-      fetchGitHubPullRequestFilesMock.mockImplementationOnce(async () => {
-        switchToB();
-        return { kind: 'failed' as const, message: 'boom', gitRoot: repoDir };
-      });
-      await expectRepositoryChanged(makeQueryApp(vi.fn()));
-      fs.writeFileSync(configPath, config('a', true));
-      fetchGitHubPullRequestFilesMock.mockReset();
-      fetchGitHubPullRequestFilesMock.mockResolvedValue(fileA);
-      fetchGitHubPullRequestFilesMock.mockImplementationOnce(async () => {
-        switchToB();
-        return fileA;
-      });
-      await expectRepositoryChanged(
-        makeQueryApp(vi.fn(), { budget: 0, resolve: resolver }),
-      );
-      fs.writeFileSync(configPath, config('a', true));
-      await expectRepositoryChanged(
-        makeQueryApp(
-          vi.fn(async () => {
-            switchToB();
-            return viewedA;
-          }),
-          { resolve: resolver },
-        ),
-      );
+      const url = (repo: string) => `https://github.com/org/${repo}/pull/42`;
+      const resolvedA = {
+        kind: 'ok',
+        url: url('a'),
+        number: 42,
+        state: 'open',
+        host: 'github.com',
+      };
+      const error = {
+        kind: 'error',
+        reason: 'failed',
+        message: 'boom',
+      } as const;
       const failedBase = {
-        kind: 'failed' as const,
+        kind: 'failed',
         message: 'boom',
         gitRoot: repoDir,
+      } as const;
+      const fileA = singleFileFilesResult(url('a'));
+      const read = (
+        resolve = vi.fn(),
+        fetchViewedFiles = vi.fn().mockResolvedValue(error),
+        guard = createWorkspaceGenerationGuard(),
+        budget?: number,
+      ) =>
+        getWorkspaceFiles(
+          makeApp({
+            runtimes: [
+              makeRuntime('primary', repoDir, true, { generationGuard: guard }),
+            ],
+            deps: { resolvePullRequestUrl: resolve },
+            fetchViewedFiles,
+            viewedFilesEnrichmentBudgetMs: budget,
+          }).app,
+        );
+      const changed = {
+        status: 409,
+        body: { code: 'github_repository_changed' },
       };
-      const hiddenApp = (resolve = resolver) =>
-        makeQueryApp(vi.fn(), { resolve });
-      for (const switched of [false, true]) {
-        fs.writeFileSync(configPath, config('a', true));
-        fetchGitHubPullRequestFilesMock.mockReset();
-        fetchGitHubPullRequestFilesMock.mockImplementationOnce(async () => {
-          if (switched) switchToB();
-          return failedBase;
+      const unconfirmed = {
+        status: 502,
+        body: { code: 'github_repository_unconfirmed', retryable: true },
+      };
+      const fetchFiles = fetchGitHubPullRequestFilesMock
+        .mockReset()
+        .mockResolvedValue(fileA);
+      for (const timeout of [false, true]) {
+        setRepo('a');
+        const viewed = vi.fn(async () => {
+          setRepo('b');
+          return timeout ? new Promise<never>(() => {}) : error;
         });
-        if (switched) await expectRepositoryChanged(hiddenApp());
-        else expect((await getWorkspaceFiles(hiddenApp())).status).toBe(502);
+        expect(
+          await read(vi.fn(), viewed, undefined, timeout ? 100 : undefined),
+        ).toMatchObject(changed);
       }
-      fs.writeFileSync(configPath, config('a', true));
-      const notFoundResolver = vi
-        .fn()
-        .mockResolvedValueOnce(await resolver())
-        .mockResolvedValueOnce(notFound);
-      fetchGitHubPullRequestFilesMock.mockReset();
-      fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(failedBase);
-      await expectRepositoryChanged(hiddenApp(notFoundResolver));
-      fs.writeFileSync(configPath, config('a', true));
+      setRepo('a');
+      fetchFiles.mockImplementationOnce(async () => {
+        setRepo('b');
+        return failedBase;
+      });
+      expect(await read()).toMatchObject(changed);
+      setRepo('a', true);
+      const resolvedB = { ...resolvedA, url: url('b') };
+      const startOnA = () => vi.fn().mockResolvedValueOnce(resolvedA);
+      const switchToB = () => startOnA().mockResolvedValue(resolvedB);
+      expect(await read(switchToB(), vi.fn(), undefined, 0)).toMatchObject(
+        changed,
+      );
+      expect(
+        await read(
+          startOnA()
+            .mockResolvedValueOnce(resolvedA)
+            .mockResolvedValue(resolvedB),
+          vi.fn().mockResolvedValue(viewedFilesResult('PR_A', url('a'))),
+        ),
+      ).toMatchObject(changed);
+      fetchFiles.mockResolvedValueOnce(singleFileFilesResult(url('b')));
+      expect(await read(startOnA().mockResolvedValue(error))).toMatchObject(
+        changed,
+      );
+      for (const next of [
+        resolvedA,
+        resolvedB,
+        { ...error, reason: 'not_found' },
+      ]) {
+        fetchFiles.mockResolvedValueOnce(failedBase);
+        const response = await read(startOnA().mockResolvedValue(next));
+        if (next === resolvedA)
+          expect(response.body.code).toBe('github_pr_files_failed');
+        else expect(response).toMatchObject(changed);
+      }
+      for (const resolve of [
+        vi.fn().mockResolvedValue(error),
+        startOnA().mockRejectedValue(new Error('offline')),
+        startOnA().mockResolvedValueOnce(resolvedA).mockResolvedValue(error),
+      ]) {
+        expect(await read(resolve)).toMatchObject(unconfirmed);
+      }
       const guard = createWorkspaceGenerationGuard();
-      fetchGitHubPullRequestFilesMock.mockReset();
-      fetchGitHubPullRequestFilesMock.mockImplementationOnce(async () => {
+      const resolve = vi.fn(async () => {
         guard.close();
+        return resolvedA;
+      });
+      fetchFiles.mockClear();
+      expect((await read(resolve, vi.fn(), guard)).status).toBe(503);
+      expect(fetchFiles).not.toHaveBeenCalled();
+      const midRead = createWorkspaceGenerationGuard();
+      fetchFiles.mockImplementationOnce(async () => {
+        midRead.close();
         return fileA;
       });
-      resolver.mockClear();
-      const closedMidRead = await getWorkspaceFiles(
-        makeQueryApp(vi.fn(), { resolve: resolver, guard }),
-      );
-      expect(closedMidRead.status).toBe(503);
-      expect(resolver).toHaveBeenCalledTimes(1);
+      const preRead = startOnA();
+      expect((await read(preRead, vi.fn(), midRead)).status).toBe(503);
+      expect(preRead).toHaveBeenCalledTimes(1);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }

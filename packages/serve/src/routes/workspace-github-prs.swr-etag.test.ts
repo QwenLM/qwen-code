@@ -598,13 +598,22 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         path.join(worktreeDir, '.git'),
         `gitdir: ${path.join(dir, '.git')}\n`,
       );
+      let name = 'a';
       fetchFilesMock
-        .mockResolvedValueOnce(makeFilesResult('1'))
-        .mockResolvedValueOnce(makeFilesResult('2'));
+        .mockResolvedValueOnce(withPrUrl('a', '1'))
+        .mockResolvedValueOnce(withPrUrl('b', '2'));
       const { app } = mount(worktreeDir, {
+        resolvePullRequestUrl: async () => ({
+          kind: 'ok',
+          url: `https://github.com/org/${name}/pull/42`,
+          host: 'github.com',
+          number: 42,
+          state: 'open',
+        }),
         fetchViewedFiles: unavailableViewedFiles,
       });
       const first = await getFiles(app);
+      name = 'b';
       writeGitConfig(dir, cfg.replace('/a.git', '/b.git'));
       const second = await getFiles(app).set(
         'If-None-Match',

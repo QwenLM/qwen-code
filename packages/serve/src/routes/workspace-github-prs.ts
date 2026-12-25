@@ -48,9 +48,10 @@ import type { SendBridgeError } from '../server/error-response.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  WorkspaceGenerationClosedError,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
   requireTrustedWorkspaceRuntime,
@@ -679,13 +680,16 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     host: string;
     prNodeId: string;
   }
+  type PrFilesLoadResult =
+    | FetchGitHubPullRequestFilesResult
+    | { kind: 'repository_unconfirmed' };
   interface PrFilesInflightEntry {
     rootKey: string;
     runtime: WorkspaceRuntime;
     workspaceCwd: string;
     number: number;
     background: boolean;
-    promise: Promise<FetchGitHubPullRequestFilesResult>;
+    promise: Promise<PrFilesLoadResult>;
   }
   const prFilesCached = new Map<string, CachedPrFilesEntry>();
   const prFilesInflight = new Map<string, PrFilesInflightEntry>();
@@ -1024,60 +1028,63 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       reason: 'repository_changed',
       gitRoot: cwd,
     };
-    const repositoryChangedSinceRead = async (
-      actualUrl: string | undefined,
-    ): Promise<boolean> => {
-      if (repo !== undefined) return false;
-      if (unresolvedScope) {
-        if (
-          !canCommit() ||
-          (actualUrl === undefined && preReadUrl === undefined)
-        ) {
-          return false;
-        }
-        try {
-          const resolved = await resolvePullRequestUrl(cwd, number, {
-            ...(env !== undefined ? { env } : {}),
-          });
-          if (resolved.kind !== 'ok') {
-            return resolved.reason === 'not_found';
-          }
-          return (
-            (actualUrl !== undefined &&
-              !sameGitHubPrUrlTarget(actualUrl, resolved.url, number)) ||
-            (preReadUrl !== undefined &&
-              !sameGitHubPrUrlTarget(preReadUrl, resolved.url, number))
-          );
-        } catch {
-          return false;
-        }
+    const checkRepository = async (
+      actualUrl?: string,
+    ): Promise<PrFilesLoadResult | undefined> => {
+      if (!unresolvedScope) {
+        return (await repositoryScopeStillCurrent(cwd, repoScope, env))
+          ? undefined
+          : repositoryChangedResult;
       }
-      return !(await repositoryScopeStillCurrent(cwd, repoScope, env));
+      if (
+        preReadUrl &&
+        actualUrl &&
+        !sameGitHubPrUrlTarget(preReadUrl, actualUrl, number)
+      ) {
+        return repositoryChangedResult;
+      }
+      if (!canCommit()) throw new WorkspaceGenerationClosedError();
+      // Preserve the distinction between a known switch and a failed lookup.
+      let resolved;
+      try {
+        resolved = await resolvePullRequestUrl(cwd, number, {
+          ...(env !== undefined ? { env } : {}),
+        });
+      } catch {
+        return { kind: 'repository_unconfirmed' };
+      }
+      if (resolved.kind === 'error') {
+        if (preReadUrl && resolved.reason === 'not_found') {
+          return repositoryChangedResult;
+        }
+        if (!preReadUrl && resolved.reason === 'cli_unavailable') {
+          return { kind: 'cli_unavailable' };
+        }
+        return { kind: 'repository_unconfirmed' };
+      }
+      if (!preReadUrl) {
+        preReadUrl = resolved.url;
+        return undefined;
+      }
+      return sameGitHubPrUrlTarget(preReadUrl, resolved.url, number)
+        ? undefined
+        : repositoryChangedResult;
     };
     let rawPromise: Promise<{
-      result: FetchGitHubPullRequestFilesResult;
+      result: PrFilesLoadResult;
       viewedResolution?: ViewedFilesResolution;
     }>;
     try {
       rawPromise = (async () => {
         const startedAt = Date.now();
-        if (unresolvedScope && canCommit()) {
-          try {
-            const resolved = await resolvePullRequestUrl(cwd, number, {
-              ...(env !== undefined ? { env } : {}),
-            });
-            if (resolved.kind === 'ok') preReadUrl = resolved.url;
-          } catch {
-            preReadUrl = undefined;
-          }
+        if (unresolvedScope) {
+          const failure = await checkRepository();
+          if (failure) return { result: failure };
         }
+        if (!canCommit()) throw new WorkspaceGenerationClosedError();
         const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
         if (base.kind !== 'ok') {
-          return {
-            result: (await repositoryChangedSinceRead(undefined))
-              ? repositoryChangedResult
-              : base,
-          };
+          return { result: (await checkRepository()) ?? base };
         }
         const { prUrl: rawPrUrl, ...publicFiles } = base.files;
         const rawTarget = rawPrUrl
@@ -1091,9 +1098,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               number: rawTarget.number,
             }
           : undefined;
-        if (await repositoryChangedSinceRead(rawPrUrl)) {
-          return { result: repositoryChangedResult };
-        }
+        const baseFailure = await checkRepository(rawPrUrl);
+        if (baseFailure) return { result: baseFailure };
         if (publicFiles.viewedStateStatus !== undefined) {
           return {
             result: { kind: 'ok' as const, files: publicFiles },
@@ -1168,9 +1174,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         }
         const viewedUrl =
           viewed?.kind === 'ok' ? viewed.snapshot.url : undefined;
-        if (await repositoryChangedSinceRead(rawPrUrl ?? viewedUrl)) {
-          return { result: repositoryChangedResult };
-        }
+        const viewedFailure = await checkRepository(viewedUrl ?? rawPrUrl);
+        if (viewedFailure) return { result: viewedFailure };
         if (viewed?.kind === 'ok') {
           const merged = mergeGitHubPullRequestViewedFiles(
             publicFiles,
@@ -1278,7 +1283,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     repo: string | undefined,
     repoScope: string | undefined,
     refresh: boolean,
-  ): Promise<FetchGitHubPullRequestFilesResult> => {
+  ): Promise<PrFilesLoadResult> => {
     const rootKey = resolvePrCacheKey(cwd);
     const key = `${cwd}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${number}\u0000${repoScope ?? ''}`;
     const canCommit = (): boolean =>
@@ -1748,6 +1753,15 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               workspaceCwd: runtime.workspaceCwd,
               available: true,
               ...result.files,
+            });
+            return;
+          case 'repository_unconfirmed':
+            res.status(502).json({
+              error:
+                'Could not verify the repository. Reload the pull request and try again.',
+              code: 'github_repository_unconfirmed',
+              status: 502,
+              retryable: true,
             });
             return;
           case 'not_a_repo':

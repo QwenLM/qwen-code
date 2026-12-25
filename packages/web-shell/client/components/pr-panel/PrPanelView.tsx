@@ -158,7 +158,10 @@ export interface PrPanelViewProps {
     before?: string;
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
-  createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  createComment?: (
+    body: string,
+    repo: string,
+  ) => Promise<PrCreateCommentResult>;
   discussionActionsSupported?: boolean;
   replyToReviewThread?: (
     threadId: string,
@@ -621,14 +624,17 @@ export function PrPanelView({
   fetchDiscussionRef.current = fetchDiscussion;
 
   const decision = decisionResponse?.decision;
-  const effectivePrUrl = decision?.url || prUrl;
+  const effectivePrUrl = decision?.url || discussion?.url || prUrl;
+  const target = useMemo(
+    () => parseGitHubPrUrl(effectivePrUrl),
+    [effectivePrUrl],
+  );
+  const commentRepo =
+    repo || (target?.number === prNumber ? target.repoSlug : undefined);
   const discussionIdentityKey = useMemo(() => {
-    const parsed = parseGitHubPrUrl(effectivePrUrl);
-    const repoKey = parsed
-      ? `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase()
-      : (repo ?? '').toLowerCase();
+    const repoKey = (target?.repoSlug ?? repo ?? '').toLowerCase();
     return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
-  }, [effectivePrUrl, prNumber, repo, workspaceCwd]);
+  }, [target, prNumber, repo, workspaceCwd]);
 
   const clearPendingViewedMutations = useCallback(() => {
     pendingViewedMutationsRef.current.clear();
@@ -1172,7 +1178,10 @@ export function PrPanelView({
       } catch (err) {
         if (filesGenRef.current !== gen || !aliveRef.current) return;
         const code = getDaemonErrorCode(err);
-        if (code === 'github_repository_changed') {
+        if (
+          code === 'github_repository_changed' ||
+          code === 'github_repository_unconfirmed'
+        ) {
           handleRepositoryChanged(extractPrActionErrorMessage(err));
           return;
         }
@@ -1564,15 +1573,14 @@ export function PrPanelView({
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
-      if (!canSubmitCommentRef.current) {
+      if (!canSubmitCommentRef.current || !commentRepo) {
         throw new Error(t('prPanel.discussion.composer.failed'));
       }
       const resetSeq = discussionResetSeqRef.current;
       const prKey = activePrKeyRef.current;
-      const result = await createComment(body);
-      if (discussionResetSeqRef.current !== resetSeq) {
-        throw new Error(t('prPanel.discussion.composer.failed'));
-      }
+      const result = await createComment(body, commentRepo);
+      // Acknowledge the original draft without appending to a reset timeline.
+      if (discussionResetSeqRef.current !== resetSeq) return;
       const postedAtSeq = allocateDiscussionActionSeq();
       const appended: PrDiscussionComment = {
         ...result.comment,
@@ -1606,6 +1614,7 @@ export function PrPanelView({
     },
     [
       createComment,
+      commentRepo,
       deliverCommentSuccess,
       discussionResetSeqRef,
       loadDiscussion,
@@ -1833,6 +1842,7 @@ export function PrPanelView({
   }, []);
 
   const canSubmitComment =
+    Boolean(commentRepo) &&
     decisionError === null &&
     (!decisionSupported ||
       (decision !== undefined &&
@@ -2911,7 +2921,16 @@ export function PrPanelView({
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {
-              if (filesState.kind === 'error' && filesState.headMismatch) {
+              if (
+                filesRepositoryChangePausedRef.current &&
+                !decisionSupported &&
+                !(discussionSupported && hasDiscussionFetcher)
+              ) {
+                resumeFilesAfterTargetConfirmed();
+              } else if (
+                filesRepositoryChangePausedRef.current ||
+                (filesState.kind === 'error' && filesState.headMismatch)
+              ) {
                 handleRefreshAll();
               } else {
                 void loadFiles();

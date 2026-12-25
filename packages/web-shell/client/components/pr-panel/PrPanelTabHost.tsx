@@ -110,17 +110,15 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
   );
 
   const createComment = useCallback(
-    (body: string) =>
+    (body: string, repo: string) =>
       createWorkspaceGitHubPrComment(
         client,
         tab.workspaceCwd,
         tab.prNumber,
         { body },
-        {
-          ...(tab.repo ? { repo: tab.repo } : {}),
-        },
+        { repo },
       ),
-    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+    [client, tab.prNumber, tab.workspaceCwd],
   );
 
   const replyToReviewThread = useCallback(
