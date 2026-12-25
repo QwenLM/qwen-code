@@ -181,8 +181,8 @@ export const QWEN_AGENT_MESSAGE_META_KEY = 'qwenAgentMessage';
 
 /**
  * Response `_meta` key on `session/request_permission` cancellations telling
- * the child WHY the bridge resolved a cancel (`timeout` / `agent_cancelled`
- * / `session_closed`). The ACP wire frame itself only carries
+ * the child why the bridge resolved a cancel (`timeout`, `unattended_timeout`,
+ * `agent_cancelled`, or `session_closed`). The ACP wire frame itself only carries
  * `{outcome:'cancelled'}`; the child uses this to avoid persisting a
  * fabricated "canceled by the user" tool result when an unattended restore
  * prompt's permission wait timed out or the session closed.

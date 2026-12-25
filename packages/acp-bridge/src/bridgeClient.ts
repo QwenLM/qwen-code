@@ -157,6 +157,10 @@ import {
   type PermissionMediator,
   type PermissionRequestRecord,
 } from './permission/permission.js';
+import {
+  registerUnattachedPermission,
+  unregisterUnattachedPermission,
+} from './session-permission-timeout.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type {
@@ -758,6 +762,10 @@ export interface BridgeClientSessionEntry {
   attachments: SessionAttachmentStore;
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
+  modelSpawnClientId?: string;
+  personInitiated?: boolean;
+  pendingUnattachedPermissions?: Set<string>;
+  unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   suspendedWorkflowApprovalRefs?: ReadonlyMap<string, ReadonlySet<symbol>>;
   pendingPermissionIds: Set<string>;
   /** Pollable pending human interactions, keyed by permission request id. */
@@ -976,7 +984,8 @@ export class BridgeClient implements Client {
     private readonly mediator: Pick<
       PermissionMediator,
       'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
-    >,
+    > &
+      Partial<Pick<PermissionMediator, 'expireUnattended'>>,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
      * if no client vote arrives. 0 = disabled. Forwarded directly to
@@ -1134,6 +1143,7 @@ export class BridgeClient implements Client {
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
+    private readonly unattachedPermissionTimeoutMs = 0,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1336,10 +1346,20 @@ export class BridgeClient implements Client {
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
-      const resolution = await this.mediator.request(
-        record,
-        this.permissionTimeoutMs,
-      );
+      const promise = this.mediator.request(record, this.permissionTimeoutMs);
+      if (
+        entry.parentSessionId !== undefined &&
+        entry.personInitiated !== true &&
+        this.unattachedPermissionTimeoutMs > 0
+      ) {
+        registerUnattachedPermission(
+          entry,
+          requestId,
+          this.unattachedPermissionTimeoutMs,
+          this.mediator,
+        );
+      }
+      const resolution = await promise;
       if (
         desktopProject &&
         resolution.kind === 'option' &&
@@ -1358,6 +1378,7 @@ export class BridgeClient implements Client {
       }
       return resolutionToAcpResponse(resolution);
     } finally {
+      unregisterUnattachedPermission(entry, requestId);
       entry.pendingPermissionIds.delete(requestId);
       entry.pendingInteractions.delete(requestId);
     }

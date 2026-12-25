@@ -20,6 +20,14 @@ import {
 } from './ask-user-elicitation.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
+export function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
+  return (
+    reason === 'timeout' ||
+    reason === 'unattended_timeout' ||
+    reason === 'session_closed'
+  );
+}
+
 const basicPermissionOptions = [
   {
     optionId: ToolConfirmationOutcome.ProceedOnce,

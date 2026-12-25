@@ -64,6 +64,7 @@ export interface ManagedLocalFrontDoorTuningOptions {
   sessionPromptSettledCloseGraceMs?: number;
   maxSessionsPerChild?: number;
   permissionResponseTimeoutMs?: number;
+  unattachedPermissionTimeoutMs?: number;
   rateLimit?: boolean;
   rateLimitPrompt?: number;
   rateLimitMutation?: number;
@@ -185,6 +186,7 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--idle-acp-reclaim-after-ms',
   '--prompt-deadline-ms',
   '--permission-response-timeout-ms',
+  '--unattached-permission-timeout-ms',
   '--mcp-client-budget',
   '--mcp-budget-mode',
   '--rate-limit',
@@ -899,6 +901,12 @@ export function buildManagedLocalServeOptionsFromArgv(
           permissionResponseTimeoutMs: argv['permission-response-timeout-ms'],
         }
       : {}),
+    ...(argv['unattached-permission-timeout-ms'] !== undefined
+      ? {
+          unattachedPermissionTimeoutMs:
+            argv['unattached-permission-timeout-ms'],
+        }
+      : {}),
     ...(rateLimit ? { rateLimit: true } : {}),
     ...(rateLimitPrompt !== undefined ? { rateLimitPrompt } : {}),
     ...(rateLimitMutation !== undefined ? { rateLimitMutation } : {}),
@@ -967,6 +975,7 @@ const FRONTDOOR_TUNING_KEYS: ReadonlyArray<
   'sessionPromptSettledCloseGraceMs',
   'maxSessionsPerChild',
   'permissionResponseTimeoutMs',
+  'unattachedPermissionTimeoutMs',
   'rateLimitPrompt',
   'rateLimitMutation',
   'rateLimitRead',

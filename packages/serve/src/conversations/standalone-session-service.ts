@@ -218,6 +218,7 @@ export interface CreateStandaloneChildSessionRequest
   promptId: string;
   sourceType?: string;
   sourceId?: string;
+  personInitiated?: boolean;
 }
 
 export interface CreatedStandaloneSession {
@@ -1850,7 +1851,13 @@ export class StandaloneSessionService {
     rawSessionId: string,
     options: RestoreStandaloneSessionOptions = {},
   ): Promise<RestoredStandaloneSession> {
-    return this.restore('resume', rawSessionId, options, 'any', 'any');
+    return this.restore(
+      'resume',
+      rawSessionId,
+      { ...options, backgroundClient: true },
+      'any',
+      'any',
+    );
   }
 
   restoreLegacyForCompatibility(
@@ -3332,7 +3339,7 @@ export class StandaloneSessionService {
   private async restore(
     action: 'load' | 'resume',
     rawSessionId: string,
-    options: RestoreStandaloneSessionOptions,
+    options: RestoreStandaloneSessionOptions & { backgroundClient?: true },
     requiredPersistence: 'any' | 'legacy' = 'any',
     requiredScope: 'top-level' | 'any' = 'top-level',
   ): Promise<RestoredStandaloneSession> {
@@ -3489,6 +3496,7 @@ export class StandaloneSessionService {
             const request: BridgeStandaloneRestoreSessionRequest = {
               sessionId,
               workspaceCwd: runtime.workspaceCwd,
+              ...(options.backgroundClient ? { backgroundClient: true } : {}),
               ...(durable.source.metadata.parentSessionId !== undefined
                 ? {
                     parentSessionId: normalizeSessionIdForLookup(
@@ -3498,6 +3506,9 @@ export class StandaloneSessionService {
                 : {}),
               ...(options.clientId !== undefined
                 ? { clientId: options.clientId }
+                : {}),
+              ...(durable.source.metadata.personInitiated
+                ? { personInitiated: true }
                 : {}),
               ...(action === 'load' && options.historyPageSize !== undefined
                 ? { historyPageSize: options.historyPageSize }
@@ -3955,6 +3966,9 @@ export class StandaloneSessionService {
         workspaceCwd: runtime.workspaceCwd,
         sessionId,
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+        ...('personInitiated' in request && request.personInitiated === true
+          ? { personInitiated: true }
+          : {}),
         ...(request.modelServiceId !== undefined
           ? { modelServiceId: request.modelServiceId }
           : {}),

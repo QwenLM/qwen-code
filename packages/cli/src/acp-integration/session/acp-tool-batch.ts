@@ -473,6 +473,15 @@ export async function runAcpToolBatch(
       // Retain the user's decision before later awaits can race application exit.
       const cancelReason =
         responseMeta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+      if (cancelReason === 'unattended_timeout') {
+        await cancel(
+          state,
+          details,
+          `Approval for tool "${request.name}" timed out.`,
+          'expired',
+        );
+        return;
+      }
       if (
         details.type === 'ask_user_question' &&
         cancelReason === 'session_closed'

@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
+import { validateServePermissionTimeoutOptions } from './permission-timeout-options.js';
 
 const MAX_EVENT_RING_SIZE = 1_000_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -62,6 +63,7 @@ export interface ServeTuningOptions {
   maxDetachedRetainedSessions?: number;
   maxSessionsPerChild?: number;
   permissionResponseTimeoutMs?: number;
+  unattachedPermissionTimeoutMs?: number;
 }
 
 function parsePositiveIntegerEnvValue(raw: string): number {
@@ -365,17 +367,7 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
   // Validate embedded callers too: the bridge treats non-finite / negative
   // values as the disabled sentinel. Out-of-range values are clamped by the
   // bridge.
-  if (options.permissionResponseTimeoutMs !== undefined) {
-    if (
-      !Number.isFinite(options.permissionResponseTimeoutMs) ||
-      !Number.isInteger(options.permissionResponseTimeoutMs) ||
-      options.permissionResponseTimeoutMs < 0
-    ) {
-      throw new TypeError(
-        `Invalid permissionResponseTimeoutMs: ${options.permissionResponseTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = disabled / wait forever).`,
-      );
-    }
-  }
+  validateServePermissionTimeoutOptions(options);
 }
 
 export type WorkspaceConflict =

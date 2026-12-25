@@ -32,6 +32,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { DAEMON_PERMISSION_CANCEL_REASON_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
@@ -420,6 +421,7 @@ export class SubAgentTracker {
             : undefined;
 
         let outcome: ToolConfirmationOutcome;
+        let permissionTimedOut = false;
         let answers: Record<string, string> | undefined;
         if (elicitationResult) {
           outcome = elicitationResult.outcome;
@@ -432,11 +434,21 @@ export class SubAgentTracker {
             offeredPermissionOptions,
             fullConfirmationDetails,
           ));
+          permissionTimedOut =
+            outcome === ToolConfirmationOutcome.Cancel &&
+            output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY] ===
+              'unattended_timeout';
         }
         // Respond to subagent with the outcome
-        await event.respond(outcome, { answers });
+        await event.respond(outcome, {
+          answers,
+          ...(permissionTimedOut
+            ? { cancelMessage: `Approval for tool "${event.name}" timed out.` }
+            : {}),
+        });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
+          !permissionTimedOut &&
           !abortSignal.aborted
         ) {
           this.onPermissionCancel?.();

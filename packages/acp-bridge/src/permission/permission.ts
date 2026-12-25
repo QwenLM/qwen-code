@@ -143,7 +143,11 @@ export type PermissionResolution =
     }
   | {
       readonly kind: 'cancelled';
-      readonly reason: 'timeout' | 'session_closed' | 'agent_cancelled';
+      readonly reason:
+        | 'timeout'
+        | 'unattended_timeout'
+        | 'session_closed'
+        | 'agent_cancelled';
     };
 
 /** The child uses `_meta` to distinguish a timeout from a deliberate cancel. */
@@ -189,6 +193,12 @@ export interface PermissionMediator {
    * shapes the HTTP reply from the returned outcome.
    */
   vote(vote: PermissionVote): PermissionVoteOutcome;
+
+  /**
+   * Expire an unattended permission request (for example on an unattached
+   * sub-session) directly without running policy voter authorization.
+   */
+  expireUnattended(requestId: string, timeoutMs: number): boolean;
 
   /**
    * Drop any pending state for the session — called when the
