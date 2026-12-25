@@ -8,7 +8,10 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { reportInterruptedShells } from './interrupted-shells.js';
+import {
+  collectInterruptedShells,
+  recordInterruptedShellNotice,
+} from './interrupted-shells.js';
 import {
   mockChat,
   mockChatRecordingService as recorder,
@@ -30,6 +33,13 @@ describe('interrupted shell restore', () => {
   afterEach(async () => {
     await rm(temp, { recursive: true, force: true });
   });
+
+  async function reportInterruptedShellsForTest() {
+    for (const notice of await collectInterruptedShells(mockConfig)) {
+      recordInterruptedShellNotice(mockConfig, notice);
+      await session.sendUpdate(notice.update);
+    }
+  }
 
   async function seed(
     id: string,
@@ -77,7 +87,7 @@ describe('interrupted shell restore', () => {
     await seed('bg_aaaa0002', 'cancelled', 'other');
     await seed('bg_aaaa0003', 'running');
     await writeFile(join(dir, 'shell-bg_aaaa0004.status'), '{');
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.readActiveTranscriptChain).not.toHaveBeenCalled();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
@@ -97,7 +107,7 @@ describe('interrupted shell restore', () => {
       prior,
       launchReceipt(id),
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     const payload = recorder.recordBackgroundTaskCompleted.mock.calls[0][0];
     expect(payload).toMatchObject({
       displayText: expect.stringContaining('session close'),
@@ -121,7 +131,7 @@ describe('interrupted shell restore', () => {
       launchReceipt(id),
       { subtype: 'background_task_completed', systemPayload: payload },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
     expect(updates).toHaveBeenCalledTimes(1);
     expect(recorder.recordNotification).not.toHaveBeenCalled();
@@ -134,7 +144,7 @@ describe('interrupted shell restore', () => {
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       launchReceipt('bg_aaaa0002'),
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
     expect(
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask,
@@ -158,7 +168,7 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -199,13 +209,13 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
 
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       launchReceipt('bg_aaaa0002', 'call_qwen_1'),
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
     expect(
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask
@@ -241,7 +251,7 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
     expect(
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask
@@ -254,7 +264,7 @@ describe('interrupted shell restore', () => {
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       launchReceipt('bg_aaaa0001'),
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].displayText,
     ).toContain('daemon shutdown');
@@ -263,7 +273,7 @@ describe('interrupted shell restore', () => {
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       launchReceipt('bg_aaaa0001'),
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].displayText,
     ).toContain('session close');
@@ -315,7 +325,7 @@ describe('interrupted shell restore', () => {
       },
     ];
     recorder.readActiveTranscriptChain.mockResolvedValueOnce(chain);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     const payloads = recorder.recordBackgroundTaskCompleted.mock.calls.map(
       (call) => call[0],
     );
@@ -331,7 +341,7 @@ describe('interrupted shell restore', () => {
         systemPayload: payload,
       })),
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -354,7 +364,7 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
 
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
@@ -385,7 +395,7 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -412,7 +422,7 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -436,11 +446,11 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
     recorder.recordBackgroundTaskCompleted.mockClear();
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -485,7 +495,7 @@ describe('interrupted shell restore', () => {
           },
         },
       ]);
-      await reportInterruptedShells(mockConfig, session);
+      await reportInterruptedShellsForTest();
     }
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
@@ -521,7 +531,7 @@ describe('interrupted shell restore', () => {
       },
     ];
     recorder.readActiveTranscriptChain.mockResolvedValueOnce(activeChain);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     const payload = recorder.recordBackgroundTaskCompleted.mock.calls[0]?.[0];
     expect(payload?.backgroundTask).toMatchObject({
       taskId: 'bg_aaaa0001',
@@ -534,11 +544,11 @@ describe('interrupted shell restore', () => {
       ...activeChain,
       { subtype: 'background_task_completed', systemPayload: payload },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
 
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -571,7 +581,7 @@ describe('interrupted shell restore', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 });

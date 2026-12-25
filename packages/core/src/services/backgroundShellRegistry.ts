@@ -230,6 +230,8 @@ export interface ShellTask extends TaskBase {
   ownerPromptId?: string;
   /** Root delegating agent/call id in the main session that launched the owner. */
   ownerCallId?: string;
+  /** Transcript record uuid of that delegating call's assistant record. */
+  ownerRecordUuid?: string;
 }
 
 /**
@@ -284,6 +286,7 @@ export interface PersistedShellTaskSidecar {
   ownerAgentId?: string;
   ownerPromptId?: string;
   ownerCallId?: string;
+  ownerRecordUuid?: string;
   outputFile: string;
 }
 
@@ -455,6 +458,10 @@ export function readEvictedShellTaskFromDisk(
         : {}),
       ...(typeof parsed['ownerCallId'] === 'string' && parsed['ownerCallId']
         ? { ownerCallId: parsed['ownerCallId'] }
+        : {}),
+      ...(typeof parsed['ownerRecordUuid'] === 'string' &&
+      parsed['ownerRecordUuid']
+        ? { ownerRecordUuid: parsed['ownerRecordUuid'] }
         : {}),
       outputFile,
     };
@@ -741,6 +748,8 @@ export class BackgroundShellRegistry {
       payload['ownerPromptId'] = entry.ownerPromptId;
     if (entry.ownerCallId !== undefined)
       payload['ownerCallId'] = entry.ownerCallId;
+    if (entry.ownerRecordUuid !== undefined)
+      payload['ownerRecordUuid'] = entry.ownerRecordUuid;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();

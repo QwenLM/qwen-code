@@ -4993,7 +4993,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
-    const owner = shellOwnerIdentity(this.config);
+    const owner = await shellOwnerIdentity(this.config);
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5354,7 +5354,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     });
 
     const startTime = Date.now();
-    const owner = shellOwnerIdentity(this.config);
+    const owner = await shellOwnerIdentity(this.config);
     const registration: ShellTaskRegistration = {
       shellId,
       command: processedCommand,

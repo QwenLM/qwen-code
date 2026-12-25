@@ -12,7 +12,6 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { readEvictedShellTaskFromDisk } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { canonicalToolName } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import type { Session } from './Session.js';
 
 const logger = createDebugLogger('ACP_SHELL_RESTORE');
 const SHELL_TOOL_NAME = 'run_shell_command';
@@ -207,6 +206,7 @@ export async function collectInterruptedShells(
     let calledShellIds: Set<string> | undefined;
     let toolCallIsShell: Map<string, boolean> | undefined;
     let calledAgentIds: Map<string, string | undefined> | undefined;
+    let calledAgentRecordUuids: Map<string, string | undefined> | undefined;
     for (const name of statusNames) {
       const id = SHELL_STATUS_PATTERN.exec(name)![1]!;
       if (reported.has(id)) continue;
@@ -221,6 +221,7 @@ export async function collectInterruptedShells(
         calledShellIds = new Set();
         toolCallIsShell = new Map();
         calledAgentIds = new Map();
+        calledAgentRecordUuids = new Map();
         const addReceipt = (taskId: string, callIds: string[]) => {
           const calls = launchReceipts!.get(taskId) ?? new Set<string>();
           for (const callId of callIds) calls.add(callId);
@@ -313,6 +314,9 @@ export async function collectInterruptedShells(
                 callsToolNamed(functionCall, WORKFLOW_TOOL_NAME)
               ) {
                 calledAgentIds.set(callId, promptId);
+                if (typeof record.uuid === 'string') {
+                  calledAgentRecordUuids.set(callId, record.uuid);
+                }
               }
               if (
                 normalizedToolName(functionCall?.name) === TOOL_CALL_TOOL_NAME
@@ -349,7 +353,10 @@ export async function collectInterruptedShells(
         anchored =
           entry.ownerCallId !== undefined &&
           entry.ownerPromptId !== undefined &&
-          calledAgentIds?.get(entry.ownerCallId) === entry.ownerPromptId;
+          calledAgentIds?.get(entry.ownerCallId) === entry.ownerPromptId &&
+          (entry.ownerRecordUuid === undefined ||
+            calledAgentRecordUuids?.get(entry.ownerCallId) ===
+              entry.ownerRecordUuid);
       }
       if (!anchored) continue;
       const reason =
@@ -386,18 +393,4 @@ export async function collectInterruptedShells(
       logger.debug('Could not restore shell interruptions', error);
   }
   return notices;
-}
-
-export async function reportInterruptedShells(
-  config: Config,
-  session: Session,
-): Promise<void> {
-  for (const notice of await collectInterruptedShells(config)) {
-    recordInterruptedShellNotice(config, notice);
-    try {
-      await session.sendUpdate(notice.update);
-    } catch (error) {
-      logger.debug('Could not deliver shell interruption', error);
-    }
-  }
 }

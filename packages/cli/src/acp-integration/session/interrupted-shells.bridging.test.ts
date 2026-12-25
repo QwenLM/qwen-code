@@ -8,7 +8,10 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { reportInterruptedShells } from './interrupted-shells.js';
+import {
+  collectInterruptedShells,
+  recordInterruptedShellNotice,
+} from './interrupted-shells.js';
 import {
   mockChatRecordingService as recorder,
   mockConfig,
@@ -29,6 +32,13 @@ describe('interrupted shell bridging and ownership', () => {
   afterEach(async () => {
     await rm(temp, { recursive: true, force: true });
   });
+
+  async function reportInterruptedShellsForTest() {
+    for (const notice of await collectInterruptedShells(mockConfig)) {
+      recordInterruptedShellNotice(mockConfig, notice);
+      await session.sendUpdate(notice.update);
+    }
+  }
 
   async function seed(
     id: string,
@@ -95,7 +105,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     const reportedIds = recorder.recordBackgroundTaskCompleted.mock.calls.map(
       ([payload]) =>
         (payload as { backgroundTask?: { taskId: string } }).backgroundTask
@@ -142,7 +152,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -187,7 +197,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
 
@@ -211,7 +221,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -263,7 +273,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -337,7 +347,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
 
@@ -375,7 +385,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
 
@@ -414,7 +424,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 
@@ -446,7 +456,7 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
 
@@ -490,7 +500,77 @@ describe('interrupted shell bridging and ownership', () => {
         },
       },
     ]);
-    await reportInterruptedShells(mockConfig, session);
+    await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('ignores a delegated shell from another branch with the same ids', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+      ownerRecordUuid: 'record-old-branch',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'record-new-branch',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShellsForTest();
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('anchors a delegated shell when its delegating record is still active', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+      ownerRecordUuid: 'record-active-branch',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'record-active-branch',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShellsForTest();
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
 });
