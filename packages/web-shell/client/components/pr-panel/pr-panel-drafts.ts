@@ -22,6 +22,17 @@ export interface PrPostedComment {
 export interface PrPanelPendingReplySuccess {
   threadId: string;
   comment: PrReviewThreadComment;
+  postedAtSeq: number;
+}
+
+export interface PrPanelPendingCommentSuccess {
+  comment: PrPostedComment;
+  postedAtSeq: number;
+}
+
+export interface PrPanelPendingResolutionSuccess {
+  thread: PrReviewThreadResolutionResult['thread'];
+  updatedAtSeq: number;
 }
 
 export interface PrPanelDraftState {
@@ -47,13 +58,14 @@ export interface PrPanelDraftState {
   /** Completed replies waiting for the currently mounted panel instance. */
   pendingReplySuccesses?: readonly PrPanelPendingReplySuccess[];
   /** Completed comments waiting for the currently mounted panel instance. */
-  pendingCommentSuccesses?: readonly PrPostedComment[];
+  pendingCommentSuccesses?: readonly PrPanelPendingCommentSuccess[];
   /** Completed thread resolutions waiting for the mounted panel instance. */
-  pendingResolutionSuccesses?: readonly PrReviewThreadResolutionResult['thread'][];
+  pendingResolutionSuccesses?: readonly PrPanelPendingResolutionSuccess[];
   /** Completed reactions waiting for the currently mounted panel instance. */
   pendingReactionSuccesses?: readonly {
     subjectId: string;
     reactionGroups: readonly PrReactionGroup[];
+    updatedAtSeq: number;
   }[];
 }
 

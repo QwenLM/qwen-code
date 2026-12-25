@@ -46,6 +46,7 @@ async function setupPrPanelScenario(
     includeDiscussionActionsCapability?: boolean;
     holdReplyPosts?: boolean;
     holdCommentPosts?: boolean;
+    holdResolutionPosts?: boolean;
   } = {},
 ) {
   const includeFileDiffCapability = options.includeFileDiffCapability ?? true;
@@ -53,6 +54,8 @@ async function setupPrPanelScenario(
     options.includeDiscussionActionsCapability ?? true;
   const replyGates: Array<() => void> = [];
   const commentGates: Array<() => void> = [];
+  const resolutionGates: Array<() => void> = [];
+  let discussionThreadResolved = false;
   await page.setViewportSize(viewport);
   const sessionId = 'pr-right-panel-e2e';
   const workspaceCwd = '/tmp/pr-right-panel';
@@ -172,11 +175,11 @@ async function setupPrPanelScenario(
         reviewThreads: [
           {
             id: 'rt-1',
-            isResolved: false,
+            isResolved: discussionThreadResolved,
             isOutdated: false,
             viewerCanReply: true,
-            viewerCanResolve: true,
-            viewerCanUnresolve: false,
+            viewerCanResolve: !discussionThreadResolved,
+            viewerCanUnresolve: discussionThreadResolved,
             path: 'packages/core/src/utils/github-pr-decision.test.ts',
             line: 42,
             diffSide: 'RIGHT',
@@ -282,7 +285,13 @@ async function setupPrPanelScenario(
         url: route.request().url(),
         body: payload,
       });
+      if (options.holdResolutionPosts) {
+        await new Promise<void>((resolve) => {
+          resolutionGates.push(resolve);
+        });
+      }
       const resolved = payload['resolved'] === true;
+      discussionThreadResolved = resolved;
       await fulfillJson(route, {
         v: 1,
         workspaceCwd,
@@ -405,6 +414,10 @@ async function setupPrPanelScenario(
     hits,
     releaseReply: () => replyGates.shift()?.(),
     releaseComment: () => commentGates.shift()?.(),
+    releaseResolution: () => resolutionGates.shift()?.(),
+    setDiscussionThreadResolved: (resolved: boolean) => {
+      discussionThreadResolved = resolved;
+    },
   };
 }
 
@@ -967,4 +980,86 @@ test('keeps pending submission state across layout switches and prevents duplica
   );
   expect(hits.threadRepliesPost).toHaveLength(2);
   expect(hits.commentsPost).toHaveLength(2);
+});
+
+test('keeps a reopened discussion GET authoritative over writes completed while the mobile drawer was closed', async ({
+  page,
+}, testInfo) => {
+  const { hits, releaseReply, releaseResolution, setDiscussionThreadResolved } =
+    await setupPrPanelScenario(
+      page,
+      String(testInfo.project.use.baseURL),
+      { width: 390, height: 844 },
+      '',
+      { holdReplyPosts: true, holdResolutionPosts: true },
+    );
+  const flushPage = () =>
+    page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('pr-review-thread-rt-1')).toBeVisible();
+
+  // Inline reply completes only after the drawer has been closed.
+  const replyResponse = page.waitForResponse(
+    (res) =>
+      res.url().includes('/review-threads/rt-1/replies') &&
+      res.request().method() === 'POST',
+  );
+  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
+  await panel
+    .getByTestId('pr-review-thread-reply-input-rt-1')
+    .fill('reply completed while drawer closed');
+  await panel.getByTestId('pr-review-thread-reply-submit-rt-1').click();
+  await expect.poll(() => hits.threadRepliesPost.length).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  releaseReply();
+  await replyResponse;
+  await flushPage();
+
+  // The reopened GET returns the authoritative discussion without the reply
+  // (deleted on GitHub); the stale completed write must not be replayed.
+  await openPrFromChat(page);
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('pr-review-thread-rt-1')).toBeVisible();
+  await expect(
+    panel.getByTestId('pr-review-thread-comment-rtc-new-1'),
+  ).toHaveCount(0);
+  await expect(panel).not.toContainText('reply completed while drawer closed');
+  await expect(
+    panel.getByTestId('pr-review-thread-comment-rtc-1'),
+  ).toBeVisible();
+
+  // Thread resolution completes only after the drawer has been closed.
+  const resolutionResponse = page.waitForResponse(
+    (res) =>
+      res.url().includes('/review-threads/rt-1/resolution') &&
+      res.request().method() === 'POST',
+  );
+  await panel.getByTestId('pr-review-thread-resolve-rt-1').click();
+  await expect.poll(() => hits.threadResolutionPost.length).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  releaseResolution();
+  await resolutionResponse;
+  await flushPage();
+
+  // Another reviewer reopened the thread; the reopened GET is authoritative.
+  setDiscussionThreadResolved(false);
+  await openPrFromChat(page);
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('pr-review-thread-rt-1')).toHaveAttribute(
+    'data-resolved',
+    'false',
+  );
+  await expect(
+    panel.getByTestId('pr-review-thread-resolve-rt-1'),
+  ).toBeVisible();
+  await expect(
+    panel.getByTestId('pr-review-thread-unresolve-rt-1'),
+  ).toHaveCount(0);
+  expect(hits.discussion.length).toBeGreaterThanOrEqual(3);
+  expect(hits.threadRepliesPost).toHaveLength(1);
+  expect(hits.threadResolutionPost).toHaveLength(1);
 });

@@ -89,6 +89,7 @@ import {
   type FilesLoadState,
 } from './PrPanelSections';
 import {
+  allocateDiscussionActionSeq,
   applyReactionGroupsToDiscussion,
   applyReviewThreadReplyToDiscussion,
   applyReviewThreadResolutionToDiscussion,
@@ -522,7 +523,6 @@ export function PrPanelView({
   const loadingOlderRef = useRef(false);
   const discussionInFlightRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
-  const discussionEventSeqRef = useRef(0);
   const discussionActionLedgerRef = useRef<PendingDiscussionActionLedger>(
     createEmptyDiscussionActionLedger(),
   );
@@ -693,7 +693,7 @@ export function PrPanelView({
       const controller = new AbortController();
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
-      const startedAtSeq = ++discussionEventSeqRef.current;
+      const startedAtSeq = allocateDiscussionActionSeq();
       discussionInFlightRef.current = true;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
@@ -1204,13 +1204,13 @@ export function PrPanelView({
   }, [discussionSupported, discussion]);
 
   const deliverCommentSuccess = useCallback(
-    (comment: PrPostedComment) => {
+    (comment: PrPostedComment, postedAtSeq: number) => {
       if (!draftStore) return;
       draftStore.update(discussionIdentityKey, (state) => ({
         ...state,
         pendingCommentSuccesses: [
           ...(state.pendingCommentSuccesses ?? []),
-          comment,
+          { comment, postedAtSeq },
         ],
       }));
     },
@@ -1218,13 +1218,13 @@ export function PrPanelView({
   );
 
   const deliverReplySuccess = useCallback(
-    (threadId: string, comment: PrReviewThreadComment) => {
+    (threadId: string, comment: PrReviewThreadComment, postedAtSeq: number) => {
       if (!draftStore) return;
       draftStore.update(discussionIdentityKey, (state) => ({
         ...state,
         pendingReplySuccesses: [
           ...(state.pendingReplySuccesses ?? []),
-          { threadId, comment },
+          { threadId, comment, postedAtSeq },
         ],
       }));
     },
@@ -1232,13 +1232,16 @@ export function PrPanelView({
   );
 
   const deliverResolutionSuccess = useCallback(
-    (thread: PrReviewThreadResolutionResult['thread']) => {
+    (
+      thread: PrReviewThreadResolutionResult['thread'],
+      updatedAtSeq: number,
+    ) => {
       if (!draftStore) return;
       draftStore.update(discussionIdentityKey, (state) => ({
         ...state,
         pendingResolutionSuccesses: [
           ...(state.pendingResolutionSuccesses ?? []),
-          thread,
+          { thread, updatedAtSeq },
         ],
       }));
     },
@@ -1246,13 +1249,17 @@ export function PrPanelView({
   );
 
   const deliverReactionSuccess = useCallback(
-    (subjectId: string, reactionGroups: readonly PrReactionGroup[]) => {
+    (
+      subjectId: string,
+      reactionGroups: readonly PrReactionGroup[],
+      updatedAtSeq: number,
+    ) => {
       if (!draftStore) return;
       draftStore.update(discussionIdentityKey, (state) => ({
         ...state,
         pendingReactionSuccesses: [
           ...(state.pendingReactionSuccesses ?? []),
-          { subjectId, reactionGroups },
+          { subjectId, reactionGroups, updatedAtSeq },
         ],
       }));
     },
@@ -1264,15 +1271,15 @@ export function PrPanelView({
       if (!createComment) return;
       const prKey = activePrKeyRef.current;
       const result = await createComment(body);
+      const postedAtSeq = allocateDiscussionActionSeq();
       const appended: PrDiscussionComment = {
         ...result.comment,
         kind: 'issue_comment',
       };
       if (!aliveRef.current || activePrKeyRef.current !== prKey) {
-        deliverCommentSuccess(result.comment);
+        deliverCommentSuccess(result.comment, postedAtSeq);
         return;
       }
-      const postedAtSeq = ++discussionEventSeqRef.current;
       postedCommentsRef.current = [
         ...postedCommentsRef.current.filter(
           (entry) => entry.comment.id !== appended.id,
@@ -1306,7 +1313,6 @@ export function PrPanelView({
   } = usePrDiscussionActions({
     aliveRef,
     activePrKeyRef,
-    discussionEventSeqRef,
     discussionActionLedgerRef,
     discussionRef,
     fetchDiscussionRef,
@@ -1357,13 +1363,16 @@ export function PrPanelView({
         return next;
       });
       for (const entry of pendingReplies) {
-        const postedAtSeq = ++discussionEventSeqRef.current;
         const ledger = discussionActionLedgerRef.current;
         ledger.threadReplies = [
           ...ledger.threadReplies.filter(
             (e) => e.comment.id !== entry.comment.id,
           ),
-          { threadId: entry.threadId, comment: entry.comment, postedAtSeq },
+          {
+            threadId: entry.threadId,
+            comment: entry.comment,
+            postedAtSeq: entry.postedAtSeq,
+          },
         ];
         const prev = discussionRef.current;
         if (prev) {
@@ -1381,17 +1390,16 @@ export function PrPanelView({
           void loadDiscussion(true);
         }
       }
-      for (const comment of pendingComments) {
+      for (const entry of pendingComments) {
         const appended: PrDiscussionComment = {
-          ...comment,
+          ...entry.comment,
           kind: 'issue_comment',
         };
-        const postedAtSeq = ++discussionEventSeqRef.current;
         postedCommentsRef.current = [
           ...postedCommentsRef.current.filter(
-            (entry) => entry.comment.id !== appended.id,
+            (item) => item.comment.id !== appended.id,
           ),
-          { comment: appended, postedAtSeq },
+          { comment: appended, postedAtSeq: entry.postedAtSeq },
         ];
         const prev = discussionRef.current;
         if (prev) {
@@ -1415,30 +1423,33 @@ export function PrPanelView({
           void loadDiscussion(true);
         }
       }
-      for (const thread of pendingResolutions) {
-        const updatedAtSeq = ++discussionEventSeqRef.current;
+      for (const entry of pendingResolutions) {
         const ledger = discussionActionLedgerRef.current;
         ledger.threadResolutions = [
-          ...ledger.threadResolutions.filter((e) => e.thread.id !== thread.id),
-          { thread, updatedAtSeq },
+          ...ledger.threadResolutions.filter(
+            (e) => e.thread.id !== entry.thread.id,
+          ),
+          { thread: entry.thread, updatedAtSeq: entry.updatedAtSeq },
         ];
         const prev = discussionRef.current;
         if (prev) {
-          const next = applyReviewThreadResolutionToDiscussion(prev, thread);
+          const next = applyReviewThreadResolutionToDiscussion(
+            prev,
+            entry.thread,
+          );
           discussionRef.current = next;
           setDiscussion(next);
         }
         void loadDecision(true);
       }
       for (const entry of pendingReactions) {
-        const updatedAtSeq = ++discussionEventSeqRef.current;
         const ledger = discussionActionLedgerRef.current;
         ledger.reactions = [
           ...ledger.reactions.filter((e) => e.subjectId !== entry.subjectId),
           {
             subjectId: entry.subjectId,
             reactionGroups: [...entry.reactionGroups],
-            updatedAtSeq,
+            updatedAtSeq: entry.updatedAtSeq,
           },
         ];
         const prev = discussionRef.current;

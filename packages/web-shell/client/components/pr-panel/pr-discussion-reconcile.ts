@@ -57,6 +57,14 @@ export function createEmptyDiscussionActionLedger(): PendingDiscussionActionLedg
   };
 }
 
+let discussionActionSeq = 0;
+
+/** Shared across panel instances so a queued write keeps its completion order relative to reopened GETs. */
+export function allocateDiscussionActionSeq(): number {
+  discussionActionSeq += 1;
+  return discussionActionSeq;
+}
+
 export function applyReviewThreadReplyToDiscussion(
   discussion: PrDiscussionData,
   threadId: string,
@@ -196,7 +204,6 @@ export function reconcileDiscussionActions(
 export interface UsePrDiscussionActionsOptions {
   aliveRef: MutableRefObject<boolean>;
   activePrKeyRef: MutableRefObject<string>;
-  discussionEventSeqRef: MutableRefObject<number>;
   discussionActionLedgerRef: MutableRefObject<PendingDiscussionActionLedger>;
   discussionRef: MutableRefObject<PrDiscussionData | null>;
   fetchDiscussionRef: MutableRefObject<unknown>;
@@ -210,13 +217,16 @@ export interface UsePrDiscussionActionsOptions {
   deliverReplySuccess?: (
     threadId: string,
     comment: PrReviewThreadComment,
+    postedAtSeq: number,
   ) => void;
   deliverResolutionSuccess?: (
     thread: PrReviewThreadResolutionResult['thread'],
+    updatedAtSeq: number,
   ) => void;
   deliverReactionSuccess?: (
     subjectId: string,
     reactionGroups: readonly PrReactionGroup[],
+    updatedAtSeq: number,
   ) => void;
   setReviewThreadResolution?: (
     threadId: string,
@@ -235,7 +245,6 @@ export interface UsePrDiscussionActionsOptions {
 export function usePrDiscussionActions({
   aliveRef,
   activePrKeyRef,
-  discussionEventSeqRef,
   discussionActionLedgerRef,
   discussionRef,
   fetchDiscussionRef,
@@ -281,11 +290,11 @@ export function usePrDiscussionActions({
       if (!replyToReviewThread) return;
       const prKey = activePrKeyRef.current;
       const result = await replyToReviewThread(threadId, body);
+      const postedAtSeq = allocateDiscussionActionSeq();
       if (!aliveRef.current || activePrKeyRef.current !== prKey) {
-        deliverReplySuccess?.(result.threadId, result.comment);
+        deliverReplySuccess?.(result.threadId, result.comment, postedAtSeq);
         return;
       }
-      const postedAtSeq = ++discussionEventSeqRef.current;
       const ledger = discussionActionLedgerRef.current;
       ledger.threadReplies = [
         ...ledger.threadReplies.filter(
@@ -311,7 +320,6 @@ export function usePrDiscussionActions({
       aliveRef,
       deliverReplySuccess,
       discussionActionLedgerRef,
-      discussionEventSeqRef,
       discussionRef,
       fetchDiscussionRef,
       loadDiscussion,
@@ -325,11 +333,11 @@ export function usePrDiscussionActions({
       if (!setReviewThreadResolution) return;
       const prKey = activePrKeyRef.current;
       const result = await setReviewThreadResolution(threadId, resolved);
+      const updatedAtSeq = allocateDiscussionActionSeq();
       if (!aliveRef.current || activePrKeyRef.current !== prKey) {
-        deliverResolutionSuccess?.(result.thread);
+        deliverResolutionSuccess?.(result.thread, updatedAtSeq);
         return;
       }
-      const updatedAtSeq = ++discussionEventSeqRef.current;
       const ledger = discussionActionLedgerRef.current;
       ledger.threadResolutions = [
         ...ledger.threadResolutions.filter(
@@ -353,7 +361,6 @@ export function usePrDiscussionActions({
       aliveRef,
       deliverResolutionSuccess,
       discussionActionLedgerRef,
-      discussionEventSeqRef,
       discussionRef,
       loadDecision,
       setDiscussion,
@@ -388,11 +395,15 @@ export function usePrDiscussionActions({
       const prKey = activePrKeyRef.current;
       try {
         const result = await toggleReaction(subjectId, content, action);
+        const updatedAtSeq = allocateDiscussionActionSeq();
         if (!aliveRef.current || activePrKeyRef.current !== prKey) {
-          deliverReactionSuccess?.(result.subjectId, result.reactionGroups);
+          deliverReactionSuccess?.(
+            result.subjectId,
+            result.reactionGroups,
+            updatedAtSeq,
+          );
           return;
         }
-        const updatedAtSeq = ++discussionEventSeqRef.current;
         const ledger = discussionActionLedgerRef.current;
         ledger.reactions = [
           ...ledger.reactions.filter((e) => e.subjectId !== result.subjectId),
@@ -446,7 +457,6 @@ export function usePrDiscussionActions({
       aliveRef,
       deliverReactionSuccess,
       discussionActionLedgerRef,
-      discussionEventSeqRef,
       discussionRef,
       formatErrorMessage,
       setDiscussion,

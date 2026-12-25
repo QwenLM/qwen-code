@@ -36,7 +36,7 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
     - `POST /workspaces/:workspace/github/prs/:number/review-threads/:threadId/resolution` — 经 `resolveReviewThread` / `unresolveReviewThread` 切换线程解决状态（`resolved: boolean`），返回最新 `isResolved` 与权限位并失效 discussion/decision 缓存。
     - `POST /workspaces/:workspace/github/prs/:number/reactions` — 对 PR、评论、评审或线程评论增删 GitHub 8 种标准表情回应（`action: 'add' | 'remove'`），返回服务端权威 `reactionGroups` 并失效 discussion 缓存。
   - 所有 S4 写操作执行前均做 GraphQL `node(id)` 归属校验，若目标节点不属于当前 PR 或仓库则 fail-closed 返回 `not_found`，绝不跨 PR 篡改 GitHub 状态。
-  - 前端提供紧凑表情回应条与按需展开的 8 表情选择器（`PrReactionBar`）、默认折叠的行内回复表单（点击回复后展开以保持界面紧凑），以及受 capability 与 `viewerCan*` 权限位共同控制的 `标记已解决`/`重新打开` 按钮；通过单调序号对账防止并发刷新覆盖刚落地的操作，旧版守护进程缺能力时隐藏交互按钮且零 404 请求。
+  - 前端提供紧凑表情回应条与按需展开的 8 表情选择器（`PrReactionBar`）、默认折叠的行内回复表单（点击回复后展开以保持界面紧凑），以及受 capability 与 `viewerCan*` 权限位共同控制的 `标记已解决`/`重新打开` 按钮；通过跨面板实例共享的单调序号对账：序号在写入真正完成时分配、讨论 GET 启动时同源取号，因此面板关闭期间完成的写入不会覆盖重新打开后获取的更新状态，而 GET 先启动、写入后完成时仍保留随后成功的写入；旧版守护进程缺能力时隐藏交互按钮且零 404 请求。
   - 超过首屏数量的长线程额外查询 `latestComments: comments(last: 5)` 与首屏的 `totalCount`；解析器在首屏评论之后追加未见的最新回复，使新发回复在刷新后仍然可见并保留开头上下文，并且仅当合并后仍有缺口时才标记 `commentsTruncated`（21–25 条已完整的线程不再误报省略提示）。
   - 每条 S4 写路由在归属校验完成后、真正发起 mutation 前会再次检查捕获的运行时 generation（请求期间 generation 关闭则返回 503）。前端输入区把底部评论、行内回复、展开的回复表单草稿以及在途提交状态保存在可订阅的内存 store 中，按稳定 PR 身份（工作区 + 仓库 + 编号）隔离并跨桌面停靠/移动抽屉重挂载存活：发送中的表单重挂载后保持禁用，成功时仅清除对应提交版本的草稿（基于最新状态的函数式更新保证并发线程完成不互相覆盖），失败时保留原文；已完成的 S4 写操作结果（回复、评论、线程解决状态、表情回应）、在途状态与表单错误会按同一 PR 身份交付给当前挂载的面板实例（成功时直接合并服务端结果，无需额外请求；失败时在对应表单或表情栏展示错误）。表情开关在面板层按 PR 与 `subjectId` 串行（子组件重挂载后仍显示忙碌态），表情选择器注册为 `popup` 浮层使 Esc 只关闭选择器并把焦点还给触发按钮，降级评论保持只读，空正文也仍渲染表情回应栏。
 
@@ -66,5 +66,5 @@ Web Shell 现已具备右侧多标签栏壳体（`RightPanelShell` / `ArtifactPa
 - `摘要` 展示完整 Markdown 评论（长评默认折叠并可展开）、未解决评审线程、自动化报告与底部发表评论框；旧版守护进程自动降级为 `decision` 节选。
 - `加入对话` 在桌面停靠与手机抽屉两种形态下均能正确插入有界引用并聚焦输入框；文件行上的 `加入对话` 不会误触发 diff 展开或收起。
 - `变更` 在切入前不请求文件清单，展开文件前不请求 diff，跨仓库 PR 正确透传 `repo` 与 `headSha`，刷新/`headSha` 变更/变更操作后缓存同步失效不展示旧 head diff，长行横向滚动严格收敛在 diff 容器内部（桌面与 390px 移动端均为 0px 页面横向溢出），旧版守护进程缺能力时平滑降级且无 404 请求。
-- 行内评审线程回复、解决/重开切换与表情回应在桌面和 390px 移动端均可端到端工作（整页 0px 横向溢出），写操作前严格校验目标 PR 归属，立即更新界面且不被并发旧刷新覆盖，遵循 `viewerCan*` 权限位，旧版守护进程缺 `workspace_github_pr_discussion_actions` 时平滑隐藏交互按钮且无 404 请求。
+- 行内评审线程回复、解决/重开切换与表情回应在桌面和 390px 移动端均可端到端工作（整页 0px 横向溢出），写操作前严格校验目标 PR 归属，立即更新界面且不被并发旧刷新覆盖，面板关闭期间完成的写入不覆盖重新打开后获取的更新状态、GET 先启动时仍保留随后成功的写入，遵循 `viewerCan*` 权限位，旧版守护进程缺 `workspace_github_pr_discussion_actions` 时平滑隐藏交互按钮且无 404 请求。
 - 全仓构建、类型检查、lint、`ts-file-size-ratchet.mjs`、managed-host / transcript 隔离校验、单元测试及真实 Chromium 浏览器 E2E 全部通过。

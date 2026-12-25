@@ -106,7 +106,6 @@ function ReactionActionHookProbe({
 }) {
   const aliveRef = useRef(true);
   const activePrKeyRef = useRef('ws\u0000repo#108');
-  const discussionEventSeqRef = useRef(0);
   const discussionActionLedgerRef = useRef(createEmptyDiscussionActionLedger());
   const discussionRef = useRef<PrDiscussionData | null>(null);
   const fetchDiscussionRef = useRef<unknown>(null);
@@ -114,7 +113,6 @@ function ReactionActionHookProbe({
     usePrDiscussionActions({
       aliveRef,
       activePrKeyRef,
-      discussionEventSeqRef,
       discussionActionLedgerRef,
       discussionRef,
       fetchDiscussionRef,
