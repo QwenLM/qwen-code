@@ -292,6 +292,7 @@ describe('WorkspaceFileEditor', () => {
   it.each([
     ['missing text', { hash: 'h' }, true],
     ['missing hash', { text: 'partial' }, true],
+    ['blank hash', { ...original, hash: ' ' }, true],
     ['read error', { ...original, error: 'short read' }, true],
     ['truncated', { ...original, truncated: true }, true],
     ['incomplete', { ...original, complete: false }, true],
@@ -362,6 +363,7 @@ describe('WorkspaceFileEditor', () => {
     act(() => root.render(null));
     await render(path, { ...provider });
     expect(editor().state.doc.toString()).toBe('one');
+    expect(button('Save').disabled).toBe(false);
     expect(alertText()).toContain('Could not confirm the save');
     await click('Save');
     expect(save).toHaveBeenLastCalledWith(path, original, 'one');

@@ -87,14 +87,13 @@ async function startPending(
   api.queryUpload.mockImplementationOnce(receiptFor(value, 'pending'));
   await expect(edit.save(path, snapshot, value)).rejects.toThrow('save failed');
 }
-const conflictOnSave = (
-  edit: ReturnType<typeof createManagedWorkspaceFiles>['edit'],
-  snap = snapshot,
-  value = 'draft',
-) =>
+type AdapterEdit = ReturnType<typeof createManagedWorkspaceFiles>['edit'];
+const conflictOnSave = (edit: AdapterEdit, snap = snapshot, value = 'draft') =>
   expect(edit.save(path, snap, value)).rejects.toBeInstanceOf(
     WorkspaceFileConflict,
   );
+const saveFails = (edit: AdapterEdit, snap = snapshot, value = 'draft') =>
+  expect(edit.save(path, snap, value)).rejects.toThrow('save failed');
 function setup(onReady?: (scopeRevision: string) => void) {
   const lifetime = new AbortController();
   const draftKey = `managed:test:${++nextDraftKey}`;
@@ -184,7 +183,7 @@ describe('Managed workspace file adapter', () => {
       );
     }
   });
-  it('does not bind a cancelled directory response or enable editing from it', async () => {
+  it('does not bind cancelled or stale directory responses to editability', async () => {
     const { api, actions, setEditable } = setup();
     const request = new AbortController();
     const pending = actions.listDirectory('.', { signal: request.signal });
@@ -196,10 +195,6 @@ describe('Managed workspace file adapter', () => {
     expect(api.query.mock.calls[1][0]).not.toHaveProperty(
       'expectedScopeRevision',
     );
-  });
-  it('does not let stale directory results re-enable editing', async () => {
-    const { api, actions, setEditable } = setup();
-    await actions.listDirectory('.');
     let finish!: () => void;
     api.query
       .mockImplementationOnce(
@@ -288,7 +283,7 @@ describe('Managed workspace file adapter', () => {
       'load failed',
     );
     await conflictOnSave(edit, { ...snapshot, scopeRevision: 'other' }, 'new');
-    await expect(edit.save(path, snapshot, big)).rejects.toThrow('save failed');
+    await saveFails(edit, snapshot, big);
     expect(api.save).not.toHaveBeenCalled();
   });
   it('turns only the specific 409 into a conflict, with no reload or write replay', async () => {
@@ -300,51 +295,57 @@ describe('Managed workspace file adapter', () => {
       message: '/home/private',
     });
     await conflictOnSave(edit);
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
-      'save failed',
-    );
+    await saveFails(edit);
     expect(api.save).toHaveBeenCalledTimes(2);
     expect(api.read).not.toHaveBeenCalled();
     expect(api.queryUpload).not.toHaveBeenCalled();
   });
-  it('refreshes the scope on workspace_file_scope_changed saves and reads', async () => {
+  it('refreshes scope conflicts, read retries, receipts and stale-scope pending state', async () => {
     const { api, actions, edit } = setup();
     await actions.listDirectory('.');
-    api.save.mockRejectedValueOnce(scopeChanged);
-    api.query.mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
+    api.save.mockRejectedValueOnce(scopeChanged).mockRejectedValue(pending);
+    api.query
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' })
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-3' })
+      .mockRejectedValueOnce(scopeChanged)
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-4' })
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-5' })
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-6' });
     await conflictOnSave(edit);
-    api.read.mockRejectedValueOnce(scopeChanged).mockResolvedValueOnce({
-      ...file,
-      scopeRevision: 'scope-3',
-      text: 'new',
-      sha256: hash('new'),
-      byteLength: 3,
-    });
-    api.query.mockResolvedValueOnce({ ...page, scopeRevision: 'scope-3' });
+    expect(api.query).toHaveBeenCalledTimes(2);
+    api.read
+      .mockRejectedValueOnce(scopeChanged)
+      .mockResolvedValueOnce({ ...file, scopeRevision: 'scope-3' });
     await expect(
       edit.read(path, new AbortController().signal),
     ).resolves.toMatchObject({ scopeRevision: 'scope-3' });
+    expect(api.query).toHaveBeenCalledTimes(3);
     expect(api.read.mock.calls[0][0].expectedScopeRevision).toBe('scope-2');
-  });
-  it('only queries the original ID until confirmed, even after a network error', async () => {
-    const { api, actions, edit, lifetime } = setup();
     await actions.listDirectory('.');
-    api.queryUpload.mockRejectedValueOnce(new Error('/home/private'));
-    await startPending(api, edit);
-    api.queryUpload.mockImplementationOnce(receiptFor('draft'));
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
-      'save failed',
+    expect(api.query).toHaveBeenCalledTimes(5);
+    const snap = (revision: string) => ({
+      ...snapshot,
+      scopeRevision: revision,
+    });
+    api.queryUpload.mockImplementationOnce(
+      receiptFor('draft', 'failed', 'workspace_file_scope_changed'),
     );
-    await expect(edit.save(path, snapshot, 'draft')).resolves.toEqual({
+    await conflictOnSave(edit, snap('scope-4'));
+    expect(api.query).toHaveBeenCalledTimes(6);
+    api.queryUpload.mockRejectedValueOnce(scopeChanged);
+    await conflictOnSave(edit, snap('scope-5'));
+    expect(api.query).toHaveBeenCalledTimes(7);
+    api.queryUpload.mockImplementationOnce(receiptFor('draft'));
+    await saveFails(edit, snap('scope-6'));
+    api.queryUpload.mockImplementationOnce(async (id) => ({
+      ...stateReceipt(id, 'draft', 'completed'),
+      scopeRevision: 'scope-6',
+    }));
+    await expect(edit.save(path, snap('scope-6'), 'draft')).resolves.toEqual({
       hash: hash('draft'),
     });
-    expect(api.save).toHaveBeenCalledTimes(1);
-    expect(api.queryUpload.mock.calls).toEqual(
-      Array(3).fill([
-        api.save.mock.calls[0][0].uploadId,
-        { clientId: 'client', signal: lifetime.signal },
-      ]),
-    );
+    expect(api.save).toHaveBeenCalledTimes(4);
+    expect(api.queryUpload).toHaveBeenCalledTimes(4);
   });
   it('reconciles a lost first save through the actual HTTP client and a single upload id', async () => {
     const saves: Array<{ uploadId: string }> = [];
@@ -358,11 +359,12 @@ describe('Managed workspace file adapter', () => {
         throw new TypeError('network response lost');
       }
       uploadQueries.push(body.uploadId);
+      if (uploadQueries.length === 1) throw new Error('/home/private');
       return jsonResponse(
         stateReceipt(
           body.uploadId,
           'draft',
-          uploadQueries.length === 1 ? 'pending' : 'completed',
+          uploadQueries.length === 2 ? 'pending' : 'completed',
         ),
       );
     });
@@ -377,14 +379,13 @@ describe('Managed workspace file adapter', () => {
       `http-lost-${++nextDraftKey}`,
     );
     await actions.listDirectory('.');
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
-      'save failed',
-    );
+    await saveFails(edit);
+    await saveFails(edit);
     await expect(edit.save(path, snapshot, 'draft')).resolves.toEqual({
       hash: hash('draft'),
     });
     expect(saves).toHaveLength(1);
-    expect(uploadQueries).toEqual(Array(2).fill(saves[0].uploadId));
+    expect(uploadQueries).toEqual(Array(3).fill(saves[0].uploadId));
   });
   it('retains a pending upload across a remounted panel instance and confirms it by the original id', async () => {
     const { api, actions, edit, draftKey, lifetime } = setup();
@@ -441,17 +442,7 @@ describe('Managed workspace file adapter', () => {
       receiptFor('draft', 'failed', 'ssh_runtime_file_changed'),
     );
     await conflictOnSave(edit);
-    api.save.mockRejectedValueOnce(pending);
-    api.queryUpload.mockImplementationOnce(
-      receiptFor('draft', 'failed', 'workspace_file_scope_changed'),
-    );
-    api.query.mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
-    await conflictOnSave(edit);
-    expect(api.save).toHaveBeenCalledTimes(3);
-    expect(api.query).toHaveBeenLastCalledWith(
-      { sessionId: 'session', directory: '.', query: '' },
-      { clientId: 'client', signal: expect.any(AbortSignal) },
-    );
+    expect(api.save).toHaveBeenCalledTimes(2);
   });
   it('rejects a failed or unrelated receipt and never marks a changed draft saved', async () => {
     const { api, actions, edit } = setup();
@@ -466,9 +457,7 @@ describe('Managed workspace file adapter', () => {
       )
       .mockImplementationOnce(receiptFor('draft', 'completed'));
     await conflictOnSave(edit);
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
-      'save failed',
-    );
+    await saveFails(edit);
     await expect(edit.save(path, snapshot, 'changed')).resolves.toEqual({
       superseded: { hash: hash('draft'), text: 'draft' },
     });
@@ -480,9 +469,7 @@ describe('Managed workspace file adapter', () => {
     await startPending(api, edit);
     api.queryUpload.mockImplementationOnce(receiptFor('draft'));
     const reloaded = { ...snapshot, text: 'other', hash: hash('other') };
-    await expect(edit.save(path, reloaded, 'draft')).rejects.toThrow(
-      'save failed',
-    );
+    await saveFails(edit, reloaded);
     expect(api.save).toHaveBeenCalledTimes(1);
   });
   it('rejects late reads and saves and never polls a disposed scope', async () => {
@@ -515,9 +502,7 @@ describe('Managed workspace file adapter', () => {
     await actions.listDirectory('.');
     api.save.mockRejectedValueOnce(pending);
     api.queryUpload.mockRejectedValueOnce({ status: 404, code: 'not_found' });
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
-      'save failed',
-    );
+    await saveFails(edit);
     await expect(edit.save(path, snapshot, 'draft')).resolves.toEqual({
       hash: hash('draft'),
     });
@@ -529,15 +514,14 @@ describe('Managed workspace file adapter', () => {
       entries: [{ name: 'src', kind: 'directory', ignored: false }],
     });
     await conflictOnSave(edit, snapshot, 'stale');
-    await expect(
-      edit.save(path, { ...snapshot, scopeRevision: 'scope-2' }, 'fresh'),
-    ).rejects.toThrow('save failed');
+    const scoped = { ...snapshot, scopeRevision: 'scope-2' };
+    await saveFails(edit, scoped, 'fresh');
     api.save.mockImplementationOnce(async ({ uploadId, text }) => ({
       ...receipt(uploadId, text),
       scopeRevision: 'scope-2',
     }));
-    await expect(
-      edit.save(path, { ...snapshot, scopeRevision: 'scope-2' }, 'fresh'),
-    ).resolves.toEqual({ hash: hash('fresh') });
+    await expect(edit.save(path, scoped, 'fresh')).resolves.toEqual({
+      hash: hash('fresh'),
+    });
   });
 });
