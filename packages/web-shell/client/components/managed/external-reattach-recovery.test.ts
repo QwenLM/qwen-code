@@ -243,6 +243,12 @@ describe('external reattach reason validation and error classification', () => {
     expect(validateExternalReattachReason('c1\u0085char')).toBe(
       'invalid_chars',
     );
+    expect(validateExternalReattachReason('line\u2028sep')).toBe(
+      'invalid_chars',
+    );
+    expect(validateExternalReattachReason('para\u2029sep')).toBe(
+      'invalid_chars',
+    );
   });
 
   it.each([
