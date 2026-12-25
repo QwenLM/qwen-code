@@ -1,5 +1,7 @@
 # Managed journal recovery after a lapsed writer lease
 
+[English](2026-10-18-managed-journal-lease-recovery.md) | [简体中文](2026-10-18-managed-journal-lease-recovery.zh-CN.md)
+
 - Status: implemented
 - Issue: #13650
 
@@ -83,7 +85,7 @@ not, and keeps its existing fence.
 
 ## Tests
 
-- `packages/core/src/managed-runtime/http-managed-session-store.test.ts`
+- [`packages/core/src/managed-runtime/http-managed-session-store.test.ts`](../../packages/core/src/managed-runtime/http-managed-session-store.test.ts)
   - outage longer than the writer lease re-attests and accepts a user Turn;
   - a renewal that landed before its acknowledgement was lost is applied once;
   - a journal whose append position holds another writer's transaction is
@@ -93,15 +95,19 @@ not, and keeps its existing fence.
   - a landed extension record replays instead of failing for a missing body;
   - a read grant that lapses during settlement is re-acquired and the head
     re-read;
-  - a lapsed lease with a spent guard budget still fences the log;
+  - exhausting the tenant guard budget during activation renewal stops writes
+    and further renewal attempts;
+  - close waits for an in-flight writer acquire and seals a late grant; local
+    stop also waits and leaves renewal stopped;
+  - a refused acquire restores the expired grant and surfaces the failure;
   - a permanent fence still stops keepalive.
-- `packages/cli/src/serve/hosted-harness-session.child-operations.test.ts`
+- [`packages/cli/src/serve/hosted-harness-session.child-operations.test.ts`](../../packages/cli/src/serve/hosted-harness-session.child-operations.test.ts)
   - an unsettled message append answers 503 `session_message_failed`, not a
     409 record refusal.
-- `packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts`
+- [`packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts`](../../packages/cli/src/serve/hosted-workspace-tool-turn.commands.test.ts)
   - an unsettled member command propagates `HostedToolRecoveryRequiredError`
     and keeps the parked wait in `await_command`.
-- `packages/core/src/managed-runtime/managed-session-assembly.test.ts`
+- [`packages/core/src/managed-runtime/managed-session-assembly.test.ts`](../../packages/core/src/managed-runtime/managed-session-assembly.test.ts)
   - activation renewals do not stack behind one in flight;
   - three consecutive refusals stop the loop, and a stopped writer stops it at
     once;

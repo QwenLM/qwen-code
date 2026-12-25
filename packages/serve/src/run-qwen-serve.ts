@@ -2320,6 +2320,7 @@ function createBootstrapCapabilities(input: {
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
+    sessionCloseRequireIdle: true,
     protocolVersions: getServeProtocolVersions(),
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }
