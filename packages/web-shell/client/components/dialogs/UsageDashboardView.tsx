@@ -835,33 +835,35 @@ export function UsageDashboardView({
     return (
       <div className={styles.usage}>
         {periodToggle}
-        {loading ? (
-          <div className={styles.state}>
-            <UsageLoadingProgress
-              progress={progress}
-              elapsedSec={elapsedSec}
-              fallbackLabel={t('daemon.usage.loading')}
-              labels={labels}
-            />
-          </div>
-        ) : error ? (
-          <div className={styles.state}>
-            <div>
-              {t('daemon.usage.failed')}: {error.message}
+        <div className={styles.panel}>
+          {loading ? (
+            <div className={styles.state}>
+              <UsageLoadingProgress
+                progress={progress}
+                elapsedSec={elapsedSec}
+                fallbackLabel={t('daemon.usage.loading')}
+                labels={labels}
+              />
             </div>
-            <button
-              type="button"
-              className={styles.refresh}
-              onClick={() => (onRetry ? onRetry() : onRefresh())}
-              disabled={loading}
-            >
-              {t('common.retry')}
-            </button>
-          </div>
-        ) : (
-          <div className={styles.state}>{t('daemon.usage.empty')}</div>
-        )}
-        {estimates}
+          ) : error ? (
+            <div className={styles.state}>
+              <div>
+                {t('daemon.usage.failed')}: {error.message}
+              </div>
+              <button
+                type="button"
+                className={styles.refresh}
+                onClick={() => (onRetry ? onRetry() : onRefresh())}
+                disabled={loading}
+              >
+                {t('common.retry')}
+              </button>
+            </div>
+          ) : (
+            <div className={styles.state}>{t('daemon.usage.empty')}</div>
+          )}
+          {estimates}
+        </div>
       </div>
     );
   }
