@@ -156,6 +156,7 @@ describe('POST /daemon-link/sub-sessions/resolve', () => {
     expect(res.body).toEqual({
       protocolVersion: 1,
       supportsSessionFollowUp: true,
+      supportsCallerReasoningEffort: true,
       workspaceId: 'id-b',
       workspaceCwd: '/srv/b',
       workspaceGeneration: 'gen-id-b',
@@ -295,6 +296,7 @@ describe('POST /daemon-link/sub-sessions', () => {
     ['a caller id with a separator', { callerSessionId: 'a:b' }],
     ['an unknown approval mode', { approvalMode: 'anything' }],
     ['an unknown completion', { completion: 'later' }],
+    ['an invalid caller effort', { callerReasoningEffort: 'bogus' }],
   ])('refuses %s before launching', async (_, overrides) => {
     const { launch, launchForRemoteCaller } = setup();
     const res = await launch(launchBody(overrides));
@@ -327,8 +329,10 @@ describe('POST /daemon-link/sub-sessions', () => {
   it('forwards the destination separately from the grant-scoped parent', async () => {
     const sessionId = randomUUID();
     const taskId = `${sessionId}:${randomUUID()}`;
+    let remoteCaller: LinkCaller | undefined;
     const { launch, launchForRemoteCaller } = setup({
       launch: async (_info, caller) => {
+        remoteCaller = caller;
         caller.report!.started({
           id: taskId,
           sessionId,
@@ -340,13 +344,18 @@ describe('POST /daemon-link/sub-sessions', () => {
         return { sessionId, result: 'done' };
       },
     });
-    const res = await launch(launchBody({ sessionId }));
+    const res = await launch(
+      launchBody({ sessionId, callerReasoningEffort: 'high' }),
+    );
     expect(launchForRemoteCaller).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId,
         callerSessionId: 'daemon-link:grant-1:caller-1',
       }),
       expect.anything(),
+    );
+    await expect(remoteCaller?.resolveParentReasoningEffort?.()).resolves.toBe(
+      'high',
     );
     expect(events(res.text)[0]).toEqual({
       event: 'accepted',
@@ -357,6 +366,7 @@ describe('POST /daemon-link/sub-sessions', () => {
   it('streams a first-turn launch and settles only after its result', async () => {
     const { launch, launchForRemoteCaller } = setup({
       launch: async (_info, caller) => {
+        caller.report!.dispatched!();
         caller.report!.started({
           id: 'child-1',
           sessionId: 'child-1',
@@ -382,6 +392,7 @@ describe('POST /daemon-link/sub-sessions', () => {
           workspaceGeneration: 'gen-id-a',
         },
       },
+      { event: 'dispatched', data: {} },
       { event: 'waiting', data: { waitingForInput: true } },
       { event: 'first_turn', data: { result: 'done', stopReason: 'end_turn' } },
       { event: 'settled', data: { status: 'completed' } },

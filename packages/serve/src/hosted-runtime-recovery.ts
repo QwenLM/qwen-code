@@ -347,9 +347,21 @@ export async function originalRuntimeBroker(
           )
         ).toString('utf8'),
       ) as { hookCatalog?: unknown; mcpServers?: unknown };
-      if (definition.hookCatalog || definition.mcpServers)
-        throw new RecoveryDeclined();
-      owners.add(hostedRuntimeSessionId(promptId));
+      let owner: string | undefined = hostedRuntimeSessionId(promptId);
+      // Hooks and MCP servers run the Turn in a Runtime Session of their own,
+      // which a Shell intent does not name.
+      if (
+        definition.hookCatalog ||
+        definition.mcpServers ||
+        session.authority.domainRecord('config_install')
+      )
+        owner = await new HostedWorkspaceBroker(
+          options,
+          session.authority.sessionHeader.sessionKey,
+          owner,
+        ).executionOwner(item.executionCallId);
+      if (!owner) throw new RecoveryDeclined();
+      owners.add(owner);
       continue;
     }
     if (ref.kind !== 'managed-tool-input') throw new RecoveryDeclined();

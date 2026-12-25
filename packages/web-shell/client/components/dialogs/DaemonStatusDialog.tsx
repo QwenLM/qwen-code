@@ -49,7 +49,10 @@ import {
   type DaemonMetricsChartId,
   type DaemonMetricsGroupId,
 } from './daemon-metrics-groups';
-import { resolveDaemonIssueNavigation } from './daemon-issue-navigation';
+import {
+  resolveDaemonIssueNavigation,
+  type DaemonIssueNavigationTarget,
+} from './daemon-issue-navigation';
 import {
   DaemonUpdateStatusRow,
   type DaemonUpdateStatusClient,
@@ -77,6 +80,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
 import {
   combineDaemonStatusWithManagedOps,
@@ -1963,17 +1967,14 @@ function DaemonStatusDialogInner({
     }
   };
 
-  const handleIssueNavigation = (issue: { code: string }): void => {
-    const navigation = resolveDaemonIssueNavigation(issue);
-    if (!navigation) return;
+  const navigateToSection = (target: DaemonIssueNavigationTarget): void => {
     const key = (navigationKeyRef.current += 1);
-    const target = navigation.target;
     if (target.tab === 'metrics') {
       setMetricsGroupRequest({ group: target.metricsGroup, key });
     } else if (target.tab === 'diagnostics' && target.sessionFilter) {
       setSessionFilterRequest({ filter: target.sessionFilter, key });
     }
-    setActiveTab(target.tab);
+    selectTabAndFocus(target.tab);
     setPendingSectionScroll({
       tab: target.tab,
       section: target.section,
@@ -1981,6 +1982,17 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
+  const backgroundSessions = runtime.activity?.runningBackgroundTaskSessions;
+  const backgroundOnly = runtime.activity?.backgroundOnlySessions;
+  const canInspectBackgroundSessions =
+    runtime.activity?.hasInspectableBackgroundSessions ??
+    fullReport?.full?.sessions.some(
+      (session) => session.hasRunningBackgroundTasks,
+    ) ??
+    false;
+  const backgroundCount = backgroundOnly
+    ? `${backgroundSessions} (${t('daemon.runtime.backgroundOnlyCount', { count: backgroundOnly })})`
+    : backgroundSessions;
   const resolvedOverloadReport = overloadReport ?? report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const liveCleanup = resolvedOverloadReport.runtime.cleanup;
@@ -2403,7 +2415,7 @@ function DaemonStatusDialogInner({
                       type="button"
                       className={styles.issueNavAction}
                       data-daemon-issue-nav={issue.code}
-                      onClick={() => handleIssueNavigation(issue)}
+                      onClick={() => navigateToSection(issueNavigation.target)}
                     >
                       {t(issueNavigation.actionKey)}
                     </button>
@@ -2484,6 +2496,42 @@ function DaemonStatusDialogInner({
                     label={t('daemon.runtime.activePrompts')}
                     value={runtime.activity.activePrompts}
                   />
+                  {backgroundSessions !== undefined && (
+                    <Row
+                      label={t('daemon.runtime.backgroundTaskSessions')}
+                      valueClassName={styles.wrapRowValue}
+                      value={
+                        <span data-testid="daemon-runtime-background-tasks">
+                          {backgroundSessions > 0 &&
+                          fullTargetMatchesSelection &&
+                          canInspectBackgroundSessions ? (
+                            <Button
+                              type="button"
+                              variant="link"
+                              size="xs"
+                              className="h-auto min-h-11 min-w-11 px-0 whitespace-normal sm:min-h-7"
+                              data-testid="daemon-runtime-background-tasks-jump"
+                              aria-label={`${t('daemon.issue.action.sessions')}: ${t('daemon.runtime.backgroundTaskSessions')} ${backgroundCount}`}
+                              onClick={() => {
+                                if (!full.loading) {
+                                  void fullReload();
+                                }
+                                navigateToSection({
+                                  tab: 'diagnostics',
+                                  section: 'sessions',
+                                  sessionFilter: 'background',
+                                });
+                              }}
+                            >
+                              {backgroundCount}
+                            </Button>
+                          ) : (
+                            backgroundCount
+                          )}
+                        </span>
+                      }
+                    />
+                  )}
                   <Row
                     label={t('daemon.runtime.idle')}
                     value={
@@ -2729,16 +2777,32 @@ function DaemonStatusDialogInner({
           </div>
 
           {managedLocalOpsEnabled && (
-            <ErrorBoundary
-              label="managed-local-ops"
-              fallback={
-                <div className={styles.empty}>
-                  {t('managedLocalOps.loadFailed')}
-                </div>
-              }
-            >
-              <ManagedLocalOpsCard controller={managedOps} />
-            </ErrorBoundary>
+            <>
+              <ErrorBoundary
+                label="managed-local-ops"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <ManagedLocalOpsCard controller={managedOps} />
+              </ErrorBoundary>
+              <ErrorBoundary
+                label="remote-compute-nodes"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <RemoteComputeNodesCard
+                  request={managedOpsRequester}
+                  gatewayOrigin={workspace.baseUrl}
+                  refreshKey={managedOpsRefreshKey}
+                />
+              </ErrorBoundary>
+            </>
           )}
 
           <StaticConfigCollapsibleSection

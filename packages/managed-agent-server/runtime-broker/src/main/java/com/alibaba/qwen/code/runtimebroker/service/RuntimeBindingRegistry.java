@@ -35,6 +35,7 @@ final class RuntimeBindingRegistry {
     private final ConcurrentMap<String, LiveBinding> liveBindings = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<BindingContext>> bindingOperations = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CompletableFuture<SessionContext>> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> observationClaims = new ConcurrentHashMap<>();
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeProvisioner provisioner;
     private final RuntimeSessionRepository sessionRepository;
@@ -295,8 +296,30 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    /** Marks a claim whose operation only observes the Worker, so close() may free it at any point. */
+    void trackObservationClaim(RuntimeBindingRecord claimed) {
+        observationClaims.put(claimed.getBindingId(), claimed.getOperationGeneration());
+    }
+
+    /** The operation may change the Worker from here on, so close() must leave its claim to lapse. */
+    void untrackObservationClaim(String bindingId) {
+        observationClaims.remove(bindingId);
+    }
+
+    void releaseObservationClaims() {
+        for (var claim : observationClaims.entrySet()) {
+            try {
+                bindingRepository.releaseOperation(claim.getKey(), brokerOwnerId, claim.getValue());
+            } catch (RuntimeException ignored) {
+                // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+                return;
+            }
+        }
+    }
+
     void releaseOperationQuietly(String bindingId,
             long operationGeneration) {
+        observationClaims.remove(bindingId, operationGeneration);
         try {
             bindingRepository.releaseOperation(bindingId, brokerOwnerId,
                     operationGeneration);
@@ -352,10 +375,6 @@ final class RuntimeBindingRegistry {
         // belong to whoever holds this, so a concurrent caller joins it
         // instead of sweeping against it and reading its own attempts busy.
         private CompletableFuture<Boolean> releaseAttempt;
-        // The latest acquire's mount claim: only that acquirer may hand the
-        // mount back (#13800). Volatile for lock-free pre-checks; writers still
-        // hold guard so mutations serialize with releaseMountAfterSweep.
-        private volatile String mountClaim;
 
         SessionContext(RuntimeSession session, RuntimeBindingRecord binding,
                 RuntimeLease lease) {
@@ -406,19 +425,6 @@ final class RuntimeBindingRegistry {
             }
         }
 
-        String mountClaim() {
-            return mountClaim;
-        }
-
-        void mountClaim(String next) {
-            lock();
-            try {
-                mountClaim = next;
-            } finally {
-                unlock();
-            }
-        }
-
         boolean hasActiveControl() {
             return activeControls > 0;
         }
@@ -431,6 +437,17 @@ final class RuntimeBindingRegistry {
             lock();
             try {
                 release = next;
+            } finally {
+                unlock();
+            }
+        }
+
+        void clearRelease(CompletableFuture<Boolean> expected) {
+            lock();
+            try {
+                if (release == expected) {
+                    release = null;
+                }
             } finally {
                 unlock();
             }

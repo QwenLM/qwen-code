@@ -59,6 +59,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
@@ -69,7 +70,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchMatch;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
@@ -109,6 +109,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -167,10 +168,20 @@ public class ManagedAgentService implements UserMessagePolicy {
     private boolean externalFilesConfiguration;
 
     private BooleanSupplier sideQueriesEnabled = () -> false;
-    private BooleanSupplier terminalEnabled = () -> false;
+    private BooleanSupplier webTerminalEnabled = () -> false;
+    private BooleanSupplier externalWebTerminalEnabled = () -> false;
     private BooleanSupplier externalUserShellEnabled = () -> false;
-    private Predicate<SessionRecord> terminalPlacementCapable = session -> false;
-    private Predicate<SessionRecord> externalUserShellPlacementCapable = session -> false;
+    private Predicate<SessionRecord> localTerminalPlacementCapable = session -> false;
+    private Function<SessionRecord, WorkspaceRuntimeResolver.ExternalTerminalHints>
+            externalTerminalHints = session -> new WorkspaceRuntimeResolver.ExternalTerminalHints(false, false);
+    private Predicate<SessionRecord> externalBindingPlacement = session -> false;
+    private volatile com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(
+            com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
 
     @Autowired
     void configureSideQueries(ManagedAgentSettings properties) {
@@ -187,7 +198,9 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     @Autowired
     void configureTerminal(ManagedAgentSettings properties) {
-        terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        webTerminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        externalWebTerminalEnabled = () -> properties.getRuntimeBroker().isExternalWorkspaceEnabled()
+                && properties.getRuntimeBroker().isExternalWebTerminal();
         externalUserShellEnabled = () -> properties.getRuntimeBroker().isExternalUserShell();
     }
 
@@ -197,8 +210,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                     WorkspaceRuntimeResolver> resolvers) {
         var resolver = resolvers.getIfAvailable();
         if (resolver != null) {
-            terminalPlacementCapable = resolver::terminalCapable;
-            externalUserShellPlacementCapable = resolver::externalUserShellCapable;
+            localTerminalPlacementCapable = resolver::localTerminalCapable;
+            externalTerminalHints = resolver::externalTerminalHints;
+            externalBindingPlacement = session -> session.workspace() != null
+                    && resolver.isExternalBinding(session.workspace());
         }
     }
 
@@ -229,9 +244,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     void configureExternalFiles(ManagedAgentSettings properties) {
         externalFilesConfiguration = RuntimeProviderKinds.EXTERNAL_WORKSPACE
                 .equals(properties.getRuntimeBroker().getProvisioner());
+        externalWorkspaceEnabled = properties.getRuntimeBroker().isExternalWorkspaceEnabled();
         externalExecutionConfiguration = properties.isExternalWorkspaceExecutionConfigured();
     }
 
+    private boolean externalWorkspaceEnabled;
     private boolean externalExecutionConfiguration;
 
     @Autowired(required = false)
@@ -624,7 +641,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (profile == null) {
             return;
         }
-        if (!externalFilesConfiguration || !harness.supportsLifecycle(profile)) {
+        if ((!externalFilesConfiguration && !externalWorkspaceEnabled) || !harness.supportsLifecycle(profile)) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The requested Hosted Workspace tool profile is unavailable.");
         }
@@ -1201,6 +1218,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         inputPolicy.requireVisibleSession(session);
         inputPolicy.requireSubmitterFacts(session, actorId);
         requireReadyWorktree(session);
+        enforceTenantThrottle(tenantId);
         requireHarness();
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
@@ -1218,6 +1236,25 @@ public class ManagedAgentService implements UserMessagePolicy {
         CommandAdmission body = response(tenantId, admission);
         dispatch(tenantId, admission, session.workspace() != null, !admission.replayed());
         return body;
+    }
+
+    private void enforceTenantThrottle(String tenantId) {
+        var audit = this.opsAuditPort;
+        if (audit == null) {
+            return;
+        }
+        var capOpt = audit.findActiveTenantThrottleCap(tenantId);
+        if (capOpt.isEmpty()) {
+            return;
+        }
+        int cap = capOpt.get();
+        int active = audit.countActiveTurnsForTenant(tenantId);
+        if (active >= cap) {
+            throw new ManagedAgentException(
+                    429,
+                    "tenant_throttled",
+                    "Tenant active Turn admission is temporarily throttled by platform operations.");
+        }
     }
 
     public CommandAdmission cancelTurn(String tenantId, String actorId,
@@ -1716,6 +1753,15 @@ public class ManagedAgentService implements UserMessagePolicy {
     public PublicList<PublicEvent> publicEvents(String tenantId,
             String actorId, String sessionId, long afterSequence,
             int requestedLimit) {
+        var page = sessionEvents(tenantId, actorId, sessionId, afterSequence, requestedLimit);
+        return new PublicList<>("list", page.data().stream().map(this::publicEvent).toList(),
+                page.hasMore(), page.nextCursor());
+    }
+
+    /** The stored events, whose times keep their milliseconds. */
+    public PublicList<EventRecord> sessionEvents(String tenantId,
+            String actorId, String sessionId, long afterSequence,
+            int requestedLimit) {
         requireEventCursor(afterSequence);
         SessionRecord session = requireReadableSession(tenantId, actorId,
                 sessionId);
@@ -1723,8 +1769,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<EventRecord> rows = replayableEvents(session, afterSequence,
                 limit + 1);
         boolean hasMore = rows.size() > limit;
-        List<PublicEvent> events = rows.stream().limit(limit)
-                .map(this::publicEvent).toList();
+        List<EventRecord> events = rows.stream().limit(limit).toList();
         String nextCursor = hasMore
                 ? Long.toString(events.getLast().sequence()) : null;
         return new PublicList<>("list", events, hasMore, nextCursor);
@@ -1746,13 +1791,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                 page.nextCursor(), page.throughSequence());
     }
 
-    public PublicItemHandoffPage listPublicItemsForHandoff(String tenantId, String actorId,
+    public MessageHandoffPage listPublicItemsForHandoff(String tenantId, String actorId,
             String sessionId, String cursor, int requestedLimit) {
         requireReadableSession(tenantId, actorId, sessionId);
-        var page = store.findMessageHandoffPage(tenantId, sessionId, cursor, limit(requestedLimit));
-        return new PublicItemHandoffPage(page.items().stream().map(this::publicItem).toList(),
-                page.hasMore(), page.nextCursor(), page.coveredSequence(), page.throughSequence(),
-                page.lastSequence(), page.activeTurnId(), page.unprojectedTail());
+        return store.findMessageHandoffPage(tenantId, sessionId, cursor, limit(requestedLimit));
     }
 
     public WebShellExportPage exportPage(String tenantId, String actorId,
@@ -2116,12 +2158,38 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
         Boolean foregroundShell = foregroundShell(session, worktree);
         boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
-        Boolean terminal = terminalEnabled.getAsBoolean()
-                ? shellAllowed && terminalPlacementCapable.test(session) : null;
-        Boolean userShell = terminal;
-        if (externalUserShellEnabled.getAsBoolean()) {
-            userShell = Boolean.TRUE.equals(terminal)
-                    || shellAllowed && externalUserShellPlacementCapable.test(session);
+        boolean localTerminalOn = webTerminalEnabled.getAsBoolean();
+        boolean extTerminalOn = externalWebTerminalEnabled.getAsBoolean();
+        boolean extUserShellOn = externalUserShellEnabled.getAsBoolean();
+        boolean terminalOn = localTerminalOn || extTerminalOn;
+        boolean userShellOn = localTerminalOn || extUserShellOn;
+        Boolean terminal = terminalOn ? false : null;
+        Boolean userShell = userShellOn ? false : null;
+        if (shellAllowed && (terminalOn || userShellOn)) {
+            if (externalBindingPlacement.test(session)) {
+                if ((terminalOn && extTerminalOn) || (userShellOn && extUserShellOn)) {
+                    WorkspaceRuntimeResolver.ExternalTerminalHints hints =
+                            externalTerminalHints.apply(session);
+                    if (terminalOn && extTerminalOn) {
+                        terminal = hints.terminal();
+                    }
+                    if (userShellOn && extUserShellOn) {
+                        userShell = hints.userShell();
+                    }
+                }
+            } else {
+                Boolean terminalCapable = null;
+                if (terminalOn && localTerminalOn) {
+                    terminalCapable = localTerminalPlacementCapable.test(session);
+                    terminal = terminalCapable;
+                }
+                if (userShellOn && localTerminalOn) {
+                    if (terminalCapable == null) {
+                        terminalCapable = localTerminalPlacementCapable.test(session);
+                    }
+                    userShell = Boolean.TRUE.equals(terminalCapable);
+                }
+            }
         }
         return new WebShellSession(
                 session.sessionId(),
@@ -2955,14 +3023,5 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     public record SessionMutationResult<T>(T body, boolean replayed) {
-    }
-
-    public record PublicItemHandoffPage(List<PublicItem> data, boolean hasMore,
-            String nextCursor, long coveredSequence, long throughSequence,
-            long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail) {
-        public PublicItemHandoffPage {
-            data = data == null ? List.of() : List.copyOf(data);
-            unprojectedTail = unprojectedTail == null ? UnprojectedTail.EMPTY : unprojectedTail;
-        }
     }
 }

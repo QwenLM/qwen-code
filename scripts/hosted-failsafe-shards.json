@@ -27,6 +27,7 @@
     "com.alibaba.qwen.code.managedagent.HostedChannelFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedChannelProcessCrashIT",
     "com.alibaba.qwen.code.managedagent.HostedExtensionsIT",
+    "com.alibaba.qwen.code.managedagent.HostedExternalWorkerRestartIT",
     "com.alibaba.qwen.code.managedagent.HostedHookCancelFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedHookFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedHookMessageDisplayReloadIT",

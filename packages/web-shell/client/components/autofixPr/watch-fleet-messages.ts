@@ -99,6 +99,16 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'Rebase',
   'watchFleet.batchMerge.autoMergeFallback':
     'Enable Auto-Merge if blocked by branch protection',
+  'watchFleet.batchMerge.collisionSafeFirst': 'Merge collision-free PRs first',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `Collision · ${v?.['prs'] ?? 2} PRs${v?.['files'] ? ` · shared: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `Likely conflicted after sibling PR #${v?.['pr'] ?? ''} merged in this batch`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `Collision group follow-up (${v?.['count'] ?? 0} affected PRs)`,
+  'watchFleet.batchMerge.cascadeRefresh': 'Refresh list to check conflicts',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `Watch affected PRs (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'Confirm merge',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `Confirm merge (${v?.['count'] ?? 0})`,
@@ -258,6 +268,16 @@ export const WATCH_FLEET_MESSAGES_JA: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'リベース',
   'watchFleet.batchMerge.autoMergeFallback':
     'ブランチ保護でブロックされた場合は自動マージを有効にする',
+  'watchFleet.batchMerge.collisionSafeFirst': '衝突のない PR を優先してマージ',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `衝突 · ${v?.['prs'] ?? 2} 件の PR${v?.['files'] ? ` · 共有: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `同じ衝突グループの PR #${v?.['pr'] ?? ''} がこのバッチでマージされたため、競合した可能性があります`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `衝突グループのフォローアップ (${v?.['count'] ?? 0} 件の影響 PR)`,
+  'watchFleet.batchMerge.cascadeRefresh': '競合を確認するためにリストを更新',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `影響を受けた PR を監視 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'マージを確認',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `マージを確認 (${v?.['count'] ?? 0})`,
@@ -416,6 +436,16 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': '变基合并',
   'watchFleet.batchMerge.autoMergeFallback':
     '分支保护阻断时尝试开启自动合并 (Auto-Merge)',
+  'watchFleet.batchMerge.collisionSafeFirst': '优先合并无碰撞 PR',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `碰撞组 · ${v?.['prs'] ?? 2} 个 PR${v?.['files'] ? ` · 共享：${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `可能因同碰撞组 PR #${v?.['pr'] ?? ''} 刚合入导致冲突`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `同碰撞组受影响 PR（${v?.['count'] ?? 0} 个）`,
+  'watchFleet.batchMerge.cascadeRefresh': '刷新列表核查冲突',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `对受影响 PR 启动监视 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': '确认合并',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `确认合并 (${v?.['count'] ?? 0})`,
@@ -563,6 +593,16 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': '變基合併',
   'watchFleet.batchMerge.autoMergeFallback':
     '分支保護阻斷時嘗試開啟自動合併 (Auto-Merge)',
+  'watchFleet.batchMerge.collisionSafeFirst': '優先合併無碰撞 PR',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `碰撞組 · ${v?.['prs'] ?? 2} 個 PR${v?.['files'] ? ` · 共享：${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `可能因同碰撞組 PR #${v?.['pr'] ?? ''} 剛合併導致衝突`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `同碰撞組受影響 PR（${v?.['count'] ?? 0} 個）`,
+  'watchFleet.batchMerge.cascadeRefresh': '重新整理清單檢查衝突',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `對受影響 PR 啟動監視 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': '確認合併',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `確認合併 (${v?.['count'] ?? 0})`,
@@ -717,6 +757,18 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'Перебазирование',
   'watchFleet.batchMerge.autoMergeFallback':
     'Включить автослияние при блокировке защитой ветки',
+  'watchFleet.batchMerge.collisionSafeFirst':
+    'Сначала сливать PR без пересечений',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `Пересечение · ${v?.['prs'] ?? 2} PR${v?.['files'] ? ` · общие: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `Вероятно, конфликт вызван недавним слиянием PR #${v?.['pr'] ?? ''} из той же группы`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `Затронутые PR из группы пересечений (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.cascadeRefresh':
+    'Обновить список для проверки конфликтов',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `Следить за затронутыми PR (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'Подтвердить слияние',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `Подтвердить слияние (${v?.['count'] ?? 0})`,
@@ -879,6 +931,17 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'إعادة أساس',
   'watchFleet.batchMerge.autoMergeFallback':
     'تفعيل الدمج التلقائي عند الحظر بحماية الفرع',
+  'watchFleet.batchMerge.collisionSafeFirst':
+    'دمج طلبات PR غير المتعارضة أولاً',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `تعارض · ${v?.['prs'] ?? 2} PR${v?.['files'] ? ` · مشترك: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `يُحتمل حدوث تعارض بعد دمج PR الشقيق #${v?.['pr'] ?? ''} في هذه الدفعة`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `طلبات PR المتأثرة في مجموعة التعارض (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.cascadeRefresh': 'تحديث القائمة للتحقق من التعارضات',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `مراقبة طلبات PR المتأثرة (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'تأكيد الدمج',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `تأكيد الدمج (${v?.['count'] ?? 0})`,

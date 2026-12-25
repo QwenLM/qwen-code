@@ -517,7 +517,8 @@ export function parseAutoMemoryTopicDocument(
     ),
     body: bodyContent.trim(),
     mtimeMs,
-    ...(scope === 'project'
+    // 两个可写作用域都要比对原文，避免解析时丢失的手写字段被覆盖。
+    ...(scope === 'project' || scope === 'user'
       ? { sourceHash: createHash('sha256').update(content).digest('hex') }
       : {}),
   };
