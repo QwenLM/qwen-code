@@ -607,6 +607,39 @@ class HarnessEventIngestTest {
     }
 
     @Test
+    void handsTheTurnOverBetweenTwoStepsAndKeepsItsText() {
+        committed.set(1);
+        ingest(0, 1, ManagedSessionStoreModels.INGEST_END_HANDED_OVER, text(1, "a"));
+
+        assertHandedOver();
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1))).isPresent();
+        var events = store.findEvents(TENANT, sessionId, 0, 100);
+        store.retractContinuationOutput(TENANT, sessionId, turn.turnId(), OWNER, WRITER, EPOCH);
+        assertThat(store.findEvents(TENANT, sessionId, 0, 100)).isEqualTo(events);
+    }
+
+    @Test
+    void handsACancellingTurnOverToo() {
+        committed.set(1);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        ingest(0, 1, ManagedSessionStoreModels.INGEST_END_HANDED_OVER, text(1, "a"));
+
+        TurnRecord released = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(released.status()).isEqualTo("CANCELLING");
+        assertThat(released.dispatchOwner()).isNull();
+    }
+
+    @Test
+    void refusesAHandOverBeforeTheJournalIsDrained() {
+        committed.set(5);
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_HANDED_OVER, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getDetails()).containsEntry("reason", "journal_behind"));
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
+                .isEqualTo(OWNER);
+    }
+
+    @Test
     void refusesParkEndMarkerOnCancellingTurnWithTurnStateReason() {
         committed.set(1);
         jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
@@ -1099,6 +1132,15 @@ class HarnessEventIngestTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    private void assertHandedOver() {
+        TurnRecord released = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(released.status()).isEqualTo("RUNNING");
+        assertThat(released.errorCode()).isNull();
+        assertThat(released.dispatchOwner()).isNull();
+        assertThat(eventCount("stream.reconciled")).isEqualTo(1);
+        assertThat(store.findDispatchable(10)).anyMatch(target -> target.turnId().equals(turn.turnId()));
     }
 
     private int eventCount(String type) {
