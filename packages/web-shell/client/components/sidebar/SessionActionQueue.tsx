@@ -95,7 +95,7 @@ export function SessionActionQueue({
   children,
 }: SessionActionQueueProps) {
   const { language, isRtl } = useI18n();
-  const labels = sessionActionMessages[language];
+  const labels = sessionActionMessages[language] ?? sessionActionMessages.en;
   const { filter, open } = view;
   const complete = coverage === 'complete';
   const visible = useMemo(

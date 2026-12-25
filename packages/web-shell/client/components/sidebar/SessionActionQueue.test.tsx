@@ -251,3 +251,24 @@ it('keeps switching without storage', () => {
   click('全部');
   expect(host.textContent).toContain('tree');
 });
+
+it('falls back to English when the language context is absent', () => {
+  function NoLanguage() {
+    const view = useSessionActionView('no-language');
+    return (
+      <I18nProvider language={undefined as never}>
+        <SessionActionQueue
+          view={view}
+          coverage="complete"
+          rows={rows}
+          onSelect={onSelect}
+        >
+          <div>tree</div>
+        </SessionActionQueue>
+      </I18nProvider>
+    );
+  }
+  act(() => root.render(<NoLanguage />));
+  expect(host.textContent).toContain('Needs me');
+  expect(button('Filter sessions')).toBeTruthy();
+});
