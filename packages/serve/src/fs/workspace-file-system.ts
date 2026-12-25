@@ -104,13 +104,16 @@ async function materializeLazyWorktreeInput(
   }
   if (!workspace) return;
   const [dir, trees, slug] = path.relative(workspace, absolute).split(path.sep);
+  let materialized = false;
   if (dir === '.qwen' && trees === 'worktrees' && slug) {
     await materializeLazyWorktree(path.join(workspace, dir, trees, slug));
-    generationGuard?.assertOpen();
-  } else if (await isLazyWorktree(workspace)) {
-    await materializeLazyWorktree(workspace);
-    generationGuard?.assertOpen();
+    materialized = true;
   }
+  if (await isLazyWorktree(workspace)) {
+    await materializeLazyWorktree(workspace);
+    materialized = true;
+  }
+  if (materialized) generationGuard?.assertOpen();
 }
 
 async function preverifyGlobFixedPrefixAncestors(
