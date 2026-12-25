@@ -1129,7 +1129,9 @@
   padding: 0 4px;
   border: 0;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--swarm-accent-run) 13%, transparent);
+
+  /* Tint stays low: this accent on --swarm-surface-2 must clear AA 4.5:1. */
+  background: color-mix(in srgb, var(--swarm-accent-run) 8%, transparent);
   color: var(--swarm-accent-run);
   font-family: var(--font-mono, monospace);
   font-size: 0.94em;
