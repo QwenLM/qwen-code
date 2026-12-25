@@ -5,6 +5,7 @@
  */
 
 import type { MCPServerConfig } from '../config/config.js';
+import { raceWithAbort } from '../utils/race-with-abort.js';
 import type { PooledConnection } from './mcp-pool-entry.js';
 import type { ConnectionId, PoolEvent } from './mcp-pool-events.js';
 import { connectionIdOf } from './mcp-pool-key.js';
@@ -34,6 +35,9 @@ interface Attempt {
   cfg: MCPServerConfig;
   abort: AbortController;
   request: McpBindRequest;
+  readers: number;
+  /** A failed catalog only leaves a lease for the reads that still need it. */
+  resourceConnection?: PooledConnection;
 }
 
 interface Binding {
@@ -117,6 +121,62 @@ export class McpPoolBindings {
     cfg: MCPServerConfig,
     options: { project?: boolean; bundledGeneratedUi?: boolean } = {},
   ): McpBindRequest {
+    const request = this.request(name, cfg, options);
+    return {
+      generation: request.generation,
+      outcome: request.outcome.then((outcome) => {
+        if (
+          outcome.status === 'connected' &&
+          outcome.connection.catalogFailure
+        ) {
+          return {
+            status: 'failed',
+            error: outcome.connection.catalogFailure.error,
+          };
+        }
+        return outcome;
+      }),
+    };
+  }
+
+  async withResourceConnection<T>(
+    name: string,
+    cfg: MCPServerConfig,
+    signal: AbortSignal | undefined,
+    read: (connection: PooledConnection, signal?: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    const request = this.request(name, cfg, {});
+    const binding = this.bindingOf(name);
+    const attempt = binding.attempt;
+    if (attempt) attempt.readers += 1;
+    const readSignal =
+      attempt && signal
+        ? AbortSignal.any([attempt.abort.signal, signal])
+        : (attempt?.abort.signal ?? signal);
+    try {
+      const outcome = await raceWithAbort(signal, () => request.outcome);
+      if (outcome.status === 'failed') throw outcome.error;
+      if (
+        outcome.status === 'superseded' ||
+        !this.isCurrent(name, request.generation)
+      ) {
+        throw new Error(`MCP server '${name}' is no longer connected.`);
+      }
+      return await read(outcome.connection, readSignal);
+    } finally {
+      if (attempt && --attempt.readers === 0 && attempt.resourceConnection) {
+        if (binding.attempt === attempt) binding.attempt = undefined;
+        attempt.resourceConnection.release();
+      }
+    }
+  }
+
+  private request(
+    name: string,
+    cfg: MCPServerConfig,
+    options: { project?: boolean; bundledGeneratedUi?: boolean },
+  ): McpBindRequest {
     const binding = this.bindingOf(name);
     if (this.closed) {
       return {
@@ -146,11 +206,13 @@ export class McpPoolBindings {
       transportId,
       cfg,
       abort,
+      readers: 0,
       request: {
         generation,
         outcome: this.pool
           .acquire(name, cfg, sessionId, tools, prompts, resources, {
             signal: abort.signal,
+            needsResourceConnection: () => attempt.readers > 0,
             ...(options.bundledGeneratedUi ? { bundledGeneratedUi: true } : {}),
           })
           .then(
@@ -158,6 +220,18 @@ export class McpPoolBindings {
               if (binding.attempt !== attempt) {
                 connection.release();
                 return { status: 'superseded' };
+              }
+              if (connection.catalogFailure) {
+                if (attempt.readers > 0) {
+                  attempt.resourceConnection = connection;
+                  return { status: 'connected', connection };
+                }
+                binding.attempt = undefined;
+                connection.release();
+                return {
+                  status: 'failed',
+                  error: connection.catalogFailure.error,
+                };
               }
               binding.attempt = undefined;
               try {
@@ -192,6 +266,7 @@ export class McpPoolBindings {
     const attempt = binding.attempt;
     binding.attempt = undefined;
     attempt?.abort.abort();
+    attempt?.resourceConnection?.release();
     return this.letGo(binding);
   }
 

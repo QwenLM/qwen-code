@@ -706,10 +706,15 @@ export class McpClientManager {
    * without a pool. Returns false when the workspace limit is full.
    */
   private holdWorkspaceSlot(name: string, config: MCPServerConfig): boolean {
-    const budget = this.pool?.getBudget();
-    if (!budget || !Object.hasOwn(this.cliConfig.getRuntimeMcpServers(), name))
+    const pool = this.pool;
+    const budget = pool?.getBudget();
+    if (
+      !pool ||
+      !budget ||
+      !Object.hasOwn(this.cliConfig.getRuntimeMcpServers(), name)
+    )
       return true;
-    if (budget.hold(name, this) !== 'refused') return true;
+    if (pool.holdBudgetSlot(name, this) !== 'refused') return true;
     budget.recordRefusal(name, mcpTransportOf(config));
     return false;
   }
@@ -2950,12 +2955,12 @@ export class McpClientManager {
       if (this.cliConfig.isMcpServerPendingApproval?.(serverName)) {
         throw new Error(`MCP server '${serverName}' is pending approval.`);
       }
-      const outcome = await this.pooled.bind(serverName, serverConfig).outcome;
-      if (outcome.status === 'failed') throw outcome.error;
-      if (outcome.status === 'superseded') {
-        throw new Error(`MCP server '${serverName}' is no longer connected.`);
-      }
-      return outcome.connection.client.readResource(uri, options);
+      return this.pooled.withResourceConnection(
+        serverName,
+        serverConfig,
+        options?.signal,
+        (connection, signal) => connection.client.readResource(uri, { signal }),
+      );
     }
 
     let client = this.clients.get(serverName);
@@ -3411,7 +3416,7 @@ export class McpClientManager {
           reason: 'budget_warning_only',
         };
       }
-      if (!viaPool && budget.hold(name, this) === 'refused') {
+      if (!viaPool && this.pool?.holdBudgetSlot(name, this) === 'refused') {
         throw new McpBudgetWouldExceedError(name);
       }
     } else if (this.budgetMode !== 'off') {

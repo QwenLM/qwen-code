@@ -62,6 +62,13 @@ const debugLogger = createDebugLogger('McpPool');
 type PoolSessionToolRegistry = SessionToolRegistry &
   Pick<ToolRegistry, 'mcpStatusIsolated'>;
 
+interface PoolAcquireOptions {
+  bundledGeneratedUi?: boolean;
+  signal?: AbortSignal;
+  /** A resource reader can still use the transport after a listing failure. */
+  needsResourceConnection?: () => boolean;
+}
+
 /**
  * Pool-wide configuration. Caller (typically `QwenAgent` in daemon
  * mode) supplies these from CLI flags + env vars.
@@ -186,6 +193,20 @@ export class McpTransportPool {
     return this.opts.budget;
   }
 
+  /** Reserve a slot for a pool entry or a session-owned client. */
+  holdBudgetSlot(
+    serverName: string,
+    holder: object,
+  ): 'reserved' | 'already_held' | 'refused' {
+    const budget = this.opts.budget;
+    if (!budget) return 'reserved';
+    const reservation = budget.hold(serverName, holder);
+    if (reservation === 'refused' && this.closeIdleEntriesOfOneName(budget)) {
+      return budget.hold(serverName, holder);
+    }
+    return reservation;
+  }
+
   /**
    * Acquire a lease on a pooled (or unpooled, if `cfg` is not poolable)
    * connection for `sessionId`. The caller ends it with `release()` on the
@@ -213,7 +234,7 @@ export class McpTransportPool {
     sessionToolRegistry: PoolSessionToolRegistry,
     sessionPromptRegistry: SessionPromptRegistry,
     sessionResourceRegistry: SessionResourceRegistry,
-    options?: { bundledGeneratedUi?: boolean; signal?: AbortSignal },
+    options?: PoolAcquireOptions,
   ): Promise<PooledConnection> {
     if (this.draining) {
       throw new Error(
@@ -247,6 +268,9 @@ export class McpTransportPool {
     const existing = this.entries.get(id);
     if (existing) {
       if (!existing.isTerminated()) {
+        if (existing.catalogFailure && !options?.needsResourceConnection) {
+          throw existing.catalogFailure.error;
+        }
         return this.lease(existing, sessionId, view);
       }
       // Terminal but not yet evicted by its own `onClosed` (the tail of
@@ -273,11 +297,14 @@ export class McpTransportPool {
     }
     const waited = spawn;
     waited.waiters += 1;
+    const resourceReader = options?.needsResourceConnection;
+    if (resourceReader) waited.resourceReaders.add(resourceReader);
     const wait = this.trackWait(sessionId, options?.signal);
     // Leaving takes effect within the abort itself, not when this function
     // resumes: the caller's next request must already see the slot free and
     // must not join a spawn that is being given up.
     const leave = () => {
+      if (resourceReader) waited.resourceReaders.delete(resourceReader);
       waited.waiters -= 1;
       this.abandonSpawn(id, waited);
     };
@@ -289,6 +316,7 @@ export class McpTransportPool {
       if (!wait.signal.aborted) waited.waiters -= 1;
       throw err;
     } finally {
+      if (resourceReader) waited.resourceReaders.delete(resourceReader);
       wait.done();
       wait.signal.removeEventListener('abort', leave);
     }
@@ -296,6 +324,10 @@ export class McpTransportPool {
     waited.waiters -= 1;
     if (this.entries.get(id) !== entry || entry.isTerminated()) {
       throw new Error(`PoolEntry ${id} torn down before attach`);
+    }
+    if (entry.catalogFailure && !resourceReader) {
+      if (waited.waiters === 0) this.closeIfIdle(entry);
+      throw entry.catalogFailure.error;
     }
     return this.lease(entry, sessionId, view);
   }
@@ -710,12 +742,12 @@ export class McpTransportPool {
   }
 
   /**
-   * An entry nobody leases: an unpooled one closes, a pooled one starts its
-   * drain grace so a quick re-acquire can reuse it.
+   * An unused entry closes if it is unpooled or its catalog failed. Other
+   * pooled entries stay available for reuse during the drain grace.
    */
   private closeIfIdle(entry: PoolEntry): void {
     if (entry.isTerminated() || entry.leaseCount > 0) return;
-    if (this.unpooledIds.has(entry.id)) {
+    if (this.unpooledIds.has(entry.id) || entry.catalogFailure) {
       this.track(entry.forceShutdown('manual'));
       // Its slot is free from now on, not only once the disconnect is done.
       this.evictEntry(entry.id, entry);
@@ -777,10 +809,7 @@ export class McpTransportPool {
     const budget = this.opts.budget;
     if (budget === undefined) return undefined;
     const holder = {};
-    let reservation = budget.hold(serverName, holder);
-    if (reservation === 'refused' && this.closeIdleEntriesOfOneName()) {
-      reservation = budget.hold(serverName, holder);
-    }
+    const reservation = this.holdBudgetSlot(serverName, holder);
     if (reservation === 'refused') {
       budget.recordRefusal(serverName, mcpTransportOf(cfg));
       throw new BudgetExhaustedError(
@@ -797,7 +826,7 @@ export class McpTransportPool {
    * nobody uses: all of them in their drain grace, none being spawned. An
    * idle entry is kept only for reuse and must not keep a wanted server out.
    */
-  private closeIdleEntriesOfOneName(): boolean {
+  private closeIdleEntriesOfOneName(budget: WorkspaceMcpBudget): boolean {
     const busy = new Set<string>();
     const idle = new Map<string, PoolEntry[]>();
     for (const id of this.spawnInFlight.keys()) {
@@ -814,7 +843,11 @@ export class McpTransportPool {
       idle.set(entry.serverName, list);
     }
     for (const [name, entries] of idle) {
-      if (busy.has(name)) continue;
+      // A session-owned client of this name can keep its slot occupied even
+      // when every pool entry of the name is idle.
+      if (busy.has(name) || budget.getHolderCount(name) !== entries.length) {
+        continue;
+      }
       for (const entry of entries) {
         this.track(entry.forceShutdown('manual'));
         this.evictEntry(entry.id, entry);
@@ -853,8 +886,10 @@ export class McpTransportPool {
     options?: { bundledGeneratedUi?: boolean },
   ): InFlightSpawn {
     const stop = new AbortController();
+    const resourceReaders = new Set<() => boolean>();
     const spawn: InFlightSpawn = {
       waiters: 0,
+      resourceReaders,
       abort: () => {
         stop.abort();
         // The slot is free at once; closing the client follows.
@@ -866,6 +901,7 @@ export class McpTransportPool {
         id,
         holder,
         stop.signal,
+        () => [...resourceReaders].some((needsConnection) => needsConnection()),
         options,
       ).finally(() => {
         if (this.spawnInFlight.get(id) === spawn) this.spawnInFlight.delete(id);
@@ -884,6 +920,7 @@ export class McpTransportPool {
     id: ConnectionId,
     holder: object | undefined,
     stop: AbortSignal,
+    needsResourceConnection: () => boolean,
     options?: { bundledGeneratedUi?: boolean },
   ): Promise<PoolEntry> {
     const entryIndex = this.allocateEntryIndex(serverName);
@@ -955,27 +992,10 @@ export class McpTransportPool {
       // the catch BEFORE these state writes can happen; if the
       // background IIFE eventually settles, its return value is
       // discarded by the rejected `await runWithTimeout(...)`.
-      const discoveryStartedAt = Date.now();
-      const timeoutMs = discoveryTimeoutFor(cfg);
-      const connecting = runWithTimeout(
-        (async () => {
-          await client.connect();
-          // explicitly
-          // opt out of `applyConfigFilters` for pool snapshot. Per-
-          // session `SessionMcpView.applyTools` is the authoritative
-          // filter (otherwise pool-mode trust + include/exclude would
-          // apply twice — once at the shared snapshot level and again
-          // at the per-session view, with potentially divergent
-          // decisions when sessions in the same workspace have
-          // different runtime trust state).
-          return client.discoverAndReturn(this.cliConfig, {
-            applyConfigFilters: false,
-            discoveryStartedAt,
-          });
-        })(),
-        timeoutMs,
-        `pool spawn for ${id} ` +
-          `(pool will roll back the spawn and free its budget slot)`,
+      const connecting = this.connectAndDiscover(
+        entry,
+        cfg,
+        needsResourceConnection,
       );
       handshake = connecting;
       const snap = await raceAbort(connecting, stop, serverName);
@@ -1058,7 +1078,7 @@ export class McpTransportPool {
     sessionToolRegistry: PoolSessionToolRegistry,
     sessionPromptRegistry: SessionPromptRegistry,
     view: SessionMcpView,
-    options?: { bundledGeneratedUi?: boolean; signal?: AbortSignal },
+    options?: PoolAcquireOptions,
   ): Promise<PooledConnection> {
     const holder = this.reserveSlot(serverName, cfg);
     const entryIndex = this.allocateEntryIndex(serverName);
@@ -1111,19 +1131,10 @@ export class McpTransportPool {
     wait.signal.addEventListener('abort', leave, { once: true });
     let handshake: Promise<unknown> | undefined;
     try {
-      const discoveryStartedAt = Date.now();
-      const connecting = runWithTimeout(
-        (async () => {
-          await client.connect();
-          // The view filters per session, as on the pooled path.
-          return await client.discoverAndReturn(this.cliConfig, {
-            applyConfigFilters: false,
-            discoveryStartedAt,
-          });
-        })(),
-        discoveryTimeoutFor(cfg),
-        `unpooled spawn for ${id} ` +
-          `(pool will roll back the spawn and free its budget slot)`,
+      const connecting = this.connectAndDiscover(
+        entry,
+        cfg,
+        options?.needsResourceConnection,
       );
       handshake = connecting;
       const snap = await raceAbort(connecting, wait.signal, serverName);
@@ -1152,11 +1163,49 @@ export class McpTransportPool {
       wait.signal.removeEventListener('abort', leave);
     }
   }
+
+  private async connectAndDiscover(
+    entry: PoolEntry,
+    cfg: MCPServerConfig,
+    needsResourceConnection?: () => boolean,
+  ) {
+    const client = entry.client;
+    const discoveryStartedAt = Date.now();
+    const timeoutMs = discoveryTimeoutFor(cfg);
+    let handshakeCompleted = false;
+    try {
+      return await runWithTimeout(
+        (async () => {
+          await client.connect();
+          handshakeCompleted = true;
+          // The session view applies catalog filters when the lease is projected.
+          return client.discoverAndReturn(this.cliConfig, {
+            applyConfigFilters: false,
+            preserveStatusOnFailure: true,
+            discoveryStartedAt,
+          });
+        })(),
+        timeoutMs,
+        `pool spawn for ${entry.id} (pool will roll back the spawn and free its budget slot)`,
+      );
+    } catch (error) {
+      if (
+        !handshakeCompleted ||
+        !needsResourceConnection?.() ||
+        client.getStatus() !== MCPServerStatus.CONNECTED
+      ) {
+        throw error;
+      }
+      entry.catalogFailure = { error };
+      return { tools: [], prompts: [], resources: [] };
+    }
+  }
 }
 
 /** A pooled spawn that acquires for the same connection id wait on. */
 interface InFlightSpawn {
   promise: Promise<PoolEntry>;
+  resourceReaders: Set<() => boolean>;
   /** Acquires still waiting; the spawn is stopped when the last one leaves. */
   waiters: number;
   abort: () => void;

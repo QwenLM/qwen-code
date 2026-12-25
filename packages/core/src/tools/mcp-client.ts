@@ -644,6 +644,7 @@ export class McpClient {
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
   private isDisconnecting = false;
   private statusMuted = false;
+  private transportStatusListener?: (status: MCPServerStatus) => void;
   /**
    * captures the most recent error
    * delivered to the SDK Client's `onerror` callback. The pool entry's
@@ -1332,6 +1333,18 @@ export class McpClient {
     this.statusMuted = muted;
   }
 
+  /** Observe this client's transport status even when its shared status is muted. */
+  onTransportStatusChange(
+    listener: (status: MCPServerStatus) => void,
+  ): () => void {
+    this.transportStatusListener = listener;
+    return () => {
+      if (this.transportStatusListener === listener) {
+        this.transportStatusListener = undefined;
+      }
+    };
+  }
+
   private updateStatus(status: MCPServerStatus): void {
     this.status = status;
     // Once disconnect has begun, don't propagate further status changes to
@@ -1339,10 +1352,11 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting || !this.publishesMcpStatus) {
-      return;
+    if (this.isDisconnecting) return;
+    this.transportStatusListener?.(status);
+    if (this.publishesMcpStatus) {
+      updateMCPServerStatus(this.serverName, status);
     }
-    updateMCPServerStatus(this.serverName, status);
   }
 
   /**

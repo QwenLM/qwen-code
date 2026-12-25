@@ -414,6 +414,56 @@ describe('a session keeps what it asked for', () => {
     expect(budget.getReservedSlots()).toEqual(['srv']);
   });
 
+  it.each([
+    { transport: 'stdio', configFor: stdio },
+    { transport: 'HTTP', configFor: http },
+  ])(
+    'reads on the cold $transport connection when its catalog times out',
+    async ({ transport, configFor }) => {
+      const { budget, pool, open } = world({ cap: 1 });
+      const cfg = { ...configFor('one'), discoveryTimeoutMs: 100 };
+      const a = open('a', { srv: cfg });
+      const discoverySession =
+        transport === 'stdio' ? open('b', { srv: cfg }) : a;
+      let finishListing!: (snapshot: {
+        tools: [];
+        prompts: [];
+        resources: [];
+      }) => void;
+      const listing = new Promise<{ tools: []; prompts: []; resources: [] }>(
+        (resolve) => {
+          finishListing = resolve;
+        },
+      );
+      const discover = vi
+        .spyOn(McpClient.prototype, 'discoverAndReturn')
+        .mockReturnValueOnce(listing);
+      const discoverNormally =
+        discoverySession.manager.restorePooledConnection('srv');
+      const read = a.registry.readMcpResource('srv', 'x://one_v0');
+
+      try {
+        await Promise.all([
+          expect(read).resolves.toEqual({
+            contents: [{ uri: 'x://one_v0', text: 'resource from one' }],
+          }),
+          expect(discoverNormally).rejects.toThrow('Timed out'),
+        ]);
+        expect(fake.connected).toEqual(['one']);
+        expect(toolsOf(a)).toEqual([]);
+        expect(toolsOf(discoverySession)).toEqual([]);
+        expect(entriesOf(pool)).toEqual([]);
+        expect(budget.getReservedSlots()).toEqual([]);
+      } finally {
+        finishListing({ tools: [], prompts: [], resources: [] });
+        discover.mockRestore();
+      }
+
+      await a.manager.restorePooledConnection('srv');
+      expect(toolsOf(a)).toEqual(['one_v0']);
+    },
+  );
+
   it('can be closed and loaded again under the same id', async () => {
     const { pool, open, close } = world();
     const first = open('a', { srv: stdio('one') });
@@ -497,21 +547,43 @@ describe('the limit on MCP servers', () => {
     expect(budget.getReservedSlots()).toEqual(['other']);
   });
 
-  it('gives the slot of a server nobody uses to the next one at once', async () => {
-    // The removed server's connection lingers for a while so that a session
-    // which wants it back need not start it again.
-    const { budget, open } = world({ cap: 1, drainDelayMs: 60_000 });
-    const a = open('a');
-    await add(a, 'one');
-    await remove(a);
-    expect(openTargets()).toEqual(['one']);
+  it.each(['four', 'sdk'])(
+    'gives an idle slot to %s at once',
+    async (target) => {
+      // The removed server's connection lingers for a while so that a session
+      // which wants it back need not start it again.
+      const { budget, open } = world({ cap: 1, drainDelayMs: 60_000 });
+      const a = open('a');
+      await add(a, 'one');
+      await remove(a);
+      expect(openTargets()).toEqual(['one']);
 
-    await add(a, 'four', 'other');
+      await add(a, target, 'other');
+      await settle();
+
+      expect(toolsOf(a, 'other')).toEqual([`${target}_v0`]);
+      expect(openTargets()).toEqual([target]);
+      expect(budget.getReservedSlots()).toEqual(['other']);
+    },
+  );
+
+  it('skips an idle entry whose name still has a direct holder', async () => {
+    const { budget, open } = world({ cap: 2, drainDelayMs: 60_000 });
+    const a = open('a');
+    const b = open('b');
+    await add(a, 'one');
+    await add(b, 'sdk');
+    await add(a, 'two', 'other');
+    await remove(a);
+    await remove(a, 'other');
+    expect(openTargets()).toEqual(['one', 'sdk', 'two']);
+
+    await add(a, 'four', 'far');
     await settle();
 
-    expect(toolsOf(a, 'other')).toEqual(['four_v0']);
-    expect(openTargets()).toEqual(['four']);
-    expect(budget.getReservedSlots()).toEqual(['other']);
+    expect(toolsOf(a, 'far')).toEqual(['four_v0']);
+    expect(openTargets()).toEqual(['four', 'one', 'sdk']);
+    expect(budget.getReservedSlots()).toEqual(['srv', 'far']);
   });
 
   it('frees the slot of an attempt that was given up or failed', async () => {

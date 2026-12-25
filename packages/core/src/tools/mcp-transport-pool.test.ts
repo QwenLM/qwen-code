@@ -753,32 +753,20 @@ describe('McpTransportPool', () => {
       expect(entryOf(pool, cfg)).not.toBe(entry);
     });
 
-    it('catches silent transport drop during drain window (W131)', async () => {
-      // Pre-W131 the W120 gate only fired on state 'active'. During the 30s
-      // drain window (refs=0, state 'draining') a silent drop did NOT flip
-      // state to 'failed'; a new acquire in that window hit the fast-path,
-      // attach() accepted 'draining' (flipping to 'active') and replayed the
-      // stale snapshot: the same zombie attach, shifted into drain. Post-W131
-      // the gate covers 'active' || 'draining' and cancels the drain timer
-      // in the same step.
-      const { pool, cfg } = await acquireOne({ pool: { drainDelayMs: 1_000 } });
-      // Detach: refs=0 → state='draining', drain timer running.
+    it('reconnects after an SDK transport drop during the drain window', async () => {
+      const { pool, cfg, conn, mocked } = await acquireOne({
+        pool: { drainDelayMs: 1_000 },
+      });
       pool.releaseSession('s1');
 
       const entry = entryOf(pool, cfg);
-      silentDrop(entry);
-
-      // W131 invariant: 'draining' → 'failed' (not left in 'draining' or
-      // transitioned to 'closed').
+      sdkOnError(mocked, new Error('EPIPE: connection lost'));
       expect(entry.currentState).toBe('failed');
 
-      // The listener also cancels the drain timer: advancing past the drain
-      // window must leave the entry 'failed', not moved to 'closed' by a
-      // stale forceShutdown('drain_timer'), which would silently happen if
-      // `cancelDrainTimer()` in the wasDraining branch regressed, since
-      // `forceShutdown` no-ops idempotently on `state === 'failed'`.
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(entry.currentState).toBe('failed');
+      const next = await acquire(pool, 'srv', cfg, 's2');
+      expect(next.entryIndex).not.toBe(conn.entryIndex);
+      expect(next.client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      expect(mocked.connect).toHaveBeenCalledTimes(2);
     });
 
     it('W125 else-if path: stale terminal entry evicted with budget released (R22 W125-followup A)', async () => {

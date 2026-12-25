@@ -100,6 +100,8 @@ export function defaultPoolEntryOptions(
  * entry, not other pool entries).
  */
 export interface PooledConnection {
+  /** Available only for resource reads on a transport whose catalog failed. */
+  readonly catalogFailure?: { error: unknown };
   readonly id: ConnectionId;
   /** Stable transport identity; unlike `id`, this is stable for unpooled handles. */
   readonly transportId: ConnectionId;
@@ -169,6 +171,7 @@ interface SweepResult {
  * cycle, bumping `generation` and re-emitting snapshots.
  */
 export class PoolEntry {
+  catalogFailure?: { error: unknown };
   private localStatus: MCPServerStatus = MCPServerStatus.CONNECTING;
   private state: PoolEntryState = 'spawning';
   private _generation = 0;
@@ -215,6 +218,7 @@ export class PoolEntry {
   private statusChangeListener?: Parameters<
     typeof addMCPStatusChangeListener
   >[0];
+  private unsubscribeTransportStatus?: () => void;
 
   /**
    * Re-entry guard: when our own `updateGlobalStatus` writes to the
@@ -293,22 +297,9 @@ export class PoolEntry {
     // even though B's transport is healthy. Cross-check the incoming
     // `status` against `this.client.getStatus()` (per-entry truth)
     // so a sibling's status write doesn't bleed into our state.
-    this.statusChangeListener = (name, status) => {
-      if (name !== this.serverName) return;
-      if (status === undefined) return;
-      if (this.suppressNextStatusEcho) {
-        this.suppressNextStatusEcho = false;
-        return;
-      }
-      if (this.client.getStatus() !== status) return;
+    const handleStatusChange = (status: MCPServerStatus) => {
       if (status === this.localStatus) return;
       this.localStatus = status;
-      // Do NOT call updateGlobalStatus here — it would loop back via
-      // the listener. McpClient already wrote the authoritative
-      // status to the module-level map; our job is to mirror it
-      // into localStatus only.
-      //
-      //
       // transition the entry to terminal state when localStatus flips
       // to DISCONNECTED on a currently-active entry. Pre-fix the
       // transport could die silently (server crash, EPIPE, network
@@ -381,10 +372,7 @@ export class PoolEntry {
         // Detach the status listener now that we're terminal
         // mirrors the cleanup symmetry in forceShutdown / doRestart
         // catch (otherwise the listener leaks across entry recreation).
-        if (this.statusChangeListener) {
-          removeMCPStatusChangeListener(this.statusChangeListener);
-          this.statusChangeListener = undefined;
-        }
+        this.detachStatusListeners();
         //
         // log the silent drop so operators tailing `--debug` see
         // which server / when / what state, mirroring the doRestart
@@ -513,7 +501,22 @@ export class PoolEntry {
         this.onClosed(this.id);
       }
     };
+    this.statusChangeListener = (name, status) => {
+      if (name !== this.serverName || status === undefined) return;
+      if (this.suppressNextStatusEcho) {
+        this.suppressNextStatusEcho = false;
+        return;
+      }
+      if (this.client.getStatus() !== status) return;
+      handleStatusChange(status);
+    };
     addMCPStatusChangeListener(this.statusChangeListener);
+    // An idle client still needs to notify the pool when its transport dies.
+    this.unsubscribeTransportStatus = this.client.onTransportStatusChange?.(
+      (status) => {
+        if (this.idle) handleStatusChange(status);
+      },
+    );
   }
 
   get generation(): number {
@@ -546,12 +549,17 @@ export class PoolEntry {
     const spoke = this.speaksForName;
     this.retired = true;
     this.client.muteStatus?.(true);
-    if (!spoke) return false;
+    this.detachStatusListeners();
+    return spoke;
+  }
+
+  private detachStatusListeners(): void {
+    this.unsubscribeTransportStatus?.();
+    this.unsubscribeTransportStatus = undefined;
     if (this.statusChangeListener) {
       removeMCPStatusChangeListener(this.statusChangeListener);
       this.statusChangeListener = undefined;
     }
-    return true;
   }
 
   /** Session ids that hold at least one lease. */
@@ -861,10 +869,7 @@ export class PoolEntry {
     // Detach the module-level status listener now that this entry
     // is terminal — leaving it attached would leak across entry
     // recreation.
-    if (this.statusChangeListener) {
-      removeMCPStatusChangeListener(this.statusChangeListener);
-      this.statusChangeListener = undefined;
-    }
+    this.detachStatusListeners();
     // Notify any remaining subscribers BEFORE disconnecting so
     // pending callTool promises can route to MCPCallInterruptedError.
     this.emit({
@@ -1100,10 +1105,7 @@ export class PoolEntry {
       this.suppressNextStatusEcho = true;
       this.updateGlobalStatus();
       // Detach the status listener — terminal state mirrors forceShutdown.
-      if (this.statusChangeListener) {
-        removeMCPStatusChangeListener(this.statusChangeListener);
-        this.statusChangeListener = undefined;
-      }
+      this.detachStatusListeners();
       this.emit({
         kind: 'failed',
         serverName: this.serverName,
@@ -1346,6 +1348,9 @@ class PooledConnectionImpl implements PooledConnection {
   }
   get transportId(): ConnectionId {
     return this.entry.transportId;
+  }
+  get catalogFailure(): { error: unknown } | undefined {
+    return this.entry.catalogFailure;
   }
   get serverName(): string {
     return this.entry.serverName;

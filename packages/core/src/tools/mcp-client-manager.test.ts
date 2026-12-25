@@ -356,7 +356,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      { signal: expect.any(AbortSignal) },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     // Acquiring registers nothing; the manager projects what it keeps.
     expect(conn.project).toHaveBeenCalledOnce();
@@ -410,7 +410,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      { signal: expect.any(AbortSignal) },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(McpClient).not.toHaveBeenCalled();
   });

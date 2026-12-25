@@ -146,6 +146,10 @@ export class WorkspaceMcpBudget {
     return this.holders.size;
   }
 
+  getHolderCount(serverName: string): number {
+    return this.holders.get(serverName)?.size ?? 0;
+  }
+
   /**
    * Reserve the slot of `serverName` for `holder`. Synchronous, so concurrent
    * acquires cannot pass the cap at an `await` boundary.

@@ -82,6 +82,9 @@ function fakeClient() {
   let process: FakeProcess | undefined;
   const toolName = () =>
     `${self.target}_v${fake.version.get(self.target) ?? 0}`;
+  const readResource = async ({ uri }: { uri: string }) => ({
+    contents: [{ uri, text: `resource from ${self.target}` }],
+  });
   Object.assign(self, {
     connect: async (
       transport: Partial<FakeProcess> & { url?: URL; _url?: URL },
@@ -135,8 +138,8 @@ function fakeClient() {
     setNotificationHandler: vi.fn(),
     getServerCapabilities: () => ({ tools: {}, resources: {}, prompts: {} }),
     getInstructions: () => `use ${self.target}`,
-    readResource: async () => ({ contents: [] }),
-    request: async (request: { method: string }) => {
+    readResource,
+    request: async (request: { method: string; params?: { uri: string } }) => {
       if (request.method === 'prompts/list') {
         return { prompts: [{ name: toolName() }] };
       }
@@ -145,7 +148,9 @@ function fakeClient() {
           resources: [{ uri: `x://${toolName()}`, name: toolName() }],
         };
       }
-      if (request.method === 'resources/read') return { contents: [] };
+      if (request.method === 'resources/read' && request.params) {
+        return readResource(request.params);
+      }
       throw Object.assign(new Error('Method not found'), { code: -32601 });
     },
     listResources: async () => ({
