@@ -43,6 +43,25 @@ function queryScopeFor(recovery: ManagedSessionRecovery): RecoveryScope {
     : turnScope(recovery.turnId);
 }
 
+interface SummaryStamp {
+  readonly updatedAt: number;
+  readonly lastSequence?: number;
+}
+
+function summaryStampIsNewer(
+  summary: ManagedAgentSessionSummary,
+  previous: SummaryStamp | undefined,
+): boolean {
+  if (!previous) return false;
+  if (summary.updatedAt !== previous.updatedAt)
+    return summary.updatedAt > previous.updatedAt;
+  return (
+    summary.lastSequence !== undefined &&
+    previous.lastSequence !== undefined &&
+    summary.lastSequence > previous.lastSequence
+  );
+}
+
 interface ActionAvailabilityBlock {
   readonly summaryRevision: number;
   readonly requestSeq: number;
@@ -102,6 +121,10 @@ export function useManagedRecovery(
   }
   const latestAcceptedOrderRef = useRef(0);
   const latestAcceptedScopeRef = useRef<RecoveryScope>('uninitialized');
+  const lastAppliedSummaryStampRef = useRef<SummaryStamp | undefined>(
+    undefined,
+  );
+  const latestIssuedQuerySeqRef = useRef(0);
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
@@ -126,7 +149,6 @@ export function useManagedRecovery(
     actionBlockRef.current = block;
     setActionBlock(block);
   }, [clock]);
-
   useEffect(() => {
     const abort = new AbortController();
     lifetime.current = abort;
@@ -137,6 +159,8 @@ export function useManagedRecovery(
     setActionBlock(undefined);
     latestAcceptedOrderRef.current = 0;
     latestAcceptedScopeRef.current = 'uninitialized';
+    lastAppliedSummaryStampRef.current = undefined;
+    latestIssuedQuerySeqRef.current = 0;
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -177,6 +201,41 @@ export function useManagedRecovery(
     },
     [key],
   );
+
+  const invalidateIfLatestQueryLacksConfirmation = useCallback(
+    (querySeq: number, next: ManagedSessionRecovery) => {
+      if (!hasSummaryRequestSeq) return;
+      if (next.actions?.confirmReattach === true) return;
+      if (querySeq !== latestIssuedQuerySeqRef.current) return;
+      invalidateActions();
+    },
+    [hasSummaryRequestSeq, invalidateActions],
+  );
+
+  const markSessionEnded = useCallback(() => {
+    const turnId =
+      currentValue.current?.turnId ?? summaryRef.current?.activeTurnId;
+    const closed: ManagedSessionRecovery = {
+      state: 'operator_required',
+      reasonCode: 'session_not_active',
+      ...(turnId !== undefined ? { turnId } : {}),
+      nextTurnAllowed: false,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: true,
+      },
+    };
+    latestAcceptedScopeRef.current = 'closed';
+    latestAcceptedOrderRef.current = Math.max(
+      latestAcceptedOrderRef.current,
+      clock.latest(),
+    );
+    setPending(false);
+    trustedCanSend.current = false;
+    clearActionBlock();
+    publish(closed);
+  }, [clearActionBlock, clock, publish]);
 
   const accept = useCallback(
     (
@@ -227,22 +286,32 @@ export function useManagedRecovery(
     const block = actionBlockRef.current;
     const currentScope = latestAcceptedScopeRef.current;
     const summaryScope = summaryScopeFor(summary, currentScope);
+    if (currentScope === 'closed' && summaryScope !== 'closed') return;
     const scopeChanged =
       currentScope !== 'uninitialized' && summaryScope !== currentScope;
     // Closing is one-way: an older active summary must not reopen a session,
     // while a closed/new-turn summary still wins over an older turn result.
     const scopeBypass = scopeChanged && currentScope !== 'closed';
+    const blocked = Boolean(
+      block &&
+        summaryRequestSeq !== undefined &&
+        summaryRequestSeq <= block.requestSeq,
+    );
+    const stampNewer =
+      summaryRequestSeq !== undefined &&
+      summaryStampIsNewer(summary, lastAppliedSummaryStampRef.current);
     if (summaryRequestSeq !== undefined) {
       if (
         !scopeBypass &&
-        (summaryRequestSeq <= latestAcceptedOrderRef.current ||
-          (block && summaryRequestSeq <= block.requestSeq))
+        (blocked ||
+          (!stampNewer && summaryRequestSeq <= latestAcceptedOrderRef.current))
       ) {
         return;
       }
-      latestAcceptedOrderRef.current = scopeBypass
-        ? Math.max(latestAcceptedOrderRef.current, summaryRequestSeq)
-        : summaryRequestSeq;
+      latestAcceptedOrderRef.current =
+        scopeBypass || stampNewer
+          ? Math.max(latestAcceptedOrderRef.current, summaryRequestSeq)
+          : summaryRequestSeq;
       latestAcceptedScopeRef.current = summaryScope;
       if (block && (!scopeBypass || summaryRequestSeq > block.requestSeq))
         clearActionBlock();
@@ -252,6 +321,10 @@ export function useManagedRecovery(
       }
       latestAcceptedScopeRef.current = summaryScope;
     }
+    lastAppliedSummaryStampRef.current = {
+      updatedAt: summary.updatedAt,
+      lastSequence: summary.lastSequence,
+    };
     const decision = accept(summary.recovery);
     if (decision.held) {
       setPending(true);
@@ -275,6 +348,7 @@ export function useManagedRecovery(
     const abort = lifetime.current;
     if (!api || !sessionId || !abort || abort.signal.aborted) return;
     const querySeq = clock.next();
+    latestIssuedQuerySeqRef.current = querySeq;
     const startedSummaryRevision = summaryRevisionRef.current;
     try {
       const next = await api.query(sessionId, {
@@ -287,6 +361,7 @@ export function useManagedRecovery(
         queryScope !== 'closed' &&
         next.turnId !== summaryRef.current?.activeTurnId
       ) {
+        invalidateIfLatestQueryLacksConfirmation(querySeq, next);
         await refreshRef.current();
         return;
       }
@@ -296,7 +371,8 @@ export function useManagedRecovery(
       )
         return;
       const block = actionBlockRef.current;
-      if (block && querySeq <= block.requestSeq) return;
+      if (block && queryScope !== 'closed' && querySeq <= block.requestSeq)
+        return;
       const currentScope = latestAcceptedScopeRef.current;
       if (hasSummaryRequestSeq) {
         if (currentScope === 'closed' && queryScope !== 'closed') return;
@@ -307,9 +383,13 @@ export function useManagedRecovery(
         )
           return;
       }
-      if (querySeq <= latestAcceptedOrderRef.current) return;
+      if (queryScope !== 'closed' && querySeq <= latestAcceptedOrderRef.current)
+        return;
       const decision = accept(next);
-      latestAcceptedOrderRef.current = querySeq;
+      latestAcceptedOrderRef.current =
+        queryScope === 'closed'
+          ? Math.max(latestAcceptedOrderRef.current, querySeq)
+          : querySeq;
       latestAcceptedScopeRef.current = queryScope;
       if (decision.held) {
         setPending(true);
@@ -343,6 +423,7 @@ export function useManagedRecovery(
     accept,
     clearActionBlock,
     clock,
+    invalidateIfLatestQueryLacksConfirmation,
     publish,
     publishHeld,
     provider,
@@ -410,6 +491,7 @@ export function useManagedRecovery(
     )
       return;
     const querySeq = clock.next();
+    latestIssuedQuerySeqRef.current = querySeq;
     const querySummaryRevision = summaryRevisionRef.current;
     try {
       const next = await api.query(sessionId, {
@@ -417,8 +499,10 @@ export function useManagedRecovery(
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      const queryScope = queryScopeFor(next);
       const block = actionBlockRef.current;
-      if (block && querySeq <= block.requestSeq) return;
+      if (block && queryScope !== 'closed' && querySeq <= block.requestSeq)
+        return;
       const latestSummary = summaryRef.current;
       if (
         !hasSummaryRequestSeq &&
@@ -427,14 +511,14 @@ export function useManagedRecovery(
       )
         return;
       const acceptedScope = latestAcceptedScopeRef.current;
-      const queryScope = queryScopeFor(next);
       if (
         hasSummaryRequestSeq &&
         acceptedScope === 'closed' &&
         queryScope !== 'closed'
       )
         return;
-      if (querySeq <= latestAcceptedOrderRef.current) return;
+      if (queryScope !== 'closed' && querySeq <= latestAcceptedOrderRef.current)
+        return;
       const latestTurnId = latestSummary?.activeTurnId;
       const scopeSummary =
         latestTurnId !== startingTurnId
@@ -448,17 +532,25 @@ export function useManagedRecovery(
         queryScope !== 'closed' &&
         expectedScope !== 'uninitialized' &&
         queryScope !== expectedScope
-      )
+      ) {
+        invalidateIfLatestQueryLacksConfirmation(querySeq, next);
         return;
+      }
       const expectedTurnId =
         latestTurnId !== startingTurnId
           ? latestTurnId
           : refreshedSummary
             ? refreshedSummary.activeTurnId
             : latestTurnId;
-      if (queryScope !== 'closed' && next.turnId !== expectedTurnId) return;
+      if (queryScope !== 'closed' && next.turnId !== expectedTurnId) {
+        invalidateIfLatestQueryLacksConfirmation(querySeq, next);
+        return;
+      }
       const decision = accept(next);
-      latestAcceptedOrderRef.current = querySeq;
+      latestAcceptedOrderRef.current =
+        queryScope === 'closed'
+          ? Math.max(latestAcceptedOrderRef.current, querySeq)
+          : querySeq;
       latestAcceptedScopeRef.current = queryScope;
       if (decision.held) {
         setPending(true);
@@ -483,6 +575,7 @@ export function useManagedRecovery(
     accept,
     clearActionBlock,
     clock,
+    invalidateIfLatestQueryLacksConfirmation,
     publish,
     publishHeld,
     provider,
@@ -517,5 +610,6 @@ export function useManagedRecovery(
     error: snapshot.key === key ? snapshot.error : undefined,
     refresh,
     invalidateActions,
+    markSessionEnded,
   };
 }

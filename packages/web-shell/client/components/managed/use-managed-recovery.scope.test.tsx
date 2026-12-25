@@ -281,4 +281,139 @@ describe('useManagedRecovery cross-scope ordering', () => {
     await render();
     expect(current.value).toBeUndefined();
   });
+
+  it('keeps a closed query that arrives after a newer active summary', async () => {
+    summary = { ...summary, recovery: { ...withReattach } };
+    summaryRequestSeq = clock.next();
+    interactive = false;
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+    let resolveQuery!: (value: ManagedSessionRecovery) => void;
+    vi.mocked(provider.recovery!.query).mockReturnValue(
+      new Promise<ManagedSessionRecovery>((resolve) => {
+        resolveQuery = resolve;
+      }),
+    );
+    interactive = true;
+    await render();
+    summary = { ...summary, updatedAt: 3, recovery: { ...withReattach } };
+    summaryRequestSeq = clock.next();
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+
+    await act(async () => {
+      resolveQuery({
+        ...blocked,
+        state: 'operator_required',
+        reasonCode: 'session_not_active',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(current.value?.reasonCode).toBe('session_not_active');
+    expect(current.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('does not reopen a closed query when a later active summary arrives', async () => {
+    summary = { ...summary, recovery: { ...withReattach } };
+    summaryRequestSeq = clock.next();
+    interactive = false;
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+    vi.mocked(provider.recovery!.query).mockResolvedValue({
+      ...blocked,
+      state: 'operator_required',
+      reasonCode: 'session_not_active',
+    });
+    interactive = true;
+    await render();
+    await settlePoll();
+    expect(current.value?.reasonCode).toBe('session_not_active');
+
+    summary = {
+      ...summary,
+      updatedAt: 4,
+      recovery: { ...withReattach },
+    };
+    summaryRequestSeq = clock.next();
+    await render();
+    await settlePoll();
+    expect(current.value?.reasonCode).toBe('session_not_active');
+    expect(current.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('revokes a ready confirmation when a newer query moves to another turn', async () => {
+    summary = {
+      ...summary,
+      activeTurnId: 't2',
+      recovery: { ...withReattach, turnId: 't2' },
+    };
+    summaryRequestSeq = clock.next();
+    interactive = false;
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+    vi.mocked(provider.recovery!.query).mockResolvedValue({
+      ...blocked,
+      state: 'operator_required',
+      reasonCode: 'turn_active',
+      turnId: 't3',
+    });
+    refresh.mockRejectedValueOnce(new Error('HTTP 503'));
+    interactive = true;
+    await render();
+    await settlePoll();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(current.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('markSessionEnded closes the session and cannot be reopened by active summaries', async () => {
+    summary = { ...summary, recovery: { ...withReattach } };
+    summaryRequestSeq = clock.next();
+    interactive = false;
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+    await act(async () => {
+      current.markSessionEnded();
+      await Promise.resolve();
+    });
+    expect(current.value?.reasonCode).toBe('session_not_active');
+    expect(current.value?.actions.confirmReattach).toBeFalsy();
+    expect(current.canSend).toBe(false);
+
+    summary = {
+      ...summary,
+      updatedAt: 10,
+      recovery: { ...withReattach },
+    };
+    summaryRequestSeq = clock.next();
+    await render();
+    await settlePoll();
+    expect(current.value?.reasonCode).toBe('session_not_active');
+    expect(current.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('revokes a turnless confirmation when a newer query starts the first turn', async () => {
+    summary = {
+      ...summary,
+      activeTurnId: undefined,
+      recovery: { ...withReattach, turnId: undefined },
+    };
+    summaryRequestSeq = clock.next();
+    interactive = false;
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+    vi.mocked(provider.recovery!.query).mockResolvedValue({
+      ...blocked,
+      state: 'operator_required',
+      reasonCode: 'turn_active',
+      turnId: 't1',
+    });
+    refresh.mockRejectedValueOnce(new Error('HTTP 503'));
+    interactive = true;
+    await render();
+    await settlePoll();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(current.value?.actions.confirmReattach).toBeFalsy();
+  });
 });

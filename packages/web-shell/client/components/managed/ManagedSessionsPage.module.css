@@ -269,8 +269,22 @@
   .chatSurface:has([data-web-shell-external-reattach-container])
     :global([data-web-shell-mobile-composer])
     :global([data-web-shell-composer-surface]) {
-    --chat-editor-composer-cap: min(480px, max(116px, calc(100dvh - 478px)));
+    --chat-editor-composer-cap: min(480px, max(116px, calc(100dvh - 500px)));
     --chat-editor-max-height: var(--chat-editor-composer-cap);
+  }
+
+  .chatSurface:has([data-web-shell-external-reattach-success])
+    :global([data-web-shell-mobile-composer])
+    :global([data-web-shell-composer-surface]) {
+    --chat-editor-composer-cap: min(480px, max(116px, calc(100dvh - 520px)));
+    --chat-editor-max-height: var(--chat-editor-composer-cap);
+  }
+}
+
+@media (max-width: 640px) and (orientation: portrait) and (max-height: 600px) {
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    .chatTranscript {
+    min-height: 0;
   }
 }
 

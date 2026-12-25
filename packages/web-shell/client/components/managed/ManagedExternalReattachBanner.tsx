@@ -22,6 +22,7 @@ export interface ManagedExternalReattachBannerProps {
   ) => Promise<ManagedExternalReattachResult>;
   readonly onRefreshRecovery: () => Promise<void>;
   readonly onReattachConfirmed?: () => void;
+  readonly onSessionEnded?: () => void;
   readonly onFocusFallback?: () => void;
   readonly runningTurnKey?: string;
   readonly className?: string;
@@ -40,6 +41,7 @@ export function ManagedExternalReattachBanner({
   onConfirmReattach,
   onRefreshRecovery,
   onReattachConfirmed,
+  onSessionEnded,
   onFocusFallback,
   runningTurnKey,
   className,
@@ -207,7 +209,7 @@ export function ManagedExternalReattachBanner({
             variant="outline"
             size="sm"
             disabled={!interactive}
-            className="shrink-0 max-sm:w-full"
+            className="h-auto min-h-7 shrink-0 whitespace-normal py-1 text-center leading-snug max-sm:w-full"
             data-web-shell-external-reattach-trigger
             onClick={() => {
               setSuccessNotice(undefined);
@@ -228,6 +230,7 @@ export function ManagedExternalReattachBanner({
           onConfirm={onConfirmReattach}
           onConfirmed={handleConfirmed}
           onConflictRefresh={handleConflictRefresh}
+          onSessionEnded={onSessionEnded}
           onCloseAutoFocus={handleCloseAutoFocus}
         />
       )}

@@ -73,6 +73,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       request: ConfirmExternalReattachRequest,
     ) => Promise<ManagedExternalReattachResult>;
     onRefreshRecovery?: () => Promise<void>;
+    onSessionEnded?: () => void;
     onFocusFallback?: () => void;
   }) {
     const onRefreshRecovery =
@@ -88,6 +89,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
               interactive={props.interactive ?? true}
               onConfirmReattach={props.onConfirmReattach}
               onRefreshRecovery={onRefreshRecovery}
+              onSessionEnded={props.onSessionEnded}
               onFocusFallback={props.onFocusFallback}
             />
           </WebShellPortalRootContext.Provider>
@@ -499,6 +501,48 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       host.querySelector('[data-web-shell-external-reattach-success]')
         ?.textContent,
     ).toContain('No active external binding remained');
+  });
+
+  it('reports a 409 session_not_active rejection to the session layer', async () => {
+    const onSessionEnded = vi.fn();
+    const onConfirmReattach = vi
+      .fn()
+      .mockRejectedValue(
+        new JavaManagedAgentHttpError(
+          409,
+          'session_not_active',
+          'Session is not active',
+          'req-ended-1',
+        ),
+      );
+    const onRefreshRecovery = vi.fn<() => Promise<void>>().mockResolvedValue();
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+      onSessionEnded,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    expect(onSessionEnded).toHaveBeenCalledTimes(1);
+    expect(onRefreshRecovery).toHaveBeenCalledTimes(1);
+    expect(
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )?.disabled,
+    ).toBe(true);
   });
 
   it('surfaces non-retryable 409 active execution in zh-CN, disables confirm, and refreshes recovery', async () => {

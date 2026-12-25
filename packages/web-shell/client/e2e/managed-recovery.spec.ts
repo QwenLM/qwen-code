@@ -9,9 +9,10 @@ async function installRecovery(
   running = false,
   options: {
     state?: 'ready' | 'operator_required';
-    language?: 'en' | 'zh-CN';
+    language?: 'en' | 'zh-CN' | 'ru';
     theme?: 'light' | 'dark';
     reattach?: boolean;
+    rejectSessionEnded?: boolean;
   } = {},
 ) {
   const errors: string[] = [];
@@ -198,6 +199,18 @@ async function installRecovery(
       return route.fulfill({ json: summary.recovery });
     if (path.endsWith('/session-recovery/confirm-reattach')) {
       writes.push({ path, body });
+      if (options.rejectSessionEnded) {
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'session_not_active',
+              message: 'Session is not active',
+              request_id: 'req-ended-1',
+            },
+          },
+        });
+      }
       summary.recovery = {
         state: 'ready',
         reasonCode: 'ready',
@@ -446,6 +459,95 @@ test.describe('reattach on a portrait touch viewport', () => {
     await submit.click({ trial: true });
     expect(scenario.errors).toEqual([]);
   });
+});
+
+test.describe('reattach Russian narrow touch layout', () => {
+  test.use({
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the Russian trigger text wrapped and the portrait send button within narrow viewports @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+    });
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(trigger).toBeVisible();
+    const triggerMetrics = await trigger.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    expect(triggerMetrics.scrollWidth).toBeLessThanOrEqual(
+      triggerMetrics.clientWidth + 1,
+    );
+    const triggerBox = await trigger.boundingBox();
+    expect(triggerBox).not.toBeNull();
+    expect(triggerBox!.x).toBeGreaterThanOrEqual(0);
+    expect(triggerBox!.x + triggerBox!.width).toBeLessThanOrEqual(320);
+
+    await page.setViewportSize({ width: 360, height: 640 });
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await textarea.fill('Первая строка\nВторая строка');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    const bannerBox = await submit.boundingBox();
+    expect(bannerBox).not.toBeNull();
+    expect(bannerBox!.y).toBeGreaterThanOrEqual(0);
+    expect(bannerBox!.y + bannerBox!.height).toBeLessThanOrEqual(640);
+
+    await trigger.click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toBeVisible();
+    const successBox = await submit.boundingBox();
+    expect(successBox).not.toBeNull();
+    expect(successBox!.y).toBeGreaterThanOrEqual(0);
+    expect(successBox!.y + successBox!.height).toBeLessThanOrEqual(640);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test('marks the session closed after a 409 session_not_active rejection and cannot reopen @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    rejectSessionEnded: true,
+  });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await trigger.click();
+  const confirm = page.locator('[data-web-shell-external-reattach-confirm]');
+  await confirm.click();
+  await expect(
+    page.getByText(
+      'This Session is no longer active and cannot be reattached.',
+    ),
+  ).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.locator('[data-web-shell-external-reattach-dialog]'),
+  ).toHaveCount(0);
+  await expect(trigger).toHaveCount(0);
+  await expect
+    .poll(
+      () =>
+        scenario.writes.filter((write) =>
+          write.path.endsWith('/session-recovery/confirm-reattach'),
+        ).length,
+    )
+    .toBe(1);
+  expect(scenario.errors).toEqual([]);
 });
 
 test('refresh tracks the original cancel operation until cancellation is confirmed @smoke', async ({

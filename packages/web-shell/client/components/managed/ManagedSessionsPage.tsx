@@ -1192,6 +1192,12 @@ function ManagedSessionsContent({
     );
     (composer ?? pageRef.current)?.focus();
   }, []);
+  const markSessionClosed = detail.markSessionClosed;
+  const markSessionEnded = recovery.markSessionEnded;
+  const markExternalReattachSessionEnded = useCallback(() => {
+    markSessionClosed();
+    markSessionEnded();
+  }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -4124,6 +4130,7 @@ function ManagedSessionsContent({
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
                       onReattachConfirmed={recovery.invalidateActions}
+                      onSessionEnded={markExternalReattachSessionEnded}
                       onFocusFallback={focusAfterExternalReattach}
                       runningTurnKey={
                         active ? (summary?.activeTurnId ?? '') : undefined

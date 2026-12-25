@@ -20,7 +20,13 @@ createRoot(document.getElementById('root')!).render(
         { agentId: 'agent-a', label: 'Model A' },
         { agentId: 'agent-b', label: 'Model B' },
       ]}
-      language={params.get('language') === 'zh-CN' ? 'zh-CN' : 'en'}
+      language={
+        params.get('language') === 'zh-CN'
+          ? 'zh-CN'
+          : params.get('language') === 'ru'
+            ? 'ru'
+            : 'en'
+      }
       theme={
         params.get('theme') === 'light'
           ? WebShellThemeId.Light

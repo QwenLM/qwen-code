@@ -41,6 +41,7 @@ export interface ConfirmExternalReattachDialogProps {
   ) => Promise<ManagedExternalReattachResult>;
   readonly onConfirmed: (result: ManagedExternalReattachResult) => void;
   readonly onConflictRefresh?: () => void;
+  readonly onSessionEnded?: () => void;
   readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
@@ -67,6 +68,7 @@ export function ConfirmExternalReattachDialog({
   onConfirm,
   onConfirmed,
   onConflictRefresh,
+  onSessionEnded,
   onCloseAutoFocus,
 }: ConfirmExternalReattachDialogProps) {
   const recoveryText = useManagedRecoveryText();
@@ -258,6 +260,9 @@ export function ConfirmExternalReattachDialog({
       submittingRef.current = false;
       setSubmitting(false);
       setSubmitError(classified);
+      if (classified.code === 'session_not_active') {
+        onSessionEnded?.();
+      }
       if (classified.shouldRefreshRecovery) {
         onConflictRefresh?.();
       }
@@ -275,6 +280,7 @@ export function ConfirmExternalReattachDialog({
     onConfirm,
     onConfirmed,
     onConflictRefresh,
+    onSessionEnded,
     reason,
     sessionId,
     submitError,

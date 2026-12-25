@@ -149,6 +149,7 @@ describe('useManagedRecovery with useManagedSession', () => {
       ...summary(false),
       activeTurnId: 't1',
       phase: 'completed',
+      updatedAt: 1,
       admittedAt: 1,
       runtimeReady: false,
       runtimeState: 'starting',
@@ -160,6 +161,7 @@ describe('useManagedRecovery with useManagedSession', () => {
       phase: 'agent_running',
       capabilities: { canSend: true, canCancel: true },
       recovery: undefined,
+      updatedAt: 2,
       admittedAt: 5_000,
       runtimeReady: true,
       runtimeState: 'ready',
@@ -239,5 +241,227 @@ describe('useManagedRecovery with useManagedSession', () => {
       't2',
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
+  });
+
+  function sessionProvider(getSession: ReturnType<typeof vi.fn>) {
+    return {
+      storageKey: 'tenant:actor',
+      getSession,
+      getTranscript: vi.fn().mockResolvedValue({ events: [], lastEventId: 0 }),
+      async *subscribeEvents(_id: string, options: { signal: AbortSignal }) {
+        await new Promise((resolve) =>
+          options.signal.addEventListener('abort', resolve),
+        );
+        yield* [];
+      },
+    } as unknown as ManagedAgentProvider;
+  }
+
+  it('adopts a newer server closed snapshot from an earlier request over a later request', async () => {
+    let resolveR1!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR2!: (value: ManagedAgentSessionSummary) => void;
+    const active = { ...summary(true), updatedAt: 10, lastSequence: 6 };
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(summary(true))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR2 = resolve;
+          }),
+      );
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={sessionProvider(getSession)} />);
+    });
+    const r1 = latest!.session.refreshSummary();
+    const r2 = latest!.session.refreshSummary();
+    await act(async () => {
+      resolveR2({ ...active, activeTurnId: 't2' });
+      await r2;
+    });
+    expect(latest!.session.summary?.activeTurnId).toBe('t2');
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+    await act(async () => {
+      resolveR1({
+        ...summary(false),
+        lifecycleStatus: 'closed',
+        activeTurnId: undefined,
+        phase: 'completed',
+        updatedAt: 20,
+        lastSequence: 7,
+        capabilities: { canSend: false, canCancel: false },
+        recovery: {
+          state: 'operator_required',
+          reasonCode: 'session_not_active',
+          turnId: 't2',
+          nextTurnAllowed: false,
+          actions: {
+            recheck: false,
+            cancel: false,
+            continueInNewSession: true,
+          },
+        },
+      });
+      await r1;
+    });
+    expect(latest!.session.summary).toMatchObject({
+      lifecycleStatus: 'closed',
+      lastSequence: 7,
+      updatedAt: 20,
+      capabilities: { canSend: false, canCancel: false },
+    });
+    expect(latest!.recovery.value?.reasonCode).toBe('session_not_active');
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('adopts a newer server running snapshot from an earlier request over a later request', async () => {
+    let resolveR1!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR2!: (value: ManagedAgentSessionSummary) => void;
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(summary(true))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR2 = resolve;
+          }),
+      );
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={sessionProvider(getSession)} />);
+    });
+    const r1 = latest!.session.refreshSummary();
+    const r2 = latest!.session.refreshSummary();
+    await act(async () => {
+      resolveR2({
+        ...summary(true),
+        activeTurnId: 't2',
+        phase: 'completed',
+        updatedAt: 10,
+        lastSequence: 6,
+      });
+      await r2;
+    });
+    await act(async () => {
+      resolveR1({
+        ...summary(false),
+        activeTurnId: 't3',
+        phase: 'agent_running',
+        updatedAt: 20,
+        lastSequence: 7,
+        capabilities: { canSend: false, canCancel: true },
+        recovery: undefined,
+      });
+      await r1;
+    });
+    expect(latest!.session.summary).toMatchObject({
+      activeTurnId: 't3',
+      phase: 'agent_running',
+      lastSequence: 7,
+      updatedAt: 20,
+      capabilities: { canSend: false, canCancel: true },
+    });
+    expect(latest!.session.summary?.recovery).toBeUndefined();
+    expect(latest!.recovery.value).toBeUndefined();
+  });
+
+  it('adopts a newer server recovery snapshot on the same turn from an earlier request', async () => {
+    let resolveR1!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR2!: (value: ManagedAgentSessionSummary) => void;
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(summary(true))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR2 = resolve;
+          }),
+      );
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={sessionProvider(getSession)} />);
+    });
+    const r1 = latest!.session.refreshSummary();
+    const r2 = latest!.session.refreshSummary();
+    await act(async () => {
+      resolveR2({ ...summary(true), updatedAt: 10 });
+      await r2;
+    });
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+    await act(async () => {
+      resolveR1({ ...summary(false), updatedAt: 20 });
+      await r1;
+    });
+    expect(latest!.session.summary?.recovery.actions.confirmReattach).toBe(
+      false,
+    );
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('disables actions and resyncs when turn conflict freshness is undecidable', async () => {
+    let resolveR1!: (value: ManagedAgentSessionSummary) => void;
+    let resolveR2!: (value: ManagedAgentSessionSummary) => void;
+    const resyncPending = new Promise<ManagedAgentSessionSummary>(
+      () => undefined,
+    );
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(summary(true))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR2 = resolve;
+          }),
+      )
+      .mockReturnValueOnce(resyncPending);
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={sessionProvider(getSession)} />);
+    });
+    const r1 = latest!.session.refreshSummary();
+    const r2 = latest!.session.refreshSummary();
+    await act(async () => {
+      resolveR2({ ...summary(true) });
+      await r2;
+    });
+    await act(async () => {
+      resolveR1({
+        ...summary(true),
+        activeTurnId: 't2',
+        phase: 'completed',
+      });
+      await r1;
+    });
+    expect(latest!.session.summary).toMatchObject({
+      capabilities: { canSend: false, canCancel: false },
+      recovery: { actions: { confirmReattach: false } },
+    });
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+    expect(getSession).toHaveBeenCalledTimes(4);
   });
 });
