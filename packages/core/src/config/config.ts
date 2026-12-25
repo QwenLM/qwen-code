@@ -82,6 +82,7 @@ import type { ArenaManager } from '../agents/arena/ArenaManager.js';
 import { ArenaAgentClient } from '../agents/arena/ArenaAgentClient.js';
 import type { TeamManager } from '../agents/team/TeamManager.js';
 import type { SwarmManager } from '../agents/swarm/swarm-manager.js';
+import { SwarmManagerHolder } from '../agents/swarm/swarm-holder.js';
 import type { TeamContext } from '../agents/team/types.js';
 
 // Core
@@ -1372,10 +1373,6 @@ export interface ConfigParameters {
    * sessions. Separate from `agentTeamEnabled`: neither implies the other.
    */
   agentCollaborationEnabled?: boolean;
-  /**
-   * Opt-in for Swarm shared-message-board multi-session orchestration.
-   * Independent of `agentTeamEnabled` and `agentCollaborationEnabled`.
-   */
   swarmEnabled?: boolean;
   workflowsEnabled?: boolean;
   workflowKeywordTriggerEnabled?: boolean;
@@ -3183,10 +3180,7 @@ export class Config {
   private teamManagerChangeCallbacks = new Set<
     (manager: TeamManager | null) => void
   >();
-  private swarmManager: SwarmManager | null = null;
-  private readonly swarmManagerChangeCallbacks = new Set<
-    (manager: SwarmManager | null) => void
-  >();
+  private readonly swarmHolder = new SwarmManagerHolder();
   private teamContext: TeamContext | null = null;
   private readonly agentsSettings: AgentsCollabSettings;
   private readonly worktreeSettings: WorktreeSettings;
@@ -10250,29 +10244,17 @@ export class Config {
     this.teamContext = ctx;
   }
 
-  // ─── Swarm Manager ─────────────────────────────────────────
-
   getSwarmManager(): SwarmManager | null {
-    return this.swarmManager;
+    return this.swarmHolder.get();
   }
-
   setSwarmManager(manager: SwarmManager | null): void {
-    this.swarmManager = manager;
-    for (const cb of this.swarmManagerChangeCallbacks) {
-      cb(manager);
-    }
+    this.swarmHolder.set(manager);
   }
-
   onSwarmManagerChange(
     cb: ((manager: SwarmManager | null) => void) | null,
     previous?: (manager: SwarmManager | null) => void,
   ): void {
-    if (previous) {
-      this.swarmManagerChangeCallbacks.delete(previous);
-    }
-    if (cb) {
-      this.swarmManagerChangeCallbacks.add(cb);
-    }
+    this.swarmHolder.onChange(cb, previous);
   }
 
   /**
@@ -11219,15 +11201,8 @@ export class Config {
     return this.agentCollaborationEnabled;
   }
 
-  /**
-   * Whether Swarm shared-message-board orchestration (`/swarm`) is enabled.
-   * Independent of {@link isAgentTeamEnabled} and {@link isAgentCollaborationEnabled}.
-   */
   isSwarmEnabled(): boolean {
-    if (process.env['QWEN_CODE_ENABLE_SWARM'] === '1') {
-      return true;
-    }
-    return this.swarmEnabled;
+    return process.env['QWEN_CODE_ENABLE_SWARM'] === '1' || this.swarmEnabled;
   }
 
   isArtifactEnabled(): boolean {
