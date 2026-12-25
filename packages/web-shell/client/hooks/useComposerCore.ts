@@ -215,6 +215,7 @@ import {
 import { ensureTooltipStyles } from './composer-tooltip-styles';
 import { useComposerShellModeInput } from './useComposerShellModeInput';
 import * as shellModeInput from '../components/composer/shell-mode-input';
+import type { CollapsedComposerVoiceBridge } from '../components/composer/CollapsedComposerBar';
 
 const EMPTY_ATTACHMENTS: ComposerDraftAttachments = { images: [], files: [] };
 // Acceptance callbacks can outlive the composer instance that submitted them.
@@ -1080,6 +1081,7 @@ export interface UseComposerCoreOptions {
    * finalizer cancels the submit.
    */
   prepareSubmit?: () => Promise<void>;
+  preparedInsertRef?: React.MutableRefObject<((text: string) => void) | null>;
   onInputTextChange?: (text: string) => void;
   onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
@@ -1107,6 +1109,9 @@ export interface UseComposerCoreOptions {
   onPopQueuedMessages?: () => boolean;
   onClearQueuedMessages?: () => boolean;
   currentMode?: string;
+  planMode?: boolean;
+  workflowSignature?: string;
+  collapsedVoice?: CollapsedComposerVoiceBridge;
   onFocusFooter?: () => boolean;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
@@ -3111,43 +3116,85 @@ export function useComposerCore(
       tagsOverride?: readonly WebShellComposerTag[],
     ) => boolean
   >(() => true);
-  const prepareSubmitRef = useRef(prepareSubmit);
-  prepareSubmitRef.current = prepareSubmit;
+  const prepareSubmitRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const submitPreparingRef = useRef(false);
   const [submitPreparing, setSubmitPreparing] = useState(false);
-  // Runs the host's pre-submit finalization once at a time; a second user
-  // submit while it is in flight is dropped, not queued.
-  const prepareForSubmit = useCallback(async (): Promise<boolean> => {
-    if (submitPreparingRef.current) return false;
-    const prepare = prepareSubmitRef.current;
-    if (!prepare) return true;
+  const { preparedInsertRef, planMode, workflowSignature, collapsedVoice } =
+    options;
+  const collapsed =
+    isTouchComposer && Boolean(collapsedVoice?.voicePortalContainer);
+  const modeVersionRef = useRef(0);
+  useLayoutEffect(() => {
+    modeVersionRef.current++;
+  }, [currentMode, planMode, shellMode, workflowSignature, collapsed]);
+  const submitOwnerRef = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      submitOwnerRef.current++;
+    },
+    [sessionId, atWorkspaceCwd, storageScopeKey, composerDraftStorageKey],
+  );
+  const prepareForSubmit = async () => {
+    if (!prepareSubmit || submitPreparingRef.current) return;
+    const owner = submitOwnerRef.current;
+    const view = viewRef.current;
+    const sameComposer = () =>
+      composerMountedRef.current &&
+      submitOwnerRef.current === owner &&
+      viewRef.current === view;
+    const revision = () => {
+      const selection = view?.state.selection.main;
+      const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
+      return [
+        view?.state.doc ?? mobileTextVersionRef.current,
+        selection?.from ?? el?.selectionStart,
+        selection?.to ?? el?.selectionEnd,
+        view?.state.field(inlineComposerTagField),
+        composerTagsRef.current,
+        restoredInputAnnotationsRef.current,
+        pastedImagesRef.current,
+        pastedFilesRef.current,
+        modeVersionRef.current,
+      ];
+    };
+    let needsReview = false;
+    if (preparedInsertRef) {
+      const before = revision();
+      preparedInsertRef.current = (text) => {
+        if (!sameComposer()) return;
+        needsReview = revision().some(
+          (value, index) => value !== before[index],
+        );
+        if (collapsed) {
+          const draft = getText();
+          needsReview ||=
+            !!draft ||
+            hasInput() ||
+            submitGuardsBlock() ||
+            /^\s*[!/]/.test(text);
+          setText(draft + text);
+          if (needsReview) collapsedVoice?.onTranscriptInserted?.();
+        } else {
+          insertText(text, needsReview ? { position: 'end' } : undefined);
+        }
+      };
+    }
     submitPreparingRef.current = true;
     setSubmitPreparing(true);
     try {
-      await prepare();
+      await prepareSubmit();
     } catch {
       // A failed finalization cancels the submit, like a session switch or
       // unmount would; the fire-and-forget callers must not see a rejection.
-      return false;
+      return;
     } finally {
+      if (preparedInsertRef) preparedInsertRef.current = null;
       submitPreparingRef.current = false;
       setSubmitPreparing(false);
     }
-    return true;
-  }, []);
-  // The draft read after the await must still belong to the composer the
-  // user submitted from: a session switch during finalization swaps the doc.
-  const submitIdentityMatches = useCallback(
-    (identity: typeof composerIdentityRef.current) => {
-      const current = composerIdentityRef.current;
-      return (
-        current.sessionId === identity.sessionId &&
-        current.draftStorageKey === identity.draftStorageKey &&
-        current.promptHistoryStorageKey === identity.promptHistoryStorageKey
-      );
-    },
-    [],
-  );
+    if (sameComposer() && !needsReview) submitTextRef.current(view);
+  };
+  prepareSubmitRef.current = prepareSubmit ? prepareForSubmit : undefined;
   const attachmentWorkPending = useCallback(
     () =>
       activeDraftAttachmentRestoreRef.current !== null ||
@@ -4827,21 +4874,9 @@ export function useComposerCore(
           // reject must leave a live capture recording, as it did before
           // finalization existed.
           if (submitGuardsBlock()) return true;
-          const identity = composerIdentityRef.current;
           // CodeMirror commands are synchronous; the finalization runs in the
           // background and the key is consumed so no newline is inserted.
-          void (async () => {
-            if (!(await prepareForSubmit())) return;
-            const currentView = viewRef.current;
-            if (
-              !composerMountedRef.current ||
-              !currentView ||
-              !submitIdentityMatches(identity)
-            ) {
-              return;
-            }
-            submitTextRef.current(currentView);
-          })();
+          void prepareSubmitRef.current();
           return true;
         },
       },
@@ -7492,25 +7527,8 @@ export function useComposerCore(
         submitTextRef.current(view);
         return;
       }
-      const identity = composerIdentityRef.current;
-      void (async () => {
-        if (!(await prepareForSubmit())) return;
-        const currentView = viewRef.current;
-        if (
-          !composerMountedRef.current ||
-          !submitIdentityMatches(identity) ||
-          (!currentView && !isTouchComposer)
-        ) {
-          return;
-        }
-        submitTextRef.current(currentView);
-      })();
-    }, [
-      isTouchComposer,
-      prepareForSubmit,
-      submitGuardsBlock,
-      submitIdentityMatches,
-    ]),
+      void prepareSubmitRef.current();
+    }, [isTouchComposer, submitGuardsBlock]),
     clearText,
     getText,
     hasInput,

@@ -16,11 +16,6 @@ import type { PermissionDecision } from '../permissions/types.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import { skillRestrictionNames, type SkillConfig } from '../skills/types.js';
 import {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-} from '../skills/turn-skill-snapshot.js';
-import {
   logSkillLaunch,
   recordSkillInvocation,
   SkillLaunchEvent,
@@ -118,9 +113,7 @@ const SKILL_RESTORE_BLOCK_REASONS = {
 
 /**
  * What the model is told when it names the bundled /autofix-pr skill while
- * this session holds no watch here. Both validation paths — the pinned-turn
- * snapshot and the live listing — answer through `autofixPrInactiveHint`, so
- * the way in is named the same way whichever path a turn takes. Where the
+ * this session holds no watch here. Where the
  * skill cannot run at all (a shell sandbox, or cron off) `BundledSkillLoader`
  * does not register `/autofix-pr` either, so name that blocker instead of
  * pointing at an unregistered command.
@@ -154,10 +147,7 @@ function autofixPrInactiveHint(config: Config): string {
  * of a visible skill that owns `pdf`, and a hidden `Deploy` must not swallow
  * `deploy`.
  *
- * The live discovery cache is consulted because the collected spellings miss
- * two states that must still answer "not found": a pinned turn snapshot admits
- * only enabled skills, so a hidden skill the user also disabled never reaches
- * it, and `refreshSkills` empties the set when a discovery refresh fails. The
+ * The live discovery cache preserves hidden names when a refresh fails. The
  * collected set remains the fallback for a skill that left the cache after the
  * last refresh, and carries the authored alias too — the cache can no longer
  * supply it in that state. Matching only — never display.
@@ -231,10 +221,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
   private hiddenSkillNames: Set<string> = new Set();
   private hiddenSkillSpellings: Set<string> = new Set();
   private loadedSkillNames: Set<string> = new Set();
-  private loadedTurnSkills = new WeakMap<
-    TurnSkillSnapshot,
-    Map<string, symbol>
-  >();
   private loadedSkillContents = new Map<string, string>();
   private loadedSkillContentByName = new Map<
     string,
@@ -327,7 +313,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       const collected = await collectAvailableSkillEntries(
         this.skillManager,
         this.config,
-        { liveOnly: true },
       );
       const discoveredByName = new Map(
         (this.skillManager.getCachedSkills() ?? []).map((skill) => [
@@ -420,36 +405,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       return 'Parameter "args" must be a string when provided.';
     }
 
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const skill = this.findTurnSkill(snapshot, params.skill);
-      if (skill && !skill.disableModelInvocation) {
-        if (!this.config.isSkillEnabled(getSkillSource(skill))) {
-          if (
-            this.getModelInvocableCommands().some(
-              (command) => command.name === params.skill,
-            )
-          )
-            return null;
-          return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
-        }
-        if (!this.skillManager.isSkillActive(skill)) {
-          return isBundledAutofixPr(skill)
-            ? autofixPrInactiveHint(this.config)
-            : `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
-        }
-        return null;
-      }
-      if (
-        this.getModelInvocableCommands().some(
-          (command) => command.name === params.skill,
-        )
-      ) {
-        return null;
-      }
-      return `Skill "${params.skill}" not found.`;
-    }
-
     const knownSkill = this.skillManager
       .getCachedSkills()
       ?.find((skill) => skill.name === params.skill);
@@ -472,7 +427,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           this.config,
           this.skillManager,
           knownSkill!,
-          true,
         ) === undefined
       ) {
         return null;
@@ -570,23 +524,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     } else {
       commands = this.modelInvocableCommands;
     }
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const bundled = this.skillManager.getCachedSkills('bundled') ?? [];
-      const shadowed = new Set(
-        [
-          ...snapshot.skills,
-          ...bundled.filter((skill) => skill.level === 'bundled'),
-        ]
-          .filter(
-            (skill) =>
-              !skill.disableModelInvocation &&
-              this.config.isSkillEnabled(getSkillSource(skill)),
-          )
-          .map((skill) => skill.name),
-      );
-      return commands.filter((command) => !shadowed.has(command.name));
-    }
     const knownSkills = this.skillManager.getCachedSkills() ?? [];
     const shadowedNames = new Set<string>([
       ...knownSkills
@@ -606,23 +543,10 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     return commands.filter((cmd) => !shadowedNames.has(cmd.name));
   }
 
-  private findTurnSkill(snapshot: TurnSkillSnapshot, name: string) {
-    return (
-      snapshot.skills.find((skill) => skill.name === name) ??
-      this.skillManager
-        .getCachedSkills('bundled')
-        ?.find((skill) => skill.level === 'bundled' && skill.name === name)
-    );
-  }
-
   protected createInvocation(params: SkillParams) {
     if (params.query !== undefined) {
       return new SkillQueryInvocation(this.config, this.skillManager, params);
     }
-    const snapshot = getTurnSkillSnapshot();
-    const turnSkill = snapshot && this.findTurnSkill(snapshot, params.skill!);
-    const pinned =
-      snapshot && turnSkill?.level !== 'bundled' ? snapshot : undefined;
     return new SkillToolInvocation(
       this.config,
       this.skillManager,
@@ -644,29 +568,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           else this.loadedSkillContents.set(content, previousName);
         };
         const signal = getCurrentToolCallSource()?.signal;
-        // A staged path is meaningful only to this turn. Keep its exact
-        // output for history accounting, but never deduplicate a live call
-        // against a directory that will disappear when this turn settles.
-        if (pinned) {
-          let loaded = this.loadedTurnSkills.get(pinned);
-          if (!loaded) {
-            loaded = new Map();
-            this.loadedTurnSkills.set(pinned, loaded);
-          }
-          const turnLoads = loaded;
-          const token = Symbol();
-          turnLoads.set(name, token);
-          signal?.addEventListener(
-            'abort',
-            () => {
-              if (turnLoads.get(name) !== token) return;
-              turnLoads.delete(name);
-              undoTrackedContent();
-            },
-            { once: true },
-          );
-          return;
-        }
         this.loadedSkillNames.add(name);
         if (content !== undefined) {
           const load = {
@@ -688,27 +589,8 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         }
       },
       this.config.getModelInvocableCommandsExecutor(),
-      (name: string) => {
-        if (pinned)
-          return this.loadedTurnSkills.get(pinned)?.has(name) ?? false;
-        if (snapshot && turnSkill) {
-          return (
-            this.loadedSkillContentByName.get(name)?.content ===
-            buildSkillLlmContent(
-              path.dirname(turnSkill.filePath),
-              turnSkill.body,
-              turnSkill,
-              this.config,
-            )
-          );
-        }
-        return this.loadedSkillNames.has(name);
-      },
-      (name: string) =>
-        snapshot
-          ? turnSkill?.disableModelInvocation === true
-          : this.hiddenSkillNames.has(name),
-      pinned ? () => turnSkill ?? null : undefined,
+      (name: string) => this.loadedSkillNames.has(name),
+      (name: string) => this.hiddenSkillNames.has(name),
     );
   }
 
@@ -982,7 +864,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
    * whose body was evicted never stays stuck behind the dedup guard.
    */
   clearLoadedSkills(): void {
-    this.loadedTurnSkills = new WeakMap();
     this.loadedSkillNames.clear();
     this.loadedSkillContents.clear();
     this.loadedSkillContentByName.clear();
@@ -1066,7 +947,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
               (s) =>
                 s.name === name &&
                 !s.disableModelInvocation &&
-                !(this.config.isSkillEnabled?.(getSkillSource(s)) ?? true),
+                !(this.config.isSkillEnabled?.(s) ?? true),
             ))
         ) {
           disabled.push(name);
@@ -1189,7 +1070,6 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       | null = null,
     private readonly isSkillLoaded: (name: string) => boolean = () => false,
     private readonly isSkillHidden: (name: string) => boolean = () => false,
-    private readonly getPinnedSkill?: () => SkillConfig | null,
   ) {
     super(params);
     this.skillName = params.skill!;
@@ -1227,9 +1107,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   }
 
   private async loadSkill(): Promise<SkillConfig | null> {
-    return this.getPinnedSkill
-      ? this.getPinnedSkill()
-      : this.skillManager.loadSkillForRuntime(this.skillName);
+    return this.skillManager.loadSkillForRuntime(this.skillName);
   }
 
   /**
@@ -1379,11 +1257,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // Load the skill with runtime config (includes additional files)
       const skill = this.textSkill ?? (await this.loadSkill());
       nestedSignal?.throwIfAborted();
-      if (
-        skill &&
-        !this.textSkill &&
-        !this.config.isSkillEnabled(getSkillSource(skill))
-      ) {
+      if (skill && !this.textSkill && !this.config.isSkillEnabled(skill)) {
         return this.executeDisabledSkill();
       }
 
@@ -1498,8 +1372,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // onSkillLoaded, which adds the name to the loaded set.
       if (this.isSkillLoaded(this.skillName)) {
         this.onSkillLoaded(this.skillName);
-        if (!this.getPinnedSkill)
-          void this.recordAutoSkillUsageBestEffort(skill);
+        void this.recordAutoSkillUsageBestEffort(skill);
         const msg = `Skill "${this.skillName}" is already loaded in context.${activationWarning}`;
         return {
           llmContent: msg,
@@ -1519,7 +1392,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       );
       this.onSkillLoaded(this.skillName, llmContent, skill);
 
-      if (!this.getPinnedSkill) void this.recordAutoSkillUsageBestEffort(skill);
+      void this.recordAutoSkillUsageBestEffort(skill);
       recordSkillInvocation(this.config, {
         skillName: this.skillName,
         success: true,
