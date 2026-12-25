@@ -376,27 +376,30 @@ class SessionOssMaterializationOutOfTxTest {
         assertThat(txOnDelete).isEmpty();
         assertThat(assistantText(store, session)).isEqualTo(survivingBody);
 
-        // 2. retractContinuationOutput: blanking an earlier boot/epoch delta rebuilds >64 KiB body outside tx.
+        // 2. retractContinuationOutput: blanking the unsaved delta of an earlier boot/epoch rebuilds >64 KiB body outside tx.
         txOnOpen.clear();
         connsOnOpen.clear();
         txOnPut.clear();
         connsOnPut.clear();
         txOnDelete.clear();
         connsOnDelete.clear();
-        tx.executeWithoutResult(status -> store.appendPublicEventIfAbsent(
-                TENANT, session, turnId, "item.output_text.delta",
-                Map.of("text", "-drop-continuation"), false, "boot-old:epoch-old:1"));
+        tx.executeWithoutResult(status -> {
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "item.output_text.delta",
+                    Map.of("text", "-saved-reply"), false, "boot-old:epoch-old:1");
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "item.output_text.delta",
+                    Map.of("text", "-drop-continuation"), false, "boot-old:epoch-old:3");
+        });
         assertThat(store.materializeNextBatch(TENANT, session, 200).advanced()).isTrue();
 
         recording.set(true);
-        store.retractContinuationOutput(TENANT, session, turnId, owner, "boot-old", "epoch-old");
+        store.retractContinuationOutput(TENANT, session, turnId, owner, "boot-old", "epoch-old", 2);
         recording.set(false);
         assertThat(txOnOpen).containsExactly(false);
         assertThat(connsOnOpen).containsExactly(0);
         assertThat(txOnPut).containsExactly(false);
         assertThat(connsOnPut).containsExactly(0);
         assertThat(txOnDelete).isEmpty();
-        assertThat(assistantText(store, session)).isEqualTo(survivingBody);
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody + "-saved-reply");
 
         // 3. recordHarnessEvents divergent textReconciliation: blanks ephemeral message and rebuilds >64 KiB
         // body outside tx, then appends corrected completion text.
@@ -421,9 +424,9 @@ class SessionOssMaterializationOutOfTxTest {
         assertThat(txOnPut).containsExactly(false);
         assertThat(connsOnPut).containsExactly(0);
         assertThat(txOnDelete).isEmpty();
-        assertThat(assistantText(store, session)).isEqualTo(survivingBody);
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody + "-saved-reply");
         assertThat(store.materializeNextBatch(TENANT, session, 200).advanced()).isTrue();
-        assertThat(assistantText(store, session)).isEqualTo(survivingBody + "-corrected-tail");
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody + "-saved-reply-corrected-tail");
 
         // 4. Failed retraction cleans up pre-uploaded OSS object outside tx/connections with zero leaks.
         txOnPut.clear();

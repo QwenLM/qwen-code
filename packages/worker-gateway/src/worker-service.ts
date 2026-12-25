@@ -710,6 +710,29 @@ export class WorkerService {
     this.#store.markNodeOffline(tenantId, nodeId, connectionId, this.#now());
   }
 
+  getPairingNode(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): WorkerNodeRecord | null {
+    requireActor(tenantId, actorId);
+    const pairing = this.#store.findOwnedPairing(tenantId, actorId, pairingId);
+    if (pairing?.state === 'APPROVED' && pairing.expiresAt > this.#now()) {
+      return null;
+    }
+    if (pairing?.state === 'CONSUMED' && pairing.nodeId) {
+      const node = this.#store.findNodeById(tenantId, pairing.nodeId);
+      if (node && node.actorId === actorId && node.status === 'ACTIVE') {
+        return node;
+      }
+    }
+    throw new GatewayError(
+      404,
+      'personal_worker_pairing_not_found',
+      'Pairing session was not found.',
+    );
+  }
+
   listNodes(
     tenantId: string,
     actorId: string,

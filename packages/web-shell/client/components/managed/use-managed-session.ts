@@ -13,6 +13,98 @@ import {
 } from './managed-request-error';
 import { mergeManagedEvents } from './managed-session-messages';
 
+function isSummaryClosed(summary: ManagedAgentSessionSummary): boolean {
+  return (
+    summary.lifecycleStatus === 'closed' ||
+    summary.recovery?.reasonCode === 'session_not_active'
+  );
+}
+
+function compareSummaryFreshness(
+  incoming: ManagedAgentSessionSummary,
+  previous: ManagedAgentSessionSummary,
+): -1 | 0 | 1 {
+  if (incoming.updatedAt !== previous.updatedAt) {
+    return incoming.updatedAt > previous.updatedAt ? 1 : -1;
+  }
+  if (
+    incoming.lastSequence !== undefined &&
+    previous.lastSequence !== undefined &&
+    incoming.lastSequence !== previous.lastSequence
+  ) {
+    return incoming.lastSequence > previous.lastSequence ? 1 : -1;
+  }
+  return 0;
+}
+
+function summaryTurnIdentity(
+  summary: ManagedAgentSessionSummary,
+): string | undefined {
+  return summary.activeTurnId ?? summary.recovery?.turnId;
+}
+
+function liveSummaryFields(
+  summary: ManagedAgentSessionSummary,
+): Partial<ManagedAgentSessionSummary> {
+  return {
+    lifecycleStatus: summary.lifecycleStatus,
+    lastSequence: summary.lastSequence,
+    lifecycleOperation: summary.lifecycleOperation,
+    activeTurnId: summary.activeTurnId,
+    admittedAt: summary.admittedAt,
+    updatedAt: summary.updatedAt,
+    phase: summary.phase,
+    runtimeReady: summary.runtimeReady,
+    runtimeState: summary.runtimeState,
+    capabilities: summary.capabilities,
+    failure: summary.failure,
+    recovery: summary.recovery,
+  };
+}
+
+function disableSummaryActions(
+  summary: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  return {
+    ...summary,
+    capabilities: {
+      ...summary.capabilities,
+      canSend: false,
+      canCancel: false,
+    },
+    recovery: summary.recovery
+      ? {
+          ...summary.recovery,
+          actions: {
+            ...summary.recovery.actions,
+            confirmReattach: false,
+          },
+        }
+      : undefined,
+  };
+}
+
+function restrictCapabilitiesForWorktree(
+  summary: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  if (!summary.worktree || summary.worktree.state === 'ready') return summary;
+  return {
+    ...summary,
+    planModeSupported: false,
+    capabilities: {
+      ...summary.capabilities,
+      canSend: false,
+      canRename: false,
+      workspaceTurns: false,
+      childAgents: false,
+      modelChange: false,
+      contextCompression: false,
+      approvalModeChange: false,
+      inputAttachments: false,
+    },
+  };
+}
+
 function itemId(event: ManagedAgentSessionEvent): string | undefined {
   if (!event.data || typeof event.data !== 'object') return undefined;
   const id = (event.data as Record<string, unknown>)['itemId'];
@@ -142,9 +234,16 @@ function pause(signal: AbortSignal, ms: number): Promise<void> {
   });
 }
 
+export interface ManagedRequestClock {
+  next: () => number;
+  latest: () => number;
+}
+
 interface ManagedSessionState {
   sessionId?: string;
   summary?: ManagedAgentSessionSummary;
+  summaryRequestSeq?: number;
+  summaryTurnConflict?: boolean;
   events: ManagedAgentSessionEvent[];
   olderCursor?: string;
   loading: boolean;
@@ -160,7 +259,17 @@ export function useManagedSession(
   provider: ManagedAgentProvider,
   clientId: string,
   sessionId: string | undefined,
+  requestClock?: ManagedRequestClock,
 ) {
+  const fallbackClockRef = useRef<ManagedRequestClock | null>(null);
+  if (!fallbackClockRef.current) {
+    let seq = 0;
+    fallbackClockRef.current = {
+      next: () => ++seq,
+      latest: () => seq,
+    };
+  }
+  const clock = requestClock ?? fallbackClockRef.current;
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<ManagedSessionState>({
     events: [],
@@ -172,6 +281,13 @@ export function useManagedSession(
   const itemCoverageRef = useRef(new Map<string, number>());
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
+  const appliedSummaryRequestSeqRef = useRef(0);
+  const acceptedSummaryRequestSeqRef = useRef(0);
+  const summaryTurnConflictRef = useRef(false);
+  const summaryConflictSignatureRef = useRef<string | undefined>(undefined);
+  const refreshSummaryRef = useRef<
+    (() => Promise<ManagedAgentSessionSummary | undefined>) | undefined
+  >(undefined);
   const selectedSession = useRef(sessionId);
   selectedSession.current = sessionId;
   const confirmedTitle = useRef<
@@ -184,12 +300,13 @@ export function useManagedSession(
   >(undefined);
   const readSummary = useCallback(
     async (id: string, options: ManagedAgentRequestOptions) => {
+      const requestSeq = clock.next();
       const generation = confirmedTitle.current?.generation ?? 0;
       const summary = await provider.getSession(id, options);
       options.signal?.throwIfAborted();
-      return { summary, generation };
+      return { summary, generation, requestSeq };
     },
-    [provider],
+    [provider, clock],
   );
   const applyTitle = useCallback((id: string, title: string) => {
     if (selectedSession.current !== id) return;
@@ -205,6 +322,17 @@ export function useManagedSession(
     summaryRef.current = summary;
     setState((state) => ({ ...state, summary }));
   }, []);
+  const applyPrs = useCallback(
+    (id: string, prs: NonNullable<ManagedAgentSessionSummary['prs']>) => {
+      if (selectedSession.current !== id) return;
+      const current = summaryRef.current;
+      if (current?.sessionId !== id) return;
+      const summary = { ...current, prs };
+      summaryRef.current = summary;
+      setState((state) => ({ ...state, summary }));
+    },
+    [],
+  );
   const retainSummary = useCallback(
     (read: { summary: ManagedAgentSessionSummary; generation: number }) => {
       const incoming = read.summary;
@@ -258,35 +386,144 @@ export function useManagedSession(
         previous?.sessionId === incoming.sessionId &&
         (previous.worktree?.revision ?? 0) > (incoming.worktree?.revision ?? 0)
       ) {
-        next = {
+        next = restrictCapabilitiesForWorktree({
           ...next,
           worktree: previous.worktree,
           workspace: next.workspace
             ? { ...next.workspace, state: previous.workspace?.state }
             : previous.workspace,
-          ...(previous.worktree?.state === 'ready'
-            ? {}
-            : {
-                planModeSupported: false,
-                capabilities: {
-                  ...next.capabilities,
-                  canSend: false,
-                  canRename: false,
-                  workspaceTurns: false,
-                  childAgents: false,
-                  modelChange: false,
-                  contextCompression: false,
-                  approvalModeChange: false,
-                  inputAttachments: false,
-                },
-              }),
-        };
+        });
       }
       summaryRef.current = next;
       return next;
     },
     [],
   );
+  const acceptSummaryRead = useCallback(
+    (read: {
+      summary: ManagedAgentSessionSummary;
+      generation: number;
+      requestSeq: number;
+    }) => {
+      const previous = summaryRef.current;
+      const stale = read.requestSeq < appliedSummaryRequestSeqRef.current;
+      appliedSummaryRequestSeqRef.current = Math.max(
+        appliedSummaryRequestSeqRef.current,
+        read.requestSeq,
+      );
+      const retained = retainSummary(read);
+      let summary = retained;
+      let extraSeq = 0;
+      let keptPreviousOrder = false;
+      let turnConflict = summaryTurnConflictRef.current;
+      if (previous?.sessionId === retained.sessionId) {
+        const previousClosed = isSummaryClosed(previous);
+        const incomingClosed = isSummaryClosed(read.summary);
+        if (previousClosed && !incomingClosed) {
+          summary = {
+            ...retained,
+            ...liveSummaryFields(previous),
+          };
+          keptPreviousOrder = true;
+        } else if (!previousClosed && incomingClosed) {
+          summary = {
+            ...retained,
+            ...liveSummaryFields(read.summary),
+          };
+          turnConflict = false;
+        } else if (previousClosed && incomingClosed) {
+          const freshness = compareSummaryFreshness(read.summary, previous);
+          summary = {
+            ...retained,
+            ...liveSummaryFields(freshness > 0 ? read.summary : previous),
+          };
+          keptPreviousOrder = freshness <= 0;
+          if (freshness > 0) turnConflict = false;
+        } else {
+          const freshness = compareSummaryFreshness(read.summary, previous);
+          if (freshness > 0) {
+            summary = {
+              ...retained,
+              ...liveSummaryFields(read.summary),
+            };
+            turnConflict = false;
+          } else if (freshness < 0) {
+            summary = {
+              ...retained,
+              ...liveSummaryFields(previous),
+            };
+            keptPreviousOrder = true;
+          } else if (
+            summaryTurnIdentity(previous) !== summaryTurnIdentity(read.summary)
+          ) {
+            if (!stale) {
+              summary = {
+                ...retained,
+                ...liveSummaryFields(read.summary),
+              };
+              turnConflict = false;
+            } else {
+              extraSeq = clock.next();
+              summary = {
+                ...retained,
+                ...liveSummaryFields(disableSummaryActions(previous)),
+              };
+              turnConflict = true;
+              const signature = `${summaryTurnIdentity(previous) ?? ''}->${summaryTurnIdentity(read.summary) ?? ''}@${previous.updatedAt}:${read.summary.updatedAt}:${previous.lastSequence ?? ''}:${read.summary.lastSequence ?? ''}`;
+              if (summaryConflictSignatureRef.current !== signature) {
+                summaryConflictSignatureRef.current = signature;
+                queueMicrotask(() => {
+                  void refreshSummaryRef.current?.().catch(() => undefined);
+                });
+              }
+            }
+          } else if (stale) {
+            const preserveRecovery =
+              previous.recovery !== undefined ||
+              retained.recovery !== undefined;
+            const preserveTurn =
+              previous.activeTurnId !== retained.activeTurnId ||
+              previous.phase !== retained.phase;
+            if (preserveRecovery || preserveTurn) {
+              summary = {
+                ...retained,
+                activeTurnId: previous.activeTurnId,
+                phase: previous.phase,
+                recovery: previous.recovery,
+                capabilities: previous.capabilities,
+                admittedAt: previous.admittedAt,
+                runtimeReady: previous.runtimeReady,
+                runtimeState: previous.runtimeState,
+                failure: previous.failure,
+              };
+              keptPreviousOrder = true;
+            }
+          } else {
+            turnConflict = false;
+          }
+        }
+      } else {
+        turnConflict = false;
+      }
+      summary = restrictCapabilitiesForWorktree(summary);
+      summaryRef.current = summary;
+      const requestSeq = keptPreviousOrder
+        ? acceptedSummaryRequestSeqRef.current
+        : extraSeq || read.requestSeq;
+      appliedSummaryRequestSeqRef.current = Math.max(
+        appliedSummaryRequestSeqRef.current,
+        extraSeq,
+      );
+      if (!keptPreviousOrder) {
+        acceptedSummaryRequestSeqRef.current = requestSeq;
+      }
+      summaryTurnConflictRef.current = turnConflict;
+      if (!turnConflict) summaryConflictSignatureRef.current = undefined;
+      return { summary, requestSeq, turnConflict };
+    },
+    [clock, retainSummary],
+  );
+  const getLatestSummaryRequestSeq = useCallback(() => clock.latest(), [clock]);
   const refreshSummary = useCallback(
     async (signal?: AbortSignal) => {
       const abort = lifetime.current;
@@ -296,12 +533,18 @@ export function useManagedSession(
         signal: signal ? composeSignals([signal, abort.signal]) : abort.signal,
       });
       if (abort.signal.aborted || signal?.aborted) return undefined;
-      const summary = retainSummary(read);
-      setState((current) => ({ ...current, summary }));
-      return summary;
+      const retained = acceptSummaryRead(read);
+      setState((current) => ({
+        ...current,
+        summary: retained.summary,
+        summaryRequestSeq: retained.requestSeq,
+        summaryTurnConflict: retained.turnConflict,
+      }));
+      return retained.summary;
     },
-    [readSummary, clientId, sessionId, retainSummary],
+    [readSummary, acceptSummaryRead, clientId, sessionId],
   );
+  refreshSummaryRef.current = refreshSummary;
   const cursorRef = useRef<string | undefined>(undefined);
   // Whether any loop ended terminally on a session-leg answer; a later
   // session-leg success re-arms the whole effect instead of leaving a
@@ -334,6 +577,10 @@ export function useManagedSession(
     const abort = new AbortController();
     lifetime.current = abort;
     summaryRef.current = undefined;
+    appliedSummaryRequestSeqRef.current = 0;
+    acceptedSummaryRequestSeqRef.current = 0;
+    summaryTurnConflictRef.current = false;
+    summaryConflictSignatureRef.current = undefined;
     cursorRef.current = undefined;
     itemPagesRef.current = false;
     itemCoverageRef.current.clear();
@@ -690,7 +937,10 @@ export function useManagedSession(
         retire('session');
         throw new SnapshotLegError('transcript', transcriptRead.reason);
       }
-      const summary = retainSummary(sessionRead.value);
+      const retained = acceptSummaryRead(sessionRead.value);
+      const summary = retained.summary;
+      const summaryRequestSeq = retained.requestSeq;
+      const summaryTurnConflict = retained.turnConflict;
       const transcript = transcriptRead.value;
       if (abort.signal.aborted) return transcript.lastEventId;
       itemPagesRef.current = transcript.history === 'items';
@@ -705,6 +955,8 @@ export function useManagedSession(
         setState((current) => ({
           ...current,
           summary,
+          summaryRequestSeq,
+          summaryTurnConflict,
           events: mergeManagedEvents(
             current.events.filter(
               (event) =>
@@ -788,6 +1040,8 @@ export function useManagedSession(
           return {
             ...current,
             summary,
+            summaryRequestSeq,
+            summaryTurnConflict,
             events: mergeManagedEvents(kept, transcript.events),
             olderCursor: nextCursor,
             loading: false,
@@ -800,6 +1054,8 @@ export function useManagedSession(
         cursorRef.current = transcript.olderCursor;
         update({
           summary,
+          summaryRequestSeq,
+          summaryTurnConflict,
           events: transcript.events,
           olderCursor: transcript.olderCursor,
           loading: false,
@@ -1049,8 +1305,13 @@ export function useManagedSession(
             // that is otherwise healthy; its success retires session-leg
             // verdicts.
             try {
+              const retained = acceptSummaryRead(
+                await readSummary(sessionId, opts),
+              );
               update({
-                summary: retainSummary(await readSummary(sessionId, opts)),
+                summary: retained.summary,
+                summaryRequestSeq: retained.requestSeq,
+                summaryTurnConflict: retained.turnConflict,
               });
               retire('session');
             } catch (error) {
@@ -1092,8 +1353,13 @@ export function useManagedSession(
         await waitForNextSummaryPoll(failures);
         if (abort.signal.aborted) return;
         try {
+          const retained = acceptSummaryRead(
+            await readSummary(sessionId, opts),
+          );
           update({
-            summary: retainSummary(await readSummary(sessionId, opts)),
+            summary: retained.summary,
+            summaryRequestSeq: retained.requestSeq,
+            summaryTurnConflict: retained.turnConflict,
           });
           retire('session');
           failures = 0;
@@ -1123,7 +1389,7 @@ export function useManagedSession(
     clientId,
     sessionId,
     revision,
-    retainSummary,
+    acceptSummaryRead,
     readSummary,
     refreshSummary,
   ]);
@@ -1239,10 +1505,46 @@ export function useManagedSession(
     setRevision((current) => current + 1);
     setDeliverablesVersion((current) => current + 1);
   }, []);
+  const markSessionClosed = useCallback(() => {
+    const current = summaryRef.current;
+    if (!current) return;
+    const closed: ManagedAgentSessionSummary = {
+      ...current,
+      lifecycleStatus: 'closed',
+      capabilities: {
+        ...current.capabilities,
+        canSend: false,
+        canCancel: false,
+      },
+      recovery: {
+        state: 'operator_required',
+        reasonCode: 'session_not_active',
+        turnId: current.recovery?.turnId ?? current.activeTurnId,
+        nextTurnAllowed: false,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+        },
+      },
+    };
+    summaryRef.current = closed;
+    summaryTurnConflictRef.current = false;
+    setState((state) =>
+      state.summary?.sessionId === current.sessionId
+        ? { ...state, summary: closed, summaryTurnConflict: false }
+        : state,
+    );
+  }, []);
   const visible =
     state.sessionId === sessionId
       ? state
-      : { events: [], loading: Boolean(sessionId) };
+      : {
+          events: [],
+          loading: Boolean(sessionId),
+          summaryRequestSeq: undefined,
+          summaryTurnConflict: false,
+        };
   const entries = Object.values(visible.signals ?? {});
   // The displayed sticky is the standing verdict of the most specific
   // authority that currently has one: a blip on a less specific leg never
@@ -1266,5 +1568,10 @@ export function useManagedSession(
     reload,
     refreshSummary,
     applyTitle,
+    applyPrs,
+    markSessionClosed,
+    getLatestSummaryRequestSeq,
+    // A refresh can resume before React commits the matching conflict state.
+    summaryTurnConflictRef,
   };
 }
