@@ -7,6 +7,7 @@
 import {
   ChannelBase,
   ChannelProactiveDeliveryError,
+  ChannelProactiveDeliverySizeError,
   isChannelProactiveDeliveryError,
 } from '@qwen-code/channel-base';
 import type {
@@ -200,6 +201,12 @@ export class GenericWebhookChannel extends ChannelBase {
         signal: controller.signal,
         dispatcher,
       });
+      if (response.status === 413) {
+        throw new ChannelProactiveDeliverySizeError(
+          'Generic webhook request failed (HTTP 413).',
+          true,
+        );
+      }
       if (!response.ok) {
         throw new ChannelProactiveDeliveryError(
           response.status === 408 ||
