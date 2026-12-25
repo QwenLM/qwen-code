@@ -125,7 +125,9 @@ function addErrorRequestBuckets(
     ) {
       continue;
     }
-    bucketFor(day, new Date(time).getHours()).requests += 1;
+    const bucket = bucketFor(day, new Date(time).getHours());
+    bucket.requests += 1;
+    if (entry.sessionId) bucket.sessions.add(entry.sessionId);
     placed += 1;
   }
   return placed;

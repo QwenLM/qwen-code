@@ -60,7 +60,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 带 `resetAt` 的窗口仅在 `Date.parse(resetAt) > nowMs` 且 `resetAt - observedAt <= 31 天` 时视为活跃；超过 31 天的未来 `resetAt` 在解析阶段即被拒绝，已过去的 `resetAt` 视为过期（活跃过滤时剔除）；
   - 不带 `resetAt` 的观测在 `observedAt` 后 24 小时内有效。
 - 排序规则：严重程度降序（`exhausted` > `critical` > `throttled` > `warning` > `normal`），其次按 `resetAt` 升序，再次按 `observedAt` 降序。
-- 同一窗口 ID 的信号会先合并再去重冷却窗口，保留更高严重级别、更高利用率（传入窗口胜出时同时采用其 remaining/limit）与较晚的明确 `resetAt`，不再丢弃较早信号给出的重置时间。正文中明确写出的 `5-hour`/`5h` 与 `7-day`/`7d` 配额与统一响应头共用模型级 `5h`/`7d` ID（订阅级 `weekly` 保持独立），Anthropic 与 `x-ratelimit` 两组响应头产生的重复利用率桶也全部进入同一合并逻辑。
+- 同一窗口 ID 的信号会先合并再去重冷却窗口，保留更高严重级别、更高利用率（传入窗口胜出时同时采用其 remaining/limit）与较晚的明确 `resetAt`，不再丢弃较早信号给出的重置时间。正文中明确写出的 `5-hour`/`5h` 与 `7-day`/`7d` 配额与统一响应头共用模型级 `5h`/`7d` ID（订阅级 `weekly` 保持独立），Anthropic 与 `x-ratelimit` 两组响应头产生的重复利用率桶也全部进入同一合并逻辑。落盘合并时，较新同 ID 观测若省略 `resetAt`，会沿用存储中仍处于未来的 `resetAt`，同时保留较新的状态/利用率/观测时间。
 - `Retry-After` 冷却提取独立于利用率桶窗口：正常利用率桶（如 20%、5 秒重置）不会屏蔽 429 的 `Retry-After: 120` 冷却窗口；仅当合并后的最终 `throttled`/`exhausted` 窗口（额度桶、订阅配额或配额错误文案）的 `resetAt >= retryAfterResetAt` 时才去重。
 
 ### 3. Dashboard 聚合与路由（`usage-dashboard-service.ts`、`usage-dashboard-errors.ts` & `usage-stats.ts`）
@@ -70,11 +70,11 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - `quotaWindows?: UsageQuotaWindow[]`（无活跃窗口时省略）
 - `buildUsageDashboardErrors` 独立存放于兄弟模块 `usage-dashboard-errors.ts`；`buildUsageDashboard` 通过 options bag（`BuildUsageDashboardOptions`）接收 `errorRecords` 与 `quotaWindows`，不再追加尾部位置参数。
 - `buildUsageDashboard` 按单条运行记录（而非按会话）先在全部已结束运行上对账失败账本，再按查询范围统计：
-  - 匹配优先使用 `requestExecutionIds` 执行 ID（每条账本行最多抵扣一条运行记录），任一侧缺少 ID 证据时才回退到该记录的 `[startTime, timestamp]` 时间窗。账本行归属在全部已结束运行上确定，因此单日查询也知道其对应运行位于范围外，而不会把该账本行错配给范围内的另一条运行；只有日期落入查询范围的失败与旧记录盈余才计入统计；
+  - 匹配分为两阶段：先对所有账本行按 `requestExecutionIds` 执行 ID 精确归属，再让剩余行在双方至少一侧缺少 ID 证据时回退到记录的 `[startTime, timestamp]` 时间窗，且只选择仍有未匹配失败容量（`matched < count`）的运行。这样重叠运行不会把多条账本行都吸收到较短的那条运行上。账本行归属在全部已结束运行上确定，因此单日查询也知道其对应运行位于范围外，而不会把该账本行错配给范围内的另一条运行；只有日期落入查询范围的失败与旧记录盈余才计入统计；
   - 范围之内的账本行按真实 `localDate` 计入；范围之外的账本行仍参与运行匹配，使跨午夜单次运行不双计，同时同一会话早期运行的失败不会被后续运行的账本行抹掉；
   - 仅未匹配的旧记录盈余（`unit.count - unit.matched`）归入该运行结束日的 `unknown`（在 `byReason` 中可见）；
   - 总请求、按日与按模型分母用对账后的失败总数替换请求总数中已包含的旧记录错误数，确保 `errorRate` 始终落在 `[0, 1]`；
-  - `summary.requests` 与 `errors.totalRequests` 保持一致；小时聚合器把错误账本失败按本地时间戳补入对应小时桶，使 token 账本成功请求加失败数对齐概览请求总数，并在存在无法定位到小时的历史运行汇总失败时保留 `partial=true` 提示；
+  - `summary.requests` 与 `errors.totalRequests` 保持一致；小时聚合器把错误账本失败按本地时间戳补入对应小时的请求桶与会话桶，概览及按日会话数也纳入错误账本会话，使仅有失败的会话在概览、按日与小时视图保持一致；存在无法定位到小时的历史运行汇总失败时仍保留 `partial=true` 提示；
   - 概览 `summary.requests` 返回与 `errors.totalRequests` 相同的对账后请求总数，避免两个视图不一致（如仅有错误账本时请求数不小于失败数）。
 - `GET /usage/dashboard` 将 `entry.sources.errorRecords` 与 `entry.sources.quotaWindows` 放入 `buildUsageDashboard` 的 options bag，并在返回响应前按 `Date.now()` 再次过滤缓存中的 `quotaWindows`，确保 SWR 缓存命中时不会返回已过期的冷却窗口。
 
@@ -86,7 +86,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 活跃配额窗口（`UsageQuotaWindows`，无信号时静默隐藏）；
   - `errors` 缺失时显示明确的不可用提示（绝不显示零失败文案），仅在明确返回 `totalFailed === 0` 时展示干净空态；
   - 3 格 KPI（失败请求数、失败率、主要原因）、按日失败趋势（`daily.length > 1` 时复用 `SvgLineChart`）、按错误类型分布条及按模型失败明细表。
-- `UsageQuotaWindows` 在无活跃窗口时返回 `null` 不占屏；存在活跃信号时渲染预警色标签（`normal`、`warning`、`critical`、`exhausted`、`throttled`），仅在存在真实 `utilization` 时展示进度条，并以分钟级定时器刷新复位倒计时——页面隐藏（`document.hidden`）时暂停，恢复可见时立即重算并重启定时器，归零后自动隐藏。客户端活跃过滤与服务端一致（无 `resetAt` 观测 24 小时过期，未来 `resetAt` 上限 31 天），倒计时单位后缀来自各语言字典；无 `resetAt` 窗口同样运行分钟定时器与可见性校准，页面持续打开也会在 `observedAt + 24h` 到期隐藏。
+- `UsageQuotaWindows` 在无活跃窗口时返回 `null` 不占屏；存在活跃信号时渲染预警色标签（`normal`、`warning`、`critical`、`exhausted`、`throttled`），仅在存在真实 `utilization` 时展示进度条，并以分钟级定时器刷新复位倒计时——页面隐藏（`document.hidden`）时暂停，恢复可见时立即重算并重启定时器，归零后自动隐藏。客户端活跃过滤与服务端一致（无 `resetAt` 观测 24 小时过期，未来 `resetAt` 上限 31 天），倒计时单位后缀来自各语言字典；无 `resetAt` 窗口同样运行分钟定时器与可见性校准，页面持续打开也会在 `observedAt + 24h` 到期隐藏；定时器/监听门控仅在至少一个窗口活跃时开启，全部过期后自动清理。切到 Errors 面板时也会保留宿主传入的 notice 与紧凑加载进度。
 - 图表日键按 UTC 解析与格式化，避免夏令时切换缩短多日跨度标签；配额倒计时与剩余额度不再给整段本地化句子强加 `dir="ltr"`。
 - 全部新增文案集中在 `usage-errors-messages.ts`，覆盖 Web Shell 全部 6 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）。
 

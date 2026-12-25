@@ -619,6 +619,181 @@ describe('usage-dashboard errors and quota windows', () => {
     ).toBe(1);
   });
 
+  it('does not double-absorb overlapping ledger rows when run summaries lack execution IDs', () => {
+    const now = new Date(2026, 11, 24, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-overlap-noids',
+        project: '/tmp/project-a',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 10, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 23, 10, 0, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-overlap-noids',
+        project: '/tmp/project-b',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 9, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 11, 0, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'overlap-1',
+        executionId: 'exec-overlap-1',
+        sessionId: 'sess-overlap-noids',
+        timestamp: new Date(2026, 11, 22, 10, 30, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+      makeErrorRecord({
+        id: 'overlap-2',
+        executionId: 'exec-overlap-2',
+        sessionId: 'sess-overlap-noids',
+        timestamp: new Date(2026, 11, 22, 10, 40, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(2);
+    expect(week.errors!.byReason).toEqual([
+      { reason: MODEL_FAILURE_REASON_RATE_LIMITED, count: 2, share: 1 },
+    ]);
+    expect(week.daily.find((day) => day.date === '2026-12-22')?.sessions).toBe(
+      1,
+    );
+    expect(week.summary.requests).toBe(week.errors!.totalRequests);
+    expect(week.summary.requests).toBe(2);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-22')?.failed,
+    ).toBe(2);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-23')?.failed,
+    ).toBe(0);
+
+    const day23 = buildUsageDashboard(
+      records,
+      { range: 'today', date: '2026-12-23', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(day23.errors!.totalFailed).toBe(0);
+    expect(day23.summary.requests).toBe(0);
+  });
+
+  it('prefers exact execution-ID matches before time-window fallback', () => {
+    const now = new Date(2026, 11, 24, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-exact-first',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 10, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 23, 10, 0, 0).getTime(),
+        requestExecutionIds: ['exec-a'],
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-exact-first',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 9, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 11, 0, 0).getTime(),
+        requestExecutionIds: ['exec-b'],
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'no-id-first',
+        sessionId: 'sess-exact-first',
+        timestamp: new Date(2026, 11, 22, 10, 35, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+      makeErrorRecord({
+        id: 'exact-from-b',
+        executionId: 'exec-b',
+        sessionId: 'sess-exact-first',
+        timestamp: new Date(2026, 11, 22, 10, 40, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(2);
+    expect(week.errors!.byReason).toEqual([
+      { reason: MODEL_FAILURE_REASON_RATE_LIMITED, count: 2, share: 1 },
+    ]);
+    expect(week.summary.requests).toBe(2);
+  });
+
+  it('counts error-ledger sessions in summary and daily sessions before a run summary is persisted', () => {
+    const now = new Date(2026, 6, 15, 18, 0, 0);
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'err-session-only',
+        sessionId: 'sess-error-only',
+        timestamp: new Date(2026, 6, 15, 10, 0, 0).toISOString(),
+        localDate: '2026-07-15',
+        localMonth: '2026-07',
+      }),
+    ];
+    const dashboard = buildUsageDashboard(
+      [],
+      { range: 'today', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(dashboard.summary.sessions).toBe(1);
+    expect(
+      dashboard.daily.find((day) => day.date === '2026-07-15')?.sessions,
+    ).toBe(1);
+  });
+
   it('does not match a ledger row to a run when both execution IDs differ', () => {
     const now = new Date(2026, 6, 15, 18, 0, 0);
     const records: UsageSummaryRecord[] = [
@@ -819,14 +994,14 @@ describe('usage-dashboard errors and quota windows', () => {
     }
   });
 
-  it('loads persisted error ledger and active quota windows via loadUsageDashboardSources and isolates untrusted roots', async () => {
+  it('loads persisted error ledger and active quota windows via loadUsageDashboardSources and isolates the canonical global root', async () => {
     const now = new Date();
     const futureReset = new Date(now.getTime() + 3600_000).toISOString();
-    const untrustedRoot = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-dash-untrusted-'),
+    const globalRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-dash-global-'),
     );
     const prevQwenHome = process.env['QWEN_HOME'];
-    process.env['QWEN_HOME'] = tempRoot;
+    process.env['QWEN_HOME'] = globalRoot;
     const fakeConfig = {
       getSessionId: () => 'sess-e2e',
       getUsageStatisticsEnabled: () => true,
@@ -867,7 +1042,7 @@ describe('usage-dashboard errors and quota windows', () => {
         );
       });
 
-      await Storage.runWithResolvedRuntimeBaseDir(untrustedRoot, async () => {
+      await Storage.runWithResolvedRuntimeBaseDir(globalRoot, async () => {
         await recordApiErrorFromEvent(
           fakeConfig,
           new ApiErrorEvent({
@@ -925,7 +1100,7 @@ describe('usage-dashboard errors and quota windows', () => {
     } finally {
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prevQwenHome;
-      await fs.rm(untrustedRoot, { recursive: true, force: true });
+      await fs.rm(globalRoot, { recursive: true, force: true });
     }
   });
 });

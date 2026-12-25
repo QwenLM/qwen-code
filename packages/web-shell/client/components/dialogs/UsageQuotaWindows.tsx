@@ -96,10 +96,7 @@ export function UsageQuotaWindows({ windows }: UsageQuotaWindowsProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const hasExpiringWindow = Boolean(
-    windows?.some((window) => {
-      if (window.resetAt) return Number.isFinite(Date.parse(window.resetAt));
-      return Number.isFinite(Date.parse(window.observedAt));
-    }),
+    windows?.some((window) => isWindowActiveAt(window, nowMs)),
   );
 
   useEffect(() => {

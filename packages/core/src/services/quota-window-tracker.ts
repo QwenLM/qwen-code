@@ -970,6 +970,38 @@ function shouldRetainStoredWindow(
   return isQuotaWindowActive(window, nowMs);
 }
 
+function mergeStoredQuotaWindow(
+  current: UsageQuotaWindow,
+  incoming: UsageQuotaWindow,
+  nowMs: number,
+): UsageQuotaWindow {
+  const storedResetMs = current.resetAt ? Date.parse(current.resetAt) : NaN;
+  const carriedResetAt =
+    Number.isFinite(storedResetMs) && storedResetMs > nowMs
+      ? current.resetAt
+      : undefined;
+  const resetAt = pickLaterResetAt(carriedResetAt, incoming.resetAt);
+  const merged: UsageQuotaWindow = {
+    ...current,
+    ...incoming,
+    ...(resetAt ? { resetAt } : {}),
+  };
+  if (!resetAt) delete merged.resetAt;
+  if (incoming.utilization === undefined && current.utilization !== undefined)
+    merged.utilization = current.utilization;
+  if (incoming.remaining === undefined && current.remaining !== undefined)
+    merged.remaining = current.remaining;
+  if (incoming.limit === undefined && current.limit !== undefined)
+    merged.limit = current.limit;
+  if (incoming.unit === undefined && current.unit !== undefined)
+    merged.unit = current.unit;
+  if (incoming.tier === undefined && current.tier !== undefined)
+    merged.tier = current.tier;
+  if (incoming.label === undefined && current.label !== undefined)
+    merged.label = current.label;
+  return merged;
+}
+
 export async function recordQuotaWindowSignals(
   signals: readonly UsageQuotaWindow[],
   now = new Date(),
@@ -990,11 +1022,15 @@ export async function recordQuotaWindowSignals(
       }
       for (const incoming of signals) {
         const current = byId.get(incoming.id);
-        if (
-          !current ||
+        if (!current) {
+          byId.set(incoming.id, incoming);
+        } else if (
           Date.parse(incoming.observedAt) >= Date.parse(current.observedAt)
         ) {
-          byId.set(incoming.id, incoming);
+          byId.set(
+            incoming.id,
+            mergeStoredQuotaWindow(current, incoming, nowMs),
+          );
         }
       }
       const retained = [...byId.values()]

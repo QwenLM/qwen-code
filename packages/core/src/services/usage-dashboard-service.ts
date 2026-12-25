@@ -1382,6 +1382,7 @@ export function countActiveSessions(
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
   endMs?: number,
+  errorRecords?: readonly ApiErrorLedgerRecord[],
 ): number {
   const sessions = new Set<string>();
   for (const r of records) {
@@ -1413,6 +1414,15 @@ export function countActiveSessions(
       }
     }
   }
+  for (const entry of errorRecords ?? []) {
+    if (
+      entry.sessionId &&
+      entry.localDate >= startKey &&
+      entry.localDate <= endKey
+    ) {
+      sessions.add(entry.sessionId);
+    }
+  }
   return sessions.size;
 }
 
@@ -1428,6 +1438,7 @@ function buildDaily(
   endMs: number,
   ledgerDaily?: TokenUsageDailyByModel,
   runtimeScopes?: readonly UsageDashboardSources[],
+  errorRecords?: readonly ApiErrorLedgerRecord[],
 ): UsageDailyPoint[] {
   const startKey = localDateKey(startMs);
   const endKey = localDateKey(endMs);
@@ -1465,6 +1476,9 @@ function buildDaily(
         for (const id of ids) addSession(day, id);
       }
     }
+  }
+  for (const entry of errorRecords ?? []) {
+    addSession(entry.localDate, entry.sessionId);
   }
   const out: UsageDailyPoint[] = [];
   let cursor = startOfLocalDay(startMs);
@@ -1589,6 +1603,7 @@ export function buildUsageDashboard(
       ledgerDaily,
       runtimeScopes,
       now,
+      options.errorRecords,
     ),
     toolCalls: report.tools.totalCalls,
     linesAdded: report.files.linesAdded,
@@ -1626,6 +1641,7 @@ export function buildUsageDashboard(
     now,
     ledgerDaily,
     runtimeScopes,
+    options.errorRecords,
   );
   const recentDaily = series.slice(-RECENT_DAILY_DAYS);
   const daily = options.date

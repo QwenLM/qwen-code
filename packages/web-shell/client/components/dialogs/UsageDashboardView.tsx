@@ -971,6 +971,16 @@ export function UsageDashboardView({
       <div className={styles.usage} aria-busy={loading}>
         {periodToggle}
         <div className={styles.panel} {...panelProps}>
+          {notice}
+          {showInlineProgress && (
+            <UsageLoadingProgress
+              progress={progress}
+              elapsedSec={elapsedSec}
+              fallbackLabel={t('daemon.usage.loading')}
+              labels={labels}
+              compact
+            />
+          )}
           <UsageErrorsView
             errors={snapshot.errors}
             quotaWindows={snapshot.quotaWindows}

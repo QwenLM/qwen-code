@@ -176,5 +176,8 @@ describe('LoggingContentGenerator quota window recording', () => {
     expect(
       usageErrorLedger.recordApiErrorFromEventBestEffort,
     ).toHaveBeenCalledWith(config, expect.anything(), 'session-b');
+    expect(
+      usageErrorLedger.recordApiErrorFromEventBestEffort,
+    ).toHaveBeenCalledTimes(1);
   });
 });

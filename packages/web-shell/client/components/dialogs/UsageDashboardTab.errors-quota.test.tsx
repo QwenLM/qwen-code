@@ -449,6 +449,46 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     expect(section()).toBeNull();
   });
 
+  it('tears down the countdown timer and visibility listener once every window expires', () => {
+    vi.useFakeTimers();
+    const baseMs = new Date('2026-07-15T12:00:00.000Z').getTime();
+    vi.setSystemTime(baseMs);
+    const clearSpy = vi.spyOn(window, 'clearInterval');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    const windows: DaemonUsageQuotaWindow[] = [
+      {
+        id: 'expiring',
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+        window: '5h',
+        utilization: 0.9,
+        status: 'critical',
+        resetAt: new Date(baseMs + 90_000).toISOString(),
+        observedAt: new Date(baseMs).toISOString(),
+        source: 'ratelimit_headers',
+      },
+    ];
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <UsageQuotaWindows windows={windows} />
+        </I18nProvider>,
+      );
+    });
+    const section = () =>
+      container!.querySelector('[data-testid="usage-quota-windows"]');
+    expect(section()).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(section()).toBeNull();
+    expect(clearSpy).toHaveBeenCalled();
+    expect(removeSpy).toHaveBeenCalledWith(
+      'visibilitychange',
+      expect.any(Function),
+    );
+  });
+
   it('formats countdown boundaries cleanly', () => {
     const base = new Date('2026-07-15T12:00:00.000Z').getTime();
     const en = usageErrorsMessages.en;

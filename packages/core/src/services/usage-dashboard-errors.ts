@@ -199,43 +199,51 @@ export function buildUsageDashboardErrors(params: {
   }
 
   if (errorRecords) {
+    const timeFallbackEntries: ApiErrorLedgerRecord[] = [];
     for (const entry of errorRecords) {
       const tsMs = Date.parse(entry.timestamp);
       const candidates = unitsBySessionModel.get(
         `${entry.sessionId}\0${entry.model}`,
       );
       let matchedUnit: RecordErrorUnit | undefined;
-      if (candidates && candidates.length > 0) {
-        if (entry.executionId) {
-          const idMatches = candidates.filter((unit) =>
-            unit.requestExecutionIds?.has(entry.executionId!),
-          );
-          if (idMatches.length > 0) {
-            matchedUnit = pickRecordUnit(idMatches, tsMs);
-          }
-        }
-        if (!matchedUnit) {
-          const hasEntryId = Boolean(entry.executionId);
-          const windowMatches = candidates.filter((unit) => {
-            // When both sides carry execution IDs, a mismatch means the row
-            // belongs to a different request; only fall back to time windows
-            // when either side lacks ID evidence.
-            if (hasEntryId && unit.requestExecutionIds) return false;
-            if (
-              !Number.isFinite(tsMs) ||
-              !Number.isFinite(unit.startTime) ||
-              !Number.isFinite(unit.endTime)
-            ) {
-              return false;
-            }
-            return unit.startTime <= tsMs && tsMs <= unit.endTime;
-          });
-          if (windowMatches.length > 0) {
-            matchedUnit = pickRecordUnit(windowMatches, tsMs);
-          }
+      if (candidates && candidates.length > 0 && entry.executionId) {
+        const idMatches = candidates.filter((unit) =>
+          unit.requestExecutionIds?.has(entry.executionId!),
+        );
+        if (idMatches.length > 0) {
+          matchedUnit = pickRecordUnit(idMatches, tsMs);
         }
       }
       if (matchedUnit) matchedUnit.matched += 1;
+      else timeFallbackEntries.push(entry);
+    }
+    for (const entry of timeFallbackEntries) {
+      const tsMs = Date.parse(entry.timestamp);
+      const candidates = unitsBySessionModel.get(
+        `${entry.sessionId}\0${entry.model}`,
+      );
+      if (!candidates || candidates.length === 0) continue;
+      const hasEntryId = Boolean(entry.executionId);
+      const windowMatches = candidates.filter((unit) => {
+        if (unit.matched >= unit.count) return false;
+        // When both sides carry execution IDs, a mismatch means the row
+        // belongs to a different request; only fall back to time windows
+        // when either side lacks ID evidence.
+        if (hasEntryId && unit.requestExecutionIds) return false;
+        if (
+          !Number.isFinite(tsMs) ||
+          !Number.isFinite(unit.startTime) ||
+          !Number.isFinite(unit.endTime)
+        ) {
+          return false;
+        }
+        return unit.startTime <= tsMs && tsMs <= unit.endTime;
+      });
+      if (windowMatches.length > 0) {
+        pickRecordUnit(windowMatches, tsMs).matched += 1;
+      }
+    }
+    for (const entry of errorRecords) {
       if (entry.localDate < rangeStartKey || entry.localDate > rangeEndKey) {
         continue;
       }
