@@ -469,6 +469,15 @@ describe('getShellContextEnvVars', () => {
       expect(env['QWEN_CODE_MODEL_IDENTITY']).toBe('model-evict@11111111');
     });
 
+    it('blanks a foreign global identity when a sessionModel binding has no identity', () => {
+      process.env['QWEN_CODE_MODEL_IDENTITY'] = 'model-evict@11111111';
+      const env = sessionModelContext.run({ model: 'model-evict' }, () =>
+        inSession('sess-evict'),
+      );
+      expect(env['QWEN_CODE_MODEL']).toBe('model-evict');
+      expect(env['QWEN_CODE_MODEL_IDENTITY']).toBe('');
+    });
+
     it('matches on the whole model id, `@` in the name included', () => {
       // Split-on-first-`@` would compare `vendor` against `vendor@2026-01`
       // and withhold a correct identity; the suffix is what is anchored.

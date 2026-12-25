@@ -70,10 +70,15 @@ const mocks = vi.hoisted(() => ({
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
   runManagedRuntimeBootstrap: vi.fn(),
+  runManagedRuntimeBootstrapWorker: vi.fn(),
 }));
 
 vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
+}));
+
+vi.mock('@qwen-code/serve/managed-runtime-ssh-worker.js', () => ({
+  runManagedRuntimeBootstrapWorker: mocks.runManagedRuntimeBootstrapWorker,
 }));
 
 vi.mock(
@@ -1368,6 +1373,21 @@ describe('runCliEntry', () => {
         );
 
         await runCliEntry(['managed-runtime-worker']);
+
+        expect(enableSpy).toHaveBeenCalledTimes(1);
+        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();
+
+        // The bootstrap worker also enables in-process compile cache without
+        // publishing a pending cache directory into its environment.
+        enableSpy.mockClear();
+        delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+        mocks.runManagedRuntimeBootstrapWorker.mockImplementationOnce(
+          async () => {
+            expect(enableSpy).toHaveBeenCalledTimes(1);
+          },
+        );
+
+        await runCliEntry(['managed-runtime-bootstrap-worker', '/tmp/runtime']);
 
         expect(enableSpy).toHaveBeenCalledTimes(1);
         expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();

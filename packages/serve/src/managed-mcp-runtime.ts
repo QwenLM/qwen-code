@@ -1511,9 +1511,7 @@ export class ManagedMcpRuntime {
       // keep their replay view in a separate bounded store so a flood of tool
       // calls cannot discard a result HostedMcpSession still needs to persist.
       const replayView =
-        (entry.kind === 'mcp-release' &&
-          entry.view.response?.['released'] === true) ||
-        entry.rawOperation
+        entry.kind === 'mcp-release' || entry.rawOperation
           ? entry.view
           : undefined;
       this.evictedOperations.set(opKey, {

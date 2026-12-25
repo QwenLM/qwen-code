@@ -182,3 +182,29 @@ describe('Managed Workspace release during directory revalidation', () => {
     }
   });
 });
+
+describe('ManagedContextMount revalidateDirectory', () => {
+  it('rejects files, missing directories, escapes, and a replaced root', async () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-mount-revalidate-')),
+    );
+    const replacedRoot = `${root}-replaced`;
+    try {
+      fs.mkdirSync(path.join(root, 'child'));
+      fs.writeFileSync(path.join(root, 'file'), 'x');
+      const mount = new ManagedContextMount(root);
+      expect(await mount.revalidateDirectory('.')).toBe(true);
+      expect(await mount.revalidateDirectory('child')).toBe(true);
+      expect(await mount.revalidateDirectory('file')).toBe(false);
+      expect(await mount.revalidateDirectory('missing')).toBe(false);
+      expect(await mount.revalidateDirectory('../escape')).toBe(false);
+
+      fs.renameSync(root, replacedRoot);
+      fs.mkdirSync(path.join(root, 'child'), { recursive: true });
+      expect(await mount.revalidateDirectory('child')).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(replacedRoot, { recursive: true, force: true });
+    }
+  });
+});

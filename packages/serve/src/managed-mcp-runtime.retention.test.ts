@@ -354,6 +354,16 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
         targetOperationId: 'call-0',
       }),
     ).toEqual({ operationId: 'call-0', state: 'outcome_unknown' });
+    expect(
+      await instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, 'call-0', 'origin'),
+      ),
+    ).toEqual({
+      operationId: 'call-0',
+      state: 'outcome_unknown',
+      error: { code: 'managed_mcp_outcome_evicted' },
+    });
     await expect(
       instance.invokeTool(
         runtimeSessionId,
@@ -800,6 +810,64 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     });
   }, 30_000);
 
+  it('replays a settled mcp-release error after receipt eviction', async () => {
+    const counter = path.join(directory, 'calls-release-error.log');
+    await writeFile(counter, '');
+    const instance = createRuntime([definition('server-1', counter)]);
+    const catalog = (
+      await settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: 'cfg-release-error',
+        serverId: 'server-1',
+        serverRevision: 1,
+        configRevision: 1,
+        definitionDigest,
+        grant: grant('cfg-release-error'),
+      })
+    ).catalog!;
+    const failedRelease: ManagedMcpControl = {
+      kind: 'mcp-release',
+      sessionKey,
+      operationId: 'missing-release',
+      serverId: 'missing-server',
+      serverRevision: 1,
+      connectionGeneration: 1,
+      grant: grant('missing-release'),
+    };
+    const failed = await settled(instance, failedRelease);
+    expect(failed).toMatchObject({
+      operationId: 'missing-release',
+      state: 'settled',
+      error: { code: 'managed_mcp_binding_conflict' },
+    });
+
+    for (let i = 0; i < 1024; i += 1) {
+      const view = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(
+          catalog,
+          `release-error-evict-${i}`,
+          `re-${i}`,
+          'cfg-release-error',
+        ),
+      );
+      expect(view.state).toBe('settled');
+    }
+    expect(replayState(instance).evictedReplays.size).toBeGreaterThanOrEqual(1);
+
+    const status = await instance.control(runtimeSessionId, {
+      kind: 'mcp-status',
+      sessionKey,
+      operationId: 'release-error-status',
+      targetOperationId: failedRelease.operationId,
+    });
+    expect(status).toEqual(failed);
+    expect(await instance.control(runtimeSessionId, failedRelease)).toEqual(
+      failed,
+    );
+  }, 30_000);
+
   it('replays a confirmed mcp-release success after receipt eviction and rejects mismatched retries', async () => {
     const counter1 = path.join(directory, 'calls-release-1.log');
     const counter2 = path.join(directory, 'calls-release-2.log');
@@ -858,6 +926,7 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
       expect(view.state).toBe('settled');
     }
 
+    expect(replayState(instance).evictedReplays.size).toBe(1);
     const status = await instance.control(runtimeSessionId, {
       kind: 'mcp-status',
       sessionKey,

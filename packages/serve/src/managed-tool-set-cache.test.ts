@@ -106,6 +106,10 @@ describe('ManagedToolSetCache', () => {
     expect([...cached.tools.keys()].sort()).toEqual(
       [...reference.tools.keys()].sort(),
     );
+    expect(cached.sessionModel).toEqual({
+      model: 'managed-runtime-worker',
+      identity: 'managed-runtime-worker',
+    });
     expect(cached.tools.size).toBe(reference.tools.size);
     expect(cached.tools.has(ReadFileTool.Name)).toBe(true);
     expect(cached.tools.has(ShellTool.Name)).toBe(true);
@@ -128,6 +132,19 @@ describe('ManagedToolSetCache', () => {
     expect(cache.getInstantiatedToolNames('lazy-session-1')).toEqual([
       ReadFileTool.Name,
     ]);
+
+    const concurrent = cache.getOrCreate({
+      sessionId: 'lazy-session-concurrent',
+      directory: workspaceA,
+      workspaceRoot: workspaceA,
+      resident: false,
+    });
+    const [firstConcurrent, secondConcurrent] = await Promise.all([
+      concurrent.resolveTool!(ReadFileTool.Name),
+      concurrent.resolveTool!(ReadFileTool.Name),
+    ]);
+    expect(firstConcurrent).toBeDefined();
+    expect(secondConcurrent).toBe(firstConcurrent);
   });
 
   it('reuses Config and tools on cache hits and rebuilds when directory, workspaceRoot, or resident changes', async () => {

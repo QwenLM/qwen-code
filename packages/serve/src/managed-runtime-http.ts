@@ -71,6 +71,8 @@ function flattenHandlers(inputs: readonly HandlerInput[]): AnyHandler[] {
       result.push(...flattenHandlers(item));
     } else if (typeof item === 'function') {
       result.push(item as AnyHandler);
+    } else {
+      throw new TypeError('Route handler must be a function');
     }
   }
   return result;
@@ -134,21 +136,57 @@ function parseContentType(header: string | undefined): {
   charset?: string;
 } | null {
   if (!header) return null;
-  const parts = header.split(';');
+  const parts: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let escaped = false;
+  for (const ch of header) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === '\\') {
+        escaped = true;
+        current += ch;
+        continue;
+      }
+      if (ch === '"') inQuotes = false;
+      current += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      current += ch;
+      continue;
+    }
+    if (ch === ';') {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (inQuotes || escaped) return null;
+  parts.push(current);
   const mediaType = parts[0]?.trim().toLowerCase() ?? '';
   if (!mediaType) return null;
   let charset: string | undefined;
   for (let i = 1; i < parts.length; i++) {
     const param = parts[i]!.trim();
     const eq = param.indexOf('=');
-    if (eq === -1) continue;
+    if (eq <= 0) continue;
     const key = param.slice(0, eq).trim().toLowerCase();
     if (key !== 'charset') continue;
     let value = param.slice(eq + 1).trim();
-    if (
+    if (value.startsWith('"')) {
+      if (value.length < 2 || !value.endsWith('"')) return null;
+      value = value.slice(1, -1).replace(/\\(.)/g, '$1');
+    } else if (
       value.length >= 2 &&
-      ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'")))
+      value.startsWith("'") &&
+      value.endsWith("'")
     ) {
       value = value.slice(1, -1);
     }
@@ -610,15 +648,12 @@ export function createManagedRuntimeHttpApp(): Application {
       }
     }
 
-    const globalNormalMiddleware = globalMiddleware.filter(
-      (fn) => fn.length !== 4,
-    );
     const globalErrorHandlers = globalMiddleware.filter(
       (fn): fn is ErrorRequestHandler => fn.length === 4,
     );
     const chains =
-      globalNormalMiddleware.length > 0
-        ? [{ params: {}, handlers: globalNormalMiddleware }, ...matchedChains]
+      globalMiddleware.length > 0
+        ? [{ params: {}, handlers: globalMiddleware }, ...matchedChains]
         : matchedChains;
     if (chains.length === 0) {
       rawRes.statusCode = 404;
@@ -684,6 +719,7 @@ export function createManagedRuntimeHttpApp(): Application {
       chainIndex: number,
       handlerIndex: number,
       currentError?: unknown,
+      errorFromGlobalChain = false,
     ): void => {
       if (chainIndex < chains.length) {
         const chain = chains[chainIndex]!;
@@ -700,10 +736,14 @@ export function createManagedRuntimeHttpApp(): Application {
             if (nextCalled) return;
             nextCalled = true;
             if (nextErr === 'route') {
-              runPipeline(chainIndex + 1, 0, undefined);
+              runPipeline(chainIndex + 1, 0, undefined, false);
               return;
             }
-            runPipeline(chainIndex, i + 1, nextErr);
+            const nextErrorOrigin =
+              nextErr === undefined
+                ? false
+                : errorFromGlobalChain || chainIndex === 0;
+            runPipeline(chainIndex, i + 1, nextErr, nextErrorOrigin);
           };
 
           try {
@@ -723,13 +763,13 @@ export function createManagedRuntimeHttpApp(): Application {
           }
           return;
         }
-        runPipeline(chainIndex + 1, 0, currentError);
+        runPipeline(chainIndex + 1, 0, currentError, errorFromGlobalChain);
         return;
       }
 
       if (rawRes.writableEnded) return;
       if (currentError !== undefined) {
-        if (globalErrorHandlers.length > 0) {
+        if (!errorFromGlobalChain && globalErrorHandlers.length > 0) {
           runGlobalErrorHandlers(0, currentError);
           return;
         }

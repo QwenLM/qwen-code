@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,14 +76,23 @@ interface ReplayState {
   removeEvictedReplay(opKey: string): void;
 }
 
-function largeRawView(index: number): ManagedMcpOperationView {
+function rawView(
+  index: number,
+  size: number,
+  prefix = 'raw',
+  uri = 'memory://big',
+): ManagedMcpOperationView {
   return {
-    operationId: `raw-${index}`,
+    operationId: `${prefix}-${index}`,
     state: 'settled',
     response: {
-      contents: [{ uri: 'memory://big', text: 'x'.repeat(59000) }],
+      contents: [{ uri, text: 'x'.repeat(size) }],
     },
   };
+}
+
+function largeRawView(index: number): ManagedMcpOperationView {
+  return rawView(index, 59000);
 }
 
 describe('ManagedMcpRuntime replay spool write failure', () => {
@@ -105,6 +114,33 @@ describe('ManagedMcpRuntime replay spool write failure', () => {
     vi.restoreAllMocks();
     await runtime?.close();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('caps synchronous spill attempts when one insertion needs multiple victims', async () => {
+    const state = runtime as unknown as ReplayState;
+    const smallView = (index: number) => rawView(index, 7900, 'small');
+    const smallBytes = Buffer.byteLength(JSON.stringify(smallView(0)));
+    const smallCount = Math.floor((8 * 1024 * 1024) / smallBytes) - 1;
+    for (let i = 0; i < smallCount; i += 1) {
+      state.rememberEvictedReplay(
+        `small-${i}`,
+        runtimeSessionId,
+        'f'.repeat(64),
+        smallView(i),
+      );
+    }
+    expect(fsMock.writeAttempts).toBe(0);
+
+    state.rememberEvictedReplay(
+      'large-0',
+      runtimeSessionId,
+      'f'.repeat(64),
+      largeRawView(0),
+    );
+    expect(fsMock.writeAttempts).toBe(1);
+    expect(state.evictedReplayBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(state.replaySpoolDirectory).toBeTruthy();
+    expect(readdirSync(state.replaySpoolDirectory!)).toEqual([]);
   });
 
   it('cleans partial files and bounds synchronous spill attempts per insertion', async () => {
@@ -130,5 +166,9 @@ describe('ManagedMcpRuntime replay spool write failure', () => {
     expect(state.evictedReplays.size).toBe(0);
     expect(state.evictedReplayBytes).toBe(0);
     expect(readdirSync(state.replaySpoolDirectory!)).toEqual([]);
+    const spoolDirectory = state.replaySpoolDirectory!;
+    await runtime?.close();
+    runtime = undefined;
+    expect(existsSync(spoolDirectory)).toBe(false);
   });
 });

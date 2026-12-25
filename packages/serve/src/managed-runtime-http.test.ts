@@ -205,6 +205,30 @@ describe('managed-runtime-http', () => {
     );
     expect(latin1.status).toBe(400);
 
+    const quotedHiddenCharset = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      {
+        'content-type':
+          'application/json; charset=latin1; profile="x;charset=utf-8;y"',
+      },
+      '{"a":1}',
+    );
+    expect(quotedHiddenCharset.status).toBe(400);
+
+    const quotedProfileOnly = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      {
+        'content-type': 'application/json; profile="a;charset=utf-8"',
+      },
+      '{"a":1}',
+    );
+    expect(quotedProfileOnly.status).toBe(200);
+    expect(JSON.parse(quotedProfileOnly.body)).toEqual({ body: { a: 1 } });
+
     const gzipped = await sendRaw(
       port,
       'POST',
@@ -620,6 +644,76 @@ describe('managed-runtime-http', () => {
     const response = await sendRaw(port, 'POST', '/double-next', {});
     expect(response.status).toBe(500);
     expect(order).toEqual(['err1', 'err2']);
+  });
+
+  it('rejects non-function route and middleware handlers', async () => {
+    const app = createManagedRuntimeHttpApp();
+    expect(() =>
+      (app.use as (...args: unknown[]) => unknown)(undefined),
+    ).toThrow('Route handler must be a function');
+    expect(() =>
+      (app.post as (...args: unknown[]) => unknown)('/missing', undefined),
+    ).toThrow('Route handler must be a function');
+  });
+
+  it('resumes remaining middleware and routes when a global error handler recovers with next()', async () => {
+    const app = createManagedRuntimeHttpApp();
+    const order: string[] = [];
+    app.use(() => {
+      order.push('mw-throw');
+      throw new Error('mw-boom');
+    });
+    app.use(
+      (
+        err: unknown,
+        _req: Request,
+        _res: Response,
+        next: (error?: unknown) => void,
+      ) => {
+        order.push(
+          `err-recover:${err instanceof Error ? err.message : String(err)}`,
+        );
+        next();
+      },
+    );
+    app.get('/recovered', (_req: Request, res: Response) => {
+      order.push('route');
+      res.status(200).json({ ok: true });
+    });
+    const { port } = await startServer(app);
+    const response = await sendRaw(port, 'GET', '/recovered', {});
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ ok: true });
+    expect(order).toEqual(['mw-throw', 'err-recover:mw-boom', 'route']);
+  });
+
+  it('runs the global error handler before a matched route error handler when global middleware throws', async () => {
+    const app = createManagedRuntimeHttpApp();
+    const order: string[] = [];
+    app.use(() => {
+      order.push('mw-throw');
+      throw new Error('mw-boom');
+    });
+    app.use((_err: unknown, _req: Request, res: Response, _next: unknown) => {
+      order.push('global-err');
+      res.status(500).json({ from: 'global' });
+    });
+    app.post(
+      '/both',
+      () => {
+        order.push('route');
+        throw new Error('route-boom');
+      },
+      (_err: unknown, _req: Request, res: Response, _next: unknown) => {
+        order.push('route-err');
+        res.status(501).json({ from: 'route' });
+      },
+    );
+    const { port } = await startServer(app);
+    const response = await sendRaw(port, 'POST', '/both', {});
+    expect(response.status).toBe(500);
+    expect(JSON.parse(response.body)).toEqual({ from: 'global' });
+    expect(order).toEqual(['mw-throw', 'global-err']);
   });
 
   it('runs global middleware before matched routes and rejects path-scoped use()', async () => {

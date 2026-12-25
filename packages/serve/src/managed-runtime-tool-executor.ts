@@ -1423,7 +1423,7 @@ export class ManagedToolExecutor {
     }
     if (toolName === MANAGED_MCP_TOOL && this.mcp) {
       const existing = this.mcpCalls.get(reference.callId);
-      const inputJson = JSON.stringify(input);
+      const inputJson = serializeToolInput(input);
       if (
         this.entries.has(reference.callId) ||
         (existing &&
