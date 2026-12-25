@@ -34,7 +34,7 @@
 | `model.name`，形式为 `provider/model`      | `model.name` 与 `model.baseUrl`           | 同时设置 `security.auth.selectedType`，与 0.28 的模型选择器一致              |
 | `model.preferences`，键为 `provider/model` | 键为 `authType/id#sha256(endpoint)`       | `reasoning.thinking` 与 `reasoning.enabled` 保持同步；未知字段保留           |
 
-模型名按已声明的 provider 匹配，绝不按第一个斜杠拆分，因为 `openai/gpt-4o` 这类 id 本身含有斜杠。多个 provider 声明同一 id 时，先按 `selectedType`、再按 `model.baseUrl` 选择。`modelProviders` 中未声明的模型在磁盘上保留内核名称。
+模型名按已声明的 provider 匹配，绝不按第一个斜杠拆分，因为 `openai/gpt-4o` 这类 id 本身含有斜杠。多个 provider 声明同一 id 时，先按 `selectedType`、再按 `model.baseUrl` 选择；`model.baseUrl` 为空表示未配置端点的条目。`modelProviders` 中未声明的模型在磁盘上保留内核名称。选择 Qwen 账号的模型时，`selectedType` 会恢复为 `qwen-subscription`。选中账号期间，当前模型若属于其他 provider，也保留内核名称，因为 0.28 会把不带前缀的 id 当作该账号的模型。
 
 ## 工作方式
 

@@ -16,8 +16,11 @@ import {
 } from '@qwen-code/resource';
 import {
   addNewKeys,
+  hasOwn,
+  isAccountType,
   isRecord,
   movedSettingsFor,
+  restoreModelName,
   restorePreferences,
   storeModelName,
   storePreferences,
@@ -108,10 +111,32 @@ function rewrite(
   const oldName = getCommentJsonProperty(before, ['model', 'name']);
   const name = getCommentJsonProperty(result, ['model', 'name']);
   if (typeof name === 'string') {
-    if (name !== oldName || lookup.routes.some(({ key }) => key === diskName)) {
-      storeModelName(result, name, lookup);
+    const ownType = getCommentJsonProperty(result, [
+      'security',
+      'auth',
+      'selectedType',
+    ]);
+    const selectedType =
+      scope === 'user' ? ownType : (ownType ?? lookup.selectedType);
+    const current = { ...lookup, selectedType };
+    const hasRoute = (model: unknown) =>
+      lookup.routes.some(({ key }) => key === model);
+    // An unrelated write must not replace the account the user signed in to.
+    if (
+      name !== oldName ||
+      (hasRoute(diskName) && !isAccountType(selectedType))
+    ) {
+      storeModelName(result, name, current);
     } else {
       setCommentJsonProperty(result, ['model', 'name'], diskName);
+      // A bare id names another model once the auth type changed.
+      if (
+        hasRoute(name) &&
+        restoreModelName(result['model'], current) !== name
+      ) {
+        setCommentJsonProperty(result, ['model', 'name'], name);
+        deleteCommentJsonProperty(result, ['model', 'baseUrl']);
+      }
     }
   } else if (oldName !== undefined) {
     deleteCommentJsonProperty(result, ['model', 'baseUrl']);
@@ -145,8 +170,8 @@ function applyDiff(
   let changed = false;
   for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
     const path = [...parent, key];
-    const previous = from[key];
-    const value = to[key];
+    const previous = hasOwn(from, key) ? from[key] : undefined;
+    const value = hasOwn(to, key) ? to[key] : undefined;
     if (isDeepStrictEqual(previous, value)) continue;
     if (value === undefined) {
       changed = target.delete(path) || changed;

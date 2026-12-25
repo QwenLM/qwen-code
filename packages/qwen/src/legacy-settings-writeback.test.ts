@@ -388,6 +388,40 @@ describe('write-back of moved settings', () => {
     expect(at(session.disk(), 'agents.builtin.exploreModel')).toBeUndefined();
   });
 
+  it('reads an empty new key as unset and keeps the 0.28 value', () => {
+    const session = open({
+      user: {
+        agents: {
+          builtin: { exploreModel: 'inherit' },
+          overrides: { Explore: { modelConfig: {} } },
+        },
+      },
+    });
+    expect(
+      inMemory(
+        session.settings,
+        'agents.overrides.Explore.modelConfig',
+        'user',
+      ),
+    ).toEqual({ model: 'inherit' });
+    session.settings.setValue('user', 'serve.maxSessions', 2);
+    expect(at(session.disk(), 'agents.builtin.exploreModel')).toBe('inherit');
+  });
+
+  it('deletes an entry named like an Object.prototype member', () => {
+    const session = open({
+      user: { mcpServers: { constructor: { command: 'a' } } },
+    });
+    expect(
+      session.settings.setValue(
+        'user',
+        ['mcpServers', 'constructor'],
+        undefined,
+      ),
+    ).toBe(true);
+    expect(session.disk()).toEqual({ mcpServers: {} });
+  });
+
   describe('files that have both keys', () => {
     const both = (mode: string) => ({
       tools: { approvalMode: 'yolo' },
@@ -491,6 +525,76 @@ describe('write-back of model.name', () => {
     session.write('user', { ...session.disk(), model: { name: 'qwen-max' } });
     session.service.invalidateAll();
     expect(selected(session.service)).toBe('openai/qwen-max');
+  });
+
+  it('gives an id without an endpoint to the entry without one', () => {
+    const session = open({
+      user: {
+        modelProviders: {
+          openai: [
+            { id: 'm', baseUrl: URL_A, envKey: 'KEY_A' },
+            { id: 'm', envKey: 'KEY_B' },
+          ],
+        },
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'm', baseUrl: '' },
+      },
+    });
+    expect(selected(session.service)).toBe('openai-2/m');
+    select(session.service, 'openai/m');
+    expect(session.disk()['model']).toEqual({ name: 'm', baseUrl: URL_A });
+    select(session.service, 'openai-2/m');
+    expect(session.disk()['model']).toEqual({ name: 'm', baseUrl: '' });
+  });
+
+  it('selects the Qwen account again with one of its models', () => {
+    const name = 'qwen-subscription/qwen3.8-max';
+    const session = open({
+      user: {
+        ...providers,
+        providers: {
+          openai: { baseUrl: URL_A, model: 'qwen-max' },
+          'qwen-subscription': {
+            baseUrl: 'https://account.example',
+            models: [{ model: 'qwen3.8-max' }],
+          },
+        },
+        security: { auth: { selectedType: 'qwen-subscription' } },
+        model: { name },
+      },
+    });
+    const authType = () => at(session.disk(), 'security.auth.selectedType');
+    select(session.service, 'openai/qwen-max');
+    expect(authType()).toBe('openai');
+    select(session.service, name);
+    expect(authType()).toBe('qwen-subscription');
+    expect(session.disk()['model']).toEqual({ name });
+    expect(selected(session.service)).toBe(name);
+  });
+
+  it('keeps the current model when an account signs in', () => {
+    const session = open({
+      user: { ...providers, model: { name: 'qwen-max', baseUrl: URL_A } },
+    });
+    const type = 'security.auth.selectedType';
+    session.settings.setValue('user', type, 'qoder-oauth');
+    expect(selected(session.service)).toBe('openai/qwen-max');
+
+    session.settings.setValue('user', 'serve.maxSessions', 1);
+    expect(at(session.disk(), type)).toBe('qoder-oauth');
+    expect(selected(session.start().service)).toBe('openai/qwen-max');
+  });
+
+  it('keeps the account type when another setting is written', () => {
+    const user = {
+      ...providers,
+      security: { auth: { selectedType: 'qoder-oauth' } },
+      model: { name: 'openai/qwen-max' },
+    };
+    const session = open({ user });
+    session.settings.setValue('user', 'serve.maxSessions', 1);
+    expect(at(session.disk(), 'security')).toEqual(user.security);
+    expect(session.disk()['model']).toEqual(user.model);
   });
 
   it('keeps the kernel name of a model 0.28 has no entry for', () => {

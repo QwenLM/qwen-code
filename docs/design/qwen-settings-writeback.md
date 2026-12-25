@@ -51,8 +51,12 @@ key always wins, so later 0.28 edits were ignored.
 
 A model name is matched against the declared providers, never split at its first
 slash, because ids such as `openai/gpt-4o` contain one. `selectedType`, then
-`model.baseUrl`, choose between providers that declare the same id. A model that
-`modelProviders` does not declare keeps its kernel name on disk.
+`model.baseUrl`, choose between providers that declare the same id. An empty
+`model.baseUrl` means the entry without an endpoint. A model that
+`modelProviders` does not declare keeps its kernel name on disk. Choosing a model
+of the Qwen account sets `selectedType` back to `qwen-subscription`. While an
+account is selected, a current model of another provider also keeps its kernel
+name, because 0.28 would read a bare id as a model of that account.
 
 ## How it works
 

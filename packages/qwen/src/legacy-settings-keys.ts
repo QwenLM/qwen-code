@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  AuthType,
   deleteCommentJsonProperty,
   getCommentJsonProperty,
   setCommentJsonProperty,
@@ -63,6 +64,11 @@ export function providerHasModel(
   const models = provider['models'];
   if (!Array.isArray(models)) return false;
   return models.some((m) => isRecord(m) && m['model'] === modelId);
+}
+
+/** Whether `selectedType` is an account rather than a protocol. */
+export function isAccountType(selectedType: unknown): boolean {
+  return isNonEmptyString(selectedType) && !normalizeProtocol(selectedType);
 }
 
 function record(value: unknown): SettingsRoot {
@@ -235,7 +241,7 @@ export function restoreModelName(
   const name = model['name'].trim();
   const { selectedType } = lookup;
   // An account model, such as one of the Qwen subscription.
-  if (isNonEmptyString(selectedType) && !normalizeProtocol(selectedType)) {
+  if (isAccountType(selectedType)) {
     return name;
   }
   const providers = Object.entries(lookup.providers).filter(
@@ -260,6 +266,15 @@ export function restoreModelName(
       providerProtocol(provider) === normalizeProtocol(selectedType),
   );
   const candidates = sameType.length > 0 ? sameType : declaring;
+  // No endpoint means the entry without one, which has a default endpoint here.
+  const endpoint = isNonEmptyString(model['baseUrl']) ? model['baseUrl'] : '';
+  const route = lookup.routes.find(
+    ({ key, id, baseUrl }) =>
+      id === name &&
+      baseUrl === endpoint &&
+      candidates.some(([providerId]) => key === `${providerId}/${name}`),
+  );
+  if (route) return route.key;
   const match =
     candidates.find(
       ([, provider]) => provider['baseUrl'] === model['baseUrl'],
@@ -294,6 +309,14 @@ export function storeModelName(
   }
   setCommentJsonProperty(root, ['model', 'name'], name);
   deleteCommentJsonProperty(root, ['model', 'baseUrl']);
+  // A model with a route may have replaced the account's type before.
+  if (name.startsWith(`${AuthType.QWEN_SUBSCRIPTION}/`)) {
+    setCommentJsonProperty(
+      root,
+      ['security', 'auth', 'selectedType'],
+      AuthType.QWEN_SUBSCRIPTION,
+    );
+  }
 }
 
 function without(value: SettingsRoot, ...keys: string[]): SettingsRoot {
@@ -645,7 +668,14 @@ export function addNewKeys(
     changed = setCommentJsonProperty(root, path, value) || changed;
   };
   for (const setting of movedSettingsFor(scope)) {
-    if (get(root, setting.next) !== undefined) continue;
+    const current = get(root, setting.next);
+    // Resetting the last field leaves an empty object, which sets nothing.
+    if (
+      current !== undefined &&
+      !(isRecord(current) && Object.keys(current).length === 0)
+    ) {
+      continue;
+    }
     const value = setting.read(root, lookup);
     if (value !== undefined) set(setting.next, value);
   }
