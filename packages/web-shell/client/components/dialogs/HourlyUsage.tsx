@@ -5,7 +5,7 @@
  */
 
 import { Fragment, useState } from 'react';
-import type { DaemonUsageDashboard } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { UsageDashboardHourly } from './UsageDashboardView';
 import { useI18n } from '../../i18n';
 import {
   formatCacheReadRate,
@@ -16,7 +16,7 @@ import { usageDashboardMessages } from './usage-dashboard-messages';
 import tab from './UsageDashboardTab.module.css';
 import styles from './HourlyUsage.module.css';
 
-type Hourly = NonNullable<DaemonUsageDashboard['hourly']>;
+type Hourly = UsageDashboardHourly;
 type Hour = Hourly['hours'][number];
 
 function clock(hour: number) {
