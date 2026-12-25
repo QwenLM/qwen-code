@@ -27,9 +27,15 @@ if (refreshChecksums !== -1) {
   console.log(`Refreshed desktop runtime checksums at ${root}`);
   process.exit(0);
 }
+// First act on disk: repair a runtime stranded by an interrupted
+// replaceRuntime(). Recovery needs neither cache nor network, so it runs
+// before anything else — including the refusals below, which would
+// otherwise keep a misconfigured offline run from ever recovering.
+fs.mkdirSync(runtimeDir, { recursive: true });
+recoverInterruptedRuntime();
 // Offline, the cached checksum list is the only authority left, so the
-// cache must be named explicitly before anything runs — the build stage
-// first of all: the predictable tmp default must not be trusted silently,
+// cache must be named explicitly before any staging work: the build stage
+// first of all — the predictable tmp default must not be trusted silently,
 // and a sandboxed build must not pay for work the gate is about to refuse.
 if (
   process.env.QWEN_DESKTOP_OFFLINE === '1' &&
@@ -60,8 +66,6 @@ const releaseMatrixPresent = fs.existsSync(releaseMatrixPath);
 const sourceReleaseModule = releaseMatrixPresent
   ? await import(pathToFileURL(releaseMatrixPath).href).catch(() => null)
   : null;
-fs.mkdirSync(runtimeDir, { recursive: true });
-recoverInterruptedRuntime();
 const qwenCodeVersion = JSON.parse(
   fs.readFileSync(path.join(sourceRoot, 'package.json'), 'utf8'),
 ).version;
@@ -158,14 +162,15 @@ if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
       }
     }
   }
-  // The offline gate's third half: the named cache must actually hold the
-  // pinned Node runtime's checksum list and archive before the build stage
-  // pays for npm — the same preconditions the Node stage re-checks at its
-  // point of use, because a build takes minutes and the cache lives on a
-  // disk that can change underneath it. Content validation (the archive's
-  // own checksum) deliberately stays in the Node stage: only there is a
-  // corrupt archive distinguishable from a missing one, and hashing the
-  // archive a second time serves nobody.
+  // The offline gate's third half: the running Node must match .nvmrc, and
+  // the named cache must actually serve it — checksum list, archive, and an
+  // archive that matches its listed checksum — before the build stage pays
+  // for npm. These are the same preconditions the Node stage re-checks at
+  // its point of use, because a build takes minutes and the cache lives on
+  // a disk that can change underneath it. .nvmrc comes first: the cache is
+  // keyed by the running Node's version, so a wrong Node would otherwise be
+  // misreported as a missing cache.
+  assertNodeMatchesNvmrc();
   assertOfflineNodeCache(target);
 }
 
@@ -345,8 +350,8 @@ console.log(
   `Prepared desktop runtime at ${path.relative(repoRoot, finalPackageRoot)}`,
 );
 
-// Where the Node stage expects its cache: this Node's own version
-// (installNodeRuntime has already matched it against .nvmrc), named per
+// Where the Node stage expects its cache: this Node's own version (whoever
+// looks here has already matched it against .nvmrc), named per
 // nodeArchiveName for the target. Shared by the offline gate and the Node
 // stage so both talk about the same paths, and so the list-matching rule
 // below has exactly one definition.
@@ -366,12 +371,17 @@ function nodeCacheExpectations(desktopTarget) {
 }
 
 // SHASUMS256.txt lists each archive as a line's whitespace-separated second
-// token — the same rule verifyChecksum applies when it picks a hash.
-function checksumsListArchive(checksums, archiveName) {
+// token and names its hash first — the same rule verifyChecksum applies
+// when it picks a hash.
+function listedChecksum(checksums, archiveName) {
   return checksums
     .split(/\r?\n/)
     .map((line) => line.trim().split(/\s+/))
-    .some(([, fileName]) => fileName === archiveName);
+    .find(([, fileName]) => fileName === archiveName)?.[0];
+}
+
+function checksumsListArchive(checksums, archiveName) {
+  return listedChecksum(checksums, archiveName) !== undefined;
 }
 
 // Shared message builders: the offline gate refuses with the exact words
@@ -404,13 +414,39 @@ function missingOfflineArchiveError(archiveName, cacheDir) {
   );
 }
 
+function corruptOfflineArchiveError(archiveName, cacheDir) {
+  return (
+    `QWEN_DESKTOP_OFFLINE=1 and the cached ${archiveName} in ` +
+    `${cacheDir} failed checksum validation (it was kept: offline ` +
+    'builds delete nothing, because the checksum list may be the ' +
+    'faulty side). Re-populate the cache with a networked run (or ' +
+    'point QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache) before ' +
+    'building offline.'
+  );
+}
+
+// The Node stage needs a Node matching .nvmrc's major. Both the offline gate
+// and installNodeRuntime settle this before they look at the cache, which is
+// keyed by the running Node's version: a wrong Node must not be misreported
+// as a missing cache.
+function assertNodeMatchesNvmrc() {
+  const nvmrc = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim();
+  const nodeVersion = process.versions.node;
+  if (!nodeVersion.startsWith(`${nvmrc}.`)) {
+    throw new Error(
+      `Node ${nodeVersion} does not match .nvmrc major version ${nvmrc}. ` +
+        'Run the correct Node or update .nvmrc.',
+    );
+  }
+}
+
 // The offline cache preconditions of the Node stage. The gate runs this
 // before the build stage (a sandboxed build must not pay for npm when the
 // cache cannot serve it); installNodeRuntime runs it again at its point of
 // use, because a build takes minutes and the cache may change in between.
-// Content validation stays in copyValidCachedArchive: only there can a
-// corrupt archive be told apart from a missing one, and offline nothing is
-// deleted anyway.
+// Content is validated here too — a corrupt archive is refused before the
+// build, not after it — and offline nothing is deleted: the list may be the
+// faulty side, and the archive could not be replaced anyway.
 function assertOfflineNodeCache(desktopTarget) {
   const { archiveName, cacheDir, cachedArchivePath, cachedChecksumsPath } =
     nodeCacheExpectations(desktopTarget);
@@ -424,17 +460,21 @@ function assertOfflineNodeCache(desktopTarget) {
   if (!fs.existsSync(cachedArchivePath)) {
     throw new Error(missingOfflineArchiveError(archiveName, cacheDir));
   }
+  // An unreadable archive is not a checksum mismatch: the read error
+  // surfaces as its own cause.
+  if (
+    crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(cachedArchivePath))
+      .digest('hex') !== listedChecksum(checksums, archiveName)
+  ) {
+    throw new Error(corruptOfflineArchiveError(archiveName, cacheDir));
+  }
 }
 
 async function installNodeRuntime(destination, desktopTarget) {
-  const nvmrc = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim();
+  assertNodeMatchesNvmrc();
   const nodeVersion = process.versions.node;
-  if (!nodeVersion.startsWith(`${nvmrc}.`)) {
-    throw new Error(
-      `Node ${nodeVersion} does not match .nvmrc major version ${nvmrc}. ` +
-        'Run the correct Node or update .nvmrc.',
-    );
-  }
   const { archiveName, cacheDir, cachedArchivePath, cachedChecksumsPath } =
     nodeCacheExpectations(desktopTarget);
   const downloadRoot = `https://nodejs.org/dist/v${nodeVersion}`;
@@ -507,14 +547,7 @@ async function installNodeRuntime(destination, desktopTarget) {
       }
     } else if (offlineMode) {
       if (archiveWasCached) {
-        throw new Error(
-          `QWEN_DESKTOP_OFFLINE=1 and the cached ${archiveName} in ` +
-            `${cacheDir} failed checksum validation (it was kept: offline ` +
-            'builds delete nothing, because the checksum list may be the ' +
-            'faulty side). Re-populate the cache with a networked run (or ' +
-            'point QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache) before ' +
-            'building offline.',
-        );
+        throw new Error(corruptOfflineArchiveError(archiveName, cacheDir));
       }
       throw new Error(missingOfflineArchiveError(archiveName, cacheDir));
     } else {
@@ -791,10 +824,7 @@ async function download(url, destination) {
 }
 
 function verifyChecksum(archivePath, archiveName, checksums) {
-  const expected = checksums
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/))
-    .find(([, fileName]) => fileName === archiveName)?.[0];
+  const expected = listedChecksum(checksums, archiveName);
   if (!expected) {
     throw new Error(`Node checksums do not list ${archiveName}`);
   }

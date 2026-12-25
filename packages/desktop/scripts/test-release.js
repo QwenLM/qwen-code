@@ -1730,25 +1730,54 @@ function testRuntimeTargetMappings() {
     path.join(packageDir, 'scripts', 'prepare-runtime.js'),
     'utf8',
   );
+  // indexOf() answers -1 for a marker that is gone, and -1 sorts before
+  // every position: an unguarded comparison passes vacuously once a marker
+  // on its left disappears. Every marker must exist, and must sit where the
+  // behavioural arms below need it.
+  const positionOf = (marker, what) => {
+    const index = prepareRuntime.indexOf(marker);
+    assert.notStrictEqual(
+      index,
+      -1,
+      `${what} must exist in prepare-runtime.js`,
+    );
+    return index;
+  };
+  const firstRefusal = positionOf('QWEN_DESKTOP_OFFLINE', 'the offline flag');
+  const buildStage = positionOf('if (!skipBuild)', 'the build stage');
+  const stagingRootCreation = positionOf(
+    "mkdtempSync(path.join(runtimeDir, '.prepare-'))",
+    'the staging root creation',
+  );
   assert.ok(
-    prepareRuntime.indexOf('QWEN_DESKTOP_OFFLINE') <
-      prepareRuntime.indexOf('QWEN_DESKTOP_SKIP_BUILD'),
+    positionOf(
+      'recoverInterruptedRuntime();',
+      'the stranded-runtime recovery',
+    ) < firstRefusal,
+    'a stranded runtime must be repaired before any refusal',
+  );
+  assert.ok(
+    firstRefusal <
+      positionOf('QWEN_DESKTOP_SKIP_BUILD', 'the skip-build switch'),
     'the offline cache precondition must precede the build stage',
   );
   assert.ok(
-    prepareRuntime.indexOf('QWEN_DESKTOP_PTY_TARBALLS') <
-      prepareRuntime.indexOf('if (!skipBuild)'),
+    positionOf('QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate') <
+      buildStage,
     'the offline PTY-tarball gate must precede the build stage',
   );
   assert.ok(
-    prepareRuntime.includes('assertOfflineNodeCache(target)') &&
-      prepareRuntime.indexOf('assertOfflineNodeCache(target)') <
-        prepareRuntime.indexOf('if (!skipBuild)'),
-    'the offline Node-cache precondition must precede the build stage',
+    positionOf('assertNodeMatchesNvmrc();', 'the .nvmrc check') <
+      positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') &&
+      positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') <
+        buildStage,
+    'the .nvmrc check and the Node-cache precondition must precede the build stage',
   );
   assert.ok(
-    prepareRuntime.indexOf('QWEN_DESKTOP_PTY_TARBALLS') <
-      prepareRuntime.indexOf("mkdtempSync(path.join(runtimeDir, '.prepare-'))"),
+    positionOf('QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate') <
+      stagingRootCreation &&
+      positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') <
+        stagingRootCreation,
     'the staging root must be created only after the offline gates refuse',
   );
   const literal =
@@ -1973,8 +2002,21 @@ function testRuntimePreparation(directory) {
     npmStub,
     `import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.QWEN_TEST_NPM_LOG, JSON.stringify(args) + '\\n');
+// Real npm fails on a tarball operand it cannot read; a stub that installed
+// anything would hide a missing-tarball path behind a green run.
+for (const operand of args) {
+  if (operand.endsWith('.tgz') && !fs.existsSync(operand)) {
+    console.error('npm error Could not read ' + operand + ': ENOENT');
+    process.exit(1);
+  }
+}
+// An arm may change the fixture between two stages of the child run.
+if (process.env.QWEN_TEST_NPM_HOOK) {
+  await import(pathToFileURL(process.env.QWEN_TEST_NPM_HOOK).href);
+}
 const modules = path.join(args[args.indexOf('--prefix') + 1], 'node_modules');
 for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
   // Accept registry specs (@lydell/name@version) and the staged tarball
@@ -2038,8 +2080,18 @@ globalThis.fetch = async (url) => {
 `,
   );
 
+  // The child resolves its temp directory from these three names (TMPDIR on
+  // POSIX, TEMP/TMP on Windows). Pointing them at a directory of this run
+  // keeps its throwaway directories out of the host-wide os.tmpdir(): an
+  // assertion that snapshots the shared directory flakes whenever another
+  // run creates or removes a directory there at the same time.
+  const privateTmp = path.join(directory, 'tmp');
+  fs.mkdirSync(privateTmp, { recursive: true });
   const buildEnv = () => ({
     ...process.env,
+    TEMP: privateTmp,
+    TMP: privateTmp,
+    TMPDIR: privateTmp,
     QWEN_DESKTOP_OFFLINE: '1',
     qwen_desktop_offline: '1',
     QWEN_DESKTOP_PTY_TARBALLS: 'one.tgz,two.tgz',
@@ -2334,6 +2386,22 @@ globalThis.fetch = async (url) => {
     fs.copyFileSync(archivePath, cachedArchivePath);
     fs.copyFileSync(checksumsPath, path.join(cacheDir, 'SHASUMS256.txt'));
   };
+  const assertNoStagingLeft = (why) =>
+    assert.deepEqual(
+      fs
+        .readdirSync(runtimeDir)
+        .filter((entry) => entry.startsWith('.prepare-')),
+      [],
+      why,
+    );
+  // The offline arms run with QWEN_DESKTOP_SKIP_BUILD=1 to stay fast. A
+  // refusal that must be shown to happen before the BUILD stage runs
+  // without it, so that an unchanged npm log is the proof.
+  const offlineFullBuildArgs = () => {
+    const options = offlineArgs();
+    delete options.env.QWEN_DESKTOP_SKIP_BUILD;
+    return options;
+  };
 
   // Offline without an explicitly named cache is refused before anything is
   // read: the predictable tmp default must not be trusted silently. (The
@@ -2343,7 +2411,7 @@ globalThis.fetch = async (url) => {
     ? fs.readFileSync(npmLog, 'utf8')
     : '';
   const ptyDirsBeforeUnnamed = fs
-    .readdirSync(os.tmpdir())
+    .readdirSync(privateTmp)
     .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
     .sort();
   const offlineNoCacheDir = {
@@ -2369,7 +2437,7 @@ globalThis.fetch = async (url) => {
   );
   assert.deepEqual(
     fs
-      .readdirSync(os.tmpdir())
+      .readdirSync(privateTmp)
       .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
       .sort(),
     ptyDirsBeforeUnnamed,
@@ -2454,6 +2522,50 @@ globalThis.fetch = async (url) => {
       offlineHitArgs.filter((arg) => arg.startsWith('@lydell/')).length === 0,
     'the offline PTY install must use --offline with the staged tarballs only',
   );
+  // The install directory lives in this run's own temp directory (see
+  // buildEnv): the snapshot assertions compare that one, not os.tmpdir().
+  assert.equal(
+    path.dirname(offlineHitArgs[offlineHitArgs.indexOf('--prefix') + 1]),
+    privateTmp,
+    "the throwaway install directory must live in this run's own temp directory",
+  );
+
+  const npmLogAfterHit = fs.readFileSync(npmLog, 'utf8');
+
+  // A Node that does not match .nvmrc is reported as exactly that — not as
+  // a broken cache, although the cache is keyed by the running Node's
+  // version — and before the build stage pays for npm. (The cache is valid
+  // here; only .nvmrc disagrees with the Node that runs the script.)
+  const nvmrcPath = path.join(directory, '.nvmrc');
+  const nvmrcBefore = fs.readFileSync(nvmrcPath, 'utf8');
+  fs.writeFileSync(
+    nvmrcPath,
+    `${Number(process.versions.node.split('.')[0]) + 1}\n`,
+  );
+  try {
+    const wrongNode = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: offlineFullBuildArgs().env,
+    });
+    assert.equal(wrongNode.status, 1, wrongNode.stderr);
+    assert.match(
+      wrongNode.stderr,
+      /does not match \.nvmrc major version \d+\. Run the correct Node/,
+    );
+    assert.doesNotMatch(
+      wrongNode.stderr,
+      /is missing|does not list|failed checksum/,
+      'a wrong Node must not be misreported as a broken cache',
+    );
+    assert.equal(
+      fs.readFileSync(npmLog, 'utf8'),
+      npmLogAfterHit,
+      'a wrong Node must be refused before the build stage reaches npm',
+    );
+    assertNoStagingLeft('a wrong Node must be refused before any staging');
+  } finally {
+    fs.writeFileSync(nvmrcPath, nvmrcBefore);
+  }
 
   // Missing checksum list: clear instruction, no network attempt.
   fs.rmSync(path.join(cacheDir, 'SHASUMS256.txt'), { force: true });
@@ -2500,16 +2612,26 @@ globalThis.fetch = async (url) => {
     'a refused offline run must not leave a staging directory behind',
   );
 
-  // Missing archive: names the cache and how to fill it.
+  // Missing archive: names the cache and how to fill it. The arm runs
+  // without QWEN_DESKTOP_SKIP_BUILD: an unchanged npm log proves the gate's
+  // own archive-existence check refused before the build stage — the Node
+  // stage would repeat the very same words, but only after npm build,
+  // bundle and prepare:package had been paid for.
   fs.copyFileSync(checksumsPath, path.join(cacheDir, 'SHASUMS256.txt'));
   fs.rmSync(cachedArchivePath, { force: true });
   const offlineNoArchive = spawnSync(
     process.execPath,
     [testScript],
-    offlineArgs(),
+    offlineFullBuildArgs(),
   );
   assert.equal(offlineNoArchive.status, 1, offlineNoArchive.stderr);
   assert.match(offlineNoArchive.stderr, /is missing from/);
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogAfterHit,
+    'a missing archive must be refused before the build stage reaches npm',
+  );
+  assertNoStagingLeft('a missing archive must be refused before any staging');
   assert.ok(
     offlineNoArchive.stderr.includes(cacheDir),
     'the missing-archive error must name the cache directory',
@@ -2563,6 +2685,29 @@ globalThis.fetch = async (url) => {
     false,
     'the corrupt-archive arm must not fetch anything',
   );
+  // The gate hashes the archive itself: a corrupt cache is refused before
+  // the build stage pays for npm, with the words the Node stage would use.
+  const offlineCorruptUnbuilt = spawnSync(
+    process.execPath,
+    [testScript],
+    offlineFullBuildArgs(),
+  );
+  assert.equal(offlineCorruptUnbuilt.status, 1, offlineCorruptUnbuilt.stderr);
+  assert.match(
+    offlineCorruptUnbuilt.stderr,
+    /failed checksum validation \(it was kept/,
+  );
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogAfterHit,
+    'a corrupt cache must be refused before the build stage reaches npm',
+  );
+  assert.equal(
+    fs.existsSync(cachedArchivePath),
+    true,
+    'the gate must leave the corrupt archive in place',
+  );
+  assertNoStagingLeft('a corrupt cache must be refused before any staging');
 
   // Foreign checksum list: the good archive must survive the failure.
   fs.copyFileSync(archivePath, cachedArchivePath);
@@ -2574,13 +2719,25 @@ globalThis.fetch = async (url) => {
     path.join(cacheDir, 'SHASUMS256.txt'),
     'utf8',
   );
+  // Without QWEN_DESKTOP_SKIP_BUILD: an unchanged npm log proves the gate's
+  // own foreign-list check refused before the build stage — the Node stage
+  // would repeat the same words, but only after npm had been paid for.
   const offlineForeign = spawnSync(
     process.execPath,
     [testScript],
-    offlineArgs(),
+    offlineFullBuildArgs(),
   );
   assert.equal(offlineForeign.status, 1, offlineForeign.stderr);
   assert.match(offlineForeign.stderr, /does not list/);
+  assert.match(offlineForeign.stderr, /Replace the checksum list in/);
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogAfterHit,
+    'a foreign checksum list must be refused before the build stage reaches npm',
+  );
+  assertNoStagingLeft(
+    'a foreign checksum list must be refused before any staging',
+  );
   assert.equal(
     fs.existsSync(cachedArchivePath),
     true,
@@ -2602,6 +2759,75 @@ globalThis.fetch = async (url) => {
     'the foreign-list arm must not fetch anything',
   );
 
+  // The Node stage re-checks the cache at its point of use. The npm stub
+  // runs between the gate and that re-check (it installs the PTY packages),
+  // so a hook file lets an arm change the cache exactly there. The re-check
+  // and the Node stage's own fallbacks answer with the same words on
+  // purpose: the first arm below fails without the re-check, the other two
+  // fail once the re-check and their fallback are both gone.
+  const hookFile = path.join(directory, 'cache-hook.mjs');
+  const runWithCacheHook = (statements) => {
+    fs.writeFileSync(
+      hookFile,
+      "import fs from 'node:fs';\nimport path from 'node:path';\n" + statements,
+    );
+    return spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: { ...offlineArgs().env, QWEN_TEST_NPM_HOOK: hookFile },
+    });
+  };
+  const assertRuntimeUntouched = (why) => {
+    assert.equal(
+      fs.existsSync(path.join(runtimeDir, 'qwen-code', 'checksums.json')),
+      true,
+      `${why} must not replace the finished runtime`,
+    );
+    assert.equal(fs.existsSync(fetchLog), false, `${why} must not fetch`);
+    assertNoStagingLeft(`${why} must not leave a staging directory behind`);
+  };
+  // A list that disappears after the gate: reported with the gate's own
+  // instruction — without the re-check this run dies on a raw ENOENT.
+  restoreCache();
+  const inStageNoList = runWithCacheHook(
+    `fs.rmSync(path.join(${JSON.stringify(cacheDir)}, 'SHASUMS256.txt'), { force: true });\n`,
+  );
+  assert.equal(inStageNoList.status, 1, inStageNoList.stderr);
+  assert.match(inStageNoList.stderr, /SHASUMS256\.txt is missing/);
+  assert.doesNotMatch(inStageNoList.stderr, /ENOENT/);
+  assertRuntimeUntouched('a cache broken after the gate');
+  // An archive that disappears after the gate: the missing-archive refusal.
+  restoreCache();
+  const inStageNoArchive = runWithCacheHook(
+    `fs.rmSync(${JSON.stringify(cachedArchivePath)}, { force: true });\n`,
+  );
+  assert.equal(inStageNoArchive.status, 1, inStageNoArchive.stderr);
+  assert.match(inStageNoArchive.stderr, /is missing from/);
+  assert.equal(
+    fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')),
+    true,
+    'the in-stage missing-archive refusal must leave the list in place',
+  );
+  assertRuntimeUntouched('a cache broken after the gate');
+  // A list swapped for a foreign one after the gate: refused as such, and
+  // the good archive survives — offline nothing is deleted.
+  restoreCache();
+  const inStageForeign = runWithCacheHook(
+    `fs.writeFileSync(path.join(${JSON.stringify(cacheDir)}, 'SHASUMS256.txt'), 'deadbeef  node-v99.0.0.tar.gz\\n');\n`,
+  );
+  assert.equal(inStageForeign.status, 1, inStageForeign.stderr);
+  assert.match(inStageForeign.stderr, /does not list/);
+  // The offline wording, not the networked one for a freshly fetched list:
+  // only the offline fallback and the re-check name the cache's own list.
+  assert.match(inStageForeign.stderr, /Replace the checksum list in/);
+  assert.doesNotMatch(inStageForeign.stderr, /freshly fetched/);
+  assert.equal(
+    fs.existsSync(cachedArchivePath),
+    true,
+    'an in-stage foreign list must not delete a good archive',
+  );
+  assertRuntimeUntouched('a cache broken after the gate');
+  restoreCache();
+
   // PTY tarball validation: count and name/version against the pins. From
   // here on, nothing may reach npm and no throwaway install directory may
   // appear until a list is accepted.
@@ -2611,7 +2837,7 @@ globalThis.fetch = async (url) => {
     : '';
   const ptyInstallDirs = () =>
     fs
-      .readdirSync(os.tmpdir())
+      .readdirSync(privateTmp)
       .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
       .sort();
   const ptyInstallDirsBefore = ptyInstallDirs();
@@ -2628,6 +2854,24 @@ globalThis.fetch = async (url) => {
     fs.existsSync(fetchLog),
     false,
     'the wrong-count arm must not fetch anything',
+  );
+  // The same refusal without QWEN_DESKTOP_SKIP_BUILD: the build stage's npm
+  // calls never show up in the log, so the PTY gate refused before them.
+  const offlineWrongCountBuiltEnv = {
+    ...offlineBase,
+    QWEN_DESKTOP_PTY_TARBALLS: stagedTarballs[0],
+  };
+  delete offlineWrongCountBuiltEnv.QWEN_DESKTOP_SKIP_BUILD;
+  const offlineWrongCountBuilt = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineWrongCountBuiltEnv,
+  });
+  assert.equal(offlineWrongCountBuilt.status, 1, offlineWrongCountBuilt.stderr);
+  assert.match(offlineWrongCountBuilt.stderr, /requires 2 PTY tarballs/);
+  assert.equal(
+    fs.readFileSync(npmLog, 'utf8'),
+    npmLogBefore,
+    'the PTY-tarball gate must refuse before the build stage reaches npm',
   );
   const renamed = path.join(ptyTarballDir, '@lydell__node-pty-9.9.9.tgz');
   fs.renameSync(stagedTarballs[0], renamed);
@@ -3650,6 +3894,35 @@ globalThis.fetch = async (url) => {
     env,
   });
   assert.notEqual(failed.status, 0);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'preserve me');
+  assert.deepEqual(
+    fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
+    [],
+  );
+
+  // Stranded again, then refused by the very first offline refusal — an
+  // unnamed cache. Recovery needs neither cache nor network, so it must
+  // have run before that refusal; otherwise a misconfigured offline run
+  // would keep the stranded runtime forever.
+  fs.mkdirSync(strandedRoot);
+  fs.renameSync(
+    path.join(runtimeDir, 'qwen-code'),
+    path.join(strandedRoot, 'previous'),
+  );
+  const strandedRefused = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineNoCacheDir,
+  });
+  assert.equal(strandedRefused.status, 1, strandedRefused.stderr);
+  assert.match(
+    strandedRefused.stderr,
+    /set QWEN_DESKTOP_NODE_CACHE_DIR to a prepared cache/,
+  );
+  assert.equal(
+    fs.existsSync(marker),
+    true,
+    'a refused offline run must still repair a stranded runtime',
+  );
   assert.equal(fs.readFileSync(marker, 'utf8'), 'preserve me');
   assert.deepEqual(
     fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
