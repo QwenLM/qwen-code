@@ -13,7 +13,8 @@ import type { ManagedAgentProvider } from './managed-agent-provider';
 const MAX_EDIT_BYTES = WORKSPACE_FILE_EDIT_MAX_BYTES;
 const HASH_MISMATCH = 'ssh_runtime_file_hash_mismatch';
 const CHANGED = 'ssh_runtime_file_changed';
-const SAVE_CONFLICTS = new Set([HASH_MISMATCH, CHANGED]);
+const SCOPE_CHANGED = 'workspace_file_scope_changed';
+const SAVE_CONFLICTS = new Set([HASH_MISMATCH, CHANGED, SCOPE_CHANGED]);
 const READ_INVALID = new Set([
   'ssh_runtime_file_unsupported_content',
   'workspace_file_unsupported_content',
@@ -187,10 +188,40 @@ export function createManagedWorkspaceFiles(
     },
   };
 
+  async function refreshScope(requestSignal: AbortSignal = signal) {
+    const request = ++latestQuery;
+    const result = await api.query(
+      { sessionId, directory: '.', query: '' },
+      { clientId, signal: requestSignal },
+    );
+    requestSignal.throwIfAborted();
+    if (
+      request === latestQuery &&
+      result.scopeRevision &&
+      result.directory === '.'
+    ) {
+      revision = result.scopeRevision;
+      prunePendingScope(pendingPrefix, revision);
+      onReady?.(revision);
+      return revision;
+    }
+    throw new Error();
+  }
+
+  async function scopeConflict(): Promise<never> {
+    try {
+      await refreshScope();
+    } catch {
+      signal.throwIfAborted();
+    }
+    throw new WorkspaceFileConflict();
+  }
+
   async function readSnapshot(
     path: string,
     readSignal: AbortSignal,
     useEditor: boolean,
+    retried = false,
   ) {
     const combined = composeSignals([signal, readSignal]);
     combined.throwIfAborted();
@@ -226,8 +257,18 @@ export function createManagedWorkspaceFiles(
     } catch (error) {
       combined.throwIfAborted();
       if (error instanceof WorkspaceFileReadError) throw error;
+      const code = errorCode(error);
+      if (code === SCOPE_CHANGED && !retried) {
+        try {
+          await refreshScope(combined);
+        } catch {
+          combined.throwIfAborted();
+          throw new Error(message('load'));
+        }
+        combined.throwIfAborted();
+        return readSnapshot(path, readSignal, useEditor, true);
+      }
       if (useEditor) {
-        const code = errorCode(error);
         if (code && READ_INVALID.has(code))
           throw new WorkspaceFileReadError('invalid');
         if (code && READ_TOO_LARGE.has(code))
@@ -292,6 +333,7 @@ export function createManagedWorkspaceFiles(
           const code = errorCode(error);
           if (status === 409 && code && SAVE_CONFLICTS.has(code)) {
             pendingSaves.delete(key);
+            if (code === SCOPE_CHANGED) return await scopeConflict();
             throw new WorkspaceFileConflict();
           }
           if (status !== undefined && status < 500) {
@@ -315,6 +357,7 @@ export function createManagedWorkspaceFiles(
             const code = errorCode(error);
             if (statusCode === 409 && code && SAVE_CONFLICTS.has(code)) {
               pendingSaves.delete(key);
+              if (code === SCOPE_CHANGED) return await scopeConflict();
               throw new WorkspaceFileConflict();
             }
             if (
@@ -330,21 +373,24 @@ export function createManagedWorkspaceFiles(
         if (
           !status ||
           status.uploadId !== uploadId ||
-          status.scopeRevision !== revision ||
           status.path !== path ||
           status.sha256 !== (previous?.hash ?? hash) ||
           status.state === 'pending'
         )
           throw new Error(message('save'));
-        pendingSaves.delete(key);
-        if (previous && previous.expectedHash !== snapshot.hash)
-          throw new Error(message('save'));
         if (
           status.state === 'failed' &&
           status.code &&
           SAVE_CONFLICTS.has(status.code)
-        )
+        ) {
+          pendingSaves.delete(key);
+          if (status.code === SCOPE_CHANGED) return await scopeConflict();
           throw new WorkspaceFileConflict();
+        }
+        if (status.scopeRevision !== revision) throw new Error(message('save'));
+        pendingSaves.delete(key);
+        if (previous && previous.expectedHash !== snapshot.hash)
+          throw new Error(message('save'));
         if (status.state !== 'completed') throw new Error(message('save'));
         if (previous && previous.hash !== hash) {
           if (status.sizeBytes !== previous.bytes)

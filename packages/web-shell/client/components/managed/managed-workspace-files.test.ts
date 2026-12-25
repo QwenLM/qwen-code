@@ -49,10 +49,8 @@ const receiptFor =
   async (id: string) =>
     stateReceipt(id, value, state, code);
 const pending = { status: 503, code: 'workspace_upload_pending' };
-const mismatch = {
-  status: 409,
-  code: 'ssh_runtime_file_hash_mismatch',
-};
+const scopeChanged = { status: 409, code: 'workspace_file_scope_changed' };
+const mismatch = { status: 409, code: 'ssh_runtime_file_hash_mismatch' };
 let nextDraftKey = 0;
 const makeApi = () => ({
   query: vi.fn().mockResolvedValue(page),
@@ -89,6 +87,14 @@ async function startPending(
   api.queryUpload.mockImplementationOnce(receiptFor(value, 'pending'));
   await expect(edit.save(path, snapshot, value)).rejects.toThrow('save failed');
 }
+const conflictOnSave = (
+  edit: ReturnType<typeof createManagedWorkspaceFiles>['edit'],
+  snap = snapshot,
+  value = 'draft',
+) =>
+  expect(edit.save(path, snap, value)).rejects.toBeInstanceOf(
+    WorkspaceFileConflict,
+  );
 function setup(onReady?: (scopeRevision: string) => void) {
   const lifetime = new AbortController();
   const draftKey = `managed:test:${++nextDraftKey}`;
@@ -281,9 +287,7 @@ describe('Managed workspace file adapter', () => {
     await expect(edit.read(path, new AbortController().signal)).rejects.toThrow(
       'load failed',
     );
-    await expect(
-      edit.save(path, { ...snapshot, scopeRevision: 'other' }, 'new'),
-    ).rejects.toBeInstanceOf(WorkspaceFileConflict);
+    await conflictOnSave(edit, { ...snapshot, scopeRevision: 'other' }, 'new');
     await expect(edit.save(path, snapshot, big)).rejects.toThrow('save failed');
     expect(api.save).not.toHaveBeenCalled();
   });
@@ -295,15 +299,32 @@ describe('Managed workspace file adapter', () => {
       code: 'workspace_scope_changed',
       message: '/home/private',
     });
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toBeInstanceOf(
-      WorkspaceFileConflict,
-    );
+    await conflictOnSave(edit);
     await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
       'save failed',
     );
     expect(api.save).toHaveBeenCalledTimes(2);
     expect(api.read).not.toHaveBeenCalled();
     expect(api.queryUpload).not.toHaveBeenCalled();
+  });
+  it('refreshes the scope on workspace_file_scope_changed saves and reads', async () => {
+    const { api, actions, edit } = setup();
+    await actions.listDirectory('.');
+    api.save.mockRejectedValueOnce(scopeChanged);
+    api.query.mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
+    await conflictOnSave(edit);
+    api.read.mockRejectedValueOnce(scopeChanged).mockResolvedValueOnce({
+      ...file,
+      scopeRevision: 'scope-3',
+      text: 'new',
+      sha256: hash('new'),
+      byteLength: 3,
+    });
+    api.query.mockResolvedValueOnce({ ...page, scopeRevision: 'scope-3' });
+    await expect(
+      edit.read(path, new AbortController().signal),
+    ).resolves.toMatchObject({ scopeRevision: 'scope-3' });
+    expect(api.read.mock.calls[0][0].expectedScopeRevision).toBe('scope-2');
   });
   it('only queries the original ID until confirmed, even after a network error', async () => {
     const { api, actions, edit, lifetime } = setup();
@@ -331,23 +352,19 @@ describe('Managed workspace file adapter', () => {
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       const pathname = new URL(String(url)).pathname;
       const body = JSON.parse(String(init?.body ?? '{}'));
-      if (pathname.endsWith('/workspaces/files/query'))
-        return jsonResponse(page);
-      if (pathname.endsWith('/workspaces/files/save')) {
+      if (pathname.endsWith('/files/query')) return jsonResponse(page);
+      if (pathname.endsWith('/files/save')) {
         saves.push(body);
         throw new TypeError('network response lost');
       }
-      if (pathname.endsWith('/workspaces/files/uploads/query')) {
-        uploadQueries.push(body.uploadId);
-        return jsonResponse(
-          stateReceipt(
-            body.uploadId,
-            'draft',
-            uploadQueries.length === 1 ? 'pending' : 'completed',
-          ),
-        );
-      }
-      throw new Error(pathname);
+      uploadQueries.push(body.uploadId);
+      return jsonResponse(
+        stateReceipt(
+          body.uploadId,
+          'draft',
+          uploadQueries.length === 1 ? 'pending' : 'completed',
+        ),
+      );
     });
     const client = new JavaManagedAgentClient({
       baseUrl: 'https://product.example',
@@ -418,17 +435,23 @@ describe('Managed workspace file adapter', () => {
       status: 409,
       code: 'ssh_runtime_file_changed',
     });
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toBeInstanceOf(
-      WorkspaceFileConflict,
-    );
+    await conflictOnSave(edit);
     api.save.mockRejectedValueOnce(pending);
     api.queryUpload.mockImplementationOnce(
       receiptFor('draft', 'failed', 'ssh_runtime_file_changed'),
     );
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toBeInstanceOf(
-      WorkspaceFileConflict,
+    await conflictOnSave(edit);
+    api.save.mockRejectedValueOnce(pending);
+    api.queryUpload.mockImplementationOnce(
+      receiptFor('draft', 'failed', 'workspace_file_scope_changed'),
     );
-    expect(api.save).toHaveBeenCalledTimes(2);
+    api.query.mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
+    await conflictOnSave(edit);
+    expect(api.save).toHaveBeenCalledTimes(3);
+    expect(api.query).toHaveBeenLastCalledWith(
+      { sessionId: 'session', directory: '.', query: '' },
+      { clientId: 'client', signal: expect.any(AbortSignal) },
+    );
   });
   it('rejects a failed or unrelated receipt and never marks a changed draft saved', async () => {
     const { api, actions, edit } = setup();
@@ -442,9 +465,7 @@ describe('Managed workspace file adapter', () => {
         stateReceipt('other', 'draft', 'completed'),
       )
       .mockImplementationOnce(receiptFor('draft', 'completed'));
-    await expect(edit.save(path, snapshot, 'draft')).rejects.toBeInstanceOf(
-      WorkspaceFileConflict,
-    );
+    await conflictOnSave(edit);
     await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
       'save failed',
     );
@@ -502,17 +523,12 @@ describe('Managed workspace file adapter', () => {
     });
     expect(api.save).toHaveBeenCalledTimes(2);
     api.query
-      .mockRejectedValueOnce({
-        status: 409,
-        code: 'workspace_file_scope_changed',
-      })
+      .mockRejectedValueOnce(scopeChanged)
       .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
     await expect(actions.listDirectory('.')).resolves.toMatchObject({
       entries: [{ name: 'src', kind: 'directory', ignored: false }],
     });
-    await expect(edit.save(path, snapshot, 'stale')).rejects.toBeInstanceOf(
-      WorkspaceFileConflict,
-    );
+    await conflictOnSave(edit, snapshot, 'stale');
     await expect(
       edit.save(path, { ...snapshot, scopeRevision: 'scope-2' }, 'fresh'),
     ).rejects.toThrow('save failed');

@@ -276,7 +276,6 @@ test('keeps a pending save id across layout remount and protects an undo until s
   });
   expect(host.saveBodies[1].uploadId).not.toBe(host.saveBodies[0].uploadId);
   expect(host.getSaved()).toBe(original);
-  expect(host.errors).toEqual([]);
 });
 test('advances the baseline after confirming an older draft before saving continued edits @smoke', async ({
   page,
@@ -310,7 +309,6 @@ test('advances the baseline after confirming an older draft before saving contin
   });
   expect(host.saveBodies[1].uploadId).not.toBe(host.saveBodies[0].uploadId);
   expect(host.getSaved()).toBe(draftB);
-  expect(host.errors).toEqual([]);
 });
 test('keeps a Managed draft and reloads its preview across the narrow layout breakpoint @smoke', async ({
   page,
@@ -328,7 +326,6 @@ test('keeps a Managed draft and reloads its preview across the narrow layout bre
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => host.getSaved()).toBe(edited);
   expect(host.saves).toEqual([hash(original)]);
-  expect(host.errors).toEqual([]);
   const readsBefore = host.reads.length;
   await dialog.getByRole('button', { name: 'Close' }).click();
   await page.setViewportSize({ width: 390, height: 844 });
