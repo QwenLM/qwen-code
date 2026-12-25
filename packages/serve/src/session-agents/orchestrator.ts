@@ -840,6 +840,12 @@ export class SessionAgentOrchestrator {
   private readonly pendingPosts = new Map<string, PendingPost>();
   /** By run id; insertion order is age (oldest evicted first). */
   private readonly settled = new Map<string, SettledRun>();
+  /** Named wakes deferred while collaboration is off for a preserved Codex. */
+  private readonly pausedWakes: Array<{
+    sessionId: string;
+    wakes: PendingWake[];
+    triggerId: string;
+  }> = [];
   /** By run id: remote runs cancelled here while a Host executed them. */
   private readonly cancelledLeases = new Map<string, CancelledLease>();
   /**
@@ -1198,104 +1204,110 @@ export class SessionAgentOrchestrator {
       );
     }
     const builtin = run.agentId === BUILTIN_CODEX.id;
-    if (builtin !== runId.startsWith('sr_codex_'))
-      throw new SessionAgentError(
-        409,
-        'agent_unavailable',
-        'Run identity mismatch.',
-      );
-    const roster = builtin
-      ? [BUILTIN_CODEX]
-      : await this.readAgents(this.workspaceCwd);
-    const agent = roster.find((candidate) => candidate.id === run.agentId);
-    if (!agent || !isAgentAddressable(agent)) {
-      throw new SessionAgentError(
-        409,
-        'agent_unavailable',
-        'This agent is disabled or no longer exists.',
-      );
-    }
-    // The squad a leader run led, if it still exists and is still led by
-    // this agent.
-    const ledSquad = run.squadId
-      ? (await this.loadSquads()).find(
-          (candidate) =>
-            candidate.id === run.squadId &&
-            candidate.leaderAgentId === agent.id,
-        )
-      : undefined;
-    let codexPrompt: string | undefined;
-    if (builtin) {
-      codexPrompt = originalCodexPrompt(
-        await this.loadRecords(sessionId),
-        run.triggerRecordIds,
-      );
-      if (!this.codexCwd || !codexPrompt)
+    if (builtin) this.builtinRequests += 1;
+    try {
+      if (builtin !== runId.startsWith('sr_codex_'))
+        throw new SessionAgentError(
+          409,
+          'agent_unavailable',
+          'Run identity mismatch.',
+        );
+      const roster = builtin
+        ? [BUILTIN_CODEX]
+        : await this.readAgents(this.workspaceCwd);
+      const agent = roster.find((candidate) => candidate.id === run.agentId);
+      if (!agent || !isAgentAddressable(agent)) {
+        throw new SessionAgentError(
+          409,
+          'agent_unavailable',
+          'This agent is disabled or no longer exists.',
+        );
+      }
+      // The squad a leader run led, if it still exists and is still led by
+      // this agent.
+      const ledSquad = run.squadId
+        ? (await this.loadSquads()).find(
+            (candidate) =>
+              candidate.id === run.squadId &&
+              candidate.leaderAgentId === agent.id,
+          )
+        : undefined;
+      let codexPrompt: string | undefined;
+      if (builtin) {
+        codexPrompt = originalCodexPrompt(
+          await this.loadRecords(sessionId),
+          run.triggerRecordIds,
+        );
+        if (!this.codexCwd || !codexPrompt)
+          throw new SessionAgentError(
+            409,
+            'run_not_retryable',
+            'Original Codex request unavailable.',
+          );
+        this.codexCwd(sessionId);
+      }
+      // After the roster, squad and record reads, which another retry call or
+      // a daemon shutdown may have raced.
+      this.assertRunning();
+      if (state.file.runs.some((candidate) => candidate.retryOf === runId)) {
+        throw new SessionAgentError(
+          409,
+          'run_already_retried',
+          'This run was already retried.',
+        );
+      }
+      const trigger = run.triggerRecordIds[0];
+      if (trigger === undefined) {
         throw new SessionAgentError(
           409,
           'run_not_retryable',
-          'Original Codex request unavailable.',
+          'This run has no trigger to answer.',
         );
-      this.codexCwd(sessionId);
+      }
+      // Synchronous from here to the persist, so no settle ends a carried
+      // engagement in between.
+      if (ledSquad) this.startEngagement(state, ledSquad, trigger);
+      // A new run id: the record key is `agent:<runId>`, and the old run may
+      // already own one, which would make the retry's reply a silent no-op.
+      let summary: SessionAgentRunSummary | undefined;
+      for (const triggerId of run.triggerRecordIds) {
+        summary = this.enqueue(
+          state,
+          agent,
+          triggerId,
+          run.chainDepth,
+          ledSquad?.id,
+        );
+      }
+      const retried = summary && this.live.get(summary.runId)?.run;
+      if (!retried) {
+        throw new SessionAgentError(
+          409,
+          'run_not_retryable',
+          'This run has no trigger to answer.',
+        );
+      }
+      if (codexPrompt) this.live.get(retried.id)!.codexPrompt = codexPrompt;
+      retried.retryOf ??= runId;
+      if (run.recorded === false) delete run.recorded;
+      // The wakes a member's pending record owed: the new run answers for it.
+      for (const { squadId } of this.settled.get(runId)?.wakes ?? []) {
+        this.trackDelegation(state, squadId, retried.id);
+      }
+      this.dropSettled(runId, { retriedAsRunId: retried.id });
+      // Saves the dropped `pendingWakeRunIds`; the engagements stay open on
+      // the new run.
+      this.settleEngagements(state);
+      await this.persist(state).catch(() => {});
+      this.pumpAgent(agent.id);
+      return {
+        runId: retried.id,
+        agentId: agent.id,
+        status: retried.status,
+      };
+    } finally {
+      if (builtin) this.builtinRequests -= 1;
     }
-    // After the roster and squad reads, which another retry call may have
-    // raced.
-    if (state.file.runs.some((candidate) => candidate.retryOf === runId)) {
-      throw new SessionAgentError(
-        409,
-        'run_already_retried',
-        'This run was already retried.',
-      );
-    }
-    const trigger = run.triggerRecordIds[0];
-    if (trigger === undefined) {
-      throw new SessionAgentError(
-        409,
-        'run_not_retryable',
-        'This run has no trigger to answer.',
-      );
-    }
-    // Synchronous from here to the persist, so no settle ends a carried
-    // engagement in between.
-    if (ledSquad) this.startEngagement(state, ledSquad, trigger);
-    // A new run id: the record key is `agent:<runId>`, and the old run may
-    // already own one, which would make the retry's reply a silent no-op.
-    let summary: SessionAgentRunSummary | undefined;
-    for (const triggerId of run.triggerRecordIds) {
-      summary = this.enqueue(
-        state,
-        agent,
-        triggerId,
-        run.chainDepth,
-        ledSquad?.id,
-      );
-    }
-    const retried = summary && this.live.get(summary.runId)?.run;
-    if (!retried) {
-      throw new SessionAgentError(
-        409,
-        'run_not_retryable',
-        'This run has no trigger to answer.',
-      );
-    }
-    if (codexPrompt) this.live.get(retried.id)!.codexPrompt = codexPrompt;
-    retried.retryOf ??= runId;
-    if (run.recorded === false) delete run.recorded;
-    // The wakes a member's pending record owed: the new run answers for it.
-    for (const { squadId } of this.settled.get(runId)?.wakes ?? []) {
-      this.trackDelegation(state, squadId, retried.id);
-    }
-    this.dropSettled(runId, { retriedAsRunId: retried.id });
-    // Saves the dropped `pendingWakeRunIds`; the engagements stay open on
-    // the new run.
-    this.settleEngagements(state);
-    await this.persist(state).catch(() => {});
-    this.pumpAgent(agent.id);
-    return {
-      runId: retried.id,
-      agentId: agent.id,
-      status: retried.status,
-    };
   }
 
   /** "Stop all agents" for one chat session. Returns the runs it stopped. */
@@ -1515,6 +1527,7 @@ export class SessionAgentOrchestrator {
    */
   hasPendingCollaborationRecovery(): boolean {
     return (
+      this.collaborationRecovery !== undefined ||
       this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
       (this.collaborationEnabled() && !this.collaborationRecovered)
@@ -1526,12 +1539,23 @@ export class SessionAgentOrchestrator {
   }
 
   hasLiveBuiltinRuns(): boolean {
-    return (
-      this.builtinRequests > 0 ||
+    if (this.builtinRequests > 0) return true;
+    if (
       [...this.live.values()].some(
         (live) => live.run.agentId === BUILTIN_CODEX.id,
       )
-    );
+    ) {
+      return true;
+    }
+    for (const settled of this.settled.values()) {
+      if (
+        (settled.request !== undefined || settled.recovered) &&
+        settled.frame.author?.agentId === BUILTIN_CODEX.id
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1552,9 +1576,10 @@ export class SessionAgentOrchestrator {
       const state = this.states.get(live.sessionId);
       if (!state) continue;
       const { run } = live;
-      if (live.remote) {
+      if (live.remote || live.frame.executionMode === 'managed-host') {
         this.hub.forgetRun(state.sessionId, run.id);
         this.live.delete(run.id);
+        this.republishQueued(run.agentId);
         continue;
       }
       if (run.status === 'queued') {
@@ -2186,6 +2211,7 @@ export class SessionAgentOrchestrator {
   }
 
   private resumeCollaborationRecovery(): Promise<void> {
+    if (this.collaborationRecovery) return this.collaborationRecovery;
     const pending =
       this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
@@ -2205,7 +2231,11 @@ export class SessionAgentOrchestrator {
             let file: SessionAgentsFile;
             try {
               file = await readSessionAgents(this.workspaceCwd, sessionId);
-            } catch {
+            } catch (error) {
+              writeStderrLine(
+                `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
+              );
+              this.unrecoveredSessions.add(sessionId);
               continue;
             }
             this.unrecoveredSessions.delete(sessionId);
@@ -2226,6 +2256,9 @@ export class SessionAgentOrchestrator {
         for (const state of this.states.values()) {
           if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
           this.restorePendingWakes(state, roster);
+        }
+        this.flushPausedWakes();
+        for (const state of this.states.values()) {
           if (this.settleEngagements(state, true)) changed.add(state);
         }
         let recoveredAll = true;
@@ -3097,6 +3130,12 @@ export class SessionAgentOrchestrator {
     const displayText = isBlankAgentText(replyText)
       ? ''
       : clipReplyText(replyText);
+    if (
+      !isBlankAgentText(outcome.outputText) ||
+      outcome.status === 'completed'
+    ) {
+      live.frame.outputText = displayText;
+    }
     // A remote run whose Host went away, or a local one the daemon stopped
     // with: no record yet. It is offered for retry like a run a restart cut
     // short; dismissing it lets it go.
@@ -3443,6 +3482,20 @@ export class SessionAgentOrchestrator {
    * can end the engagement in between; a person who stopped everything
    * meanwhile already dropped the wakes.
    */
+  private flushPausedWakes(): void {
+    if (!this.collaborationEnabled() || this.pausedWakes.length === 0) return;
+    for (const pending of this.pausedWakes.splice(0)) {
+      if (
+        !this.collaborationEnabled() ||
+        this.unrecoveredSessions.has(pending.sessionId)
+      ) {
+        this.pausedWakes.push(pending);
+        continue;
+      }
+      this.wakeLeaders(pending.sessionId, pending.wakes, pending.triggerId);
+    }
+  }
+
   private wakeLeaders(
     sessionId: string,
     wakes: readonly PendingWake[],
@@ -3450,6 +3503,14 @@ export class SessionAgentOrchestrator {
   ): void {
     const state = this.states.get(sessionId);
     if (!state || this.stopped) return;
+    if (!this.collaborationEnabled()) {
+      this.pausedWakes.push({
+        sessionId,
+        wakes: [...wakes],
+        triggerId,
+      });
+      return;
+    }
     const woken: string[] = [];
     for (const { squadId, leader, chainDepth } of wakes) {
       if (!state.file.squads?.[squadId]?.active) continue;

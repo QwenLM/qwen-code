@@ -46,6 +46,12 @@ const lead: WorkspaceAgent = {
   createdAt: 1,
   execution: { mode: 'local', provider: 'claude' },
 };
+const remote: WorkspaceAgent = {
+  id: 'ag_remote',
+  name: 'remote',
+  createdAt: 1,
+  execution: { mode: 'managed-host', hostIds: ['h1'], provider: 'claude' },
+};
 const squad: SessionSquad = {
   id: 'sq_crew',
   name: 'crew',
@@ -230,21 +236,35 @@ it('retries a failed directory scan for local Codex after permissions return', a
       attempts: 1,
     });
   });
-  const sessionsDir = path.dirname(
-    getSessionAgentsFilePath(projectRoot, SESSION),
-  );
+  const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
+  const sessionsDir = path.dirname(sessionFile);
+  await fs.chmod(sessionFile, 0o000);
   await fs.chmod(sessionsDir, 0o000);
   const { orchestrator } = harness({
     codexCwd: () => projectRoot,
     collaborationEnabled: () => false,
   });
+  const stdio = await import('../support/utils/stdioHelpers.js');
+  const write = vi.spyOn(stdio, 'writeStderrLine').mockImplementation(() => {});
   try {
     await expect(orchestrator.ready()).rejects.toMatchObject({
       status: 503,
       code: 'session_agents_recovering',
       message: 'Session agent state is still recovering; retry shortly.',
     });
+    expect(write).toHaveBeenCalledWith(
+      expect.stringContaining('session agent scan failed'),
+    );
+    // The directory recovers first, the file later.
     await fs.chmod(sessionsDir, 0o755);
+    await orchestrator.ready();
+    expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(true);
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+    await expect(orchestrator.snapshot(SESSION)).rejects.toMatchObject({
+      status: 503,
+      code: 'session_agents_recovering',
+    });
+    await fs.chmod(sessionFile, 0o644);
     await orchestrator.ready();
     expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
     await expect(orchestrator.snapshot(SESSION)).resolves.toEqual([
@@ -255,6 +275,8 @@ it('retries a failed directory scan for local Codex after permissions return', a
       }),
     ]);
   } finally {
+    write.mockRestore();
+    await fs.chmod(sessionFile, 0o644).catch(() => {});
     await fs.chmod(sessionsDir, 0o755).catch(() => {});
   }
 });
@@ -378,4 +400,298 @@ it('does not wake the squad leader when collaboration stops a member run', async
   });
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(turns).toHaveLength(2);
+});
+
+it('keeps concurrent snapshots and mentions waiting for an in-progress recovery', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_codex_old',
+      agentId: 'builtin:codex',
+      status: 'running',
+      triggerRecordIds: ['codex:old'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+    });
+  });
+  const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
+  const sessionsDir = path.dirname(sessionFile);
+  await fs.chmod(sessionsDir, 0o000);
+  const { orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    collaborationEnabled: () => false,
+  });
+  const store = await import(
+    '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js'
+  );
+  const originalRead = store.readSessionAgents;
+  let releaseRead: (() => void) | undefined;
+  let markReadStarted: (() => void) | undefined;
+  const readStarted = new Promise<void>((resolve) => {
+    markReadStarted = resolve;
+  });
+  let holdNextRead = true;
+  const readSpy = vi
+    .spyOn(store, 'readSessionAgents')
+    .mockImplementation(async (workspaceCwd, sessionId) => {
+      if (holdNextRead) {
+        holdNextRead = false;
+        markReadStarted!();
+        await new Promise<void>((resolve) => {
+          releaseRead = resolve;
+        });
+      }
+      return originalRead(workspaceCwd, sessionId);
+    });
+  try {
+    await expect(orchestrator.ready()).rejects.toMatchObject({ status: 503 });
+    await fs.chmod(sessionsDir, 0o755);
+    const recovery = orchestrator.ready();
+    await readStarted;
+    let snapshotDone = false;
+    const snapshot = orchestrator.snapshot(SESSION).then((frames) => {
+      snapshotDone = true;
+      return frames;
+    });
+    let mentionDone = false;
+    const mention = orchestrator
+      .mention(SESSION, {
+        text: '@codex concurrent',
+        clientMessageId: 'm-concurrent',
+        builtinCodex: true,
+      })
+      .finally(() => {
+        mentionDone = true;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(snapshotDone).toBe(false);
+    expect(mentionDone).toBe(false);
+
+    releaseRead!();
+    await recovery;
+    await expect(snapshot).resolves.toEqual([
+      expect.objectContaining({ runId: 'sr_codex_old' }),
+    ]);
+    const mentioned = await mention;
+    await vi.waitFor(async () => {
+      const frames = await orchestrator.snapshot(SESSION);
+      expect(frames.map((frame) => frame.runId)).toEqual(
+        expect.arrayContaining(['sr_codex_old', mentioned.runs[0]!.runId]),
+      );
+      const disk = await readSessionAgents(projectRoot, SESSION);
+      expect(disk.runs.map((run) => run.id)).toEqual(
+        expect.arrayContaining(['sr_codex_old', mentioned.runs[0]!.runId]),
+      );
+    });
+  } finally {
+    releaseRead?.();
+    readSpy.mockRestore();
+    await fs.chmod(sessionsDir, 0o755).catch(() => {});
+  }
+});
+
+it('keeps pending Codex answers and publishes the final answer on completion', async () => {
+  let failWrites = true;
+  const { bridge, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    getAdapter: (program) => ({
+      program,
+      async runTurn(input) {
+        input.onEvent({ type: 'text_delta', text: 'initial answer' });
+        return { status: 'completed', outputText: 'corrected answer' };
+      },
+    }),
+  });
+  const original = bridge.appendExternalRecord.getMockImplementation()!;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (request.kind === 'agent_message' && failWrites) {
+      throw new Error('disk full');
+    }
+    return original(sessionId, request);
+  });
+  const result = await orchestrator.mention(SESSION, {
+    text: '@codex answer',
+    clientMessageId: 'm-answer',
+    builtinCodex: true,
+  });
+  const runId = result.runs[0]!.runId;
+  await vi.waitFor(
+    async () => {
+      const frames = await orchestrator.snapshot(SESSION);
+      expect(frames.find((frame) => frame.runId === runId)).toMatchObject({
+        status: 'completed',
+        recorded: false,
+        outputText: 'corrected answer',
+      });
+    },
+    { timeout: 2_000 },
+  );
+  expect(orchestrator.hasLiveBuiltinRuns()).toBe(true);
+  failWrites = false;
+  await vi.waitFor(
+    async () => {
+      const file = await readSessionAgents(projectRoot, SESSION);
+      expect(file.runs.find((run) => run.id === runId)?.recorded).toBe(true);
+    },
+    { timeout: 2_000 },
+  );
+  await vi.waitFor(() => expect(orchestrator.hasLiveBuiltinRuns()).toBe(false));
+});
+
+it('keeps unclaimed remote queue entries when collaboration turns off', async () => {
+  let collaboration = true;
+  const { orchestrator } = harness({
+    readAgents: async () => [remote],
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  const { runs } = await orchestrator.mention(SESSION, {
+    text: '@remote work',
+    clientMessageId: 'm-remote',
+  });
+  const runId = runs[0]!.runId;
+  await vi.waitFor(async () =>
+    expect((await orchestrator.liveRuns()).map((run) => run.runId)).toContain(
+      runId,
+    ),
+  );
+
+  collaboration = false;
+  await orchestrator.stopCollaborationRuns();
+  expect(await orchestrator.liveRuns()).toEqual([]);
+  expect(
+    (await readSessionAgents(projectRoot, SESSION)).runs.find(
+      (run) => run.id === runId,
+    )?.status,
+  ).toBe('queued');
+
+  collaboration = true;
+  await orchestrator.ready();
+  expect((await orchestrator.liveRuns()).map((run) => run.runId)).toContain(
+    runId,
+  );
+  expect(
+    (await readSessionAgents(projectRoot, SESSION)).runs.find(
+      (run) => run.id === runId,
+    )?.status,
+  ).toBe('queued');
+});
+
+it('holds a built-in retry in flight and rechecks running state before replacing', async () => {
+  let blockRecords = false;
+  let releaseRecords: (() => void) | undefined;
+  const { bridge, turns, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    loadRecords: async () => {
+      if (blockRecords) {
+        await new Promise<void>((resolve) => {
+          releaseRecords = resolve;
+        });
+      }
+      return bridge.records;
+    },
+  });
+  const first = await orchestrator.mention(SESSION, {
+    text: '@codex retry me',
+    clientMessageId: 'm-retry',
+    builtinCodex: true,
+  });
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+  turns[0]!.finish({ status: 'failed', error: 'boom' });
+  const originalRunId = first.runs[0]!.runId;
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.runs.find((run) => run.id === originalRunId)?.status).toBe(
+      'failed',
+    );
+  });
+
+  blockRecords = true;
+  const retry = orchestrator.retry(SESSION, originalRunId);
+  await vi.waitFor(() => expect(releaseRecords).toBeDefined());
+  expect(orchestrator.hasLiveBuiltinRuns()).toBe(true);
+  await orchestrator.dispose();
+  releaseRecords!();
+  await expect(retry).rejects.toMatchObject({
+    status: 503,
+    code: 'orchestrator_stopped',
+  });
+  expect(
+    (await readSessionAgents(projectRoot, SESSION)).runs.some(
+      (run) => run.retryOf === originalRunId,
+    ),
+  ).toBe(false);
+});
+
+it('defers pending member wakes until collaboration returns', async () => {
+  let collaboration = true;
+  let failWrites = true;
+  const { bridge, turns, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    readAgents: async () => [lead, alice],
+    readSquads: async () => [squad],
+    collaborationEnabled: () => collaboration,
+    recordWatchMs: 50,
+  });
+  const original = bridge.appendExternalRecord.getMockImplementation()!;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (
+      request.kind === 'agent_message' &&
+      request.payload.author.agentId === 'ag_alice' &&
+      failWrites
+    ) {
+      throw new Error('disk full');
+    }
+    return original(sessionId, request);
+  });
+  await orchestrator.ready();
+  await orchestrator.mention(SESSION, {
+    text: '@crew fix it',
+    clientMessageId: 'm-crew',
+  });
+  await vi.waitFor(() =>
+    expect(turns.some((turn) => turn.context.agentId === 'ag_lead')).toBe(true),
+  );
+  turns
+    .find((turn) => turn.context.agentId === 'ag_lead')!
+    .finish({ outputText: '@alice fix it' });
+  await vi.waitFor(() =>
+    expect(turns.some((turn) => turn.context.agentId === 'ag_alice')).toBe(
+      true,
+    ),
+  );
+  const aliceRunId = (await readSessionAgents(projectRoot, SESSION)).runs.find(
+    (run) => run.agentId === 'ag_alice',
+  )!.id;
+  turns
+    .find((turn) => turn.context.agentId === 'ag_alice')!
+    .finish({ outputText: 'Fixed.' });
+  await vi.waitFor(
+    async () => {
+      const file = await readSessionAgents(projectRoot, SESSION);
+      expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
+    },
+    { timeout: 2_000 },
+  );
+
+  collaboration = false;
+  await orchestrator.stopCollaborationRuns();
+  failWrites = false;
+  await vi.waitFor(
+    async () => {
+      const file = await readSessionAgents(projectRoot, SESSION);
+      expect(file.runs.find((run) => run.id === aliceRunId)?.recorded).toBe(
+        true,
+      );
+    },
+    { timeout: 2_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  expect(turns).toHaveLength(2);
+
+  collaboration = true;
+  await orchestrator.ready();
+  await vi.waitFor(() => expect(turns).toHaveLength(3));
+  expect(turns[2]!.context.agentId).toBe('ag_lead');
 });

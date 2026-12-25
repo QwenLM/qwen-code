@@ -425,6 +425,11 @@ export function registerSessionAgentRoutes(
         ) {
           reason = 'runtime_replaced';
         } else if (deps.isAgentCollaborationEnabledFor(workspaceCwd)) {
+          if (!owner.collaboration) {
+            void getSessionAgentOrchestrator(workspaceCwd)
+              ?.ready()
+              .catch(() => {});
+          }
           owner.collaboration = true;
         } else if (owner.collaboration) {
           const orchestrator = getSessionAgentOrchestrator(workspaceCwd);
