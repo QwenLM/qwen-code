@@ -962,7 +962,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reply selection quote chips decode leading quote blocks in the read-only
 // transcript and render compact static chips; interactive composer copy stays
 // transcript-stubbed (empty locale stub) and third-party input bytes are
-// unchanged. After merging main 9f42b4a37ac3 with the quote review fixes
+// unchanged. After merging main b77f828df193 with the quote review fixes
 // (split-segment locate, full-length suffix scoring, disabled composer restore,
 // managed preview stripping, queued attachment preservation, dictation quote
 // revisions, command/history/persistence guards), the merged tree measures
