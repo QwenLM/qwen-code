@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type Parser from 'web-tree-sitter';
 import { isNodeError } from '../utils/errors.js';
 import { hasShellBraceExpansion } from '../utils/shell-safety-rules.js';
 import {
@@ -301,6 +302,7 @@ const MAX_DIRECTORIES = 32;
 const MAX_LINK_HOPS = 32;
 
 const SEPARATOR = process.platform === 'win32' ? /[\\/]/ : '/';
+const SHELL_OPERATION_TYPES = new Set(['command', 'file_redirect']);
 
 interface Word {
   value: string;
@@ -361,14 +363,48 @@ export function canInspectShellDirectory(directory: string): boolean {
   return !isWindows() || resolveLocalWindowsPath(directory) !== null;
 }
 
+function hasAssignmentWithOperation(
+  root: Parser.SyntaxNode,
+  operations = collectDescendants(root, SHELL_OPERATION_TYPES),
+): boolean {
+  return (
+    operations.length > 0 &&
+    collectDescendants(root, SHELL_ASSIGNMENT_TYPES).length > 0
+  );
+}
+
+async function assignmentsMayAffectOperations(
+  command: string,
+): Promise<boolean> {
+  const tree = await parseShellCommand(command);
+  try {
+    return hasAssignmentWithOperation(tree.rootNode);
+  } finally {
+    tree.delete();
+  }
+}
+
 export async function shellCommandMayChangePaths(
   command: string,
   cwd: string,
 ): Promise<boolean> {
-  return (
+  if (
     !canInspectShellDirectory(cwd) ||
     (await classifyShellCommandSafetyInDirectory(command, cwd)) !== 'read-only'
-  );
+  ) {
+    return true;
+  }
+  if (!command.includes('=')) return false;
+
+  try {
+    return (
+      (await assignmentsMayAffectOperations(command)) ||
+      (command.includes('\\\n') &&
+        (await assignmentsMayAffectOperations(command.replaceAll('\\\n', ''))))
+    );
+  } catch {
+    return true;
+  }
 }
 
 function resolveShellPath(filePath: string): string | null {
@@ -531,17 +567,9 @@ async function namesOnlyReadablePaths(
     const expansions = collectDescendants(rootNode, SHELL_EXPANSION_TYPES);
     if (expansions.some(({ text }) => text !== '$?')) return false;
 
-    const operations = collectDescendants(
-      rootNode,
-      new Set(['command', 'file_redirect']),
-    );
+    const operations = collectDescendants(rootNode, SHELL_OPERATION_TYPES);
     // File arguments can depend on environment changes made inside the shell.
-    if (
-      operations.length > 0 &&
-      collectDescendants(rootNode, SHELL_ASSIGNMENT_TYPES).length > 0
-    ) {
-      return false;
-    }
+    if (hasAssignmentWithOperation(rootNode, operations)) return false;
 
     const windows = isWindows();
     const windowsBash = windows && shell === 'bash';

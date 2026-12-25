@@ -272,10 +272,23 @@ describe('ShellProcessor', () => {
       allow: ['Bash(npm test)', 'Bash(cat notes.txt)'],
       asks: false,
     },
+    {
+      first: '{ LABEL=ready; }; echo ready',
+      allow: [],
+      approvedOnce: true,
+      asks: true,
+    },
+    {
+      first: '{ LABEL=ready; }; echo ready',
+      allow: ['Bash(cat notes.txt)'],
+      approvedOnce: true,
+      asks: false,
+    },
+    { first: 'LABEL=ready', allow: [], asks: false },
     { first: 'echo ready', allow: [], asks: false },
   ])(
     'checks a later read before starting either injection ($first, asks=$asks)',
-    async ({ first, allow, asks }) => {
+    async ({ first, allow, approvedOnce, asks }) => {
       const cwd = process.cwd();
       const probe = vi
         .spyOn(gitConfigSafety, 'getLocalGitConfigRisk')
@@ -297,6 +310,7 @@ describe('ShellProcessor', () => {
       const processor = new ShellProcessor('test-command');
       const read = 'cat notes.txt';
       const prompt = createPromptPipelineContent(`!{${first}}\n!{${read}}`);
+      if (approvedOnce) context.session.sessionShellAllowlist.add(first);
 
       if (asks) {
         await expect(processor.process(prompt, context)).rejects.toMatchObject({
