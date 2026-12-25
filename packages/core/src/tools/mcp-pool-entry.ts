@@ -323,9 +323,8 @@ export class PoolEntry {
       // no health monitor (`mcp-client-manager.ts:1383-1386`) so
       // there was no auto-recovery — operator had to manually
       // `POST /workspace/mcp/<name>/restart`. Now: emit `failed`
-      // synchronously so the manager-side `onFailed` listener
-      // (`mcp-client-manager.ts:1531-1538`) evicts the dead handle
-      // from `pooledConnections`, AND set `state='failed'` so the
+      // synchronously so each session's binding lets go of the dead
+      // lease, AND set `state='failed'` so the
       // next fast-path `acquire` short-circuits to a fresh spawn via
       // `attach`'s state guard. `localStatus = DISCONNECTED` was
       // already set above; mirrors the sync ordering invariant.
@@ -390,15 +389,14 @@ export class PoolEntry {
         // log the silent drop so operators tailing `--debug` see
         // which server / when / what state, mirroring the doRestart
         // catch path's `debugLogger.error`. Pre-fix the only signal
-        // was the `'failed'` event itself; manager-side `onFailed`
-        // silently deletes from `pooledConnections` without logging
-        // a cause.
+        // was the `'failed'` event itself; the sessions' bindings let
+        // go of the lease without logging a cause.
         debugLogger.error(
           `PoolEntry ${this.id} silent transport drop ` +
             `(prev state='${wasDraining ? 'draining' : 'active'}', ` +
             `localStatus→DISCONNECTED). ` +
-            `Transitioning to 'failed'; evicting from pool.entries + ` +
-            `pooledConnections (W122 R20).`,
+            `Transitioning to 'failed'; evicting from pool.entries and ` +
+            `the sessions' bindings (W122 R20).`,
         );
         // Emit BEFORE subscriber detach so subscribers receive the
         // 'failed' event and can route any pending callTool promises
@@ -1336,8 +1334,17 @@ class PooledConnectionImpl implements PooledConnection {
 
   on(event: 'event', listener: (e: PoolEvent) => void): this {
     if (event !== 'event') return this;
-    // `entry.internalOn` does not dedup, and `release()` removes each
-    // listener once.
+    // the local
+    // `Set<>` deduplicates the public-API listener registration, but
+    // `entry.internalOn` (a thin wrapper over `EventEmitter.on`)
+    // does NOT dedup — calling `on(cb)` twice with the same listener
+    // would register the listener twice on the entry's emitter while
+    // appearing as a single entry in `this.listeners`. On `release()`
+    // (line 1126) we'd call `internalOff(cb)` once, leaving one
+    // registration leaking on the entry's emitter that fires once
+    // per future event for the entry's lifetime. Detect the duplicate
+    // pre-attach and short-circuit so internalOn is invoked exactly
+    // once per unique (handle, listener) pair.
     if (this.listeners.has(listener)) return this;
     this.listeners.add(listener);
     this.entry.internalOn(listener);

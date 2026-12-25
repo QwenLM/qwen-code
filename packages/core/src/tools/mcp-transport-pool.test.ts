@@ -907,11 +907,9 @@ describe('McpTransportPool', () => {
     });
 
     it('rolls back early reverse-index insertion when spawnInFlight rejects', async () => {
-      // Pre-W90 the in-flight branch indexed sessionToEntries only AFTER
-      // attach succeeded. Post-fix it indexes BEFORE the await so a
-      // concurrent releaseSession during the spawn window can find the
-      // eventual entry; the failure path must indexDetach in the catch so a
-      // stale id doesn't outlive a rejected spawn.
+      // A wait that joined a spawn is tracked for its session before the
+      // await, so a concurrent releaseSession during the spawn window can
+      // end it; a rejected spawn must leave no trace of the session.
       const mocked = mockMcpSuccess();
       mocked.connect.mockRejectedValueOnce(new Error('boom-connect'));
       const pool = mkPool();
@@ -1461,8 +1459,8 @@ describe('McpTransportPool', () => {
       // Entry A spawns and is in `entries`.
       const connA = await acquire(pool, 'srvA', argCfg('-a'), 's1', r);
       // Entry B for same name (different fingerprint): kick off the spawn
-      // but DON'T await. Called synchronously, its tryReserve resolves to
-      // 'already_held' because A's reservation took the slot.
+      // but DON'T await. Called synchronously, it becomes a second holder
+      // of the slot A already holds.
       const acquireB = acquire(pool, 'srvA', argCfg('-b'), 's1', r);
       // Force-close A while B is still in flight.
       connA.release();
@@ -1478,15 +1476,9 @@ describe('McpTransportPool', () => {
     });
 
     it("does NOT phantom-release when 'already_held' spawn fails (R24 T17)", async () => {
-      // R24 T17: pre-fix the spawn-failure catch called
-      // `budget.release(serverName)` whenever `!hasNameSibling(serverName)`,
-      // whether or not THIS acquire reserved a new slot. When `tryReserve`
-      // returned 'already_held' (sibling A held the slot) and the sibling was
-      // evicted between this acquire's `tryReserve` and its catch, the catch
-      // released a slot this acquire never reserved. Set.delete idempotency
-      // masked the drift, but the contract was wrong: the catch must roll
-      // back THIS acquire's reservation only. Post-fix it checks
-      // `reservationResult === 'reserved'` before releasing.
+      // R24 T17: a failed spawn gives back only its own hold on the slot.
+      // The sibling entry of the same name is another holder, so the slot
+      // stays reserved until that entry closes too.
       const budget = enforceBudget(2);
       // Connect: first call (A's spawn) resolves; second call (B's
       // spawn) throws so B hits the catch path.
@@ -1499,12 +1491,12 @@ describe('McpTransportPool', () => {
       });
 
       const pool = mkPool({ budget });
-      // A: tryReserve → 'reserved', spawn succeeds.
+      // A: reserves the slot, spawn succeeds.
       await acquire(pool, 'srvA', argCfg('-a'), 's1');
       expect(budget.getReservedSlots()).toEqual(['srvA']);
 
-      // B: same name, different fingerprint → tryReserve →
-      // 'already_held'. Spawn throws.
+      // B: same name, different fingerprint → second holder of the same
+      // slot. Spawn throws.
       await expect(acquire(pool, 'srvA', argCfg('-b'), 's2')).rejects.toThrow(
         /B spawn boom/,
       );
