@@ -79,6 +79,11 @@ import {
   appendUsageRecordsLockedSync,
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
+import {
+  isTranscriptAlreadyCovered,
+  isTranscriptCoveredInUsageHistoryAsync,
+  isTranscriptCoveredInUsageHistorySync,
+} from './usage-coverage-index.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1054,27 +1059,6 @@ async function summarizeTranscriptFile(
   };
 }
 
-/**
- * A run can replace a transcript only when its window covers the entire
- * transcript. Ordinary cumulative records retain their legacy authority.
- */
-function isTranscriptAlreadyCovered(
-  existing: UsageSummaryRecord,
-  rebuilt: UsageSummaryRecord,
-): boolean {
-  if (
-    existing.sessionId !== rebuilt.sessionId ||
-    existing.project !== rebuilt.project
-  )
-    return false;
-  if (existing.runScoped !== true && existing.transcriptRebuild !== true)
-    return true;
-  return (
-    existing.startTime <= rebuilt.startTime &&
-    existing.timestamp >= rebuilt.timestamp
-  );
-}
-
 export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
@@ -1085,13 +1069,8 @@ export async function prepareUsageBeforeTranscriptDeletion(
 
     const usagePath = getUsageHistoryPath();
     try {
-      if (fs.existsSync(usagePath)) {
-        const existing = await jsonl.read<UsageSummaryRecord>(usagePath);
-        if (
-          existing.some((record) => isTranscriptAlreadyCovered(record, rebuilt))
-        ) {
-          return null;
-        }
+      if (await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt)) {
+        return null;
       }
     } catch (e) {
       // Unreadable history: write anyway — the read side dedupes by
@@ -1112,25 +1091,10 @@ export function commitUsageBeforeTranscriptDeletion(
   prepared: PreparedUsageBeforeTranscriptDeletion,
 ): boolean {
   try {
-    if (fs.existsSync(prepared.usagePath)) {
-      const alreadyPersisted = fs
-        .readFileSync(prepared.usagePath, 'utf8')
-        .split(/\r?\n/)
-        .some((line) => {
-          const trimmed = line.trim();
-          return (
-            trimmed.length > 0 &&
-            jsonl
-              .parseLineTolerant<UsageSummaryRecord>(
-                trimmed,
-                prepared.usagePath,
-              )
-              .some((record) =>
-                isTranscriptAlreadyCovered(record, prepared.record),
-              )
-          );
-        });
-      if (alreadyPersisted) return false;
+    if (
+      isTranscriptCoveredInUsageHistorySync(prepared.usagePath, prepared.record)
+    ) {
+      return false;
     }
     appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
     return true;

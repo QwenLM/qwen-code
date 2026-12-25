@@ -1,0 +1,139 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.2;
+}
+
+.pillInteractive {
+  cursor: pointer;
+}
+
+.pillInteractive:hover:not(:disabled) {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.14));
+}
+
+.pillInteractive:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pillActive {
+  border-color: color-mix(
+    in srgb,
+    var(--accent-color, #3b82f6) 55%,
+    transparent
+  );
+  background: color-mix(in srgb, var(--accent-color, #3b82f6) 14%, transparent);
+}
+
+.count {
+  font-variant-numeric: tabular-nums;
+}
+
+.addBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px dashed var(--border, rgba(128, 128, 128, 0.35));
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.addBtn:hover {
+  color: var(--foreground);
+  border-style: solid;
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.1));
+}
+
+.picker {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+  background: var(--card, var(--background));
+  max-width: 100%;
+  box-sizing: border-box;
+  align-self: flex-start;
+}
+
+.pickerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pickerBtn:hover:not(:disabled) {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.14));
+}
+
+.pickerBtnActive {
+  border-color: color-mix(
+    in srgb,
+    var(--accent-color, #3b82f6) 55%,
+    transparent
+  );
+  background: color-mix(in srgb, var(--accent-color, #3b82f6) 14%, transparent);
+}
+
+.pickerBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.errorText {
+  margin: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  color: var(--error-color, #ef4444);
+  overflow-wrap: anywhere;
+}

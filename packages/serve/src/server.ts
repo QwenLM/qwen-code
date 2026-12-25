@@ -281,6 +281,7 @@ import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
   HOSTED_PACKAGE_PREPARATION_PREFIX,
+  HOSTED_SESSION_IMPORT_PREFIX,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
@@ -2707,6 +2708,7 @@ export function createServeApp(
         req.path === '/side-queries' ||
         req.path.startsWith('/side-queries/') ||
         req.path.startsWith(`${HOSTED_PACKAGE_PREPARATION_PREFIX}/`) ||
+        req.path.startsWith(`${HOSTED_SESSION_IMPORT_PREFIX}/`) ||
         (poolEnabled && req.path.startsWith('/internal/hosted-harness/v1/')) ||
         req.path.startsWith('/session/')
       )
@@ -3047,6 +3049,7 @@ export function createServeApp(
   installHostedHarnessContractMiddleware(app, hostedHarness);
   installServeExecutionSandboxMiddleware(app, deps.executionSandbox);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
+  let stopHostedSessionImport: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   let drainHostedHarness: (() => Promise<void>) | undefined;
   if (hostedHarness) {
@@ -3064,6 +3067,7 @@ export function createServeApp(
       deps.mountHostedHarnessSubsystem,
     );
     stopHostedPackagePreparation = mounted.stopHostedPackagePreparation;
+    stopHostedSessionImport = mounted.stopHostedSessionImport;
     stopHostedWorkPoll = mounted.stopHostedWorkPoll;
     drainHostedHarness = mounted.drainHostedHarness;
   }
@@ -3375,6 +3379,7 @@ export function createServeApp(
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     hostedHarness,
+    executionSandboxEnabled: sandboxed,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -5382,6 +5387,8 @@ export function createServeApp(
   } else {
     if (stopHostedPackagePreparation)
       serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
+    if (stopHostedSessionImport)
+      serveAppLifecycle.addAppDrain(stopHostedSessionImport);
     if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   }
   serveAppLifecycle.addAppDrain(async () => {
