@@ -42,7 +42,8 @@ class ContextCompressionCoordinatorTest {
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.empty());
         fixture.coordinator.dispatch("tenant", "session", "operation");
-        verify(fixture.harness, never()).runContextCompression(anyString(), anyString(), any());
+        verify(fixture.harness, never()).prepareContextCompression(anyString(), anyString(), any());
+        verify(fixture.submission, never()).submit();
         verify(fixture.store).awaitContextCompression(eq(fixture.operation), anyString(), eq(false), eq(null), anyLong());
     }
 
@@ -57,7 +58,8 @@ class ContextCompressionCoordinatorTest {
         when(fixture.harness.readContextCompression("tenant", "session", "operation"))
                 .thenReturn(Map.of("status", "failed", "failureCode", "untrusted_reply"));
         fixture.coordinator.dispatch("tenant", "session", "operation");
-        verify(fixture.harness, never()).runContextCompression(anyString(), anyString(), any());
+        verify(fixture.harness, never()).prepareContextCompression(anyString(), anyString(), any());
+        verify(fixture.submission, never()).submit();
         verify(fixture.harness).readContextCompression("tenant", "session", "operation");
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(), eq("compressed"), eq(42L), eq(null), eq(null));
     }
@@ -310,7 +312,7 @@ class ContextCompressionCoordinatorTest {
                 .thenThrow(new IllegalStateException("attachment temporarily unavailable"));
         fixture.coordinator.dispatch("tenant", "session", "operation");
         verify(fixture.store, never()).markContextCompressionSubmitted(any(), anyString());
-        verify(fixture.harness, never()).runContextCompression(anyString(), anyString(), any());
+        verify(fixture.submission, never()).submit();
         verify(fixture.store).retryContextCompressionPreparation(eq(fixture.operation), anyString(), anyLong());
     }
 
@@ -355,7 +357,7 @@ class ContextCompressionCoordinatorTest {
         var refusal = mock(com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure.class);
         when(refusal.getStatusCode()).thenReturn(409);
         when(refusal.getErrorCode()).thenReturn("session_context_busy");
-        when(fixture.harness.runContextCompression(eq("tenant"), eq("session"), any())).thenThrow(refusal);
+        when(fixture.submission.submit()).thenThrow(refusal);
         fixture.coordinator.dispatch("tenant", "session", "operation");
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(), eq("failed"),
                 eq(null), eq("session_context_busy"));
@@ -371,9 +373,10 @@ class ContextCompressionCoordinatorTest {
         when(fixture.store.contextCompressionRequest("tenant", "session", "operation"))
                 .thenReturn(Map.of("operationId", "operation", "expectedCompactionRevision", 0));
         fixture.coordinator.dispatch("tenant", "session", "operation");
-        var order = org.mockito.Mockito.inOrder(fixture.store, fixture.harness);
+        var order = org.mockito.Mockito.inOrder(fixture.harness, fixture.store, fixture.submission);
+        order.verify(fixture.harness).prepareContextCompression(eq("tenant"), eq("session"), any());
         order.verify(fixture.store).markContextCompressionSubmitted(eq(fixture.operation), anyString());
-        order.verify(fixture.harness).runContextCompression(eq("tenant"), eq("session"), any());
+        order.verify(fixture.submission).submit();
         var accepted = ArgumentCaptor.forClass(Boolean.class);
         verify(fixture.store).awaitContextCompression(eq(fixture.operation), anyString(), accepted.capture(), eq(null), anyLong());
         assertThat(accepted.getValue()).isFalse();
@@ -383,6 +386,8 @@ class ContextCompressionCoordinatorTest {
         private final AgentStateStore store = mock(AgentStateStore.class);
         private final JdbcManagedExtensionRecordStore records = mock(JdbcManagedExtensionRecordStore.class);
         private final HarnessConnector harness = mock(HarnessConnector.class);
+        private final HarnessConnector.ContextCompressionSubmission submission =
+                mock(HarnessConnector.ContextCompressionSubmission.class);
         private final OperationRecord operation;
         private final ContextCompressionCoordinator coordinator;
 
@@ -391,9 +396,7 @@ class ContextCompressionCoordinatorTest {
                     "digest", "RUNNING", stage, "LEASED", "ACTIVE", null, "owner", 1, 1);
             when(store.claimContextCompression(anyString(), anyString(), anyString(), anyString(), any()))
                     .thenReturn(Optional.of(operation));
-            when(harness.prepareContextCompression(anyString(), anyString(), any())).thenAnswer(invocation ->
-                    (HarnessConnector.ContextCompressionSubmission) () -> harness.runContextCompression(
-                            invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)));
+            when(harness.prepareContextCompression(anyString(), anyString(), any())).thenReturn(submission);
             ExecutorService executor = mock(ExecutorService.class);
             doAnswer(invocation -> {
                 invocation.<Runnable>getArgument(0).run();

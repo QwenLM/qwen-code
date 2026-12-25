@@ -19,6 +19,21 @@ on:
         description: 'Exclude macOS and Windows without reducing Linux test depth.'
         type: 'boolean'
         default: false
+      event_transport:
+        description: 'full to run RocketMQ EventTransport gates; skip when a PR diff is strictly outside EventTransport scope.'
+        required: false
+        type: 'string'
+        default: 'full'
+      hosted_shards:
+        description: 'JSON array of Hosted fault-gate shards to run, or [] to skip when a PR diff is strictly outside Hosted scope.'
+        required: false
+        type: 'string'
+        default: '["workspace","runtime-relay","workflow-extensions","public-workspace"]'
+      hosted_failover:
+        description: 'full to run Hosted failover E2E; skip when a PR diff is strictly outside failover scope.'
+        required: false
+        type: 'string'
+        default: 'full'
 
 permissions:
   contents: 'read'
@@ -390,10 +405,10 @@ jobs:
               if [ "${mvn_status}" -eq 0 ]; then
                 if [ "${TIER}" = "fast" ]; then
                   mvn_stage='managed-agent compile, class-size ratchet, and surface capture'
-                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?
+                  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?
                 else
                   mvn_stage='runtime-broker suite'
-                  mvn --batch-mode --no-transfer-progress '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test || mvn_status=$?
+                  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test || mvn_status=$?
                 fi
               fi
             fi
@@ -554,9 +569,9 @@ jobs:
         run: |-
           mvn --batch-mode --no-transfer-progress -f ../sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
           if [ "${TIER}" = "fast" ]; then
-            mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test
+            mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test
           else
-            mvn --batch-mode --no-transfer-progress '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
+            mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
           fi
 
       - name: 'Require Java SDK tests to have run'
@@ -600,7 +615,7 @@ jobs:
           if [ "${RUNNER_ENVIRONMENT}" = "self-hosted" ]; then
             export MAVEN_ARGS="${MAVEN_ARGS} -Dmaven.repo.local=${RUNNER_TEMP}/m2-repo"
           fi
-          mvn --batch-mode --no-transfer-progress checkstyle:check checkstyle:check@runtime-broker-checkstyle
+          mvn --batch-mode --no-transfer-progress -T 2 checkstyle:check checkstyle:check@runtime-broker-checkstyle
 
       - name: 'Verify Managed Agent Server Javadoc'
         if: "${{ matrix.os == 'ubuntu-latest' && matrix.java == '21' }}"
@@ -611,7 +626,7 @@ jobs:
           if [ "${RUNNER_ENVIRONMENT}" = "self-hosted" ]; then
             export MAVEN_ARGS="${MAVEN_ARGS} -Dmaven.repo.local=${RUNNER_TEMP}/m2-repo"
           fi
-          mvn --batch-mode --no-transfer-progress -pl '!verification' -Pcentral-release -DskipTests -Dgpg.skip=true -Dcheckstyle.skip=true package
+          mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl '!verification' -Pcentral-release -DskipTests -Dgpg.skip=true -Dcheckstyle.skip=true package
 
       - name: 'Build release artifacts'
         if: "${{ matrix.os == 'ubuntu-latest' && inputs.tier != 'fast' }}"
@@ -757,7 +772,7 @@ jobs:
         run: 'node scripts/check-flyway-migrations.js packages/managed-agent-server packages/sdk-java/qwencode'
 
   mysql-integration:
-    name: "${{ matrix.suite == 'unit' && 'Managed Agent unit and H2 tests / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}"
+    name: "${{ matrix.suite == 'unit-1' && 'Managed Agent unit and H2 tests (1/2) / Java 21' || matrix.suite == 'unit-2' && 'Managed Agent unit and H2 tests (2/2) / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}"
     if: "${{ inputs.tier != 'fast' }}"
     # Pool routing per the flyway job (#13245): hosted queue starvation fails
     # a zero-step job outright (#13623), the pool does not. The job is
@@ -778,7 +793,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ['unit', 'integration', 'persistence']
+        suite: ['unit-1', 'unit-2', 'integration', 'persistence']
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       MYSQL_CONTAINER: 'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.suite }}'
@@ -912,8 +927,23 @@ jobs:
         env:
           MANAGED_VALIDATION_SUITE: '${{ matrix.suite }}'
         run: |-
-          # Earlier releases run all MySQL classes in the integration job.
-          if [[ "${MANAGED_VALIDATION_SUITE}" != 'unit' ]] && grep -Fq 'mysql-shard-selector' scripts/check-failsafe-reports.js; then
+          # Earlier releases run all MySQL classes in the integration job and all
+          # unit/H2 classes in a single unsharded unit job.
+          if [[ "${MANAGED_VALIDATION_SUITE}" == unit-* ]]; then
+            if grep -Fq '<id>ci-mysql-integration-only</id>' packages/managed-agent-server/verification/pom.xml; then
+              if [[ -f .github/scripts/managed-agent-gate-unit-shards.mjs ]]; then
+                mode=unit
+                printf 'shard=%s\n' "${MANAGED_VALIDATION_SUITE}" >> "${GITHUB_OUTPUT}"
+              elif [[ "${MANAGED_VALIDATION_SUITE}" == 'unit-1' ]]; then
+                mode=unit
+              else
+                mode=skip
+              fi
+            else
+              # An immutable release ref can predate the CI split.
+              mode=skip
+            fi
+          elif grep -Fq 'mysql-shard-selector' scripts/check-failsafe-reports.js; then
             mode=integration
             printf 'shard=%s\n' "${MANAGED_VALIDATION_SUITE}" >> "${GITHUB_OUTPUT}"
           elif [[ "${MANAGED_VALIDATION_SUITE}" == 'persistence' ]]; then
@@ -980,7 +1010,7 @@ jobs:
       # Each fork needs its own instance: lock tests assert server-wide
       # InnoDB deadlock counters, which separate schemas cannot isolate.
       - name: 'Start the database without native AIO'
-        if: "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}"
+        if: "${{ !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}"
         shell: 'bash'
         run: |-
           set -euo pipefail
@@ -1014,7 +1044,7 @@ jobs:
             echo "MYSQL_PORT_${fork}=${port}" >> "${GITHUB_ENV}"
           done
       - name: 'Configure the database packet budget and the managed OSS test database'
-        if: "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}"
+        if: "${{ !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}"
         run: |-
           # Connector/J hex-encodes the 32 MiB LONGBLOB fixture into a ~67 MiB
           # query, so the budget must sit above it: the inventory's byte-limit
@@ -1122,7 +1152,17 @@ jobs:
             if [ "${mvn_status}" -eq 0 ]; then
               if [[ "${MYSQL_VALIDATION_MODE:-combined}" == 'unit' ]]; then
                 mvn_stage='managed agent unit and H2 suite'
-                mvn --batch-mode --no-transfer-progress -Dqwen.ci.deduplicate-broker-tests=true clean test || mvn_status=$?
+                if [[ -n "${MYSQL_SHARD:-}" ]]; then
+                  unit_shard_index="${MYSQL_SHARD#unit-}"
+                  unit_selector="$(node ../../.github/scripts/managed-agent-gate-unit-shards.mjs selector "${unit_shard_index}" 2 "${PWD}")" || exit 1
+                  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -Dqwen.ci.deduplicate-broker-tests=true -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=${unit_selector}" clean test-compile surefire:test@default-test || mvn_status=$?
+                  if [ "${mvn_status}" -eq 0 ] && [[ "${MYSQL_SHARD}" == 'unit-1' ]]; then
+                    mvn_stage='managed agent broker native-producer unit tests'
+                    mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -Dqwen.ci.deduplicate-broker-tests=true test-compile surefire:test@broker-native-producer-tests || mvn_status=$?
+                  fi
+                else
+                  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -Dqwen.ci.deduplicate-broker-tests=true clean test || mvn_status=$?
+                fi
               else
                 # Keep mysql.url for release runs that check out an older tag.
                 mvn_stage='mysql integration suite'
@@ -1139,7 +1179,7 @@ jobs:
                     integration_flags+=("-Dit.test=${selector}")
                   fi
                 fi
-                mvn --batch-mode --no-transfer-progress -Pmysql-integration \
+                mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -Pmysql-integration \
                   "${integration_flags[@]}" \
                   -Dmysql.integration.forks=2 \
                   -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \
@@ -1299,7 +1339,7 @@ jobs:
       # Maven passes a selection narrowed by a profile, MAVEN_ARGS or
       # .mvn/maven.config, so compare what ran with the source tree.
       - name: 'Check that every non-Hosted integration test class ran'
-        if: "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}"
+        if: "${{ !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}"
         env:
           MYSQL_SHARD: '${{ steps.managed_validation.outputs.shard }}'
         run: |-
@@ -1308,6 +1348,12 @@ jobs:
           else
             node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server
           fi
+
+      - name: 'Check that every Managed Agent unit shard test class ran'
+        if: "${{ startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode == 'unit' && steps.managed_validation.outputs.shard != '' }}"
+        env:
+          UNIT_SHARD: '${{ steps.managed_validation.outputs.shard }}'
+        run: 'node .github/scripts/managed-agent-gate-unit-shards.mjs verify "${UNIT_SHARD#unit-}" 2 packages/managed-agent-server'
 
       - name: 'Verify ordinary and enabled embedding hosts'
         if: "${{ matrix.suite == 'integration' }}"
@@ -1320,7 +1366,7 @@ jobs:
         if: 'failure() || cancelled()'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
-          name: "${{ matrix.suite == 'unit' && 'sdk-java-test-reports-managed-agent-unit-java-21' || format('sdk-java-test-reports-mysql-{0}-java-21', matrix.suite) }}"
+          name: "${{ startsWith(matrix.suite, 'unit') && format('sdk-java-test-reports-managed-agent-{0}-java-21', matrix.suite) || format('sdk-java-test-reports-mysql-{0}-java-21', matrix.suite) }}"
           path: |
             packages/managed-agent-server/verification/src/test/embedding-host/target/surefire-reports/*
             packages/managed-agent-server/verification/target/surefire-reports/*.txt
@@ -1334,7 +1380,7 @@ jobs:
       # containers only past a strict 24h age gate, so a cancelled job can strand
       # a running database server on the shared pool for up to ~48h.
       - name: 'Remove the database containers'
-        if: "${{ always() && matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}"
+        if: "${{ always() && !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}"
         shell: 'bash'
         run: |-
           set -uo pipefail
@@ -1348,7 +1394,7 @@ jobs:
 
   hosted-harness-mysql:
     name: 'Hosted process fault gates (${{ matrix.shard }}) / MySQL 8.4 / Java 21'
-    if: "${{ inputs.tier != 'fast' }}"
+    if: "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The step ceilings today (231 + 20 + 50 + 20 = 321 — the FG8 letters
     # grew the shared failsafe fork to 3600 s, FG9 slice 3 to 3990 s, the
@@ -1457,13 +1503,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard:
-          [
-            'workspace',
-            'runtime-relay',
-            'workflow-extensions',
-            'public-workspace',
-          ]
+        shard: '${{ fromJSON(inputs.hosted_shards || ''["workspace","runtime-relay","workflow-extensions","public-workspace"]'') }}'
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       MYSQL_CONTAINER: 'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}'
@@ -1704,7 +1744,7 @@ jobs:
             selection+=("-Dit.test=${HOSTED_SELECTOR}")
           fi
           echo $$ | sudo tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.procs" &&
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
+          mvn --batch-mode --no-transfer-progress -T 2 -f packages/managed-agent-server/pom.xml \
             -Phosted-harness-mysql "${selection[@]}" \
             -Dnode.executable="$(command -v node)" \
             -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" \
@@ -1738,7 +1778,7 @@ jobs:
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
+          mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -f packages/managed-agent-server/pom.xml
           -Pfault-gates -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" test
       - name: 'Upload Hosted process reports'
         if: "${{ always() && steps.hosted_shard.outputs.active == 'true' }}"
@@ -1810,7 +1850,7 @@ jobs:
         shell: 'bash'
         run: |-
           docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_o4_ci'
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
+          mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -f packages/managed-agent-server/pom.xml \
             -Po4-mysql-gates \
             -Dqwen.o4.mysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT}/qwen_o4_ci?allowPublicKeyRetrieval=true&useSSL=false" \
             -Dqwen.o4.mysql.user=root clean verify checkstyle:check && \
@@ -1854,7 +1894,7 @@ jobs:
 
   hosted-failover-e2e:
     name: 'Hosted failover E2E / Java 21'
-    if: "${{ inputs.tier != 'fast' }}"
+    if: "${{ inputs.tier != 'fast' && inputs.hosted_failover != 'skip' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The packaged-stack deterministic E2E arms, apart from the Hosted MySQL
     # job so that a failing integration test there no longer skips them: they
@@ -1960,7 +2000,7 @@ jobs:
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
+          mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -f packages/managed-agent-server/pom.xml
           -DskipTests package
       - name: 'Run managed-local serve smoke E2E'
         if: '${{ !cancelled() }}'
@@ -2275,7 +2315,7 @@ jobs:
 
   event-transport-broker:
     name: 'EventTransport broker gates / RocketMQ 5.5.1 / Java 21'
-    if: "${{ inputs.tier != 'fast' }}"
+    if: "${{ inputs.tier != 'fast' && inputs.event_transport != 'skip' }}"
     # Pool routing per the mysql-integration lane. Pool-safe: the cluster
     # binds this job's own ports, and its work dir and the job's Maven
     # repository live under runner.temp.
@@ -2502,7 +2542,7 @@ jobs:
         env:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
         run: |-
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
+          mvn --batch-mode --no-transfer-progress -T 2 -f packages/managed-agent-server/pom.xml \
             -Pevent-transport-broker-gates \
             -Dqwen.gate.rocketmq.endpoints=127.0.0.1:${RMQ_PROXY_GRPC_PORT} \
             -Dqwen.gate.rocketmq.topic=qwen-managed-events \
@@ -2528,7 +2568,7 @@ jobs:
 
   event-transport-multi-node:
     name: 'EventTransport multi-node gates / RocketMQ 5.5.1 + MySQL 8.4 / Java 21'
-    if: "${{ inputs.tier != 'fast' }}"
+    if: "${{ inputs.tier != 'fast' && inputs.event_transport != 'skip' }}"
     # Pool routing per the mysql-integration lane. Pool-safe: the cluster
     # binds this job's own ports, the control-plane nodes take free ports,
     # MySQL is a job-owned container on a random host port, and the work
@@ -2825,7 +2865,7 @@ jobs:
         env:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
         run: |-
-          mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
+          mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -f packages/managed-agent-server/pom.xml \
             -Pevent-transport-multi-node-gates \
             -Dnode.executable="$(command -v node)" \
             -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" \
