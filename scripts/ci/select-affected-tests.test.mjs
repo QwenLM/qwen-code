@@ -140,7 +140,7 @@ function createBaseMonorepo(extraFiles = {}) {
       '.card { color: red; }\n',
     'packages/web-shell/client/components/Card.tsx': [
       "import styles from './Card.module.css';",
-      'export const Card = () => <div className={styles.card}>Don\'t panic</div>;',
+      "export const Card = () => <div className={styles.card}>Don't panic</div>;",
       '',
     ].join('\n'),
     'packages/web-shell/client/components/Card.test.tsx':
@@ -381,7 +381,8 @@ describe('selectAffectedTests', () => {
     withFixture(
       createBaseMonorepo({
         'packages/cli/vitest.config.ts': 'export default {};\n',
-        'packages/cli/src/__mocks__/fs.ts': 'export const readFileSync = () => "";\n',
+        'packages/cli/src/__mocks__/fs.ts':
+          'export const readFileSync = () => "";\n',
       }),
       (root) => {
         const vitestEdit = selectAffectedTests(
@@ -389,7 +390,10 @@ describe('selectAffectedTests', () => {
           root,
         );
         assert.equal(vitestEdit.mode, 'scoped');
-        assert.equal(vitestEdit.workspaces['packages/cli'].mode, 'full-workspace');
+        assert.equal(
+          vitestEdit.workspaces['packages/cli'].mode,
+          'full-workspace',
+        );
         assert.equal(vitestEdit.workspaces['packages/cli'].selectedCount, 5);
         assert.equal(vitestEdit.workspaces['packages/serve'].mode, 'selected');
         assert.equal(vitestEdit.workspaces['packages/serve'].selectedCount, 0);
@@ -406,13 +410,19 @@ describe('selectAffectedTests', () => {
           setupTransitive.workspaces['packages/cli'].reason,
           /setup file/i,
         );
-        assert.equal(setupTransitive.workspaces['packages/serve'].selectedCount, 0);
+        assert.equal(
+          setupTransitive.workspaces['packages/serve'].selectedCount,
+          0,
+        );
 
         const mockEdit = selectAffectedTests(
           ['packages/cli/src/__mocks__/fs.ts'],
           root,
         );
-        assert.equal(mockEdit.workspaces['packages/cli'].mode, 'full-workspace');
+        assert.equal(
+          mockEdit.workspaces['packages/cli'].mode,
+          'full-workspace',
+        );
         assert.equal(mockEdit.workspaces['packages/serve'].selectedCount, 0);
 
         // Editing a dependency workspace's package.json fails closed dependents too.
@@ -464,7 +474,10 @@ describe('selectAffectedTests', () => {
           ['packages/cli/src/skills/SKILL.md'],
           root,
         );
-        assert.equal(skillRes.workspaces['packages/cli'].mode, 'full-workspace');
+        assert.equal(
+          skillRes.workspaces['packages/cli'].mode,
+          'full-workspace',
+        );
         assert.match(
           skillRes.workspaces['packages/cli'].reason,
           /unmapped non-TS runtime asset/i,
@@ -537,7 +550,10 @@ describe('selectAffectedTests', () => {
           nestedTsconfig.workspaces['packages/acp-protocol'].selectedCount,
           1,
         );
-        assert.equal(nestedTsconfig.workspaces['packages/serve'].selectedCount, 0);
+        assert.equal(
+          nestedTsconfig.workspaces['packages/serve'].selectedCount,
+          0,
+        );
 
         const nestedVitest = selectAffectedTests(
           ['packages/acp-protocol/conformance/vitest.config.ts'],
@@ -627,7 +643,10 @@ describe('selectAffectedTests', () => {
           { graph },
         );
         assert.equal(directScc.mode, 'scoped');
-        assert.equal(directScc.workspaces['packages/cli'].mode, 'full-workspace');
+        assert.equal(
+          directScc.workspaces['packages/cli'].mode,
+          'full-workspace',
+        );
         assert.equal(
           directScc.workspaces['packages/serve'].mode,
           'full-workspace',
@@ -685,7 +704,10 @@ describe('selectAffectedTests', () => {
         'full-workspace',
       );
       assert.equal(overThreshold.workspaces['packages/cli'].selectedCount, 5);
-      assert.match(overThreshold.workspaces['packages/cli'].reason, /max-ratio/);
+      assert.match(
+        overThreshold.workspaces['packages/cli'].reason,
+        /max-ratio/,
+      );
     });
   });
 
@@ -708,7 +730,11 @@ describe('selectAffectedTests', () => {
         ['scripts/vitest-global-setup.js'],
       ]) {
         const res = selectAffectedTests(badInput, root, { graph });
-        assert.equal(res.mode, 'full', `expected full for ${JSON.stringify(badInput)?.slice(0, 60)}`);
+        assert.equal(
+          res.mode,
+          'full',
+          `expected full for ${JSON.stringify(badInput)?.slice(0, 60)}`,
+        );
         assert.equal(res.stats.reductionPct, 0);
         assert.equal(res.stats.selectedTests, res.stats.totalTests);
         for (const ws of Object.values(res.workspaces)) {

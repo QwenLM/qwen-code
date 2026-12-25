@@ -277,7 +277,11 @@ function tokenizeModule(source) {
         }
         return j + 1;
       }
-      if (ch === 36 /* $ */ && j + 1 < len && source.charCodeAt(j + 1) === 123) {
+      if (
+        ch === 36 /* $ */ &&
+        j + 1 < len &&
+        source.charCodeAt(j + 1) === 123
+      ) {
         tokens.push({ type: 'TEMPLATE_EXPR', value: '' });
         templateBraceStack.push(braceDepth);
         braceDepth += 1;
@@ -690,7 +694,10 @@ export function parseValueImports(source) {
       let cursor = i + 1;
       let isPureTypeExport = false;
 
-      if (tokens[cursor]?.type === 'IDENT' && tokens[cursor]?.value === 'type') {
+      if (
+        tokens[cursor]?.type === 'IDENT' &&
+        tokens[cursor]?.value === 'type'
+      ) {
         const afterType = tokens[cursor + 1];
         if (
           afterType?.type === 'PUNCT' &&
@@ -738,11 +745,7 @@ export function parseValueImports(source) {
         tokens[cursor]?.value === 'from' &&
         tokens[cursor + 1]?.type === 'STRING'
       ) {
-        if (
-          !isPureTypeExport &&
-          hasValueReExport &&
-          tokens[cursor + 1].value
-        ) {
+        if (!isPureTypeExport && hasValueReExport && tokens[cursor + 1].value) {
           specifiers.add(tokens[cursor + 1].value);
         }
         i = cursor + 1;
@@ -1292,7 +1295,10 @@ function createResolver(
     // 3. Vitest `@/` alias convention (e.g., packages/sdk-typescript/vitest.config.ts)
     if (spec.startsWith('@/') && ownerDir) {
       const tail = spec.slice(2);
-      for (const cand of [`${ownerDir}/src/${tail}`, `${ownerDir}/client/${tail}`]) {
+      for (const cand of [
+        `${ownerDir}/src/${tail}`,
+        `${ownerDir}/client/${tail}`,
+      ]) {
         const resolved = resolveCandidate(cand);
         if (resolved) return resolved;
       }
@@ -1484,7 +1490,11 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
       const isExcludedE2e =
         wsDir === 'packages/web-shell' &&
         relPath.startsWith('packages/web-shell/client/e2e/');
-      if (CODE_EXT_RE.test(relPath) && !isExcludedE2e && (isScopedWs || !isTest)) {
+      if (
+        CODE_EXT_RE.test(relPath) &&
+        !isExcludedE2e &&
+        (isScopedWs || !isTest)
+      ) {
         codeFiles.push(relPath);
       }
       if (isScopedWs && isUnitTestFile(relPath, wsDir)) {
@@ -2087,7 +2097,11 @@ export function selectAffectedTests(
 
       if (scanAssetReferences) {
         const scan = scanAssetContentReferences(filePath, ownerWs, graph);
-        if (!scan.generic && !scan.dirEnumerated && scan.mappedFiles.length > 0) {
+        if (
+          !scan.generic &&
+          !scan.dirEnumerated &&
+          scan.mappedFiles.length > 0
+        ) {
           reverseTraverse(scan.mappedFiles, filePath);
           continue;
         }
@@ -2111,7 +2125,11 @@ export function selectAffectedTests(
     if (filePath.startsWith('packages/managed-agent-server/contracts/')) {
       if (scanAssetReferences) {
         const scan = scanAssetContentReferences(filePath, null, graph);
-        if (!scan.generic && !scan.dirEnumerated && scan.mappedFiles.length > 0) {
+        if (
+          !scan.generic &&
+          !scan.dirEnumerated &&
+          scan.mappedFiles.length > 0
+        ) {
           reverseTraverse(scan.mappedFiles, filePath);
           continue;
         }

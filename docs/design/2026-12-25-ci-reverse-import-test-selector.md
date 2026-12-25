@@ -35,18 +35,18 @@ Raw `vitest --changed` is not sound in this monorepo for three concrete reasons:
 
 The default scoped TypeScript workspaces (`DEFAULT_SCOPED_WORKSPACES`) and their live unit test counts on `origin/main` (`752fd735768bb`) are:
 
-| Workspace | Package Name | Unit Test Files | Setup Files Detected |
-| --- | --- | ---: | --- |
-| `packages/cli` | `@qwen-code/qwen-code` | 1,174 | `packages/cli/test-setup.ts` |
-| `packages/serve` | `@qwen-code/serve` | 1,305 | `packages/serve/test-setup.ts` |
-| `packages/web-shell` | `@qwen-code/web-shell` | 1,700 | `packages/web-shell/client/test/setup.ts` |
-| `packages/acp-bridge` | `@qwen-code/acp-bridge` | 147 | — |
-| `packages/acp-protocol` | `@qwen-code/acp-protocol` | 6 | — |
-| `packages/sdk-typescript` | `@qwen-code/sdk` | 141 | — |
-| `packages/sdk-protocol` | `@qwen-code/sdk-protocol` | 0 | — |
-| `packages/settings` | `@qwen-code/settings` | 28 | — |
-| `packages/qwen-live` | `@qwen-code/qwen-live` | 54 | — |
-| **Total** | | **4,555** | |
+| Workspace                 | Package Name              | Unit Test Files | Setup Files Detected                      |
+| ------------------------- | ------------------------- | --------------: | ----------------------------------------- |
+| `packages/cli`            | `@qwen-code/qwen-code`    |           1,174 | `packages/cli/test-setup.ts`              |
+| `packages/serve`          | `@qwen-code/serve`        |           1,305 | `packages/serve/test-setup.ts`            |
+| `packages/web-shell`      | `@qwen-code/web-shell`    |           1,700 | `packages/web-shell/client/test/setup.ts` |
+| `packages/acp-bridge`     | `@qwen-code/acp-bridge`   |             147 | —                                         |
+| `packages/acp-protocol`   | `@qwen-code/acp-protocol` |               6 | —                                         |
+| `packages/sdk-typescript` | `@qwen-code/sdk`          |             141 | —                                         |
+| `packages/sdk-protocol`   | `@qwen-code/sdk-protocol` |               0 | —                                         |
+| `packages/settings`       | `@qwen-code/settings`     |              28 | —                                         |
+| `packages/qwen-live`      | `@qwen-code/qwen-live`    |              54 | —                                         |
+| **Total**                 |                           |       **4,555** |                                           |
 
 `buildImportGraph` also indexes `packages/core` and all transitive workspace dependencies declared in root `package.json` (26 workspaces total, skipping non-scoped `*.test.*`/`*.spec.*` files and `packages/web-shell/client/e2e/**`, leaving 10,746 parsed code files) so cross-workspace imports resolve end-to-end.
 
@@ -87,17 +87,17 @@ When a changed file is inside `coreRuntimeSccNodes`, is a core root barrel (`pac
 
 To guarantee zero silent false negatives, `selectAffectedTests` fails closed under all of the following conditions:
 
-| Trigger Condition | Scope of Fallback | Behavior |
-| --- | --- | --- |
-| Empty, non-array, malformed, path-traversal (`..`, `/abs`), or invalid `status` input | Global (`mode: 'full'`) | All scoped workspaces set to `full-workspace` |
-| Changed file list truncated (`>= 300`, configurable via `--max-changed-files`) | Global (`mode: 'full'`) | Matches GitHub Compare API 300-file truncation ceiling |
-| Root manifest/config/setup (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig*.json`, `vitest.config.*`, `scripts/vitest-*`, `scripts/ci/linux-unit-*`, root `__mocks__/**`) | Global (`mode: 'full'`) | All scoped workspaces set to `full-workspace` |
-| Workspace manifest/build config (`<ws>/package.json`, `<ws>/tsconfig*.json`, `vite*.config.*`, `web-shell` build helpers) | Owning workspace + transitive dependents | `mode: 'full-workspace'` for affected workspace closure |
-| Workspace test runner config/setup (`vitest.config.*`, `test-setup.*`, `client/test/setup.*`, `__mocks__/**`, or any module transitively imported by a setup file) | Owning workspace only | `mode: 'full-workspace'` for that runner; other workspaces stay scoped |
-| `packages/core` runtime SCC (direct or transitive) or core root barrel | Core-dependent workspaces | `mode: 'full-workspace'` for all transitive `packages/core` consumers |
-| Unmapped non-TS runtime asset (`SKILL.md`, `.json`, `.css`, `.html`, `.sh`, `.sql`, etc.) or asset in a `readdirSync`/`glob`-enumerated directory | Owning workspace + dependents | `mode: 'full-workspace'` unless statically imported (`import`/`new URL`) or uniquely matched by path-literal `readFileSync` scan |
-| Deleted non-test source module inside an indexed workspace | Owning workspace + dependents | `mode: 'full-workspace'` (deleted test files are omitted rather than emitted as broken paths) |
-| Selected test ratio exceeds `--max-ratio` (default `0.65`) | Per workspace | `mode: 'full-workspace'` to keep Vitest CLI arguments short and avoid overhead |
+| Trigger Condition                                                                                                                                                                             | Scope of Fallback                        | Behavior                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Empty, non-array, malformed, path-traversal (`..`, `/abs`), or invalid `status` input                                                                                                         | Global (`mode: 'full'`)                  | All scoped workspaces set to `full-workspace`                                                                                    |
+| Changed file list truncated (`>= 300`, configurable via `--max-changed-files`)                                                                                                                | Global (`mode: 'full'`)                  | Matches GitHub Compare API 300-file truncation ceiling                                                                           |
+| Root manifest/config/setup (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig*.json`, `vitest.config.*`, `scripts/vitest-*`, `scripts/ci/linux-unit-*`, root `__mocks__/**`) | Global (`mode: 'full'`)                  | All scoped workspaces set to `full-workspace`                                                                                    |
+| Workspace manifest/build config (`<ws>/package.json`, `<ws>/tsconfig*.json`, `vite*.config.*`, `web-shell` build helpers)                                                                     | Owning workspace + transitive dependents | `mode: 'full-workspace'` for affected workspace closure                                                                          |
+| Workspace test runner config/setup (`vitest.config.*`, `test-setup.*`, `client/test/setup.*`, `__mocks__/**`, or any module transitively imported by a setup file)                            | Owning workspace only                    | `mode: 'full-workspace'` for that runner; other workspaces stay scoped                                                           |
+| `packages/core` runtime SCC (direct or transitive) or core root barrel                                                                                                                        | Core-dependent workspaces                | `mode: 'full-workspace'` for all transitive `packages/core` consumers                                                            |
+| Unmapped non-TS runtime asset (`SKILL.md`, `.json`, `.css`, `.html`, `.sh`, `.sql`, etc.) or asset in a `readdirSync`/`glob`-enumerated directory                                             | Owning workspace + dependents            | `mode: 'full-workspace'` unless statically imported (`import`/`new URL`) or uniquely matched by path-literal `readFileSync` scan |
+| Deleted non-test source module inside an indexed workspace                                                                                                                                    | Owning workspace + dependents            | `mode: 'full-workspace'` (deleted test files are omitted rather than emitted as broken paths)                                    |
+| Selected test ratio exceeds `--max-ratio` (default `0.65`)                                                                                                                                    | Per workspace                            | `mode: 'full-workspace'` to keep Vitest CLI arguments short and avoid overhead                                                   |
 
 Direct edits to unit test files are always included directly, and edits to shared test helpers (`test-utils/**`, `fixtures/*.ts`) reverse-traverse to every test file importing them. Inert top-level docs (`docs/**`, `<ws>/README.md`) and non-TS satellite trees (`packages/sdk-java/**`, `packages/sdk-python/**`, `packages/managed-agent-server/**` outside `contracts/**`) do not trigger false fallbacks.
 
@@ -147,18 +147,18 @@ Measured on `origin/main` (`752fd735768bb`, Node `v22.23.4`, macOS APFS) across 
 - **Repo-level graph build latency**: **4.09–5.34 s** cold/warm single-process wall time (zero `node_modules`, zero external processes).
 - **Per-commit reverse-BFS selection latency**: **0.13–1.20 ms** once the graph is built.
 
-| Commit | PR / Scope | Changed Files | Select Time | Mode | Selected / Total | Reduction | Per-Workspace Breakdown |
-| --- | --- | ---: | ---: | --- | ---: | ---: | --- |
-| `4fb659bc57a59` | `#22395` `fix(cli)` | 5 | 0.98 ms | `scoped` | 49 / 4,555 | **98.92%** | `cli: 42/1174`, `serve: 7/1305` |
-| `47568ec69ae49` | `#22179` `fix(cli)` | 19 | 0.68 ms | `scoped` | 334 / 4,555 | **92.67%** | `cli: 327/1174`, `serve: 7/1305` |
-| `f518407c31473` | `#22355` `fix(cli)` | 8 | 0.51 ms | `scoped` | 308 / 4,555 | **93.24%** | `cli: 301/1174`, `serve: 7/1305` |
-| `8d5d5e534d9f8` | `#22315` `fix(serve)` | 5 | 0.13 ms | `scoped` | 39 / 4,555 | **99.14%** | `cli: 9/1174`, `serve: 30/1305` |
-| `5dc08ecd4dbae` | `#22347` `fix(serve)` | 2 | 0.29 ms | `scoped` | 245 / 4,555 | **94.62%** | `cli: 9/1174`, `serve: 236/1305` |
-| `1baf3cd6ad9d2` | `#22384` `fix(serve)` | 5 | 0.48 ms | `scoped` | 317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305` |
-| `40f243241d43a` | `#22366` `fix(serve)` | 5 | 0.59 ms | `scoped` | 317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305` |
-| `752fd735768bb` | `#22369` `fix(web-shell)` | 4 | 0.96 ms | `scoped` | 366 / 4,555 | **91.96%** | `web-shell: 366/1700` |
-| `df2734cf47471` | `#21848` `fix(acp-bridge)` | 6 | 0.52 ms | `scoped` | 639 / 4,555 | **85.97%** | `cli: 21/1174`, `serve: 536/1305`, `acp-bridge: 82/147` |
-| `ad398b484dc02` | `#22359` `fix(cli,core)` (SCC) | 8 | 0.98 ms | `scoped` | 4,549 / 4,555 | **0.13%** | All 8 core-dependent workspaces `FULL` (247-module SCC fail-closed); `acp-protocol: 0/6` |
+| Commit          | PR / Scope                     | Changed Files | Select Time | Mode     | Selected / Total |  Reduction | Per-Workspace Breakdown                                                                  |
+| --------------- | ------------------------------ | ------------: | ----------: | -------- | ---------------: | ---------: | ---------------------------------------------------------------------------------------- |
+| `4fb659bc57a59` | `#22395` `fix(cli)`            |             5 |     0.98 ms | `scoped` |       49 / 4,555 | **98.92%** | `cli: 42/1174`, `serve: 7/1305`                                                          |
+| `47568ec69ae49` | `#22179` `fix(cli)`            |            19 |     0.68 ms | `scoped` |      334 / 4,555 | **92.67%** | `cli: 327/1174`, `serve: 7/1305`                                                         |
+| `f518407c31473` | `#22355` `fix(cli)`            |             8 |     0.51 ms | `scoped` |      308 / 4,555 | **93.24%** | `cli: 301/1174`, `serve: 7/1305`                                                         |
+| `8d5d5e534d9f8` | `#22315` `fix(serve)`          |             5 |     0.13 ms | `scoped` |       39 / 4,555 | **99.14%** | `cli: 9/1174`, `serve: 30/1305`                                                          |
+| `5dc08ecd4dbae` | `#22347` `fix(serve)`          |             2 |     0.29 ms | `scoped` |      245 / 4,555 | **94.62%** | `cli: 9/1174`, `serve: 236/1305`                                                         |
+| `1baf3cd6ad9d2` | `#22384` `fix(serve)`          |             5 |     0.48 ms | `scoped` |      317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305`                                                         |
+| `40f243241d43a` | `#22366` `fix(serve)`          |             5 |     0.59 ms | `scoped` |      317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305`                                                         |
+| `752fd735768bb` | `#22369` `fix(web-shell)`      |             4 |     0.96 ms | `scoped` |      366 / 4,555 | **91.96%** | `web-shell: 366/1700`                                                                    |
+| `df2734cf47471` | `#21848` `fix(acp-bridge)`     |             6 |     0.52 ms | `scoped` |      639 / 4,555 | **85.97%** | `cli: 21/1174`, `serve: 536/1305`, `acp-bridge: 82/147`                                  |
+| `ad398b484dc02` | `#22359` `fix(cli,core)` (SCC) |             8 |     0.98 ms | `scoped` |    4,549 / 4,555 |  **0.13%** | All 8 core-dependent workspaces `FULL` (247-module SCC fail-closed); `acp-protocol: 0/6` |
 
 Key empirical observations:
 

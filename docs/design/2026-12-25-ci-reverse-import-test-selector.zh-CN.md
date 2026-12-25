@@ -35,18 +35,18 @@
 
 默认受控的 9 个 TypeScript 工作区（`DEFAULT_SCOPED_WORKSPACES`）及其在 `origin/main`（`752fd735768bb`）上的实测单元测试数量如下：
 
-| 工作区 | 包名 | 单元测试文件数 | 识别到的 Setup 文件 |
-| --- | --- | ---: | --- |
-| `packages/cli` | `@qwen-code/qwen-code` | 1,174 | `packages/cli/test-setup.ts` |
-| `packages/serve` | `@qwen-code/serve` | 1,305 | `packages/serve/test-setup.ts` |
-| `packages/web-shell` | `@qwen-code/web-shell` | 1,700 | `packages/web-shell/client/test/setup.ts` |
-| `packages/acp-bridge` | `@qwen-code/acp-bridge` | 147 | — |
-| `packages/acp-protocol` | `@qwen-code/acp-protocol` | 6 | — |
-| `packages/sdk-typescript` | `@qwen-code/sdk` | 141 | — |
-| `packages/sdk-protocol` | `@qwen-code/sdk-protocol` | 0 | — |
-| `packages/settings` | `@qwen-code/settings` | 28 | — |
-| `packages/qwen-live` | `@qwen-code/qwen-live` | 54 | — |
-| **合计** | | **4,555** | |
+| 工作区                    | 包名                      | 单元测试文件数 | 识别到的 Setup 文件                       |
+| ------------------------- | ------------------------- | -------------: | ----------------------------------------- |
+| `packages/cli`            | `@qwen-code/qwen-code`    |          1,174 | `packages/cli/test-setup.ts`              |
+| `packages/serve`          | `@qwen-code/serve`        |          1,305 | `packages/serve/test-setup.ts`            |
+| `packages/web-shell`      | `@qwen-code/web-shell`    |          1,700 | `packages/web-shell/client/test/setup.ts` |
+| `packages/acp-bridge`     | `@qwen-code/acp-bridge`   |            147 | —                                         |
+| `packages/acp-protocol`   | `@qwen-code/acp-protocol` |              6 | —                                         |
+| `packages/sdk-typescript` | `@qwen-code/sdk`          |            141 | —                                         |
+| `packages/sdk-protocol`   | `@qwen-code/sdk-protocol` |              0 | —                                         |
+| `packages/settings`       | `@qwen-code/settings`     |             28 | —                                         |
+| `packages/qwen-live`      | `@qwen-code/qwen-live`    |             54 | —                                         |
+| **合计**                  |                           |      **4,555** |                                           |
 
 `buildImportGraph` 同时索引 `packages/core` 及根 `package.json` 中声明的所有传递工作区依赖（共 26 个工作区，跳过非受控工作区的 `*.test.*`/`*.spec.*` 文件与 `packages/web-shell/client/e2e/**`，共解析 10,746 个源码与测试文件），确保跨包导入链端到端连通。
 
@@ -87,17 +87,17 @@
 
 为确保零静默漏测，`selectAffectedTests` 在以下所有情形中强制故障闭环：
 
-| 触发条件 | 回退范围 | 行为说明 |
-| --- | --- | --- |
-| 输入为空、非数组、字段非法、路径越界（`..`、绝对路径）或 `status` 非法 | 全局（`mode: 'full'`） | 所有受控工作区置为 `full-workspace` |
-| 变更文件列表截断（`>= 300`，可通过 `--max-changed-files` 配置） | 全局（`mode: 'full'`） | 对齐 GitHub Compare API 的 300 文件截断上限 |
-| 根级清单/配置/Setup（`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig*.json`、`vitest.config.*`、`scripts/vitest-*`、`scripts/ci/linux-unit-*`、根级 `__mocks__/**`） | 全局（`mode: 'full'`） | 所有受控工作区置为 `full-workspace` |
-| 工作区清单/构建配置（`<ws>/package.json`、`<ws>/tsconfig*.json`、`vite*.config.*`、`web-shell` 构建脚本） | 所属工作区及传递下游工作区 | 受影响工作区闭包全部置为 `full-workspace` |
-| 工作区测试运行器配置/Setup（`vitest.config.*`、`test-setup.*`、`client/test/setup.*`、`__mocks__/**`，以及被 Setup 文件传递导入的任意模块） | 仅所属工作区 | 仅该运行器回退 `full-workspace`，其余工作区保持精确筛选 |
-| `packages/core` 运行时 SCC（直接或传递命中）或 core 根桶文件 | 所有依赖 core 的工作区 | 传递依赖 `packages/core` 的工作区全部置为 `full-workspace` |
-| 未映射的非 TS 运行时资源（`SKILL.md`、`.json`、`.css`、`.html`、`.sh`、`.sql` 等），或所在目录被 `readdirSync`/`glob` 枚举的资源 | 所属工作区及传递下游工作区 | 除非存在静态导入（`import`/`new URL`）或唯一路径字面量 `readFileSync` 引用，否则回退 `full-workspace` |
-| 已索引工作区内被删除的非测试源码文件 | 所属工作区及传递下游工作区 | 安全回退 `full-workspace`（被删除的测试文件不会输出失效路径） |
-| 单工作区选中测试比例超过 `--max-ratio`（默认 `0.65`） | 按工作区 | 回退 `full-workspace` 以避免过长命令行参数与额外开销 |
+| 触发条件                                                                                                                                                                                | 回退范围                   | 行为说明                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
+| 输入为空、非数组、字段非法、路径越界（`..`、绝对路径）或 `status` 非法                                                                                                                  | 全局（`mode: 'full'`）     | 所有受控工作区置为 `full-workspace`                                                                   |
+| 变更文件列表截断（`>= 300`，可通过 `--max-changed-files` 配置）                                                                                                                         | 全局（`mode: 'full'`）     | 对齐 GitHub Compare API 的 300 文件截断上限                                                           |
+| 根级清单/配置/Setup（`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig*.json`、`vitest.config.*`、`scripts/vitest-*`、`scripts/ci/linux-unit-*`、根级 `__mocks__/**`） | 全局（`mode: 'full'`）     | 所有受控工作区置为 `full-workspace`                                                                   |
+| 工作区清单/构建配置（`<ws>/package.json`、`<ws>/tsconfig*.json`、`vite*.config.*`、`web-shell` 构建脚本）                                                                               | 所属工作区及传递下游工作区 | 受影响工作区闭包全部置为 `full-workspace`                                                             |
+| 工作区测试运行器配置/Setup（`vitest.config.*`、`test-setup.*`、`client/test/setup.*`、`__mocks__/**`，以及被 Setup 文件传递导入的任意模块）                                             | 仅所属工作区               | 仅该运行器回退 `full-workspace`，其余工作区保持精确筛选                                               |
+| `packages/core` 运行时 SCC（直接或传递命中）或 core 根桶文件                                                                                                                            | 所有依赖 core 的工作区     | 传递依赖 `packages/core` 的工作区全部置为 `full-workspace`                                            |
+| 未映射的非 TS 运行时资源（`SKILL.md`、`.json`、`.css`、`.html`、`.sh`、`.sql` 等），或所在目录被 `readdirSync`/`glob` 枚举的资源                                                        | 所属工作区及传递下游工作区 | 除非存在静态导入（`import`/`new URL`）或唯一路径字面量 `readFileSync` 引用，否则回退 `full-workspace` |
+| 已索引工作区内被删除的非测试源码文件                                                                                                                                                    | 所属工作区及传递下游工作区 | 安全回退 `full-workspace`（被删除的测试文件不会输出失效路径）                                         |
+| 单工作区选中测试比例超过 `--max-ratio`（默认 `0.65`）                                                                                                                                   | 按工作区                   | 回退 `full-workspace` 以避免过长命令行参数与额外开销                                                  |
 
 直接修改的单元测试文件始终被直接纳入选中集；修改共享测试辅助模块（`test-utils/**`、`fixtures/*.ts`）会反向遍历所有直接或间接导入它的测试。纯文档（`docs/**`、`<ws>/README.md`）与非 TS 卫星目录（`packages/sdk-java/**`、`packages/sdk-python/**`、`contracts/**` 以外的 `packages/managed-agent-server/**`）不会误触发回退。
 
@@ -147,18 +147,18 @@ echo '[{"status":"modified","filename":"packages/serve/src/hosted-hook-session.t
 - **全仓依赖图构建耗时**：单进程 **4.09–5.34 s**（零 `node_modules`、零子进程）。
 - **单次提交反向 BFS 选择耗时**：构图完成后 **0.13–1.20 ms**。
 
-| 提交 SHA | PR / 领域 | 变更文件数 | 选择耗时 | 模式 | 选中 / 总计 | 削减比例 | 各工作区明细 |
-| --- | --- | ---: | ---: | --- | ---: | ---: | --- |
-| `4fb659bc57a59` | `#22395` `fix(cli)` | 5 | 0.98 ms | `scoped` | 49 / 4,555 | **98.92%** | `cli: 42/1174`, `serve: 7/1305` |
-| `47568ec69ae49` | `#22179` `fix(cli)` | 19 | 0.68 ms | `scoped` | 334 / 4,555 | **92.67%** | `cli: 327/1174`, `serve: 7/1305` |
-| `f518407c31473` | `#22355` `fix(cli)` | 8 | 0.51 ms | `scoped` | 308 / 4,555 | **93.24%** | `cli: 301/1174`, `serve: 7/1305` |
-| `8d5d5e534d9f8` | `#22315` `fix(serve)` | 5 | 0.13 ms | `scoped` | 39 / 4,555 | **99.14%** | `cli: 9/1174`, `serve: 30/1305` |
-| `5dc08ecd4dbae` | `#22347` `fix(serve)` | 2 | 0.29 ms | `scoped` | 245 / 4,555 | **94.62%** | `cli: 9/1174`, `serve: 236/1305` |
-| `1baf3cd6ad9d2` | `#22384` `fix(serve)` | 5 | 0.48 ms | `scoped` | 317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305` |
-| `40f243241d43a` | `#22366` `fix(serve)` | 5 | 0.59 ms | `scoped` | 317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305` |
-| `752fd735768bb` | `#22369` `fix(web-shell)` | 4 | 0.96 ms | `scoped` | 366 / 4,555 | **91.96%** | `web-shell: 366/1700` |
-| `df2734cf47471` | `#21848` `fix(acp-bridge)` | 6 | 0.52 ms | `scoped` | 639 / 4,555 | **85.97%** | `cli: 21/1174`, `serve: 536/1305`, `acp-bridge: 82/147` |
-| `ad398b484dc02` | `#22359` `fix(cli,core)`（命中 SCC） | 8 | 0.98 ms | `scoped` | 4,549 / 4,555 | **0.13%** | 8 个依赖 core 的工作区全部 `FULL`（247 模块 SCC 闭环）；`acp-protocol: 0/6` |
+| 提交 SHA        | PR / 领域                            | 变更文件数 | 选择耗时 | 模式     |   选中 / 总计 |   削减比例 | 各工作区明细                                                                |
+| --------------- | ------------------------------------ | ---------: | -------: | -------- | ------------: | ---------: | --------------------------------------------------------------------------- |
+| `4fb659bc57a59` | `#22395` `fix(cli)`                  |          5 |  0.98 ms | `scoped` |    49 / 4,555 | **98.92%** | `cli: 42/1174`, `serve: 7/1305`                                             |
+| `47568ec69ae49` | `#22179` `fix(cli)`                  |         19 |  0.68 ms | `scoped` |   334 / 4,555 | **92.67%** | `cli: 327/1174`, `serve: 7/1305`                                            |
+| `f518407c31473` | `#22355` `fix(cli)`                  |          8 |  0.51 ms | `scoped` |   308 / 4,555 | **93.24%** | `cli: 301/1174`, `serve: 7/1305`                                            |
+| `8d5d5e534d9f8` | `#22315` `fix(serve)`                |          5 |  0.13 ms | `scoped` |    39 / 4,555 | **99.14%** | `cli: 9/1174`, `serve: 30/1305`                                             |
+| `5dc08ecd4dbae` | `#22347` `fix(serve)`                |          2 |  0.29 ms | `scoped` |   245 / 4,555 | **94.62%** | `cli: 9/1174`, `serve: 236/1305`                                            |
+| `1baf3cd6ad9d2` | `#22384` `fix(serve)`                |          5 |  0.48 ms | `scoped` |   317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305`                                            |
+| `40f243241d43a` | `#22366` `fix(serve)`                |          5 |  0.59 ms | `scoped` |   317 / 4,555 | **93.04%** | `cli: 9/1174`, `serve: 308/1305`                                            |
+| `752fd735768bb` | `#22369` `fix(web-shell)`            |          4 |  0.96 ms | `scoped` |   366 / 4,555 | **91.96%** | `web-shell: 366/1700`                                                       |
+| `df2734cf47471` | `#21848` `fix(acp-bridge)`           |          6 |  0.52 ms | `scoped` |   639 / 4,555 | **85.97%** | `cli: 21/1174`, `serve: 536/1305`, `acp-bridge: 82/147`                     |
+| `ad398b484dc02` | `#22359` `fix(cli,core)`（命中 SCC） |          8 |  0.98 ms | `scoped` | 4,549 / 4,555 |  **0.13%** | 8 个依赖 core 的工作区全部 `FULL`（247 模块 SCC 闭环）；`acp-protocol: 0/6` |
 
 关键实证观察：
 
