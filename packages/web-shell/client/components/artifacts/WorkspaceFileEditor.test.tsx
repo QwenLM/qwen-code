@@ -352,6 +352,22 @@ describe('WorkspaceFileEditor', () => {
       'draft retained across layout',
     );
   });
+  it('restores an in-flight save as unconfirmed after unmount and reconciles an undo', async () => {
+    const pending = deferred<{ hash: string }>();
+    save.mockReturnValueOnce(pending.promise);
+    const provider = { ...edit, draftKey: 'editor-saving-undo' };
+    await render(path, provider);
+    change('draft');
+    await click('Save');
+    await click('Undo');
+    act(() => root.render(null));
+    await render(path, { ...provider });
+    expect(editor().state.doc.toString()).toBe('one');
+    expect(button('Save').disabled).toBe(false);
+    expect(alertText()).toContain('Could not confirm the save');
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(path, original, 'one');
+  });
   it('keeps unconfirmed saves protected after undo and allows saving the undo', async () => {
     save
       .mockRejectedValueOnce(new Error('uncertain'))

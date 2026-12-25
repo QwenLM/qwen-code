@@ -48,11 +48,11 @@ export function ManagedFilesTab({
   const [files, setFiles] =
     useState<ReturnType<typeof createManagedWorkspaceFiles>>();
   const [editable, setEditable] = useState(false);
-  const [scopeReady, setScopeReady] = useState(false);
+  const [scopeRevision, setScopeRevision] = useState<string>();
   useLayoutEffect(() => {
     const controller = new AbortController();
     setEditable(false);
-    setScopeReady(false);
+    setScopeRevision(undefined);
     setFiles(
       createManagedWorkspaceFiles(
         api,
@@ -62,7 +62,7 @@ export function ManagedFilesTab({
         setEditable,
         (kind) => messagesRef.current[kind],
         draftKey,
-        () => setScopeReady(true),
+        setScopeRevision,
       ),
     );
     return () => controller.abort();
@@ -83,10 +83,10 @@ export function ManagedFilesTab({
           {...(editable && { edit: files.edit })}
           renderPreview={(path, source, version) => (
             <ManagedFilePreview
-              key={`${path}:${source}:${version}`}
+              key={`${path}:${source}:${version}:${scopeRevision ?? ''}`}
               path={path}
               read={files.preview}
-              ready={scopeReady}
+              ready={scopeRevision !== undefined}
             />
           )}
         />

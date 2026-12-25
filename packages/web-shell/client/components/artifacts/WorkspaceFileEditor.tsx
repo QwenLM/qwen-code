@@ -237,17 +237,19 @@ export function WorkspaceFileEditor({
 
   useEffect(() => {
     if (!cacheKey || !baseline || !draft) return;
+    const saving = phase === 'saving';
     setWorkspaceFileDraft(cacheKey, {
       baseline,
       text: draft.doc.toString(),
-      phase: phase === 'saving' || phase === 'loading' ? 'ready' : phase,
-      saveError:
-        phase === 'saving' || phase === 'loading'
+      phase: saving || phase === 'loading' ? 'ready' : phase,
+      saveError: saving
+        ? 'saveFailed'
+        : phase === 'loading'
           ? unconfirmed
             ? 'saveFailed'
             : undefined
           : saveError,
-      unconfirmed,
+      unconfirmed: unconfirmed || saving,
     } satisfies CachedWorkspaceDraft);
   }, [baseline, cacheKey, draft, phase, saveError, unconfirmed]);
 

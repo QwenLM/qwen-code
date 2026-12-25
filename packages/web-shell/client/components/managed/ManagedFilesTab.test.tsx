@@ -28,11 +28,11 @@ const page = {
   truncated: false,
   maxEditBytes: 262144,
 };
-function snapshot(text: string) {
+function snapshot(text: string, scopeRevision = 'scope') {
   return {
     path: 'doc.html',
     text,
-    scopeRevision: 'scope',
+    scopeRevision,
     byteLength: Buffer.byteLength(text),
     sha256: createHash('sha256').update(text).digest('hex'),
   };
@@ -107,6 +107,24 @@ describe('ManagedFilesTab browser contract', () => {
     preview = ['doc.html', false, 0];
     await render(false);
     expect(container.querySelector('pre')?.textContent).toBe('read-only');
+  });
+  it('reloads preview when the directory scope revision changes', async () => {
+    api.read
+      .mockResolvedValueOnce(snapshot('old'))
+      .mockResolvedValueOnce(snapshot('new', 'scope-2'));
+    await render();
+    await list();
+    preview = ['doc.html', false, 0];
+    await render();
+    expect(container.querySelector('pre')?.textContent).toBe('old');
+    api.query
+      .mockRejectedValueOnce({
+        status: 409,
+        code: 'workspace_file_scope_changed',
+      })
+      .mockResolvedValueOnce({ ...page, scopeRevision: 'scope-2' });
+    await list();
+    expect(container.querySelector('pre')?.textContent).toBe('new');
   });
   it('renders complete escaped plain text, refreshes even for an empty file and redacts errors', async () => {
     const text = '\uFEFF<script>alert(1)</script>\r\n' + '文'.repeat(30000);

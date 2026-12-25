@@ -95,7 +95,7 @@ export function createManagedWorkspaceFiles(
   setEditable: (editable: boolean) => void,
   message: (kind: 'load' | 'save') => string,
   draftKey = `managed:${sessionId}:${clientId}`,
-  onReady?: () => void,
+  onReady?: (scopeRevision: string) => void,
 ) {
   const options = { clientId, signal };
   let revision: string | undefined;
@@ -169,7 +169,7 @@ export function createManagedWorkspaceFiles(
           fullRead = result.maxEditBytes === MAX_EDIT_BYTES;
           editable = fullRead && typeof api.save === 'function';
           setEditable(editable);
-          onReady?.();
+          onReady?.(revision);
         }
         return {
           entries: result.entries.map(({ name, kind }) => ({
@@ -250,11 +250,12 @@ export function createManagedWorkspaceFiles(
         !editable ||
         !api.save ||
         !snapshot.scopeRevision ||
-        snapshot.scopeRevision !== revision ||
         bytes.length > MAX_EDIT_BYTES ||
         text.includes('\0')
       )
         throw new Error(message('save'));
+      if (snapshot.scopeRevision !== revision)
+        throw new WorkspaceFileConflict();
       const saveApi = api.save;
       const queryUpload = api.queryUpload;
       const hash = bytesToHex(sha256(bytes));

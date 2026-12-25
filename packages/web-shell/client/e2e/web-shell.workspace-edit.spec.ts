@@ -230,7 +230,7 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`files-${width}.png`) });
   });
 }
-test('keeps a pending save id and confirms it across a layout breakpoint @smoke', async ({
+test('keeps a pending save id across layout remount and protects an undo until saved @smoke', async ({
   page,
 }) => {
   const host = await mockFileHost(page, 1440, 'light', {
@@ -243,33 +243,6 @@ test('keeps a pending save id and confirms it across a layout breakpoint @smoke'
   await expect(dialog.getByRole('alert')).toBeVisible();
   expect(host.saveBodies).toHaveLength(1);
   expect(host.uploadQueries).toEqual([host.saveBodies[0].uploadId]);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(editor).toHaveText(draftA);
-  await page.setViewportSize({ width: 1440, height: 844 });
-  await expect(editor).toHaveText(draftA);
-  const save = dialog.getByRole('button', { name: 'Save' });
-  await expect(save).toBeEnabled();
-  await save.click();
-  await expect(save).toBeDisabled();
-  expect(host.saveBodies).toHaveLength(1);
-  expect(host.uploadQueries).toEqual(
-    Array(2).fill(host.saveBodies[0].uploadId),
-  );
-  expect(host.saves).toEqual([hash(original)]);
-  expect(host.getSaved()).toBe(draftA);
-  expect(host.errors).toEqual([]);
-});
-test('keeps an unconfirmed save protected after undo and saves the undo explicitly @smoke', async ({
-  page,
-}) => {
-  const host = await mockFileHost(page, 1440, 'light', {
-    pendingFirstSave: true,
-  });
-  const { dialog, editor } = await openEditor(page, host);
-  const draftA = '{"theme":"light"}';
-  await replaceText(page, dialog, draftA);
-  await dialog.getByRole('button', { name: 'Save' }).click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
   await dialog.getByRole('button', { name: 'Undo' }).click();
   await expect(editor).toHaveText(original);
   await expect(dialog.getByText('Unsaved')).toBeVisible();
@@ -283,10 +256,16 @@ test('keeps an unconfirmed save protected after undo and saves the undo explicit
     .getByRole('alertdialog')
     .getByRole('button', { name: 'Cancel' })
     .click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(editor).toHaveText(original);
+  await page.setViewportSize({ width: 1440, height: 844 });
+  await expect(editor).toHaveText(original);
+  await expect(save).toBeEnabled();
   await save.click();
   await expect.poll(() => host.uploadQueries.length).toBe(2);
   await expect(editor).toHaveText(original);
   await expect(save).toBeEnabled();
+  expect(host.saveBodies).toHaveLength(1);
   expect(host.getSaved()).toBe(draftA);
   await save.click();
   await expect(save).toBeDisabled();

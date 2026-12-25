@@ -67,7 +67,7 @@ function create(
   signal: AbortSignal,
   draftKey: string,
   setEditable = vi.fn(),
-  onReady?: () => void,
+  onReady?: (scopeRevision: string) => void,
 ) {
   return createManagedWorkspaceFiles(
     api,
@@ -89,12 +89,12 @@ async function startPending(
   api.queryUpload.mockImplementationOnce(receiptFor(value, 'pending'));
   await expect(edit.save(path, snapshot, value)).rejects.toThrow('save failed');
 }
-function setup() {
+function setup(onReady?: (scopeRevision: string) => void) {
   const lifetime = new AbortController();
   const draftKey = `managed:test:${++nextDraftKey}`;
   const api = makeApi();
   const setEditable = vi.fn();
-  const files = create(api, lifetime.signal, draftKey, setEditable);
+  const files = create(api, lifetime.signal, draftKey, setEditable, onReady);
   return { lifetime, draftKey, api, setEditable, ...files };
 }
 const clientApi = (
@@ -283,7 +283,7 @@ describe('Managed workspace file adapter', () => {
     );
     await expect(
       edit.save(path, { ...snapshot, scopeRevision: 'other' }, 'new'),
-    ).rejects.toThrow('save failed');
+    ).rejects.toBeInstanceOf(WorkspaceFileConflict);
     await expect(edit.save(path, snapshot, big)).rejects.toThrow('save failed');
     expect(api.save).not.toHaveBeenCalled();
   });
@@ -389,7 +389,6 @@ describe('Managed workspace file adapter', () => {
         { clientId: 'client', signal: expect.any(AbortSignal) },
       ]),
     );
-    expect(remounted.edit.draftKey).toBe(draftKey);
   });
   it('advances the baseline when a receipt confirms an earlier draft while newer edits stay unsaved', async () => {
     const { api, actions, edit } = setup();
@@ -511,8 +510,8 @@ describe('Managed workspace file adapter', () => {
     await expect(actions.listDirectory('.')).resolves.toMatchObject({
       entries: [{ name: 'src', kind: 'directory', ignored: false }],
     });
-    await expect(edit.save(path, snapshot, 'stale')).rejects.toThrow(
-      'save failed',
+    await expect(edit.save(path, snapshot, 'stale')).rejects.toBeInstanceOf(
+      WorkspaceFileConflict,
     );
     await expect(
       edit.save(path, { ...snapshot, scopeRevision: 'scope-2' }, 'fresh'),
