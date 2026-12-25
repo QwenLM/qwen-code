@@ -397,8 +397,19 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (
           adapters.refresh &&
           (await adapters.refresh(c, last?.receipt, shutdown.signal)) !== true
-        )
+        ) {
+          if (
+            c.state === 'pending' &&
+            !closing() &&
+            service.current().revision === revision &&
+            store.get(c.id).case.revision === c.revision &&
+            store.journal(c.id).failureReviewHead
+          ) {
+            store.hold(c.id, c.revision, 'dispatch_failed');
+            dirty = true;
+          }
           continue;
+        }
         if (closing() || service.current().revision !== revision) return;
         if (store.get(c.id).case.revision !== c.revision) continue;
         if (scheduling) {

@@ -306,6 +306,46 @@ it('cancels stale proposals and human-review cases without a decision', async ()
     .expect((response) => expect(response.body.state).toBe('cancelled'));
 });
 
+it('keeps the baseline case wire shape without a manual flag', async () => {
+  const { http, id, store, signal } = setup();
+  const held = store.ingest(
+    {
+      ...signal,
+      event: { id: 'ready', version: 'a' },
+      source: { ...signal.source, pr: 1 },
+    },
+    'pr_ready_to_merge',
+  ).case;
+  expect(held).toMatchObject({ id, state: 'awaiting_user' });
+  const detail = await http.get(`${base}/${id}`).set(headers).expect(200);
+  const list = await http.get(base).set(headers).expect(200);
+  const cancelled = await http
+    .post(`${base}/${id}/decision`)
+    .set(headers)
+    .send({ revision: detail.body.case.revision, choice: 'cancel' })
+    .expect(200);
+  const baselineKeys = new Set([
+    'id',
+    'correlationKey',
+    'workspaceId',
+    'eventRefs',
+    'sessionId',
+    'policyIds',
+    'state',
+    'title',
+    'summary',
+    'revision',
+    'attempts',
+    'createdAt',
+    'updatedAt',
+    'decision',
+  ]);
+  for (const value of [detail.body.case, ...list.body.items, cancelled.body]) {
+    expect('manual' in value).toBe(false);
+    expect(Object.keys(value).every((key) => baselineKeys.has(key))).toBe(true);
+  }
+});
+
 it.each([
   ['reject', 'awaiting_user'],
   ['defer', 'deferred'],

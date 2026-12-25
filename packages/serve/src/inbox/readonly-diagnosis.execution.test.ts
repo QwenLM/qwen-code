@@ -1083,12 +1083,23 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     gate.resolve();
     await running;
     const after = ctx.store.get(ctx.initial.id);
-    expect(after.case).toMatchObject({ state: 'awaiting_user', manual: true });
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.case).not.toHaveProperty('manual');
+    expect(after.case.decision).toBeUndefined();
+    expect(after.history.at(-2)?.reason).toBe('pr_ready_to_merge');
     expect(after.history.at(-1)?.reason).toBe('dispatch_failed');
     expect(() =>
       ctx.store.decide(after.case.id, {
         revision: after.case.revision,
         choice: 'retry',
+      }),
+    ).toThrow('409');
+    expect(() =>
+      ctx.store.decide(after.case.id, {
+        revision: after.case.revision,
+        decisionId: 'stale-decision',
+        choice: 'redirect',
+        sessionId: randomUUID(),
       }),
     ).toThrow('409');
   });
@@ -1299,6 +1310,33 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.calls).toHaveLength(2);
   });
 
+  it('keeps a ready-updated diagnosis reviewable until the new head passes checks', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    const headB = await ctx.commitWorkspace('B');
+    ctx.setHead(headB, 'v2');
+    ctx.transitionEvent('pr_ready_to_merge', 'v3', 'PR #42 ready');
+    ctx.setChecks('pending', false);
+    await ctx.execution.reconcile(ctx.initial.id);
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('running');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+
+    ctx.setChecks('passed', false);
+    ctx.transitionEvent('pr_ready_to_merge', 'v3', 'PR #42 ready');
+    await ctx.execution.reconcile(ctx.initial.id);
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('completed');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(ctx.calls).toHaveLength(1);
+  });
+
   it('moves a read-only diagnosis to manual handling when the PR merges before settlement', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();
@@ -1313,7 +1351,8 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     ctx.transitionEvent('pr_merged_cleanup', 'v-merged', 'PR #42 merged');
     await ctx.execution.reconcile(ctx.initial.id);
     const after = ctx.store.get(ctx.initial.id);
-    expect(after.case).toMatchObject({ state: 'awaiting_user', manual: true });
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.case).not.toHaveProperty('manual');
     expect(after.case.decision).toBeUndefined();
     expect(after.history.at(-1)?.reason).toBe('pr_merged_before_verification');
     expect(() =>
@@ -1353,7 +1392,8 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     ctx.setClosed();
     await ctx.execution.reconcile(ctx.initial.id);
     const after = ctx.store.get(ctx.initial.id);
-    expect(after.case).toMatchObject({ state: 'awaiting_user', manual: true });
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.case).not.toHaveProperty('manual');
     expect(after.case.decision).toBeUndefined();
     expect(after.history.at(-1)?.reason).toBe('pr_closed_before_verification');
     expect(() =>

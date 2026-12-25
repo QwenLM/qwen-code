@@ -245,6 +245,9 @@ const caseJournalEntrySchema = z.object({
         decisionId: opaqueId,
         action: z.string(),
         playbookId: z.string().optional(),
+        signals: z.array(z.string()).optional(),
+        policyIds: z.array(opaqueId).optional(),
+        title: z.string().optional(),
         receipt: z.object({ id: opaqueId }).optional(),
       }),
     )
@@ -844,9 +847,17 @@ function scanCaseJournal(
         hist.at < sinceMs ||
         hist.at > untilMs ||
         hist.reason !== 'readonly_diagnosis_ready' ||
-        !hist.decisionId ||
+        !hist.decisionId
+      ) {
+        continue;
+      }
+      const firstHistDecisionIndex = history.findIndex(
+        (entry) => entry.decisionId === hist.decisionId,
+      );
+      if (
+        firstHistDecisionIndex >= 0 &&
         history
-          .slice(histIndex + 1)
+          .slice(firstHistDecisionIndex, histIndex + 1)
           .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason))
       ) {
         continue;
@@ -860,22 +871,36 @@ function scanCaseJournal(
             ? decisionContext.playbookId
             : undefined),
       );
+      const ownContext = hist.decisionId === attributedDecisionId;
+      const histSignals = histIntent.signals
+        ? parsePrSignals(histIntent.signals)
+        : ownContext
+          ? prSignals
+          : [];
+      const histEventKind = deriveCaseEventKind(
+        row.case.correlationKey,
+        histSignals,
+      );
+      if (!histEventKind) continue;
       episodes.push({
         source: 'backfill',
         workspaceId: row.case.workspaceId,
         correlationKey: row.case.correlationKey,
-        eventKind,
-        prSignals,
+        eventKind: histEventKind,
+        prSignals: histSignals,
         sessionOwnership: 'agent_private',
         hadActiveWatch: false,
         proposedAction: 'dispatch_playbook',
         ...(histPlaybook ? { proposedPlaybook: histPlaybook } : {}),
-        policyIds: row.case.policyIds,
+        policyIds:
+          histIntent.policyIds ?? (ownContext ? row.case.policyIds : []),
         humanAction: 'none',
         outcome: 'readonly_diagnosis_ready',
         caseId: row.case.id,
         decisionId: hist.decisionId,
-        summary,
+        summary: sanitizeInboxEpisodeSummary(
+          histIntent.title ?? (ownContext ? row.case.title : ''),
+        ),
         recordedAt: Math.floor(hist.at),
       });
     }

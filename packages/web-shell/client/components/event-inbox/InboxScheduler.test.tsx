@@ -1096,33 +1096,48 @@ describe('InboxScheduler', () => {
   );
 
   it.each([
-    ['manual failure', true, 'dispatch_failed', decision],
-    ['pr closed', false, 'pr_closed_before_verification', undefined],
-    ['pr merged', false, 'pr_merged_before_verification', undefined],
-  ] as const)(
-    'hides retry for manual final states (%s)',
-    async (_name, manual, reason, proposal) => {
-      const item = {
-        ...makeCase({
-          id: 'manual-final',
-          title: 'Manual final',
-          revision: 5,
-          decision: proposal,
-        }),
-        ...(manual ? { manual: true } : {}),
-      };
-      const { client } = makeClient([item], {
-        [item.id]: {
-          case: item,
-          history: [{ at: 1, state: 'awaiting_user', reason }],
+    [
+      'manual failure',
+      [
+        { at: 1, state: 'running' as const, reason: 'pr_ready_to_merge' },
+        { at: 2, state: 'awaiting_user' as const, reason: 'dispatch_failed' },
+      ],
+    ],
+    [
+      'pr closed',
+      [
+        {
+          at: 1,
+          state: 'awaiting_user' as const,
+          reason: 'pr_closed_before_verification',
         },
-      });
-      renderScheduler(client);
-      await openCase('Manual final');
-      await screen.findByTestId('inbox-case-wake-picker');
-      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-    },
-  );
+      ],
+    ],
+    [
+      'pr merged',
+      [
+        {
+          at: 1,
+          state: 'awaiting_user' as const,
+          reason: 'pr_merged_before_verification',
+        },
+      ],
+    ],
+  ])('hides retry for manual final states (%s)', async (_name, history) => {
+    const item = makeCase({
+      id: 'manual-final',
+      title: 'Manual final',
+      revision: 5,
+    });
+    delete item.decision;
+    const { client } = makeClient([item], {
+      [item.id]: { case: item, history },
+    });
+    renderScheduler(client);
+    await openCase('Manual final');
+    await screen.findByTestId('inbox-case-wake-picker');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
 
   it.each(['success', 'conflict', 'lost'] as const)(
     'invalidates the prior proposal when detail reload fails after a %s decision',

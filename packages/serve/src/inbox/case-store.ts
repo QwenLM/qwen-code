@@ -64,7 +64,6 @@ const item = z.strictObject({
   workspaceId: id,
   eventRefs: z.array(ref).min(1),
   sessionId: id.optional(),
-  manual: z.boolean().optional(),
   policyIds: z.array(id),
   state: caseState,
   title: z.string().max(512),
@@ -123,6 +122,9 @@ const entry = z.strictObject({
       target: id.optional(),
       playbookId: id.optional(),
       head: id.optional(),
+      signals: z.array(id).optional(),
+      policyIds: z.array(id).optional(),
+      title: z.string().max(512).optional(),
       worktree: z.boolean().optional(),
       threads: z.array(id).optional(),
       receipt: receipt.optional(),
@@ -285,8 +287,6 @@ export function createInboxCaseStore(deps: Dependencies) {
     c.state = state;
     c.updatedAt = at;
     c.revision++;
-    if (row.manual !== undefined) c.manual = row.manual;
-    else delete c.manual;
     row.history.push({ at, state, reason, decisionId });
     if (state !== 'ready') delete row.ready;
     return entry.parse(row);
@@ -511,7 +511,11 @@ export function createInboxCaseStore(deps: Dependencies) {
         case: save(
           row,
           tracking ? c.state : 'pending',
-          tracking ? 'review_required' : 'evidence',
+          tracking
+            ? humanReview
+              ? (notice ?? 'human_review')
+              : 'review_required'
+            : 'evidence',
         ),
       };
     },
@@ -800,6 +804,9 @@ export function createInboxCaseStore(deps: Dependencies) {
         target,
         ...(d.playbookId ? { playbookId: d.playbookId } : {}),
         ...(row.evidence?.head ? { head: row.evidence.head } : {}),
+        signals: [...(row.evidence?.signals ?? [])],
+        policyIds: [...row.case.policyIds],
+        title: row.case.title,
         worktree,
         threads: row.evidence?.threads,
       });
@@ -838,6 +845,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         return save(row, 'pending', 'dispatch_failed', intent.decisionId);
       }
       delete row.failureReviewHead;
+      if (row.case.state !== 'cancelled' && row.manual === true) clearPlan(row);
       return save(
         row,
         row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',

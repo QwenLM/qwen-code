@@ -1026,6 +1026,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const merged =
       snapshot.facts.length > 0 &&
       snapshot.facts.every((fact) => fact.event.kind === 'pr_merged_cleanup');
+    const ready =
+      snapshot.facts.length > 0 &&
+      snapshot.facts.every((fact) => fact.event.kind === 'pr_ready_to_merge');
     const result = inspectCaseResult(
       c,
       snapshot,
@@ -1039,6 +1042,19 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       snapshot.head !== intent.head &&
       !(result.current && result.passed)
     ) {
+      if (ready) {
+        if (result.current) {
+          if (
+            result.pending &&
+            !result.evidence.signals.some((signal) =>
+              INBOX_ACTIONABLE_PR_SIGNALS.has(signal),
+            )
+          )
+            return;
+          hold(c, 'pr_ready_to_merge', true);
+        }
+        return;
+      }
       store.staleReadOnlyDiagnosis(id, c.revision, intent.head);
       return;
     }

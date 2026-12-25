@@ -140,7 +140,6 @@ function createValidators() {
       new Set(v.map((r) => JSON.stringify([r.id, r.version]))).size ===
         v.length,
     sessionId: optional(id),
-    manual: optional(flag),
     policyIds: ids,
     state,
     title: text,
