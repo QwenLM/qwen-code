@@ -705,11 +705,11 @@ describe('table chart', () => {
         }}
       />,
     );
-    const baseline = host.querySelector('svg line[x2="100%"]')!;
+    const baseline = h.host.querySelector('svg line[x2="100%"]')!;
     expect(baseline.getAttribute('y1')).toBe('5%');
     expect(baseline.getAttribute('y2')).toBe('5%');
     expect(
-      [...host.querySelectorAll('rect')].map((bar) => [
+      [...h.host.querySelectorAll('rect')].map((bar) => [
         bar.getAttribute('y'),
         bar.getAttribute('height'),
       ]),
