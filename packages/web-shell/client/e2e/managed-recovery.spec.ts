@@ -782,7 +782,7 @@ test('marks the session closed after a 409 session_not_active rejection and cann
   expect(scenario.errors).toEqual([]);
 });
 
-test('refresh tracks the original cancel operation until cancellation is confirmed @smoke', async ({
+test('refresh tracks the original cancel operation until cancellation is confirmed', async ({
   page,
 }) => {
   const scenario = await installRecovery(page, true);
