@@ -164,7 +164,7 @@ function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
       scopes.push({ eventKind, signals: [] });
       continue;
     }
-    for (let mask = 0; mask < 1 << PENDING_PR_SIGNALS.length; mask++) {
+    for (let mask = 1; mask < 1 << PENDING_PR_SIGNALS.length; mask++) {
       scopes.push({
         eventKind,
         signals: PENDING_PR_SIGNALS.filter((_, i) => mask & (1 << i)),
@@ -215,6 +215,7 @@ export function candidatePolicyActionsAreEffective(
   ) {
     return false;
   }
+  if (!candidate.enabled || candidate.mode === 'off') return true;
   const requiredActions =
     required?.actions ??
     (kind === 'create_policy' || !targetPolicy
@@ -254,8 +255,8 @@ export function candidatePolicyActionsAreEffective(
       access.mode >= modeRank(candidate.mode) &&
       requiredActions.every((action) => access.actions.has(action)) &&
       requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) &&
-      (candidate.allowedActions.length === 0 ||
-        candidate.allowedActions.some((action) => access.actions.has(action)))
+      candidate.allowedActions.length > 0 &&
+      candidate.allowedActions.some((action) => access.actions.has(action))
     );
   });
 }

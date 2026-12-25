@@ -507,6 +507,40 @@ function experienceContentMatches(
     entry.guidance === draft.guidance
   );
 }
+export type ExperienceProposalTarget =
+  | {
+      action: 'noop';
+      entry: InboxExperienceEntry;
+      evidenceEpisodeIds: string[];
+    }
+  | {
+      action: 'update';
+      entry: InboxExperienceEntry;
+      evidenceEpisodeIds: string[];
+    }
+  | { action: 'create'; evidenceEpisodeIds: string[] };
+export function resolveExperienceProposalTarget(
+  entries: readonly InboxExperienceEntry[],
+  draft: InboxExperienceDraft,
+  workspaceId: string,
+  fallbackEvidenceIds: readonly string[],
+): ExperienceProposalTarget {
+  const evidenceEpisodeIds = experienceEvidenceIds(draft, fallbackEvidenceIds);
+  const matches = entries.filter((entry) =>
+    experienceContentMatches(entry, draft, workspaceId),
+  );
+  const exact = matches.find((entry) =>
+    sameSet(entry.evidenceEpisodeIds, evidenceEpisodeIds),
+  );
+  if (exact) {
+    return { action: 'noop', entry: exact, evidenceEpisodeIds };
+  }
+  const content = matches[0];
+  if (content) {
+    return { action: 'update', entry: content, evidenceEpisodeIds };
+  }
+  return { action: 'create', evidenceEpisodeIds };
+}
 function buildExperienceCandidate(
   g: EpisodeGroup,
   corrections: readonly InboxEpisode[],
@@ -1772,19 +1806,13 @@ export function createInboxPolicyProposalService(
           );
         }
         assertSafeTargetPath(deps.file);
-        const evidenceIds = experienceEvidenceIds(
+        const target = resolveExperienceProposalTarget(
+          deps.experienceStore.listForWorkspace(existing.workspaceId),
           de,
+          existing.workspaceId,
           existing.evidenceEpisodeIds,
         );
-        const matchingEntries = deps.experienceStore
-          .listForWorkspace(existing.workspaceId)
-          .filter((entry) =>
-            experienceContentMatches(entry, de, existing.workspaceId),
-          );
-        const exactEntry = matchingEntries.find((entry) =>
-          sameSet(entry.evidenceEpisodeIds, evidenceIds),
-        );
-        if (exactEntry) {
+        if (target.action === 'noop') {
           return {
             proposal: saveProposal({
               ...rest,
@@ -1794,7 +1822,7 @@ export function createInboxPolicyProposalService(
             }),
           };
         }
-        const contentEntry = matchingEntries[0];
+        const contentEntry = target.action === 'update' ? target.entry : null;
         let createdId: string | undefined;
         let previousEntry: InboxExperienceEntry | undefined;
         try {
@@ -1802,7 +1830,7 @@ export function createInboxPolicyProposalService(
             ...de,
             ...(contentEntry ? { id: contentEntry.id } : {}),
             workspaceId: existing.workspaceId,
-            evidenceEpisodeIds: evidenceIds,
+            evidenceEpisodeIds: target.evidenceEpisodeIds,
             status: de.status ?? 'active',
           });
           if (contentEntry) previousEntry = contentEntry;
@@ -1975,6 +2003,8 @@ export function createInboxPolicyProposalService(
             currentSettings: cfg,
             isWorkspaceVisible: deps.isWorkspaceVisible,
             targetPolicy: live,
+            retainedPolicy: prev,
+            requireEffectiveActions: false,
           });
         }
       }

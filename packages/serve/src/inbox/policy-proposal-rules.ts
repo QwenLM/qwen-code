@@ -220,6 +220,11 @@ export interface AssertDraftPolicyNoEscalationInput {
   currentSettings: InboxAgentSettings;
   isWorkspaceVisible: (workspaceId: string) => boolean;
   targetPolicy?: InboxAgentPolicy;
+  retainedPolicy?: Pick<
+    InboxAgentPolicy,
+    'allowedActions' | 'allowedPlaybooks'
+  >;
+  requireEffectiveActions?: boolean;
 }
 function deny(cond: boolean, msg: string): void {
   if (cond) throw new InboxProposalError(403, msg);
@@ -234,6 +239,8 @@ export function assertDraftPolicyNoEscalation(
     currentSettings: cur,
     isWorkspaceVisible,
     targetPolicy: t,
+    retainedPolicy,
+    requireEffectiveActions = true,
   } = input;
   deny(
     !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
@@ -248,6 +255,10 @@ export function assertDraftPolicyNoEscalation(
     'Draft policy workspaceIds must strictly match the proposal workspace',
   );
   deny(
+    d.enabled && d.mode !== 'off' && d.allowedActions.length === 0,
+    'Enabled policy must allow at least one action',
+  );
+  deny(
     modeRank(d.mode) > modeRank(cur.mode),
     'Draft policy mode exceeds global mode',
   );
@@ -256,15 +267,28 @@ export function assertDraftPolicyNoEscalation(
     'Draft policy cannot escalate mode above assist without prior automatic grant',
   );
   if (kind !== 'tighten_policy') {
+    const retained =
+      kind === 'create_policy' ? undefined : (retainedPolicy ?? t);
+    const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
     for (const a of d.allowedActions) {
+      const currentlySupported =
+        a === 'archive_session'
+          ? cur.session.archive === 'on_completion'
+          : isActionSupported(a, cur, d.allowedPlaybooks);
       deny(
-        !isActionSupported(a, cur, d.allowedPlaybooks),
+        !currentlySupported &&
+          !(
+            a === 'dispatch_playbook' &&
+            d.allowedPlaybooks.some(
+              (pb) => ALLOWED_PLAYBOOKS.has(pb) || retainedPlaybooks.has(pb),
+            )
+          ),
         `Draft policy action is not permitted: ${a}`,
       );
     }
     for (const pb of d.allowedPlaybooks) {
       deny(
-        !ALLOWED_PLAYBOOKS.has(pb),
+        !ALLOWED_PLAYBOOKS.has(pb) && !retainedPlaybooks.has(pb),
         `Draft policy playbook is not permitted: ${pb}`,
       );
     }
@@ -310,6 +334,7 @@ export function assertDraftPolicyNoEscalation(
     'Draft policy violates Inbox Agent settings constraints',
   );
   if (
+    requireEffectiveActions &&
     (kind === 'create_policy' || kind === 'update_policy') &&
     !candidatePolicyActionsAreEffective(kind, cur, ws, d, t)
   ) {

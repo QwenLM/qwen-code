@@ -52,6 +52,7 @@ import {
   SUPPORTED_PROPOSAL_PLAYBOOKS,
   assertDraftPolicyNoEscalation,
   inboxAgentPolicySchema,
+  resolveExperienceProposalTarget,
   sanitizeProposalText,
   type InboxPolicyProposal,
   type InboxPolicyProposalService,
@@ -186,7 +187,10 @@ export interface InboxManageAgentDeps {
   settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'>;
   caseStore: Pick<InboxCaseStore, 'list'>;
   episodeStore: Pick<InboxEpisodeStore, 'list'>;
-  experienceStore: Pick<InboxExperienceStore, 'list' | 'get' | 'upsert'>;
+  experienceStore: Pick<
+    InboxExperienceStore,
+    'list' | 'listForWorkspace' | 'get' | 'upsert'
+  >;
   proposalService: Pick<
     InboxPolicyProposalService,
     'list' | 'get' | 'decide' | 'rollback'
@@ -244,6 +248,10 @@ type StoredPlan =
       operation: 'apply_proposal';
       targetProposalId: string;
       editedPolicy?: InboxAgentPolicy;
+      experienceMatch?: {
+        action: 'create' | 'update' | 'noop';
+        entry?: InboxExperienceEntry;
+      };
       affectedWorkspaces: string[];
     }
   | {
@@ -279,6 +287,7 @@ interface VisibleContext {
   visibleCaseIds: Set<string>;
   visibleEpisodeIds: Set<string>;
   visiblePolicyIds: Set<string>;
+  visibleExperienceIds: Set<string>;
 }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -291,6 +300,21 @@ const sameSet = (a: readonly string[], b: readonly string[]) => {
   const sb = uniqSorted(b);
   return sa.length === sb.length && sa.every((v, i) => v === sb[i]);
 };
+const sameOptionalSet = (
+  a?: readonly string[],
+  b?: readonly string[],
+): boolean => (a === undefined || b === undefined ? a === b : sameSet(a, b));
+const samePolicyState = (a: InboxAgentPolicy, b: InboxAgentPolicy): boolean =>
+  a.id === b.id &&
+  a.name === b.name &&
+  a.enabled === b.enabled &&
+  a.mode === b.mode &&
+  a.instructions === b.instructions &&
+  sameSet(a.workspaceIds, b.workspaceIds) &&
+  sameSet(a.eventKinds, b.eventKinds) &&
+  sameOptionalSet(a.prSignals, b.prSignals) &&
+  sameSet(a.allowedActions, b.allowedActions) &&
+  sameSet(a.allowedPlaybooks, b.allowedPlaybooks);
 const hashScope = (ws: readonly string[]) =>
   createHash('sha256').update(JSON.stringify(ws)).digest('hex');
 
@@ -401,6 +425,7 @@ function precheckPolicy(
   cur: InboxAgentSettings,
   authSet: ReadonlySet<string>,
   reqWs?: string,
+  retained?: InboxAgentPolicy,
 ): void {
   bad(isObj(raw), 'Invalid policy payload');
   if (Array.isArray(raw['workspaceIds'])) {
@@ -416,13 +441,26 @@ function precheckPolicy(
   if (Array.isArray(raw['allowedActions'])) {
     for (const a of raw['allowedActions']) {
       bad(typeof a === 'string', 'Invalid policy allowedActions');
-      deny(isActionSupported(a, cur), 'Policy action is not permitted');
+      const currentlySupported =
+        a === 'archive_session'
+          ? cur.session.archive === 'on_completion'
+          : isActionSupported(a, cur);
+      deny(
+        currentlySupported ||
+          (a === 'dispatch_playbook' &&
+            retained?.allowedActions.some((item) => item === a)),
+        'Policy action is not permitted',
+      );
     }
   }
   if (Array.isArray(raw['allowedPlaybooks'])) {
     for (const pb of raw['allowedPlaybooks']) {
       bad(typeof pb === 'string', 'Invalid policy allowedPlaybooks');
-      deny(ALLOWED_PLAYBOOKS.has(pb), 'Policy playbook is not permitted');
+      deny(
+        ALLOWED_PLAYBOOKS.has(pb) ||
+          retained?.allowedPlaybooks.some((item) => item === pb),
+        'Policy playbook is not permitted',
+      );
     }
   }
   const m = inboxAgentModeSchema.safeParse(raw['mode']);
@@ -551,6 +589,8 @@ function validateRollback(
         currentSettings: cur,
         isWorkspaceVisible: isVisible,
         targetPolicy: live,
+        retainedPolicy: prev,
+        requireEffectiveActions: false,
       });
     } catch (error) {
       mapDownstreamError(error);
@@ -930,6 +970,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     const wsFilter = reqWs !== undefined ? { workspaceId: reqWs } : {};
     let recentCases: InboxCase[];
     let experiences: InboxExperienceEntry[];
+    let visibleExperienceIds = new Set<string>();
     let proposals: InboxPolicyProposal[];
     const recentEpisodes: InboxEpisode[] = [];
     try {
@@ -964,10 +1005,11 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           }).items,
         );
       }
-      experiences = deps.experienceStore
+      const scopedExperiences = deps.experienceStore
         .list(wsFilter)
-        .filter((e) => scopedSet.has(e.workspaceId))
-        .slice(0, MAX_CTX_EXPERIENCES);
+        .filter((e) => scopedSet.has(e.workspaceId));
+      experiences = scopedExperiences.slice(0, MAX_CTX_EXPERIENCES);
+      visibleExperienceIds = new Set(scopedExperiences.map((e) => e.id));
       proposals = deps.proposalService
         .list(wsFilter, 'preview')
         .items.filter(
@@ -994,6 +1036,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       visibleCaseIds: new Set(recentCases.map((c) => c.id)),
       visibleEpisodeIds: new Set(boundedEps.map((ep) => ep.id)),
       visiblePolicyIds: new Set(visiblePolicies.map((p) => p.id)),
+      visibleExperienceIds,
     };
   }
 
@@ -1288,8 +1331,13 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           403,
           'upsert_policy may only provide a policy object',
         );
-        precheckPolicy(rawPayload['policy'], cur, authSet, reqWs);
-        const parsed = inboxAgentPolicySchema.safeParse(rawPayload['policy']);
+        const rawPolicy = rawPayload['policy'];
+        const existingPreview =
+          isObj(rawPolicy) && typeof rawPolicy['id'] === 'string'
+            ? cur.policies.find((p) => p.id === rawPolicy['id'])
+            : undefined;
+        precheckPolicy(rawPolicy, cur, authSet, reqWs, existingPreview);
+        const parsed = inboxAgentPolicySchema.safeParse(rawPolicy);
         bad(parsed.success, 'Invalid policy in upsert_policy');
         const nextPolicy = parsed.data;
         const existing = cur.policies.find((p) => p.id === nextPolicy.id);
@@ -1297,7 +1345,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           bad(opaqueId.safeParse(nextPolicy.id).success, 'Invalid policy id');
         }
         bad(
-          !isDeepStrictEqual(existing, nextPolicy),
+          !existing || !samePolicyState(existing, nextPolicy),
           'Policy already matches the proposed state',
         );
         validatePolicyNoEscalation(
@@ -1493,27 +1541,44 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
                 status: de.status ?? 'active',
               })
             : undefined;
+          const match = de
+            ? resolveExperienceProposalTarget(
+                deps.experienceStore.listForWorkspace(targetProp.workspaceId),
+                de,
+                targetProp.workspaceId,
+                targetProp.evidenceEpisodeIds,
+              )
+            : undefined;
           unavail(expParsed?.success);
-          diffPreview = formatExperienceDiff(
-            undefined,
-            expParsed.data,
-            `proposal ${targetProp.id}`,
-          );
+          unavail(match);
+          diffPreview =
+            match.action === 'noop'
+              ? previewLines([
+                  `= experience ${match.entry.id} (${match.entry.workspaceId}) (proposal ${targetProp.id}; no write)`,
+                  `  title: ${sanitizeProposalText(match.entry.title, 512)}`,
+                  `  status: ${match.entry.status}`,
+                  `  evidence: ${match.entry.evidenceEpisodeIds.join(', ')}`,
+                ])
+              : formatExperienceDiff(
+                  match.action === 'update' ? match.entry : undefined,
+                  expParsed.data,
+                  `proposal ${targetProp.id}`,
+                );
           plan = {
             operation: 'apply_proposal',
             targetProposalId: targetProp.id,
+            experienceMatch: {
+              action: match.action,
+              ...(match.action !== 'create'
+                ? { entry: structuredClone(match.entry) }
+                : {}),
+            },
             affectedWorkspaces: [targetProp.workspaceId],
           };
           break;
         }
         let editedPolicy: InboxAgentPolicy | undefined;
         if (rawPayload['editedPolicy'] !== undefined) {
-          precheckPolicy(
-            rawPayload['editedPolicy'],
-            cur,
-            authSet,
-            targetProp.workspaceId,
-          );
           const patchRes = editedPolicyPatchSchema.safeParse(
             rawPayload['editedPolicy'],
           );
@@ -1533,6 +1598,13 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           }
           const editedRes = inboxAgentPolicySchema.safeParse(merged);
           bad(editedRes.success, 'Invalid editedPolicy');
+          precheckPolicy(
+            editedRes.data,
+            cur,
+            authSet,
+            targetProp.workspaceId,
+            draft,
+          );
           editedPolicy = editedRes.data;
         }
         const candidatePolicy = editedPolicy ?? targetProp.draftPolicy;
@@ -1543,7 +1615,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           cur,
         );
         bad(
-          !targetPolicy || !isDeepStrictEqual(targetPolicy, candidatePolicy),
+          !targetPolicy || !samePolicyState(targetPolicy, candidatePolicy),
           'Policy already matches the proposed state',
         );
         const candidate = replacePolicies(
@@ -1770,7 +1842,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           commitView,
           workspaceId,
           nowAfter,
-          new Set(initialCtx.experiences.map((e) => e.id)),
+          initialCtx.visibleExperienceIds,
         );
         storePending(record);
         saveHistory(
@@ -1984,6 +2056,27 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               assertProposalEvidence(targetProp, episodeCache);
             } else {
               assertProposalEvidence(targetProp, episodeCache);
+              const de = targetProp.draftExperience;
+              const expectedMatch = plan.experienceMatch;
+              unavail(de);
+              unavail(expectedMatch);
+              const currentMatch = resolveExperienceProposalTarget(
+                deps.experienceStore.listForWorkspace(targetProp.workspaceId),
+                de,
+                targetProp.workspaceId,
+                targetProp.evidenceEpisodeIds,
+              );
+              conflict(
+                expectedMatch.action === currentMatch.action,
+                'Experience target changed; review and confirm again',
+              );
+              if (currentMatch.action !== 'create') {
+                conflict(
+                  expectedMatch.entry !== undefined &&
+                    isDeepStrictEqual(expectedMatch.entry, currentMatch.entry),
+                  'Experience target changed; review and confirm again',
+                );
+              }
               const experienceReplayId = targetProp.replaySummary.id;
               unavail(experienceReplayId);
               expectedReplayId = experienceReplayId;
