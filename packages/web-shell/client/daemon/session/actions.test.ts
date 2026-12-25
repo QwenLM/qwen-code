@@ -8809,6 +8809,27 @@ function commandInfo(name: string, source?: string, altNames?: string[]) {
   };
 }
 
+it('coalesces source reads only for the same view and event cursor', async () => {
+  const listSources = vi.fn(async () => ({ revision: 1, sources: [] }));
+  const session = {
+    ...createMockSession('parent'),
+    lastEventId: 1,
+    listSources,
+  };
+  const { actions } = createActionsHarness({ session });
+  const legacy = actions.listSources();
+  const first = actions.listSources({ includeSessions: true });
+  const duplicate = actions.listSources({ includeSessions: true });
+  session.lastEventId++;
+  const fresh = actions.listSources({ includeSessions: true });
+  await Promise.all([legacy, first, duplicate, fresh]);
+  expect(listSources.mock.calls).toEqual([
+    [],
+    [{ includeSessions: true }],
+    [{ includeSessions: true }],
+  ]);
+});
+
 describe('accepted attachment sources', () => {
   const file = {
     name: 'original.txt',

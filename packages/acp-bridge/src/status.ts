@@ -1143,6 +1143,8 @@ export interface ServeSessionTasksStatus {
   sessionId: string;
   now: number;
   videoTasks?: VideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   tasks: ServeSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: ServeSessionScheduledTaskStatus[];

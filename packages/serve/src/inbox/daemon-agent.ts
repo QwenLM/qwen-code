@@ -12,10 +12,12 @@ import {
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
 import { registerInboxAgentPreviewRoutes } from '../routes/inbox-agent-preview.js';
 import { registerInboxAgentSettingsRoutes } from '../routes/inbox-agent-settings.js';
+import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
   startInboxAgentRunner,
@@ -41,6 +43,11 @@ import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
+import {
+  createInboxRestrictedRuntime,
+  type InboxRestrictedRuntime,
+  type InboxRestrictedRuntimeDeps,
+} from './restricted-runtime.js';
 import { createInboxRestrictedTurns } from './restricted-turn.js';
 
 type Receipt = Parameters<InboxExecutionDeps['result']>[1];
@@ -73,6 +80,16 @@ interface DaemonAgentDeps
   inbox: InboxRunnerOptions['inbox'] & Pick<DaemonInbox, 'prBinding'>;
   auditFilePath: string;
   isClosing(): boolean;
+  requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+  userSettings?: () => Settings;
+  restrictedRuntimeOptions?: Pick<
+    InboxRestrictedRuntimeDeps,
+    | 'maxConcurrentThreads'
+    | 'idleTimeoutMs'
+    | 'findCliEntryPath'
+    | 'isAotMode'
+    | 'connect'
+  >;
   adapters?: InboxAgentAdapters;
   boot?: {
     settings: InboxAgentSettings;
@@ -114,9 +131,18 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           trusted(rt.workspaceId) &&
           registry.getByWorkspaceId(rt.workspaceId) === rt,
       );
-  const models = () => (boot ? [...boot.routes] : inboxRoutes(deps.config()));
+  const routesFor = (config: InboxModelConfig) =>
+    boot ? [...boot.routes] : inboxRoutes(config);
+  const models = () => routesFor(deps.config());
+  let restrictedRuntime: InboxRestrictedRuntime | undefined;
+  const reconcileRestrictedAuthorization = () => {
+    const runtime = restrictedRuntime;
+    if (!runtime) return;
+    void runtime.reconcileAuthorization().catch(() => undefined);
+  };
   const service = createInboxAgentSettingsService(() => {
-    const routes = models();
+    const config = boot ? undefined : deps.config();
+    const routes = config ? routesFor(config) : [...boot!.routes];
     const active = workspaces();
     return {
       workspaceIds: active.map((r) => r.workspaceId),
@@ -126,6 +152,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           JSON.stringify([
             routes,
             active.map((r) => [r.workspaceId, r.generationGuard?.id]),
+            config?.restrictedModelFingerprint ??
+              (boot ? 'none' : restrictedRuntime?.modelFingerprint()) ??
+              'none',
           ]),
         )
         .digest('hex'),
@@ -139,6 +168,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       current: service.current,
       update(input) {
         const view = service.update(input);
+        reconcileRestrictedAuthorization();
         if (runner) wake();
         return view;
       },
@@ -213,19 +243,35 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let retainRetry:
+    | ((correlationKey: string, sessionId?: string) => void)
+    | undefined;
   if (!deps.adapters) {
-    const { completedTurn } = createInboxRestrictedTurns(
-      registry,
-      dirname(auditFilePath),
-    );
+    const stateDir = dirname(auditFilePath);
+    const turns = createInboxRestrictedTurns(registry, stateDir);
     const evidence = createInboxPrEvidence({
       registry,
       inbox,
       store,
       service,
-      completedTurn,
+      completedTurn: turns.completedTurn,
     });
     invalidate = evidence.invalidate;
+    restrictedRuntime = createInboxRestrictedRuntime({
+      registry,
+      stateDir,
+      requestedSessionIdAdmission: deps.requestedSessionIdAdmission,
+      readAgentSettings: readUserInboxAgentSettings,
+      readUserSettings: deps.userSettings ?? (() => ({})),
+      readEnv: () => deps.config().env,
+      isClosing: closing,
+      turns,
+      ...deps.restrictedRuntimeOptions,
+    });
+    retainRetry = (correlationKey, sessionId) => {
+      if (sessionId) restrictedRuntime?.retainLiveSession(sessionId);
+      evidence.clearCooldown(correlationKey);
+    };
     adapters = {
       resolvePr: evidence.source,
       preview: evidence.fact,
@@ -235,11 +281,26 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       refresh: evidence.refresh,
       restricted: createInboxRestrictedAdmission({
         registry,
-        stateDir: dirname(auditFilePath),
+        stateDir,
+        supportsCreate: restrictedRuntime.canCreate,
+        createThread: restrictedRuntime.createThread,
+        supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly,
+        dispatchReadOnly: restrictedRuntime.runReadOnlyTurn,
+        lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn,
+        lookupReadOnlyFailure: restrictedRuntime.lookupReadOnlyFailure,
       }),
     };
   }
-  registerInboxAgentCaseRoutes(app, { ...gates, store, onDecision: wake });
+  registerInboxAgentCaseRoutes(app, {
+    ...gates,
+    store,
+    onDecision(decision) {
+      if (decision?.choice === 'retry') {
+        retainRetry?.(decision.correlationKey, decision.sessionId);
+      }
+      wake();
+    },
+  });
   const execution = createInboxCaseExecution({
     registry,
     executor,
@@ -284,7 +345,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   let pending: Promise<void> | undefined;
   let dirty = false;
   async function reconcile() {
+    const authorization = restrictedRuntime?.reconcileAuthorization();
     const { mode, revision } = execution.settings();
+    if (authorization) await authorization.catch(() => undefined);
     if (mode === 'off' || closing()) return;
     const cases = new Map(
       [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),
@@ -293,21 +356,34 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       if (closing() || service.current().revision !== revision) return;
       try {
         if (c.state === 'dispatching' || c.state === 'analyzing') {
-          if (!runner?.active(c.id, c.workspaceId))
+          if (!runner?.active(c.id, c.workspaceId)) {
             store.recoverInterrupted(c.id);
+            dirty = true;
+          }
           continue;
         }
         if (store.get(c.id).case.revision !== c.revision) continue;
         const last = store.journal(c.id).intents.at(-1);
         const scheduling = c.state === 'pending' || c.state === 'ready';
-        if (last && (!last.receipt || last.action === 'archive_session')) {
+        if (
+          last &&
+          ((!last.receipt && !last.failure) ||
+            last.action === 'archive_session')
+        ) {
           await execution.reconcile(c.id);
+          if (closing() || service.current().revision !== revision) continue;
+          let after;
+          try {
+            after = store.get(c.id).case;
+          } catch {
+            continue;
+          }
+          if (after.revision !== c.revision && after.state === 'running')
+            dirty = true;
           if (
             !scheduling ||
-            !last.receipt ||
-            closing() ||
-            service.current().revision !== revision ||
-            store.get(c.id).case.revision !== c.revision
+            (!last.receipt && !last.failure) ||
+            after.revision !== c.revision
           )
             continue;
         }
@@ -321,8 +397,19 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (
           adapters.refresh &&
           (await adapters.refresh(c, last?.receipt, shutdown.signal)) !== true
-        )
+        ) {
+          if (
+            c.state === 'pending' &&
+            !closing() &&
+            service.current().revision === revision &&
+            store.get(c.id).case.revision === c.revision &&
+            store.journal(c.id).failureReviewHead
+          ) {
+            store.hold(c.id, c.revision, 'dispatch_failed');
+            dirty = true;
+          }
           continue;
+        }
         if (closing() || service.current().revision !== revision) return;
         if (store.get(c.id).case.revision !== c.revision) continue;
         if (scheduling) {
@@ -340,7 +427,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     runner?.refresh();
   }
   function wake() {
-    if (closing()) return;
+    if (closing()) {
+      void restrictedRuntime?.closeAll();
+      return;
+    }
     failure = undefined;
     runner?.refresh();
     if (pending) {
@@ -365,12 +455,15 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     settings() {
       try {
         const settings = execution.settings();
-        if (settings.revision !== evidenceRevision || settings.mode === 'off')
+        if (settings.revision !== evidenceRevision || settings.mode === 'off') {
           invalidate?.();
+          reconcileRestrictedAuthorization();
+        }
         evidenceRevision = settings.revision;
         return settings;
       } catch (error) {
         invalidate?.();
+        reconcileRestrictedAuthorization();
         throw error;
       }
     },
@@ -420,6 +513,15 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         revision,
         AbortSignal.any([signal, AbortSignal.timeout(60000)]),
       ),
+    execute: async (row, revision, signal, budget) => {
+      await execution.execute(row, revision, signal, budget);
+      if (closing()) return;
+      try {
+        if (store.get(row.key).case.state === 'running') wake();
+      } catch {
+        // Case may no longer be visible after authorization or workspace changes.
+      }
+    },
   });
   wake();
   const timer = setInterval(wake, 5000).unref();
@@ -427,8 +529,13 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     async stop() {
       clearInterval(timer);
       shutdown.abort();
+      restrictedRuntime?.seal();
       invalidate?.();
-      await Promise.all([pending, runner?.stop()]);
+      await Promise.all([
+        pending,
+        runner?.stop(),
+        restrictedRuntime?.closeAll(),
+      ]);
       runner = undefined;
     },
   };

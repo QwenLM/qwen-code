@@ -135,6 +135,10 @@ import {
 } from '../utils/composerTag';
 import { isSafeImageSrc } from './messages/Markdown';
 import { ModeIcon } from './ModeIcon';
+import {
+  ApprovalModeContent,
+  ApprovalModeMeasurements,
+} from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
@@ -177,7 +181,10 @@ import {
   type SessionGitIntent,
 } from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
-import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
+import {
+  type CollapsedComposerVoiceBridge,
+  useCollapsedDictation,
+} from './composer/CollapsedComposerBar';
 import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
@@ -2233,7 +2240,20 @@ export const ChatEditor = memo(
     // Assigned below once insertVoiceText exists; useComposerCore awaits it
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
+    const preparedInsertRef = useRef<((text: string) => void) | null>(null);
+    const workflowSignature = [
+      workflowMode?.requested,
+      workflowMode?.effective,
+      workflowMode?.available,
+      workflowModePending,
+      modeControlsDisabled,
+      planControlsDisabled,
+    ].join(':');
     const core = useComposerCore({
+      preparedInsertRef,
+      planMode,
+      workflowSignature,
+      collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive
@@ -2371,7 +2391,11 @@ export const ChatEditor = memo(
     }
     const draftImagePreviewId = useId();
     const getComposerText = core.getText;
-    const insertComposerText = core.insertText;
+    const { insertText } = core;
+    const insertComposerText = useCallback(
+      (text: string) => (preparedInsertRef.current ?? insertText)(text),
+      [insertText],
+    );
     const ingestFiles = core.ingestFiles;
     const insertUploadReference = useCallback(
       (path: string) => {
@@ -2927,6 +2951,7 @@ export const ChatEditor = memo(
       workspace: false,
       gitBranchDetails: false,
       gitBranch: false,
+      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -3819,6 +3844,9 @@ export const ChatEditor = memo(
                 },
               ]
             : []),
+          ...(showModeAction
+            ? [{ id: 'mode', expansionWidth: expansionWidth('mode') }]
+            : []),
           ...(showPlanToolbarControl
             ? [{ id: 'plan', expansionWidth: expansionWidth('plan') }]
             : []),
@@ -3887,6 +3915,7 @@ export const ChatEditor = memo(
           workspace: itemVisibility.workspace ?? false,
           gitBranchDetails: itemVisibility.gitBranchDetails ?? false,
           gitBranch: itemVisibility.gitBranch ?? false,
+          mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
           model: itemVisibility.model ?? false,
@@ -3958,6 +3987,7 @@ export const ChatEditor = memo(
       isSimple,
       isMobile,
       showMobileControlsRow,
+      modeLabel,
       planLabel,
       normalizedModelChipLabel,
       sessionName,
@@ -4133,11 +4163,14 @@ export const ChatEditor = memo(
         />
       );
 
+    const showModeLabel = !showMobileControlsRow && toolbarLabelVisibility.mode;
     const sessionControls = (
       <>
         {showModeAction && (
           <div
-            className={`${styles.dropdownWrapper} ${styles.dropdownWrapperCompact}`}
+            className={`${styles.dropdownWrapper} ${
+              showModeLabel ? '' : styles.dropdownWrapperCompact
+            }`}
             onFocus={(event) => {
               modeControlHadFocusRef.current = true;
               if (event.target instanceof HTMLElement) {
@@ -4171,7 +4204,9 @@ export const ChatEditor = memo(
               tooltip={modeLabel}
               trigger={
                 <button
-                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact} ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
+                    showModeLabel ? '' : styles.toolBtnCompact
+                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
                   {...touchDownGuard}
                   disabled={modeControlGone}
@@ -4184,9 +4219,10 @@ export const ChatEditor = memo(
                   aria-label={t('status.mode')}
                   aria-description={modeLabel}
                 >
-                  <span className={styles.toolBtnModeIcon}>
-                    <ModeIcon mode={currentMode} />
-                  </span>
+                  <ApprovalModeContent
+                    mode={currentMode}
+                    label={showModeLabel ? modeLabel : undefined}
+                  />
                 </button>
               }
             />
@@ -4673,6 +4709,12 @@ export const ChatEditor = memo(
         {sessionControls}
       </div>
     );
+    const dictation = useCollapsedDictation(
+      core,
+      voiceBridge,
+      collapsedVoice,
+      currentMode === 'default' && !planMode && !workflowMode?.requested,
+    );
     const primaryInput = (
       <>
         <div
@@ -4825,14 +4867,11 @@ export const ChatEditor = memo(
                   voiceTarget={voiceTarget}
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
+                  composerScopeKey={composerScopeKey}
                   sessionKey={sessionId}
-                  onCollapsedVoiceSend={core.submitText}
-                  onCollapsedVoiceSendTranscript={
-                    voiceBridge.onSendCollapsedVoiceTranscript
-                  }
+                  {...dictation}
                   submitBlocked={core.submitBlocked}
                   submitLoading={submitLoading}
-                  onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
             {showMobileStopButton && (
@@ -5758,6 +5797,12 @@ export const ChatEditor = memo(
                   {renderGitBranchMeasure(false, false, 'gitBranch:label')}
                   {renderGitBranchMeasure(false, true, 'gitBranch:expanded')}
                 </>
+              )}
+              {showModeAction && (
+                <ApprovalModeMeasurements
+                  mode={currentMode}
+                  label={modeLabel}
+                />
               )}
               {showPlanChip && (
                 <>

@@ -9,6 +9,8 @@ import type { WebShellLanguage } from '../../i18n-language';
 export const chartMessages = {
   en: {
     chart: 'Chart',
+    openPanel: 'Open in side panel',
+    panel: 'Table analysis',
     select: 'Select a point to inspect its source row.',
     details: 'Source row',
     add: 'Add point to draft',
@@ -33,6 +35,8 @@ export const chartMessages = {
   },
   'zh-CN': {
     chart: '图表',
+    openPanel: '在侧栏打开',
+    panel: '表格分析',
     select: '选择数据点，查看对应源行。',
     details: '源行详情',
     add: '将数据点加入草稿',
@@ -57,6 +61,8 @@ export const chartMessages = {
   },
   'zh-TW': {
     chart: '圖表',
+    openPanel: '在側欄開啟',
+    panel: '表格分析',
     select: '選取資料點以查看來源列。',
     details: '來源列詳情',
     add: '將資料點加入草稿',
@@ -81,6 +87,8 @@ export const chartMessages = {
   },
   ru: {
     chart: 'Диаграмма',
+    openPanel: 'Открыть сбоку',
+    panel: 'Анализ таблицы',
     select: 'Выберите точку, чтобы увидеть исходную строку.',
     details: 'Исходная строка',
     add: 'Добавить точку в черновик',
@@ -105,6 +113,8 @@ export const chartMessages = {
   },
   ar: {
     chart: 'رسم بياني',
+    openPanel: 'فتح في اللوحة الجانبية',
+    panel: 'تحليل الجدول',
     select: 'اختر نقطة لعرض صف المصدر.',
     details: 'تفاصيل صف المصدر',
     add: 'إضافة النقطة إلى المسودة',
@@ -129,6 +139,8 @@ export const chartMessages = {
   },
   ja: {
     chart: 'グラフ',
+    openPanel: 'サイドパネルで開く',
+    panel: 'テーブル分析',
     select: 'データ点を選択して元の行を確認します。',
     details: '元の行の詳細',
     add: 'データ点を下書きに追加',

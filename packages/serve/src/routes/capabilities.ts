@@ -50,6 +50,10 @@ interface RegisterCapabilitiesRoutesDeps {
   boundWorkspace: string;
   workspaceRegistry: WorkspaceRegistry;
   permissionPolicy: AcpSessionBridge['permissionPolicy'];
+  codexDiagnostics?: (
+    req: import('express').Request,
+    runtime: WorkspaceRuntime,
+  ) => boolean;
   maxSessionsPerWorkspace: ServeOptions['maxSessions'];
   maxRegisteredWorkspaces: number;
   maxChannelControlWorkspaces?: number;
@@ -142,6 +146,8 @@ export function registerCapabilitiesRoutes(
         entry,
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
+        codexDiagnostics:
+          activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
         workspaceGeneration: activeRuntime?.generationGuard?.id,
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
@@ -194,6 +200,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.codexDiagnostics,
         snapshot.workspaceGeneration ?? null,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
@@ -217,6 +224,7 @@ export function registerCapabilitiesRoutes(
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,
+        sessionCloseRequireIdle: true,
         modelServices: [],
         // Surface the primary workspace so clients can omit `cwd` on
         // `POST /session`; multi-workspace clients use `workspaces[]`.
@@ -290,6 +298,7 @@ export function registerCapabilitiesRoutes(
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
+          ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),
