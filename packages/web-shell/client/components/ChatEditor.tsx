@@ -177,7 +177,10 @@ import {
   type SessionGitIntent,
 } from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
-import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
+import {
+  type CollapsedComposerVoiceBridge,
+  useCollapsedDictation,
+} from './composer/CollapsedComposerBar';
 import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
@@ -2233,7 +2236,20 @@ export const ChatEditor = memo(
     // Assigned below once insertVoiceText exists; useComposerCore awaits it
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
+    const preparedInsertRef = useRef<((text: string) => void) | null>(null);
+    const workflowSignature = [
+      workflowMode?.requested,
+      workflowMode?.effective,
+      workflowMode?.available,
+      workflowModePending,
+      modeControlsDisabled,
+      planControlsDisabled,
+    ].join(':');
     const core = useComposerCore({
+      preparedInsertRef,
+      planMode,
+      workflowSignature,
+      collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive
@@ -2371,7 +2387,11 @@ export const ChatEditor = memo(
     }
     const draftImagePreviewId = useId();
     const getComposerText = core.getText;
-    const insertComposerText = core.insertText;
+    const { insertText } = core;
+    const insertComposerText = useCallback(
+      (text: string) => (preparedInsertRef.current ?? insertText)(text),
+      [insertText],
+    );
     const ingestFiles = core.ingestFiles;
     const insertUploadReference = useCallback(
       (path: string) => {
@@ -4673,6 +4693,12 @@ export const ChatEditor = memo(
         {sessionControls}
       </div>
     );
+    const dictation = useCollapsedDictation(
+      core,
+      voiceBridge,
+      collapsedVoice,
+      currentMode === 'default' && !planMode && !workflowMode?.requested,
+    );
     const primaryInput = (
       <>
         <div
@@ -4825,14 +4851,11 @@ export const ChatEditor = memo(
                   voiceTarget={voiceTarget}
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
+                  composerScopeKey={composerScopeKey}
                   sessionKey={sessionId}
-                  onCollapsedVoiceSend={core.submitText}
-                  onCollapsedVoiceSendTranscript={
-                    voiceBridge.onSendCollapsedVoiceTranscript
-                  }
+                  {...dictation}
                   submitBlocked={core.submitBlocked}
                   submitLoading={submitLoading}
-                  onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
             {showMobileStopButton && (
