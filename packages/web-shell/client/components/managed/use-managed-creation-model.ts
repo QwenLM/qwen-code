@@ -42,12 +42,17 @@ export function useManagedCreationModel(
   const [explicit, select] = useState<string>();
   const [state, setState] = useState<LoadState>();
   const [retryCount, setRetryCount] = useState(0);
-  const supportedRef = useRef<NonNullable<typeof preferences>>();
-  const knownRef = useRef<{
-    preferences: NonNullable<typeof preferences>;
-    byWorkspace: Map<string, ManagedModelPreferencesSnapshot>;
-    last?: ManagedModelPreferencesSnapshot;
-  }>();
+  const supportedRef = useRef<NonNullable<typeof preferences> | undefined>(
+    undefined,
+  );
+  const knownRef = useRef<
+    | {
+        preferences: NonNullable<typeof preferences>;
+        byWorkspace: Map<string, ManagedModelPreferencesSnapshot>;
+        last?: ManagedModelPreferencesSnapshot;
+      }
+    | undefined
+  >(undefined);
   useEffect(() => {
     if (!preferences || !workspaceId) {
       setState(undefined);
