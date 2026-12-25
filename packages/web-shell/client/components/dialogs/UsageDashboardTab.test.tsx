@@ -347,14 +347,33 @@ describe('UsageDashboardTab', () => {
       render();
       expect(field()).toBeNull();
     };
-    const retry = () => {
+    const retry = (result: unknown = dashboard) => {
       click('Try again');
-      mockState = { dashboard, loading: false, error: null, reload };
+      mockState = { dashboard: result, loading: false, error: null, reload };
       render();
     };
     render();
     click('Estimates');
     click('Custom analysis');
+    const recentDaily = [
+      { date: '2026-12-22', tokens: 1, sessions: 1 },
+      { date: '2026-12-23', tokens: 1, sessions: 1 },
+    ];
+    const today = { ...dashboard, recentDaily };
+    mockState.dashboard = today;
+    render();
+    click('Yesterday');
+    const yesterday = { ...today, date: '2026-12-22' };
+    mockState.dashboard = yesterday;
+    render();
+    fireEvent.change(field()!, { target: { value: 'yesterday draft' } });
+    fail();
+    retry(yesterday);
+    expect(field()?.value).toBe('yesterday draft');
+    click('Today');
+    mockState.dashboard = today;
+    render();
+    expect(field()?.value).toBe('');
     fireEvent.change(field()!, { target: { value: 'keep this' } });
     fail();
     retry();

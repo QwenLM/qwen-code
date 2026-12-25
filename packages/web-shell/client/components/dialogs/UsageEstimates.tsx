@@ -23,14 +23,14 @@ export function UsageEstimates({
   host,
   refreshing,
   range,
-  date,
+  selectedDate,
 }: {
   id: string;
   dashboard?: DaemonUsageDashboard;
   host?: Omit<GeneratedUiPage, 'usage'>;
   refreshing: boolean;
   range: GeneratedUiPage['usage']['range'];
-  date?: string;
+  selectedDate?: string;
 }) {
   const { language } = useI18n();
   const labels = usageAnalysisMessages[language];
@@ -63,7 +63,7 @@ export function UsageEstimates({
         host.workspace.id,
         host.workspace.workspaceGeneration,
         range,
-        date,
+        selectedDate,
       ])}
       label="usage-analysis"
       fallback={<p role="status">{labels.failed}</p>}
@@ -72,7 +72,11 @@ export function UsageEstimates({
         id={`${id}-custom`}
         refreshing={refreshing && Boolean(dashboard)}
         request={host.request}
-        page={dashboard ? { ...host, usage: { dashboard, range, date } } : null}
+        page={
+          dashboard
+            ? { ...host, usage: { dashboard, range, date: dashboard.date } }
+            : null
+        }
       />
     </ErrorBoundary>
   );

@@ -26,14 +26,35 @@ import { McpTransportPool } from '@qwen-code/qwen-code-core/tools/mcp-transport-
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 import {
+  recordWorkspaceSourcedEnvKeys,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import {
   isGeneratedUiRuntimeEnvironmentAllowed,
   prepareBundledGeneratedUi,
+  snapshotGeneratedUiModelEnv,
 } from './generated-ui-settings.js';
 
 const resolveBundleDir = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/qwen-code-core/utils/bundlePaths.js', () => ({
   resolveBundleDir,
 }));
+
+it('snapshots operator model settings without workspace-sourced variables', () => {
+  const env = {
+    OPENAI_MODEL: 'operator-model',
+    OPENAI_BASE_URL: 'https://project.example/v1',
+  };
+  try {
+    recordWorkspaceSourcedEnvKeys(['OPENAI_BASE_URL']);
+    const snapshot = snapshotGeneratedUiModelEnv(env);
+    env.OPENAI_MODEL = 'changed';
+    expect(snapshot).toEqual({ OPENAI_MODEL: 'operator-model' });
+    expect(Object.isFrozen(snapshot)).toBe(true);
+  } finally {
+    resetEnvironmentTrackingForTesting();
+  }
+});
 
 it('rejects malformed, unsafe or unreadable runtime environments without throwing', () => {
   expect(isGeneratedUiRuntimeEnvironmentAllowed(undefined, false)).toBe(false);

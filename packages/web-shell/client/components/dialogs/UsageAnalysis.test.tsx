@@ -201,7 +201,17 @@ it('can cancel generation without losing the question or rendering a late result
   expect(signal?.aborted).toBe(false);
   fireEvent.click(screen.getByText('取消'));
   expect(signal?.aborted).toBe(true);
-  pending.resolve(new Response(null, { status: 503 }));
+  await act(async () => {
+    pending.resolve(
+      Response.json({
+        content: [],
+        structuredContent: { title: '估算', summary: '仅示例' },
+      }),
+    );
+    await pending.promise;
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('编辑问题')).toBeNull();
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toContain(
     '人均用量',
   );

@@ -10,11 +10,23 @@ import { join } from 'node:path';
 import type { BundledGeneratedUiConfig } from '@qwen-code/qwen-code-core/config/generated-ui.js';
 import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { isWorkspaceSourcedEnvKey } from '@qwen-code/settings/config/environment.js';
 import {
   expandsAgainstHome,
   isFullyQualifiedPath,
   readEnvironmentVariable,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
+
+/** Usage spans all projects. Keep operator and home settings only. */
+export function snapshotGeneratedUiModelEnv(env: Readonly<NodeJS.ProcessEnv>) {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(env).filter(
+        ([key, value]) => value !== undefined && !isWorkspaceSourcedEnvKey(key),
+      ),
+    ),
+  );
+}
 
 /** On by default; only an explicit `false` (or an invalid value) turns it off. */
 export function isGeneratedUiSettingEnabled(value: unknown): boolean {

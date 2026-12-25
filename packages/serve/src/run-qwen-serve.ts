@@ -133,10 +133,8 @@ import {
   createServeFastPathGlobalScopesSnapshotReader,
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
-import {
-  isWorkspaceSourcedEnvKey,
-  recordWorkspaceSourcedEnvKeys,
-} from '@qwen-code/settings/config/environment.js';
+import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import { snapshotGeneratedUiModelEnv } from './support/config/generated-ui-settings.js';
 import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
 import {
   createRuntimeEnvironmentExclusions,
@@ -9100,14 +9098,7 @@ async function runQwenServeImpl(
       primaryRuntimeEnv,
       daemonEnv: daemonRuntimeBaseEnv,
       modelSelectionBaseEnv: getEnvironmentBeforeLoad() ?? daemonRuntimeBaseEnv,
-      generatedUiModelEnv: Object.freeze(
-        Object.fromEntries(
-          Object.entries(process.env).filter(
-            ([key, value]) =>
-              value !== undefined && !isWorkspaceSourcedEnvKey(key),
-          ),
-        ),
-      ),
+      generatedUiModelEnv: snapshotGeneratedUiModelEnv(process.env),
       runtimePlatform: deps.runtimePlatform,
       daemonLog,
       getChannelWorkerSnapshot,

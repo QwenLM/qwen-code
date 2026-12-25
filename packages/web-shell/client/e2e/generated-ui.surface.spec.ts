@@ -3,7 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { startGeneratedUiSandbox } from './utils/generatedUiSandbox';
+import {
+  installGeneratedUiPolicyStream,
+  revokeGeneratedUiPolicy,
+  startGeneratedUiSandbox,
+} from './utils/generatedUiSandbox';
 import { expect, test } from './utils/test';
 
 let sandbox: Awaited<ReturnType<typeof startGeneratedUiSandbox>>;
@@ -17,62 +21,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    const originalFetch = window.fetch.bind(window);
-    const encoder = new TextEncoder();
-    const controllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
-    (
-      window as Window & { __revokeGeneratedUiPolicy?: () => void }
-    ).__revokeGeneratedUiPolicy = () => {
-      for (const ctrl of controllers) {
-        try {
-          ctrl.enqueue(encoder.encode('event: revoked\ndata: {}\n\n'));
-          ctrl.close();
-        } catch {
-          // Stream already closed.
-        }
-      }
-      controllers.clear();
-    };
-    window.fetch = (input, init) => {
-      const url =
-        typeof input === 'string'
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      if (url.includes('/generated-ui/events')) {
-        const body = new ReadableStream<Uint8Array>({
-          start(ctrl) {
-            controllers.add(ctrl);
-            ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
-            init?.signal?.addEventListener(
-              'abort',
-              () => {
-                controllers.delete(ctrl);
-                try {
-                  ctrl.close();
-                } catch {
-                  // Stream already closed.
-                }
-              },
-              { once: true },
-            );
-          },
-          cancel() {
-            // Cleaned up via abort.
-          },
-        });
-        return Promise.resolve(
-          new Response(body, {
-            status: 200,
-            headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-          }),
-        );
-      }
-      return originalFetch(input, init);
-    };
-  });
+  await installGeneratedUiPolicyStream(page);
   await page.route(
     '**/workspaces/usage/generated-ui/runtime?workspaceGeneration=first',
     (route) =>
@@ -187,11 +136,7 @@ test('a model outage preserves the native page and the last live calculation wit
   await expect.poll(() => page.workers().length).toBe(0);
   await analyze.click();
   await expect(answer).toHaveText('100 requests/s');
-  await page.evaluate(() => {
-    (
-      window as Window & { __revokeGeneratedUiPolicy?: () => void }
-    ).__revokeGeneratedUiPolicy?.();
-  });
+  await revokeGeneratedUiPolicy(page);
   await expect(frame).toHaveCount(0);
   await expect.poll(() => page.workers().length).toBe(0);
   await analyze.click();

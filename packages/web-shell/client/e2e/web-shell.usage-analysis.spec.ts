@@ -3,7 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { startGeneratedUiSandbox } from './utils/generatedUiSandbox';
+import {
+  installGeneratedUiPolicyStream,
+  revokeGeneratedUiPolicy,
+  startGeneratedUiSandbox,
+} from './utils/generatedUiSandbox';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -46,71 +50,17 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
         ],
       },
     });
-    await page.addInitScript(() => {
-      const originalFetch = window.fetch.bind(window);
-      const encoder = new TextEncoder();
-      const controllers = new Set<
-        ReadableStreamDefaultController<Uint8Array>
-      >();
-      (
-        window as Window & { __revokeGeneratedUiPolicy?: () => void }
-      ).__revokeGeneratedUiPolicy = () => {
-        for (const ctrl of controllers) {
-          try {
-            ctrl.enqueue(encoder.encode('event: revoked\ndata: {}\n\n'));
-            ctrl.close();
-          } catch {
-            // Stream already closed.
-          }
-        }
-        controllers.clear();
-      };
-      window.fetch = (input, init) => {
-        const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.href
-              : input.url;
-        if (url.includes('/generated-ui/events')) {
-          const body = new ReadableStream<Uint8Array>({
-            start(ctrl) {
-              controllers.add(ctrl);
-              ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
-              init?.signal?.addEventListener(
-                'abort',
-                () => {
-                  controllers.delete(ctrl);
-                  try {
-                    ctrl.close();
-                  } catch {
-                    // Stream already closed.
-                  }
-                },
-                { once: true },
-              );
-            },
-          });
-          return Promise.resolve(
-            new Response(body, {
-              status: 200,
-              headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-            }),
-          );
-        }
-        return originalFetch(input, init);
-      };
-    });
+    await installGeneratedUiPolicyStream(page);
     await installMockDaemon(page, scenario, {
       baseURL: String(testInfo.project.use.baseURL),
     });
     await page.route('**/usage/dashboard*', (route) => {
-      const range =
-        new URL(route.request().url()).searchParams.get('range') ?? 'today';
+      const params = new URL(route.request().url()).searchParams;
       const nowIso = new Date().toISOString();
       return route.fulfill({
         json: {
-          range,
+          range: params.get('range') ?? 'today',
+          ...(params.get('date') === 'yesterday' ? { date: '2026-12-22' } : {}),
           generatedAt: nowIso,
           serverTime: nowIso,
           summary,
@@ -255,6 +205,11 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(view.locator('#total')).toHaveText('14M tokens');
     await expect(view.locator('#total')).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath('usage-mobile.png') });
+    await revokeGeneratedUiPolicy(page);
+    await expect(tab.locator('iframe')).toHaveCount(0);
+    await expect(field).toHaveValue('');
+    await tab.getByRole('button', { name: 'Yesterday', exact: true }).click();
+    await expect(tab.locator('header')).toContainText('2026-12-22');
     await field.fill('Keep my draft across refresh');
     await page.route(
       '**/usage/dashboard?*',
@@ -274,9 +229,9 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
     await expect(tab.locator('iframe')).toHaveCount(0);
     const retryRequest = page.waitForRequest('**/usage/dashboard?*');
     await retry.click();
-    expect(
-      new URL((await retryRequest).url()).searchParams.get('refresh'),
-    ).toBe('1');
+    const retryParams = new URL((await retryRequest).url()).searchParams;
+    expect(retryParams.get('refresh')).toBe('1');
+    expect(retryParams.get('date')).toBe('yesterday');
     await expect(field).toHaveValue('Keep my draft across refresh');
     const refreshed = page.waitForResponse('**/usage/dashboard?*');
     await tab

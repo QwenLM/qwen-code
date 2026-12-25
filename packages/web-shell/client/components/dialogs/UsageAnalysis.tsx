@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { GeneratedUiSurface } from '../../generated-ui/GeneratedUiSurface';
 import {
   useGeneratedUiAnalysis,
@@ -48,7 +48,8 @@ export function UsageAnalysis({
   const editButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const statusMessage = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
+  // Reset before Edit becomes interactive so a late effect cannot undo a click.
+  useLayoutEffect(() => {
     if (view) setEditing(false);
   }, [view]);
   useLayoutEffect(() => {

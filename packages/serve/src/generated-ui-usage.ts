@@ -319,16 +319,25 @@ export function usageModel(
     merged.modelProviders,
     merged.providerProtocol,
   );
-  const enforcedType = merged.security?.auth?.enforcedType;
-  if (enforcedType !== undefined && !AUTH_TYPE_SET.has(enforcedType)) {
+  const {
+    enforcedType,
+    selectedType,
+    apiKey,
+    baseUrl: authBaseUrl,
+  } = merged.security?.auth ?? {};
+  if (
+    (enforcedType !== undefined && !AUTH_TYPE_SET.has(enforcedType)) ||
+    (selectedType !== undefined && !AUTH_TYPE_SET.has(selectedType)) ||
+    (apiKey !== undefined && typeof apiKey !== 'string') ||
+    (authBaseUrl !== undefined && typeof authBaseUrl !== 'string') ||
+    (merged.fastModel !== undefined && typeof merged.fastModel !== 'string')
+  ) {
     return undefined;
   }
   const enforcedAuth = enforcedType as AuthType | undefined;
   const currentAuth =
-    enforcedAuth ??
-    merged.security?.auth?.selectedType ??
-    getAuthTypeFromEnv(envView);
-  if (typeof merged.fastModel === 'string' && merged.fastModel.trim()) {
+    enforcedAuth ?? selectedType ?? getAuthTypeFromEnv(envView);
+  if (merged.fastModel?.trim()) {
     const chosen = selectConfiguredModel(
       registry,
       merged.fastModel,
@@ -346,14 +355,14 @@ export function usageModel(
         )
       : undefined;
   }
-  const rawName = merged.model?.name?.trim();
-  const configuredName = rawName
-    ? stripRuntimeSnapshotPrefix(rawName).trim()
-    : '';
-  let name = configuredName;
-  const baseUrl = configuredName
-    ? merged.model?.baseUrl?.trim() || undefined
-    : undefined;
+  const { name: rawName, baseUrl: rawBaseUrl } = merged.model ?? {};
+  if (
+    (rawName !== undefined && typeof rawName !== 'string') ||
+    (rawBaseUrl !== undefined && typeof rawBaseUrl !== 'string')
+  )
+    return undefined;
+  let name = stripRuntimeSnapshotPrefix(rawName?.trim() ?? '').trim();
+  const baseUrl = name ? rawBaseUrl?.trim() || undefined : undefined;
   if (!name && currentAuth) {
     for (const envVar of ENV_MODEL_VARS.get(currentAuth) ?? []) {
       const value = envView[envVar]?.trim();
