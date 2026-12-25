@@ -223,6 +223,7 @@ export interface SlashCommandProcessorActions {
   openRewindSelector: (origin?: 'slash-command') => void;
   openArtifactsDialog: () => void;
   openDiffDialog: () => void;
+  openSwarmBoard?: () => void;
   openHelpDialog: () => void;
   clearPendingState: () => void;
 }
@@ -1498,6 +1499,9 @@ export const useSlashCommandProcessor = (
                       return { type: 'handled' };
                     case 'diff':
                       actions.openDiffDialog();
+                      return { type: 'handled' };
+                    case 'swarm_board':
+                      actions.openSwarmBoard?.();
                       return { type: 'handled' };
                     case 'help':
                       actions.openHelpDialog();

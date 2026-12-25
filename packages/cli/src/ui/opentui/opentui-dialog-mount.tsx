@@ -783,6 +783,9 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
         />
       );
 
+    case 'swarm_board':
+      return null;
+
     case 'arena':
       return (
         <OpenTuiArenaDialog

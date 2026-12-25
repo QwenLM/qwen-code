@@ -100,7 +100,9 @@ import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js'
 import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import {
   type QueuedNotification,
+  coalesceNotificationInQueue,
   createVideoNotifier,
+  formatSwarmCoordinatorWakeNotification,
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
@@ -7837,6 +7839,10 @@ export const useLlmStream = (
       }
       const queue = notificationQueueRef.current;
       pruneCancelledCronNotifications(queue);
+      if (coalesceNotificationInQueue(queue, item)) {
+        setNotificationTrigger((n) => n + 1);
+        return;
+      }
       const admission = decideNotificationAdmission(queue, item, {
         max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
         isProtected: isProtectedNotification,
@@ -8127,6 +8133,60 @@ export const useLlmStream = (
     });
     return () => {
       registry.setNotificationCallback(undefined);
+    };
+  }, [admitNotification, config]);
+
+  // Subscribe to SwarmManager's Coordinator wake callback and deliver as a
+  // protected, per-swarm coalesced BackgroundNotification (`kind: 'peer'`,
+  // `persisted: true`) so board `@coordinator` mentions automatically wake
+  // the root session when idle without blocking user input.
+  useEffect(() => {
+    let detachWake: (() => void) | null = null;
+    const handleSwarmManagerChange = (
+      manager: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
+    ) => {
+      detachWake?.();
+      detachWake = null;
+      if (!manager) return;
+      detachWake = manager.onCoordinatorWake((event) => {
+        admitNotification(formatSwarmCoordinatorWakeNotification(event));
+      });
+    };
+
+    const subscribe = (
+      config as {
+        onSwarmManagerChange?: (
+          cb: ((
+            m: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
+          ) => void) | null,
+          prev?: (
+            m: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
+          ) => void,
+        ) => void;
+      }
+    ).onSwarmManagerChange;
+
+    const getManager = (
+      config as {
+        getSwarmManager?: () =>
+          | import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager
+          | null;
+      }
+    ).getSwarmManager;
+
+    if (typeof subscribe === 'function') {
+      subscribe.call(config, handleSwarmManagerChange);
+    }
+    if (typeof getManager === 'function') {
+      handleSwarmManagerChange(getManager.call(config) ?? null);
+    }
+
+    return () => {
+      if (typeof subscribe === 'function') {
+        subscribe.call(config, null, handleSwarmManagerChange);
+      }
+      detachWake?.();
+      detachWake = null;
     };
   }, [admitNotification, config]);
 

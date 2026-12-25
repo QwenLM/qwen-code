@@ -1002,6 +1002,7 @@ export type ToolResultDisplay =
   | PlanResultDisplay
   | AgentResultDisplay
   | TeamResultDisplay
+  | SwarmResultDisplay
   | TaskListResultDisplay
   | FindingsResultDisplay
   | AnsiOutputDisplay
@@ -1084,6 +1085,18 @@ export interface TeamResultDisplay {
   action: 'created' | 'deleted';
   memberCount?: number;
   createdAt?: number;
+}
+
+export interface SwarmResultDisplay {
+  type: 'swarm_result';
+  swarmId: string;
+  title: string;
+  action: 'add' | 'status' | 'models' | 'model' | 'kill' | 'title';
+  createdAt?: number;
+  head?: number;
+  memberCount?: number;
+  workingCount?: number;
+  summary?: string;
 }
 
 export interface TaskListResultDisplay {

@@ -55,6 +55,7 @@ export type OpenTuiDialogRequest =
   | { dialog: 'artifacts' }
   | { dialog: 'diff' }
   | { dialog: 'stats' }
+  | { dialog: 'swarm_board' }
   | { dialog: 'arena'; mode: 'start' | 'select' | 'stop' | 'status' }
   | { dialog: 'subagent_create' }
   | { dialog: 'subagent_list' }
@@ -131,6 +132,8 @@ export function routeDialogToOpenTui(
       return { dialog: 'diff' };
     case 'stats':
       return { dialog: 'stats' };
+    case 'swarm_board':
+      return { dialog: 'swarm_board' };
     case 'arena_start':
       return { dialog: 'arena', mode: 'start' };
     case 'arena_select':
@@ -366,6 +369,11 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
     name: 'skills',
     results: ['dialog', 'message'],
     dialogs: ['skills_manage'],
+  },
+  {
+    name: 'swarm',
+    results: ['message', 'dialog', 'submit_prompt'],
+    dialogs: ['swarm_board'],
   },
   {
     name: 'stats',
