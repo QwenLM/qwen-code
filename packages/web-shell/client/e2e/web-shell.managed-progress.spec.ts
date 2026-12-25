@@ -278,6 +278,10 @@ test('Managed transcript matches composer edges across viewport widths', async (
 test('Managed progress stays visible through a long transcript and live thought/tool events @smoke', async ({
   page,
 }, testInfo) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Dev-only ?managedProvider=java bootstrap; covered in dev-mode full E2E',
+  );
   const fixture = await installManagedScenario(page, testInfo);
   await expectScrollableTranscript(page);
   const composer = page
@@ -356,6 +360,10 @@ test('Managed progress stays visible through a long transcript and live thought/
 test('Managed tool details load only after expansion and remain readable after refresh @smoke', async ({
   page,
 }, testInfo) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Dev-only ?managedProvider=java bootstrap; covered in dev-mode full E2E',
+  );
   const fixture = await installManagedScenario(page, testInfo);
   fixture.toolDetails.set('item-saved-read', {
     input: { file_path: '/tmp/example.diff' },
