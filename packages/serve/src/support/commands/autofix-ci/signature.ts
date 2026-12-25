@@ -11,13 +11,22 @@ import {
   type CiOpenPr,
 } from './types.js';
 import {
+  advanceTestExtendHead,
+  applyTestRootAliases,
+  CAST_ALIAS_POST_CAST_MEMBER_RE,
+  CAST_ALIAS_ROOT_START_RE,
+  castAliasTargetVar,
   clearCallableSkipAliasState,
   createCallableSkipAliasState,
-  extractCallbackHeaderParamFallback,
+  extractCallbackHeaderParams,
   hasOpenTestCallArgumentPhase,
+  hasUnclosedParen,
+  isCastAliasRhs,
   JS_SKIP_COMPUTED_OPTION_RE,
   JS_SKIP_OPTION_RE,
   optionTextHasAddedSkip,
+  parseTestExtendHead,
+  registerTestRootAliases,
   scanJsTestCallsOnLine,
   testExtendRhsStatus,
   trackCallableSkipAliases,
@@ -1473,7 +1482,7 @@ const JS_SKIP_ALIAS_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*\??\.?\s*$/;
@@ -1505,33 +1514,6 @@ const TEST_OR_HOOK_CALL_RE =
 
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-function extractCallbackHeaderParams(line: string): string[] | null {
-  const fallback = extractCallbackHeaderParamFallback(line);
-  if (fallback !== null) return fallback;
-  const paren =
-    /(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)\s*(?::[^=;{}]*)?=>/.exec(
-      line,
-    );
-  if (paren) return paren[1] ? [paren[1]] : [];
-  const single = /(?:async\s+)?\b([A-Za-z_$][\w$]*)\s*=>/.exec(line);
-  if (single) return [single[1]!];
-  const fn =
-    /(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)/.exec(
-      line,
-    );
-  if (fn) return fn[1] ? [fn[1]] : [];
-  return null;
-}
-
-function hasUnclosedParen(line: string): boolean {
-  let depth = 0;
-  for (const ch of line) {
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-  }
-  return depth > 0;
-}
 
 function findFirstCallbackIndex(line: string): number {
   const call =
@@ -2969,6 +2951,8 @@ type CastAliasState = {
   hasAdded: boolean;
   hasRoot: boolean;
   aliasVar: string | null;
+  extendPhase: 'none' | 'angle' | 'paren';
+  extendDepth: number;
   taintedVars: Set<string>;
   taintDepths: Map<string, number>;
   taintRestores: CastTaintRestore[];
@@ -2978,12 +2962,8 @@ type CastAliasState = {
 const CAST_ALIAS_START_RE = /=(?!=)/;
 const CAST_ALIAS_ACCESS_RE =
   /(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/;
-const CAST_ALIAS_ROOT_START_RE =
-  /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)\b/;
 const CAST_ALIAS_PENDING_RHS_RE =
   /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\s*$/;
-const CAST_ALIAS_POST_CAST_MEMBER_RE =
-  /\)\s*!*\s*(?:[.[(]|(?!(?:as|satisfies)\b)[A-Za-z_$])/;
 const CAST_DECLARED_NAME_RE =
   /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g;
 const CAST_PLAIN_ASSIGN_RE =
@@ -3083,27 +3063,6 @@ function clearTaintedCastTargets(
   }
 }
 
-function isCastAliasRhs(rhs: string): boolean {
-  const root = CAST_ALIAS_ROOT_START_RE.exec(rhs);
-  if (!root) return false;
-  const rest = rhs.slice(root[0].length);
-  if (/;\s*$/.test(rest)) return false;
-  if (testExtendRhsStatus(rhs) === 'balanced') return true;
-  const castKeyword = /\b(?:as|satisfies)\b/.exec(rest);
-  const preCast = castKeyword ? rest.slice(0, castKeyword.index) : rest;
-  if (/[.[(,{}=]/.test(preCast)) return false;
-  if (!castKeyword && /[;{}]|=>/.test(rest)) return false;
-  return !CAST_ALIAS_POST_CAST_MEMBER_RE.test(rest);
-}
-
-function castAliasTargetVar(beforeEq: string): string | null {
-  const m =
-    /(?:^|[;{}])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?$/.exec(
-      beforeEq,
-    );
-  return m?.[1] ?? null;
-}
-
 function hasTaintedCastSkipAccess(
   state: CastAliasState,
   line: string,
@@ -3124,6 +3083,8 @@ function createCastAliasState(): CastAliasState {
     hasAdded: false,
     hasRoot: false,
     aliasVar: null,
+    extendPhase: 'none',
+    extendDepth: 0,
     taintedVars: new Set(),
     taintDepths: new Map(),
     taintRestores: [],
@@ -3136,6 +3097,8 @@ function resetCastAliasState(state: CastAliasState): void {
   state.hasAdded = false;
   state.hasRoot = false;
   state.aliasVar = null;
+  state.extendPhase = 'none';
+  state.extendDepth = 0;
 }
 
 function clearCastAliasState(state: CastAliasState): void {
@@ -3287,6 +3250,24 @@ function trackCastAliasAfterClear(
   isAdded: boolean,
 ): boolean {
   if (state.active) {
+    if (state.extendPhase !== 'none') {
+      const advanced = advanceTestExtendHead(
+        state.extendPhase,
+        state.extendDepth,
+        sanitized,
+      );
+      state.extendPhase = advanced.phase;
+      state.extendDepth = advanced.depth;
+      if (advanced.closed) {
+        if (state.hasRoot && state.aliasVar) {
+          addTaintedVar(state, state.aliasVar);
+        }
+        resetCastAliasState(state);
+        return false;
+      }
+      if (isAdded) state.hasAdded = true;
+      return false;
+    }
     if (
       /(?:^|[;{}])\s*(?:const|let|var|function|class|import|export)\b/.test(
         sanitized,
@@ -3341,6 +3322,13 @@ function trackCastAliasAfterClear(
       addTaintedVar(state, targetVar);
       return false;
     }
+    if (
+      targetVar &&
+      testExtendRhsStatus(rhs.replace(/;\s*$/, '')) === 'balanced'
+    ) {
+      addTaintedVar(state, targetVar);
+      return false;
+    }
     if (isCastAliasRhs(rhs)) {
       state.active = true;
       state.hasAdded = isAdded;
@@ -3364,10 +3352,13 @@ function trackCastAliasAfterClear(
       return false;
     }
     if (targetVar && testExtendRhsStatus(rhs) === 'unclosed') {
+      const head = parseTestExtendHead(rhs);
       state.active = true;
       state.hasAdded = isAdded;
       state.hasRoot = true;
       state.aliasVar = targetVar;
+      state.extendPhase = head.phase === 'none' ? 'paren' : head.phase;
+      state.extendDepth = Math.max(0, head.depth);
       return false;
     }
     if (CAST_ALIAS_PENDING_RHS_RE.test(rhs)) {
@@ -3479,6 +3470,7 @@ function detectJsTestSkipsInSource(
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
   const callableSkipAliases = createCallableSkipAliasState();
+  const testRootAliases = new Set<string>();
   const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
@@ -3545,7 +3537,11 @@ function detectJsTestSkipsInSource(
       inBlockComment,
       inPyTripleQuote: null,
     });
-    const sanitized = sanitizedState.text;
+    let sanitized = sanitizedState.text;
+    registerTestRootAliases(sanitized, testRootAliases);
+    if (testRootAliases.size > 0) {
+      sanitized = applyTestRootAliases(sanitized, testRootAliases);
+    }
     inTemplate = sanitizedState.inTemplate;
     templateBraceDepths = sanitizedState.templateBraceDepths;
     inBlockComment = sanitizedState.inBlockComment;
@@ -4176,6 +4172,7 @@ export function detectAddedTestSkips(
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
   const callableSkipAliases = createCallableSkipAliasState();
+  const testRootAliases = new Set<string>();
   const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
@@ -4233,6 +4230,7 @@ export function detectAddedTestSkips(
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
     clearCallableSkipAliasState(callableSkipAliases);
+    testRootAliases.clear();
     clearOptionBindingState(optionBindings);
     callbackContextScopes.length = 0;
     jsBraceDepth = 0;
@@ -4332,7 +4330,13 @@ export function detectAddedTestSkips(
       inBlockComment,
       inPyTripleQuote,
     });
-    const sanitized = sanitizedState.text;
+    let sanitized = sanitizedState.text;
+    if (isJsTs) {
+      registerTestRootAliases(sanitized, testRootAliases);
+      if (testRootAliases.size > 0) {
+        sanitized = applyTestRootAliases(sanitized, testRootAliases);
+      }
+    }
     inJsTemplate = isJsTs && sanitizedState.inTemplate;
     jsTemplateBraceDepths = isJsTs ? sanitizedState.templateBraceDepths : [];
     inGoRawString = isGo && sanitizedState.inGoRawString;

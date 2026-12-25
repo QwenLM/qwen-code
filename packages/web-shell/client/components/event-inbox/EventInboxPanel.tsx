@@ -1314,9 +1314,12 @@ export function EventInboxPanel({
         ? registeredWorkspaces?.find((entry) => entry.cwd === workspaceFilter)
             ?.id
         : undefined;
-    const selectedWorkspaceId = selectedItem?.card?.workspaceCwd
+    const selectedWorkspaceCwd =
+      selectedItem?.card?.workspaceCwd ??
+      selectedItem?.ciGuardAlert?.workspaceCwd;
+    const selectedWorkspaceId = selectedWorkspaceCwd
       ? registeredWorkspaces?.find(
-          (entry) => entry.cwd === selectedItem.card?.workspaceCwd,
+          (entry) => entry.cwd === selectedWorkspaceCwd,
         )?.id
       : undefined;
     return {
@@ -1333,7 +1336,9 @@ export function EventInboxPanel({
               eventKind: selectedItem.kind,
               title: formatEventHeadline(selectedItem, t),
               summary:
-                selectedItem.card?.label ?? selectedItem.daemonIssue?.message,
+                selectedItem.card?.label ??
+                selectedItem.daemonIssue?.message ??
+                selectedItem.ciGuardAlert?.reason,
               ...(selectedWorkspaceId
                 ? { workspaceId: selectedWorkspaceId }
                 : {}),
@@ -1454,7 +1459,9 @@ export function EventInboxPanel({
                       }}
                     >
                       {formatEventHeadline(item, t)} ·{' '}
-                      {item.card?.label ?? item.daemonIssue?.message}
+                      {item.card?.label ??
+                        item.daemonIssue?.message ??
+                        item.ciGuardAlert?.reason}
                     </button>
                   ))}
                   {prAlerts.map((entry) => (

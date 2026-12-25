@@ -136,7 +136,7 @@ const configPatchSchema = z
 
 export interface AutofixCiRouteDeps {
   boundWorkspace: string;
-  mutate: () => RequestHandler;
+  mutate: (opts?: { strict?: boolean }) => RequestHandler;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   runProbeImpl?: (options: ProbeOptions) => ReturnType<typeof runProbe>;
@@ -144,7 +144,7 @@ export interface AutofixCiRouteDeps {
 
 export interface WorkspaceQualifiedAutofixCiRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
-  mutate: () => RequestHandler;
+  mutate: (opts?: { strict?: boolean }) => RequestHandler;
   runProbeImpl?: (options: ProbeOptions) => ReturnType<typeof runProbe>;
 }
 
@@ -626,32 +626,40 @@ export function registerAutofixCiRoutes(
     );
   });
 
-  app.post('/autofix-ci/probe', deps.mutate(), async (req, res) => {
-    if (deps.isWorkspaceTrusted && !deps.isWorkspaceTrusted()) {
-      sendUntrustedWorkspaceResponse(res);
-      return;
-    }
-    await handlePostProbe(
-      req,
-      res,
-      deps.boundWorkspace,
-      probeFn,
-      deps.captureGenerationAssertion?.(),
-    );
-  });
+  app.post(
+    '/autofix-ci/probe',
+    deps.mutate({ strict: true }),
+    async (req, res) => {
+      if (deps.isWorkspaceTrusted && !deps.isWorkspaceTrusted()) {
+        sendUntrustedWorkspaceResponse(res);
+        return;
+      }
+      await handlePostProbe(
+        req,
+        res,
+        deps.boundWorkspace,
+        probeFn,
+        deps.captureGenerationAssertion?.(),
+      );
+    },
+  );
 
-  app.put('/autofix-ci/config', deps.mutate(), async (req, res) => {
-    if (deps.isWorkspaceTrusted && !deps.isWorkspaceTrusted()) {
-      sendUntrustedWorkspaceResponse(res);
-      return;
-    }
-    await handlePutConfig(
-      req,
-      res,
-      deps.boundWorkspace,
-      deps.captureGenerationAssertion?.(),
-    );
-  });
+  app.put(
+    '/autofix-ci/config',
+    deps.mutate({ strict: true }),
+    async (req, res) => {
+      if (deps.isWorkspaceTrusted && !deps.isWorkspaceTrusted()) {
+        sendUntrustedWorkspaceResponse(res);
+        return;
+      }
+      await handlePutConfig(
+        req,
+        res,
+        deps.boundWorkspace,
+        deps.captureGenerationAssertion?.(),
+      );
+    },
+  );
 }
 
 /**
@@ -682,7 +690,7 @@ export function registerWorkspaceQualifiedAutofixCiRoutes(
 
   app.post(
     '/workspaces/:workspace/autofix-ci/probe',
-    deps.mutate(),
+    deps.mutate({ strict: true }),
     async (req, res) => {
       const runtime = resolveWorkspaceRuntimeFromParam(
         deps.workspaceRegistry,
@@ -699,7 +707,7 @@ export function registerWorkspaceQualifiedAutofixCiRoutes(
 
   app.put(
     '/workspaces/:workspace/autofix-ci/config',
-    deps.mutate(),
+    deps.mutate({ strict: true }),
     async (req, res) => {
       const runtime = resolveWorkspaceRuntimeFromParam(
         deps.workspaceRegistry,

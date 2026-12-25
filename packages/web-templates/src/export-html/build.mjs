@@ -972,7 +972,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // table chart, scoped voice settings, and session source updates) measures
 // 2,184,512 injected JS bytes on Node 26.12.1 (component CSS 2,049,493).
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_512;
+// Merging main be083896a9cf (Working sessions fold, qwen serve command, and
+// related web-shell UI) measures 2,184,572 injected JS bytes on Node 26.12.1
+// (component CSS 2,049,493). Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_572;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

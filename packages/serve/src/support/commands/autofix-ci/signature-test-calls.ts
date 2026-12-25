@@ -65,6 +65,120 @@ export function optionTextHasAddedSkip(
  * of a top-level argument slot and inside wrappers such as `Object.freeze({...})`
  * in an options argument, while skipping callback bodies and `.each` data tables.
  */
+export function registerTestRootAliases(
+  line: string,
+  aliases: Set<string>,
+): void {
+  const match = /\bimport\s*\{([^}]*)\}\s*from\s*['"][^'"]*['"]/.exec(line);
+  if (!match) return;
+  for (const spec of match[1]!.split(',')) {
+    const alias =
+      /^\s*(?:it|test|describe|suite)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(spec);
+    if (alias) aliases.add(alias[1]!);
+  }
+}
+
+export function applyTestRootAliases(
+  line: string,
+  aliases: ReadonlySet<string>,
+): string {
+  if (aliases.size === 0) return line;
+  let out = line;
+  for (const alias of aliases) {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(
+      new RegExp(
+        `([=(])\\s*${escaped}\\b(?=\\s*(?:\\.|\\?\\.|;|,|\\)|$))`,
+        'g',
+      ),
+      '$1 test',
+    );
+    out = out.replace(
+      new RegExp(
+        `\\b${escaped}\\b(?=\\s*(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf|fixme)\\b)`,
+        'g',
+      ),
+      'test',
+    );
+  }
+  return out;
+}
+
+export const CAST_ALIAS_ROOT_START_RE =
+  /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)\b/;
+export const CAST_ALIAS_POST_CAST_MEMBER_RE =
+  /\)\s*!*\s*(?:[.[(]|(?!(?:as|satisfies)\b)[A-Za-z_$])/;
+
+export function isCastAliasRhs(rhs: string): boolean {
+  const root = CAST_ALIAS_ROOT_START_RE.exec(rhs);
+  if (!root) return false;
+  const rest = rhs.slice(root[0].length);
+  if (/;\s*$/.test(rest)) return false;
+  if (testExtendRhsStatus(rhs) === 'balanced') return true;
+  const castKeyword = /\b(?:as|satisfies)\b/.exec(rest);
+  const preCast = castKeyword ? rest.slice(0, castKeyword.index) : rest;
+  if (/[.[(,{}=]/.test(preCast)) return false;
+  if (!castKeyword && /[;{}]|=>/.test(rest)) return false;
+  return !CAST_ALIAS_POST_CAST_MEMBER_RE.test(rest);
+}
+
+export function castAliasTargetVar(beforeEq: string): string | null {
+  const rest =
+    /(?:^|[;{}])\s*(?:export\s+)?(?:const|let|var)\s*\{\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\}\s*$/.exec(
+      beforeEq,
+    );
+  if (rest) return rest[1]!;
+  const m =
+    /(?:^|[;{}])\s*(?:export\s+)?(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?$/.exec(
+      beforeEq,
+    );
+  return m?.[1] ?? null;
+}
+
+function isDestructuredCallbackParam(line: string, openIdx: number): boolean {
+  let depth = 0;
+  let close = -1;
+  for (let i = openIdx; i < line.length; i++) {
+    if (line[i] === '{') depth++;
+    else if (line[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) return false;
+  return /^\s*(?::[^()]*)?\)\s*(?::[^=;{}]*)?=>/.test(line.slice(close + 1));
+}
+
+export function extractCallbackHeaderParams(line: string): string[] | null {
+  const fallback = extractCallbackHeaderParamFallback(line);
+  if (fallback !== null) return fallback;
+  const paren =
+    /(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)\s*(?::[^=;{}]*)?=>/.exec(
+      line,
+    );
+  if (paren) return paren[1] ? [paren[1]] : [];
+  const single = /(?:async\s+)?\b([A-Za-z_$][\w$]*)\s*=>/.exec(line);
+  if (single) return [single[1]!];
+  const fn =
+    /(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)/.exec(
+      line,
+    );
+  if (fn) return fn[1] ? [fn[1]] : [];
+  return null;
+}
+
+export function hasUnclosedParen(line: string): boolean {
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+  }
+  return depth > 0;
+}
+
 export function scanJsTestCallsOnLine(
   state: {
     callStack: TestCallOptionTracker[];
@@ -164,6 +278,38 @@ export function scanJsTestCallsOnLine(
       continue;
     }
     if (
+      top.inOptionsObject &&
+      top.braceDepth === 1 &&
+      ch === '.' &&
+      sanitized.slice(i, i + 3) === '...'
+    ) {
+      let j = i + 3;
+      while (j < sanitized.length && /\s/.test(sanitized[j]!)) j++;
+      if (sanitized[j] === '{') {
+        let depth = 0;
+        let close = -1;
+        for (let k = j; k < sanitized.length; k++) {
+          if (sanitized[k] === '{') depth++;
+          else if (sanitized[k] === '}') {
+            depth--;
+            if (depth === 0) {
+              close = k;
+              break;
+            }
+          }
+        }
+        if (close > j) {
+          const inner = `,${sanitized.slice(j + 1, close)},`;
+          top.optionText += inner;
+          for (let k = 0; k < inner.length; k++) {
+            top.optionAddedByChar.push(lineIsAdded);
+          }
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    if (
       top.parenDepth === 1 &&
       top.braceDepth === 0 &&
       top.atArgStart &&
@@ -217,9 +363,10 @@ export function scanJsTestCallsOnLine(
         continue;
       }
       if (ch === '{') {
+        const destructuredParam = isDestructuredCallbackParam(sanitized, i);
         top.braceDepth = 1;
-        top.inOptionsObject = top.atArgStart;
-        if (!top.atArgStart) top.seenCallback = true;
+        top.inOptionsObject = top.atArgStart && !destructuredParam;
+        if (!top.atArgStart || destructuredParam) top.seenCallback = true;
         top.atArgStart = false;
         if (top.inOptionsObject) {
           top.optionText = '';
@@ -273,7 +420,8 @@ export function scanJsTestCallsOnLine(
         !top.inOptionsObject &&
         top.argIndex >= 1 &&
         !top.seenCallback &&
-        !top.argHasFunction
+        !top.argHasFunction &&
+        !isDestructuredCallbackParam(sanitized, i)
       ) {
         top.braceDepth = 1;
         top.inOptionsObject = true;
@@ -445,6 +593,68 @@ export function testExtendRhsStatus(
   return 'unclosed';
 }
 
+export function parseTestExtendHead(rhs: string): {
+  phase: 'none' | 'angle' | 'paren';
+  depth: number;
+} {
+  const extendAt = /\.\s*extend\b/.exec(rhs);
+  const start = extendAt ? extendAt.index + extendAt[0].length : 0;
+  let phase: 'none' | 'angle' | 'paren' = 'none';
+  let depth = 0;
+  for (let i = start; i < rhs.length; i++) {
+    const ch = rhs[i]!;
+    if (phase === 'none') {
+      if (/\s/.test(ch)) continue;
+      if (ch === '<') {
+        phase = 'angle';
+        depth = 1;
+      } else if (ch === '(') {
+        phase = 'paren';
+        depth = 1;
+      } else break;
+    } else if (phase === 'angle') {
+      if (ch === '<') depth++;
+      else if (ch === '>' && rhs[i - 1] !== '=') {
+        depth--;
+        if (depth <= 0) {
+          phase = 'paren';
+          depth = 0;
+        }
+      }
+    } else if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+  }
+  return { phase, depth };
+}
+
+export function advanceTestExtendHead(
+  initialPhase: 'none' | 'angle' | 'paren',
+  initialDepth: number,
+  line: string,
+): { phase: 'none' | 'angle' | 'paren'; depth: number; closed: boolean } {
+  let phase = initialPhase;
+  let depth = initialDepth;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (phase === 'angle') {
+      if (ch === '<') depth++;
+      else if (ch === '>' && line[i - 1] !== '=') {
+        depth--;
+        if (depth <= 0) {
+          phase = 'paren';
+          depth = 0;
+        }
+      }
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth <= 0) return { phase, depth: 0, closed: true };
+    }
+  }
+  return { phase, depth, closed: false };
+}
+
 export function extractCallbackHeaderParamFallback(
   line: string,
 ): string[] | null {
@@ -484,10 +694,27 @@ export function extractCallbackHeaderParamFallback(
     bestClose = close;
   }
   if (bestOpen < 0) return null;
-  const raw = line
-    .slice(bestOpen + 1, bestClose)
-    .split(',')[0]!
-    .trim();
+  const paramText = line.slice(bestOpen + 1, bestClose);
+  const params: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < paramText.length; i++) {
+    const ch = paramText[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      params.push(paramText.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  params.push(paramText.slice(start).trim());
+  const eachOrFor = /\b(?:test|it)\.(?:each|for)\b/.test(
+    line.slice(0, bestOpen),
+  );
+  const raw = (
+    eachOrFor && params.length >= 2 ? params[1]! : (params[0] ?? '')
+  ).trim();
   const param = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(raw);
   return param?.[1] ? [param[1]] : [];
 }

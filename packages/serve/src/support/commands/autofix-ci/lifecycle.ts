@@ -8,11 +8,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { CommandModule } from 'yargs';
@@ -1311,13 +1311,45 @@ export async function runPublish(options: {
         return null;
       }
       try {
-        const stat = statSync(full);
+        const stat = lstatSync(full);
         if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null;
         return readFileSync(full, 'utf8');
       } catch {
         return null;
       }
     };
+    const symlinkFiles = files.filter((file) => {
+      const rel = file.replace(/\\/g, '/');
+      if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
+        return false;
+      }
+      const full = resolve(safeWorktreePath, rel);
+      if (
+        full !== safeWorktreePath &&
+        !full.startsWith(`${safeWorktreePath}${sep}`)
+      ) {
+        return false;
+      }
+      try {
+        return lstatSync(full).isSymbolicLink();
+      } catch {
+        return false;
+      }
+    });
+    if (symlinkFiles.length > 0) {
+      const msg = `Candidate diff contains symbolic link(s): ${symlinkFiles.join(', ')}; refusing to publish.`;
+      recordOrUpdateAttempt(state, {
+        sig12: active.sig12,
+        signatureKey: active.signatureKey,
+        headSha: active.baseSha,
+        runId: active.runId,
+        status: 'refused',
+        at: new Date(now()).toISOString(),
+        reason: msg,
+      });
+      writeCiState(paths.statePath, state);
+      throw new AutofixCiRefusal('invalid_config', msg);
+    }
     const verdict = evaluateDiffGuardrails({
       files,
       additions,

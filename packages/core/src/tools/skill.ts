@@ -118,6 +118,21 @@ const AUTOFIX_CI_INACTIVE_HINT =
   'Skill "autofix-ci" is offered only while this session has activated ' +
   '/autofix-ci. Start one with /autofix-ci.';
 
+const AUTOFIX_CI_CRON_DISABLED_HINT =
+  'Skill "autofix-ci" is unavailable while cron is disabled in this ' +
+  'session. Re-enable cron to use /autofix-ci.';
+
+const AUTOFIX_CI_SANDBOX_HINT =
+  'Skill "autofix-ci" is unavailable in a session with ' +
+  'tools.executionSandbox enabled. Run /autofix-ci in a session without it.';
+
+function autofixCiInactiveHint(config: Config): string {
+  if (config.getShellExecutionSandbox()) return AUTOFIX_CI_SANDBOX_HINT;
+  return config.isCronEnabled()
+    ? AUTOFIX_CI_INACTIVE_HINT
+    : AUTOFIX_CI_CRON_DISABLED_HINT;
+}
+
 /**
  * What the model is told when it names the bundled /autofix-pr skill while
  * this session holds no watch here. Where the
@@ -453,7 +468,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       ) {
         return null;
       }
-      return AUTOFIX_CI_INACTIVE_HINT;
+      return autofixCiInactiveHint(this.config);
     }
 
     // Check file-based skills
