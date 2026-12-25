@@ -119,7 +119,7 @@ export function WorkingSessionsFold({
     else internal.toggle();
   };
   const handleShowMore = () => {
-    const next = visibleCount + SIDEBAR_SESSION_EXPAND_STEP;
+    const next = effectiveVisibleCount + SIDEBAR_SESSION_EXPAND_STEP;
     if (controlledVisibleCount === undefined) {
       setInternalVisibleCount(next);
     }

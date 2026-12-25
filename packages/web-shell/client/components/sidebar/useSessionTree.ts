@@ -44,7 +44,7 @@ export interface SessionTreeControllers {
   focusedChildSessionId: string | null;
   focusedDisclosureParentId: string | null;
   focusDisclosure: (parentId: string, element: HTMLElement) => void;
-  blurDisclosure: (parentId: string) => void;
+  blurDisclosure: () => void;
   toggleAll: (parentId: string) => void;
   clearShowAll: (parentId: string) => void;
   /** Rows for one surface (a flat list or one group section). */
@@ -107,6 +107,36 @@ export function useSessionTree(
     (version: number) => version + 1,
     0,
   );
+  const focusReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const scheduleFocusReconcile = useCallback(() => {
+    if (focusReconcileTimerRef.current !== null) return;
+    focusReconcileTimerRef.current = setTimeout(() => {
+      focusReconcileTimerRef.current = null;
+      let changed = false;
+      const currentChild = focusedChildRowRef.current;
+      if (currentChild && !isFocusedElement(currentChild.element)) {
+        focusedChildRowRef.current = null;
+        changed = true;
+      }
+      const currentDisclosure = focusedDisclosureRef.current;
+      if (currentDisclosure && !isFocusedElement(currentDisclosure.element)) {
+        focusedDisclosureRef.current = null;
+        changed = true;
+      }
+      if (changed) invalidateFocusedRow();
+    }, 0);
+  }, [invalidateFocusedRow]);
+  useEffect(
+    () => () => {
+      if (focusReconcileTimerRef.current !== null) {
+        clearTimeout(focusReconcileTimerRef.current);
+        focusReconcileTimerRef.current = null;
+      }
+    },
+    [],
+  );
   const focusChildRow = useCallback(
     (sessionId: string, element: HTMLElement) => {
       const current = focusedChildRowRef.current;
@@ -118,18 +148,9 @@ export function useSessionTree(
     },
     [invalidateFocusedRow],
   );
-  const blurChildRow = useCallback(
-    (sessionId: string) => {
-      queueMicrotask(() => {
-        const current = focusedChildRowRef.current;
-        if (!current || current.sessionId !== sessionId) return;
-        if (isFocusedElement(current.element)) return;
-        focusedChildRowRef.current = null;
-        invalidateFocusedRow();
-      });
-    },
-    [invalidateFocusedRow],
-  );
+  const blurChildRow = useCallback(() => {
+    scheduleFocusReconcile();
+  }, [scheduleFocusReconcile]);
   const focusDisclosure = useCallback(
     (parentId: string, element: HTMLElement) => {
       const current = focusedDisclosureRef.current;
@@ -141,18 +162,9 @@ export function useSessionTree(
     },
     [invalidateFocusedRow],
   );
-  const blurDisclosure = useCallback(
-    (parentId: string) => {
-      queueMicrotask(() => {
-        const current = focusedDisclosureRef.current;
-        if (!current || current.parentId !== parentId) return;
-        if (isFocusedElement(current.element)) return;
-        focusedDisclosureRef.current = null;
-        invalidateFocusedRow();
-      });
-    },
-    [invalidateFocusedRow],
-  );
+  const blurDisclosure = useCallback(() => {
+    scheduleFocusReconcile();
+  }, [scheduleFocusReconcile]);
   const toggleAll = useCallback((parentId: string) => {
     setShowAllParentIds((current) => {
       const next = new Set(current);
@@ -349,27 +361,20 @@ export function useSessionTree(
 
   const focusedRow = focusedChildRowRef.current;
   const focusedChildSessionId =
-    focusedRow && isFocusedElement(focusedRow.element)
-      ? focusedRow.sessionId
-      : null;
+    focusedRow && focusedRow.element.isConnected ? focusedRow.sessionId : null;
   const focusedDisclosure = focusedDisclosureRef.current;
   const focusedDisclosureParentId =
-    focusedDisclosure && isFocusedElement(focusedDisclosure.element)
+    focusedDisclosure && focusedDisclosure.element.isConnected
       ? focusedDisclosure.parentId
       : null;
   useLayoutEffect(() => {
-    let changed = false;
-    const currentChild = focusedChildRowRef.current;
-    if (currentChild && !isFocusedElement(currentChild.element)) {
-      focusedChildRowRef.current = null;
-      changed = true;
-    }
-    const currentDisclosure = focusedDisclosureRef.current;
-    if (currentDisclosure && !isFocusedElement(currentDisclosure.element)) {
-      focusedDisclosureRef.current = null;
-      changed = true;
-    }
-    if (changed) invalidateFocusedRow();
+    const childStale =
+      focusedChildRowRef.current &&
+      !isFocusedElement(focusedChildRowRef.current.element);
+    const disclosureStale =
+      focusedDisclosureRef.current &&
+      !isFocusedElement(focusedDisclosureRef.current.element);
+    if (childStale || disclosureStale) scheduleFocusReconcile();
   });
 
   // One derivation for the whole page, shared by every group section: a chain
@@ -420,13 +425,9 @@ export function useSessionTree(
       childStatusCount: row.childStatusCount,
       ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
-      ...(row.depth === 1
-        ? {
-            onRowFocus: (element: HTMLElement) =>
-              focusChildRow(row.session.sessionId, element),
-            onRowBlur: () => blurChildRow(row.session.sessionId),
-          }
-        : {}),
+      onRowFocus: (element: HTMLElement) =>
+        focusChildRow(row.session.sessionId, element),
+      onRowBlur: blurChildRow,
     }),
     [blurChildRow, focusChildRow, toggle],
   );

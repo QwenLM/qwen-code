@@ -124,6 +124,12 @@ function treeView(
   );
 }
 
+async function flushTimers() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 function render(
   items: readonly DaemonSessionSummary[],
   searchActive = false,
@@ -252,10 +258,8 @@ describe('sidebar child session preview', () => {
     expect(childrenShown()).toContain('child-5');
     expect(document.activeElement).toBe(focused);
 
-    await act(async () => {
-      focused.blur();
-      await Promise.resolve();
-    });
+    act(() => focused.blur());
+    await flushTimers();
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');
@@ -282,7 +286,7 @@ describe('sidebar child session preview', () => {
     expect(childrenShown()).toContain('child-5');
   });
 
-  it('drops a focus pin when the focused element is removed without a blur event', () => {
+  it('drops a focus pin when the focused element is removed without a blur event', async () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
     render(sessions);
     const focused = container.querySelector<HTMLElement>(
@@ -302,6 +306,7 @@ describe('sidebar child session preview', () => {
         : session,
     );
     render(updated);
+    await flushTimers();
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');
@@ -325,7 +330,7 @@ describe('sidebar child session preview', () => {
     expect(childrenShown()).toContain('child-5');
   });
 
-  it('drops a focus pin after a missing parent flattens its child and focus leaves', () => {
+  it('drops a focus pin after a missing parent flattens its child and focus leaves', async () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
     render(sessions);
     act(() =>
@@ -335,18 +340,20 @@ describe('sidebar child session preview', () => {
     const flat = container.querySelector<HTMLElement>('[data-row="child-4"]')!;
     expect(flat.dataset.depth).toBe('0');
     act(() => flat.blur());
+    await flushTimers();
     const updated = sessions.map((session) =>
       session.sessionId === 'child-5'
         ? { ...session, hasActivePrompt: true }
         : session,
     );
     render(updated);
+    await flushTimers();
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');
   });
 
-  it('drops a focus pin removed by React in the same commit', () => {
+  it('drops a focus pin removed by React in the same commit', async () => {
     writeSessionTreeExpanded('ws-1', new Set(['parent']));
     render(sessions, false, undefined, undefined, 'child-4');
     const input =
@@ -359,6 +366,7 @@ describe('sidebar child session preview', () => {
         : session,
     );
     render(updated);
+    await flushTimers();
     expect(document.activeElement).toBe(document.body);
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
@@ -467,6 +475,7 @@ describe('sidebar child session preview', () => {
     expect(container.querySelector('[role="menu"]')).not.toBeNull();
 
     render(updated);
+    await flushTimers();
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');

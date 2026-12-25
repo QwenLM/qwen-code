@@ -133,6 +133,13 @@ async function flush() {
   }
 }
 
+async function flushTimers() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await flush();
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   container = document.createElement('div');
@@ -423,7 +430,7 @@ describe('WorkspaceSection session tree enhancements', () => {
     ).not.toBeNull();
 
     act(() => button.blur());
-    await flush();
+    await flushTimers();
     expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
     getSessionCatalogStore(client).dispose();
   });
@@ -526,7 +533,7 @@ describe('WorkspaceSection session tree enhancements', () => {
     expect(document.activeElement).toBe(button);
 
     act(() => button.blur());
-    await flush();
+    await flushTimers();
     expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
     getSessionCatalogStore(client).dispose();
   });
@@ -640,7 +647,7 @@ describe('WorkspaceSection session tree enhancements', () => {
     ).not.toBeNull();
 
     act(() => sibling.blur());
-    await flush();
+    await flushTimers();
     expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
     getSessionCatalogStore(client).dispose();
   });

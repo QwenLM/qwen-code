@@ -216,7 +216,7 @@ function SessionChildDisclosure({
   onToggle: (parentId: string) => void;
   onUnmount: (parentId: string) => void;
   onFocus: (parentId: string, element: HTMLElement) => void;
-  onBlur: (parentId: string) => void;
+  onBlur: () => void;
 }) {
   const { t } = useI18n();
   const { hidden, parentId, status, count } = disclosure;
@@ -235,7 +235,7 @@ function SessionChildDisclosure({
       data-web-shell-child-preview=""
       aria-expanded={!hidden}
       onFocus={(event) => onFocus(parentId, event.currentTarget)}
-      onBlur={() => onBlur(parentId)}
+      onBlur={onBlur}
       onClick={() => onToggle(parentId)}
     >
       {hidden
