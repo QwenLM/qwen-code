@@ -268,15 +268,15 @@ final class AgentTurnExecution {
     }
 
     void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
-        long now = clock.millis();
-        int updated = jdbc.update("UPDATE ma_turn SET"
-                        + " is_submission_attempted = TRUE, gmt_modified = ?,"
-                        + " version = version + 1 WHERE tenant_id = ? AND"
-                        + " session_id = ? AND turn_id = ? AND"
-                        + " dispatch_owner = ? AND dispatch_lease_until"
-                        + " >= " + ManagedSchemaTime.SQL_NOW + " AND harness_event_epoch IS NULL",
-                now, tenantId, sessionId, turnId, owner);
+        int updated = jdbc.update("UPDATE ma_turn SET is_submission_attempted = TRUE, gmt_modified = ?,"
+                        + " version = version + 1 WHERE tenant_id = ? AND session_id = ? AND turn_id = ?"
+                        + " AND dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
+                        + " AND harness_event_epoch IS NULL"
+                        // An unfinished initial install can no longer settle once a Turn carries this mark.
+                        + " AND NOT EXISTS (" + ManagedConfigStore.UNSETTLED + ")",
+                clock.millis(), tenantId, sessionId, turnId, owner, tenantId, sessionId, ManagedMcpSettings.RECORD_ID);
         if (updated != 1) {
+            ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
     }
