@@ -8,9 +8,11 @@ import {
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { TooltipProvider } from '../ui/tooltip';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
 import {
   TableComposerProvider,
+  TableSelectionAction,
   type TableComposer,
 } from './TableSelectionAction';
 
@@ -163,6 +165,28 @@ describe('table draft references', () => {
     target = { ...target, scope: 'workspace/other' };
     await render(markdown);
     expect(button()).toBeUndefined();
+  });
+
+  it('omits a stale Markdown message row when no current message owns the action', async () => {
+    await render(
+      <TooltipProvider>
+        <TableSelectionAction
+          selection={{
+            source: 'Markdown',
+            messageRow: 'msg:stale',
+            columns: [0],
+            rowCount: 1,
+            heading: () => 'City',
+            sourceRow: () => 1,
+            value: () => 'East',
+          }}
+        />
+      </TooltipProvider>,
+    );
+    act(() => button()!.click());
+    const tag = snapshot();
+    expect(tag).toMatchObject({ source: 'Markdown' });
+    expect(tag).not.toHaveProperty('messageRow');
   });
 
   it('keeps the originating message row when adding from a fullscreen Markdown table', async () => {
