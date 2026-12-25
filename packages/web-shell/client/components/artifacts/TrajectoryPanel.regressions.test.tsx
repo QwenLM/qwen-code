@@ -167,14 +167,18 @@ describe('chat jump landing', () => {
 });
 
 describe('Workflow origins', () => {
-  it('shows the earlier turn only for the loaded call without loading more', async () => {
+  it('shows the non-adjacent origin only for the loaded call without loading more', async () => {
     const loadPage = vi.fn(async () =>
       page(
         [
-          userText('launch', 'one'),
+          userText('prepare', 'one'),
+          timingFrame({ kind: 'request', durationMs: 10 }, 'prepare'),
+          userText('launch', 'two'),
           timingFrame({ kind: 'request', durationMs: 100 }, 'main'),
           toolCall('batch-east', 'workflow', 'Workflow', 'spawn'),
-          userText('follow up', 'two'),
+          userText('wait', 'three'),
+          timingFrame({ kind: 'request', durationMs: 20 }, 'wait'),
+          userText('follow up', 'four'),
           ...['batch-east', 'missing'].map((callId) =>
             timingFrame(
               {
@@ -194,10 +198,10 @@ describe('Workflow origins', () => {
     const missing = container.querySelector('[data-row-key="req:missing"]');
     expect(text(missing)).toContain('Parent call not located');
     expect(text(child)).not.toContain('Parent call not located');
-    expect(text(child)).toContain('Workflow · Turn 1');
+    expect(text(child)).toContain('Workflow · Turn 2');
     expect(
       child?.querySelector(
-        '[title="Workflow · Turn 1 — Parent call ID: batch-east"]',
+        '[title="Workflow · Turn 2 — Parent call ID: batch-east"]',
       ),
     ).toBeTruthy();
     expect(loadPage).toHaveBeenCalledTimes(1);

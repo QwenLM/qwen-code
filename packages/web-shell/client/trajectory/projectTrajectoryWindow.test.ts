@@ -209,20 +209,65 @@ describe('Workflow origins', () => {
         initialState: machine.snapshot(),
       });
       const agentId = 'workflow-agent-0123456789abcdef-';
+      const duplicate = secondId === 'call_0';
+      const displayId = duplicate ? 'call_0:2' : secondId;
+      const secondPage = launch('two', secondId).flatMap(project);
+      if (duplicate) {
+        expect(secondPage.at(-1)?.data).toMatchObject({
+          sessionUpdate: 'tool_call',
+          toolCallId: displayId,
+          _meta: { qwenTranscript: { rawCallId: secondId } },
+        });
+      }
+      const result = project({
+        ...base,
+        uuid: 'two-result',
+        type: 'tool_result',
+        message: {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: displayId,
+                name: 'workflow',
+                response: { output: 'done' },
+              },
+            },
+          ],
+        },
+      });
+      expect(result[0]?.data).toMatchObject({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: displayId,
+        status: 'completed',
+      });
+      expect(result[0]?.data).not.toHaveProperty(
+        '_meta.qwenTranscript.rawCallId',
+      );
       const events = [
         ...firstPage,
-        ...launch('two', secondId).flatMap(project),
+        ...secondPage,
+        ...result,
         ...project(round('worker', 's#' + agentId + secondId + '#1')),
+        text('user_message_chunk', 'next', 'three'),
         ...project(round('earlier', 's#' + agentId + 'call_0#2')),
+        ...project(round('later', 's#' + agentId + displayId + '#3')),
       ];
       const trajectory = replay(events);
       const layout = buildTrajectoryLayout(trajectory);
-      const duplicate = secondId === 'call_0';
-      expect(
-        trajectory.rows
-          .filter((r) => r.kind === 'tool')
-          .map((r) => r.block.toolCallId),
-      ).toEqual(['call_0', duplicate ? 'call_0:2' : secondId]);
+      const tools = trajectory.rows.filter((r) => r.kind === 'tool');
+      expect(tools.map((r) => r.block.toolCallId)).toEqual([
+        'call_0',
+        displayId,
+      ]);
+      expect(tools[1]?.block.status).toBe('completed');
+      expect(trajectory.turns).toHaveLength(3);
+      // A literal call_0:2 is a valid origin. An allocated one is not.
+      expect(layout.unresolvedParents.has('req:later')).toBe(duplicate);
+      expect(layout.workflowOrigins.get('req:later')?.turnIndex).toBe(
+        duplicate ? undefined : 2,
+      );
+      expect(tools[1]?.ambiguousCallId).toBe(duplicate ? true : undefined);
       expect(layout.workflowOrigins.has('req:worker')).toBe(false);
       expect(layout.unresolvedParents.has('req:worker')).toBe(duplicate);
       expect(
