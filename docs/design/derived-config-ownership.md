@@ -1,5 +1,7 @@
 # Derived Config ownership
 
+[English](derived-config-ownership.md) | [简体中文](derived-config-ownership.zh-CN.md)
+
 `Config` derivation is a state-ownership operation, not a clone. `deriveConfig` keeps the existing prototype overlay model behind one boundary while production callers are migrated incrementally.
 
 | State                      | Ownership                        | Contract                                                                                                                                |
@@ -10,6 +12,7 @@
 | permission manager         | shared or explicitly replaced    | Agent profiles preserve the existing strip/restore lifecycle.                                                                           |
 | approval mode              | shared or explicitly copied      | Bare derived profiles cannot mutate it; agent execution profiles own child-local state and preserve the canonical permission lifecycle. |
 | file-read cache            | child-local                      | The first getter call installs a fresh cache on the derived Config.                                                                     |
+| conditional rule reminders | per subagent context             | SubagentManager shares compiled patterns and the project root, but tracks delivered reminders separately for each agent.                |
 | memory-pressure monitor    | child-local                      | The first getter call installs a new monitor using the inherited configuration snapshot.                                                |
 | active todo state          | child-local                      | The first mutation installs independent maps.                                                                                           |
 | chat recording service     | shared unless hidden             | Scoped profiles may hide it through a getter override.                                                                                  |
@@ -28,5 +31,17 @@ Migration order:
 The generic factory intentionally accepts public getter overrides only. Named profiles keep private field rebinding and lifecycle management inside `config.ts` without exposing arbitrary Config mutation.
 
 The approval profile owns child-local approval state and its parent permission-manager strip/restore contract. Callers remain responsible for invoking its cleanup callback when the agent lifecycle ends.
+
+## Conditional rule reminders
+
+Only the agent that reads a matching file receives the reminder in its tool result. When `SubagentManager` builds an in-process subagent context, it gives that context independent delivery tracking. Replacing the parent registry on a memory refresh resets this tracking on the next lookup. Ordinary Config overlays within one conversation keep sharing it. This leaves forked histories, container execution and path matching unchanged.
+
+When a completed background agent continues on its existing runtime, it keeps its delivery state. When the runtime is rebuilt, only the restored branch of the transcript can establish what the agent has already received. The scheduler records a digest of the reminder it appended alongside the tool result. This distinguishes an intact reminder from similar text printed by a tool. On recovery, a rule counts as delivered only if the matching reminder still contains its current source label and complete rendered text. If the reminder was dropped, truncated or changed, or the transcript predates the digest, the next matching read can deliver it again.
+
+To verify, let a child, the parent and a second child read files matching the same rule. Each should receive it once, regardless of read order. Repeated reads in one context should omit the reminder until the rules are refreshed.
+
+Continue a completed background task twice with `send_message`, reading a different matching file each time. Check both a resident agent and one with hooks that force transcript recovery. Each request after a read should contain one copy of the rule. The parent should still receive its own copy on its first matching read.
+
+## Enforcement
 
 Production core modules that import `Config` are linted against non-null `Object.create(...)` calls, keeping new prototype overlays behind the generic or named factories.

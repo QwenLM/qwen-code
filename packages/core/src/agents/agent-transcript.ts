@@ -1344,6 +1344,9 @@ export function attachJsonlTranscriptWriter(
         message: { role: 'user', parts: response.responseParts },
         toolCallResult: {
           callId: response.callId,
+          ...(response.ruleReminderDigest && {
+            ruleReminderDigest: response.ruleReminderDigest,
+          }),
           ...(sessionReadiness.has(response.callId) &&
           response.responseParts.some(
             (part) => part.functionResponse?.response?.['error'],

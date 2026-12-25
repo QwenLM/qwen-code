@@ -7,6 +7,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Config, ApprovalMode, deriveConfig } from '../config/config.js';
 import type { ConfigParameters } from '../config/config.js';
+import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
 import { SubagentManager } from './subagent-manager.js';
 import type { SubagentConfig } from './types.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -94,6 +95,49 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
     const boundConfig = boundConfigOf(childEdit);
     expect(boundConfig.getFileReadCache()).toBe(child.getFileReadCache());
     expect(boundConfig.getFileReadCache()).not.toBe(parent.getFileReadCache());
+  });
+
+  function rules(content: string) {
+    return new ConditionalRulesRegistry(
+      [{ filePath: '/tmp/rule.md', paths: ['src/**/*.ts'], content }],
+      '/tmp',
+    );
+  }
+
+  it('injects a matching rule once each for the child, parent and a later sibling', async () => {
+    const { parent } = await createParent();
+    parent.setConditionalRulesRegistry(rules('Use integer cents'));
+    const child = await buildChild(parent);
+    const read = (context: Config, file: string) =>
+      context
+        .getConditionalRulesRegistry()
+        ?.matchAndConsume(`/tmp/src/${file}`);
+
+    expect(await read(child, 'a.ts')).toContain('Use integer cents');
+    expect(await read(parent, 'b.ts')).toContain('Use integer cents');
+    const sibling = await buildChild(parent);
+    expect(await read(sibling, 'c.ts')).toContain('Use integer cents');
+    expect(await read(child, 'd.ts')).toBeUndefined();
+    expect(await read(parent, 'd.ts')).toBeUndefined();
+    expect(await read(sibling, 'd.ts')).toBeUndefined();
+  });
+
+  it('follows parent rule refreshes without sharing injection state', async () => {
+    const { parent } = await createParent();
+    const child = await buildChild(parent);
+    const read = (context: Config) =>
+      context
+        .getConditionalRulesRegistry()
+        ?.matchAndConsume('/tmp/src/file.ts');
+
+    parent.setConditionalRulesRegistry(rules('First'));
+    expect(await read(parent)).toContain('First');
+    expect(await read(child)).toContain('First');
+    parent.setConditionalRulesRegistry(rules('Updated'));
+    expect(await read(child)).toContain('Updated');
+    expect(await read(parent)).toContain('Updated');
+    parent.setConditionalRulesRegistry(undefined);
+    expect(child.getConditionalRulesRegistry()).toBeUndefined();
   });
 
   it('parent and child caches are independent', async () => {
