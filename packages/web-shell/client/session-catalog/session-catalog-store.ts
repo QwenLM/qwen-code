@@ -72,6 +72,35 @@ export interface SessionCatalogQuery {
   options: DaemonSessionListPageOptions;
 }
 
+export function isCompatibleWorkspaceOptions(
+  candidate: DaemonSessionListPageOptions,
+  options: DaemonSessionListPageOptions,
+): boolean {
+  if (candidate.cursor !== undefined) return false;
+  if (
+    (candidate.archiveState ?? 'active') !== (options.archiveState ?? 'active')
+  ) {
+    return false;
+  }
+  if ((candidate.group ?? null) !== (options.group ?? null)) return false;
+  if ((candidate.view ?? null) !== (options.view ?? null)) return false;
+  if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
+  if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
+    return false;
+  if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
+    return false;
+  }
+  if ((candidate.sourceId ?? null) !== (options.sourceId ?? null)) {
+    return false;
+  }
+  if ((candidate.parentSessionId ?? null) !== (options.parentSessionId ?? null))
+    return false;
+  if ((candidate.liveOnly ?? false) !== (options.liveOnly ?? false)) {
+    return false;
+  }
+  return (candidate.pageSize ?? 0) >= (options.pageSize ?? 0);
+}
+
 export interface SessionCatalogSnapshot {
   page?: DaemonSessionListPage;
   loading: boolean;
@@ -738,18 +767,28 @@ export class SessionCatalogStore {
   // certify that absent sessions are no longer active.
   subscribeQualifiedWorkspaceHead(
     workspaceCwd: string,
-    options: DaemonSessionListPageOptions,
-    listener: (page: DaemonSessionListPage, sequence: number) => void,
+    listener: (
+      page: DaemonSessionListPage,
+      sequence: number,
+      options: DaemonSessionListPageOptions,
+    ) => void,
   ): () => void {
     let seen = this.queueSequence;
     return this.subscribeWorkspacePages(workspaceCwd, () => {
-      let latest: DaemonSessionListPage | undefined;
+      let latest:
+        | {
+            page: DaemonSessionListPage;
+            options: DaemonSessionListPageOptions;
+            sequence: number;
+          }
+        | undefined;
       for (const entry of this.entries.values()) {
         if (
           entry.loadedRequest === undefined ||
           entry.loadedRequest <= seen ||
           entry.query.routeKind !== 'qualified' ||
-          !this.isCompatibleWorkspaceEntry(entry, workspaceCwd, options) ||
+          entry.query.workspaceCwd !== workspaceCwd ||
+          entry.query.options.cursor !== undefined ||
           entry.invalidated ||
           entry.snapshot.stale ||
           entry.snapshot.error ||
@@ -757,10 +796,16 @@ export class SessionCatalogStore {
           !entry.snapshot.page
         )
           continue;
-        seen = entry.loadedRequest;
-        latest = entry.snapshot.page;
+        if (!latest || entry.loadedRequest > latest.sequence) {
+          latest = {
+            page: entry.snapshot.page,
+            options: entry.query.options,
+            sequence: entry.loadedRequest,
+          };
+        }
+        seen = Math.max(seen, entry.loadedRequest);
       }
-      if (latest) listener(latest, seen);
+      if (latest) listener(latest.page, latest.sequence, latest.options);
     });
   }
 
@@ -2679,35 +2724,10 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     options: DaemonSessionListPageOptions,
   ): boolean {
-    if (entry.query.workspaceCwd !== workspaceCwd) return false;
-    const candidate = entry.query.options;
-    if (candidate.cursor !== undefined) return false;
-    if (
-      (candidate.archiveState ?? 'active') !==
-      (options.archiveState ?? 'active')
-    ) {
-      return false;
-    }
-    if ((candidate.group ?? null) !== (options.group ?? null)) return false;
-    if ((candidate.view ?? null) !== (options.view ?? null)) return false;
-    if ((candidate.sortBy ?? null) !== (options.sortBy ?? null)) return false;
-    if ((candidate.groupByParent ?? false) !== (options.groupByParent ?? false))
-      return false;
-    if ((candidate.sourceType ?? null) !== (options.sourceType ?? null)) {
-      return false;
-    }
-    if ((candidate.sourceId ?? null) !== (options.sourceId ?? null)) {
-      return false;
-    }
-    if (
-      (candidate.parentSessionId ?? null) !== (options.parentSessionId ?? null)
-    ) {
-      return false;
-    }
-    if ((candidate.liveOnly ?? false) !== (options.liveOnly ?? false)) {
-      return false;
-    }
-    return (candidate.pageSize ?? 0) >= (options.pageSize ?? 0);
+    return (
+      entry.query.workspaceCwd === workspaceCwd &&
+      isCompatibleWorkspaceOptions(entry.query.options, options)
+    );
   }
 
   /**

@@ -9,7 +9,10 @@ import {
 import type { SessionSort } from './session-family-time';
 import { mergeActionSummary } from './merge-action-summary';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
-import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import {
+  getSessionCatalogStore,
+  isCompatibleWorkspaceOptions,
+} from '../../session-catalog/session-catalog-store';
 
 export interface SessionActionCatalogOptions {
   enabled: boolean;
@@ -49,6 +52,7 @@ interface Update {
   sidebar?: SourceRows;
   complete: boolean;
   fromSubscription?: boolean;
+  reusedHead?: boolean;
 }
 
 interface Source {
@@ -58,7 +62,12 @@ interface Source {
 
 function applyUpdate(previous: Source | undefined, update: Update): Source {
   const rows = new Map(update.complete ? undefined : previous?.rows);
-  const baseline = update.fromSubscription ? update.sidebar : previous?.sidebar;
+  // A fresh complete walk supersedes the sidebar rows it began with, while a
+  // reused cache, partial page, or failure must keep uncovered sidebar rows.
+  const baseline =
+    update.fromSubscription || (update.complete && !update.reusedHead)
+      ? update.sidebar
+      : previous?.sidebar;
   const sidebar = new Map(update.complete ? baseline : previous?.sidebar);
   for (const session of update.sessions) {
     const id = session.sessionId;
@@ -250,6 +259,7 @@ export function useSessionActionCatalog({
             sidebar: sidebar.current.get(workspaceCwd),
             fromSubscription: forceRead,
             complete: true,
+            reusedHead: false,
           };
           pages.set(workspaceCwd, update);
           const seen = new Set<string>();
@@ -272,6 +282,7 @@ export function useSessionActionCatalog({
                       'qualified',
                     )
                   : undefined;
+              if (head) update.reusedHead = true;
               if (signal.aborted) return;
               const options = {
                 ...(workspaceCwd ? scope.workspaceOptions : PAGE_OPTIONS),
@@ -352,19 +363,18 @@ export function useSessionActionCatalog({
           );
           if (added.length) refresh(cwd, added);
         }),
-        // The default-only sidebar cannot certify channel membership.
         store.subscribeQualifiedWorkspaceHead(
           cwd,
-          { ...scope.workspaceOptions, sourceType: 'default' },
-          (_, sequence) => {
-            if (sequence > (scanStart.get(cwd) ?? 0)) refresh(cwd);
-          },
-        ),
-        store.subscribeQualifiedWorkspaceHead(
-          cwd,
-          scope.workspaceOptions,
-          (page, sequence) => {
+          (page, sequence, options) => {
             if (signal.aborted || sequence <= (scanStart.get(cwd) ?? 0)) return;
+            // Filtered, grouped, or differently sorted sidebar heads cannot
+            // certify the queue's rows; re-read the workspace unfiltered.
+            if (
+              !isCompatibleWorkspaceOptions(options, scope.workspaceOptions)
+            ) {
+              refresh(cwd);
+              return;
+            }
             const sessions = page.sessions.filter((s) => belongsTo(s, cwd));
             const degraded =
               page.truncated ||

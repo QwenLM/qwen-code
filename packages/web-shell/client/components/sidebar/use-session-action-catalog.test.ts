@@ -180,6 +180,61 @@ describe('useSessionActionCatalog', () => {
     expect(list).toHaveBeenCalledTimes(5);
   });
 
+  it.each([{ groupByParent: true }, { sortBy: 'createdAt' as const }])(
+    'rescans the workspace for a committed sidebar head %o the queue cannot reuse',
+    async (mismatch) => {
+      const { options, list } = fixture('/a', '/b');
+      options.organizationEnabled = true;
+      options.sortBy = 'recencyAt';
+      const initial = linked('passing', '/b');
+      initial.prs![0].activity!.observedAt = '2026-01-01';
+      let changed = false;
+      list.mockImplementation(async (cwd, page) => {
+        if (cwd === '/a') return { sessions: [row('keep')] };
+        if (page.pageSize === 1000)
+          return { sessions: [linked('failing', '/b')] };
+        return {
+          sessions: [changed ? linked('failing', '/b') : initial],
+        };
+      });
+      await render(options);
+      expect(result.entries[1]?.session.prs?.[0].activity?.checks).toBe(
+        'passing',
+      );
+      changed = true;
+      list.mockClear();
+      await act(async () => {
+        await getSessionCatalogStore(options.client).loadOnce(
+          {
+            workspaceCwd: '/b',
+            routeKind: 'qualified',
+            options: {
+              pageSize: 1000,
+              archiveState: 'active',
+              view: 'organized',
+              group: 'all',
+              sortBy: 'recencyAt',
+              ...mismatch,
+            },
+          },
+          { fresh: true },
+        );
+      });
+      expect(
+        list.mock.calls.some(
+          ([cwd, page]) =>
+            cwd === '/b' &&
+            page.pageSize === 100 &&
+            page.sortBy === 'recencyAt' &&
+            page.groupByParent === undefined,
+        ),
+      ).toBe(true);
+      expect(result.entries[1]?.session.prs?.[0].activity?.checks).toBe(
+        'failing',
+      );
+    },
+  );
+
   it('rescans only the filtered head owner, coalescing pending signals without losing channels', async () => {
     const { options, list } = fixture('/a', '/b');
     options.organizationEnabled = true;
@@ -425,6 +480,10 @@ describe('useSessionActionCatalog', () => {
     options.sessions = [row('a'), row('b', '/b'), row('c', '/c')];
     options.includeStandalone = true;
     options.standaloneSessions = [standalone('x')];
+    list.mockImplementation(async (cwd) => ({
+      sessions: cwd === '/a' ? [row('a')] : [row('b', '/b')],
+    }));
+    independent.mockResolvedValue({ sessions: [standalone('x')] });
     await render({ ...options, enabled: false });
     expect(result).toEqual({ entries: [], loading: false, partial: false });
     expect(list).not.toHaveBeenCalled();
@@ -611,6 +670,75 @@ describe('useSessionActionCatalog', () => {
     expect(result.entries).toEqual([
       { workspaceCwd: '/a', session: old },
       other,
+    ]);
+  });
+
+  it('excludes unchanged pre-open sidebar rows absent from a fresh complete scan', async () => {
+    const { options, list } = fixture('/a');
+    const gone = { ...linked('failing'), sessionId: 'gone' };
+    options.sessions = [gone, row('current')];
+    list
+      .mockResolvedValueOnce({ sessions: [row('current')] })
+      .mockResolvedValueOnce({ sessions: [row('current')] });
+    await render(options);
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'current',
+    ]);
+    await render({ ...options, enabled: false });
+    await render(options);
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'current',
+    ]);
+  });
+
+  it('keeps sidebar rows added or updated while a fresh complete scan is in flight', async () => {
+    const { options, list } = fixture('/a');
+    const stale = { ...row('stale'), updatedAt: '2026-01-01' };
+    const pending = Promise.withResolvers<DaemonSessionListPage>();
+    options.sessions = [stale];
+    list.mockReturnValueOnce(pending.promise);
+    await render(options);
+    const updated = { ...row('stale'), updatedAt: '2026-01-02' };
+    const added = { ...row('added'), updatedAt: '2026-01-02' };
+    await render({ ...options, sessions: [updated, added] });
+    await act(async () => pending.resolve({ sessions: [row('keep')] }));
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'keep',
+      'stale',
+      'added',
+    ]);
+  });
+
+  it.each(['truncated', 'error'] as const)(
+    'keeps uncovered sidebar rows on an incomplete %s scan',
+    async (reason) => {
+      const { options, list } = fixture('/a');
+      const gone = { ...linked('failing'), sessionId: 'gone' };
+      options.sessions = [gone];
+      if (reason === 'truncated')
+        list.mockResolvedValueOnce({ sessions: [], truncated: true });
+      else list.mockRejectedValueOnce(new Error('offline'));
+      await render(options);
+      expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+        'gone',
+      ]);
+    },
+  );
+
+  it('keeps uncovered sidebar rows when the head is reused from cache', async () => {
+    const { options, list } = fixture('/a');
+    const gone = { ...linked('failing'), sessionId: 'gone' };
+    options.sessions = [gone];
+    await getSessionCatalogStore(options.client).loadOnce({
+      workspaceCwd: '/a',
+      routeKind: 'qualified',
+      options: { archiveState: 'active', pageSize: 100 },
+    });
+    list.mockClear();
+    await render(options);
+    expect(list).not.toHaveBeenCalled();
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'gone',
     ]);
   });
 
