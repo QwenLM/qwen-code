@@ -96,6 +96,15 @@ describe('SwarmBoardView helpers and rendering', () => {
       'retired-worker',
     ]);
     expect(
+      sortRosterMembers([
+        mkMember('worker-alpha', { state: 'waiting' }),
+        mkMember('worker-zulu', {
+          state: 'waiting',
+          awaitingApproval: true,
+        }),
+      ]).map((m) => m.name),
+    ).toEqual(['worker-zulu', 'worker-alpha']);
+    expect(
       filterBoardPosts(samplePosts, { memberFilter: 'verifier' }).map(
         (p) => p.seq,
       ),
@@ -232,6 +241,46 @@ describe('SwarmBoardView helpers and rendering', () => {
       if (cols === 120) {
         expect(f).toContain(longName);
       }
+    }
+  });
+
+  it('keeps a roster name and its state badge separated at every width', () => {
+    const fakeConfig = {
+      getSessionId: () => 'sess-1',
+      getSwarmManager: () => null,
+    } as unknown as Config;
+    const members = [
+      mkMember('coordinator', { role: 'coordinator' }),
+      mkMember('parser-regression-verify', {
+        state: 'working',
+        awaitingApproval: true,
+        postsCount: 12,
+      }),
+    ];
+
+    for (const width of [80, 100, 120]) {
+      const { lastFrame, unmount } = render(
+        <SwarmBoardView
+          config={fakeConfig}
+          width={width}
+          height={24}
+          onClose={vi.fn()}
+          initialData={{
+            swarmId: 'sw-1',
+            title: 'Auth Fix',
+            head: 2,
+            members,
+            posts: samplePosts,
+          }}
+        />,
+      );
+      const frame = lastFrame() ?? '';
+      unmount();
+
+      expect(frame).not.toMatch(
+        /[a-z…](approval|waiting|working|stopped|retired)/,
+      );
+      expect(frame).toMatch(/\s(approval|waiting)\b/);
     }
   });
 });
