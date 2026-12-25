@@ -861,4 +861,57 @@ describe('github-pr-review-guide-fetch parsers', () => {
     expect(exact.observedHeadSha).toBe(shaA);
     expect(exact.hasUnconfirmedHeadPages).toBeUndefined();
   });
+
+  it('leaves a non-empty short trailing page confirmed when changedFilesHint exceeds fetched files', async () => {
+    const shaA = 'a'.repeat(40);
+    const page1 = JSON.stringify(
+      Array.from({ length: 100 }, (_, index) => ({
+        filename: `p1-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        blob_url: `https://github.com/acme/demo/blob/${shaA}/p1-${index}.ts`,
+      })),
+    );
+    const page2 = JSON.stringify(
+      Array.from({ length: 50 }, (_, index) => ({
+        filename: `p2-${index}.ts`,
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        blob_url: `https://github.com/acme/demo/blob/${shaA}/p2-${index}.ts`,
+      })),
+    );
+    const mocked = vi.mocked(runGhRaw);
+    mocked.mockReset();
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: page1,
+      stderr: '',
+    } as never);
+    mocked.mockResolvedValueOnce({
+      error: undefined,
+      stdout: page2,
+      stderr: '',
+    } as never);
+
+    const result = await fetchGitHubPullRequestFilesWithPatches(
+      {
+        host: 'github.com',
+        hostname: 'github.com',
+        hasPort: false,
+        owner: 'acme',
+        repo: 'demo',
+        number: 10,
+      },
+      process.cwd(),
+      { changedFilesHint: 151 },
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('expected ok result');
+    expect(result.files).toHaveLength(150);
+    expect(result.observedHeadSha).toBe(shaA);
+    expect(result.hasUnconfirmedHeadPages).toBeUndefined();
+    expect(mocked).toHaveBeenCalledTimes(2);
+  });
 });
