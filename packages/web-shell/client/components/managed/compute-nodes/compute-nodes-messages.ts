@@ -75,6 +75,7 @@ export interface ComputeNodesMessages {
   pairingDeniedFeedback: string;
   pairingExpiresIn: (countdown: string) => string;
   pairingExpired: string;
+  pairingInvalid: string;
   enrollmentTokenDescription: string;
   registrationSteps: readonly [string, string, string];
   gatewayAddress: string;
@@ -196,6 +197,8 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   pairingDeniedFeedback: 'Pairing request denied.',
   pairingExpiresIn: (countdown) => `Expires in ${countdown}`,
   pairingExpired: 'Expired',
+  pairingInvalid:
+    'This pairing is no longer valid. Go back to setup to pair again.',
   registrationSteps: ['Set up', 'Run command', 'Bind workspace'],
   gatewayAddress: 'Worker gateway URL',
   gatewayHint:
@@ -324,6 +327,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   pairingDeniedFeedback: '已拒绝该设备配对请求。',
   pairingExpiresIn: (countdown) => `${countdown} 后过期`,
   pairingExpired: '已过期',
+  pairingInvalid: '配对已失效，请返回设置重新配对。',
   registrationSteps: ['设置节点', '执行命令', '绑定工作区'],
   gatewayAddress: 'Worker 网关地址',
   gatewayHint:

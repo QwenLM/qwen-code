@@ -159,6 +159,10 @@ describe('Worker Gateway E2E', () => {
     const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
     const pairingUrl = `${gateway.publicUrl}/v1/personal-workers/pairings/${issuedEnr.json['pairingId']}/node`;
     expect((await fetch(pairingUrl)).status).toBe(401);
+    const withoutManagementToken = await fetch(pairingUrl, {
+      headers: actorHeaders('tenant-1', 'actor-alice'),
+    });
+    expect(withoutManagementToken.status).toBe(401);
     const pending = await fetch(pairingUrl, { headers });
     expect(pending.status).toBe(200);
     expect(await pending.json()).toEqual({ node: null });

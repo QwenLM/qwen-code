@@ -77,8 +77,9 @@ export const WorkerPairingDialog = React.forwardRef<
   const [activeTab, setActiveTab] = useState('enrollment');
   const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
   const [root, setRoot] = useState('');
-  const [checkFailed, setCheckFailed] = useState(false);
-  const [pairingInvalid, setPairingInvalid] = useState(false);
+  const [lookupError, setLookupError] = useState<
+    'invalid' | 'unsupported' | 'transient' | null
+  >(null);
   const [registered, setRegistered] = useState(false);
 
   const [userCodeInput, setUserCodeInput] = useState('');
@@ -100,7 +101,11 @@ export const WorkerPairingDialog = React.forwardRef<
   const [tokenCopied, flashTokenCopied] = useCopiedFlash();
   const [cmdCopied, flashCmdCopied] = useCopiedFlash();
   const enrollmentExpired =
-    enrollment !== null && (nowMs >= enrollment.expiresAt || pairingInvalid);
+    enrollment !== null &&
+    (nowMs >= enrollment.expiresAt || lookupError === 'invalid');
+  const canRetry =
+    lookupError === 'transient' ||
+    (lookupError === 'unsupported' && (!enrollmentExpired || registered));
 
   useEffect(() => {
     if (!open) return;
@@ -113,7 +118,7 @@ export const WorkerPairingDialog = React.forwardRef<
   }, [open, enrollment, enrollmentExpired]);
 
   useEffect(() => {
-    if (!open || !enrollment || checkFailed || pairingInvalid || !onConnected) {
+    if (!open || !enrollment || lookupError || !onConnected) {
       return;
     }
     const controller = new AbortController();
@@ -164,14 +169,21 @@ export const WorkerPairingDialog = React.forwardRef<
         );
       } catch (error) {
         if (signal.aborted) return;
-        if (
-          isWorkerGatewayClientError(error) &&
-          (error.status === 404 || error.status === 410)
-        ) {
-          setPairingInvalid(true);
-          return;
+        if (isWorkerGatewayClientError(error)) {
+          if (
+            error.status === 410 ||
+            (error.isNotFound &&
+              error.code === 'personal_worker_pairing_not_found')
+          ) {
+            setLookupError('invalid');
+            return;
+          }
+          if (error.isUnsupported) {
+            setLookupError('unsupported');
+            return;
+          }
         }
-        setCheckFailed(true);
+        setLookupError('transient');
       } finally {
         if (timeoutId !== undefined) window.clearTimeout(timeoutId);
         signal.removeEventListener('abort', abortRequest);
@@ -182,15 +194,7 @@ export const WorkerPairingDialog = React.forwardRef<
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [
-    open,
-    enrollment,
-    enrollmentExpired,
-    checkFailed,
-    pairingInvalid,
-    client,
-    onConnected,
-  ]);
+  }, [open, enrollment, enrollmentExpired, lookupError, client, onConnected]);
 
   const handleCopy = useCallback(async (text: string, onFlash: () => void) => {
     try {
@@ -250,8 +254,7 @@ export const WorkerPairingDialog = React.forwardRef<
       setEnrollError(copy.invalidSettings);
       return;
     }
-    setCheckFailed(false);
-    setPairingInvalid(false);
+    setLookupError(null);
     setRegistered(false);
     setEnrollBusy(true);
     setEnrollError(null);
@@ -276,6 +279,15 @@ export const WorkerPairingDialog = React.forwardRef<
           root.trim(),
         )
       : '';
+
+  let status = registered ? copy.waitingForConnection : copy.waitingForWorker;
+  if (canRetry) {
+    status = copy.checkFailed;
+  } else if (lookupError === 'invalid' && registered) {
+    status = copy.pairingInvalid;
+  } else if (enrollmentExpired && !registered) {
+    status = copy.pairingExpired;
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -530,13 +542,7 @@ export const WorkerPairingDialog = React.forwardRef<
                   </>
                 )}
                 <p role="status" className="text-sm">
-                  {checkFailed
-                    ? copy.checkFailed
-                    : enrollmentExpired && !registered
-                      ? copy.pairingExpired
-                      : registered
-                        ? copy.waitingForConnection
-                        : copy.waitingForWorker}
+                  {status}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -547,11 +553,11 @@ export const WorkerPairingDialog = React.forwardRef<
                   >
                     {copy.editSettings}
                   </Button>
-                  {checkFailed && (
+                  {canRetry && (
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => setCheckFailed(false)}
+                      onClick={() => setLookupError(null)}
                     >
                       {copy.retry}
                     </Button>
