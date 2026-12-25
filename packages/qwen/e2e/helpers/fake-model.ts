@@ -7,10 +7,15 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+interface ToolCall {
+  name: string;
+  input: Record<string, unknown>;
+}
+
 export type Step =
   // promptTokens: the usage reported back; 1 unless a test needs it larger.
   | { kind: 'reply'; text: string; promptTokens?: number }
-  | { kind: 'tool'; name: string; input: Record<string, unknown> }
+  | { kind: 'tool'; calls: ToolCall[] }
   // The gateway puts its error text in the stream and ends with
   // finish_reason `error_finish`, as DashScope-compatible gateways do.
   | { kind: 'stream-error'; message: string }
@@ -22,10 +27,13 @@ export const reply = (text: string, promptTokens?: number): Step => ({
   text,
   promptTokens,
 });
-export const toolCall = (
-  name: string,
-  input: Record<string, unknown>,
-): Step => ({ kind: 'tool', name, input });
+export const toolCall = (name: string, input: Record<string, unknown>): Step =>
+  toolCalls({ name, input });
+/** Several calls in one answer. */
+export const toolCalls = (...calls: ToolCall[]): Step => ({
+  kind: 'tool',
+  calls,
+});
 
 export interface ChatMessage {
   role: string;
@@ -109,17 +117,12 @@ function respond(
     step.kind === 'tool'
       ? {
           role: 'assistant',
-          tool_calls: [
-            {
-              index: 0,
-              id: 'call_1',
-              type: 'function',
-              function: {
-                name: step.name,
-                arguments: JSON.stringify(step.input),
-              },
-            },
-          ],
+          tool_calls: step.calls.map(({ name, input }, index) => ({
+            index,
+            id: `call_${index + 1}`,
+            type: 'function',
+            function: { name, arguments: JSON.stringify(input) },
+          })),
         }
       : {
           role: 'assistant',
