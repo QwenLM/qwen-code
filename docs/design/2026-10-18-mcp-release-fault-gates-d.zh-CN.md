@@ -190,4 +190,4 @@ v2 关闭被准入之后，store 会 fence 普通写者续租，而 Harness 要�
 
 变异见证：移除 `HostedMcpSession.drainConfigurations`（`packages/serve/src/hosted-mcp-session.ts`）中的 `if (configuration.releaseState === 'drained') continue;` 守卫并重新打包 `dist/cli.js`。`harnessKillAfterDrainedResumesOwnerReleaseOnceOnMySql` 变红失败（`the replacement Harness finishes the owner release` 在 30 次重试内无法结算）；逐字节还原 `hosted-mcp-session.ts`（sha256 校验一致）并重建 bundle 后，三个用例全部复绿。
 
-预算：三个用例在 JDK 21、MySQL 8.0.46、Linux x86_64 上冷表首轮实测 54.01 s（`34.348 s`、`10.742 s`、`8.193 s`），变异还原后暖库复测 32.29 s（`15.626 s`、`8.800 s`、`7.528 s`）。按最坏 54.01 s 的 2× 计 109 s，`hostedForkHealthySeconds` 由 `12214` 移至 `12323`，`hosted-harness-mysql` fork 由 `13114` 移至 `13223`，Verify 步骤由 `229` 移至 `231` 分钟（较 `fork + 600 s` 余 `37 s`），job 上限由 `352` 移至 `354`（`321 + 33`）。
+预算：三个用例在 JDK 21、MySQL 8.0.46、Linux x86_64 上冷表首轮实测 54.01 s（`34.348 s`、`10.742 s`、`8.193 s`），变异还原后暖库复测 32.29 s（`15.626 s`、`8.800 s`、`7.528 s`）。按最坏 54.01 s 的 2× 计 109 s，`hostedForkHealthySeconds` 由 `12274` 移至 `12383`，`hosted-harness-mysql` fork 由 `13174` 移至 `13283`，Verify 步骤由 `230` 移至 `232` 分钟（较 `fork + 600 s` 余 `37 s`），job 上限由 `353` 移至 `355`（`322 + 33`）。
