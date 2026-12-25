@@ -42,6 +42,19 @@ then is recorded as cancelled and never started. A request already in flight is
 still awaited, because it may have started the Hook. A lost reply is still
 ambiguous and is never answered by a second dispatch.
 
+A Turn waits longer for its own Hooks. A Broker lost during a recovery keeps its
+claim until the 30-second claim lease lapses. The 30-second budget ends its
+repeats five seconds earlier, so the Hook was recorded as unknown and the Turn
+stayed blocked until a user cancelled it. The Turn therefore repeats the
+dispatch, the status reads, and the cancellation of its Hooks for up to 180
+seconds: one claim lease, one recovery up to its 120-second deadline, and one
+more request. A single request still times out after 30 seconds, and the dispatch
+grant is valid for 300. A dispatch refused for the whole time is recorded as
+unknown without a status read, because the Worker never received it. Status reads
+outside a waiting Hook, such as those of a drain, keep the 30-second budget.
+Cancelling a Hook that already runs can take as long as the recovery, because the
+cancellation has to reach the same Worker.
+
 ## Verification
 
 Force acquire and file-history bind onto separate Broker replicas sharing one
@@ -51,8 +64,11 @@ Worker with one execution receipt and that foreign, released, or unverified
 Sessions cannot reach it. Hold a recovery claim while a Hook arrives on the
 same replica and on another one: neither reaches the Worker, and each runs once
 when it is repeated after the recovery. Cancel a Hook between two repeats: it
-never reaches the Worker. In the Hangzhou acceptance run, verify
-exact file bytes, the original Turn's terminal event, and Session cleanup.
+never reaches the Worker. Lose a Broker during a recovery and let a Hook
+dispatch, a status read, and a cancellation each meet its claim: the Hook runs
+once, and the Turn continues when the claim lapses. In the Hangzhou acceptance
+run, verify exact file bytes, the original Turn's terminal event, and Session
+cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes
 
