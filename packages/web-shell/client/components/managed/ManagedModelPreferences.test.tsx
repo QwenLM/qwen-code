@@ -145,7 +145,15 @@ it('keeps the draft after a failed save and retries the same effort', async () =
   expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
 });
 
-it('does not offer writes on a legacy server', async () => {
+it('shows an unavailable notice on a legacy server', async () => {
   await mount(async () => Response.json({}, { status: 404 }));
-  expect(container.childElementCount).toBe(0);
+  expect(container.textContent).toContain('No models available');
+  expect(container.querySelectorAll('[role=combobox]')).toHaveLength(0);
+  expect(container.querySelectorAll('button')).toHaveLength(0);
+});
+
+it('shows an unavailable notice when no models are configured', async () => {
+  await mount(async () => Response.json({ models: [] }));
+  expect(container.textContent).toContain('No models available');
+  expect(container.querySelectorAll('[role=combobox]')).toHaveLength(0);
 });

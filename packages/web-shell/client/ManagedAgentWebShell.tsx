@@ -418,7 +418,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       if (!root) return;
       const computed = getComputedStyle(root);
       applyCareModeAttribute([slot], effectiveCareMode);
-      syncPortalPreset(slot, presetId, effectiveCareMode);
+      syncPortalPreset(slot, presetId, effectiveCareMode, edits);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
       const fontScalePref = root.getAttribute('data-web-shell-font-scale');
@@ -440,7 +440,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
+    [edits, effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {

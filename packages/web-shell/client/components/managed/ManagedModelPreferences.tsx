@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Card, CardContent } from '../ui/card';
@@ -67,6 +67,7 @@ function Preferences({
     | 'error'
   >('loading');
   const [draft, setDraft] = useState<ManagedModelDefault>();
+  const supportedRef = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -111,6 +112,7 @@ function Preferences({
     void api.query(workspaceId ? { workspaceId } : {}, { signal }).then(
       (result) => {
         if (signal.aborted) return;
+        supportedRef.current = true;
         setSnapshot(result);
         setStatus('ready');
       },
@@ -121,7 +123,8 @@ function Preferences({
             ? error.status
             : undefined;
         setStatus(
-          !workspaceId && (code === 404 || code === 405 || code === 501)
+          (code === 404 || code === 405 || code === 501) &&
+            (!workspaceId || !supportedRef.current)
             ? 'unsupported'
             : 'failed',
         );
@@ -130,7 +133,18 @@ function Preferences({
     return () => controller.abort();
   }, [api, workspaceId, retry]);
 
-  if (status === 'unsupported' || snapshot?.models.length === 0) return null;
+  if (status === 'unsupported' || snapshot?.models.length === 0) {
+    return (
+      <Card>
+        <CardContent className="space-y-1 p-4 text-sm">
+          <h3 className="font-medium">
+            {t('managed.title')} · {t('settings.models.sessionDefaults')}
+          </h3>
+          <p className="text-xs text-muted-foreground">{t('model.none')}</p>
+        </CardContent>
+      </Card>
+    );
+  }
   const local = workspaceId ? snapshot?.workspace : snapshot?.user;
   const effective = local ?? snapshot?.user;
   const selected = draft ?? effective;

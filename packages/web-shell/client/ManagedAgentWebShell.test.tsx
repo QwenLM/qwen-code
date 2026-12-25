@@ -82,6 +82,11 @@ import shellStyles from './App.module.css';
 import { artifact } from './components/managed/managed-tool-result.test-fixtures';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { FONT_SCALE_STORAGE_KEY } from './typography/font-scale';
+import { APPEARANCE_KEY } from './themes/browser-theme';
+import {
+  BrowserAppearanceContext,
+  useBrowserAppearance,
+} from './themes/useBrowserAppearance';
 
 describe('ManagedAgentWebShell', () => {
   let container: HTMLDivElement;
@@ -747,6 +752,50 @@ describe('ManagedAgentWebShell', () => {
       );
     } finally {
       navigationTarget.remove();
+    }
+  });
+
+  it('syncs appearance edits to host navigation slots and refreshes them', async () => {
+    localStorage.removeItem(APPEARANCE_KEY);
+    let appearance: ReturnType<typeof useBrowserAppearance> | undefined;
+    function AppearanceHost({ children }: { children: ReactNode }) {
+      appearance = useBrowserAppearance();
+      return (
+        <BrowserAppearanceContext.Provider value={appearance}>
+          {children}
+        </BrowserAppearanceContext.Provider>
+      );
+    }
+    const provider = { storageKey: 'slot-edits' } as ManagedAgentProvider;
+    const navigationTarget = document.createElement('div');
+    document.body.appendChild(navigationTarget);
+    try {
+      await act(async () =>
+        root.render(
+          <AppearanceHost>
+            <ManagedAgentWebShell
+              managedAgentProvider={provider}
+              navigationTarget={navigationTarget}
+              theme="dark"
+            />
+          </AppearanceHost>,
+        ),
+      );
+      const slot = navigationTarget.firstElementChild as HTMLElement;
+      expect(slot.hasAttribute('data-web-shell-ui-font')).toBe(false);
+      expect(slot.hasAttribute('data-web-shell-custom-colors')).toBe(false);
+      await act(async () => {
+        appearance?.customize('qwen-dark', {
+          font: 'mono',
+          background: '#101010',
+          foreground: '#f5f5f5',
+        });
+      });
+      expect(slot.hasAttribute('data-web-shell-ui-font')).toBe(true);
+      expect(slot.hasAttribute('data-web-shell-custom-colors')).toBe(true);
+    } finally {
+      navigationTarget.remove();
+      localStorage.removeItem(APPEARANCE_KEY);
     }
   });
 
