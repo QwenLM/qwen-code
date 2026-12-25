@@ -1027,6 +1027,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         cancelled: outcome === 'cancelled',
         interrupted: outcome === 'interrupted',
         timingExcluded,
+        subagentName: subagentNameContext.getStore() || undefined,
         durationMs: Date.now() - startTime,
         finishReasons: exchange.controller.finalize(false),
         error:

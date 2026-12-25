@@ -181,6 +181,7 @@ function isValidAttempt(value: unknown): boolean {
     isOptionalFiniteNumber(value['attempt']) &&
     isOptionalFiniteNumber(value['inputTokens']) &&
     isOptionalFiniteNumber(value['outputTokens']) &&
+    isOptionalFiniteNumber(value['candidatesTokens']) &&
     isOptionalFiniteNumber(value['cachedTokens']) &&
     isOptionalFiniteNumber(value['thoughtsTokens']) &&
     isOptionalFiniteNumber(value['errorStatusCode'])

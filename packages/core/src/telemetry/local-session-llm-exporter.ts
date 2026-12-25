@@ -486,6 +486,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
         return await openNoFollowWrite(filePath, {
           access: 'append',
           createExclusive: false,
+          nonBlocking: true,
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -495,6 +496,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
           access: 'append',
           createExclusive: true,
           mode: 0o600,
+          nonBlocking: true,
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST' && attempt < 2) {
@@ -521,6 +523,12 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     let fileSize = 0;
     const handle = await this.openAppendHandle(filePath);
     try {
+      if (!(await handle.stat()).isFile()) {
+        throw Object.assign(
+          new Error(`Refusing to append to non-regular file: ${filePath}`),
+          { code: 'EINVAL' },
+        );
+      }
       await handle.writeFile(line, 'utf8');
       fileSize = (await handle.stat()).size;
     } finally {

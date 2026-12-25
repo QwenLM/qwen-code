@@ -82,7 +82,9 @@ function attemptUsageFrame(
   attempt: ManagedModelTelemetryAttempt,
 ): DaemonEvent | undefined {
   const inputTokens = nonNegativeSafeInt(attempt.inputTokens);
-  const outputTokens = nonNegativeSafeInt(attempt.outputTokens);
+  const outputTokens =
+    nonNegativeSafeInt(attempt.candidatesTokens) ??
+    nonNegativeSafeInt(attempt.outputTokens);
   if (inputTokens === undefined && outputTokens === undefined) {
     return undefined;
   }

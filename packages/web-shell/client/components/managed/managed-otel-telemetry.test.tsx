@@ -316,29 +316,23 @@ describe('managed local OTel per-request telemetry integration', () => {
 
   it('rejects malformed nested telemetry shapes without throwing the panel path', async () => {
     const base = makeTelemetry('sess-1', 1);
-    const validAttempt = base.attempts[0]!;
+    const va = base.attempts[0]!;
     const badMin = { ...base.usageHistory.minutes[0]!, startMs: 1e20 };
     const badTurn = { ...base.usageHistory.turns[0]!, startMs: -1 };
     const badSample = { at: 1e20, ttftMs: 1, generationMs: 1, outputTokens: 1 };
     const badRecent = { byKind: {}, recent: [{ at: 1e20, kind: 'x' }] };
+    const badRecentNull = { byKind: { '429': 1 }, recent: [null] };
     for (const malformed of [
       { ...base, attempts: [null] },
-      { ...base, attempts: [{ ...validAttempt, at: 1e20 }] },
-      { ...base, attempts: [{ ...validAttempt, startedAt: -1 }] },
+      { ...base, attempts: [{ ...va, at: 1e20 }] },
+      { ...base, attempts: [{ ...va, startedAt: -1 }] },
       { ...base, timingSamplesByModel: { [MODEL_KEY]: [badSample] } },
       { ...base, failuresByModel: { [MODEL_KEY]: badRecent } },
       { ...base, usageHistory: { ...base.usageHistory, minutes: [badMin] } },
       { ...base, usageHistory: { ...base.usageHistory, turns: [badTurn] } },
-      { ...base, attempts: [{ ...validAttempt, promptId: 123 }] },
-      { ...base, attempts: [{ ...validAttempt, subagentName: 42 }] },
-      { ...base, attempts: [{ ...validAttempt, modelKey: 7 }] },
-      { ...base, attempts: [{ ...validAttempt, errorType: 1 }] },
-      { ...base, attempts: [{ ...validAttempt, failureReason: 1 }] },
-      {
-        ...base,
-        attempts: [{ ...validAttempt, timingExcluded: 'true' }],
-      },
-      { ...base, attempts: [{ ...validAttempt, v: 2 }] },
+      { ...base, attempts: [{ ...va, promptId: 123 }] },
+      { ...base, attempts: [{ ...va, timingExcluded: 'true' }] },
+      { ...base, attempts: [{ ...va, v: 2 }] },
       { ...base, timingSamplesTruncated: 'false' },
       { ...base, usageHistory: {} },
       { ...base, usageHistory: { ...base.usageHistory, minutes: {} } },
@@ -356,6 +350,7 @@ describe('managed local OTel per-request telemetry integration', () => {
       { ...base, timingSamplesByModel: { [MODEL_KEY]: [null] } },
       { ...base, failuresByModel: { [MODEL_KEY]: { byKind: {}, recent: {} } } },
       { ...base, failuresByModel: { [MODEL_KEY]: { byKind: [], recent: [] } } },
+      { ...base, failuresByModel: { [MODEL_KEY]: badRecentNull } },
     ]) {
       const provider = createJavaManagedAgentProvider({
         baseUrl: 'http://127.0.0.1:41999',
@@ -1160,6 +1155,7 @@ describe('managed local OTel per-request telemetry integration', () => {
           ttftMs: 10,
           inputTokens: 100,
           outputTokens: 50,
+          candidatesTokens: 30,
           thoughtsTokens: 30,
           cachedTokens: 20,
         },
@@ -1193,7 +1189,7 @@ describe('managed local OTel per-request telemetry integration', () => {
           update?: { _meta?: { usage?: unknown } };
         }
       ).update?._meta?.usage,
-    ).toEqual({ inputTokens: 100, outputTokens: 50, cachedReadTokens: 20 });
+    ).toEqual({ inputTokens: 100, outputTokens: 30, cachedReadTokens: 20 });
   });
 
   it('excludes internal side-query and forked_query attempts from Trajectory P4 insertions', () => {

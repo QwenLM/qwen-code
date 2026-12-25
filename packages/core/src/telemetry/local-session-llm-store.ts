@@ -111,7 +111,7 @@ export async function readLocalSessionLlmRecords(
 
   let handle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
   try {
-    handle = await openNoFollow(filePath);
+    handle = await openNoFollow(filePath, { nonBlocking: true });
     const stats = await handle.stat();
     if (!stats.isFile() || stats.size === 0) {
       return { records: [], truncated: false };

@@ -194,6 +194,7 @@ export interface ManagedModelTelemetryAttempt {
   readonly attempt?: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  readonly candidatesTokens?: number;
   readonly cachedTokens?: number;
   readonly thoughtsTokens?: number;
   readonly errorStatusCode?: number;

@@ -41,6 +41,7 @@ import type OpenAI from 'openai';
 import { APIUserAbortError } from 'openai';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { withModelObservationScope } from '../../telemetry/model-observation.js';
+import { subagentNameContext } from '../../utils/subagentNameContext.js';
 import { retryContext } from '../../utils/retryContext.js';
 import {
   collect,
@@ -63,6 +64,8 @@ const loggingSpanRecords = vi.hoisted(
     endMetadata?: {
       success?: boolean;
       cancelled?: boolean;
+      interrupted?: boolean;
+      subagentName?: string;
       inputTokens?: number;
       outputTokens?: number;
       cachedInputTokens?: number;
@@ -834,11 +837,14 @@ describe('LoggingContentGenerator', () => {
           'lifecycle-return',
           { config },
         );
-        if (iterated) await iterator.next();
-        await iterator.return(undefined);
-        await iterator.return(undefined);
+        await subagentNameContext.run('Explore', async () => {
+          if (iterated) await iterator.next();
+          await iterator.return(undefined);
+          await iterator.return(undefined);
+        });
         expect(close).toHaveBeenCalled();
         expectEnded(config, 'interrupted');
+        expect(llmSpan().endMetadata?.subagentName).toBe('Explore');
         expect(events(config)[1]).toMatchObject({ reason: 'consumer_closed' });
         expect(logApiError).not.toHaveBeenCalled();
       },
