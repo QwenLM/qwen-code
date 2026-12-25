@@ -192,6 +192,7 @@ import {
   needsConfirmation,
   isPlanModeBlocked,
   isAutoEditApproved,
+  type PermissionFlowResult,
 } from './permissionFlow.js';
 import {
   checkToolCallPermission,
@@ -4416,35 +4417,8 @@ export class CoreToolScheduler {
             !preToolUseAsk &&
             shouldRunAutoModeForCall(approvalMode, canonicalName)
           ) {
-            const {
-              actionFingerprint,
-              denialState,
-              fallback,
-              ...classifierCtx
-            } = prepareAutoModeEvaluation(
-              this.config,
-              canonicalName,
-              toolParams,
-            );
-            const decision = await this.withToolApiTiming(reqInfo, () =>
-              runInRequestGoalContext(reqInfo, () =>
-                this.turnTiming.wrapAutoReview(reqInfo.callId, () =>
-                  evaluateAutoMode({
-                    ctx: pmCtx,
-                    pmForcedAsk,
-                    forceReview:
-                      invocation.requiresAutoReviewOnAllow?.() === true,
-                    toolParams,
-                    ...classifierCtx,
-                    config: this.config,
-                    signal,
-                    skipClassifierReason: fallback.fallback
-                      ? fallback.reason
-                      : undefined,
-                  }),
-                ),
-              ),
-            );
+            const { actionFingerprint, denialState, decision } =
+              await this.evaluateCallInAutoMode(toolCall, flowResult, signal);
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
             ) {
@@ -5565,49 +5539,7 @@ export class CoreToolScheduler {
       // attemptExecutionOfScheduledCalls is NOT covered by this catch
       // (see below). Each sister tool owns and terminalizes failures in
       // executeSingleToolCall, so none can be mis-attributed to A's span.
-      //
-      // Branch on signal.aborted so a throw caused by the abort signal
-      // (e.g. ModifyWithEditor child interrupted by Ctrl+C) lands as
-      // 'aborted'/'system' + UNSET status — matching the sister catch
-      // in `_schedule:1797` and the dashboard intent of separating
-      // user/system aborts from real exceptions (#4321 review-2 wenshao).
-      const aborted = signal.aborted;
-      if (aborted) {
-        this.setStatusInternal(
-          callId,
-          'cancelled',
-          'Tool call cancelled by user.',
-          'not_started',
-        );
-      } else {
-        this.setStatusInternal(
-          callId,
-          'error',
-          createErrorResponse(
-            toolCall.request,
-            error instanceof Error ? error : new Error(String(error)),
-            thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
-            'not_started',
-          ),
-        );
-      }
-      this.finalizeBlockedSpan(callId, aborted ? 'aborted' : 'error', 'system');
-      const toolSpan = this.toolSpans.get(callId);
-      if (toolSpan && aborted) {
-        setToolSpanApproval(toolSpan, 'aborted', 'system');
-        setToolSpanCancelled(toolSpan);
-      } else if (toolSpan) {
-        applyApprovalErrorToolSpanStatus(toolSpan, error);
-      }
-      this.finalizeToolSpan(callId);
-      // Surface the failure in application logs even though we re-throw.
-      // The trace backend captures it via the span, but operators
-      // grepping logs by callId would otherwise see nothing if the
-      // caller doesn't log the rejection itself (#4321 review-5
-      // wenshao Suggestion).
-      debugLogger.warn(
-        `handleConfirmationResponse failed for ${callId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      this.failConfirmation(toolCall.request, signal, error);
       throw error;
     } finally {
       if (claimsAskUserQuestionResponse) {
@@ -5618,6 +5550,33 @@ export class CoreToolScheduler {
     // Execution runs outside the confirmation catch so each sister tool's
     // executeSingleToolCall owns its own terminal response and span.
     await this.attemptExecutionOfScheduledCalls(signal);
+  }
+
+  private failConfirmation(
+    request: ToolCallRequestInfo,
+    signal: AbortSignal,
+    error: unknown,
+  ): void {
+    const { callId } = request;
+    if (!this.cancelPreExecutionIfAborted(callId, signal)) {
+      this.setStatusInternal(
+        callId,
+        'error',
+        createErrorResponse(
+          request,
+          error instanceof Error ? error : new Error(String(error)),
+          thrownToolErrorType(error) ?? ToolErrorType.UNHANDLED_EXCEPTION,
+          'not_started',
+        ),
+      );
+      this.finalizeBlockedSpan(callId, 'error', 'system');
+      const toolSpan = this.toolSpans.get(callId);
+      if (toolSpan) applyApprovalErrorToolSpanStatus(toolSpan, error);
+      this.finalizeToolSpan(callId);
+    }
+    debugLogger.warn(
+      `handleConfirmationResponse failed for ${callId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   private async _handleConfirmationResponseInner(
@@ -6487,19 +6446,115 @@ export class CoreToolScheduler {
     outcome: ToolConfirmationOutcome,
     signal: AbortSignal,
   ): Promise<boolean> {
-    const call = this.rebuildWithReplacementInput(request, tool, input);
-    if (call?.status !== 'awaiting_approval') return false;
-    const { flow } = await this.checkPermission(call, signal);
-    if (this.cancelPreExecutionIfAborted(request.callId, signal)) return false;
-    if (flow.finalPermission === 'deny') {
-      this.denyByPermission(call.request, flow.denyMessage);
+    try {
+      const call = this.rebuildWithReplacementInput(request, tool, input);
+      if (call?.status !== 'awaiting_approval') return false;
+      const { callId } = call.request;
+      const canonicalName = canonicalToolName(call.request.name);
+      const modeRevision = this.config.getApprovalModeRevision();
+      const denyIfModeChanged = () => {
+        if (this.config.getApprovalModeRevision() === modeRevision) {
+          return false;
+        }
+        this.denyByPermission(
+          call.request,
+          'Approval mode changed before confirmation. Please retry.',
+        );
+        return true;
+      };
+      const { flow, modDecision } = await this.checkPermission(call, signal);
+      if (this.cancelPreExecutionIfAborted(callId, signal)) return false;
+      if (flow.finalPermission === 'deny') {
+        this.denyByPermission(call.request, flow.denyMessage);
+        return false;
+      }
+      if (
+        (canonicalName === ToolNames.SHELL ||
+          canonicalName === ToolNames.MONITOR) &&
+        usesPlanShellPolicy(this.config)
+      ) {
+        this.denyByPermission(
+          call.request,
+          'Plan mode requires approval of the original shell input.',
+        );
+        return false;
+      }
+
+      const reviewInAutoMode =
+        !flow.requiresUserInteraction &&
+        !flow.needsRuleOrHook &&
+        shouldRunAutoModeForCall(
+          getToolApprovalMode(this.config, canonicalName),
+          canonicalName,
+        );
+      const needsDetails =
+        flow.finalPermission !== 'allow' ||
+        modDecision?.decision === 'ask' ||
+        this.preToolUseAsks.has(callId) ||
+        (reviewInAutoMode &&
+          (await shouldRequireAutoModeReviewForAllow(
+            call.invocation,
+            flow.pmCtx,
+            canonicalName,
+            this.config,
+            flow.pmExplicitAllow,
+          )));
+      if (this.cancelPreExecutionIfAborted(callId, signal)) return false;
+      if (reviewInAutoMode && needsDetails) {
+        const { decision, actionFingerprint } =
+          await this.evaluateCallInAutoMode(call, flow, signal);
+        if (
+          this.cancelPreExecutionIfAborted(callId, signal) ||
+          denyIfModeChanged()
+        ) {
+          return false;
+        }
+        const review = applyAutoModeDecision(
+          decision,
+          this.config,
+          this.config.getAutoModeDenialState(),
+          actionFingerprint,
+        );
+        if (review.kind === 'blocked') {
+          this.denyByPermission(call.request, review.errorMessage);
+          return false;
+        }
+        if (review.kind === 'fallback' && review.requiresHumanDecision) {
+          this.denyByPermission(
+            call.request,
+            review.message ??
+              'The replacement needs confirmation from a person in AUTO mode.',
+          );
+          return false;
+        }
+      }
+
+      const details = needsDetails
+        ? await call.invocation.getConfirmationDetails(signal)
+        : undefined;
+      if (denyIfModeChanged()) return false;
+      if (
+        details &&
+        isPlanModeBlocked(
+          this.config.getApprovalMode() === ApprovalMode.PLAN,
+          canonicalName === ToolNames.EXIT_PLAN_MODE,
+          canonicalName === ToolNames.ASK_USER_QUESTION,
+          details,
+          canonicalName === ToolNames.ENTER_PLAN_MODE,
+        )
+      ) {
+        this.denyByPermission(
+          call.request,
+          'Plan mode blocked the replacement because it is not read-only.',
+        );
+        return false;
+      }
+      if (details) await details.onConfirm(outcome);
+      return true;
+    } catch (error) {
+      this.failConfirmation(request, signal, error);
       return false;
     }
-    if (flow.finalPermission !== 'allow') {
-      const details = await call.invocation.getConfirmationDetails(signal);
-      await details.onConfirm(outcome);
-    }
-    return true;
   }
 
   private denyByPermission(request: ToolCallRequestInfo, message?: string) {
@@ -6543,6 +6598,39 @@ export class CoreToolScheduler {
         signal,
       }),
     );
+  }
+
+  private async evaluateCallInAutoMode(
+    { request, invocation }: ValidatingToolCall | WaitingToolCall,
+    { pmCtx, pmForcedAsk }: PermissionFlowResult,
+    signal: AbortSignal,
+  ) {
+    const toolParams = invocation.params as Record<string, unknown>;
+    const { actionFingerprint, denialState, fallback, ...classifierCtx } =
+      prepareAutoModeEvaluation(
+        this.config,
+        canonicalToolName(request.name),
+        toolParams,
+      );
+    const decision = await this.withToolApiTiming(request, () =>
+      runInRequestGoalContext(request, () =>
+        this.turnTiming.wrapAutoReview(request.callId, () =>
+          evaluateAutoMode({
+            ctx: pmCtx,
+            pmForcedAsk,
+            forceReview: invocation.requiresAutoReviewOnAllow?.() === true,
+            toolParams,
+            ...classifierCtx,
+            config: this.config,
+            signal,
+            skipClassifierReason: fallback.fallback
+              ? fallback.reason
+              : undefined,
+          }),
+        ),
+      ),
+    );
+    return { actionFingerprint, denialState, decision };
   }
 
   /** Ids of the session PreToolUse hooks that match the call now. */
