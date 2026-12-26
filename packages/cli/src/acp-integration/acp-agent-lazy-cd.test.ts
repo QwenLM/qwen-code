@@ -20,7 +20,7 @@ vi.mock('@qwen-code/qwen-code-core/services/lazy-worktree.js', () => ({
   materializeLazyWorktree: materializeLazyWorktreeMock,
   hasDeferredLazyPath: hasDeferredLazyPathMock,
 }));
-vi.mock('../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   loadTrustedFolders: () => ({ isPathTrusted: isPathTrustedMock }),
 }));
 

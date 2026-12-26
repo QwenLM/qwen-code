@@ -10,7 +10,7 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { WorkspaceChangeResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
-import { loadTrustedFolders } from '../config/trustedFolders.js';
+import { loadTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   isTrustedLazyCdTarget,
   materializeLazyCdTarget,

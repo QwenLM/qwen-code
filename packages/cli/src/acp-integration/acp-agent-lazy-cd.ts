@@ -14,7 +14,7 @@ import {
   findLazyWorktreeRoot,
   isLazyWorktree,
 } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
-import { loadTrustedFolders } from '../config/trustedFolders.js';
+import { loadTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
 
 async function canonicalizeAllowedRoot(root: string): Promise<string> {
   const resolved = path.resolve(root);
