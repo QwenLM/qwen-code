@@ -172,6 +172,56 @@ function readyWatch(): AutofixPrContextValue {
   } as unknown as AutofixPrContextValue;
 }
 
+type HarnessProps = Parameters<typeof HookHarness>[0];
+
+function renderHarness(
+  stage: ReturnType<typeof mountStage>,
+  props: Omit<HarnessProps, 'watch' | 'portalRoot'> &
+    Partial<Pick<HarnessProps, 'watch'>>,
+) {
+  return stage.render(
+    <HookHarness
+      watch={readyWatch()}
+      portalRoot={stage.portalRoot}
+      {...props}
+    />,
+  );
+}
+
+function inboxCase(id: string, pr: number, workspaceId = 'ws-1') {
+  return {
+    id,
+    workspaceId,
+    correlationKey: JSON.stringify([
+      workspaceId,
+      'pr',
+      'github.com/owner/repo',
+      pr,
+    ]),
+    revision: 1,
+    state: 'pending',
+  };
+}
+
+function makeDraftEditor() {
+  let draft = '';
+  const editor = {
+    getText: () => draft,
+    insertText: (chunk: string) => {
+      draft += chunk;
+    },
+    isShellMode: () => false,
+    focus: vi.fn(),
+  } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+  return {
+    editor,
+    getDraft: () => draft,
+    setDraft: (next: string) => {
+      draft = next;
+    },
+  };
+}
+
 afterEach(() => {
   resetPrAttentionAckForTests();
   resetPrSuggestionDismissForTests();
@@ -249,45 +299,21 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
 
   it('still syncs on unchanged head when watch state becomes unready and volatile keys change', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
-    const cases = [
-      {
-        id: 'case-123',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-    ];
+    const cases = [inboxCase('case-123', 123)];
     const { client, decideInboxCase } = createInboxClient(cases);
     const tracker = createPrSuggestionFillTracker();
-    let draft = '';
-    const editor = {
-      getText: () => draft,
-      insertText: (chunk: string) => {
-        draft += chunk;
-      },
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const draftEd = makeDraftEditor();
+    const editor = draftEd.editor;
     const stage = mountStage();
     const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
     try {
       const session = makeSession('s1', pr);
-      stage.render(
-        <HookHarness
-          session={session}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
+      renderHarness(stage, {
+        session,
+        tracker,
+        editor,
+        client,
+      });
       const ciButton = stage.host.querySelector<HTMLButtonElement>(
         '[data-web-shell-pr-suggestion-action="ci"]',
       );
@@ -316,7 +342,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         stage.host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
 
-      const commit = tracker.prepareSubmit(draft.trim(), {
+      const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
       });
@@ -336,57 +362,21 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
   it('syncs the original session when the user switches sessions before admission', async () => {
     const prA = makePr(123, PR_A_URL, HEAD_A);
     const prB = makePr(999, PR_B_URL, HEAD_B);
-    const cases = [
-      {
-        id: 'case-123',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-      {
-        id: 'case-999',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          999,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-    ];
+    const cases = [inboxCase('case-123', 123), inboxCase('case-999', 999)];
     const { client, decideInboxCase } = createInboxClient(cases);
     const tracker = createPrSuggestionFillTracker();
-    let draft = '';
-    const editor = {
-      getText: () => draft,
-      insertText: (chunk: string) => {
-        draft += chunk;
-      },
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const draftEd = makeDraftEditor();
+    const editor = draftEd.editor;
     const stage = mountStage();
     const inboxA = makeEventInboxId('/repo\0s1', 'pr_attention');
     const inboxB = makeEventInboxId('/repo\0s2', 'pr_attention');
     try {
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', prA)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
+      renderHarness(stage, {
+        session: makeSession('s1', prA),
+        tracker,
+        editor,
+        client,
+      });
       const ciButton = stage.host.querySelector<HTMLButtonElement>(
         '[data-web-shell-pr-suggestion-action="ci"]',
       );
@@ -394,17 +384,13 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       act(() => ciButton!.click());
       const fill = tracker.getLastFill()!;
 
-      stage.render(
-        <HookHarness
-          session={makeSession('s2', prB)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
-      const commit = tracker.prepareSubmit(draft.trim(), {
+      renderHarness(stage, {
+        session: makeSession('s2', prB),
+        tracker,
+        editor,
+        client,
+      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
       });
@@ -424,31 +410,11 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
 
   it('does not sync a legacy fill that lacks a captured head', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
-    const cases = [
-      {
-        id: 'case-123',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-    ];
+    const cases = [inboxCase('case-123', 123)];
     const { client, decideInboxCase } = createInboxClient(cases);
     const tracker = createPrSuggestionFillTracker();
-    let draft = '';
-    const editor = {
-      getText: () => draft,
-      insertText: (chunk: string) => {
-        draft += chunk;
-      },
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const draftEd = makeDraftEditor();
+    const editor = draftEd.editor;
     const legacyPrompt = `Fix CI & push\nCheck ${PR_A_URL}\nCommit and push after verification.`;
     const legacy = {
       owner: JSON.stringify(['/repo', 's1', PR_A_URL]),
@@ -463,18 +429,14 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
     try {
       expect(tracker.fill(editor, legacy)).toBe(true);
-      draft = legacyPrompt;
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
-      const commit = tracker.prepareSubmit(draft, {
+      draftEd.setDraft(legacyPrompt);
+      renderHarness(stage, {
+        session: makeSession('s1', pr),
+        tracker,
+        editor,
+        client,
+      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
       });
@@ -488,57 +450,21 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
 
   it('targets the workspace-qualified original session when sessionId collides across workspaces', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
-    const cases = [
-      {
-        id: 'case-A',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-      {
-        id: 'case-B',
-        workspaceId: 'ws-b',
-        correlationKey: JSON.stringify([
-          'ws-b',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-    ];
+    const cases = [inboxCase('case-A', 123), inboxCase('case-B', 123, 'ws-b')];
     const { client, decideInboxCase } = createInboxClient(cases);
     const tracker = createPrSuggestionFillTracker();
-    let draft = '';
-    const editor = {
-      getText: () => draft,
-      insertText: (chunk: string) => {
-        draft += chunk;
-      },
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const draftEd = makeDraftEditor();
+    const editor = draftEd.editor;
     const stage = mountStage();
     const inboxA = makeEventInboxId('/repo\0s1', 'pr_attention');
     const inboxB = makeEventInboxId('/repo-b\0s1', 'pr_attention');
     try {
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr, '/repo')}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
+      renderHarness(stage, {
+        session: makeSession('s1', pr, '/repo'),
+        tracker,
+        editor,
+        client,
+      });
       act(() => {
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -547,17 +473,13 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
           .click();
       });
       // Switch to another workspace with the SAME sessionId and PR head.
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr, '/repo-b')}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
-      const commit = tracker.prepareSubmit(draft, {
+      renderHarness(stage, {
+        session: makeSession('s1', pr, '/repo-b'),
+        tracker,
+        editor,
+        client,
+      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
       });
@@ -576,28 +498,10 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
 
   it('details submit syncs only at admission and skips a retargeted prompt', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
-    const cases = [
-      {
-        id: 'case-123',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-    ];
+    const cases = [inboxCase('case-123', 123)];
     const { client, decideInboxCase } = createInboxClient(cases);
     const tracker = createPrSuggestionFillTracker();
-    const editor = {
-      getText: () => '',
-      insertText: vi.fn(),
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const editor = makeDraftEditor().editor;
     // Like handleSubmit + selectFollowupChip: snapshot fill commit at submit
     // start, then run the editor draft commit synchronously on return.
     let capturedAdmission: (() => void) | undefined;
@@ -621,18 +525,14 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       });
     };
     try {
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-          details
-          submit={submit}
-        />,
-      );
+      renderHarness(stage, {
+        session: makeSession('s1', pr),
+        tracker,
+        editor,
+        client,
+        details: true,
+        submit,
+      });
       // 1) Edit URL to another PR (#999) and send from details.
       act(() => {
         stage.host
@@ -686,28 +586,17 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
     const { client, decideInboxCase } = createInboxClient([]);
     const tracker = createPrSuggestionFillTracker();
-    let draft = '';
-    const editor = {
-      getText: () => draft,
-      insertText: (chunk: string) => {
-        draft += chunk;
-      },
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const draftEd = makeDraftEditor();
+    const editor = draftEd.editor;
     const submit = vi.fn((_prompt: string, _commit: () => void) => false);
     const stage = mountStage();
     try {
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
+      renderHarness(stage, {
+        session: makeSession('s1', pr),
+        tracker,
+        editor,
+        client,
+      });
       act(() => {
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -718,18 +607,14 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       const previous = tracker.getLastFill()!;
       expect(previous).not.toBeNull();
 
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-          details
-          submit={submit}
-        />,
-      );
+      renderHarness(stage, {
+        session: makeSession('s1', pr),
+        tracker,
+        editor,
+        client,
+        details: true,
+        submit,
+      });
       act(() => {
         stage.host
           .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
@@ -749,20 +634,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
 
   it('keeps read-only comment suggestions local-only at admission', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
-    const cases = [
-      {
-        id: 'case-123',
-        workspaceId: 'ws-1',
-        correlationKey: JSON.stringify([
-          'ws-1',
-          'pr',
-          'github.com/owner/repo',
-          123,
-        ]),
-        revision: 1,
-        state: 'pending',
-      },
-    ];
+    const cases = [inboxCase('case-123', 123)];
     const { client, decideInboxCase } = createInboxClient(cases);
     const tracker = createPrSuggestionFillTracker();
     const commentRecord = {
@@ -775,26 +647,17 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       prUrl: PR_A_URL,
       prHeadSha: HEAD_A,
     } as Parameters<PrSuggestionFillTracker['fill']>[1];
-    const editor = {
-      getText: () => '',
-      insertText: vi.fn(),
-      isShellMode: () => false,
-      focus: () => undefined,
-    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const editor = makeDraftEditor().editor;
     const stage = mountStage();
     const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
     try {
       expect(tracker.fill(editor, commentRecord)).toBe(true);
-      stage.render(
-        <HookHarness
-          session={makeSession('s1', pr)}
-          watch={readyWatch()}
-          tracker={tracker}
-          editor={editor}
-          client={client}
-          portalRoot={stage.portalRoot}
-        />,
-      );
+      renderHarness(stage, {
+        session: makeSession('s1', pr),
+        tracker,
+        editor,
+        client,
+      });
       const commit = tracker.prepareSubmit(commentRecord.prompt, {
         sessionId: 's1',
         workspaceCwd: '/repo',

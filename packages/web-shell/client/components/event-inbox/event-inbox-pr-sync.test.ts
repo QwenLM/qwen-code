@@ -64,7 +64,7 @@ function makeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
   return {
     id: 'case-42',
     workspaceId: 'ws-a',
-    correlationKey: JSON.stringify(['ws-a', 'pr', 'github.com/acme/repo', 42]),
+    correlationKey: prCorrelationKey('ws-a'),
     state: 'awaiting_user',
     revision: 3,
     title: 'PR #42 CI failing',
@@ -74,6 +74,10 @@ function makeCase(overrides: Partial<DaemonInboxCase> = {}): DaemonInboxCase {
     updatedAt: 2_000,
     ...overrides,
   };
+}
+
+function prCorrelationKey(workspaceId: string) {
+  return JSON.stringify([workspaceId, 'pr', 'github.com/acme/repo', 42]);
 }
 
 afterEach(() => {
@@ -93,12 +97,7 @@ describe('event-inbox-pr-sync', () => {
     const otherWorkspace = makeCase({
       id: 'case-other-ws',
       workspaceId: 'ws-b',
-      correlationKey: JSON.stringify([
-        'ws-b',
-        'pr',
-        'github.com/acme/repo',
-        42,
-      ]),
+      correlationKey: prCorrelationKey('ws-b'),
     });
     const runningCase = makeCase({ id: 'case-running', state: 'running' });
     const archiveCase = makeCase({
@@ -143,12 +142,7 @@ describe('event-inbox-pr-sync', () => {
       ackedAt: 12_345,
     });
     expect(listInboxCases).toHaveBeenCalledWith({
-      correlationKey: JSON.stringify([
-        'ws-a',
-        'pr',
-        'github.com/acme/repo',
-        42,
-      ]),
+      correlationKey: prCorrelationKey('ws-a'),
       limit: 100,
     });
     expect(decideInboxCase).toHaveBeenCalledTimes(1);
@@ -352,12 +346,7 @@ describe('event-inbox-pr-sync', () => {
       listInboxCases,
       decideInboxCase,
     } as unknown as DaemonClient;
-    const correlationKey = JSON.stringify([
-      'ws-a',
-      'pr',
-      'github.com/acme/repo',
-      42,
-    ]);
+    const correlationKey = prCorrelationKey('ws-a');
 
     const cancelled = await syncSessionPrHandledInEventInbox({
       session: makeSession(),
