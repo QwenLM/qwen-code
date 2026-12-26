@@ -64,6 +64,7 @@ export function ManagedGitHubPrsDialogs({
           onSubmit={(pr) => void bind(pr)}
           onUnbind={(pr) => void unbind(pr)}
           onClose={closeBind}
+          modalRestoreFocusRef={controller.bindPrTriggerRef}
         />
       )}
     </>

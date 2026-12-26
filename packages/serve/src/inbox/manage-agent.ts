@@ -36,7 +36,6 @@ import {
 } from './conversation-model.js';
 import {
   InboxEpisodeError,
-  MAX_INBOX_EPISODE_PAGE_LIMIT,
   type InboxEpisode,
   type InboxEpisodeStore,
 } from './episode-store.js';
@@ -85,7 +84,6 @@ const MAX_CONVERSATION_TURNS = 4;
 const CONVERSATION_TTL_MS = 15 * 60 * 1000;
 const MAX_MODEL_REPLY_BYTES = 32 * 1024;
 const MAX_POLICY_INSTRUCTIONS_BYTES = 8 * 1024;
-const MAX_EPISODE_PAGES = 200;
 const MAX_CASE_PAGES = 20;
 const CASE_PAGE_LIMIT = 100;
 const MAX_CTX_CASES = 20;
@@ -937,22 +935,14 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         all.push(...cached);
         continue;
       }
-      const workspaceEpisodes: InboxEpisode[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; page < MAX_EPISODE_PAGES; page++) {
-        let res;
-        try {
-          res = deps.episodeStore.list({
-            workspaceId: ws,
-            cursor,
-            limit: MAX_INBOX_EPISODE_PAGE_LIMIT,
-          });
-        } catch (error) {
-          mapDownstreamError(error);
-        }
-        workspaceEpisodes.push(...res.items);
-        if (!res.nextCursor) break;
-        cursor = res.nextCursor;
+      let workspaceEpisodes: InboxEpisode[];
+      try {
+        workspaceEpisodes = deps.episodeStore.list({
+          workspaceId: ws,
+          limit: 'all',
+        }).items;
+      } catch (error) {
+        mapDownstreamError(error);
       }
       cache?.set(ws, workspaceEpisodes);
       all.push(...workspaceEpisodes);
