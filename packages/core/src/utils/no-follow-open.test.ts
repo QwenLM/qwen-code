@@ -14,6 +14,7 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import type { BigIntStats, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -23,6 +24,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  isSameFileIdentity,
   isUnverifiableIdentityError,
   openNoFollow,
   openNoFollowWithParentIdentity,
@@ -236,17 +238,69 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('treats dev 0 as unavailable, not as a device mismatch', async () => {
+    // Windows path-based lstat reports dev 0 while fstat on the opened
+    // handle reports the volume serial (#21828). The verifiable inode is
+    // still the identity proof; conflicting non-zero devices and inode
+    // mismatches remain refusals, and inode 0 never verifies.
+    expect(isSameFileIdentity({ dev: 0n, ino: 7n }, { dev: 9n, ino: 7n })).toBe(
+      true,
+    );
+    expect(isSameFileIdentity({ dev: 9n, ino: 7n }, { dev: 0n, ino: 7n })).toBe(
+      true,
+    );
+    expect(isSameFileIdentity({ dev: 8n, ino: 7n }, { dev: 9n, ino: 7n })).toBe(
+      false,
+    );
+    expect(isSameFileIdentity({ dev: 0n, ino: 7n }, { dev: 9n, ino: 8n })).toBe(
+      false,
+    );
+    expect(isSameFileIdentity({ dev: 0n, ino: 0n }, { dev: 9n, ino: 0n })).toBe(
+      false,
+    );
+
+    const filePath = writeTempFile('windows-dev-zero');
+    const { openFallback, openSyncFallback } = await importWithoutNoFollow(
+      (actual) => ({
+        lstatSync: ((p: string) =>
+          perturbedStats(actual.lstatSync(p, { bigint: true }), {
+            dev: 0n,
+          })) as typeof actual.lstatSync,
+        promises: {
+          ...actual.promises,
+          lstat: (async (p: string) =>
+            perturbedStats(await actual.promises.lstat(p, { bigint: true }), {
+              dev: 0n,
+            })) as typeof actual.promises.lstat,
+        },
+      }),
+    );
+    expect(readSyncAndClose(openSyncFallback(filePath))).toBe(
+      'windows-dev-zero',
+    );
+    expect(await readAndClose(await openFallback(filePath))).toBe(
+      'windows-dev-zero',
+    );
+  });
+
   it('refuses when the device identity changes between lstat and open', async () => {
     // dev half of the dev/ino identity re-check: inode numbers are unique
     // only per-device, so a path swapped to a DIFFERENT device carrying a
     // colliding inode (attacker-controlled second mount, bind mount) must
     // still be refused. Mirrors the ino-mismatch variant with dev + 1.
     const filePath = writeTempFile('payload');
+    // Pin BOTH sides to fixed non-zero devices: on Windows the real
+    // path-based lstat reports dev 0, which the predicate treats as
+    // unavailable, so mocking only fstat would accept instead of refuse.
     const { openSyncFallback } = await importWithoutNoFollow((actual) => ({
-      fstatSync: ((fd: number) => {
-        const stats = actual.fstatSync(fd);
-        return perturbedStats(stats, { dev: differentIdentity(stats.dev) });
-      }) as typeof actual.fstatSync,
+      lstatSync: ((...args: Parameters<typeof actual.lstatSync>) =>
+        perturbedStats(actual.lstatSync(args[0], { bigint: true }), {
+          dev: 8n,
+        })) as typeof actual.lstatSync,
+      fstatSync: ((fd: number) =>
+        perturbedStats(actual.fstatSync(fd, { bigint: true }), {
+          dev: 9n,
+        })) as typeof actual.fstatSync,
     }));
 
     expectThrowsCode(() => openSyncFallback(filePath), 'ELOOP');
@@ -606,6 +660,145 @@ describe('openSyncNoFollowWrite', () => {
       vi.resetModules();
     }
   });
+
+  it('creates and appends when path lstat reports dev 0', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => ({
+      lstatSync: ((p: string) =>
+        perturbedStats(actual.lstatSync(p, { bigint: true }), {
+          dev: 0n,
+        })) as typeof actual.lstatSync,
+    }));
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      const created = writeFallback(filePath, {
+        access: 'append',
+        createExclusive: true,
+      });
+      writeSync(created, 'one\n');
+      closeSync(created);
+      const appended = writeFallback(filePath, {
+        access: 'append',
+        createExclusive: false,
+      });
+      writeSync(appended, 'two\n');
+      closeSync(appended);
+      expect(readFileSync(filePath, 'utf8')).toBe('one\ntwo\n');
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('refuses an exclusive create whose post-create lstat names another inode, leaving it alone', async () => {
+    // Pins assertSameIdentity in the createExclusive branch: deleting it
+    // returns the handle instead of ELOOP. The mismatched entry must also
+    // survive cleanup, which cannot prove it created that inode.
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => ({
+      lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+        const stats = actual.lstatSync(args[0], { bigint: true });
+        return perturbedStats(stats, {
+          dev: 0n,
+          ino: differentIdentity(stats.ino),
+        });
+      }) as typeof actual.lstatSync,
+    }));
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, { access: 'write', createExclusive: true }),
+        'ELOOP',
+      );
+      expect(existsSync(filePath)).toBe(true);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('cleans up a refused exclusive create when cleanup lstat reports dev 0', async () => {
+    // First lstat (post-create check) fails; the cleanup lstat then sees
+    // the Windows shape (dev 0, created inode). A strict dev comparison
+    // in the cleanup guard would leave the zero-byte entry behind.
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) {
+            throw Object.assign(new Error('transient stat failure'), {
+              code: 'EIO',
+            });
+          }
+          return perturbedStats(actual.lstatSync(args[0], { bigint: true }), {
+            dev: 0n,
+          });
+        }) as typeof actual.lstatSync,
+      };
+    });
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, { access: 'write', createExclusive: true }),
+        'EIO',
+      );
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('leaves a refused exclusive create alone when cleanup lstat reports a conflicting device', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        // Pin both devices non-zero and different (Windows created-handle
+        // dev is the volume serial, path lstat dev is 0, so real values
+        // would not conflict there).
+        fstatSync: ((fd: number) =>
+          perturbedStats(actual.fstatSync(fd, { bigint: true }), {
+            dev: 9n,
+          })) as typeof actual.fstatSync,
+        lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) {
+            throw Object.assign(new Error('transient stat failure'), {
+              code: 'EIO',
+            });
+          }
+          return perturbedStats(actual.lstatSync(args[0], { bigint: true }), {
+            dev: 8n,
+          });
+        }) as typeof actual.lstatSync,
+      };
+    });
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      expectThrowsCode(
+        () =>
+          writeFallback(filePath, { access: 'write', createExclusive: true }),
+        'EIO',
+      );
+      expect(existsSync(filePath)).toBe(true);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
 });
 
 describe('readRangeAsync', () => {
@@ -790,6 +983,155 @@ describe('openNoFollowWrite', () => {
           createExclusive: false,
         }),
       ).rejects.toMatchObject({ code: 'ELOOP' });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+  it('creates and appends when path lstat reports dev 0', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => ({
+      promises: {
+        ...actual.promises,
+        lstat: (async (...args: Parameters<typeof actual.promises.lstat>) =>
+          perturbedStats(
+            await actual.promises.lstat(args[0], { bigint: true }),
+            { dev: 0n },
+          )) as typeof actual.promises.lstat,
+      },
+    }));
+    try {
+      const { openNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      const created = await writeFallback(filePath, {
+        access: 'append',
+        createExclusive: true,
+      });
+      await created.writeFile('one\n', 'utf8');
+      await created.close();
+      const appended = await writeFallback(filePath, {
+        access: 'append',
+        createExclusive: false,
+      });
+      await appended.writeFile('two\n', 'utf8');
+      await appended.close();
+      expect(readFileSync(filePath, 'utf8')).toBe('one\ntwo\n');
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('refuses an exclusive create whose post-create lstat names another inode, leaving it alone', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => ({
+      promises: {
+        ...actual.promises,
+        lstat: (async (...args: Parameters<typeof actual.promises.lstat>) => {
+          const stats = await actual.promises.lstat(args[0], {
+            bigint: true,
+          });
+          return perturbedStats(stats, {
+            dev: 0n,
+            ino: differentIdentity(stats.ino),
+          });
+        }) as typeof actual.promises.lstat,
+      },
+    }));
+    try {
+      const { openNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      await expect(
+        writeFallback(filePath, { access: 'write', createExclusive: true }),
+      ).rejects.toMatchObject({ code: 'ELOOP' });
+      expect(existsSync(filePath)).toBe(true);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('cleans up a refused exclusive create when cleanup lstat reports dev 0', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        promises: {
+          ...actual.promises,
+          lstat: (async (...args: Parameters<typeof actual.promises.lstat>) => {
+            lstatCalls += 1;
+            if (lstatCalls === 1) {
+              throw Object.assign(new Error('transient stat failure'), {
+                code: 'EIO',
+              });
+            }
+            return perturbedStats(
+              await actual.promises.lstat(args[0], { bigint: true }),
+              { dev: 0n },
+            );
+          }) as typeof actual.promises.lstat,
+        },
+      };
+    });
+    try {
+      const { openNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      await expect(
+        writeFallback(filePath, { access: 'write', createExclusive: true }),
+      ).rejects.toMatchObject({ code: 'EIO' });
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('leaves a refused exclusive create alone when cleanup lstat reports a conflicting device', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => {
+      let lstatCalls = 0;
+      return {
+        promises: {
+          ...actual.promises,
+          // Pin the created handle dev via open(): real Windows values
+          // (serial vs path dev 0) would not conflict.
+          open: (async (...args: Parameters<typeof actual.promises.open>) => {
+            const handle = await actual.promises.open(...args);
+            const originalStat = handle.stat.bind(handle);
+            vi.spyOn(handle, 'stat').mockImplementation((async (
+              opts?: Parameters<typeof handle.stat>[0],
+            ) => {
+              const stats = (await originalStat(opts)) as BigIntStats;
+              return perturbedStats(stats, { dev: 9n });
+            }) as typeof handle.stat);
+            return handle;
+          }) as typeof actual.promises.open,
+          lstat: (async (...args: Parameters<typeof actual.promises.lstat>) => {
+            lstatCalls += 1;
+            if (lstatCalls === 1) {
+              throw Object.assign(new Error('transient stat failure'), {
+                code: 'EIO',
+              });
+            }
+            return perturbedStats(
+              await actual.promises.lstat(args[0], { bigint: true }),
+              { dev: 8n },
+            );
+          }) as typeof actual.promises.lstat,
+        },
+      };
+    });
+    try {
+      const { openNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      await expect(
+        writeFallback(filePath, { access: 'write', createExclusive: true }),
+      ).rejects.toMatchObject({ code: 'EIO' });
+      expect(existsSync(filePath)).toBe(true);
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();

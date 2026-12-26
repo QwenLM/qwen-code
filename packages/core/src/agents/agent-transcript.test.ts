@@ -264,6 +264,7 @@ describe('agent-transcript', () => {
     });
 
     afterEach(() => {
+      vi.restoreAllMocks();
       fs.rmSync(tempDir, { recursive: true, force: true });
     });
 
@@ -858,6 +859,89 @@ describe('agent-transcript', () => {
       roundText('late', { timestamp: 1 })(emitter);
       external('late injection', 'notification', 2)(emitter);
       expect(exists()).toBe(false);
+    });
+
+    it('appends when path lstat reports dev 0 (Windows shape)', () => {
+      // Windows path-based lstat reports dev 0 while fstat on the handle
+      // reports the volume serial (#21828). The transcript identity
+      // re-checks must use the shared dev-0-tolerant predicate, or the
+      // append refuses even though the no-follow open succeeded.
+      fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
+      fs.writeFileSync(jsonlPath, 'original\n', { mode: 0o644 });
+
+      const realLstatSync = fs.lstatSync.bind(fs);
+      vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+        const stats = realLstatSync(target, opts as { bigint: true });
+        if (
+          String(target) === jsonlPath &&
+          opts &&
+          (opts as { bigint?: boolean }).bigint
+        ) {
+          return Object.assign(
+            Object.create(Object.getPrototypeOf(stats)),
+            stats,
+            { dev: 0n },
+          );
+        }
+        return stats;
+      });
+
+      const emitter = new AgentEventEmitter();
+      const { cleanup } = attachJsonlTranscriptWriter(emitter, jsonlPath, {
+        ...bare,
+        appendToExisting: true,
+        initialUserPrompt: 'windows-dev-zero',
+      });
+      cleanup();
+
+      expect(fs.readFileSync(jsonlPath, 'utf8')).toContain('windows-dev-zero');
+    });
+
+    it('removes a just-created transcript when cleanup lstat reports dev 0', () => {
+      // The post-create identity check fails (path names a different
+      // inode), so the writer must remove the entry it just created. On
+      // Windows the cleanup lstat reports dev 0 while the created handle
+      // reports the volume serial; the cleanup guard must use the shared
+      // dev-0-tolerant predicate or the zero-byte entry is left behind.
+      const realLstatSync = fs.lstatSync.bind(fs);
+      let successful = 0;
+      // Windows createExclusive verifies identity inside the open helper
+      // before the transcript re-check, adding one lstat to the sequence.
+      const failAt = process.platform === 'win32' ? 2 : 1;
+      vi.spyOn(fs, 'lstatSync').mockImplementation((target, opts) => {
+        const stats = realLstatSync(target, opts as { bigint: true });
+        if (
+          String(target) === jsonlPath &&
+          opts &&
+          (opts as { bigint?: boolean }).bigint
+        ) {
+          successful += 1;
+          if (successful === failAt) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { ino: stats.ino + 1n },
+            );
+          }
+          if (successful === failAt + 1) {
+            return Object.assign(
+              Object.create(Object.getPrototypeOf(stats)),
+              stats,
+              { dev: 0n },
+            );
+          }
+        }
+        return stats;
+      });
+
+      const emitter = new AgentEventEmitter();
+      const { cleanup } = attachJsonlTranscriptWriter(emitter, jsonlPath, {
+        ...bare,
+        initialUserPrompt: 'cleanup-dev-zero',
+      });
+      cleanup();
+
+      expect(fs.existsSync(jsonlPath)).toBe(false);
     });
 
     it('appends onto an existing transcript when appendToExisting is enabled', () => {

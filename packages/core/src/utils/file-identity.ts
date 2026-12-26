@@ -19,3 +19,26 @@
 export function hasVerifiableInode(ino: number | bigint): boolean {
   return Number(ino) !== 0;
 }
+
+/**
+ * True iff two stats provably name the same file.
+ *
+ * A zero `dev` is an unavailable device value (notably Windows path-based
+ * stats, where libuv reports `dev: 0` for `lstat` while `fstat` on the
+ * opened handle reports the volume serial), so it cannot contradict the
+ * other side. The verifiable inode must still match exactly, and
+ * conflicting non-zero device values never verify (#21828).
+ */
+export function isSameFileIdentity(
+  before: { dev: number | bigint; ino: number | bigint },
+  after: { dev: number | bigint; ino: number | bigint },
+): boolean {
+  const beforeDev = BigInt(before.dev);
+  const afterDev = BigInt(after.dev);
+  return (
+    hasVerifiableInode(before.ino) &&
+    hasVerifiableInode(after.ino) &&
+    (beforeDev === 0n || afterDev === 0n || beforeDev === afterDev) &&
+    BigInt(before.ino) === BigInt(after.ino)
+  );
+}
