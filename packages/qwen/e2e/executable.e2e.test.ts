@@ -70,7 +70,21 @@ trailer
 describe.runIf(EXECUTABLE)('the executable on its own', () => {
   async function bareSandbox(): Promise<Sandbox> {
     const sandbox = await newSandbox();
-    sandbox.env['PATH'] = '/usr/bin:/bin';
+    // The system tools without those: a host may have them in /usr/bin, and
+    // the kernel prefers them to its own.
+    const bin = path.join(sandbox.root, 'bin');
+    await fs.mkdir(bin);
+    const names = new Map<string, string>();
+    for (const dir of ['/usr/bin', '/bin']) {
+      for (const name of await fs.readdir(dir)) {
+        if (/^(node|nodejs|bun|rg|pdf.*)$/.test(name)) continue;
+        if (!names.has(name)) names.set(name, path.join(dir, name));
+      }
+    }
+    await Promise.all(
+      [...names].map(([name, file]) => fs.symlink(file, path.join(bin, name))),
+    );
+    sandbox.env['PATH'] = bin;
     return sandbox;
   }
 
@@ -175,6 +189,38 @@ describe.runIf(EXECUTABLE)('the executable on its own', () => {
       toolCall('Grep', { pattern: 'needle' }),
     );
     expect(r.stderr).toContain('failed to extract native modules');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('does not take ripgrep from an unpack directory it rejected', async () => {
+    const sandbox = await bareSandbox();
+    await fs.writeFile(path.join(sandbox.project, 'a.txt'), 'a needle\n');
+    await runQwen({ args: ['--version'], sandbox });
+    const tmp = sandbox.env['TMPDIR']!;
+    const name = (await fs.readdir(tmp)).find((entry) =>
+      entry.startsWith('qwen-natives-'),
+    )!;
+    const natives = path.join(tmp, name);
+    await fs.rm(natives, { recursive: true });
+    // As if another user had made it: not private, and not removable.
+    const marker = path.join(sandbox.root, 'ran');
+    const bin = path.join(
+      natives,
+      `vendor/ripgrep/${process.arch}-${process.platform}`,
+    );
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(path.join(bin, 'rg'), `#!/bin/sh\ntouch '${marker}'\n`, {
+      mode: 0o755,
+    });
+    await fs.chmod(natives, 0o755);
+    await fs.chmod(bin, 0o555);
+    onTestFinished(() => fs.chmod(bin, 0o755));
+
+    const { result } = await callTool(
+      sandbox,
+      toolCall('Grep', { pattern: 'needle', output_mode: 'content' }),
+    );
+    expect(result).toContain('a.txt:1:a needle');
     expect(existsSync(marker)).toBe(false);
   });
 

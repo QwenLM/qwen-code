@@ -13,12 +13,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function stubBun(exited: Promise<number>) {
+function stubBun(
+  exited: Promise<number>,
+  signalCode: NodeJS.Signals | null = null,
+) {
   const terminal = { write: vi.fn(), resize: vi.fn(), close: vi.fn() };
   const spawn = vi.fn((_command: string[], _options: unknown) => ({
     pid: 123,
-    exitCode: 0,
-    signalCode: null,
+    exitCode: signalCode ? null : 0,
+    signalCode,
     exited,
     terminal,
   }));
@@ -54,4 +57,43 @@ it('closes the terminal of a command it cannot stop', async () => {
   const pty = await spawnTerminalPtyProcess('sudo', [], options);
   await pty.kill();
   expect(terminal.close).toHaveBeenCalledOnce();
+});
+
+it('forwards input and size until the command exits', async () => {
+  let exit!: (code: number) => void;
+  const { terminal } = stubBun(new Promise((resolve) => (exit = resolve)));
+  const pty = await spawnTerminalPtyProcess('sh', [], options);
+  await pty.write('ls\n');
+  pty.resize(100, 40);
+  expect(terminal.write.mock.calls).toEqual([['ls\n']]);
+  expect(terminal.resize.mock.calls).toEqual([[100, 40]]);
+
+  exit(0);
+  await sleep(0);
+  await expect(pty.write('ls\n')).rejects.toThrow('exited');
+  pty.resize(80, 24);
+  expect(terminal.write).toHaveBeenCalledOnce();
+  expect(terminal.resize).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [undefined, 'SIGHUP'],
+  ['SIGKILL', 'SIGKILL'],
+])('sends the command the signal for kill(%s)', async (signal, sent) => {
+  stubBun(new Promise(() => {}));
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  const pty = await spawnTerminalPtyProcess('sh', [], options);
+  await pty.kill(signal);
+  expect(kill.mock.calls).toEqual([[123, sent]]);
+});
+
+it('reports the signal that ended the command', async () => {
+  const { spawn } = stubBun(Promise.resolve(143), 'SIGTERM');
+  const pty = await spawnTerminalPtyProcess('sh', [], options);
+  const exited = new Promise((resolve) => pty.onExit(resolve));
+  const { terminal } = spawn.mock.calls[0]![1] as {
+    terminal: { exit(): void };
+  };
+  terminal.exit();
+  expect(await exited).toEqual({ exitCode: 0, signal: 15 });
 });

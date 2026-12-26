@@ -59,7 +59,7 @@ Compiler options that matter:
 
 - `aotAllowCodeFromDisk` is on. sharp, Photon and the clipboard module are loaded from the directory they are unpacked to, and an AOT executable refuses that otherwise.
 - `.env` and `bunfig.toml` in the current directory are not loaded.
-- Optional packages that are not embedded (`keytar`, `node-pty` and the native addons of the 0.x CLI) are replaced by a module that throws. If they stayed external, the executable would look them up in the `node_modules` of the directory it is started in, and an untrusted project could run code that way.
+- Optional packages that are not embedded (`keytar`, `node-pty`, `@teddyzhu/clipboard` and `@qwen-code/audio-capture`) are replaced by a module that throws. If they stayed external, the executable would look them up in the `node_modules` of the directory it is started in, and an untrusted project could run code that way.
 
 ### Changes to the kernel while compiling
 
@@ -81,14 +81,14 @@ The harness packages have `tsconfig` paths that lead to their sources, while oth
 
 ### Embedded resources
 
-- Native modules: node-pty, sharp with libvips, Photon and ripgrep; on macOS also the clipboard module and the modifier key module. The bootstrap of the kernel unpacks them to the temporary directory on the first start of a version. A missing package fails the build.
+- Native modules: `@lydell/node-pty`, sharp with libvips, Photon and ripgrep; on macOS also the clipboard module and the modifier key module. The bootstrap of the kernel unpacks them to the temporary directory on the first start of a version. A missing package fails the build.
 - Assets: the built-in skills and the PDFium WebAssembly module. They are read from inside the executable. Their keys are the paths the kernel looks up, `packages/core/src/...`, which are the paths of the upstream repository. A test compares them with the kernel sources.
 
 ripgrep comes from `packages/core/vendor/ripgrep`; the harness has no copy.
 
 ### PTY without Node
 
-Under Bun, the kernel runs node-pty in a system `node`, because node-pty delivers no output under Bun. Without Node, starting a terminal fails. This affects one feature: the Bash PTY tools, which are off unless `QWEN_ENABLE_BASH_PTY_TOOLS=1`. The executable uses `Bun.Terminal` in the same process instead. node-pty is still embedded because the daemon needs it in part 2.
+Under Bun, the kernel runs `@lydell/node-pty` in a system `node`, because it delivers no output under Bun. Without Node, starting a terminal fails. This affects one feature: the Bash PTY tools, which are off unless `QWEN_ENABLE_BASH_PTY_TOOLS=1`. The executable uses `Bun.Terminal` in the same process instead. `@lydell/node-pty` is still embedded because the daemon needs it in part 2.
 
 ### Versions
 

@@ -148,10 +148,8 @@ export function collectAssets(): Map<string, string> {
   const assets = new Map<string, string>();
   const skills = path.join(core, 'src', 'skills', 'builtin');
   for (const source of filesUnder(skills)) {
-    assets.set(
-      `packages/core/src/skills/builtin/${path.relative(skills, source)}`,
-      source,
-    );
+    const file = path.relative(skills, source).split(path.sep).join('/');
+    assets.set(`packages/core/src/skills/builtin/${file}`, source);
   }
   assets.set(
     'packages/core/src/utils/pdfium/pdfium.esm.wasm',
