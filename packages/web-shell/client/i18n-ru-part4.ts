@@ -127,6 +127,8 @@ export const RU_PART4: Record<
     `Перемещено сессий: ${v?.moved ?? 0}; не удалось переместить: ${v?.failed ?? 0}.`,
   'sidebar.moveToWorkspacePreservedWorktree': (v) =>
     `Перенесён только диалог; исходный worktree с локальными изменениями сохранён в ${v?.path ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `Ветка и локальные изменения перенесены в новый worktree; исходный worktree сохранён в ${v?.path ?? ''}.`,
   'sidebar.bulkMove': 'Переместить',
   'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
   'sidebar.moveRunningDisabled':

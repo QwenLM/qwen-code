@@ -3410,6 +3410,8 @@ ${v.url}`
     `${v?.moved ?? 0} 件のセッションを移動しました。${v?.failed ?? 0} 件は移動できませんでした。`,
   'sidebar.moveToWorkspacePreservedWorktree': (v) =>
     `会話のみを移動しました。ローカルの変更があるソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `ブランチとローカルの変更を新しいワークツリーへ移動しました。ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
   'sidebar.bulkMove': '移動',
   'sidebar.moveRunningDisabled': 'セッションを移動する前に完了を待ってください',
   'sidebar.groupFilter': 'セッショングループ',

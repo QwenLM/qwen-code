@@ -3262,6 +3262,8 @@ export const ZH: Messages = {
           `已移动 ${v?.moved ?? 0} 个会话，另有 ${v?.failed ?? 0} 个移动失败。`,
         'sidebar.moveToWorkspacePreservedWorktree': (v) =>
           `已搬迁对话；含本地改动的源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `已将分支与本地改动迁移到新 worktree；源 worktree 已保留在 ${v?.path ?? ''}。`,
         'sidebar.bulkMove': '移动',
         'sessionsOverview.bulkMoveHint': (v) =>
           `将已选的 ${v?.count ?? 0} 个会话移动到其他 workspace`,

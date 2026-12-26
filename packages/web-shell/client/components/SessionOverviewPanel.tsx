@@ -1965,6 +1965,7 @@ function SessionOverviewPanelInner({
   }));
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 
+  const moveRestoreFocusRef = useRef<HTMLElement | null>(null);
   const {
     moveTarget,
     moveSubmitting,
@@ -1998,9 +1999,9 @@ function SessionOverviewPanelInner({
     onOpenSession,
     navigation,
     panelRef,
+    moveRestoreFocusRef,
     t,
   });
-  const moveRestoreFocusRef = useRef<HTMLElement | null>(null);
   const requestMoveCardsWithRestore = useCallback(
     (
       cards: Parameters<typeof requestMoveCards>[0],

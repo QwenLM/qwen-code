@@ -41,6 +41,7 @@ export interface SidebarMoveFollowState {
     ) => Promise<DaemonSessionMoveResult>;
   };
   readonly navigation?: {
+    readonly revision?: number;
     readonly historyRevision?: number;
     trackSessionMove: (
       sessionId: string,
@@ -148,6 +149,7 @@ export async function executeSidebarSingleMove(params: {
     currentSessionIdentity: startingIdentity,
   } = moveFollowStateRef.current;
   const daemon = getDaemonBaseUrl();
+  const navigationRevision = navigation?.revision;
   // The daemon can close an open descendant before reporting which IDs moved.
   const openInSource =
     startingId &&
@@ -167,9 +169,12 @@ export async function executeSidebarSingleMove(params: {
       const root = sidebarRef.current?.closest('[data-web-shell-root]');
       requestToast(
         'warning',
-        t('sidebar.moveToWorkspacePreservedWorktree', {
-          path: result.preservedWorktreePath,
-        }),
+        t(
+          result.worktreeOutcome === 'migrated'
+            ? 'sidebar.moveToWorkspaceMigratedPreservedWorktree'
+            : 'sidebar.moveToWorkspacePreservedWorktree',
+          { path: result.preservedWorktreePath },
+        ),
         root,
       );
     }
@@ -192,6 +197,7 @@ export async function executeSidebarSingleMove(params: {
       movedIds.includes(startingId) &&
       sidebarMountedRef.current &&
       !current.lockedWorkspaceCwd &&
+      (!navigation || current.navigation?.revision === navigationRevision) &&
       current.navigation?.historyRevision === navigation?.historyRevision &&
       (current.currentSessionIdentity === startingIdentity ||
         !current.currentSessionId) &&
@@ -338,10 +344,11 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
         sidebarMountedRef.current &&
         moveFollowStateRef.current.client === client &&
         getDaemonBaseUrl() === daemon;
+      const navigationRevision = navigation?.revision;
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
       const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
-      const preservedPaths: string[] = [];
+      const preservedWorktrees: Array<{ path: string; outcome?: string }> = [];
       let movedCount = 0;
       const failed = new Set<DaemonSessionSummary>();
       let firstError: string | undefined;
@@ -406,7 +413,10 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
             recordMovedGroup(sourceCwd, movedIds);
             if (sourceCwd) affectedCwds.add(sourceCwd);
             if (result.preservedWorktreePath) {
-              preservedPaths.push(result.preservedWorktreePath);
+              preservedWorktrees.push({
+                path: result.preservedWorktreePath,
+                outcome: result.worktreeOutcome,
+              });
             }
             const current = moveFollowStateRef.current;
             if (!stillActive()) break;
@@ -426,6 +436,8 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
               movedIds.includes(startingId) &&
               sidebarMountedRef.current &&
               !current.lockedWorkspaceCwd &&
+              (!navigation ||
+                current.navigation?.revision === navigationRevision) &&
               current.navigation?.historyRevision ===
                 navigation?.historyRevision &&
               (current.currentSessionIdentity === startingIdentity ||
@@ -467,13 +479,17 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       }
 
       if (generation !== selectionGeneration.current || !stillActive()) return;
-      if (preservedPaths.length > 0) {
+      if (preservedWorktrees.length > 0) {
         const root = sidebarRef.current?.closest('[data-web-shell-root]');
+        const first = preservedWorktrees[0]!;
         requestToast(
           'warning',
-          t('sidebar.moveToWorkspacePreservedWorktree', {
-            path: preservedPaths[0]!,
-          }),
+          t(
+            first.outcome === 'migrated'
+              ? 'sidebar.moveToWorkspaceMigratedPreservedWorktree'
+              : 'sidebar.moveToWorkspacePreservedWorktree',
+            { path: first.path },
+          ),
           root,
         );
       }

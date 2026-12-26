@@ -440,6 +440,21 @@ describe('WebShellSidebar move session', () => {
     expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
   });
 
+  it('does not follow a non-chat-route move after another in-app navigation', async () => {
+    connection.sessionId = 's1';
+    renderSidebar({}, 's1');
+    await flushSidebar();
+    window.history.replaceState(null, '', '/settings');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    const completeMove = await startPendingMove();
+    window.history.replaceState(null, '', '/');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    connection.sessionId = null;
+    renderSidebar({}, 's1');
+    await act(async () => completeMove());
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
   it('does not follow the move while browser history navigation is still loading', async () => {
     connection.sessionId = 's1';
     renderSidebar({}, 's1');

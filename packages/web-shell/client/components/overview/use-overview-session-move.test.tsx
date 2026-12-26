@@ -77,9 +77,13 @@ describe('useOverviewSessionMove', () => {
       .mockResolvedValueOnce({ workspaceCwd: '/repo/b' })
       .mockRejectedValue({ body: { code: 'session_busy' } });
     const trackSessionMove = vi.fn(() => vi.fn());
+    const onOpenSession = vi.fn();
     renderWith({
       moveSession,
       navigation: { trackSessionMove },
+      onOpenSession,
+      currentSessionId: CARD.sessionId,
+      currentSessionIdentity: '/repo/a\0session-a',
       t: (key, counts) => (counts ? `${counts.moved}/${counts.failed}` : key),
     });
     act(() => latest.requestMoveCards([CARD, child, parent]));
@@ -91,6 +95,7 @@ describe('useOverviewSessionMove', () => {
     expect(trackSessionMove).toHaveBeenCalledWith(CARD.sessionId, undefined);
     expect(latest.moveError).toBe('1/2 sidebar.moveRunningDisabled');
     expect(latest.moveTarget?.cards).toEqual([child, parent]);
+    expect(onOpenSession).not.toHaveBeenCalled();
   });
 
   it('moves the parent group even when the child card comes first', async () => {
@@ -103,10 +108,17 @@ describe('useOverviewSessionMove', () => {
     });
     const setRowSelection = vi.fn();
     const onOpenSession = vi.fn();
+    const release = vi.fn(() => true);
+    const holdSessionForMove = vi.fn(() => release);
     renderWith({
       moveSession,
       setRowSelection,
       onOpenSession,
+      navigation: {
+        revision: 1,
+        trackSessionMove: vi.fn(() => vi.fn()),
+        holdSessionForMove,
+      },
       currentSessionId: 'child',
       currentSessionIdentity: '/repo/a\0child',
     });
@@ -134,11 +146,75 @@ describe('useOverviewSessionMove', () => {
         '/repo/a\0other': true,
       }),
     ).toEqual({ '/repo/a\0other': true });
-    expect(onOpenSession).toHaveBeenCalledWith('child', '/repo/b');
+    expect(holdSessionForMove).toHaveBeenCalledWith('child');
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'child',
+      '/repo/b',
+      undefined,
+      undefined,
+      { historyMode: 'replace' },
+    );
     onOpenSession.mockClear();
     act(() => latest.requestMoveCards([parent]));
     await act(() => latest.submitMove('/repo/b'));
-    expect(onOpenSession).toHaveBeenCalledWith('child', '/repo/b');
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'child',
+      '/repo/b',
+      undefined,
+      undefined,
+      { historyMode: 'replace' },
+    );
+  });
+
+  it('does not follow a same-id session moved from another workspace', async () => {
+    const onOpenSession = vi.fn();
+    const moveSession = vi.fn().mockResolvedValue({
+      sessionId: 'child',
+      workspaceCwd: '/repo/c',
+      movedSessionIds: ['child'],
+    });
+    renderWith({
+      moveSession,
+      onOpenSession,
+      currentSessionId: 'child',
+      currentSessionIdentity: '/repo/b\0child',
+    });
+    const otherWorkspaceChild = {
+      ...CARD,
+      sessionId: 'child',
+      workspaceCwd: '/repo/a',
+    };
+    act(() => latest.requestMoveCards([otherWorkspaceChild]));
+    await act(() => latest.submitMove('/repo/c'));
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('skips follow when in-app navigation revision changes during the move', async () => {
+    const request = Promise.withResolvers<DaemonSessionMoveResult>();
+    const onOpenSession = vi.fn();
+    const navigation = {
+      revision: 1,
+      trackSessionMove: vi.fn(() => vi.fn()),
+    };
+    const options = makeOptions({
+      moveSession: vi.fn(() => request.promise),
+      navigation,
+      onOpenSession,
+      currentSessionId: 'session-a',
+      currentSessionIdentity: '/repo/a\0session-a',
+    });
+    renderRaw(options);
+    act(() => latest.requestMoveCards([CARD]));
+    let submission: Promise<void> | undefined;
+    act(() => {
+      submission = latest.submitMove('/repo/b');
+    });
+    renderRaw({ ...options, navigation: { ...navigation, revision: 2 } });
+    await act(async () => {
+      request.resolve({ sessionId: 'session-a', workspaceCwd: '/repo/b' });
+      await submission;
+    });
+    expect(onOpenSession).not.toHaveBeenCalled();
   });
 
   it('keeps moveSubmitting busy while reloadData is pending and blocks a second submit', async () => {
@@ -211,7 +287,13 @@ describe('useOverviewSessionMove', () => {
     const trackSessionMove = vi.fn(() => fromTo);
     const holdSessionForMove = vi.fn(() => release);
     const onOpenSession = vi.fn();
+    const moveSession = vi.fn().mockResolvedValue({
+      sessionId: 'session-a',
+      workspaceCwd: '/repo/b',
+      movedSessionIds: ['session-a', 'child-b'],
+    });
     renderWith({
+      moveSession,
       navigation: { trackSessionMove, holdSessionForMove },
       onOpenSession,
       currentSessionId: 'session-a',
@@ -224,6 +306,7 @@ describe('useOverviewSessionMove', () => {
       await latest.submitMove('/repo/b');
     });
     expect(trackSessionMove).toHaveBeenCalledWith('session-a', undefined);
+    expect(trackSessionMove).toHaveBeenCalledWith('child-b', undefined);
     expect(fromTo).toHaveBeenCalledWith('ws-b');
     expect(holdSessionForMove).toHaveBeenCalledWith('session-a');
     expect(release).toHaveBeenCalledWith(true);

@@ -64,15 +64,15 @@ describe('MoveSessionDialog', () => {
       });
     };
 
-    setInputValue('review');
+    setInputValue('/home/dev/fast');
     const buttons = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
     ].filter((btn) => btn.textContent?.includes('/home/dev/'));
     expect(buttons).toHaveLength(1);
-    expect(buttons[0]?.textContent).toContain('qwen-code-review');
+    expect(buttons[0]?.textContent).toContain('fastjson2');
 
     act(() => buttons[0]?.click());
-    expect(onSubmit).toHaveBeenCalledWith('/home/dev/qwen-code-review');
+    expect(onSubmit).toHaveBeenCalledWith('/home/dev/fastjson2');
 
     setInputValue('no-such-workspace');
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(

@@ -301,6 +301,19 @@ describe('SessionOverviewPanel session move', () => {
     });
   });
 
+  it('shows the worktree hint when a live worktree session is moved', async () => {
+    await renderPanel();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-overview-row-move]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Worktree sessions move their branch and local changes',
+    );
+  });
+
   it('omits the worktree hint when the worktree was already removed', async () => {
     sessionsState.sessions = [
       {
@@ -432,6 +445,11 @@ describe('SessionOverviewPanel session move', () => {
         targetCwd: '/repo/b',
         workspaceCwd: '/repo/a',
       });
+      expect(document.activeElement).toBe(
+        container.querySelector<HTMLElement>(
+          '[data-web-shell-overview-mobile-selection-cancel]',
+        ),
+      );
     } finally {
       media.restore();
     }

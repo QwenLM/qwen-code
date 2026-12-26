@@ -62,6 +62,7 @@ export interface UseOverviewSessionMoveOptions {
   readonly setRowSelection: Dispatch<SetStateAction<RowSelectionState>>;
   readonly setActionError: (error: string | null) => void;
   readonly navigation?: {
+    readonly revision?: number;
     readonly historyRevision?: number;
     holdSessionForMove?: (
       sessionId: string,
@@ -79,6 +80,7 @@ export interface UseOverviewSessionMoveOptions {
     options?: { historyMode?: 'replace' },
   ) => void;
   readonly panelRef: RefObject<HTMLElement | null>;
+  readonly moveRestoreFocusRef?: { current: HTMLElement | null };
   readonly t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
@@ -208,6 +210,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         ? navigation?.holdSessionForMove?.(startingId!)
         : undefined;
       const historyRevision = navigation?.historyRevision;
+      const navigationRevision = navigation?.revision;
       inFlightRef.current = true;
       setMoveSubmitting(true);
       setMoveError(undefined);
@@ -216,7 +219,8 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         const affectedCwds = new Set<string>([targetCwd]);
         const movedIdentities = new Set<string>();
         const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
-        const preservedPaths: string[] = [];
+        const preservedWorktrees: Array<{ path: string; outcome?: string }> =
+          [];
         let movedCount = 0;
         const failed = new Set<SessionCard>();
         let firstError: string | undefined;
@@ -248,7 +252,15 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               }
             }
           }
-          if (startingId && movedIds.includes(startingId)) {
+          if (
+            startingId &&
+            startingIdentity &&
+            movedIds.includes(startingId) &&
+            getSessionIdentity({
+              sessionId: startingId,
+              workspaceCwd: sourceCwd,
+            }) === startingIdentity
+          ) {
             movedCurrentCwd = workspaceCwd;
           }
           for (const selected of target.cards) {
@@ -296,7 +308,10 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               recordMovedGroup(sourceCwd, movedIds, result.workspaceCwd);
               if (sourceCwd) affectedCwds.add(sourceCwd);
               if (result.preservedWorktreePath) {
-                preservedPaths.push(result.preservedWorktreePath);
+                preservedWorktrees.push({
+                  path: result.preservedWorktreePath,
+                  outcome: result.worktreeOutcome,
+                });
               }
             } catch (err) {
               failed.add(card);
@@ -329,35 +344,19 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             return next;
           });
         }
-        if (preservedPaths.length > 0) {
+        if (preservedWorktrees.length > 0) {
           const root = panelRef.current?.closest('[data-web-shell-root]');
+          const first = preservedWorktrees[0]!;
           requestToast(
             'warning',
-            t('sidebar.moveToWorkspacePreservedWorktree', {
-              path: preservedPaths[0]!,
-            }),
+            t(
+              first.outcome === 'migrated'
+                ? 'sidebar.moveToWorkspaceMigratedPreservedWorktree'
+                : 'sidebar.moveToWorkspacePreservedWorktree',
+              { path: first.path },
+            ),
             root,
           );
-        }
-        const current = latestRef.current;
-        if (
-          movedCurrentCwd &&
-          openInSource &&
-          startingId &&
-          startingIdentity &&
-          !current.lockedWorkspaceCwd &&
-          current.navigation?.historyRevision === historyRevision &&
-          (current.currentSessionIdentity === startingIdentity ||
-            !current.currentSessionId) &&
-          (!releaseSource || releaseSource(true))
-        ) {
-          if (releaseSource) {
-            onOpenSession(startingId, movedCurrentCwd, undefined, undefined, {
-              historyMode: 'replace',
-            });
-          } else {
-            onOpenSession(startingId, movedCurrentCwd);
-          }
         }
         if (failed.size > 0) {
           const remainingCards = target.cards.filter(
@@ -378,8 +377,46 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
           );
           return;
         }
+        const restoreRef = latestRef.current.moveRestoreFocusRef;
+        if (
+          restoreRef?.current?.matches(
+            '[data-web-shell-overview-mobile-batch-more]',
+          )
+        ) {
+          const root = panelRef.current ?? document;
+          const fallback =
+            root.querySelector<HTMLElement>(
+              '[data-web-shell-overview-mobile-selection-cancel]',
+            ) ??
+            root.querySelector<HTMLElement>(
+              '[data-web-shell-overview-mobile-select-toggle]',
+            );
+          if (fallback) restoreRef.current = fallback;
+        }
         setMoveTarget(null);
         setMoveError(undefined);
+        const current = latestRef.current;
+        if (
+          movedCurrentCwd &&
+          openInSource &&
+          startingId &&
+          startingIdentity &&
+          !current.lockedWorkspaceCwd &&
+          (!navigation ||
+            current.navigation?.revision === navigationRevision) &&
+          current.navigation?.historyRevision === historyRevision &&
+          (current.currentSessionIdentity === startingIdentity ||
+            !current.currentSessionId) &&
+          (!releaseSource || releaseSource(true))
+        ) {
+          if (releaseSource) {
+            onOpenSession(startingId, movedCurrentCwd, undefined, undefined, {
+              historyMode: 'replace',
+            });
+          } else {
+            onOpenSession(startingId, movedCurrentCwd);
+          }
+        }
       } finally {
         releaseSource?.(false);
         if (!stillActive()) setMoveTarget(null);

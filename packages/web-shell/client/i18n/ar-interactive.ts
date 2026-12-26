@@ -2962,6 +2962,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تم نقل ${v?.['moved'] ?? 0}؛ تعذّر نقل ${v?.['failed'] ?? 0}.`,
   'sidebar.moveToWorkspacePreservedWorktree': (v) =>
     `تم نقل المحادثة فقط؛ تم الاحتفاظ بـ worktree المصدر الذي يحتوي على تغييرات محلية في ${v?.['path'] ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `تم نقل الفرع والتغييرات المحلية إلى worktree الجديد؛ تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
   'sidebar.bulkMove': 'نقل',
   'sidebar.moveToWorkspaceFailed': 'تعذّر نقل الجلسة',
   'sidebar.moveRunningDisabled': 'انتظر حتى تنتهي الجلسة قبل نقلها',
