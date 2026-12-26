@@ -1388,9 +1388,9 @@ the last characters`;
     ).toBe('newest ordinary output');
   });
 
-  it('keeps a handle-only part protected after stripping its nested media twice', () => {
-    const part = makeToolResult('run_shell_command', 'retained output')
-      .parts![0]!;
+  it('protects persisted output on a second pass after stripping its media', () => {
+    const retained = 'retained output'.repeat(3);
+    const part = makeToolResult('run_shell_command', retained).parts![0]!;
     part.functionResponse!.parts = [
       { inlineData: { mimeType: 'image/png', data: 'BASE64IMAGE' } },
     ];
@@ -1412,6 +1412,7 @@ the last characters`;
     );
     const stripped = first.history[1]!.parts![0]!;
     expect(stripped.functionResponse!.parts).toBeUndefined();
+    expect(stripped.functionResponse!.response!['output']).toBe(retained);
     expect(getToolOutputRecovery(stripped)?.persistedOutputFiles).toEqual([
       '/tmp/tool-results/handle-only.output',
     ]);
@@ -1424,7 +1425,7 @@ the last characters`;
     );
     expect(
       second.history[1]!.parts![0]!.functionResponse!.response!['output'],
-    ).toBe('retained output');
+    ).toBe(retained);
     expect(second.meta).toBeUndefined();
   });
 
