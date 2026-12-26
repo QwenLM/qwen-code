@@ -5,13 +5,27 @@
  */
 
 import type {
-  CrossSessionInboundSetting,
   CustomProviderModelSetting,
   CustomProviderSetting,
 } from '@qwen-code/resource';
+import {
+  addNewKeys,
+  createModelLookup,
+  DEFAULT_BASE_URL_BY_PROTOCOL,
+  dropRepeatedNewKeys,
+  hasOwn,
+  isNonEmptyString,
+  isRecord,
+  normalizeProtocol,
+  providerHasModel,
+  resolveLegacyEntryRoute,
+  type LegacyMigrationScope,
+  type ModelLookup,
+  type Protocol,
+  type SettingsRoot,
+} from './legacy-settings-keys.js';
 
 export type LegacyMigrationMode = 'persist' | 'memory';
-export type LegacyMigrationScope = 'user' | 'project' | 'local';
 
 export interface LegacyMigrationOptions {
   readonly mode: LegacyMigrationMode;
@@ -19,44 +33,11 @@ export interface LegacyMigrationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Declare an `openai` provider from OPENAI_* variables (memory, user scope). */
   readonly envAuth?: boolean;
+  /** Raw user settings, whose providers name the models of project files. */
+  readonly user?: SettingsRoot;
 }
 
-const EXPLORE_AGENT_NAME = 'Explore';
-
-const APPROVAL_MODE_MAP: Record<string, string> = {
-  default: 'default',
-  plan: 'plan',
-  'auto-edit': 'accept_edits',
-  acceptedits: 'accept_edits',
-  accept_edits: 'accept_edits',
-  auto: 'auto',
-  yolo: 'bypass_permissions',
-  bypasspermissions: 'bypass_permissions',
-  bypass_permissions: 'bypass_permissions',
-  dontask: 'dont_ask',
-  dont_ask: 'dont_ask',
-};
-
-const CROSS_SESSION_INBOUND_VALUES = new Set<CrossSessionInboundSetting>([
-  'accept',
-  'hold',
-  'refuse',
-]);
-
-const DEFAULT_BASE_URL_BY_PROTOCOL: Record<
-  NonNullable<CustomProviderSetting['protocol']>,
-  string
-> = {
-  openai: 'https://api.openai.com/v1',
-  'openai-responses': 'https://api.openai.com/v1',
-  anthropic: 'https://api.anthropic.com',
-  gemini: 'https://generativelanguage.googleapis.com',
-};
-
-const DEFAULT_API_KEY_ENV_BY_PROTOCOL: Record<
-  NonNullable<CustomProviderSetting['protocol']>,
-  string
-> = {
+const DEFAULT_API_KEY_ENV_BY_PROTOCOL: Record<Protocol, string> = {
   openai: '${OPENAI_API_KEY}',
   'openai-responses': '${OPENAI_API_KEY}',
   anthropic: '${ANTHROPIC_API_KEY}',
@@ -64,26 +45,13 @@ const DEFAULT_API_KEY_ENV_BY_PROTOCOL: Record<
 };
 
 const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
-  Record<
-    NonNullable<CustomProviderSetting['protocol']>,
-    NonNullable<CustomProviderSetting['authType']>
-  >
+  Record<Protocol, NonNullable<CustomProviderSetting['authType']>>
 > = {
   anthropic: 'api-key',
   gemini: 'google-api-key',
 };
 
 const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
-
-export function isRecord(
-  value: unknown,
-): value is Record<string | symbol, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
 
 function ensureObject(
   parent: Record<string | symbol, unknown>,
@@ -98,44 +66,6 @@ function ensureObject(
   return created;
 }
 
-function normalizeUiLanguage(raw: string): 'auto' | 'zh-CN' | 'en' | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const lower = trimmed.toLowerCase();
-  if (lower === 'auto') return 'auto';
-  if (
-    lower === 'zh' ||
-    lower === 'zh-cn' ||
-    lower === 'zh_cn' ||
-    lower === 'zh-hans'
-  ) {
-    return 'zh-CN';
-  }
-  if (lower === 'en' || lower === 'en-us' || lower === 'en_us') {
-    return 'en';
-  }
-  return undefined;
-}
-
-function normalizeProtocol(
-  raw: unknown,
-): NonNullable<CustomProviderSetting['protocol']> | undefined {
-  if (!isNonEmptyString(raw)) return undefined;
-  switch (raw.trim().toLowerCase()) {
-    case 'openai':
-      return 'openai';
-    case 'openai-responses':
-    case 'responses':
-      return 'openai-responses';
-    case 'anthropic':
-      return 'anthropic';
-    case 'gemini':
-      return 'gemini';
-    default:
-      return undefined;
-  }
-}
-
 export function extractConfiguredModelName(
   target: Record<string | symbol, unknown>,
 ): string | undefined {
@@ -147,47 +77,6 @@ export function extractConfiguredModelName(
     return model['name'].trim();
   }
   return undefined;
-}
-
-function hasOwn(obj: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(obj, key);
-}
-
-export function providerHasModel(
-  provider: Record<string | symbol, unknown>,
-  modelId: string,
-): boolean {
-  if (provider['model'] === modelId) return true;
-  const models = provider['models'];
-  if (!Array.isArray(models)) return false;
-  return models.some((m) => isRecord(m) && m['model'] === modelId);
-}
-
-/**
- * Normalizes legacy 0.28 model selectors (e.g., `openai:qwen-turbo`) into
- * Harness-compatible model identifiers (`openai/qwen-turbo` or bare model id).
- */
-function normalizeLegacyModelSelector(
-  raw: string,
-  providers: Record<string | symbol, unknown> | undefined,
-): string {
-  const trimmed = raw.trim();
-  const colonIndex = trimmed.indexOf(':');
-  if (colonIndex <= 0 || colonIndex === trimmed.length - 1) {
-    return trimmed;
-  }
-  const prefix = trimmed.slice(0, colonIndex).trim();
-  const modelId = trimmed.slice(colonIndex + 1).trim();
-  if (!prefix || !modelId) {
-    return trimmed;
-  }
-  if (providers && hasOwn(providers, prefix)) {
-    const provider = providers[prefix];
-    if (isRecord(provider) && providerHasModel(provider, modelId)) {
-      return `${prefix}/${modelId}`;
-    }
-  }
-  return modelId;
 }
 
 interface LegacyModelEntry {
@@ -317,7 +206,7 @@ function migrateModelProviders(
       if (!bucketProtocol) continue;
 
       interface Group {
-        protocol: NonNullable<CustomProviderSetting['protocol']>;
+        protocol: Protocol;
         baseUrl: string;
         apiKey: string;
         entries: LegacyModelEntry[];
@@ -339,21 +228,13 @@ function migrateModelProviders(
           continue;
         }
 
-        const effectiveProtocol: NonNullable<
-          CustomProviderSetting['protocol']
-        > =
-          bucketProtocol === 'openai' && entry.wireApi === 'responses'
-            ? 'openai-responses'
-            : bucketProtocol;
-
-        const baseUrl =
-          entry.baseUrl ??
-          (bucketId === 'openai' ? legacyAuthBaseUrl : undefined) ??
-          DEFAULT_BASE_URL_BY_PROTOCOL[effectiveProtocol];
+        const route = resolveLegacyEntryRoute(target, bucketId, entry);
+        if (!route) continue;
+        const { protocol: effectiveProtocol, baseUrl, usesAuth } = route;
 
         const apiKey = entry.envKey
           ? `\${${entry.envKey}}`
-          : bucketId === 'openai' && legacyAuthApiKey
+          : usesAuth && legacyAuthApiKey
             ? legacyAuthApiKey
             : DEFAULT_API_KEY_ENV_BY_PROTOCOL[effectiveProtocol];
 
@@ -551,7 +432,7 @@ function resolveProviderEnvApiKeysInMemory(
  * 0.28 authenticated from OPENAI_API_KEY + OPENAI_MODEL (or QWEN_MODEL) +
  * OPENAI_BASE_URL alone. Declares that as an `openai` provider when the user
  * settings declare none. Each variable comes from `env`, then the settings
- * `env` block, the same order step 12 resolves the apiKey placeholder in. The
+ * `env` block, the same order step 4 resolves the apiKey placeholder in. The
  * model follows 0.28's precedence: settings `model.name` over the environment.
  */
 function addEnvOpenAIProvider(
@@ -593,12 +474,57 @@ function addEnvOpenAIProvider(
   return true;
 }
 
+type EnvAuthOptions = Pick<LegacyMigrationOptions, 'env' | 'envAuth'>;
+
+/** 0.28 treats OPENAI_BASE_URL like security.auth.baseUrl. */
+function withEnvEndpoint(settings: SettingsRoot): SettingsRoot {
+  const openai = (settings['providers'] as SettingsRoot)['openai'];
+  const security = isRecord(settings['security']) ? settings['security'] : {};
+  const auth = isRecord(security['auth']) ? security['auth'] : {};
+  return {
+    ...settings,
+    modelProviders: undefined,
+    security: {
+      ...security,
+      auth: { ...auth, baseUrl: (openai as SettingsRoot)['baseUrl'] },
+    },
+  };
+}
+
+/** A copy of raw settings with the providers their 0.28 keys declare. */
+function withDerivedProviders(
+  settings: SettingsRoot,
+  { envAuth, env }: EnvAuthOptions,
+): SettingsRoot {
+  const copy = structuredClone(settings);
+  migrateModelProviders(copy);
+  return envAuth && addEnvOpenAIProvider(copy, env ?? process.env)
+    ? withEnvEndpoint(copy)
+    : copy;
+}
+
+/**
+ * {@link createModelLookup} for the raw content of a settings file. Providers
+ * from the environment only serve to match names and never leave the lookup.
+ */
+export function createFileModelLookup(
+  settings: SettingsRoot,
+  { user, ...envAuth }: Pick<LegacyMigrationOptions, 'user'> & EnvAuthOptions,
+): ModelLookup {
+  return createModelLookup(
+    withDerivedProviders(settings, user ? {} : envAuth),
+    user && withDerivedProviders(user, envAuth),
+  );
+}
+
 /**
  * Applies idempotent 0.28 -> Harness settings migration in place.
  *
+ * - `persist` writes only providers and model routing, and drops new keys that
+ *   repeat their 0.28 key. Everything else stays under the 0.28 keys on disk.
  * - Never overwrites an already-defined Harness key (new key always wins).
- * - Never deletes legacy 0.28 keys when `mode === 'persist'` so coexisting
- *   0.28 hosts (`qwen serve`, Web Shell, VS Code) continue to work.
+ * - Never deletes 0.28 keys, so coexisting 0.28 hosts (`qwen serve`, Web
+ *   Shell, VS Code) continue to work.
  * - Skips security-widening migrations when `scope !== 'user'`.
  * - Sanitizes hard-conflict fields only when `mode === 'memory'`, and resolves
  *   `${ENV}` provider apiKeys only in memory for user settings: project and
@@ -618,13 +544,13 @@ export function applyLegacySettingsMigration(
   }
 
   // 1b. OPENAI_* environment auth (user, in memory, opt-in): before routing
-  // and before step 12 resolves the apiKey placeholder.
-  if (
+  // and before step 4 resolves the apiKey placeholder.
+  const usesEnvAuth =
     options.mode === 'memory' &&
     allowSecurityMigrations &&
-    options.envAuth &&
-    addEnvOpenAIProvider(target, options.env ?? process.env)
-  ) {
+    options.envAuth === true &&
+    addEnvOpenAIProvider(target, options.env ?? process.env);
+  if (usesEnvAuth) {
     changed = true;
   }
 
@@ -633,162 +559,22 @@ export function applyLegacySettingsMigration(
     changed = true;
   }
 
-  // 3. tools.approvalMode -> general.defaultPermissionMode (user/local only)
-  const tools = isRecord(target['tools']) ? target['tools'] : undefined;
-  if (
-    allowSecurityMigrations &&
-    tools &&
-    isNonEmptyString(tools['approvalMode'])
-  ) {
-    const mappedMode =
-      APPROVAL_MODE_MAP[tools['approvalMode'].trim().toLowerCase()];
-    if (mappedMode) {
-      const general = ensureObject(target, 'general');
-      if (general['defaultPermissionMode'] === undefined) {
-        general['defaultPermissionMode'] = mappedMode;
-        changed = true;
-      }
-    }
+  const lookup = createModelLookup(
+    usesEnvAuth ? withEnvEndpoint(target) : target,
+    options.user && withDerivedProviders(options.user, options),
+  );
+  if (options.mode === 'persist') {
+    // 3. Copies of 0.28 values that earlier versions wrote under the new keys
+    // would hide later 0.28 edits.
+    return (scope === 'user' && dropRepeatedNewKeys(target, lookup)) || changed;
   }
 
-  // 4. security.allowedHttpHookUrls -> allowedHttpHookUrls (user/local only)
-  const security = isRecord(target['security'])
-    ? target['security']
-    : undefined;
-  if (
-    allowSecurityMigrations &&
-    security &&
-    Array.isArray(security['allowedHttpHookUrls']) &&
-    security['allowedHttpHookUrls'].length > 0 &&
-    target['allowedHttpHookUrls'] === undefined
-  ) {
-    target['allowedHttpHookUrls'] = [...security['allowedHttpHookUrls']];
+  // 3. Settings that 0.28 keeps under other keys or in another form
+  if (addNewKeys(target, scope, lookup)) {
     changed = true;
   }
 
-  // 5. general.outputStyle -> outputStyle
-  const general = isRecord(target['general']) ? target['general'] : undefined;
-  if (
-    general &&
-    isNonEmptyString(general['outputStyle']) &&
-    target['outputStyle'] === undefined
-  ) {
-    target['outputStyle'] = general['outputStyle'].trim();
-    changed = true;
-  }
-
-  // 6. general.outputLanguage -> language (AI response language; skip 'auto')
-  if (
-    general &&
-    isNonEmptyString(general['outputLanguage']) &&
-    general['outputLanguage'].trim().toLowerCase() !== 'auto' &&
-    target['language'] === undefined
-  ) {
-    target['language'] = general['outputLanguage'].trim();
-    changed = true;
-  }
-
-  // 7. general.language -> ui.language (UI display language)
-  if (general && isNonEmptyString(general['language'])) {
-    const normalizedUiLang = normalizeUiLanguage(general['language']);
-    if (normalizedUiLang) {
-      const ui = ensureObject(target, 'ui');
-      if (ui['language'] === undefined) {
-        ui['language'] = normalizedUiLang;
-        changed = true;
-      }
-    }
-  }
-
-  // 8. ui.statusLine -> statusLine (Harness only supports type: 'command')
-  const ui = isRecord(target['ui']) ? target['ui'] : undefined;
-  if (ui && isRecord(ui['statusLine']) && target['statusLine'] === undefined) {
-    const statusLine = ui['statusLine'];
-    if (
-      statusLine['type'] === 'command' &&
-      isNonEmptyString(statusLine['command'])
-    ) {
-      target['statusLine'] = {
-        type: 'command',
-        command: statusLine['command'].trim(),
-      };
-      changed = true;
-    }
-  }
-
-  // 9. agents.crossSessionMessaging / crossSessionInbound -> security.crossSessionInbound
-  const agents = isRecord(target['agents']) ? target['agents'] : undefined;
-  if (agents) {
-    if (allowSecurityMigrations) {
-      // Master switch `crossSessionMessaging: false` takes precedence over inbound.
-      if (agents['crossSessionMessaging'] === false) {
-        const sec = ensureObject(target, 'security');
-        if (sec['crossSessionInbound'] === undefined) {
-          sec['crossSessionInbound'] = 'refuse';
-          changed = true;
-        }
-      } else {
-        const inbound = agents['crossSessionInbound'];
-        if (
-          typeof inbound === 'string' &&
-          CROSS_SESSION_INBOUND_VALUES.has(
-            inbound as CrossSessionInboundSetting,
-          )
-        ) {
-          const sec = ensureObject(target, 'security');
-          if (sec['crossSessionInbound'] === undefined) {
-            sec['crossSessionInbound'] = inbound;
-            changed = true;
-          }
-        }
-      }
-    }
-
-    // 10. agents.builtin.exploreModel -> agents.overrides.Explore.modelConfig
-    const builtin = isRecord(agents['builtin']) ? agents['builtin'] : undefined;
-    if (builtin && isNonEmptyString(builtin['exploreModel'])) {
-      const overrides = ensureObject(agents, 'overrides');
-      const exploreOverride = ensureObject(overrides, EXPLORE_AGENT_NAME);
-      if (exploreOverride['modelConfig'] === undefined) {
-        const providers = isRecord(target['providers'])
-          ? target['providers']
-          : undefined;
-        exploreOverride['modelConfig'] = {
-          model: normalizeLegacyModelSelector(
-            builtin['exploreModel'],
-            providers,
-          ),
-        };
-        changed = true;
-      }
-    }
-  }
-
-  // 11. context moved fields
-  const context = isRecord(target['context']) ? target['context'] : undefined;
-  if (context) {
-    if (
-      typeof context['loadFromIncludeDirectories'] === 'boolean' &&
-      context['loadMemoryFromIncludeDirectories'] === undefined
-    ) {
-      context['loadMemoryFromIncludeDirectories'] =
-        context['loadFromIncludeDirectories'];
-      changed = true;
-    }
-    const fileFiltering = isRecord(context['fileFiltering'])
-      ? context['fileFiltering']
-      : undefined;
-    if (
-      fileFiltering &&
-      typeof fileFiltering['respectQwenIgnore'] === 'boolean' &&
-      fileFiltering['respectBrandIgnore'] === undefined
-    ) {
-      fileFiltering['respectBrandIgnore'] = fileFiltering['respectQwenIgnore'];
-      changed = true;
-    }
-  }
-
-  // 12. Memory-only sanitization & env expansion (never mutate on disk)
+  // 4. Memory-only sanitization & env expansion (never mutate on disk)
   if (options.mode === 'memory') {
     // The first settings format kept this switch at the top level.
     const version = target['$version'];
