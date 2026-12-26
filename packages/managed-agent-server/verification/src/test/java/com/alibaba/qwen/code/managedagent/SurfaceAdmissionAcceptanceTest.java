@@ -1864,6 +1864,23 @@ public class SurfaceAdmissionAcceptanceTest {
      * than from argument validation. Actor == WRONG_TOKEN is the
      * internal-arm probe: no principal, the value is the writer token.
      */
+    @Test
+    public void modelPreferencesWithoutWorkspaceAdmitAnyTrustedActorOnThePersonalLayer()
+            throws Exception {
+        for (String action : List.of("query", "update")) {
+            String path = "/api/agent/web-shell/v1/model-preferences/" + action;
+            mvc.perform(post(path).header(TenantContextFilter.HEADER, tenant)
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isUnauthorized());
+            for (String caller : List.of(STRANGER, READER, OPERATOR)) {
+                mvc.perform(post(path).header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant, caller))
+                                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                        .andExpect(status().isOk());
+            }
+        }
+    }
+
     private MockHttpServletRequestBuilder requestFor(SurfaceRegistry entry,
             String actor, String headerTenant) {
         boolean artifactArm = entry.ruleClass() == RuleClass.READER_ACTOR

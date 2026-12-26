@@ -603,12 +603,14 @@ export function useSettingsModelDefaults({
   }, [activeStorageKey, canLoadBridge, discardAll]);
 
   const extraDiscard = extraDraft?.discard;
+  const hasDirtyDrafts =
+    controller.totalDirty > 0 || Boolean(extraDraft?.dirty);
   const discardAllDrafts = useCallback(() => {
     discardAll();
     extraDiscard?.();
   }, [discardAll, extraDiscard]);
   const leaveGuard = useModelDraftLeaveGuard(
-    controller.totalDirty > 0 || Boolean(extraDraft?.dirty),
+    hasDirtyDrafts,
     discardAllDrafts,
     controller.saving || Boolean(extraDraft?.saving),
   );
@@ -665,10 +667,10 @@ export function useSettingsModelDefaults({
     () =>
       guardWorkspaceControl(
         workspaceControl,
-        controller.totalDirty > 0,
+        hasDirtyDrafts,
         leaveGuard.guardNavigation,
       ),
-    [controller.totalDirty, leaveGuard.guardNavigation, workspaceControl],
+    [hasDirtyDrafts, leaveGuard.guardNavigation, workspaceControl],
   );
 
   return {

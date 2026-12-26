@@ -286,6 +286,7 @@ export function SettingsMessage({
   );
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const appliedInitialCategoryRef = useRef<string | undefined>(undefined);
+  const promptedInitialCategoryRef = useRef<string | undefined>(undefined);
   const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [fieldErrors, setFieldErrors] = useState<SettingsFieldErrors>({});
   const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(
@@ -421,6 +422,9 @@ export function SettingsMessage({
   );
 
   const { guardNavigation } = modelDefaults.leaveGuard;
+  const modelDirtyRef = useRef(false);
+  modelDirtyRef.current =
+    modelDefaults.controller.totalDirty > 0 || managedDraftDirty;
   const selectCategory = useCallback(
     (categoryId: string) =>
       categoryId === 'Model'
@@ -432,6 +436,7 @@ export function SettingsMessage({
   useEffect(() => {
     if (!initialCategory) {
       appliedInitialCategoryRef.current = undefined;
+      promptedInitialCategoryRef.current = undefined;
     }
     if (categories.length === 0) return;
     if (showInitialLoading && activeCategory) return;
@@ -440,8 +445,16 @@ export function SettingsMessage({
       initialCategory !== appliedInitialCategoryRef.current &&
       categories.some((category) => category.id === initialCategory)
     ) {
-      appliedInitialCategoryRef.current = initialCategory;
-      setActiveCategory(initialCategory);
+      if (promptedInitialCategoryRef.current === initialCategory) return;
+      const apply = () => {
+        promptedInitialCategoryRef.current = undefined;
+        appliedInitialCategoryRef.current = initialCategory;
+        setActiveCategory(initialCategory);
+      };
+      if (modelDirtyRef.current) {
+        promptedInitialCategoryRef.current = initialCategory;
+      }
+      guardNavigation(apply);
       return;
     }
     if (!categories.some((category) => category.id === activeCategory)) {
@@ -455,7 +468,13 @@ export function SettingsMessage({
       }
       setActiveCategory(preferred);
     }
-  }, [activeCategory, categories, initialCategory, showInitialLoading]);
+  }, [
+    activeCategory,
+    categories,
+    guardNavigation,
+    initialCategory,
+    showInitialLoading,
+  ]);
 
   // A deep link this panel cannot show must not linger in the URL. This lives
   // outside the selection fallback above because the real app hydrates
@@ -872,6 +891,7 @@ export function SettingsMessage({
   );
 
   const handledFocusNonceRef = useRef<number | undefined>(undefined);
+  const promptedFocusNonceRef = useRef<number | undefined>(undefined);
   const highlightTimerRef = useRef<number | undefined>(undefined);
   const highlightedNodeRef = useRef<HTMLElement | null>(null);
   useEffect(
@@ -887,20 +907,38 @@ export function SettingsMessage({
     if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
       return;
     }
-    setSearchQuery('');
-    setModifiedOnly(false);
-    appliedInitialCategoryRef.current = undefined;
-    appliedInitialScopeRef.current = undefined;
-    if (initialScope) {
-      setScope(resolveScope(initialScope));
+    const apply = () => {
+      setSearchQuery('');
+      setModifiedOnly(false);
+      appliedInitialCategoryRef.current = undefined;
+      appliedInitialScopeRef.current = undefined;
+      if (initialScope) {
+        setScope(resolveScope(initialScope));
+      }
+      if (
+        initialCategory &&
+        categories.some((category) => category.id === initialCategory)
+      ) {
+        appliedInitialCategoryRef.current = initialCategory;
+        promptedInitialCategoryRef.current = undefined;
+        setActiveCategory(initialCategory);
+      }
+    };
+    if (modelDirtyRef.current) {
+      if (promptedFocusNonceRef.current === focusRequest.nonce) return;
+      promptedFocusNonceRef.current = focusRequest.nonce;
+      guardNavigation(apply);
+      return;
     }
-    if (
-      initialCategory &&
-      categories.some((category) => category.id === initialCategory)
-    ) {
-      setActiveCategory(initialCategory);
-    }
-  }, [categories, focusRequest, initialCategory, initialScope, resolveScope]);
+    apply();
+  }, [
+    categories,
+    focusRequest,
+    guardNavigation,
+    initialCategory,
+    initialScope,
+    resolveScope,
+  ]);
 
   const showAutofixPrCard =
     activeGroup?.id === 'Daemon' &&

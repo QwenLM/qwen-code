@@ -1878,6 +1878,8 @@ class ManagedAgentApiContractTest {
             exchange(drift, operation, 404, post(path).header(TENANT, workspaceTenant).principal(actor),
                     "{\"workspaceId\":\"missing\"}");
             exchange(drift, operation, 200, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{}");
+            exchange(drift, operation, 200, post(path).header(TENANT, workspaceTenant).principal(actor),
                     "{\"workspaceId\":\"ws-default\"}");
             for (String malformed : List.of(
                     "[]", "\"text\"", "null", "{\"selection\":null}",

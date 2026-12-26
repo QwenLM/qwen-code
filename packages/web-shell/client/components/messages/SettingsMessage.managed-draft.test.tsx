@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { createJavaManagedAgentProvider } from '../managed/java-managed-agent-provider';
 import { SettingsMessage } from './SettingsMessage';
+import { SettingsWorkspaceSelector } from './SettingsWorkspaceSelector';
 import {
   boolSetting,
   makeState,
@@ -53,7 +54,13 @@ async function flush() {
   });
 }
 
-async function renderManagedSettings() {
+type RenderOptions = {
+  initialCategory?: string;
+  focusRequest?: { targetId: string; nonce: number };
+  workspaceControl?: ReactNode;
+};
+
+async function renderManagedSettings(options: RenderOptions = {}) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -101,14 +108,17 @@ async function renderManagedSettings() {
     fetch: fetchMock as unknown as typeof fetch,
   });
   const state = makeState([boolSetting(), subDialogSetting()], vi.fn());
-  await act(async () => {
-    root.render(
+  const element = (overrides: RenderOptions = {}) => {
+    const merged = { ...options, ...overrides };
+    return (
       <I18nProvider language="en">
         <SettingsMessage
           managedProvider={provider}
           settingsState={state}
           embedded
-          initialCategory="Model"
+          initialCategory={merged.initialCategory ?? 'Model'}
+          focusRequest={merged.focusRequest}
+          workspaceControl={merged.workspaceControl}
           onLanguageChange={noop}
           onOutputLanguageChange={noop}
           onThemeChange={noop}
@@ -116,16 +126,22 @@ async function renderManagedSettings() {
           chatWidthMode="1000"
           onChatWidthModeChange={noop}
         />
-      </I18nProvider>,
+      </I18nProvider>
     );
+  };
+  await act(async () => {
+    root.render(element());
   });
   await flush();
-  return { container, fetchMock };
+  return {
+    container,
+    fetchMock,
+    rerender: (overrides: RenderOptions) =>
+      act(() => root.render(element(overrides))),
+  };
 }
 
-async function choose(container: HTMLElement, index: number, label: string) {
-  const trigger =
-    container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index];
+async function chooseOption(trigger: HTMLElement, label: string) {
   await act(async () => {
     trigger.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -140,6 +156,22 @@ async function choose(container: HTMLElement, index: number, label: string) {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     );
   });
+}
+
+async function choose(container: HTMLElement, index: number, label: string) {
+  await chooseOption(
+    container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index],
+    label,
+  );
+}
+
+async function chooseModel(container: HTMLElement, label: string) {
+  await chooseOption(
+    container.querySelector<HTMLButtonElement>(
+      '[role=combobox][aria-label="New session model"]',
+    )!,
+    label,
+  );
 }
 
 function setSearchValue(container: HTMLElement, value: string) {
@@ -266,5 +298,79 @@ describe('SettingsMessage managed model default draft guard', () => {
     await flush();
     expect(modelSelect(container)?.textContent).toContain('Alpha');
     expect(indicator(container)).toBeNull();
+  });
+
+  it('guards the secondary workspace selector while a Managed draft is unsaved', async () => {
+    const onWorkspaceChange = vi.fn();
+    const { container } = await renderManagedSettings({
+      workspaceControl: (
+        <SettingsWorkspaceSelector
+          value="/repo/a"
+          onValueChange={onWorkspaceChange}
+          ariaLabel="Workspace selector"
+          workspaces={[
+            { id: 'ws-a', cwd: '/repo/a', trusted: true },
+            { id: 'ws-b', cwd: '/repo/b', trusted: true },
+          ]}
+          getLabel={(entry) => entry.cwd}
+        />
+      ),
+    });
+    await chooseModel(container, 'Beta');
+    const chooseWorkspaceB = () => {
+      const trigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Workspace selector"]',
+      )!;
+      act(() => {
+        trigger.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      const option = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((candidate) => candidate.textContent?.trim() === '/repo/b');
+      expect(option).toBeTruthy();
+      act(() => option!.click());
+    };
+    chooseWorkspaceB();
+    expect(onWorkspaceChange).not.toHaveBeenCalled();
+    const dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    act(() => buttonIn(dialog!, 'Discard changes').click());
+    await flush();
+    expect(alertDialog()).toBeNull();
+    expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
+    expect(indicator(container)).toBeNull();
+  });
+
+  it('guards a focusRequest category jump while a Managed draft is unsaved', async () => {
+    const { container, rerender } = await renderManagedSettings();
+    await choose(container, 1, 'Beta');
+    expect(indicator(container)).not.toBeNull();
+    const activeCategory = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('nav button'))
+        .find((button) => button.getAttribute('aria-current') === 'page')
+        ?.textContent?.trim();
+
+    await rerender({
+      initialCategory: 'General',
+      focusRequest: { targetId: 'setting:some', nonce: 1 },
+    });
+    expect(alertDialog()).not.toBeNull();
+    act(() => buttonIn(alertDialog()!, 'Continue editing').click());
+    expect(alertDialog()).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+    expect(activeCategory()).toContain('Model');
+
+    await rerender({
+      initialCategory: 'General',
+      focusRequest: { targetId: 'setting:some', nonce: 2 },
+    });
+    expect(alertDialog()).not.toBeNull();
+    act(() => buttonIn(alertDialog()!, 'Discard changes').click());
+    await flush();
+    expect(alertDialog()).toBeNull();
+    expect(indicator(container)).toBeNull();
+    expect(activeCategory()).toContain('General');
   });
 });

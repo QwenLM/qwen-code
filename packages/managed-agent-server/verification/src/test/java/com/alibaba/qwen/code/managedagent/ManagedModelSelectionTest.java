@@ -532,6 +532,10 @@ class ManagedModelSelectionTest {
         assertThat(controller.query(other, scope).getBody())
                 .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "low"))
                 .containsEntry("workspace", Map.of("modelId", "b"));
+        jdbc.update("UPDATE ma_workspace SET state='DRAINING' WHERE tenant_id=? AND workspace_id='ws'", tenant);
+        assertCode(() -> controller.query(owner, scope), "workspace_forbidden");
+        assertCode(() -> controller.update(owner, scoped), "workspace_forbidden");
+        jdbc.update("UPDATE ma_workspace SET state='ACTIVE' WHERE tenant_id=? AND workspace_id='ws'", tenant);
         when(harness.supportsModelSelection()).thenReturn(false);
         assertThat(controller.update(owner, empty).getBody()).isEqualTo(Map.of("models", List.of()));
     }
