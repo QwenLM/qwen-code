@@ -2612,6 +2612,7 @@ export async function loadCliConfig(
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
+    swarmEnabled: settings.experimental?.swarm ?? false,
     streamingToolDispatch: settings.experimental?.streamingToolDispatch,
     modelAvailabilityTracking: settings.experimental?.modelAvailabilityTracking,
     agentCollaborationEnabled:

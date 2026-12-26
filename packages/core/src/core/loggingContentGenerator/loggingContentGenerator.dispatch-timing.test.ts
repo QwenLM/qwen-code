@@ -18,6 +18,7 @@ import { AuthType } from '../contentGenerator.js';
 import { LoggingContentGenerator } from './index.js';
 import { markRequestDispatched } from './request-dispatch.js';
 import { logApiResponse } from '../../telemetry/loggers.js';
+import { endLLMRequestSpan } from '../../telemetry/index.js';
 import { withAuxiliaryRequestTiming } from '../../utils/auxiliary-request-context.js';
 
 vi.mock('../../telemetry/loggers.js', async (importOriginal) => {
@@ -286,9 +287,88 @@ describe('LoggingContentGenerator dispatch timing', () => {
         runStream(makeGenerator({ stream }), 'session-1########2'),
       );
       expect(loggedResponses().at(-1)?.timing_excluded).toBe(true);
+      expect(endLLMRequestSpan).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timingExcluded: true }),
+      );
+
+      // Control: non-auxiliary request does not set timingExcluded.
+      await runStream(makeGenerator({ stream }), 'session-1########3');
+      expect(
+        vi.mocked(endLLMRequestSpan).mock.calls.at(-1)?.[1]?.timingExcluded,
+      ).toBeUndefined();
+
+      // Non-stream success & error inside auxiliary timing context.
+      await withAuxiliaryRequestTiming(() =>
+        makeGenerator({
+          stream,
+          generate: vi.fn().mockResolvedValue(createResponse('g1', 'ok')),
+        }).generateContent(helloRequest(), 'session-1########4'),
+      );
+      expect(endLLMRequestSpan).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timingExcluded: true }),
+      );
+
+      await expect(
+        withAuxiliaryRequestTiming(() =>
+          makeGenerator({
+            stream,
+            generate: vi.fn().mockRejectedValue(new Error('boom')),
+          }).generateContent(helloRequest(), 'session-1########5'),
+        ),
+      ).rejects.toThrow('boom');
+      expect(endLLMRequestSpan).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timingExcluded: true }),
+      );
+
+      // Stream outer creation failure inside auxiliary timing context.
+      await expect(
+        withAuxiliaryRequestTiming(() =>
+          makeGenerator({
+            stream: vi.fn().mockRejectedValue(new Error('stream-init')),
+          }).generateContentStream(helloRequest(), 'session-1########6'),
+        ),
+      ).rejects.toThrow('stream-init');
+      expect(endLLMRequestSpan).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timingExcluded: true }),
+      );
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();
+    }
+  });
+
+  it('forwards timingExcluded on stream idle-timeout inside an auxiliary timing context', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalledStream = vi.fn().mockImplementation(async () => ({
+        [Symbol.asyncIterator]() {
+          return {
+            next: () =>
+              new Promise<IteratorResult<GenerateContentResponse>>(
+                () => undefined,
+              ),
+          };
+        },
+      }));
+      const iter = await withAuxiliaryRequestTiming(() =>
+        makeGenerator({ stream: stalledStream }).generateContentStream(
+          helloRequest(),
+          'session-1########7',
+        ),
+      );
+      const nextPromise = iter.next();
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 100);
+      expect(endLLMRequestSpan).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timingExcluded: true }),
+      );
+      void nextPromise;
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
