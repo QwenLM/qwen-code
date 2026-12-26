@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +13,6 @@ import {
   flushInterruptedShellReported,
   flushRecoveredShellReports,
 } from './recovered-shell-reports.js';
-
 describe('recovered shell reports', () => {
   it('flushes only the delivered task ids', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'shell-reports-'));
@@ -36,7 +34,6 @@ describe('recovered shell reports', () => {
       await expect(
         readFile(join(dir, 'shell-bg_aaaa0002.reported'), 'utf8'),
       ).rejects.toMatchObject({ code: 'ENOENT' });
-
       await expect(flushInterruptedShellReported(config)).resolves.toBe(1);
       await expect(
         readFile(join(dir, 'shell-bg_aaaa0002.reported'), 'utf8'),
@@ -45,7 +42,23 @@ describe('recovered shell reports', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
+  it('keeps pending ids when the marker write fails', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'shell-reports-'));
+    const config = {
+      getSessionId: () => 'sess-1',
+      storage: { getProjectTempDir: () => temp },
+    } as unknown as Config;
+    try {
+      deferInterruptedShellReported(config, 'bg_aaaa0001');
+      await expect(flushInterruptedShellReported(config)).resolves.toBe(0);
+      await mkdir(join(temp, 'background-shells', 'sess-1'), {
+        recursive: true,
+      });
+      await expect(flushInterruptedShellReported(config)).resolves.toBe(1);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
   it('validates session and task ids before flushing', async () => {
     await expect(
       flushRecoveredShellReports('', undefined, () => undefined),

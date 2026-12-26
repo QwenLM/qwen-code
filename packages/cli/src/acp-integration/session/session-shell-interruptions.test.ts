@@ -6,7 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
-  movedShellInterruptionReason,
+  movedShellReasonForCloseMode,
   requestMovedShellCancel,
   shutdownInterruptionReason,
   stopMovedShell,
@@ -19,10 +19,10 @@ describe('session shell interruption helpers', () => {
     expect(shutdownInterruptionReason(false)).toBe('session_dispose');
   });
 
-  it('maps only a real closing state to session_dispose', () => {
-    expect(movedShellInterruptionReason(true, true)).toBe('session_dispose');
-    expect(movedShellInterruptionReason(true, false)).toBeUndefined();
-    expect(movedShellInterruptionReason(false, true)).toBeUndefined();
+  it('maps close modes to moved shell interruption reasons', () => {
+    expect(movedShellReasonForCloseMode()).toBe('session_dispose');
+    expect(movedShellReasonForCloseMode('gate')).toBeUndefined();
+    expect(movedShellReasonForCloseMode('shutdown')).toBe('daemon_shutdown');
   });
 
   it('stops a moved shell once and records the interruption reason', () => {

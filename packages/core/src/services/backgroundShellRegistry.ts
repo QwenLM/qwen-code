@@ -685,14 +685,18 @@ export class BackgroundShellRegistry {
   private settleAsCancelled(
     entry: BackgroundShellEntry,
     endTime: number,
-  ): void {
+  ): boolean {
     entry.status = 'cancelled';
     entry.endTime = endTime;
     // Written here rather than in `cancel()` so the `abortAll()` batch
     // path settles sidecars too — CLI exit is exactly when a stale
     // `running` sidecar would otherwise mislead the next reader.
-    this.writeStatusFile(entry);
+    const written = this.writeStatusFile(entry);
     entry.abortController.abort();
+    if (entry.interruptedBy && !written) {
+      entry.notified = false;
+    }
+    return written;
   }
 
   /**
@@ -734,7 +738,7 @@ export class BackgroundShellRegistry {
    * output-stream error handling in shell.ts. Temp-file + rename keeps
    * readers from ever seeing a half-written JSON document.
    */
-  private writeStatusFile(entry: ShellTask): void {
+  private writeStatusFile(entry: ShellTask): boolean {
     const statusPath = statusFilePathFor(entry.outputFile);
     const cappedCommand = truncateSidecarField(
       entry.command,
@@ -782,12 +786,14 @@ export class BackgroundShellRegistry {
         forceMode: true,
         noFollow: true,
       });
+      return true;
     } catch (error) {
       debugLogger.warn(
         `status sidecar write failed for shell ${entry.shellId}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      return false;
     }
   }
 
@@ -976,11 +982,15 @@ export class BackgroundShellRegistry {
       if (reason && !entry.abortController.signal.aborted) {
         entry.interruptedBy = reason;
       }
-      this.settleAsCancelled(entry, endTime);
+      const written = this.settleAsCancelled(entry, endTime);
       // Suppressed, not deferred: marking the entry notified is what keeps a
       // later rebind from replaying a shutdown cancellation, and matches the
       // sibling registries' `abortAll({ notify: false })` handling.
-      entry.notified = true;
+      if (written || !entry.interruptedBy) {
+        entry.notified = true;
+      } else {
+        this.emitNotification(entry);
+      }
       lastCancelled = entry;
     }
     if (!lastCancelled) return;

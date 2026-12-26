@@ -5,43 +5,57 @@
  */
 
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { BridgeEvent } from '../eventBus.js';
 import {
   ackDeferredShells,
   ackLoadedShells,
+  ackShellsOnSubscribe,
   includeRecoveredShellNotices,
 } from './recovered-shell-ack.js';
 
-function notice(id: number, taskId: string): BridgeEvent {
+const ackMethod = SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered;
+
+function notice(id: number, taskId: string, flat = false): BridgeEvent {
+  const update = {
+    sessionUpdate: 'agent_message_chunk' as const,
+    content: { type: 'text' as const, text: taskId },
+    _meta: {
+      source: 'background_task_completed',
+      backgroundTask: { taskId, displayOnly: true },
+    },
+  };
   return {
     id,
     v: 1,
     type: 'session_update',
-    data: {
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: taskId },
-        _meta: {
-          source: 'background_task_completed',
-          backgroundTask: {
-            taskId,
-            displayOnly: true,
-          },
-        },
-      },
-    },
+    data: flat ? update : { update },
   } satisfies BridgeEvent;
+}
+
+function fakeEntry(
+  overrides: {
+    connection?: ClientSideConnection;
+    sessionId?: string;
+    resumeFromZero?: boolean;
+    events?: { canReplayFrom: () => boolean; epoch: string };
+  } = {},
+) {
+  const extMethod = vi.fn(async () => ({}));
+  const entry = {
+    connection: { extMethod } as unknown as ClientSideConnection,
+    sessionId: 'sess-1',
+    resumeFromZero: false,
+    events: { canReplayFrom: () => true, epoch: 'epoch-1' },
+    ...overrides,
+  };
+  return { entry, extMethod };
 }
 
 describe('recovered shell ack helpers', () => {
   it('clears a previous deferred ack when a later load returns no notices', async () => {
-    const extMethod = vi.fn(async () => ({}));
-    const entry = {
-      connection: { extMethod } as unknown as ClientSideConnection,
-      sessionId: 'sess-1',
-      events: { canReplayFrom: () => true, epoch: 'epoch-1' },
-    };
+    const { entry, extMethod } = fakeEntry();
     await ackLoadedShells(
       entry,
       'load',
@@ -61,15 +75,60 @@ describe('recovered shell ack helpers', () => {
       type: 'mod_log',
       data: {},
     } satisfies BridgeEvent;
-    const liveNotice = notice(8, 'bg_bbbb0002');
-    const foldedNotice = notice(3, 'bg_bbbb0001');
-
     expect(
       includeRecoveredShellNotices(
-        [liveNotice, modLog],
+        [notice(8, 'bg_bbbb0002'), modLog],
         [],
-        [foldedNotice],
+        [notice(3, 'bg_bbbb0001')],
       ).map((event) => event.id),
     ).toEqual([3, 8, 9]);
+  });
+
+  it('recognizes flat persisted notices and acks their task ids', async () => {
+    const { entry, extMethod } = fakeEntry();
+    const page = notice(2, 'bg_aaaa0001', true);
+    expect(
+      includeRecoveredShellNotices([notice(1, 'bg_aaaa0001')], [page], []),
+    ).toEqual([]);
+    await ackLoadedShells(entry, 'load', { compactedReplay: [page] }, false);
+    expect(extMethod).toHaveBeenCalledWith(ackMethod, {
+      sessionId: 'sess-1',
+      taskIds: ['bg_aaaa0001'],
+    });
+  });
+
+  it('clears impossible cursor-0 replay and uses the resuming connection', async () => {
+    const blocked = fakeEntry({
+      resumeFromZero: true,
+      events: { canReplayFrom: () => false, epoch: 'epoch-1' },
+    });
+    ackShellsOnSubscribe(
+      blocked.entry,
+      { lastEventId: 0 },
+      (async function* () {})(),
+    );
+    expect(blocked.entry.resumeFromZero).toBe(false);
+    expect(blocked.extMethod).not.toHaveBeenCalled();
+
+    const resumeExt = vi.fn(async () => ({}));
+    const resumeConnection = {
+      extMethod: resumeExt,
+    } as unknown as ClientSideConnection;
+    const { entry } = fakeEntry({ resumeFromZero: true });
+    await ackLoadedShells(entry, 'resume', {}, false, resumeConnection);
+    const armed = ackShellsOnSubscribe(
+      entry,
+      { lastEventId: 0 },
+      (async function* () {
+        yield notice(1, 'bg_aaaa0001');
+      })(),
+    );
+    expect(resumeExt).not.toHaveBeenCalled();
+    await armed[Symbol.asyncIterator]().next();
+    await vi.waitFor(() =>
+      expect(resumeExt).toHaveBeenCalledWith(ackMethod, {
+        sessionId: 'sess-1',
+      }),
+    );
   });
 });

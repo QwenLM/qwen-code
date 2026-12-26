@@ -26,6 +26,45 @@ import {
   restoreBackgroundAgentsOnResume,
 } from './acp-agent-load-replay.js';
 
+const launchTranscript = () => [
+  {
+    type: 'tool_result',
+    toolCallResult: { callId: 'call-launch' },
+    message: {
+      parts: [
+        {
+          functionResponse: {
+            id: 'call-launch',
+            name: 'run_shell_command',
+            response: {
+              output: 'Background shell started.\nid: bg_aaaa0001',
+            },
+          },
+        },
+      ],
+    },
+  },
+];
+
+async function writeInterruptedSidecar(temp: string): Promise<string> {
+  const dir = join(temp, 'background-shells', 'persisted-1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'shell-bg_aaaa0001.status'),
+    JSON.stringify({
+      id: 'bg_aaaa0001',
+      status: 'cancelled',
+      interruptedBy: 'daemon_shutdown',
+      command: 'sleep 30',
+      cwd: temp,
+      startTime: 100,
+      endTime: 200,
+      toolUseId: 'call-launch',
+    }),
+  );
+  return dir;
+}
+
 describe('cold load replay with recovered shells', () => {
   async function setupInterruptedShell(recordCount = 1, inherited = 0) {
     const messages = Array.from({ length: recordCount }, (_, i) => ({
@@ -36,21 +75,7 @@ describe('cold load replay with recovered shells', () => {
       parts: [{ text: 'hi' }],
     }));
     const temp = await mkdtemp(join(tmpdir(), 'shell-replay-load-'));
-    const dir = join(temp, 'background-shells', 'persisted-1');
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, 'shell-bg_aaaa0001.status'),
-      JSON.stringify({
-        id: 'bg_aaaa0001',
-        status: 'cancelled',
-        interruptedBy: 'daemon_shutdown',
-        command: 'sleep 30',
-        cwd: temp,
-        startTime: 100,
-        endTime: 200,
-        toolUseId: 'call-launch',
-      }),
-    );
+    const dir = await writeInterruptedSidecar(temp);
     const innerConfig = bindRestoreMocks({
       sessionExists: true,
       resumedConversation: { messages },
@@ -60,25 +85,7 @@ describe('cold load replay with recovered shells', () => {
     Object.assign(innerConfig, {
       getChatRecordingService: vi.fn().mockReturnValue({
         ...originalRecorder,
-        readActiveTranscriptChain: vi.fn(async () => [
-          {
-            type: 'tool_result',
-            toolCallResult: { callId: 'call-launch' },
-            message: {
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-launch',
-                    name: 'run_shell_command',
-                    response: {
-                      output: 'Background shell started.\nid: bg_aaaa0001',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        ]),
+        readActiveTranscriptChain: vi.fn(async () => launchTranscript()),
         recordBackgroundTaskCompleted,
       }),
     });
@@ -306,21 +313,7 @@ describe('cold load replay with recovered shells', () => {
 
   it('keeps an overflow notice retryable until live delivery succeeds', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'shell-replay-retry-'));
-    const dir = join(temp, 'background-shells', 'persisted-1');
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, 'shell-bg_aaaa0001.status'),
-      JSON.stringify({
-        id: 'bg_aaaa0001',
-        status: 'cancelled',
-        interruptedBy: 'daemon_shutdown',
-        command: 'sleep 30',
-        cwd: temp,
-        startTime: 100,
-        endTime: 200,
-        toolUseId: 'call-launch',
-      }),
-    );
+    const dir = await writeInterruptedSidecar(temp);
     const recordBackgroundTaskCompleted = vi.fn();
     const innerConfig = {
       getSessionId: () => 'persisted-1',
@@ -331,25 +324,7 @@ describe('cold load replay with recovered shells', () => {
       },
       getChatRecordingService: () => ({
         recordBackgroundTaskCompleted,
-        readActiveTranscriptChain: async () => [
-          {
-            type: 'tool_result',
-            toolCallResult: { callId: 'call-launch' },
-            message: {
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-launch',
-                    name: 'run_shell_command',
-                    response: {
-                      output: 'Background shell started.\nid: bg_aaaa0001',
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        ],
+        readActiveTranscriptChain: async () => launchTranscript(),
       }),
       loadPausedBackgroundAgents: async () => [],
       consumePendingRecoveredAgentsNotice: () => undefined,

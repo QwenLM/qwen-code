@@ -12,6 +12,8 @@ import { createInMemoryChannel } from '../channel/inMemoryChannel.js';
 import { FakeAgent, makeBridge, WS_A } from '../internal/testUtils.js';
 import { deferred } from '../internal/bridge-test-helpers.js';
 
+const ackMethod = SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered;
+
 function makeConnectedFactory(
   handleSetup: (conn: AgentSideConnection, agent: FakeAgent) => void,
   agentOpts: ConstructorParameters<typeof FakeAgent>[0] = {},
@@ -31,6 +33,36 @@ function makeConnectedFactory(
       killSync: () => {},
     };
   };
+}
+
+function makeTestBridge(factory: ChannelFactory) {
+  return makeBridge({
+    sessionScope: 'thread',
+    maxSessions: 5,
+    channelFactory: factory,
+  });
+}
+
+function noticeUpdate(sessionId: string, text: string, taskId?: string) {
+  return {
+    sessionId,
+    update: {
+      sessionUpdate: 'agent_message_chunk' as const,
+      content: { type: 'text' as const, text },
+      ...(taskId
+        ? {
+            _meta: {
+              source: 'background_task_completed',
+              backgroundTask: { taskId, displayOnly: true },
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+function ackCalls(agent: FakeAgent) {
+  return agent.extMethodCalls.filter((call) => call.method === ackMethod);
 }
 
 async function firstEvent(
@@ -67,22 +99,12 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
       {
         resumeSessionImpl: async (p) => {
-          await conn.sessionUpdate({
-            sessionId: p.sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'retry notice' },
-            },
-          });
+          await conn.sessionUpdate(noticeUpdate(p.sessionId, 'retry notice'));
           return { modes: null };
         },
       },
     );
-    const bridge = makeBridge({
-      sessionScope: 'thread',
-      maxSessions: 5,
-      channelFactory: factory,
-    });
+    const bridge = makeTestBridge(factory);
 
     const first = await bridge.resumeSession({
       sessionId: 'retry-resume',
@@ -90,26 +112,14 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     });
     expect(first.attached).toBe(false);
     expect(first.lastEventId).toBe(0);
-    expect(
-      fakeAgent.extMethodCalls.filter(
-        (call) =>
-          call.method ===
-          SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-      ),
-    ).toHaveLength(0);
+    expect(ackCalls(fakeAgent)).toHaveLength(0);
 
     const highCursor = bridge
       .subscribeEvents(first.sessionId, { lastEventId: 1 })
       [Symbol.asyncIterator]();
     await highCursor.next();
     await highCursor.return?.();
-    expect(
-      fakeAgent.extMethodCalls.filter(
-        (call) =>
-          call.method ===
-          SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-      ),
-    ).toHaveLength(0);
+    expect(ackCalls(fakeAgent)).toHaveLength(0);
 
     const retry = await bridge.resumeSession({
       sessionId: 'retry-resume',
@@ -134,13 +144,7 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       })
       [Symbol.asyncIterator]();
     await staleEpochIterator.next();
-    expect(
-      fakeAgent.extMethodCalls.filter(
-        (call) =>
-          call.method ===
-          SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-      ),
-    ).toHaveLength(0);
+    expect(ackCalls(fakeAgent)).toHaveLength(0);
 
     const event = await firstEvent(
       bridge,
@@ -154,7 +158,7 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     });
     await vi.waitFor(() => {
       expect(fakeAgent.extMethodCalls).toContainEqual({
-        method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+        method: ackMethod,
         params: { sessionId: 'retry-resume' },
       });
     });
@@ -177,13 +181,9 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
       {
         resumeSessionImpl: async (p) => {
-          await conn.sessionUpdate({
-            sessionId: p.sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'early raced notice' },
-            },
-          });
+          await conn.sessionUpdate(
+            noticeUpdate(p.sessionId, 'early raced notice'),
+          );
           updateSent.resolve();
           await releaseResume.promise;
           return { modes: null };
@@ -191,11 +191,7 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
         newSessionImpl: () => ({ sessionId: 'raced-early-resume' }),
       },
     );
-    const bridge = makeBridge({
-      sessionScope: 'thread',
-      maxSessions: 5,
-      channelFactory: factory,
-    });
+    const bridge = makeTestBridge(factory);
 
     const restoring = bridge.resumeSession({
       sessionId: 'raced-early-resume',
@@ -237,22 +233,9 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
       {
         loadSessionImpl: async (p) => {
-          await conn.sessionUpdate({
-            sessionId: p.sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'early stream notice' },
-              _meta: {
-                source: 'background_task_completed',
-                backgroundTask: {
-                  taskId: 'bg_aaaa0001',
-                  kind: 'shell',
-                  status: 'cancelled',
-                  displayOnly: true,
-                },
-              },
-            },
-          });
+          await conn.sessionUpdate(
+            noticeUpdate(p.sessionId, 'early stream notice', 'bg_aaaa0001'),
+          );
           updateSent.resolve();
           await releaseLoad.promise;
           return {};
@@ -260,11 +243,7 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
         newSessionImpl: () => ({ sessionId: 'raced-stream-load' }),
       },
     );
-    const bridge = makeBridge({
-      sessionScope: 'thread',
-      maxSessions: 5,
-      channelFactory: factory,
-    });
+    const bridge = makeTestBridge(factory);
 
     const restoring = bridge.loadSession({
       sessionId: 'raced-stream-load',
@@ -282,8 +261,8 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     expect(JSON.stringify(restored.liveJournal)).toContain(
       'early stream notice',
     );
-    expect(fakeAgent.extMethodCalls).toContainEqual({
-      method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+    expect(ackCalls(fakeAgent)).toContainEqual({
+      method: ackMethod,
       params: {
         sessionId: 'raced-stream-load',
         taskIds: ['bg_aaaa0001'],
@@ -302,47 +281,25 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
       {
         loadSessionImpl: async (p) => {
-          await conn.sessionUpdate({
-            sessionId: p.sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'deferred notice' },
-              _meta: {
-                source: 'background_task_completed',
-                backgroundTask: {
-                  taskId: 'bg_aaaa0001',
-                  displayOnly: true,
-                },
-              },
-            },
-          });
+          await conn.sessionUpdate(
+            noticeUpdate(p.sessionId, 'deferred notice', 'bg_aaaa0001'),
+          );
           return {};
         },
       },
     );
-    const bridge = makeBridge({
-      sessionScope: 'thread',
-      maxSessions: 5,
-      channelFactory: factory,
-    });
+    const bridge = makeTestBridge(factory);
 
     const loaded = await bridge.loadSession({
       sessionId: 'deferred-ack-load',
       workspaceCwd: WS_A,
       deferShellAck: true,
     });
-    const ackCalls = () =>
-      fakeAgent.extMethodCalls.filter(
-        (call) =>
-          call.method ===
-          SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-      );
-    expect(ackCalls()).toHaveLength(0);
-
+    expect(ackCalls(fakeAgent)).toHaveLength(0);
     await bridge.ackRecoveredShells?.(loaded.sessionId);
-    expect(ackCalls()).toEqual([
+    expect(ackCalls(fakeAgent)).toEqual([
       {
-        method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+        method: ackMethod,
         params: {
           sessionId: 'deferred-ack-load',
           taskIds: ['bg_aaaa0001'],
@@ -362,29 +319,14 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
       {
         resumeSessionImpl: async (p) => {
-          await conn.sessionUpdate({
-            sessionId: p.sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'warm notice' },
-              _meta: {
-                source: 'background_task_completed',
-                backgroundTask: {
-                  taskId: 'bg_aaaa0001',
-                  displayOnly: true,
-                },
-              },
-            },
-          });
+          await conn.sessionUpdate(
+            noticeUpdate(p.sessionId, 'warm notice', 'bg_aaaa0001'),
+          );
           return { modes: null };
         },
       },
     );
-    const bridge = makeBridge({
-      sessionScope: 'thread',
-      maxSessions: 5,
-      channelFactory: factory,
-    });
+    const bridge = makeTestBridge(factory);
 
     await bridge.resumeSession({
       sessionId: 'warm-ack-load',
@@ -394,8 +336,8 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       sessionId: 'warm-ack-load',
       workspaceCwd: WS_A,
     });
-    expect(fakeAgent.extMethodCalls).toContainEqual({
-      method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+    expect(ackCalls(fakeAgent)).toContainEqual({
+      method: ackMethod,
       params: { sessionId: 'warm-ack-load', taskIds: ['bg_aaaa0001'] },
     });
     await bridge.shutdown();

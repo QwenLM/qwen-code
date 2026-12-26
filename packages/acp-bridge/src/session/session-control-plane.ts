@@ -159,7 +159,7 @@ import { entryBus, transferRacedEvents } from './raced-restore-events.js';
 import {
   ackDeferredShells,
   ackLoadedShells,
-  ackShellsOnSubscribe,
+  ackShellsOnSubscribe as armShellAck,
   includeRecoveredShellNotices,
 } from './recovered-shell-ack.js';
 import {
@@ -13105,8 +13105,7 @@ export function createSessionControlPlane(
     subscribeEvents(sessionId, subOpts) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      const raw = entry.events.subscribe(subOpts);
-      ackShellsOnSubscribe(entry, subOpts);
+      const raw = armShellAck(entry, subOpts, entry.events.subscribe(subOpts));
       // DAEMON-005: a reconnecting poll-based client stops the deferred timer
       // but keeps the grace-hold stamp alive so the session survives the
       // subscribe → drain → detach cycle. `detachClient` re-arms the timer

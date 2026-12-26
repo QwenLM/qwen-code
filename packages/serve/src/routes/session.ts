@@ -3936,6 +3936,14 @@ export function registerSessionRoutes(
           onWorkspaceResolved: (cwd) => setDaemonTelemetryWorkspace(res, cwd),
         });
         if (outcome.kind === 'cancelled') return;
+        if (action === 'load') {
+          res.once('finish', () => {
+            const ack = runtime.bridge.ackRecoveredShells?.(
+              outcome.session.sessionId,
+            );
+            if (ack) void ack.catch(() => undefined);
+          });
+        }
         res
           .status(200)
           .json(redactSdkSurfaceReplay(outcome.session, runtime.trusted));

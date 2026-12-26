@@ -8,8 +8,9 @@ import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
 import { notificationForModel } from './session-notification-delay.js';
 import {
   type MovedShellMoveState,
-  movedShellInterruptionReason,
+  movedShellReasonForCloseMode,
   requestMovedShellCancel,
+  type SessionCloseMode,
   stopMovedShell,
 } from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
@@ -2257,7 +2258,7 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
-  private closeMarksMovedShells = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -3546,7 +3547,7 @@ export class Session implements SessionContext {
     if (!move || move.stopRequested) return;
     stopMovedShell(
       move,
-      movedShellInterruptionReason(this.closing, this.closeMarksMovedShells),
+      this.closing ? this.closeMovedShellReason : undefined,
       this.config.getBackgroundShellRegistry(),
     );
   }
@@ -4672,7 +4673,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user' | 'gate'): () => void {
+  beginClose(cancelReason?: SessionCloseMode): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4680,7 +4681,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
-    this.closeMarksMovedShells = cancelReason !== 'gate';
+    this.closeMovedShellReason = movedShellReasonForCloseMode(cancelReason);
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4705,7 +4706,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
-      this.closeMarksMovedShells = false;
+      this.closeMovedShellReason = undefined;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4713,11 +4714,15 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(mode?: 'user' | 'gate'): (() => void) | null {
+  beginCloseIfAvailable(mode?: SessionCloseMode): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose(mode);
+    if (this.closing) {
+      if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+      return null;
+    }
+    return this.beginClose(mode);
   }
 
   waitForCloseGateToRelease(): Promise<void> {

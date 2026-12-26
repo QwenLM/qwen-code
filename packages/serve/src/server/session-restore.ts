@@ -1435,13 +1435,9 @@ export async function restoreSessionCore(options: {
       ),
       restoredFollowupSuggestion,
     );
-    if (action === 'load') {
-      if (isCancelled()) {
-        await cleanupRestoredSession();
-        return { kind: 'cancelled' };
-      }
-      const ack = runtime.bridge.ackRecoveredShells?.(session.sessionId);
-      if (ack) void ack.catch(() => undefined);
+    if (action === 'load' && isCancelled()) {
+      await cleanupRestoredSession();
+      return { kind: 'cancelled' };
     }
     return { kind: 'restored', session: responseSession };
   } finally {

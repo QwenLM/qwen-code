@@ -4478,7 +4478,7 @@ class QwenAgent implements Agent {
     const configs = new Set<Config>([this.config, ...this.initializingConfigs]);
     for (const session of this.sessions.values()) {
       try {
-        session.beginCloseIfAvailable(daemonShutdown ? 'gate' : undefined);
+        session.beginCloseIfAvailable(daemonShutdown ? 'shutdown' : undefined);
       } catch (error) {
         debugLogger.debug(
           `Session ${session.getId()} admission close during managed shutdown failed: ${

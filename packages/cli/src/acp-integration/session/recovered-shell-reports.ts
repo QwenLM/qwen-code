@@ -31,12 +31,15 @@ export async function flushInterruptedShellReported(
     ? [...taskIds].filter((taskId) => pending.has(taskId))
     : [...pending];
   if (delivered.length === 0) return 0;
-  for (const taskId of delivered) pending.delete(taskId);
-  if (pending.size === 0) pendingReports.delete(sessionId);
+  let flushed = 0;
   for (const taskId of delivered) {
-    await markInterruptedShellReported(config, taskId);
+    if (await markInterruptedShellReported(config, taskId)) {
+      pending.delete(taskId);
+      flushed += 1;
+    }
   }
-  return delivered.length;
+  if (pending.size === 0) pendingReports.delete(sessionId);
+  return flushed;
 }
 
 export async function flushRecoveredShellReports(

@@ -155,20 +155,23 @@ export function recordInterruptedShellNotice(
 export async function markInterruptedShellReported(
   config: Config,
   taskId: string,
-): Promise<void> {
-  if (!SHELL_ID_PATTERN.test(taskId)) return;
+): Promise<boolean> {
+  if (!SHELL_ID_PATTERN.test(taskId)) return false;
   try {
     const root = join(config.storage.getProjectTempDir(), 'background-shells');
     const dir = join(root, config.getSessionId());
-    if (dirname(dir) !== root) return;
+    if (dirname(dir) !== root) return false;
     await writeFile(join(dir, `shell-${taskId}.reported`), '1\n', {
       flag: 'wx',
       mode: 0o600,
     });
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
       logger.debug('Could not mark shell interruption reported', error);
+      return false;
     }
+    return true;
   }
 }
 

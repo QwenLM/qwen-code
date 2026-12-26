@@ -212,6 +212,8 @@ describe('createServeApp', () => {
 
     it('passes the requested initial history page size to load', async () => {
       const bridge = fakeBridge();
+      const ackRecoveredShells = vi.fn(async () => {});
+      Object.assign(bridge, { ackRecoveredShells });
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
@@ -233,6 +235,9 @@ describe('createServeApp', () => {
           historyPageSize: 100,
         },
       ]);
+      await vi.waitFor(() =>
+        expect(ackRecoveredShells).toHaveBeenCalledWith('persisted-page'),
+      );
     });
 
     it('passes the requested live replay mode to load', async () => {

@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type MovedShellInterruptionReason = 'session_dispose';
+export type MovedShellInterruptionReason =
+  | 'session_dispose'
+  | 'daemon_shutdown';
+
+export type SessionCloseMode = 'user' | 'gate' | 'shutdown';
 
 export function shutdownInterruptionReason(
   prepared: boolean,
@@ -25,11 +29,11 @@ interface MovedShellRegistry {
   ): void;
 }
 
-export function movedShellInterruptionReason(
-  closing: boolean,
-  closeMarksMovedShells: boolean,
+export function movedShellReasonForCloseMode(
+  mode?: SessionCloseMode,
 ): MovedShellInterruptionReason | undefined {
-  return closing && closeMarksMovedShells ? 'session_dispose' : undefined;
+  if (mode === 'gate') return undefined;
+  return mode === 'shutdown' ? 'daemon_shutdown' : 'session_dispose';
 }
 
 export function requestMovedShellCancel(

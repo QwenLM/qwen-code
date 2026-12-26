@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   setupSessionTests,
   createEmptyStream,
@@ -19,10 +18,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
-
 describe('Session — moved shells on close', () => {
   setupSessionTests();
-
   const shellId = 'bg_0123abcd';
   const shellCall = () => ({
     type: core.StreamEventType.CHUNK,
@@ -37,7 +34,6 @@ describe('Session — moved shells on close', () => {
     },
   });
   const nextTick = () => new Promise<void>((resolve) => setImmediate(resolve));
-
   function useShell(moved: Promise<void> = Promise.resolve()) {
     let markRunning!: () => void;
     const running = new Promise<void>((resolve) => {
@@ -103,7 +99,6 @@ describe('Session — moved shells on close', () => {
     Object.assign(mockBackgroundShellRegistry, { requestCancel });
     return { running, requestCancel };
   }
-
   function usePostToolHook(
     output: Promise<{ decision: 'allow' | 'block'; continue?: false }>,
   ) {
@@ -117,7 +112,6 @@ describe('Session — moved shells on close', () => {
       },
     });
   }
-
   const startPrompt = (signal?: AbortSignal) =>
     session.prompt(
       {
@@ -131,7 +125,6 @@ describe('Session — moved shells on close', () => {
       },
       signal,
     );
-
   const setupStream = () => {
     mockClient.extMethod = vi.fn().mockResolvedValue({ messages: [] });
     mockChat.sendMessageStream = vi
@@ -139,7 +132,6 @@ describe('Session — moved shells on close', () => {
       .mockResolvedValueOnce(createStreamWithChunks([shellCall()]))
       .mockResolvedValue(createEmptyStream());
   };
-
   it('marks delayed-registered moved shells as session close on cancelPromptAdmission while closing', async () => {
     let settleMove!: () => void;
     const moved = new Promise<void>((resolve) => {
@@ -156,14 +148,12 @@ describe('Session — moved shells on close', () => {
     await nextTick();
     expect(requestCancel).not.toHaveBeenCalled();
     settleMove();
-
     await expect(done).resolves.toMatchObject({ stopReason: 'cancelled' });
     await vi.waitFor(() =>
       expect(requestCancel.mock.calls).toEqual([[shellId, 'session_dispose']]),
     );
     releaseClose();
   });
-
   it('marks moved shells as session close when a user stop cancels during close', async () => {
     const { running, requestCancel } = useShell();
     setupStream();
@@ -173,14 +163,12 @@ describe('Session — moved shells on close', () => {
     const releaseClose = session.beginClose('user');
     const stopping = session.cancelPendingPrompt(undefined, true);
     await stopping;
-
     await expect(done).resolves.toMatchObject({ stopReason: 'cancelled' });
     await vi.waitFor(() =>
       expect(requestCancel.mock.calls).toEqual([[shellId, 'session_dispose']]),
     );
     releaseClose();
   });
-
   it('does not mark moved shells as session close for a transient close gate', async () => {
     const { running, requestCancel } = useShell();
     let finishHook!: (output: {
@@ -200,7 +188,6 @@ describe('Session — moved shells on close', () => {
     expect(releaseGate).not.toBeNull();
     finishHook({ decision: 'block', continue: false });
     await done;
-
     expect(requestCancel.mock.calls).toEqual([[shellId]]);
     releaseGate?.();
   });

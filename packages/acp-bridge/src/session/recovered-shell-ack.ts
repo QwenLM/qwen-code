@@ -23,20 +23,21 @@ interface AckEntry {
   events: { canReplayFrom(lastEventId: number): boolean; epoch: string };
 }
 
+type RecoveredShellNoticeMeta = {
+  source?: unknown;
+  backgroundTask?: { displayOnly?: unknown; taskId?: unknown };
+};
+
 function recoveredShellNoticeMeta(event: {
   data?: unknown;
 }): { taskId?: string } | undefined {
   const data = event.data as
     | {
-        update?: {
-          _meta?: {
-            source?: unknown;
-            backgroundTask?: { displayOnly?: unknown; taskId?: unknown };
-          };
-        };
+        update?: { _meta?: RecoveredShellNoticeMeta };
+        _meta?: RecoveredShellNoticeMeta;
       }
     | undefined;
-  const meta = data?.update?._meta;
+  const meta = data?.update?._meta ?? data?._meta;
   if (
     meta?.source !== 'background_task_completed' ||
     meta.backgroundTask?.displayOnly !== true
@@ -176,7 +177,10 @@ export async function ackLoadedShells(
   defer: boolean | { deferShellAck?: boolean } = false,
   connection: ClientSideConnection | undefined = entry.connection,
 ): Promise<void> {
-  if (action !== 'load') return;
+  if (action === 'resume') {
+    await ackShells(entry, connection, 'resume');
+    return;
+  }
   deferredLoadAcks.delete(entry);
   const taskIds = deliveredShellReportTaskIds(replay);
   if (taskIds.length === 0) return;
@@ -187,19 +191,39 @@ export async function ackLoadedShells(
 
 export function ackShellsOnSubscribe(
   entry: AckEntry,
-  options?: { lastEventId?: number; epoch?: string; signal?: AbortSignal },
-): void {
-  if (
-    options?.lastEventId !== 0 ||
-    entry.resumeFromZero !== true ||
-    options.signal?.aborted ||
-    (options.epoch !== undefined && options.epoch !== entry.events.epoch) ||
-    !entry.events.canReplayFrom(0)
-  ) {
-    return;
+  options:
+    | { lastEventId?: number; epoch?: string; signal?: AbortSignal }
+    | undefined,
+  raw: AsyncIterable<BridgeEvent>,
+): AsyncIterable<BridgeEvent> {
+  if (options?.lastEventId !== 0 || entry.resumeFromZero !== true) return raw;
+  if (options.signal?.aborted) return raw;
+  if (!entry.events.canReplayFrom(0)) {
+    entry.resumeFromZero = false;
+    return raw;
   }
-  entry.resumeFromZero = false;
-  const connection = restoreAckConnections.get(entry) ?? entry.connection;
-  restoreAckConnections.delete(entry);
-  void sendRecoveredShellAck(connection, entry.sessionId);
+  if (options.epoch !== undefined && options.epoch !== entry.events.epoch) {
+    return raw;
+  }
+  let armed = true;
+  async function* ackOnFirstEvent(): AsyncIterableIterator<BridgeEvent> {
+    for await (const event of raw) {
+      if (armed) {
+        armed = false;
+        if (entry.resumeFromZero === true) {
+          if (event.type === 'state_resync_required') {
+            entry.resumeFromZero = false;
+          } else {
+            entry.resumeFromZero = false;
+            const connection =
+              restoreAckConnections.get(entry) ?? entry.connection;
+            restoreAckConnections.delete(entry);
+            void sendRecoveredShellAck(connection, entry.sessionId);
+          }
+        }
+      }
+      yield event;
+    }
+  }
+  return { [Symbol.asyncIterator]: ackOnFirstEvent };
 }

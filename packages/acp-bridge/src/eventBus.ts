@@ -660,8 +660,23 @@ export class EventBus {
   canReplayFrom(lastEventId: number): boolean {
     if (this.closed || lastEventId >= this.nextId) return false;
     const earliestInRing = this.ring[0]?.event.id;
-    if (earliestInRing === undefined) return lastEventId >= this.nextId - 1;
-    return earliestInRing <= lastEventId + 1;
+    if (earliestInRing === undefined) {
+      if (lastEventId < this.nextId - 1) return false;
+    } else if (earliestInRing > lastEventId + 1) {
+      return false;
+    }
+    let replayBytes = 0;
+    let replayedCount = 0;
+    for (const entry of this.ring) {
+      const event = this.restoreLatestCommandSnapshot(entry.event);
+      if (event.id === undefined || event.id <= lastEventId) continue;
+      replayBytes += serializedBridgeEventByteLength(event) ?? 0;
+      if (replayBytes > this.replayBudgetBytes && replayedCount > 0) {
+        return false;
+      }
+      replayedCount += 1;
+    }
+    return true;
   }
 
   /** Same-epoch source boundary, including filtering that did not assign an ID. */
