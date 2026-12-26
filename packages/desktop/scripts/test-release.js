@@ -2246,17 +2246,53 @@ globalThis.fetch = async (url) => {
     : 200;
   return new Response(fs.readFileSync(source), { status });
 };
+// Faults of the Node stage, each named by an environment variable.
 // QWEN_TEST_NODE_STAGED_READ_ERROR names an error code: the first read of
 // the Node stage's staged copy — the copy it makes into its throwaway
 // qwen-desktop-node-* directory — fails with it, once. The cached archive
 // itself stays readable, and so does the copy (only the read fails).
+// QWEN_TEST_NODE_CACHE_RACE names how the cache changes after the Node
+// stage's own re-check and before the stage uses the cache, so that only the
+// stage's fallbacks see it: 'foreign-list' replaces the cached checksum list
+// (its path in QWEN_TEST_NODE_CACHED_LIST) by one naming another archive,
+// 'vanish-archive' removes the cached archive next to it. The moment is the
+// stage's second read of the cached list: the re-check reads the list first,
+// the stage itself reads it again right after.
 const stagedReadError = process.env.QWEN_TEST_NODE_STAGED_READ_ERROR;
-if (stagedReadError) {
+const cacheRace = process.env.QWEN_TEST_NODE_CACHE_RACE;
+if (stagedReadError || cacheRace) {
   const readFileSync = fs.readFileSync;
+  const mkdtempSync = fs.mkdtempSync;
   const archiveName = path.basename(process.env.QWEN_TEST_NODE_ARCHIVE);
+  const cachedList = process.env.QWEN_TEST_NODE_CACHED_LIST;
   let injected = false;
+  let nodeStage = false;
+  let nodeStageListReads = 0;
+  fs.mkdtempSync = (prefix, ...rest) => {
+    const made = mkdtempSync(prefix, ...rest);
+    if (path.basename(String(prefix)) === 'qwen-desktop-node-') {
+      nodeStage = true;
+    }
+    return made;
+  };
   fs.readFileSync = (target, ...rest) => {
+    const cachedListRead =
+      nodeStage &&
+      typeof target === 'string' &&
+      cachedList &&
+      path.resolve(target) === path.resolve(cachedList);
+    if (cacheRace && cachedListRead) {
+      nodeStageListReads += 1;
+      if (nodeStageListReads === 2) {
+        if (cacheRace === 'foreign-list') {
+          fs.writeFileSync(target, 'deadbeef  node-v99.0.0.tar.gz\\n');
+        } else if (cacheRace === 'vanish-archive') {
+          fs.rmSync(path.join(path.dirname(target), archiveName));
+        }
+      }
+    }
     const staged =
+      stagedReadError &&
       !injected &&
       typeof target === 'string' &&
       target.endsWith(archiveName) &&
@@ -2572,6 +2608,36 @@ if (stagedReadError) {
     [],
     'a foreign checksum list must abort before the archive download',
   );
+  // The sentence about the cached archive describes this machine: with an
+  // archive cached it was kept — a machine that never cached one must not be
+  // told otherwise.
+  assert.match(networkedForeign.stderr, /the cached archive was kept/);
+  fs.rmSync(cachedArchivePath);
+  fs.rmSync(fetchLog, { force: true });
+  const networkedForeignNoCache = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(
+    networkedForeignNoCache.status,
+    1,
+    networkedForeignNoCache.stderr,
+  );
+  assert.match(networkedForeignNoCache.stderr, /does not list/);
+  assert.match(networkedForeignNoCache.stderr, /no cached archive exists/);
+  assert.doesNotMatch(
+    networkedForeignNoCache.stderr,
+    /was kept/,
+    'a machine without a cached archive must not be told one was kept',
+  );
+  assert.equal(
+    fs.existsSync(fetchLog) &&
+      fs.readFileSync(fetchLog, 'utf8').includes(archiveName),
+    false,
+    'a foreign checksum list must abort before the archive download',
+  );
+  assert.equal(fs.existsSync(cachedArchivePath), false);
+  fs.copyFileSync(archivePath, cachedArchivePath);
   fs.writeFileSync(checksumsPath, freshList);
 
   // The sandboxed-build contract lives in its sibling file; it continues on

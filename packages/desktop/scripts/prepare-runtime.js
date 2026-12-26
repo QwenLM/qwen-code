@@ -408,8 +408,7 @@ function nodeCacheExpectations(desktopTarget) {
 }
 
 // SHASUMS256.txt lists each archive as a line's whitespace-separated second
-// token and names its hash first — the same rule verifyChecksum applies
-// when it picks a hash.
+// token and names its hash first.
 function listedChecksum(checksums, archiveName) {
   return checksums
     .split(/\r?\n/)
@@ -595,25 +594,30 @@ async function installNodeRuntime(destination, desktopTarget) {
     }
     // A checksum list that does not name this archive would make
     // copyValidCachedArchive delete a perfectly good archive (its catch
-    // cannot tell a corrupt archive from a mismatched list). Fail before the
-    // call and name the real culprit instead. Offline the gate already
-    // refused this case before the build; the words stay identical.
-    if (!checksumsListArchive(checksums, archiveName)) {
+    // cannot tell a corrupt archive from a mismatched list). Decide that
+    // here, once, before the call, and name the real culprit instead:
+    // verifyChecksum only receives the hash this list names. Offline the
+    // gate already refused this case before the build; the words stay
+    // identical.
+    const expectedChecksum = listedChecksum(checksums, archiveName);
+    if (expectedChecksum === undefined) {
       throw new Error(
         offlineMode
           ? foreignOfflineListError(archiveName, cacheDir)
           : `SHASUMS256.txt does not list ${archiveName}; ` +
             'the freshly fetched checksum list belongs to another archive. ' +
-            'The freshly fetched list and the archive source disagree; the ' +
-            'cached archive was kept. Verify the archiveName/downloadRoot ' +
-            'pair for this Node version.',
+            'The freshly fetched list and the archive source disagree; ' +
+            (fs.existsSync(cachedArchivePath)
+              ? 'the cached archive was kept'
+              : 'no cached archive exists') +
+            '. Verify the archiveName/downloadRoot pair for this Node version.',
       );
     }
     const cacheState = copyValidCachedArchive(
       cachedArchivePath,
       archivePath,
       archiveName,
-      checksums,
+      expectedChecksum,
       { keepOnMismatch: offlineMode },
     );
     if (cacheState === 'ok') {
@@ -637,7 +641,7 @@ async function installNodeRuntime(destination, desktopTarget) {
       throw new Error(missingOfflineArchiveError(archiveName, cacheDir));
     } else {
       await download(`${downloadRoot}/${archiveName}`, archivePath);
-      verifyChecksum(archivePath, archiveName, checksums);
+      verifyChecksum(archivePath, archiveName, expectedChecksum);
       persistIntoCache(cacheDir, archivePath, cachedArchivePath);
       persistIntoCache(cacheDir, checksumsPath, cachedChecksumsPath);
     }
@@ -692,7 +696,7 @@ function copyValidCachedArchive(
   cachedArchivePath,
   archivePath,
   archiveName,
-  checksums,
+  expectedChecksum,
   { keepOnMismatch = false } = {},
 ) {
   if (!fs.existsSync(cachedArchivePath)) return 'missing';
@@ -705,7 +709,7 @@ function copyValidCachedArchive(
     );
   }
   try {
-    verifyChecksum(archivePath, archiveName, checksums);
+    verifyChecksum(archivePath, archiveName, expectedChecksum);
     return 'ok';
   } catch (error) {
     fs.rmSync(archivePath, { force: true });
@@ -921,25 +925,20 @@ async function download(url, destination) {
   await pipeline(response.body, fs.createWriteStream(destination));
 }
 
-// Only the two verdicts against the archive carry the mark: an error thrown
-// on the way to them (a read error on the archive) does not, so no catch
-// mistakes it for a mismatch.
-function checksumMismatchError(message) {
-  return Object.assign(new Error(message), { checksumMismatch: true });
-}
-
-function verifyChecksum(archivePath, archiveName, checksums) {
-  const expected = listedChecksum(checksums, archiveName);
-  if (!expected) {
-    throw checksumMismatchError(`Node checksums do not list ${archiveName}`);
-  }
+// Compares an archive with the hash its callers took from a checksum list
+// that names the archive; the list itself is not consulted again, so the
+// list is judged in one place (installNodeRuntime). Only a mismatch is a
+// verdict on the archive and carries the mark; a read error thrown on the
+// way does not, so no catch mistakes it for one.
+function verifyChecksum(archivePath, archiveName, expectedChecksum) {
   const actual = crypto
     .createHash('sha256')
     .update(fs.readFileSync(archivePath))
     .digest('hex');
-  if (actual !== expected) {
-    throw checksumMismatchError(
-      `Node runtime checksum mismatch for ${archiveName}`,
+  if (actual !== expectedChecksum) {
+    throw Object.assign(
+      new Error(`Node runtime checksum mismatch for ${archiveName}`),
+      { checksumMismatch: true },
     );
   }
 }

@@ -732,7 +732,9 @@ export function testOfflineRuntimePreparation(fixture) {
   // so a hook file lets an arm change the cache exactly there. The re-check
   // and the Node stage's own fallbacks answer with the same words on
   // purpose: the first arm below fails without the re-check, the other two
-  // fail once the re-check and their fallback are both gone.
+  // fail once the re-check and their fallback are both gone — the fallbacks
+  // on their own are pinned further down, by arms that change the cache
+  // after the re-check.
   const hookFile = path.join(directory, 'cache-hook.mjs');
   const runWithCacheHook = (statements) => {
     fs.writeFileSync(
@@ -849,6 +851,64 @@ export function testOfflineRuntimePreparation(fixture) {
     'the kept archive must be the corrupt one, untouched',
   );
   assertRuntimeUntouched('a cache broken after the gate');
+  restoreCache();
+
+  // The fallbacks behind the re-check, each on its own. A cache that changes
+  // only after that re-check — between its read of the list and the Node
+  // stage's own — never trips it, so only the stage's fallback answers. The
+  // arms above cover those fallbacks only together with the re-check (both
+  // word a refusal identically); these two fail on their fallback alone. The
+  // fetch mock makes the change at that second read of the cached list.
+  // Offline nothing is deleted either way, and the words are the gate's.
+  const refusalLine = (stderr) =>
+    stderr.split('\n').find((line) => line.startsWith('Error: '));
+  for (const [cacheChange, gateRefusal] of [
+    ['foreign-list', offlineForeign],
+    ['vanish-archive', offlineNoArchive],
+  ]) {
+    restoreCache();
+    const afterRecheckArgs = offlineArgs();
+    afterRecheckArgs.env.QWEN_TEST_NODE_CACHE_RACE = cacheChange;
+    afterRecheckArgs.env.QWEN_TEST_NODE_CACHED_LIST = path.join(
+      cacheDir,
+      'SHASUMS256.txt',
+    );
+    fs.rmSync(fetchLog, { force: true });
+    const afterRecheck = spawnSync(
+      process.execPath,
+      [testScript],
+      afterRecheckArgs,
+    );
+    assert.equal(afterRecheck.status, 1, afterRecheck.stderr);
+    assert.ok(refusalLine(gateRefusal.stderr), 'the gate refused this cache');
+    assert.equal(
+      refusalLine(afterRecheck.stderr),
+      refusalLine(gateRefusal.stderr),
+      'a cache broken after the re-check must be refused with the gate words',
+    );
+    if (cacheChange === 'foreign-list') {
+      assert.match(afterRecheck.stderr, /Replace the checksum list in/);
+      assert.equal(
+        crypto
+          .createHash('sha256')
+          .update(fs.readFileSync(cachedArchivePath))
+          .digest('hex'),
+        crypto
+          .createHash('sha256')
+          .update(fs.readFileSync(archivePath))
+          .digest('hex'),
+        'a list swapped after the re-check must not touch the good archive',
+      );
+    } else {
+      assert.match(afterRecheck.stderr, /is missing from/);
+      assert.equal(
+        fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')),
+        true,
+        'the fallback for an archive that vanished must leave the list in place',
+      );
+    }
+    assertRuntimeUntouched('a cache broken after the re-check');
+  }
   restoreCache();
 
   // PTY tarball validation: count and name/version against the pins. From
