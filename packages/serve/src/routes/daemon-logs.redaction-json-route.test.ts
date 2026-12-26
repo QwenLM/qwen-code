@@ -506,4 +506,59 @@ describe('daemon log route escaped redaction matrix', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('keeps nested-object tail siblings and compact array element fields searchable', async () => {
+    const dir = await makeTempDir();
+    const logger = await initDaemonLogger({
+      boundWorkspace: dir,
+      baseDir: dir,
+      runId: 'run-json-nested-array',
+      stderr: () => {},
+    });
+    try {
+      logger.warn(
+        JSON.stringify({
+          error: { msg: 'authorization: OAuth fixture' },
+          status: 409,
+          host: 'inventory.example',
+        }),
+      );
+      logger.warn(
+        JSON.stringify({
+          errors: [
+            { code: 502, token: 123 },
+            { code: 504, host: 'checkout.example' },
+          ],
+        }),
+      );
+      await logger.flush();
+      const logPath = logger.getLogPath();
+      await logger.close();
+      const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+      const res = await fetch(`${url}/daemon/logs`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as DaemonLogsResponse;
+      const combined = body.entries.map((entry) => entry.raw).join('\n');
+      expect(combined).not.toContain('fixture');
+      expect(combined).not.toContain('"token":123');
+      expect(combined).toContain('"token":[REDACTED]}');
+      expect(combined).toContain('},{"code":504,"host":"checkout.example"');
+      for (const probe of [
+        '"status":409',
+        'inventory.example',
+        '"code":502',
+        '"code":504',
+        'checkout.example',
+      ]) {
+        const probeRes = await fetch(
+          `${url}/daemon/logs?search=${encodeURIComponent(probe)}`,
+        );
+        expect(
+          ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+        ).toBe(1);
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

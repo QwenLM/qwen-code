@@ -153,7 +153,7 @@ const DIGEST_AUTH_RE = new RegExp(
   'gi',
 );
 const AUTH_HEADER_UNQUOTED_RE = new RegExp(
-  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)\\s+(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\\s+)?([^\\s]+)`,
+  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)\\s+(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\\s+)?(?=\\S)`,
   'gi',
 );
 // Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
@@ -200,7 +200,7 @@ const SENSITIVE_KV_QUOTED_RE = new RegExp(
 // not a string; the lookahead keeps an escaped-quoted value from being split
 // into its leading backslash.
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([^\\s]+)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
   'gi',
 );
 // JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
@@ -1757,13 +1757,19 @@ function isSafeStructuredTail(
     i += 1;
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
   }
+  if (line[i] === '}' || line[i] === ']' || line[i] === ')') {
+    while (i < line.length && '}])'.includes(line[i]!)) i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (line[i] === ',') {
+      i += 1;
+      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    }
+  }
   let result: boolean;
   if (i >= line.length) {
     result = true;
-  } else if ('}])'.includes(line[i]!)) {
-    while (i < line.length && '}])'.includes(line[i]!)) i += 1;
-    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
-    result = i >= line.length || parseStructuredField(line, i) >= 0;
+  } else if (line[i] === '{' || line[i] === '[') {
+    result = skipStructuredValue(line, i) >= 0;
   } else {
     result = parseStructuredField(line, i) >= 0;
   }
@@ -1800,30 +1806,27 @@ function redactUnquotedTailAware(line: string, regex: RegExp): string {
     const match = regex.exec(line);
     if (!match) break;
     const prefix = match[1]!;
-    const value = match[2]!;
-    const valueStart = match.index + match[0].length - value.length;
-    let cut = value.length;
-    for (let j = 0; j < value.length; j += 1) {
-      const ch = value[j]!;
-      if (ch === '&') continue;
+    const valueStart = match.index + match[0].length;
+    let valueEnd = valueStart;
+    while (valueEnd < line.length && !/\s/.test(line[valueEnd]!)) {
+      const ch = line[valueEnd]!;
       if (
-        ch === '"' ||
-        ch === "'" ||
-        ch === ',' ||
-        ch === ';' ||
-        ch === '}' ||
-        ch === ']' ||
-        ch === ')'
+        ch !== '&' &&
+        (ch === '"' ||
+          ch === "'" ||
+          ch === ',' ||
+          ch === ';' ||
+          ch === '}' ||
+          ch === ']' ||
+          ch === ')') &&
+        isSafeTailBoundary(line, valueEnd, memo)
       ) {
-        if (isSafeTailBoundary(line, valueStart + j, memo)) {
-          cut = j;
-          break;
-        }
+        break;
       }
+      valueEnd += 1;
     }
     out += line.slice(cursor, match.index) + prefix + '[REDACTED]';
-    cursor =
-      cut < value.length ? valueStart + cut : match.index + match[0].length;
+    cursor = valueEnd;
   }
   regex.lastIndex = 0;
   return out + line.slice(cursor);

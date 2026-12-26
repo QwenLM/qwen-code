@@ -1266,6 +1266,43 @@ describe('daemon log redaction escape boundaries', () => {
     expect(nestedSensitive).not.toContain('456');
     expect(nestedSensitive).toContain('"code":503');
     expect(nestedSensitive).toContain('"secret":[REDACTED]');
+
+    const nestedAuthAtEnd = redactDaemonLogText(
+      JSON.stringify({
+        error: { msg: 'authorization: OAuth fixture' },
+        status: 409,
+        host: 'inventory.example',
+      }),
+    );
+    expect(nestedAuthAtEnd).not.toContain('fixture');
+    expect(nestedAuthAtEnd).toContain('"status":409');
+    expect(nestedAuthAtEnd).toContain('"host":"inventory.example"');
+
+    const arrayElements = redactDaemonLogText(
+      JSON.stringify({
+        errors: [
+          { code: 502, token: 123 },
+          { code: 504, host: 'checkout.example' },
+        ],
+      }),
+    );
+    expect(arrayElements).toContain('"token":[REDACTED]}');
+    expect(arrayElements).toContain('},{"code":504,"host":"checkout.example"');
+    expect(arrayElements).toContain('"code":502');
+    expect(arrayElements).not.toContain('"token":123');
+  });
+
+  it('scans compact JSON arrays linearly', () => {
+    const output = expectLinearRedaction(
+      (count) =>
+        JSON.stringify(
+          Array.from({ length: count }, () => ({ token: 123, code: 200 })),
+        ),
+      1000,
+      4000,
+    );
+    expect(output.match(/"token":\[REDACTED\]/g)).toHaveLength(4000);
+    expect(output.match(/"code":200/g)).toHaveLength(4000);
   });
 
   it('scans repeated quoted authorization mentions linearly', () => {
