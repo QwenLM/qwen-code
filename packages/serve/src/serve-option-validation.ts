@@ -449,12 +449,13 @@ export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
 const MAX_SYMLINK_HOPS = 64;
 
 function toRawAbsolutePath(candidate: string): string {
-  const cwd = process.cwd();
-  const absolute = path.isAbsolute(candidate)
-    ? candidate
-    : cwd.endsWith(path.sep)
-      ? `${cwd}${candidate}`
-      : `${cwd}${path.sep}${candidate}`;
+  let absolute = candidate;
+  if (!path.isAbsolute(absolute)) {
+    const cwd = process.cwd();
+    absolute = cwd.endsWith(path.sep)
+      ? `${cwd}${absolute}`
+      : `${cwd}${path.sep}${absolute}`;
+  }
   const root = path.parse(absolute).root;
   let end = absolute.length;
   while (
