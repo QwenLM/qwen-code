@@ -11,6 +11,7 @@ import {
   countFilteredCategoryItems,
   isSettingVisibleInScope,
   matchModelManagementFilter,
+  matchesCodexDiagnosticsQuery,
   matchesLocalSettingQuery,
   matchesModelEntryQuery,
   matchesModelManagementKeyword,
@@ -107,6 +108,44 @@ describe('matchesLocalSettingQuery', () => {
     expect(matchesLocalSettingQuery('readAloud', 'auto', en)).toBe(true);
     expect(matchesLocalSettingQuery('readAloud', 'nonexistent-xyz', en)).toBe(
       false,
+    );
+  });
+
+  it('matches the mobile brand name setting by label across locales', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+
+    expect(matchesLocalSettingQuery('appearance', 'brand name', en)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'mobile brand', en)).toBe(
+      true,
+    );
+    expect(
+      matchesLocalSettingQuery('appearance', 'mobile brand name', en),
+    ).toBe(true);
+    expect(
+      matchesLocalSettingQuery('appearance', 'show brand name on mobile', en),
+    ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'mobilebrandname', en)).toBe(
+      true,
+    );
+    expect(matchesLocalSettingQuery('appearance', 'sidebar logo', en)).toBe(
+      true,
+    );
+    expect(matchesLocalSettingQuery('appearance', 'brand name', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'brand', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', '品牌名称', zh)).toBe(true);
+    expect(
+      matchesLocalSettingQuery('appearance', '移动端显示品牌名称', zh),
+    ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', '侧边栏', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'nonexistent-xyz', en)).toBe(
+      false,
+    );
+    expect(
+      matchesLocalSettingQuery('appearance', 'brand name', en, false),
+    ).toBe(false);
+    expect(matchesLocalSettingQuery('appearance', 'theme', en, false)).toBe(
+      true,
     );
   });
 });
@@ -287,4 +326,21 @@ describe('model-management search and filter matching', () => {
       }
     }
   });
+});
+
+it('matches Codex diagnostics by title and localized test label in every locale', () => {
+  for (const lang of WEB_SHELL_LANGUAGES) {
+    const t = getTranslator(lang);
+    expect(matchesCodexDiagnosticsQuery('codex', t)).toBe(true);
+    expect(
+      matchesCodexDiagnosticsQuery(
+        t('codexDiagnostics.title').toLowerCase(),
+        t,
+      ),
+    ).toBe(true);
+    expect(
+      matchesCodexDiagnosticsQuery(t('codexDiagnostics.test').toLowerCase(), t),
+    ).toBe(true);
+    expect(matchesCodexDiagnosticsQuery('zzzz', t)).toBe(false);
+  }
 });

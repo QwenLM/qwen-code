@@ -303,6 +303,10 @@ const CLOSED_FINISH_REASONS: ReadonlySet<string> = new Set([
   FinishReason.BLOCKLIST,
   FinishReason.PROHIBITED_CONTENT,
   FinishReason.SPII,
+  FinishReason.IMAGE_SAFETY,
+  FinishReason.IMAGE_RECITATION,
+  FinishReason.IMAGE_PROHIBITED_CONTENT,
+  FinishReason.IMAGE_OTHER,
 ]);
 
 function hasCandidateOutput(response: GenerateContentResponse): boolean {
@@ -2882,6 +2886,16 @@ export class LlmChat {
 
   /** Reads the active (or last-requested) route's prompt count without mutating chat or telemetry state. */
   peekLastPromptTokenCount(useLastRoute = false): number {
+    return this.peekRouteTokenCounts(useLastRoute)?.promptTokenCount ?? 0;
+  }
+
+  // 后台估算下一次请求时不能切换计数所属的路由，否则会覆盖本轮临时模型的用量和全局遥测。
+  peekNextPromptTokenCount(): number {
+    const counts = this.peekRouteTokenCounts(false);
+    return counts ? counts.promptTokenCount + counts.outputTokenCount : 0;
+  }
+
+  private peekRouteTokenCounts(useLastRoute: boolean) {
     if (
       (this.lastPromptTokenCount === 0 &&
         this.tokenCountsByRouteKey.size === 0) ||
@@ -2889,13 +2903,18 @@ export class LlmChat {
         Boolean(this.config.getAutoMemoryContext?.()),
       )
     ) {
-      return 0;
+      return undefined;
     }
-    if (useLastRoute) return this.lastPromptTokenCount;
-    const routeKey = this.currentRouteKey();
-    return routeKey === this.tokenCountsRouteKey
-      ? this.lastPromptTokenCount
-      : (this.tokenCountsByRouteKey.get(routeKey)?.promptTokenCount ?? 0);
+    if (!useLastRoute) {
+      const routeKey = this.currentRouteKey();
+      if (routeKey !== this.tokenCountsRouteKey) {
+        return this.tokenCountsByRouteKey.get(routeKey);
+      }
+    }
+    return {
+      promptTokenCount: this.lastPromptTokenCount,
+      outputTokenCount: this.lastOutputTokenCount,
+    };
   }
 
   /** Previous model-response tokens used by the next prompt estimate. */
@@ -5993,6 +6012,7 @@ export class LlmChat {
               rollback: () => self.popPendingPartialAssistantTurn(),
             }))) {
               if (event.type === StreamEventType.RETRY) {
+                recoveryFinishReason = undefined;
                 yield event;
                 continue;
               }
@@ -6139,6 +6159,7 @@ export class LlmChat {
                 { type: StreamEventType.RETRY, isContinuation: true },
               )) {
                 if (event.type === StreamEventType.RETRY) {
+                  recoveryFinishReason = undefined;
                   yield event;
                   continue;
                 }
@@ -6159,18 +6180,18 @@ export class LlmChat {
               debugLogger.warn(
                 `Recovery attempt ${recoveryCount} failed: ${recoveryError}`,
               );
-              // Emit a synthetic finish-reason chunk so the UI gets a
-              // terminal signal (Finished event) instead of a partial
-              // response with no end marker. Uses STOP because partial
-              // chunks from prior successful iterations are already in
-              // the transcript and represent the user-visible response.
+              // A failed continuation leaves the answer truncated unless the model already closed it.
               yield {
                 type: StreamEventType.CHUNK,
                 value: {
                   candidates: [
                     {
                       content: { role: 'model', parts: [] },
-                      finishReason: FinishReason.STOP,
+                      finishReason:
+                        recoveryFinishReason &&
+                        CLOSED_FINISH_REASONS.has(recoveryFinishReason)
+                          ? recoveryFinishReason
+                          : FinishReason.MAX_TOKENS,
                     },
                   ],
                 } as unknown as GenerateContentResponse,

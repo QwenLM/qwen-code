@@ -417,6 +417,9 @@ export const RU_PART2: Record<
   'restartRecovery.inFlight': 'Процесс прерван',
   'restartRecovery.daemonShutdown': 'Перезапуск daemon',
   'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.workspaceRemoved': 'Рабочая область удалена',
+  'restartRecovery.trustReconfigured':
+    'Настройки доверия к рабочей области изменены',
   'restartRecovery.circuitBroken':
     'Автопродолжение остановлено после серии сбоев. Проверьте задачу перед продолжением или пропуском.',
   'restartRecovery.cancellationNeedsConversation':
@@ -958,7 +961,7 @@ export const RU_PART2: Record<
   'daemon.usage.loading': 'Загрузка использования…',
   'daemon.usage.failed': 'Не удалось загрузить использование',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Токены: ${v?.tokens ?? '0'} · Кэш: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Токены: ${v?.tokens ?? '0'} · Кэш: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': 'Сегодня',
   'daemon.usage.rangeWordWeek': '7 дней',
   'daemon.usage.rangeWordMonth': '30 дней',

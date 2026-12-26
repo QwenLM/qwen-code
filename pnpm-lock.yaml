@@ -59,7 +59,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-vQFudEtNLT87tuc/4wiuhAAiiykUgUegOnafaJWuM94=
+pnpmfileChecksum: sha256-C7G2itzWbh4a5el8oNXi99TTyfqVLbZrSxzTs0FaWEI=
 
 patchedDependencies:
   mailparser@3.9.28: 6acdca7c96a5568ef846fdf7ac5d2218f8bae725e076af83e7fda2dfadab101e
@@ -428,6 +428,9 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: ^0.22.1
         version: 0.22.1(zod@4.6.6)
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
@@ -435,6 +438,18 @@ importers:
       '@types/node':
         specifier: 20.19.1
         version: 20.19.1
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.1)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(lightningcss@1.32.0)(msw@2.10.4(@types/node@20.19.1)(typescript@5.8.3))(supports-color@7.2.0)(tsx@4.20.3)(yaml@2.9.0)
+
+  packages/acp-protocol:
+    devDependencies:
+      '@agentclientprotocol/sdk':
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       typescript:
         specifier: 5.8.3
         version: 5.8.3
@@ -809,6 +824,9 @@ importers:
       '@qwen-code/acp-bridge':
         specifier: workspace:*
         version: link:../acp-bridge
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/audio-capture':
         specifier: workspace:*
         version: link:../audio-capture
@@ -1213,6 +1231,9 @@ importers:
       '@opentelemetry/semantic-conventions':
         specifier: ^1.36.0
         version: 1.36.0
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/network-policy':
         specifier: workspace:*
         version: link:../network-policy
@@ -1969,9 +1990,15 @@ importers:
 
   packages/qwen:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@commander-js/extra-typings':
         specifier: ^14.0.0
         version: 14.0.0(commander@14.0.3)
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/cli':
         specifier: workspace:*
         version: link:../harness/cli
@@ -1981,16 +2008,31 @@ importers:
       '@qwen-code/resource':
         specifier: workspace:*
         version: link:../harness/resource
+      '@qwen-code/serve':
+        specifier: workspace:*
+        version: link:../serve
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2
       react:
         specifier: ^19.2.4
         version: 19.2.4
+      strip-json-comments:
+        specifier: ^3.1.1
+        version: 3.1.1
+      yargs:
+        specifier: ^17.7.2
+        version: 17.7.2
     devDependencies:
       '@types/react':
         specifier: ^19.2.0
         version: 19.2.10
+      '@types/yargs':
+        specifier: ^17.0.32
+        version: 17.0.33
       typescript:
         specifier: 5.8.3
         version: 5.8.3
@@ -2129,6 +2171,9 @@ importers:
       '@qwen-code/acp-bridge':
         specifier: workspace:*
         version: link:../acp-bridge
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/channel-base':
         specifier: workspace:*
         version: link:../channels/base

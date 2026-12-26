@@ -58,17 +58,21 @@ describe('isCommandPrompt', () => {
     expect(isCommandPrompt('/context detail')).toBe(true);
     expect(isCommandPrompt('/stats')).toBe(true);
     expect(isCommandPrompt('!ls -la')).toBe(true);
+    expect(isCommandPrompt('！ls -la')).toBe(true);
+    expect(isCommandPrompt('  ！ls')).toBe(true);
     expect(isCommandPrompt('  /context')).toBe(true); // leading whitespace
   });
 
   it('treats bang-prefixed text as prose when shell commands are unsupported', () => {
     expect(isCommandPrompt('!ls -la', false)).toBe(false);
+    expect(isCommandPrompt('！ls -la', false)).toBe(false);
     expect(isCommandPrompt('  !ls', false)).toBe(false);
     expect(isCommandPrompt('/stats', false)).toBe(true);
     expect(isCommandPrompt('!ls -la', true)).toBe(true);
   });
   it('treats multiline bang prose as prose even when shell commands are supported', () => {
     expect(isCommandPrompt('!git\nstatus', true)).toBe(false);
+    expect(isCommandPrompt('！git\nstatus', true)).toBe(false);
     expect(isCommandPrompt('![diagram](a.png)\nexplain', true)).toBe(false);
     expect(isCommandPrompt('/stats\nmore', true)).toBe(true);
   });

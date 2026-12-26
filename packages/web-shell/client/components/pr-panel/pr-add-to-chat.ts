@@ -240,3 +240,62 @@ export function formatPrFileForChat(input: PrFileChatInput): string {
 
   return `${header}\n\n`;
 }
+
+export interface PrReviewGuideStopChatInput {
+  prNumber: number;
+  prUrl?: string;
+  stopIndex: number;
+  stopCount: number;
+  title: string;
+  summary?: string;
+  files: ReadonlyArray<{ path: string }>;
+  lookClosely?: { kind: string; note: string };
+  question?: string;
+}
+
+const GUIDE_STOP_MAX_FILES_IN_PROMPT = 8;
+
+export function formatPrReviewGuideStopForChat(
+  input: PrReviewGuideStopChatInput,
+): string {
+  const stopTitle =
+    sanitizeSingleLine(input.title) || `Stop ${input.stopIndex + 1}`;
+  const total = Math.max(1, Math.floor(input.stopCount));
+  const current = Math.max(1, Math.min(total, Math.floor(input.stopIndex) + 1));
+  let header = `PR #${input.prNumber} — Review Guide (Stop ${current}/${total}: ${stopTitle})`;
+  const link = sanitizeSafeHttpUrl(input.prUrl);
+  if (link) {
+    header += ` — ${link}`;
+  }
+
+  const bodyLines: string[] = [];
+  const summary = input.summary ? truncateExcerpt(input.summary, 500) : '';
+  if (summary) {
+    bodyLines.push(summary);
+  }
+  const lookCloselyNote = sanitizeSingleLine(input.lookClosely?.note);
+  if (lookCloselyNote) {
+    const kind = sanitizeSingleLine(input.lookClosely?.kind) || 'risk';
+    bodyLines.push(
+      `Look closely (${kind}): ${truncateExcerpt(lookCloselyNote, 300)}`,
+    );
+  }
+  if (input.files.length > 0) {
+    const shown = input.files
+      .slice(0, GUIDE_STOP_MAX_FILES_IN_PROMPT)
+      .map((file) => formatInlineCode(file.path));
+    const extra = input.files.length - shown.length;
+    bodyLines.push(
+      `Files: ${shown.join(', ')}${extra > 0 ? ` (+${extra} more)` : ''}`,
+    );
+  }
+
+  const question = sanitizeSingleLine(input.question);
+  const promptTail =
+    question || 'Can you explain this stop and flag any edge cases to check?';
+
+  if (bodyLines.length === 0) {
+    return `${header}\n\n${promptTail}`;
+  }
+  return `${header}\n${toBlockquote(bodyLines.join('\n'))}\n\n${promptTail}`;
+}

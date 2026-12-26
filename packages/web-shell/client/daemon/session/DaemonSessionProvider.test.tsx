@@ -7967,6 +7967,7 @@ describe('DaemonSessionProvider', () => {
       agentsVersion: 1,
       toolsVersion: 1,
       settingsVersion: 1,
+      voiceSettingsVersion: 0,
       mcpVersion: 1,
       artifactsVersion: 1,
       initVersion: 0,
@@ -8239,6 +8240,32 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('counts voice invalidations even when followed by unrelated settings', async () => {
+    const session = createMockSession({
+      async *events() {
+        yield { v: 1, type: 'settings_reloaded', data: {} };
+        for (const [key, value] of [
+          ['general.voice.enabled', false],
+          ['general.vimMode', false],
+          ['general.voice', {}],
+          ['general', {}],
+          ['voiceModel', 'qwen3-asr-flash'],
+        ]) {
+          yield {
+            v: 1,
+            type: 'settings_changed',
+            data: { key, scope: 'workspace', value },
+          };
+        }
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let signals: DaemonWorkspaceEventSignals | undefined;
+    const H = () => ((signals = useDaemonWorkspaceEventSignals()), null);
+    await renderWithProvider(<H />, { autoConnect: true });
+    expect(signals).toMatchObject({ voiceSettingsVersion: 5 });
+  });
+
   it('logs settings reloads without inserting daemon debug blocks', async () => {
     const debug = vi
       .spyOn(console, 'debug')
@@ -8275,6 +8302,7 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(signals?.settingsVersion).toBe(1);
+    expect(signals?.voiceSettingsVersion).toBe(1);
     expect(blocks).not.toContainEqual(
       expect.objectContaining({
         kind: 'debug',

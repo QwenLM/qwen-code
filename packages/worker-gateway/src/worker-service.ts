@@ -21,6 +21,10 @@ import {
   sha256Hex,
 } from './crypto-utils.js';
 import { GatewayError } from './errors.js';
+import {
+  clampWorkerErrorStatus,
+  isValidWorkerSuccessStatus,
+} from './http-utils.js';
 import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
 import {
   buildVirtualMountRoot,
@@ -706,6 +710,29 @@ export class WorkerService {
     this.#store.markNodeOffline(tenantId, nodeId, connectionId, this.#now());
   }
 
+  getPairingNode(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): WorkerNodeRecord | null {
+    requireActor(tenantId, actorId);
+    const pairing = this.#store.findOwnedPairing(tenantId, actorId, pairingId);
+    if (pairing?.state === 'APPROVED' && pairing.expiresAt > this.#now()) {
+      return null;
+    }
+    if (pairing?.state === 'CONSUMED' && pairing.nodeId) {
+      const node = this.#store.findNodeById(tenantId, pairing.nodeId);
+      if (node && node.actorId === actorId && node.status === 'ACTIVE') {
+        return node;
+      }
+    }
+    throw new GatewayError(
+      404,
+      'personal_worker_pairing_not_found',
+      'Pairing session was not found.',
+    );
+  }
+
   listNodes(
     tenantId: string,
     actorId: string,
@@ -877,9 +904,9 @@ export class WorkerService {
       body: JSON.stringify({ path: cleanPath }),
       timeoutMs: this.#controlTimeoutMs,
     });
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       throw new GatewayError(
-        reply.status >= 400 ? reply.status : 502,
+        clampWorkerErrorStatus(reply.status, 502),
         reply.errorCode ?? 'personal_worker_probe_failed',
         'Personal worker failed to probe directory.',
       );
@@ -946,9 +973,9 @@ export class WorkerService {
       body: JSON.stringify({ path: cleanPath, displayName: cleanName }),
       timeoutMs: this.#controlTimeoutMs,
     });
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       throw new GatewayError(
-        reply.status >= 400 ? reply.status : 502,
+        clampWorkerErrorStatus(reply.status, 502),
         reply.errorCode ?? 'personal_worker_register_failed',
         'Personal worker refused directory registration.',
       );

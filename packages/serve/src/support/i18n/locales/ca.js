@@ -7,6 +7,12 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'No s’ha pogut pujar el fitxer multimèdia. No s’ha enviat cap sol·licitud de generació de vídeo.',
+  'Video submission timed out.':
+    'S’ha esgotat el temps d’espera de l’enviament del vídeo.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON no vàlida. Comprova l’URL base i el protocol de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'S’ha exhaurit la quota o el saldo del servei de vídeo. Comproveu els crèdits i la facturació.',
   'Reopen this session to resume tracking.':
@@ -2391,6 +2397,8 @@ export default {
     'No es poden marcar com a preferits els MCP servers proporcionats per una extensió.',
   'User level': "Nivell d'usuari",
   'Project level': 'Nivell de projecte',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'El text del porta-retalls supera el límit de {{limit}} MiB. Proveu d’enganxar menys text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     "L'enganxament d'imatges del porta-retalls no està disponible perquè no s'ha pogut carregar el mòdul natiu del porta-retalls. Reinstal·leu Qwen Code o useu el mètode d'instal·lació per npm.",
   ' · {{marketplace}} (Tab to clear)': ' · {{marketplace}} (Tab per netejar)',

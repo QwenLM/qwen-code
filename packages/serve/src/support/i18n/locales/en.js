@@ -8,6 +8,11 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Media upload failed. No video generation request was sent.',
+  'Video submission timed out.': 'Video submission timed out.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Invalid JSON response. Check the Base URL and video protocol.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Video service quota or balance exhausted. Check your credits and billing.',
   'Reopen this session to resume tracking.':
@@ -191,6 +196,8 @@ export default {
 
   'User level': 'User level',
   'Project level': 'Project level',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
