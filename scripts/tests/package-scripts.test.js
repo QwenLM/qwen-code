@@ -1630,6 +1630,7 @@ describe('package scripts', () => {
               // ci.yml names here: never write to it.
               SIDE_LANE_LOG: sideLog,
               GITHUB_STEP_SUMMARY: '',
+              QWEN_CI_SKIP_UNIT_TESTS: '',
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
@@ -2027,6 +2028,7 @@ describe('package scripts', () => {
           VITEST_MAX_THREADS: '6',
           SIDE_LANE_LOG: '',
           GITHUB_STEP_SUMMARY: '',
+          QWEN_CI_SKIP_UNIT_TESTS: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
