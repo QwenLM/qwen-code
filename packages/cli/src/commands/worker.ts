@@ -16,15 +16,30 @@ import {
   startDevicePairing,
 } from '../worker/personal-worker-agent.js';
 import {
+  addPersonalWorkerRoots,
   assertPersonalWorkerShellTransportSecure,
   canonicalizeAllowedRoots,
   defaultPersonalWorkerConfigPath,
   deletePersonalWorkerConfig,
   loadPersonalWorkerConfig,
   normalizeServerUrl,
+  removePersonalWorkerRoots,
+  resolveExplicitConfigPath,
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
 } from '../worker/personal-worker-policy.js';
+import {
+  DEFAULT_SERVICE_LOG_LINES,
+  getPersonalWorkerServiceStatus,
+  getPersonalWorkerServiceTarget,
+  installPersonalWorkerService,
+  isPersonalWorkerServiceInstalled,
+  readPersonalWorkerServiceLogs,
+  resolveWorkerProgramArguments,
+  restartPersonalWorkerService,
+  uninstallPersonalWorkerService,
+  type InstallPersonalWorkerServiceResult,
+} from '../worker/personal-worker-service.js';
 import { commandMetadata } from './command-metadata.js';
 
 export interface ConnectPersonalWorkerOptions {
@@ -297,8 +312,29 @@ export const workerCommand: CommandModule = {
               type: 'boolean',
               default: false,
               describe: 'Immediately start the worker after pairing completes',
+            })
+            .option('install-service', {
+              type: 'boolean',
+              default: false,
+              describe:
+                'Install and start the background worker service after pairing completes',
+            })
+            .check((parsed) => {
+              if (parsed.start && parsed['install-service']) {
+                throw new Error(
+                  'Arguments install-service and start are mutually exclusive',
+                );
+              }
+              return true;
             }),
         async (argv) => {
+          const explicitConfig = resolveExplicitConfigPath(argv.config);
+          if (argv.installService) {
+            // Validate platform support and runnable CLI entry point before
+            // consuming the one-time enrollment token or starting Device Flow.
+            getPersonalWorkerServiceTarget();
+            resolveWorkerProgramArguments({ configPath: explicitConfig });
+          }
           const sig = createSignalAbortController();
           let paired = false;
           try {
@@ -315,7 +351,7 @@ export const workerCommand: CommandModule = {
               allowShell: argv.shell,
               allowUnsafeRoot: argv.allowUnsafeRoot,
               allowInsecureHttp: argv.allowInsecureHttp,
-              configPath: argv.config,
+              configPath: explicitConfig,
               onLog: argv.tokenStdin
                 ? () => process.stdout.write('Personal worker paired.\n')
                 : undefined,
@@ -326,7 +362,12 @@ export const workerCommand: CommandModule = {
               process.exitCode = sig.exitCode();
               return;
             }
-            if (argv.start) {
+            if (argv.installService) {
+              const installed = await installPersonalWorkerService({
+                configPath: explicitConfig,
+              });
+              writeServiceInstallSummary(installed);
+            } else if (argv.start) {
               await runWorkerAgent(config, sig.signal);
               if (sig.signal.aborted) {
                 process.exitCode = sig.exitCode();
@@ -370,7 +411,9 @@ export const workerCommand: CommandModule = {
               describe: 'Permit broad roots when overriding --root',
             }),
         async (argv) => {
-          const configPath = argv.config ?? defaultPersonalWorkerConfigPath();
+          const configPath =
+            resolveExplicitConfigPath(argv.config) ??
+            defaultPersonalWorkerConfigPath();
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             throw new Error(
@@ -417,7 +460,9 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath = argv.config ?? defaultPersonalWorkerConfigPath();
+          const configPath =
+            resolveExplicitConfigPath(argv.config) ??
+            defaultPersonalWorkerConfigPath();
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             process.stdout.write(
@@ -450,7 +495,9 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath = argv.config ?? defaultPersonalWorkerConfigPath();
+          const configPath =
+            resolveExplicitConfigPath(argv.config) ??
+            defaultPersonalWorkerConfigPath();
           const deleted = await deletePersonalWorkerConfig(configPath);
           process.stdout.write(
             deleted
@@ -459,13 +506,316 @@ export const workerCommand: CommandModule = {
           );
         },
       )
+      .command(
+        'roots <action>',
+        'Manage allowed workspace root directories in personal worker config',
+        (cmd) =>
+          cmd
+            .command(
+              'list',
+              'List currently authorized workspace root directories',
+              (sub) =>
+                sub
+                  .option('config', {
+                    type: 'string',
+                    describe: 'Path to personal worker config file',
+                  })
+                  .option('json', {
+                    type: 'boolean',
+                    default: false,
+                    describe: 'Output allowed roots as JSON',
+                  }),
+              async (argv) => {
+                const configPath =
+                  resolveExplicitConfigPath(argv.config) ??
+                  defaultPersonalWorkerConfigPath();
+                const loaded = await loadPersonalWorkerConfig(configPath);
+                if (!loaded) {
+                  throw new Error(
+                    `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
+                  );
+                }
+                if (argv.json) {
+                  process.stdout.write(
+                    `${JSON.stringify(
+                      {
+                        configPath,
+                        allowedRoots: loaded.allowedRoots,
+                      },
+                      null,
+                      2,
+                    )}\n`,
+                  );
+                  return;
+                }
+                if (loaded.allowedRoots.length === 0) {
+                  process.stdout.write('No allowed roots configured.\n');
+                  return;
+                }
+                for (const root of loaded.allowedRoots) {
+                  process.stdout.write(`${root}\n`);
+                }
+              },
+            )
+            .command(
+              'add <dirs..>',
+              'Add one or more absolute workspace root directories',
+              (sub) =>
+                sub
+                  .positional('dirs', {
+                    type: 'string',
+                    array: true,
+                    demandOption: true,
+                    describe: 'Absolute directory path(s) to authorize',
+                  })
+                  .option('config', {
+                    type: 'string',
+                    describe: 'Path to personal worker config file',
+                  })
+                  .option('allow-unsafe-root', {
+                    type: 'boolean',
+                    default: false,
+                    describe:
+                      'Permit broad or private roots such as home, filesystem root, or ~/.qwen',
+                  })
+                  .option('restart', {
+                    type: 'boolean',
+                    default: false,
+                    describe:
+                      'Restart the installed background worker service if roots changed',
+                  }),
+              async (argv) => {
+                const dirs = (argv.dirs ?? []).map((entry) => String(entry));
+                const result = await addPersonalWorkerRoots(dirs, {
+                  configPath: argv.config,
+                  allowUnsafeRoot: argv.allowUnsafeRoot,
+                });
+                if (result.added.length > 0) {
+                  process.stdout.write(
+                    `Added roots:\n${result.added.map((r) => `  + ${r}`).join('\n')}\n`,
+                  );
+                }
+                if (result.alreadyPresent.length > 0) {
+                  process.stdout.write(
+                    `Already authorized:\n${result.alreadyPresent.map((r) => `  = ${r}`).join('\n')}\n`,
+                  );
+                }
+                process.stdout.write(
+                  `Allowed roots (${result.configPath}):\n${result.allowedRoots.map((r) => `  - ${r}`).join('\n')}\n`,
+                );
+                if (result.added.length > 0) {
+                  await notifyOrRestartAfterRootsChange(argv.restart === true);
+                }
+              },
+            )
+            .command(
+              'remove <dirs..>',
+              'Remove one or more workspace root directories (at least one must remain)',
+              (sub) =>
+                sub
+                  .positional('dirs', {
+                    type: 'string',
+                    array: true,
+                    demandOption: true,
+                    describe: 'Absolute directory path(s) to remove',
+                  })
+                  .option('config', {
+                    type: 'string',
+                    describe: 'Path to personal worker config file',
+                  })
+                  .option('restart', {
+                    type: 'boolean',
+                    default: false,
+                    describe:
+                      'Restart the installed background worker service if roots changed',
+                  }),
+              async (argv) => {
+                const dirs = (argv.dirs ?? []).map((entry) => String(entry));
+                const result = await removePersonalWorkerRoots(dirs, {
+                  configPath: argv.config,
+                });
+                if (result.removed.length > 0) {
+                  process.stdout.write(
+                    `Removed roots:\n${result.removed.map((r) => `  - ${r}`).join('\n')}\n`,
+                  );
+                }
+                if (result.notFound.length > 0) {
+                  process.stdout.write(
+                    `Not configured:\n${result.notFound.map((r) => `  ? ${r}`).join('\n')}\n`,
+                  );
+                }
+                process.stdout.write(
+                  `Allowed roots (${result.configPath}):\n${result.allowedRoots.map((r) => `  - ${r}`).join('\n')}\n`,
+                );
+                if (result.removed.length > 0) {
+                  await notifyOrRestartAfterRootsChange(argv.restart === true);
+                }
+              },
+            )
+            .demandCommand(
+              1,
+              'Specify a roots subcommand: list, add, or remove.',
+            )
+            .strict(),
+        () => {},
+      )
+      .command(
+        'service <action>',
+        'Install, inspect, restart, view logs, or uninstall the background Personal NAT Worker service',
+        (cmd) =>
+          cmd
+            .command(
+              'install',
+              'Install and start the background worker service (macOS launchd / Linux systemd --user)',
+              (sub) =>
+                sub.option('config', {
+                  type: 'string',
+                  describe: 'Path to personal worker config file',
+                }),
+              async (argv) => {
+                const installed = await installPersonalWorkerService({
+                  configPath: argv.config,
+                });
+                writeServiceInstallSummary(installed);
+              },
+            )
+            .command(
+              'uninstall',
+              'Stop and remove the background worker service (keeps local credentials)',
+              (sub) => sub,
+              async () => {
+                const result = await uninstallPersonalWorkerService();
+                process.stdout.write(
+                  result.removed
+                    ? `Uninstalled personal worker service "${result.serviceName}" (${result.servicePath}). Local config was kept; run "qwen worker disconnect" to remove credentials.\n`
+                    : `Personal worker service "${result.serviceName}" is not installed (${result.servicePath}).\n`,
+                );
+              },
+            )
+            .command(
+              'status',
+              'Show background worker service status and non-secret configuration summary',
+              (sub) =>
+                sub.option('config', {
+                  type: 'string',
+                  describe: 'Path to personal worker config file',
+                }),
+              async (argv) => {
+                const status = await getPersonalWorkerServiceStatus({
+                  configPath: argv.config,
+                });
+                process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+              },
+            )
+            .command(
+              'restart',
+              'Restart the installed background worker service',
+              (sub) => sub,
+              async () => {
+                const result = await restartPersonalWorkerService();
+                process.stdout.write(
+                  `Restarted personal worker service "${result.serviceName}" (${result.manager}).\n`,
+                );
+              },
+            )
+            .command(
+              'logs',
+              'Show or follow logs for the background worker service',
+              (sub) =>
+                sub
+                  .option('lines', {
+                    alias: 'n',
+                    type: 'number',
+                    default: DEFAULT_SERVICE_LOG_LINES,
+                    describe: 'Number of recent log lines to display',
+                  })
+                  .option('follow', {
+                    alias: 'f',
+                    type: 'boolean',
+                    default: false,
+                    describe: 'Follow log output continuously',
+                  }),
+              async (argv) => {
+                const sig = createSignalAbortController();
+                try {
+                  const result = await readPersonalWorkerServiceLogs({
+                    lines: argv.lines,
+                    follow: argv.follow,
+                    signal: sig.signal,
+                  });
+                  if (!result.streamed && result.output) {
+                    process.stdout.write(result.output);
+                  }
+                  if (sig.signal.aborted) {
+                    process.exitCode = sig.exitCode();
+                  }
+                } catch (error) {
+                  if (sig.signal.aborted) {
+                    process.exitCode = sig.exitCode();
+                    return;
+                  }
+                  throw error;
+                } finally {
+                  sig.dispose();
+                }
+              },
+            )
+            .demandCommand(
+              1,
+              'Specify a service subcommand: install, uninstall, status, restart, or logs.',
+            )
+            .strict(),
+        () => {},
+      )
       .demandCommand(
         1,
-        'Specify a worker subcommand: connect, start, status, or disconnect.',
+        'Specify a worker subcommand: connect, start, status, disconnect, roots, or service.',
       )
       .strict(),
   handler: () => {},
 };
+
+function writeServiceInstallSummary(
+  installed: InstallPersonalWorkerServiceResult,
+): void {
+  process.stdout.write(
+    `Installed and started personal worker service "${installed.serviceName}" (${installed.manager}).\n`,
+  );
+  process.stdout.write(`  Service file: ${installed.servicePath}\n`);
+  process.stdout.write(`  Config file:  ${installed.configPath}\n`);
+  if (installed.platform === 'darwin') {
+    process.stdout.write(`  Stdout log:   ${installed.stdoutLogPath}\n`);
+    process.stdout.write(`  Stderr log:   ${installed.stderrLogPath}\n`);
+  } else {
+    process.stdout.write(
+      `  Logs:         qwen worker service logs (or journalctl --user -u ${installed.serviceName})\n`,
+    );
+    process.stdout.write(
+      '  Tip:          Run "loginctl enable-linger $(whoami)" if you want the user service to keep running after logout.\n',
+    );
+  }
+}
+
+async function notifyOrRestartAfterRootsChange(
+  restart: boolean,
+): Promise<void> {
+  if (restart) {
+    const restarted = await restartPersonalWorkerService();
+    process.stdout.write(
+      `Restarted personal worker service "${restarted.serviceName}" to apply updated roots.\n`,
+    );
+    return;
+  }
+  if (isPersonalWorkerServiceInstalled()) {
+    process.stdout.write(
+      'Note: Personal worker service is installed. Run "qwen worker service restart" (or pass --restart) to apply the updated roots.\n',
+    );
+  } else {
+    process.stdout.write(
+      'Note: If a personal worker is currently running, restart it ("qwen worker start") to apply the updated roots.\n',
+    );
+  }
+}
 
 function createSignalAbortController(): {
   readonly signal: AbortSignal;

@@ -186,6 +186,7 @@ export interface WorkerGatewayClient {
     userCode: string,
     signal?: AbortSignal,
   ): Promise<DeviceCodeDenyResponse>;
+  getGatewayPublicUrl?(signal?: AbortSignal): Promise<string | null>;
   createEnrollmentToken(
     displayName?: string,
     signal?: AbortSignal,
@@ -492,6 +493,71 @@ export function formatCountdownMmSs(expiresAt: number, now: number): string {
 }
 
 const WINDOWS_ROOT_PATTERN = /^(?:[a-z]:[\\/]|\\\\)/i;
+// Strict fail-closed ASCII charset for Windows tokens: rejects Unicode smart
+// quotes (U+2018-U+201B) and cmd.exe/PowerShell metacharacters (& | > < ^ % " ' ` $ ;).
+const WINDOWS_SAFE_TOKEN_CHARS = /^[a-zA-Z0-9_.-]+$/;
+// Leading letter/underscore prevents PowerShell from parsing barewords like
+// 00123, 1e5, or 1.50 as numeric literals when passed to `echo` (Write-Output).
+const WINDOWS_SAFE_ECHO_TOKEN = /^[a-zA-Z_][a-zA-Z0-9_.-]*$/;
+
+export function hasEnrollControlChars(value: string): boolean {
+  return Array.from(value).some((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0xd800 && code <= 0xdfff)
+    );
+  });
+}
+
+export interface LoopbackTunnelGuidance {
+  readonly host: string;
+  readonly port: number;
+  readonly command: string;
+}
+
+export function buildLoopbackReverseTunnelCommand(
+  gatewayUrl: string,
+): LoopbackTunnelGuidance | null {
+  const trimmed = gatewayUrl.trim();
+  if (!trimmed || hasEnrollControlChars(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    !isPairingLoopbackHost(parsed.hostname)
+  ) {
+    return null;
+  }
+  const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+  const port = parsed.port ? Number.parseInt(parsed.port, 10) : defaultPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  const bindHost =
+    rawHost === '::1' || rawHost === '[::1]'
+      ? '[::1]'
+      : rawHost === 'localhost'
+        ? '127.0.0.1'
+        : rawHost;
+  return {
+    host: bindHost,
+    port,
+    command: `ssh -N -R ${bindHost}:${port}:${bindHost}:${port} <user>@<remote-host>`,
+  };
+}
 
 export function hasWindowsEnrollShellSpecials(
   root: string,
@@ -507,22 +573,43 @@ export function buildWorkerEnrollCommand(
   gatewayOrigin: string,
   root: string,
 ): string {
-  const quote = (arg: string) =>
-    /^[a-zA-Z0-9_./:@-]+$/.test(arg)
-      ? arg
-      : `'${arg.replaceAll("'", `'"'"'`)}'`;
+  const token = enrollmentToken.trim();
+  if (!token || hasEnrollControlChars(enrollmentToken)) {
+    throw new Error(
+      'Enrollment token must be non-empty and cannot contain control characters',
+    );
+  }
+  if (hasEnrollControlChars(gatewayOrigin) || hasEnrollControlChars(root)) {
+    throw new Error('Enrollment arguments cannot contain control characters');
+  }
+  const normalizedOrigin = normalizeBaseUrl(gatewayOrigin);
+  const quotePosixSingle = (arg: string) => `'${arg.replaceAll("'", `'"'"'`)}'`;
+  const quotePosix = (arg: string) =>
+    /^[a-zA-Z0-9_./:@-]+$/.test(arg) ? arg : quotePosixSingle(arg);
   if (WINDOWS_ROOT_PATTERN.test(root)) {
     if (hasWindowsEnrollShellSpecials(root, gatewayOrigin)) {
       throw new Error(
         'Windows enrollment arguments cannot contain quotes, $, % or backtick characters',
       );
     }
+    if (!WINDOWS_SAFE_TOKEN_CHARS.test(token)) {
+      throw new Error(
+        'Windows enrollment token contains unsupported shell characters',
+      );
+    }
     const quoteWindows = (arg: string) =>
       `"${arg.replace(/\\+$/, (m) => m.repeat(2)).replaceAll('"', '\\"')}"`;
-    const serverArg = quoteWindows(normalizeBaseUrl(gatewayOrigin));
-    return `qwen worker connect --server ${serverArg} --token ${quote(enrollmentToken)} --root ${quoteWindows(root)} --start`;
+    const serverArg = quoteWindows(normalizedOrigin);
+    const lowerToken = token.toLowerCase();
+    const tokenPipe =
+      WINDOWS_SAFE_ECHO_TOKEN.test(token) &&
+      lowerToken !== 'on' &&
+      lowerToken !== 'off'
+        ? `echo ${token}`
+        : `powershell -NoProfile -Command "'${token}'"`;
+    return `${tokenPipe} | qwen worker connect --server ${serverArg} --root ${quoteWindows(root)} --token-stdin --start`;
   }
-  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${quote(root)} --start`;
+  return `printf '%s' ${quotePosixSingle(token)} | qwen worker connect --server ${quotePosix(normalizedOrigin)} --root ${quotePosix(root)} --token-stdin --start`;
 }
 
 export function createWorkerGatewayClient(
@@ -613,6 +700,50 @@ export function createWorkerGatewayClient(
   const encodeNodePath = (nodeId: string, suffix = ''): string =>
     `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
 
+  const resolveManagedLocalGatewayOrigin = async (
+    signal?: AbortSignal,
+  ): Promise<string | undefined> => {
+    if (!options.request || baseUrl) {
+      return undefined;
+    }
+    let status: {
+      workerGateway?: { enabled: boolean; publicUrl: string };
+    } | null = null;
+    try {
+      status = await requestJson<{
+        workerGateway?: { enabled: boolean; publicUrl: string };
+      }>('/managed/local/ops/status', { method: 'GET', signal });
+    } catch (error) {
+      if (
+        !(error instanceof WorkerGatewayClientError) ||
+        ![404, 405, 501].includes(error.status)
+      ) {
+        throw error;
+      }
+    }
+    const gateway = status?.workerGateway;
+    if (!gateway?.enabled) {
+      return undefined;
+    }
+    const url = URL.canParse(gateway.publicUrl)
+      ? new URL(gateway.publicUrl)
+      : null;
+    if (
+      !url ||
+      (url.protocol !== 'https:' &&
+        !(url.protocol === 'http:' && isPairingLoopbackHost(url.hostname))) ||
+      !/^[\w.:[\]-]+$/.test(url.host) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== '/'
+    ) {
+      throw new Error('Worker gateway address unavailable');
+    }
+    return url.origin;
+  };
+
   return {
     baseUrl,
 
@@ -643,47 +774,12 @@ export function createWorkerGatewayClient(
       );
     },
 
+    async getGatewayPublicUrl(signal) {
+      return (await resolveManagedLocalGatewayOrigin(signal)) ?? null;
+    },
+
     async createEnrollmentToken(displayName, signal) {
-      let gatewayOrigin: string | undefined;
-      if (options.request && !baseUrl) {
-        let status: {
-          workerGateway?: { enabled: boolean; publicUrl: string };
-        } | null = null;
-        try {
-          status = await requestJson<{
-            workerGateway?: { enabled: boolean; publicUrl: string };
-          }>('/managed/local/ops/status', { method: 'GET', signal });
-        } catch (error) {
-          if (
-            !(error instanceof WorkerGatewayClientError) ||
-            ![404, 405, 501].includes(error.status)
-          ) {
-            throw error;
-          }
-        }
-        const gateway = status?.workerGateway;
-        if (gateway?.enabled) {
-          const url = URL.canParse(gateway.publicUrl)
-            ? new URL(gateway.publicUrl)
-            : null;
-          if (
-            !url ||
-            (url.protocol !== 'https:' &&
-              !(
-                url.protocol === 'http:' && isPairingLoopbackHost(url.hostname)
-              )) ||
-            !/^[\w.:[\]-]+$/.test(url.host) ||
-            url.username ||
-            url.password ||
-            url.search ||
-            url.hash ||
-            url.pathname !== '/'
-          ) {
-            throw new Error('Worker gateway address unavailable');
-          }
-          gatewayOrigin = url.origin;
-        }
-      }
+      const gatewayOrigin = await resolveManagedLocalGatewayOrigin(signal);
       const issued = await requestJson<EnrollmentTokenResponse>(
         `${API_BASE_PATH}/enrollment-tokens`,
         {

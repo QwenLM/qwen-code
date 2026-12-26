@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { constants, promises as fs } from 'node:fs';
+import { constants, promises as fs, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -28,12 +28,31 @@ export interface DirectoryAccessResult {
   reason?: string;
 }
 
-export function defaultPersonalWorkerConfigPath(): string {
-  const override = process.env['QWEN_PERSONAL_WORKER_CONFIG']?.trim();
+export function defaultPersonalWorkerConfigPath(
+  homedir = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const override = env['QWEN_PERSONAL_WORKER_CONFIG']?.trim();
   if (override) {
     return path.resolve(override);
   }
-  return path.join(os.homedir(), '.qwen', 'personal-worker.json');
+  return path.join(homedir, '.qwen', 'personal-worker.json');
+}
+
+export function resolveExplicitConfigPath(
+  configPath?: string,
+): string | undefined {
+  if (configPath === undefined) {
+    return undefined;
+  }
+  const trimmed = configPath.trim();
+  if (!trimmed) {
+    throw new Error('--config path must be non-empty.');
+  }
+  if (hasControlChars(trimmed)) {
+    throw new Error('--config path contains invalid control characters.');
+  }
+  return trimmed;
 }
 
 export function isLoopbackHost(hostname: string): boolean {
@@ -120,26 +139,144 @@ export function assertPersonalWorkerShellTransportSecure(
   }
 }
 
-export function isUnsafeRoot(canonicalPath: string): boolean {
+function normalizeForComparison(filePath: string): string {
+  return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
+}
+
+export function resolveCanonicalMaybe(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    // Walk up to the deepest existing ancestor so symlinked prefixes (such as
+    // macOS /tmp -> /private/tmp) canonicalize even before the target exists.
+    const suffix: string[] = [];
+    let current = resolved;
+    for (;;) {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      suffix.push(path.basename(current));
+      current = parent;
+      try {
+        return path.join(realpathSync(current), ...suffix.reverse());
+      } catch {
+        // Keep walking upward.
+      }
+    }
+  }
+}
+
+export async function writeFileAtomic(
+  filePath: string,
+  content: string,
+  mode = 0o600,
+  dirMode?: number,
+): Promise<void> {
+  const dir = path.dirname(filePath);
+  await fs.mkdir(
+    dir,
+    dirMode === undefined
+      ? { recursive: true }
+      : { recursive: true, mode: dirMode },
+  );
+  const tempPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
+  try {
+    await fs.writeFile(tempPath, content, { encoding: 'utf8', mode });
+    if (process.platform !== 'win32') {
+      await fs.chmod(tempPath, mode);
+    }
+    await fs.rename(tempPath, filePath);
+  } catch (error) {
+    await fs.unlink(tempPath).catch(() => {});
+    throw error;
+  }
+}
+
+function getHomeCandidates(): string[] {
+  try {
+    const resolved = path.resolve(os.homedir());
+    const real = resolveCanonicalMaybe(resolved);
+    return real === resolved ? [resolved] : [resolved, real];
+  } catch {
+    return [];
+  }
+}
+
+function resolveQwenHomeEnvPath(raw: string): string {
+  if (raw === '~') {
+    return path.resolve(os.homedir());
+  }
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    return path.resolve(path.join(os.homedir(), raw.slice(2)));
+  }
+  return path.resolve(raw);
+}
+
+function getQwenStateDirs(): string[] {
+  const qwenDirs = new Set<string>();
+  for (const home of getHomeCandidates()) {
+    const qwenDir = path.join(home, '.qwen');
+    qwenDirs.add(qwenDir);
+    qwenDirs.add(resolveCanonicalMaybe(qwenDir));
+  }
+  const envQwenHome = process.env['QWEN_HOME']?.trim();
+  if (envQwenHome && !hasControlChars(envQwenHome)) {
+    try {
+      const resolved = resolveQwenHomeEnvPath(envQwenHome);
+      qwenDirs.add(resolved);
+      qwenDirs.add(resolveCanonicalMaybe(resolved));
+    } catch {
+      // Ignore when QWEN_HOME cannot be resolved.
+    }
+  }
+  return [...qwenDirs];
+}
+
+function isBroadRoot(canonicalPath: string): boolean {
   const parsed = path.parse(canonicalPath);
-  if (canonicalPath === parsed.root) {
+  if (
+    normalizeForComparison(canonicalPath) ===
+    normalizeForComparison(parsed.root)
+  ) {
     return true;
   }
-  try {
-    const home = path.resolve(os.homedir());
-    if (canonicalPath === home) {
-      return true;
-    }
-  } catch {
-    // Ignore when home directory cannot be resolved.
+  return getHomeCandidates().some((home) =>
+    isPathWithinRoots(home, [canonicalPath]),
+  );
+}
+
+export function isPrivateQwenStatePath(canonicalPath: string): boolean {
+  const qwenDirs = getQwenStateDirs();
+  if (qwenDirs.length === 0) {
+    return false;
   }
-  return false;
+  return (
+    isPathWithinRoots(canonicalPath, qwenDirs) ||
+    qwenDirs.some((dir) => isPathWithinRoots(dir, [canonicalPath]))
+  );
+}
+
+export function isUnsafeRoot(canonicalPath: string): boolean {
+  return isBroadRoot(canonicalPath) || isPrivateQwenStatePath(canonicalPath);
+}
+
+export interface CanonicalizeAllowedRootsOptions {
+  allowUnsafeRoot?: boolean;
+  requireAbsolute?: boolean;
 }
 
 export async function canonicalizeAllowedRoots(
   rawRoots: readonly string[],
-  allowUnsafeRoot = false,
+  allowUnsafeRootOrOptions: boolean | CanonicalizeAllowedRootsOptions = false,
 ): Promise<string[]> {
+  const options: CanonicalizeAllowedRootsOptions =
+    typeof allowUnsafeRootOrOptions === 'boolean'
+      ? { allowUnsafeRoot: allowUnsafeRootOrOptions }
+      : allowUnsafeRootOrOptions;
+  const allowUnsafeRoot = options.allowUnsafeRoot === true;
+  const requireAbsolute = options.requireAbsolute === true;
   const result: string[] = [];
   const seen = new Set<string>();
   for (const raw of rawRoots) {
@@ -149,6 +286,9 @@ export async function canonicalizeAllowedRoots(
     }
     if (hasControlChars(trimmed)) {
       throw new Error(`Allowed root contains invalid control characters.`);
+    }
+    if (requireAbsolute && !path.isAbsolute(trimmed)) {
+      throw new Error(`Allowed root must be an absolute path: ${raw}`);
     }
     const resolved = path.resolve(trimmed);
     let canonical: string;
@@ -162,12 +302,18 @@ export async function canonicalizeAllowedRoots(
       throw new Error(`Allowed root must be a directory: ${raw}`);
     }
     if (!allowUnsafeRoot && isUnsafeRoot(canonical)) {
+      if (isBroadRoot(canonical)) {
+        throw new Error(
+          `Refusing to authorize broad root "${canonical}". Choose a project subdirectory or pass --allow-unsafe-root.`,
+        );
+      }
       throw new Error(
-        `Refusing to authorize broad root "${canonical}". Choose a project subdirectory or pass --allow-unsafe-root.`,
+        `Refusing to authorize private Qwen state directory "${canonical}". Choose a project subdirectory or pass --allow-unsafe-root.`,
       );
     }
-    if (!seen.has(canonical)) {
-      seen.add(canonical);
+    const key = normalizeForComparison(canonical);
+    if (!seen.has(key)) {
+      seen.add(key);
       result.push(canonical);
     }
   }
@@ -412,20 +558,12 @@ export async function savePersonalWorkerConfig(
   config: PersonalWorkerConfig,
   configPath = defaultPersonalWorkerConfigPath(),
 ): Promise<void> {
-  const dir = path.dirname(configPath);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const tempPath = `${configPath}.tmp.${process.pid}.${randomUUID()}`;
-  const content = `${JSON.stringify(config, null, 2)}\n`;
-  try {
-    await fs.writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
-    if (process.platform !== 'win32') {
-      await fs.chmod(tempPath, 0o600);
-    }
-    await fs.rename(tempPath, configPath);
-  } catch (error) {
-    await fs.unlink(tempPath).catch(() => {});
-    throw error;
-  }
+  await writeFileAtomic(
+    configPath,
+    `${JSON.stringify(config, null, 2)}\n`,
+    0o600,
+    0o700,
+  );
 }
 
 export async function deletePersonalWorkerConfig(
@@ -440,4 +578,183 @@ export async function deletePersonalWorkerConfig(
     }
     throw error;
   }
+}
+
+export interface AddPersonalWorkerRootsResult {
+  configPath: string;
+  added: string[];
+  alreadyPresent: string[];
+  allowedRoots: string[];
+}
+
+export interface RemovePersonalWorkerRootsResult {
+  configPath: string;
+  removed: string[];
+  notFound: string[];
+  allowedRoots: string[];
+}
+
+async function resolveRootMatchInfo(
+  rawPath: string,
+): Promise<{ display: string; keys: string[] }> {
+  const resolved = path.resolve(rawPath);
+  const keys = [normalizeForComparison(resolved)];
+  let display = resolved;
+  try {
+    const canonical = await fs.realpath(resolved);
+    display = canonical;
+    const canonicalKey = normalizeForComparison(canonical);
+    if (!keys.includes(canonicalKey)) {
+      keys.push(canonicalKey);
+    }
+  } catch {
+    // Allow matching roots whose directory was removed from disk.
+  }
+  return { display, keys };
+}
+
+export async function addPersonalWorkerRoots(
+  rawDirs: readonly string[],
+  options?: {
+    configPath?: string;
+    allowUnsafeRoot?: boolean;
+  },
+): Promise<AddPersonalWorkerRootsResult> {
+  const configPath =
+    resolveExplicitConfigPath(options?.configPath) ??
+    defaultPersonalWorkerConfigPath();
+  const loaded = await loadPersonalWorkerConfig(configPath);
+  if (!loaded) {
+    throw new Error(
+      `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
+    );
+  }
+  const canonicalInputs = await canonicalizeAllowedRoots(rawDirs, {
+    allowUnsafeRoot: options?.allowUnsafeRoot === true,
+    requireAbsolute: true,
+  });
+  if (canonicalInputs.length === 0) {
+    throw new Error('At least one directory path is required.');
+  }
+  const existingKeys = new Set<string>();
+  for (const existing of loaded.allowedRoots) {
+    for (const key of (await resolveRootMatchInfo(existing)).keys) {
+      existingKeys.add(key);
+    }
+  }
+  const added: string[] = [];
+  const alreadyPresent: string[] = [];
+  for (const root of canonicalInputs) {
+    const key = normalizeForComparison(root);
+    if (existingKeys.has(key)) {
+      alreadyPresent.push(root);
+    } else {
+      existingKeys.add(key);
+      added.push(root);
+    }
+  }
+  const allowedRoots =
+    added.length > 0 ? [...loaded.allowedRoots, ...added] : loaded.allowedRoots;
+  if (added.length > 0) {
+    await savePersonalWorkerConfig({ ...loaded, allowedRoots }, configPath);
+  }
+  return {
+    configPath,
+    added,
+    alreadyPresent,
+    allowedRoots,
+  };
+}
+
+export async function removePersonalWorkerRoots(
+  rawDirs: readonly string[],
+  options?: {
+    configPath?: string;
+  },
+): Promise<RemovePersonalWorkerRootsResult> {
+  const configPath =
+    resolveExplicitConfigPath(options?.configPath) ??
+    defaultPersonalWorkerConfigPath();
+  const loaded = await loadPersonalWorkerConfig(configPath);
+  if (!loaded) {
+    throw new Error(
+      `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
+    );
+  }
+  const parsedTargets: Array<{ display: string; keys: string[] }> = [];
+  const seenTargets = new Set<string>();
+  for (const raw of rawDirs) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    if (hasControlChars(trimmed)) {
+      throw new Error('Allowed root contains invalid control characters.');
+    }
+    if (!path.isAbsolute(trimmed)) {
+      throw new Error(`Allowed root must be an absolute path: ${raw}`);
+    }
+    const { display, keys } = await resolveRootMatchInfo(trimmed);
+    const dedupeKey = keys[keys.length - 1] ?? keys[0];
+    if (seenTargets.has(dedupeKey)) {
+      continue;
+    }
+    seenTargets.add(dedupeKey);
+    parsedTargets.push({ display, keys });
+  }
+  if (parsedTargets.length === 0) {
+    throw new Error('At least one directory path is required.');
+  }
+
+  const existingEntries = await Promise.all(
+    loaded.allowedRoots.map(async (root) => ({
+      root,
+      keys: new Set((await resolveRootMatchInfo(root)).keys),
+    })),
+  );
+
+  const removedIndices = new Set<number>();
+  const notFound: string[] = [];
+  for (const target of parsedTargets) {
+    let matched = false;
+    for (let i = 0; i < existingEntries.length; i++) {
+      if (target.keys.some((key) => existingEntries[i].keys.has(key))) {
+        removedIndices.add(i);
+        matched = true;
+      }
+    }
+    if (!matched) {
+      notFound.push(target.display);
+    }
+  }
+
+  const removed: string[] = [];
+  const remaining: string[] = [];
+  for (let i = 0; i < existingEntries.length; i++) {
+    if (removedIndices.has(i)) {
+      removed.push(existingEntries[i].root);
+    } else {
+      remaining.push(existingEntries[i].root);
+    }
+  }
+
+  if (remaining.length === 0) {
+    throw new Error(
+      'Refusing to remove the last allowed root. A personal worker requires at least one allowed root. Add another root first or run "qwen worker disconnect".',
+    );
+  }
+
+  if (removed.length > 0) {
+    await savePersonalWorkerConfig(
+      { ...loaded, allowedRoots: remaining },
+      configPath,
+    );
+  }
+
+  return {
+    configPath,
+    removed,
+    notFound,
+    allowedRoots: remaining,
+  };
 }
