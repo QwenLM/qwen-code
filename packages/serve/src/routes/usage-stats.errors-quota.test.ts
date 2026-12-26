@@ -82,6 +82,8 @@ describe('GET /usage/dashboard errors and quotaWindows', () => {
     const second = await request(app).get('/usage/dashboard?range=today');
     expect(second.status).toBe(200);
     expect(loadSources).toHaveBeenCalledTimes(1);
+    expect(second.body.dataAsOf).toBe(baseTime.toISOString());
+    expect(second.body.serverTime).toBe(new Date().toISOString());
     expect(second.body.quotaWindows).toHaveLength(1);
     expect(second.body.quotaWindows[0].id).toBe('qwen-oauth||weekly');
   });

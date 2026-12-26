@@ -1813,6 +1813,37 @@ describe('Live conversation runtime lifecycle', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
+    'rejects the canonical spelling of an unmaterialized Live root under a symlinked parent',
+    async () => {
+      const tmp = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-live-unmaterialized-root-'),
+      );
+      const realParent = path.join(tmp, 'real-parent');
+      const linkedParent = path.join(tmp, 'linked-parent');
+      await fsp.mkdir(realParent, { recursive: true });
+      await fsp.symlink(realParent, linkedParent);
+      const configuredRoot = path.join(linkedParent, 'conversations');
+      const canonicalRoot = path.join(realParent, 'conversations');
+      const setup = setupLiveRuntime({}, { configuredRoot, canonicalRoot });
+      try {
+        for (const cwd of [canonicalRoot, path.join(canonicalRoot, 'nested')]) {
+          const response = await request(setup.app)
+            .post('/session')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ cwd });
+
+          expect(response.status).toBe(400);
+          expect(response.body.code).toBe('live_session_creation_reserved');
+        }
+        expect(setup.primaryBridge.calls).toHaveLength(0);
+        expect(setup.liveBridge.calls).toHaveLength(0);
+      } finally {
+        await fsp.rm(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'keeps ordinary creation available when the Live root cannot be inspected',
     async () => {
       const tmp = await fsp.mkdtemp(

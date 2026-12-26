@@ -9,6 +9,8 @@ import {
   type DaemonTranscriptStore,
 } from '@qwen-code/sdk/daemon';
 import { getTranslator } from '../i18n';
+import { expandPromptWithReplyQuotes } from '../utils/reply-quote';
+import { replyQuote } from '../test/replyQuoteHelper';
 import {
   useQueuedPrompts,
   type UseQueuedPromptsResult,
@@ -95,6 +97,10 @@ function mount(
     setText: vi.fn(),
     focus: vi.fn(),
     restoreImages: vi.fn(),
+    restoreFiles: vi.fn(),
+    restoreReplyQuotes: vi.fn(),
+    getImages: vi.fn(() => []),
+    getFiles: vi.fn(() => []),
     restoreInputAnnotations: vi.fn(),
   };
   const store = {
@@ -1677,7 +1683,7 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
     expect(editor.restoreImages).toHaveBeenCalledWith(images);
   });
 
-  it('does not duplicate attachments when restored text is already present', async () => {
+  it('restores attachments and annotations when restored text is already present', async () => {
     const { actions, pendingSubmit } = createActions();
     const { editor } = mount('responding', actions);
     vi.mocked(editor.getText).mockReturnValue('describe');
@@ -1708,8 +1714,30 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
 
     expect(latest.queuedPrompts).toEqual([]);
     expect(editor.setText).not.toHaveBeenCalled();
-    expect(editor.restoreImages).not.toHaveBeenCalled();
-    expect(editor.restoreInputAnnotations).not.toHaveBeenCalled();
+    expect(editor.restoreImages).toHaveBeenCalledWith(images);
+    expect(editor.restoreInputAnnotations).toHaveBeenCalledWith(
+      inputAnnotations,
+    );
+  });
+
+  it('restores a quote and missing attachment after upload failure when draft text matches', async () => {
+    const { actions, pendingSubmit } = createActions();
+    const { editor } = mount('responding', actions);
+    const quote = replyQuote('restore-quote', 'Quoted upload context');
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
+    const image = { data: 'cG5n', media_type: 'image/png' };
+    vi.mocked(editor.getText).mockReturnValue('Why?');
+
+    act(() => latest.enqueuePrompt(rawPrompt, [image]));
+    await act(async () => {
+      pendingSubmit.reject(new DaemonHttpError(413, undefined, 'Too large'));
+      await Promise.resolve();
+    });
+
+    expect(latest.queuedPrompts).toEqual([]);
+    expect(editor.setText).not.toHaveBeenCalled();
+    expect(editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
+    expect(editor.restoreImages).toHaveBeenCalledWith([image]);
   });
 
   it('drops a dispatched payload and refreshes from the backend', async () => {

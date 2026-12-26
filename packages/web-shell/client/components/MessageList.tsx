@@ -97,6 +97,17 @@ import {
   splitStandaloneToolGroups,
 } from './messages/compactToolGroups';
 import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
+import {
+  stripReplyQuotesForPreview,
+  type ReplyQuote,
+} from '../utils/reply-quote';
+import { useReplyQuoteMessageListBridge } from './reply-quote-bridge';
+import {
+  displayItemMatchesLocateTarget,
+  findRecordMessageIndex,
+  toolNodeMatchesCallId,
+} from './message-locate-records';
+export { displayItemMatchesLocateTarget } from './message-locate-records';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
@@ -297,6 +308,8 @@ export interface MessageListProps {
   onToolResultOpen?: (itemId: string) => void;
   onError?: (error: unknown, fallback: string) => void;
   generateContent?: SessionContentGenerator;
+  onQuoteReply?: (quote: ReplyQuote) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 function sameIdentities(
@@ -965,7 +978,7 @@ function timelineLabelForTurn(
 ): string {
   const raw =
     message.role === 'user'
-      ? message.content
+      ? stripReplyQuotesForPreview(message.content)
       : message.role === 'user_shell'
         ? message.command
         : '';
@@ -2727,27 +2740,6 @@ function hiddenRecordsMatch(
   );
 }
 
-// Records live on the node that owns the call: a parent agent's records
-// exclude its sub-agent blocks, so a nested call id must be checked against
-// the sub-node's own records (id-only when the node carries none).
-function toolNodeMatchesCallId(
-  tool: ACPToolCall,
-  callId: string,
-  records?: readonly string[],
-): boolean {
-  if (tool.callId === callId) {
-    return (
-      !records?.length ||
-      !tool.sourceRecordIds?.length ||
-      tool.sourceRecordIds.some((id) => records.includes(id))
-    );
-  }
-  return (
-    tool.subTools?.some((sub) => toolNodeMatchesCallId(sub, callId, records)) ??
-    false
-  );
-}
-
 export function findCollapsedBackgroundRoundGroupId(
   items: readonly DisplayItem[],
   messageId: string,
@@ -2849,12 +2841,15 @@ export function findDisplayItemIndex(
       item.type === 'message' &&
       (item.message.id === messageId ||
         (item.message.role === 'tool_group' &&
-          item.message.thoughts?.some((t) => t.id === messageId)))
+          item.message.thoughts?.some((t) => t.id === messageId))) &&
+      recordsMatch(item.message.sourceRecordIds)
     ) {
       return i;
     }
   }
   if (records?.length) {
+    const standaloneIndex = findRecordMessageIndex(items, records, messageId);
+    if (standaloneIndex >= 0) return standaloneIndex;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (
@@ -2878,42 +2873,6 @@ export function findDisplayItemIndex(
   // the id may name a sibling segment or another occurrence entirely.
   if (callId) return -1;
   return -1;
-}
-
-export function displayItemMatchesLocateTarget(
-  item: DisplayItem,
-  target: LocateFlashTarget | null,
-): boolean {
-  if (!target) return false;
-  const callId = target.callId;
-  const records = target.records;
-  const recordsMatch = (ids?: readonly string[]) =>
-    !records?.length || !!ids?.some((id) => records.includes(id));
-  const recordsHit = (ids?: readonly string[]) =>
-    !!records?.length && !!ids?.some((id) => records.includes(id));
-  if (item.type === 'message') {
-    if (callId) {
-      return (
-        item.message.role === 'tool_group' &&
-        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
-        recordsMatch(item.message.sourceRecordIds)
-      );
-    }
-    return (
-      item.message.id === target.messageId ||
-      (item.message.role === 'tool_group' &&
-        recordsHit(item.message.sourceRecordIds))
-    );
-  }
-  if (item.type === 'parallel_agents') {
-    if (callId) {
-      return item.agents.some((agent) =>
-        toolNodeMatchesCallId(agent, callId, records),
-      );
-    }
-    return item.agents.some((agent) => recordsHit(agent.sourceRecordIds));
-  }
-  return false;
 }
 
 function displayItemSourceBlockIds(
@@ -3762,6 +3721,8 @@ export const MessageList = memo(
       onToolResultOpen,
       onError,
       generateContent,
+      onQuoteReply,
+      onLocateReplyQuote,
     },
     ref,
   ) {
@@ -6049,7 +6010,12 @@ export const MessageList = memo(
           (item) =>
             item.type === 'background_round_collapse' &&
             item.backgroundRoundCollapse.collapsed &&
-            (item.backgroundRoundCollapse.hiddenMessageIdSet.has(messageId) ||
+            ((item.backgroundRoundCollapse.hiddenMessageIdSet.has(messageId) &&
+              hiddenRecordsMatch(
+                item.backgroundRoundCollapse.hiddenMessageIdSet,
+                records,
+                displayItems,
+              )) ||
               (!!callId &&
                 item.backgroundRoundCollapse.hiddenToolCallIdSet.has(callId) &&
                 hiddenRecordsMatch(
@@ -6069,6 +6035,13 @@ export const MessageList = memo(
       },
       [cancelTranscriptBottomScrollFrames, setShouldFollow, expandContainer],
     );
+
+    const { effectiveOnQuoteReply, handleLocateReplyQuote } =
+      useReplyQuoteMessageListBridge(
+        onQuoteReply,
+        onLocateReplyQuote,
+        scrollToMessage,
+      );
 
     useImperativeHandle(
       ref,
@@ -6744,7 +6717,11 @@ export const MessageList = memo(
               <MessageTimestamp timestamp={displayItem.timestamp}>
                 <div
                   className={
-                    displayItemMatchesLocateTarget(displayItem, flashTarget)
+                    displayItemMatchesLocateTarget(
+                      displayItem,
+                      flashTarget,
+                      visibleItems,
+                    )
                       ? flashStyles.flash
                       : undefined
                   }
@@ -7006,6 +6983,7 @@ export const MessageList = memo(
               isLocateFlashing={displayItemMatchesLocateTarget(
                 displayItem,
                 flashTarget,
+                visibleItems,
               )}
               expandOnSearch={Boolean(
                 flashTarget?.searchMatch &&
@@ -7019,6 +6997,8 @@ export const MessageList = memo(
               }
               onSourceOpen={onSourceOpen}
               generateContent={generateContent}
+              onQuoteReply={effectiveOnQuoteReply}
+              onLocateReplyQuote={handleLocateReplyQuote}
             />
           );
         };
@@ -7101,6 +7081,8 @@ export const MessageList = memo(
         sourcesByTurn,
         onSourceOpen,
         onError,
+        effectiveOnQuoteReply,
+        handleLocateReplyQuote,
       ],
     );
 
