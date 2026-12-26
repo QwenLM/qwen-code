@@ -111,6 +111,11 @@ import {
   extractCommandRules,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
+import {
+  canInspectShellDirectory,
+  isUnpromptedShellRead,
+} from '../permissions/shell-read-scope.js';
+import { canReadWithoutApproval } from './file-read-permission.js';
 import type Parser from 'web-tree-sitter';
 import {
   applySedSubstitution,
@@ -3302,11 +3307,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
   }
 
   private isDirectoryOutsideWorkspace(): boolean {
+    const { directory } = this.params;
     return (
-      !!this.params.directory &&
-      !this.config
-        .getWorkspaceContext()
-        .isPathWithinWorkspace(this.params.directory)
+      !!directory &&
+      (!canInspectShellDirectory(directory) ||
+        !this.config.getWorkspaceContext().isPathWithinWorkspace(directory))
     );
   }
 
@@ -3314,7 +3319,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * AST-based permission check for the shell command.
    * - An explicit `directory` outside the workspace → 'ask'
    * - Substitution-bearing commands → 'ask'
-   * - Read-only commands (via AST analysis) → 'allow'
+   * - Read-only commands on paths `read_file` may read unasked → 'allow'
    * - All other commands → 'ask'
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
@@ -3332,9 +3337,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // AST-based read-only detection
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         this.params.directory || this.config.getTargetDir(),
+        canReadWithoutApproval(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -3413,7 +3419,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
       let isReadOnly = false;
       try {
-        isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+        isReadOnly = await isUnpromptedShellRead(
+          sub,
+          cwd,
+          canReadWithoutApproval(this.config),
+        );
       } catch {
         // conservative: treat unknown commands as requiring confirmation
       }

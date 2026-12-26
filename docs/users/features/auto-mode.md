@@ -45,7 +45,8 @@ the classifier.
    `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
    `git commit --amend` on executable command heads (ignoring inert text in
    quotes, comments, and data heredocs when the shell can be resolved).
-   Only commands recognized as read-only can skip the classifier.
+   Only commands recognized as read-only, on paths the file tools may read
+   without approval, can skip the classifier.
    Project scripts such as `npm test` go through review even when
    `permissions.allow` matches. Every segment of a compound command,
    including redirections on a heredoc header, contributes to the read-only

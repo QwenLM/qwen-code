@@ -23,7 +23,7 @@
 - 完整解析 Bash 注释或 heredoc。
 - 修改虚拟 shell operation 提取或 cwd 跟踪。
 - 把该快速路径应用到 `monitor`。那里被分析的命令是 `normalizeMonitorCommand()` 去引号后的 `safetyCommand`，而不是 monitor 实际 spawn 的文本，因此其中的 `#` 不一定是注释，按注释折叠可能吞掉 spawned 命令真正会执行的分隔符。monitor 继续使用现有切分器，并由此继续被 `Bash(...)` 规则覆盖。
-- 收敛自定义命令以及 `ShellTool.getConfirmationDetails` 使用的另一套旧切分器（确认对话框列出的子命令，以及它的「始终允许」按钮建议的规则）；该工作由 #11882 负责。推迟这项收敛并不等于这两个消费者不受影响：两者都会调用 `PermissionManager.evaluate` / `isCommandAllowed`，而后者硬编码了 `run_shell_command`，因此它们都会进入新的注释感知切分，只是各自的子命令列表仍来自旧切分器。对自定义命令而言这改变了结果——`shellProcessor` 对同一个字符串做两重把关，其中全文的 `isAllowedBySettings` 检查现在可能返回 `allow` 而不是原先的 `ask`，于是在 merge base 上会弹确认的注入命令可以跳过确认。这个行为本身说得通（Bash 只执行注释前的文本，且 `ShellExecutionService` 通过与快速路径相同的 `getShellConfiguration()` 来 spawn），但它确实是一处真实发生的确认行为变化，并且同一个函数现在对同一字符串混用两套切分。
+- 收敛自定义命令以及 `ShellTool.getConfirmationDetails` 使用的另一套旧切分器（确认对话框列出的子命令，以及它的「始终允许」按钮建议的规则）；该工作由 #11882 负责。推迟这项收敛并不等于这两个消费者不受影响：两者都会调用 `PermissionManager.evaluate` / `isCommandAllowed`，而后者硬编码了 `run_shell_command`，因此它们都会进入新的注释感知切分，只是各自的子命令列表仍来自旧切分器。对自定义命令而言这改变了结果——`shellProcessor` 采用权限管理器对 `!{...}` 注入全文的判断，它现在可能是 `allow` 而不是原先的 `ask`，于是在 merge base 上会弹确认的注入命令可以跳过确认。这个行为本身说得通（Bash 只执行注释前的文本，且 `ShellExecutionService` 通过与快速路径相同的 `getShellConfiguration()` 来 spawn），但它确实是一处真实发生的确认行为变化。
 
 ## 设计
 

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { isSubpath } from '../utils/paths.js';
 import {
   parseRule,
   parseRules,
@@ -192,7 +193,9 @@ function makeConfig(opts: PmOpts = {}): PermissionManagerConfig {
 
 /** An initialized PermissionManager over `makeConfig(opts)`. */
 function makePm(opts?: PmOpts): PermissionManager {
-  const manager = new PermissionManager(makeConfig(opts));
+  const manager = new PermissionManager(makeConfig(opts), (file) =>
+    isSubpath(path.resolve(opts?.projectRoot ?? '/project'), file),
+  );
   manager.initialize();
   return manager;
 }
@@ -1855,6 +1858,12 @@ describe('PermissionManager', () => {
       });
     });
 
+    it('asks for reads unless it is told what may be read', async () => {
+      const manager = new PermissionManager(makeConfig());
+      manager.initialize();
+      expect(await manager.isCommandAllowed('ls')).toBe('ask');
+    });
+
     it('isCommandAllowed delegates to evaluate', async () => {
       expect(await pm.isCommandAllowed('git commit')).toBe('allow');
       expect(await pm.isCommandAllowed('rm -rf /')).toBe('deny');
@@ -2165,6 +2174,7 @@ describe('PermissionManager', () => {
         'ask',
       );
       expect(await pm.evaluate(mon("bash -c 'echo hi'"))).toBe('allow');
+      expect(await pm.evaluate(mon("LABEL=x bash -c 'echo hi'"))).toBe('ask');
     });
 
     // The comment fast path is sound only when the scanned string is what the
@@ -3955,17 +3965,20 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     // Also verify `fullCommandDefaultDecision ??=` memoization directly when
     // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
     // short-circuit does not trigger).
-    resolveSpy.mockClear().mockResolvedValue('allow');
-    const readOnlyCdCmd = 'cd /tmp && ls && pwd && echo a && echo b && echo c';
-    expect(
-      await pm.evaluate({
-        toolName: 'run_shell_command',
-        command: readOnlyCdCmd,
-        cwd: '/repo',
-      }),
-    ).toBe('allow');
-    expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(readOnlyCdCmd, '/repo');
+    for (const command of [
+      'cd /tmp && ls && pwd && echo a && echo b && echo c',
+      '! cd src; ls',
+    ]) {
+      resolveSpy.mockClear().mockResolvedValue('allow');
+      expect(
+        await pm.evaluate({
+          toolName: 'run_shell_command',
+          command,
+          cwd: '/repo',
+        }),
+      ).toBe('allow');
+      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(command, '/repo');
+    }
   });
 
   it('skips further resolveDefaultPermission calls once mostRestrictive is ask while still catching trailing deny rules', async () => {

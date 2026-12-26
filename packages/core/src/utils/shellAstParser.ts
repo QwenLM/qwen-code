@@ -670,13 +670,13 @@ export async function parseShellCommand(command: string): Promise<Parser.Tree> {
 
 type SyntaxNode = Parser.SyntaxNode;
 
-const SHELL_EXPANSION_TYPES = new Set(
+export const SHELL_EXPANSION_TYPES = new Set(
   'simple_expansion expansion arithmetic_expansion'.split(' '),
 );
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
 /** Collect all descendant nodes of given types. */
-function collectDescendants(
+export function collectDescendants(
   node: SyntaxNode,
   types: Set<string>,
   outermostOnly = false,
@@ -700,7 +700,7 @@ function collectDescendants(
  * Extract the command_name text from a `command` node.
  * Handles leading variable_assignment(s) gracefully.
  */
-function getCommandName(commandNode: SyntaxNode): string | null {
+export function getCommandName(commandNode: SyntaxNode): string | null {
   const nameNode = commandNode.childForFieldName('name');
   if (!nameNode) return null;
   return nameNode.text.toLowerCase();
@@ -709,7 +709,7 @@ function getCommandName(commandNode: SyntaxNode): string | null {
 /**
  * Argument node extraction using field name iteration.
  */
-function getArgumentNodes(commandNode: SyntaxNode): SyntaxNode[] {
+export function getArgumentNodes(commandNode: SyntaxNode): SyntaxNode[] {
   const args: SyntaxNode[] = [];
   for (let i = 0; i < commandNode.childCount; i++) {
     const fieldName = commandNode.fieldNameForChild(i);
@@ -738,7 +738,7 @@ function stripOuterQuotes(text: string): string {
 }
 
 /** The argument a program gets for a word: bash removes quotes and backslashes. */
-function getWordValue(node: SyntaxNode): string {
+export function getWordValue(node: SyntaxNode): string {
   switch (node.type) {
     case 'word':
       return node.text.replace(/\\([\s\S])/g, '$1');
@@ -759,11 +759,11 @@ function getWordValue(node: SyntaxNode): string {
 
 /**
  * Whether `getWordValue` may miss what bash passes: a word holds an escape it
- * does not decode, or a `$"..."`. The parser does not know that quoting. It
- * keeps the `$` in the word, or cuts `-del$"ete"` into two arguments that have
- * no blank between them.
+ * does not decode, or a `$"..."`. The parser knows that quoting only after a
+ * redirection. Elsewhere it keeps the `$` in the word, or cuts `-del$"ete"`
+ * into two arguments that have no blank between them.
  */
-function hasUnreadQuoting(
+export function hasUnreadQuoting(
   commandNode: SyntaxNode,
   argNodes: SyntaxNode[],
 ): boolean {
@@ -779,7 +779,7 @@ function hasUnreadQuoting(
         )) ||
       collectDescendants(
         node,
-        new Set(['ansi_c_string', 'concatenation']),
+        new Set(['ansi_c_string', 'concatenation', 'translated_string']),
       ).some(({ type, text, children }) =>
         type === 'ansi_c_string'
           ? /\\[^nt]/.test(text)

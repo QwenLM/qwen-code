@@ -22,7 +22,9 @@ import {
 } from './permissionFlow.js';
 import { AskUserQuestionTool } from '../tools/askUserQuestion.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { MonitorTool } from '../tools/monitor.js';
 import { ShellToolInvocation } from '../tools/shell.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { applySkillAllowedTools } from '../tools/skill-utils.js';
 
 // The comment fast path is Bash-only, so pin the shell type the way
@@ -48,6 +50,19 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     getSessionApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
     ...overrides,
   }) as unknown as Config;
+
+/** Only `root` can be read without approval. */
+const readableIn = (root: string): Partial<Config> => ({
+  getTargetDir: () => root,
+  getWorkspaceContext: () => createMockWorkspaceContext(root),
+  getPlansDir: () => '/state/plans',
+  storage: {
+    getUserSkillsDirs: () => [],
+    getProjectTempDir: () => '/state/tmp',
+    getProjectDir: () => '/state/project',
+    getWorkflowRunsDir: () => '/state/workflows',
+  } as unknown as Config['storage'],
+});
 
 describe('getToolApprovalMode', () => {
   it.each([
@@ -315,19 +330,8 @@ describe('evaluatePermissionFlow', () => {
     expect(result.denyMessage).toContain('denied by permission rules');
   });
 
-  // The deny-only criterion in docs/design/safe-bash-comment-splitting.md is
-  // pinned one layer below where production decides it: `evaluatePermissionRules`
-  // calls `pm.evaluate()` only when `pm.hasRelevantRules()` is true, and the
-  // comment fast path makes that false for a comment-bearing command, so the
-  // shipped verdict is L3's `ShellToolInvocation.getDefaultPermission()`. It
-  // gates substitution on the raw command but classifies
-  // `stripShellWrapper(command)`, which for a wrapper shape discards the comment
-  // too: `bash -c "ls" # ; rm -rf /tmp/x` strips to `ls`, read-only, so L3
-  // returns `allow` where the merge base returned `deny` citing `Bash(rm *)`.
-  // Not a bypass (Bash never executes the post-`#` text), but this layer
-  // decides and `pm.evaluate` structurally cannot observe it. Reverting
-  // `splitCommandForRules` to `splitCompoundCommand` restores `deny` and reds
-  // this test.
+  // Bash never runs the trailing comment, so its deny rule does not match. The
+  // wrapper asks because something follows its script.
   it('asks for a wrapper with a trailing comment that a deny rule names', async () => {
     const command = 'bash -c "ls" # ; rm -rf /tmp/x';
     const pm = new PermissionManager({
@@ -344,6 +348,7 @@ describe('evaluatePermissionFlow', () => {
 
     const config = mockConfig({
       getPermissionManager: vi.fn().mockReturnValue(pm),
+      ...readableIn('/test'),
     });
     const result = await evaluatePermissionFlow(
       config,
@@ -666,6 +671,122 @@ describe('tools that run only when allowed outright', () => {
     expect(await usable(ToolNames.WEB_FETCH)).toBe(true);
   });
 });
+
+describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
+  'reads outside the workspace in %s',
+  (toolName) => {
+    const decide = async (
+      command: string,
+      allow: string[] = [],
+      permissionsAllowOnly: string[] = [],
+    ) => {
+      const config = mockConfig({
+        ...readableIn('/test'),
+        getProjectRoot: () => '/test',
+        getCwd: () => '/test',
+        getPermissionsAllow: () => allow,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        permissionsAllowOnly,
+      });
+      const pm = createSessionPermissionManager(config);
+      pm.initialize();
+      vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+      const invocation =
+        toolName === ToolNames.SHELL
+          ? new ShellToolInvocation(config, { command, is_background: false })
+          : new MonitorTool(config).build({ command });
+      const flow = await evaluatePermissionFlow(config, invocation, toolName, {
+        command,
+      });
+      return flow.finalPermission;
+    };
+    const rule = (specifier: string) =>
+      `${toolName === ToolNames.SHELL ? 'Shell' : 'Monitor'}(${specifier})`;
+
+    it('asks, and runs reads inside the workspace', async () => {
+      expect(await decide('cat notes.txt')).toBe('allow');
+      expect(await decide('cat ../secret.txt')).toBe('ask');
+      expect(await decide('cat /other/secret.txt')).toBe('ask');
+    });
+
+    it('lets a rule for the command cover what it reads', async () => {
+      const allow = [rule('cat *')];
+      expect(await decide('cat ../secret.txt', allow)).toBe('allow');
+      expect(await decide('cat ../secret.txt | wc -l', allow)).toBe('allow');
+      expect(await decide('cat a.txt && head ../b.txt', allow)).toBe('ask');
+      expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
+    });
+
+    it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
+      'checks the parts next to an allowed command (%#)',
+      async ({ allowOnly }) => {
+        const allow = [rule('npm test')];
+        const beside = (command: string) =>
+          decide(`npm test && ${command}`, allow, allowOnly);
+        expect(await beside('cat notes.txt')).toBe('allow');
+        expect(await beside('cat ../secret.txt')).toBe('ask');
+      },
+    );
+
+    // What an allowed step does to a later one is covered by its rule.
+    it.each([
+      'npm test | tail -5',
+      'npm test 2>&1 | grep -c ok',
+      'cat notes.txt | npm test',
+      'npm test && git status',
+      'NODE_ENV=test npm test | head -3',
+      'n=5; npm test; cat notes.txt',
+    ])('runs %j with a rule for npm test only', async (command) => {
+      expect(await decide(command, [rule('npm test')])).toBe('allow');
+    });
+
+    it.each([
+      'HOME=..',
+      'PATH=.',
+      'PATH+=:.',
+      '! PATH=.',
+      'n=1 PATH=.',
+      'PAGER=./pager',
+      'BASH_CMDS[cat]=./cat',
+    ])('asks for a read after %j', async (assignment) => {
+      const command = `${assignment}; npm test; cat notes.txt`;
+      expect(await decide(command, [rule('npm test')])).toBe('ask');
+    });
+
+    it('takes a lower-case name of the environment for a shell variable', async () => {
+      const command = 'http_proxy=x; npm test; cat notes.txt';
+      vi.stubEnv('http_proxy', undefined);
+      expect(await decide(command, [rule('npm test')])).toBe('allow');
+      vi.stubEnv('http_proxy', 'y');
+      expect(await decide(command, [rule('npm test')])).toBe('ask');
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      ["bash -c 'cat notes.txt'", 'allow'],
+      ['/bin/sh -c "cat notes.txt | head -3"', 'allow'],
+      ["bash -c 'cat ../secret.txt'", 'ask'],
+      ["PATH=. bash -c 'cat notes.txt'", 'ask'],
+      ["bash -c 'cat notes.txt' && touch new.txt", 'ask'],
+    ])(
+      'looks into a plain shell wrapper only: %j',
+      async (command, expected) => {
+        expect(await decide(command)).toBe(expected);
+      },
+    );
+
+    it('asks for the unruled part of any other shell wrapper', async () => {
+      const command = "PATH=. bash -c 'npm test; cat notes.txt'";
+      expect(await decide(command, [rule('npm test')])).toBe('ask');
+    });
+
+    it('does not take a Read rule for permission to run a command', async () => {
+      const allow = ['Read(//other/**)'];
+      expect(await decide('cat /other/notes.txt', allow)).toBe('ask');
+    });
+  },
+);
 
 describe('unattended shell file permissions', () => {
   const restricted = [

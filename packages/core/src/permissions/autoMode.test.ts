@@ -485,17 +485,20 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
   ])(
     'uses the Shell allow provenance in the Auto review decision: %s',
     async (command, explicitAllow, shouldReview) => {
-      const pm = new PermissionManager({
-        getPermissionsAllow: () => [
-          'Bash(npm test)',
-          'Bash(echo ready)',
-          'Read(./notes.txt)',
-        ],
-        getPermissionsAsk: () => [],
-        getPermissionsDeny: () => [],
-        getProjectRoot: () => PROJECT,
-        getCwd: () => PROJECT,
-      });
+      const pm = new PermissionManager(
+        {
+          getPermissionsAllow: () => [
+            'Bash(npm test)',
+            'Bash(echo ready)',
+            'Read(./notes.txt)',
+          ],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getProjectRoot: () => PROJECT,
+          getCwd: () => PROJECT,
+        },
+        () => true,
+      );
       pm.initialize();
       const ctx = {
         toolName: ToolNames.SHELL,

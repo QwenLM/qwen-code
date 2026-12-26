@@ -47,6 +47,7 @@ import {
   hasUnsafeMonitorBackgroundOperator,
   normalizeMonitorCommand as normalizeMonitorShellCommand,
   splitCommands,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isSubpaths } from '../utils/paths.js';
@@ -55,10 +56,12 @@ import {
   type MonitorTaskRegistration,
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
+import { extractCommandRules } from '../utils/shellAstParser.js';
 import {
-  extractCommandRules,
-  isShellCommandReadOnlyASTInDirectory,
-} from '../utils/shellAstParser.js';
+  canInspectShellDirectory,
+  isUnpromptedShellRead,
+} from '../permissions/shell-read-scope.js';
+import { canReadWithoutApproval } from './file-read-permission.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
@@ -125,11 +128,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
   }
 
   private isDirectoryOutsideWorkspace(): boolean {
+    const { directory } = this.params;
     return (
-      !!this.params.directory &&
-      !this.config
-        .getWorkspaceContext()
-        .isPathWithinWorkspace(this.params.directory)
+      !!directory &&
+      (!canInspectShellDirectory(directory) ||
+        !this.config.getWorkspaceContext().isPathWithinWorkspace(directory))
     );
   }
 
@@ -138,8 +141,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const normalized = normalizeMonitorShellCommand(this.params.command);
-    const command = normalized.safetyCommand;
+    const command = unwrapPlainShell(
+      normalizeMonitorShellCommand(this.params.command).spawnCommand,
+    );
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
 
@@ -156,9 +160,10 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Bash(...) — see comment in getConfirmationDetails); only the
     // substitution-deny half is removed.
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         cwd,
+        canReadWithoutApproval(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -190,7 +195,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
       let isReadOnly = false;
       try {
         if (!this.config.getShellExecutionSandbox?.())
-          isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+          isReadOnly = await isUnpromptedShellRead(
+            sub,
+            cwd,
+            canReadWithoutApproval(this.config),
+          );
       } catch (e) {
         // Conservative fallback: if AST analysis fails, keep the sub-command
         // in the confirmation scope instead of accidentally dropping it.
