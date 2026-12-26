@@ -21,7 +21,10 @@ import {
   createInboxEpisodeBackfill,
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
-import { createInboxEpisodeStore } from './episode-store.js';
+import {
+  createInboxEpisodeStore,
+  inboxEpisodeUndoCorrelationKey,
+} from './episode-store.js';
 const NOW_MS = Date.parse('2026-12-22T12:00:00.000Z');
 const HOUR_MS = 3600_000;
 const REQUEST = { workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 };
@@ -152,6 +155,35 @@ function counts(
 const prKey = (pr: number) =>
   JSON.stringify(['ws-a', 'pr', 'github.com/org/repo-a', pr]);
 describe('episode-backfill archive receipt merge', () => {
+  it('deduplicates an audit undo already captured live', async () => {
+    const fixture = makeFixture('backfill-undo-live-dedup-', {
+      version: 1,
+      entries: [auditRecord('undone')],
+    });
+    const { store, backfill } = fixture.createRunner();
+    store.append({
+      source: 'live',
+      workspaceId: 'ws-a',
+      correlationKey: inboxEpisodeUndoCorrelationKey('ws-a', 'receipt-undo'),
+      eventKind: 'turn_completed',
+      prSignals: [],
+      sessionOwnership: 'developer',
+      hadActiveWatch: false,
+      proposedAction: 'archive_session',
+      policyIds: [],
+      humanAction: 'undo',
+      outcome: 'reverted',
+      summary: 'Archived session',
+      recordedAt: NOW_MS - HOUR_MS,
+    });
+    expect(await backfill(REQUEST)).toEqual(counts(0, 0, 1));
+    expect(store.size()).toBe(1);
+    expect(store.list().items[0]).toMatchObject({
+      source: 'live',
+      humanAction: 'undo',
+      outcome: 'reverted',
+    });
+  });
   it('imports one undo when audit and case journal share an archive receipt', async () => {
     const fixture = makeFixture(
       'backfill-undo-dedup-',
