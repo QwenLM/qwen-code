@@ -293,9 +293,9 @@ describe('bridge session/set_model turn-boundary races', () => {
         await first;
         await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
         if (mode === 'deadline') {
-          await expect(second).rejects.toMatchObject({
-            name: 'PromptDeadlineExceededError',
-          });
+          await expect(second).rejects.toBeInstanceOf(
+            PromptDeadlineExceededError,
+          );
           releaseApply();
         } else if (mode === 'cancel') {
           await vi.waitFor(() => expect(started).toContain('second'));

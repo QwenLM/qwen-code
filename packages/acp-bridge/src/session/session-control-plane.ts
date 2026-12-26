@@ -16204,10 +16204,11 @@ export function createSessionControlPlane(
               entry.modelBoundary.settleSwitch(entry, held, false, true);
               applied = true;
             }
+            if (!isModelChange) assertCurrentOwner();
             if (entry.restoreState) {
               entry.restoreState.configOptions = response.configOptions;
             }
-            assertCurrentOwner();
+            if (isModelChange) assertCurrentOwner();
             return response;
           } finally {
             if (isModelChange) entry.modelRoundtripInFlight = false;
@@ -16230,7 +16231,6 @@ export function createSessionControlPlane(
       );
       return (await work) as SetSessionConfigOptionResponse;
     },
-
     async setSessionLanguage(sessionId, params, context) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);

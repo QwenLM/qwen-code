@@ -168,9 +168,7 @@ async function startGoal(
   onSession?.();
   await runtime.dispatch({ action: 'create', objective: 'ship' });
   await vi.waitFor(() => {
-    expect(mockChat.sendMessageStream.mock.calls.length).toBeGreaterThanOrEqual(
-      1,
-    );
+    expect(mockChat.sendMessageStream).toHaveBeenCalled();
   });
   return { runtime, started, delivered };
 }
