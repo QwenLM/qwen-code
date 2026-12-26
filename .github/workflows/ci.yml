@@ -1547,8 +1547,8 @@ jobs:
       # pull requests (including forks). Never saves on pull_request; only push
       # to main writes to this cache after all tests on the shard pass. Use a
       # workspace-relative path so actions/cache v4 hashes identically across
-      # self-hosted runner slots, and omit runner.arch from the key so ARM64
-      # main runs warm pure JS/TS workspaces for X64 PR runners while
+      # self-hosted runner slots, and omit runner.arch from the key so X64
+      # main runs warm pure JS/TS workspaces for ARM64 fork-PR runners while
       # workspace-test-cache.mjs pins arch-sensitive workspaces by digest.
       - name: 'Restore workspace test cache'
         id: 'restore_test_cache'

@@ -23,8 +23,8 @@
 //                          the workspace's own vitest*.config.* files
 //   4. runtime context   — platform, Node major version, shard, and coverage
 //                          flag globally; process.arch additionally pinned for
-//                          ARCH_SENSITIVE_WORKSPACES only so Linux ARM64 main
-//                          runs can warm caches for Linux X64 PR runners on
+//                          ARCH_SENSITIVE_WORKSPACES only so Linux X64 main
+//                          runs can warm caches for Linux ARM64 PR runners on
 //                          pure JS/TS workspaces.
 
 import { execFileSync } from 'node:child_process';
@@ -54,9 +54,11 @@ export const IGNORED_CACHE_DIRS = ['.qwen-unit-test-cache'];
 // Workspaces that compile or load native binaries/addons (node-gyp, C/C++,
 // Rust/NAPI-RS/UniFFI) whose unit-test pass results must stay strictly pinned
 // to `process.arch`. Pure JS/TS workspaces omit `arch` from their signature so
-// Linux ARM64 `push: main` runs can warm caches for Linux X64 PR runners.
+// Linux X64 `push: main` runs can warm caches for the Linux ARM64
+// `ecs-qwen-ephemeral` runners that serve untrusted fork PRs.
 export const ARCH_SENSITIVE_WORKSPACES = new Set([
   'packages/audio-capture',
+  'packages/core',
   'packages/cua-driver/typescript',
   'packages/harness/cli',
   'packages/harness/core',

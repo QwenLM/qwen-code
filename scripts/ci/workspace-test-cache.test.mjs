@@ -424,10 +424,12 @@ describe('computeWorkspaceTestSignatures', () => {
     );
     assert.deepEqual(changedDirs(base, arm64), [
       'packages/audio-capture',
+      'packages/core',
       'packages/node-repl',
       'packages/qwen-live',
     ]);
-    assert.equal(base['packages/core'].archSensitive, false);
+    assert.equal(base['packages/core'].archSensitive, true);
+    assert.equal(base['packages/cli'].archSensitive, false);
     assert.equal(base['packages/audio-capture'].archSensitive, true);
     assert.equal(base['packages/node-repl'].archSensitive, true);
     assert.equal(base['packages/qwen-live'].archSensitive, true);
@@ -563,13 +565,18 @@ describe('cache persistence and fail-closed filtering', () => {
     );
   });
 
-  it('shares ARM64 -> X64 hits for pure JS/TS workspaces while missing arch-sensitive workspaces', (t) => {
+  it('shares X64 -> ARM64 hits for pure JS/TS workspaces while missing arch-sensitive workspaces', (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'ws-test-cache-xarch-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const cacheFile = join(dir, '.qwen-unit-test-cache', 'passed.json');
 
     const workspaces = [
-      { name: '@test/core', dir: 'packages/core', deps: [], hasTestCi: true },
+      {
+        name: '@test/settings',
+        dir: 'packages/settings',
+        deps: [],
+        hasTestCi: true,
+      },
       {
         name: '@test/audio-capture',
         dir: 'packages/audio-capture',
@@ -591,7 +598,7 @@ describe('cache persistence and fail-closed filtering', () => {
     ];
     const files = [
       { path: 'package.json', blob: 'root-pkg' },
-      { path: 'packages/core/src/index.ts', blob: 'core-src' },
+      { path: 'packages/settings/src/index.ts', blob: 'settings-src' },
       { path: 'packages/audio-capture/src/index.ts', blob: 'audio-src' },
       { path: 'packages/node-repl/src/index.ts', blob: 'repl-src' },
       { path: 'packages/qwen-live/src/index.ts', blob: 'live-src' },
@@ -623,29 +630,11 @@ describe('cache persistence and fail-closed filtering', () => {
     });
     const allTargets = resolveWorkspaceTargets(workspaces, []);
 
-    // Record on ARM64 (as push: main does).
-    recordPassedWorkspaces(cacheFile, allTargets, arm64Sigs, arm64Ctx);
+    // Record on X64 (as push: main does on the persistent ecs-qwen fleet).
+    recordPassedWorkspaces(cacheFile, allTargets, x64Sigs, x64Ctx);
 
-    // Filter on X64 PR runner: pure JS/TS core hits; native audio-capture,
-    // node-repl, and qwen-live fail closed and remain pending.
-    const loadedOnX64 = readTestCache(cacheFile, x64Ctx);
-    assert.equal(loadedOnX64.valid, true);
-    const filteredOnX64 = filterPassedWorkspaces(
-      allTargets,
-      x64Sigs,
-      loadedOnX64,
-    );
-    assert.deepEqual(
-      filteredOnX64.skipped.map((entry) => entry.dir),
-      ['packages/core'],
-    );
-    assert.deepEqual(filteredOnX64.pending.map((entry) => entry.dir).sort(), [
-      'packages/audio-capture',
-      'packages/node-repl',
-      'packages/qwen-live',
-    ]);
-
-    // Filter on ARM64 PR runner: all four hit.
+    // Filter on an ARM64 fork-PR runner: pure JS/TS settings hits; native
+    // audio-capture, node-repl, and qwen-live fail closed and remain pending.
     const loadedOnArm64 = readTestCache(cacheFile, arm64Ctx);
     assert.equal(loadedOnArm64.valid, true);
     const filteredOnArm64 = filterPassedWorkspaces(
@@ -653,12 +642,30 @@ describe('cache persistence and fail-closed filtering', () => {
       arm64Sigs,
       loadedOnArm64,
     );
-    assert.deepEqual(filteredOnArm64.pending, []);
-    assert.deepEqual(filteredOnArm64.skipped.map((entry) => entry.dir).sort(), [
+    assert.deepEqual(
+      filteredOnArm64.skipped.map((entry) => entry.dir),
+      ['packages/settings'],
+    );
+    assert.deepEqual(filteredOnArm64.pending.map((entry) => entry.dir).sort(), [
       'packages/audio-capture',
-      'packages/core',
       'packages/node-repl',
       'packages/qwen-live',
+    ]);
+
+    // Filter on the X64 arch that recorded: all four hit.
+    const loadedOnX64 = readTestCache(cacheFile, x64Ctx);
+    assert.equal(loadedOnX64.valid, true);
+    const filteredOnX64 = filterPassedWorkspaces(
+      allTargets,
+      x64Sigs,
+      loadedOnX64,
+    );
+    assert.deepEqual(filteredOnX64.pending, []);
+    assert.deepEqual(filteredOnX64.skipped.map((entry) => entry.dir).sort(), [
+      'packages/audio-capture',
+      'packages/node-repl',
+      'packages/qwen-live',
+      'packages/settings',
     ]);
   });
 

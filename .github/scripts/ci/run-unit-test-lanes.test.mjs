@@ -440,9 +440,14 @@ test(
         `extra_tests missing on shard1: ${JSON.stringify(selShard1.calls)}`,
       );
       assert.equal(existsSync(selectedSummary), true);
-      assert.match(
-        readFileSync(selectedSummary, 'utf8'),
-        /\| `@test\/alpha` \| 4\.21s \|/,
+      const selectedSummaryText = readFileSync(selectedSummary, 'utf8');
+      assert.match(selectedSummaryText, /\| `@test\/alpha` \| 4\.21s \|/);
+      // The selected path calls run_suite once per workspace, so the table
+      // header must be emitted once per step summary, not once per workspace.
+      assert.equal(
+        selectedSummaryText.split('| Workspace | Vitest duration').length - 1,
+        1,
+        `expected exactly one duration table header, got:\n${selectedSummaryText}`,
       );
 
       const selShard2 = runLane(
@@ -613,7 +618,7 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
   }
   // Restore & save workspace test cache must use a workspace-relative path
   // (so actions/cache v4 hashes identically across runner slots) and a v2
-  // cross-arch key (omitting runner.arch so ARM64 main warms X64 PRs).
+  // cross-arch key (omitting runner.arch so X64 main warms ARM64 fork PRs).
   const restoreIdx = ci.indexOf("- name: 'Restore workspace test cache'");
   const restoreBlock = ci.slice(
     restoreIdx,
