@@ -289,6 +289,11 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import {
+  BulkDeleteReview,
+  snapshotBulkDelete,
+  type BulkDeleteCandidate,
+} from './BulkDeleteReview';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import {
@@ -2008,10 +2013,8 @@ export function WebShellSidebar({
     useState<DaemonSessionSummary | null>(null);
   const [moveSubmitting, setMoveSubmitting] = useState(false);
   const [moveError, setMoveError] = useState<string | undefined>();
-  const [bulkDeleteCandidate, setBulkDeleteCandidate] = useState<{
-    sessions: readonly DaemonSessionSummary[];
-    skipped: readonly DaemonSessionSummary[];
-  } | null>(null);
+  const [bulkDeleteCandidate, setBulkDeleteCandidate] =
+    useState<BulkDeleteCandidate | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedSessions, setSelectedSessions] = useState(
     () => new Map<string, DaemonSessionSummary>(),
@@ -5632,71 +5635,17 @@ export function WebShellSidebar({
     setSelectedSessions(remaining);
     if (remaining.size === 0) exitSelection();
   };
-  const requestBulkDelete = useCallback(() => {
+  const requestBulkDelete = () => {
     if (bulkWorking || deletableSelected.length === 0) return;
-    const catalog = new Map<string, DaemonSessionSummary>();
-    for (const item of [
-      ...secondaryActiveSessions,
-      ...pinnedSessions,
-      ...sessions,
-    ]) {
-      catalog.set(getIdentityForSession(item), item);
-    }
-    const snapshot = (session: DaemonSessionSummary) => {
-      const latest = catalog.get(getIdentityForSession(session)) ?? session;
-      return Object.freeze({
-        ...session,
-        prs: latest.prs,
-        displayName: latest.displayName,
-        branch: latest.branch,
-      });
-    };
-    const included = new Set(deletableSelected);
-    setBulkDeleteCandidate({
-      sessions: deletableSelected.map(snapshot),
-      skipped: [...selectedSessions.values()]
-        .filter((session) => !included.has(session))
-        .map(snapshot),
-    });
-  }, [
-    bulkWorking,
-    deletableSelected,
-    selectedSessions,
-    getIdentityForSession,
-    secondaryActiveSessions,
-    pinnedSessions,
-    sessions,
-  ]);
-  const reviewSessions = (
-    entries: readonly DaemonSessionSummary[],
-    skipped: boolean,
-  ) => (
-    <ul aria-label={t(skipped ? 'sidebar.deleteSkipped' : 'sidebar.delete')}>
-      {entries.map((session) => {
-        return (
-          <li key={getIdentityForSession(session)}>
-            <span className={styles.selectionLabel}>
-              <span>{getSessionLabel(session)}</span>
-              <SelectionContext
-                session={session}
-                current={isCurrentSession(session)}
-                workspace={getSessionWorkspaceCwd(session)}
-                blocked={skipped}
-              />
-            </span>
-            {session.prs?.length ? (
-              <SessionPrBadge
-                prs={session.prs}
-                sessionId={session.sessionId}
-                compact
-                watchIconOnly
-              />
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
-  );
+    setBulkDeleteCandidate(
+      snapshotBulkDelete(
+        selectedSessions.values(),
+        deletableSelected,
+        [...secondaryActiveSessions, ...pinnedSessions, ...sessions],
+        getIdentityForSession,
+      ),
+    );
+  };
   const confirmBulkDelete = useCallback(async () => {
     if (!bulkDeleteCandidate || bulkWorking) return;
     const generation = selectionGeneration.current;
@@ -9854,37 +9803,13 @@ export function WebShellSidebar({
                   {t('sidebar.bulkDeleteIncludesCurrent')}
                 </p>
               )}
-              {bulkDeleteCandidate.skipped.length > 0 && (
-                <p className={styles.confirmDescription}>
-                  {t('sidebar.bulkDeleteSkippedNote', {
-                    count: bulkDeleteCandidate.skipped.length,
-                  })}
-                </p>
-              )}
-              <div
-                className={styles.deleteReview}
-                role="region"
-                aria-label={t('sidebar.selectedSessions', {
-                  count:
-                    bulkDeleteCandidate.sessions.length +
-                    bulkDeleteCandidate.skipped.length,
-                })}
-                tabIndex={0}
-              >
-                <strong>
-                  {t('sidebar.delete')} · {bulkDeleteCandidate.sessions.length}
-                </strong>
-                {reviewSessions(bulkDeleteCandidate.sessions, false)}
-                {bulkDeleteCandidate.skipped.length > 0 && (
-                  <>
-                    <strong>
-                      {t('sidebar.deleteSkipped')} ·{' '}
-                      {bulkDeleteCandidate.skipped.length}
-                    </strong>
-                    {reviewSessions(bulkDeleteCandidate.skipped, true)}
-                  </>
-                )}
-              </div>
+              <BulkDeleteReview
+                candidate={bulkDeleteCandidate}
+                identity={getIdentityForSession}
+                label={getSessionLabel}
+                isCurrent={isCurrentSession}
+                workspace={getSessionWorkspaceCwd}
+              />
               <div className={styles.confirmActions}>
                 <button
                   className={styles.secondaryButton}
