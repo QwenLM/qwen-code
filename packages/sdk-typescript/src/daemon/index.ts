@@ -96,6 +96,13 @@ export type {
 } from './inbox-learning.js';
 export type {
   DaemonInboxKnowledgeDraft,
+  DaemonInboxKnowledgeListRequest,
+  DaemonInboxKnowledgeListResponse,
+  DaemonInboxKnowledgePreference,
+  DaemonInboxKnowledgeRevokeRequest,
+  DaemonInboxKnowledgeRevokeResponse,
+  DaemonInboxKnowledgeSaveRequest,
+  DaemonInboxKnowledgeSaveResponse,
   DaemonInboxKnowledgePreviewRequest,
   DaemonInboxKnowledgePreviewResponse,
 } from './inbox-knowledge-client.js';

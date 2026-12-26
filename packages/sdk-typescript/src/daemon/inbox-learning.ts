@@ -7,6 +7,12 @@
 import type {
   DaemonInboxKnowledgePreviewRequest,
   DaemonInboxKnowledgePreviewResponse,
+  DaemonInboxKnowledgeSaveRequest,
+  DaemonInboxKnowledgeSaveResponse,
+  DaemonInboxKnowledgeListRequest,
+  DaemonInboxKnowledgeListResponse,
+  DaemonInboxKnowledgeRevokeRequest,
+  DaemonInboxKnowledgeRevokeResponse,
 } from './inbox-knowledge-client.js';
 import {
   validators as schedulerValidators,
@@ -409,6 +415,18 @@ export interface DaemonInboxLearningClient {
     request: DaemonInboxKnowledgePreviewRequest,
     signal?: AbortSignal,
   ): Promise<DaemonInboxKnowledgePreviewResponse>;
+  saveInboxKnowledge(
+    request: DaemonInboxKnowledgeSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgeSaveResponse>;
+  listInboxKnowledge(
+    request: DaemonInboxKnowledgeListRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgeListResponse>;
+  revokeInboxKnowledge(
+    request: DaemonInboxKnowledgeRevokeRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgeRevokeResponse>;
   askInboxAgentManager(
     request: DaemonInboxManageRequest,
     signal?: AbortSignal,
