@@ -36,6 +36,12 @@ describe('exec hook environment expansion', () => {
       '$$HOME/$BIN',
       '${QWEN_PROJECT_DIR}',
       '$$',
+      '$$$$HOME',
+      '$$$HOME',
+      'pa$$word',
+      '$$SESSION_ID',
+      '$$QWEN_SERVER_TOKEN',
+      '$${QWEN_PROJECT_DIR}',
     ];
     const result = resolveEnvVarsInObjectWithHooks(
       {
@@ -57,7 +63,13 @@ describe('exec hook environment expansion', () => {
         '$MISSING',
         '$HOME/$HOME/bin',
         '${QWEN_PROJECT_DIR}',
-        '$$',
+        '$',
+        '$$HOME',
+        '$home',
+        'pa$word',
+        '$SESSION_ID',
+        '$QWEN_SERVER_TOKEN',
+        '${QWEN_PROJECT_DIR}',
       ],
       argsForDisplay: args,
     });

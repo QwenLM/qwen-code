@@ -318,6 +318,28 @@ describe('modHostReads', () => {
     expect(reads.env('EDITOR_BIN')).toBe(publicValue);
   });
 
+  it('keeps escaped credential names public while hiding real exec substitutions', () => {
+    const hooks = (args: string[]) => ({
+      Stop: [{ hooks: [{ type: 'command', command: 'node', args }] }],
+    });
+    const note = 'set up GITHUB_TOKEN first';
+    const raw = hooks(['$$GITHUB_TOKEN', '$$HOME/$GITHUB_TOKEN']);
+    const merged = {
+      hooks: hooks(['$GITHUB_TOKEN', '$HOME/old-secret']),
+      env: { GUIDE: note },
+    };
+    const reads = modHostReads(
+      loaded({ user: file(merged, { hooks: raw }), merged }),
+      { NOTE: note, COPY: 'old-secret' },
+    );
+    expect(reads.env('NOTE')).toBe(note);
+    expect(reads.env('COPY')).toBeUndefined();
+    expect(reads.settings().merged).toEqual({
+      hooks: hooks(['$GITHUB_TOKEN']),
+      env: { GUIDE: note },
+    });
+  });
+
   it('takes the placeholder an unset credential leaves for no secret', () => {
     const resolved = { tools: { command: 'run /bin/vi $GITHUB_TOKEN' } };
     const reads = modHostReads(

@@ -57,9 +57,10 @@ export function resolveEnvVarsInString(
 ): string {
   // Only exec hooks own dollar escaping. Shell commands may use $$ for the PID.
   const envVarRegex = execHook
-    ? /\$\$?(?:(\w+)|{([^}]+)})/g
+    ? /\$\$|\$(?:(\w+)|{([^}]+)})/g
     : /\$(?:(\w+)|{([^}]+)})/g;
   return value.replace(envVarRegex, (match, varName1, varName2) => {
+    if (match === '$$') return '$';
     const varName = varName1 || varName2;
     const normalizedVarName = varName.toUpperCase();
     if (
@@ -70,7 +71,6 @@ export function resolveEnvVarsInString(
     ) {
       return match;
     }
-    if (match.startsWith('$$')) return match.slice(1);
     if (customEnv && typeof customEnv[varName] === 'string') {
       return customEnv[varName];
     }

@@ -209,7 +209,12 @@ export function getSeparatedHookSettings(
 export function hashProjectHooks(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
 ): string {
-  return hashHookBlock(approval, hasExecFormHook(approval.hooks));
+  // The same raw exec command can now launch a different path. Ask again
+  // only for blocks that actually use the new escape.
+  const execForm = hasExecFormHook(approval.hooks, true)
+    ? 'dollarEscape'
+    : hasExecFormHook(approval.hooks);
+  return hashHookBlock(approval, execForm);
 }
 
 function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
@@ -246,7 +251,7 @@ function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
 
 function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
-  execForm: boolean,
+  execForm: boolean | 'dollarEscape',
   stripDisabled = true,
 ): string {
   // Remove non-executable disable metadata (`hooks.disabled` and nested
@@ -276,7 +281,7 @@ function hashHookBlock(
       // Before exec form, a command hook with `args` was skipped and left out
       // of the approval prompt, or run through the shell. Binding exec form
       // into the hash asks again for a block approved under either reading.
-      ...(execForm && { execForm: true }),
+      ...(execForm && { execForm }),
     },
     (_key, value) => {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -293,7 +298,10 @@ function hashHookBlock(
   return crypto.createHash('sha256').update(stable).digest('hex');
 }
 
-function hasExecFormHook(hooks: Record<string, unknown>): boolean {
+function hasExecFormHook(
+  hooks: Record<string, unknown>,
+  requireEscape = false,
+): boolean {
   return Object.entries(hooks).some(
     ([event, definitions]) =>
       HOOK_EVENTS.has(event) &&
@@ -307,6 +315,9 @@ function hasExecFormHook(hooks: Record<string, unknown>): boolean {
               isRecord(hook) &&
               isNonBlankHookCommand(hook['command']) &&
               isCommandHookArgs(hook['args']) &&
+              (!requireEscape ||
+                hook['command'].includes('$$') ||
+                hook['args'].some((arg) => arg.includes('$$'))) &&
               typeof hook['type'] === 'string' &&
               // Hash the raw block so startup and reload agree even when they
               // have different environments for resolving the hook type.
@@ -378,7 +389,9 @@ function describeHook(
       // The approval hash binds the project env, but the row shows the
       // unresolved text; say so when a variable decides what actually runs.
       const envText = args
-        ? invocation.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, '')
+        ? invocation
+            .replace(/\$\$/g, '')
+            .replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, '')
         : invocation;
       if (/\$\{?\w/.test(envText)) {
         details.push(
@@ -506,6 +519,7 @@ export class LoadedHookApprovals {
     if (
       status === 'rejected' &&
       (record['hash'] === hashHookBlock(approval, false) ||
+        record['hash'] === hashHookBlock(approval, true) ||
         ('disabled' in approval.hooks &&
           (record['hash'] ===
             hashHookBlock(approval, hasExecFormHook(approval.hooks), false) ||
