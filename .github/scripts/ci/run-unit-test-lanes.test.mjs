@@ -1,0 +1,436 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  parseShardSpec,
+  resolveAffectedWorkspacesForShard,
+} from './resolve-affected-shard.mjs';
+import {
+  computeWorkspaceTestSignatures,
+  defaultRuntimeContext,
+  recordPassedWorkspaces,
+} from '../../../scripts/ci/workspace-test-cache.mjs';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+const lanesScript = join(repoRoot, '.github/scripts/ci/run-unit-test-lanes.sh');
+
+test('parseShardSpec extracts valid --shard arguments and rejects invalid ones', () => {
+  assert.deepEqual(parseShardSpec(['--shard=1/2', '--passWithNoTests']), {
+    index: 1,
+    total: 2,
+    spec: '1/2',
+  });
+  assert.deepEqual(parseShardSpec(['--shard', '2/4']), {
+    index: 2,
+    total: 4,
+    spec: '2/4',
+  });
+  assert.equal(parseShardSpec(['--passWithNoTests']), null);
+  assert.equal(parseShardSpec(['--shard=3/2']), null);
+  assert.equal(parseShardSpec(['--shard=0/2']), null);
+});
+
+test('resolveAffectedWorkspacesForShard partitions small file lists cleanly across shards', () => {
+  const data = {
+    mode: 'scoped',
+    workspaces: {
+      'packages/cli': {
+        mode: 'selected',
+        files: ['packages/cli/src/only.test.ts'],
+      },
+      'packages/serve': {
+        mode: 'selected',
+        files: [
+          'packages/serve/src/a.test.ts',
+          'packages/serve/src/b.test.ts',
+          'packages/serve/src/c.test.ts',
+        ],
+      },
+      'packages/settings': {
+        mode: 'selected',
+        files: [],
+      },
+      'packages/web-shell': {
+        mode: 'full-workspace',
+        files: [],
+      },
+    },
+  };
+
+  const shard1 = resolveAffectedWorkspacesForShard({
+    data,
+    workspaceTokens: [
+      'packages/cli',
+      'packages/serve',
+      'packages/settings',
+      'packages/web-shell',
+      'packages/unknown',
+    ],
+    suiteArgs: ['--shard=1/2', '--passWithNoTests'],
+    root: repoRoot,
+  });
+  assert.deepEqual(shard1.selected, [
+    {
+      token: 'packages/cli',
+      dir: 'packages/cli',
+      files: ['src/only.test.ts'],
+      totalSelected: 1,
+      stripShard: true,
+    },
+    {
+      token: 'packages/serve',
+      dir: 'packages/serve',
+      files: ['src/a.test.ts', 'src/c.test.ts'],
+      totalSelected: 3,
+      stripShard: true,
+    },
+  ]);
+  assert.deepEqual(shard1.skippedEmpty, [
+    { token: 'packages/settings', dir: 'packages/settings' },
+  ]);
+  assert.deepEqual(shard1.skippedShard, []);
+  assert.deepEqual(
+    shard1.full.map((entry) => entry.token),
+    ['packages/web-shell', 'packages/unknown'],
+  );
+
+  const shard2 = resolveAffectedWorkspacesForShard({
+    data,
+    workspaceTokens: ['packages/cli', 'packages/serve'],
+    suiteArgs: ['--shard=2/2', '--passWithNoTests'],
+    root: repoRoot,
+  });
+  assert.deepEqual(shard2.selected, [
+    {
+      token: 'packages/serve',
+      dir: 'packages/serve',
+      files: ['src/b.test.ts'],
+      totalSelected: 3,
+      stripShard: true,
+    },
+  ]);
+  assert.deepEqual(shard2.skippedShard, [
+    {
+      token: 'packages/cli',
+      dir: 'packages/cli',
+      totalSelected: 1,
+      shardSpec: '2/2',
+    },
+  ]);
+});
+
+test('resolveAffectedWorkspacesForShard fails closed on path traversal or wrong workspace prefix', () => {
+  const data = {
+    mode: 'scoped',
+    workspaces: {
+      'packages/cli': {
+        mode: 'selected',
+        files: ['packages/serve/src/wrong.test.ts'],
+      },
+      'packages/serve': {
+        mode: 'selected',
+        files: ['packages/serve/../../etc/passwd'],
+      },
+    },
+  };
+  const plan = resolveAffectedWorkspacesForShard({
+    data,
+    workspaceTokens: ['packages/cli', 'packages/serve'],
+    suiteArgs: ['--shard=1/2'],
+    root: repoRoot,
+  });
+  assert.equal(plan.selected.length, 0);
+  assert.deepEqual(
+    plan.full.map((f) => f.token),
+    ['packages/cli', 'packages/serve'],
+  );
+});
+
+test(
+  'run-unit-test-lanes.sh handles cache hit/miss, push never-skip, affected-tests sharding, fail-closed fallback, and extra_tests',
+  { skip: process.platform === 'win32' },
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'run-unit-lanes-wave2-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'npm'),
+      ['#!/bin/sh', 'printf "npm %s\\n" "$*" >> "$STUB_CALLS"'].join('\n'),
+    );
+    chmodSync(join(bin, 'npm'), 0o755);
+
+    // Prepare a real workspace-test-cache file using workspace-test-cache.mjs
+    // against a tiny fixture repo so we test the real CLI end to end without
+    // scanning the full monorepo.
+    const fakeRepo = join(dir, 'repo');
+    mkdirSync(join(fakeRepo, 'packages/alpha/src'), { recursive: true });
+    mkdirSync(join(fakeRepo, 'packages/beta/src'), { recursive: true });
+    writeFileSync(
+      join(fakeRepo, 'package.json'),
+      JSON.stringify({ workspaces: ['packages/*'] }),
+    );
+    writeFileSync(
+      join(fakeRepo, 'packages/alpha/package.json'),
+      JSON.stringify({
+        name: '@test/alpha',
+        scripts: { 'test:ci': 'vitest run' },
+      }),
+    );
+    writeFileSync(
+      join(fakeRepo, 'packages/beta/package.json'),
+      JSON.stringify({
+        name: '@test/beta',
+        scripts: { 'test:ci': 'vitest run' },
+      }),
+    );
+    writeFileSync(join(fakeRepo, 'packages/alpha/src/a.test.ts'), 'test\n');
+    writeFileSync(join(fakeRepo, 'packages/beta/src/b.test.ts'), 'test\n');
+    for (const args of [
+      ['init', '-q'],
+      ['config', 'user.email', 'ci@example.com'],
+      ['config', 'user.name', 'CI'],
+      ['add', '.'],
+      ['commit', '-q', '-m', 'init'],
+    ]) {
+      const r = spawnSync('git', args, { cwd: fakeRepo, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    }
+
+    // Build cache recording ONLY packages/alpha as passed (packages/beta misses).
+    const cacheFile = join(dir, 'passed.json');
+    const rec = spawnSync(
+      process.execPath,
+      [
+        join(repoRoot, 'scripts/ci/workspace-test-cache.mjs'),
+        'record-passed',
+        '--root',
+        fakeRepo,
+        cacheFile,
+        'packages/alpha',
+      ],
+      { encoding: 'utf8', env: { ...process.env, QWEN_CI_COVERAGE: '' } },
+    );
+    assert.equal(rec.status, 0, rec.stderr);
+
+    const runLane = (name, extraEnv = {}, shardArg = '--shard=1/2') => {
+      const calls = join(dir, `${name}.calls`);
+      const res = spawnSync(
+        'bash',
+        [lanesScript, shardArg, '--passWithNoTests', '--retry=2'],
+        {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            TMPDIR: dir,
+            WORKSPACE_TEST_CACHE_ROOT: fakeRepo,
+            QWEN_CI_RPC_RETRY: '0',
+            QWEN_CI_COVERAGE: '',
+            QWEN_CI_WORKSPACE: '',
+            QWEN_CI_AFFECTED_WORKSPACES: '',
+            QWEN_CI_EXTRA_TESTS: '',
+            QWEN_CI_UNIT_TEST_ONLY: '1',
+            QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+            QWEN_CI_SKIP_STANDALONE_RUNTIMES: '1',
+            QWEN_CI_TEST_CACHE_FILE: '',
+            QWEN_CI_AFFECTED_TESTS_FILE: '',
+            SIDE_LANE_LOG: '',
+            GITHUB_STEP_SUMMARY: '',
+            STUB_CALLS: calls,
+            ...extraEnv,
+          },
+        },
+      );
+      return {
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        calls: existsSync(calls)
+          ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean)
+          : [],
+      };
+    };
+
+    try {
+      // 1. pull_request: alpha hits cache (skipped + logged), beta misses (runs).
+      const hitMiss = runLane('hit-miss', {
+        GITHUB_EVENT_NAME: 'pull_request',
+        QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha,packages/beta',
+        QWEN_CI_TEST_CACHE_FILE: cacheFile,
+      });
+      assert.equal(hitMiss.status, 0, hitMiss.stdout + hitMiss.stderr);
+      assert.match(hitMiss.stdout, /\[cache-hit\] packages\/alpha/);
+      assert.deepEqual(hitMiss.calls, [
+        'npm run test:ci --workspace=packages/beta -- --shard=1/2 --passWithNoTests --retry=2',
+      ]);
+
+      // 2. pull_request where ALL workspaces hit cache: zero npm calls (never
+      // invokes root `npm run test:ci`).
+      const allHit = runLane('all-hit', {
+        GITHUB_EVENT_NAME: 'pull_request',
+        QWEN_CI_WORKSPACE: 'packages/alpha',
+        QWEN_CI_TEST_CACHE_FILE: cacheFile,
+      });
+      assert.equal(allHit.status, 0, allHit.stdout + allHit.stderr);
+      assert.match(allHit.stdout, /\[cache-hit\] packages\/alpha/);
+      assert.deepEqual(allHit.calls, []);
+
+      // 3. push & merge_group NEVER skip tests even when cache/selector files exist!
+      const affectedFile = join(dir, 'affected.json');
+      writeFileSync(
+        affectedFile,
+        JSON.stringify({
+          mode: 'scoped',
+          workspaces: {
+            'packages/alpha': {
+              mode: 'selected',
+              files: ['packages/alpha/src/a.test.ts'],
+            },
+          },
+        }),
+      );
+      for (const event of ['push', 'merge_group']) {
+        const res = runLane(`never-skip-${event}`, {
+          GITHUB_EVENT_NAME: event,
+          QWEN_CI_WORKSPACE: 'packages/alpha',
+          QWEN_CI_TEST_CACHE_FILE: cacheFile,
+          QWEN_CI_AFFECTED_TESTS_FILE: affectedFile,
+        });
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.doesNotMatch(res.stdout, /\[cache-hit\]/);
+        assert.doesNotMatch(res.stdout, /\[affected-tests\]/);
+        assert.deepEqual(res.calls, [
+          'npm run test:ci --workspace=packages/alpha -- --shard=1/2 --passWithNoTests --retry=2',
+        ]);
+      }
+
+      // 4. Corrupt cache file fails closed and runs workspace normally.
+      const badCache = join(dir, 'bad-cache.json');
+      writeFileSync(badCache, '{not json');
+      const corrupt = runLane('corrupt-cache', {
+        GITHUB_EVENT_NAME: 'pull_request',
+        QWEN_CI_WORKSPACE: 'packages/alpha',
+        QWEN_CI_TEST_CACHE_FILE: badCache,
+      });
+      assert.equal(corrupt.status, 0, corrupt.stdout + corrupt.stderr);
+      assert.deepEqual(corrupt.calls, [
+        'npm run test:ci --workspace=packages/alpha -- --shard=1/2 --passWithNoTests --retry=2',
+      ]);
+
+      // 5. Affected-tests selected files: 1 file across 2 shards -> shard 1/2
+      // runs the single workspace-relative file WITHOUT --shard=1/2; shard 2/2
+      // succeeds cleanly without calling npm! Extra tests stay preserved.
+      const selShard1 = runLane(
+        'sel-shard1',
+        {
+          GITHUB_EVENT_NAME: 'pull_request',
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha',
+          QWEN_CI_AFFECTED_TESTS_FILE: affectedFile,
+          QWEN_CI_EXTRA_TESTS: 'packages/beta:src/b.test.ts',
+        },
+        '--shard=1/2',
+      );
+      assert.equal(selShard1.status, 0, selShard1.stdout + selShard1.stderr);
+      assert.ok(
+        selShard1.calls.includes(
+          'npm run test:ci --workspace=packages/alpha -- src/a.test.ts --passWithNoTests --retry=2',
+        ),
+        `unexpected shard1 calls: ${JSON.stringify(selShard1.calls)}`,
+      );
+      assert.ok(
+        selShard1.calls.includes(
+          'npm run test:ci --workspace=packages/beta -- src/b.test.ts --shard=1/2 --passWithNoTests --retry=2',
+        ),
+        `extra_tests missing on shard1: ${JSON.stringify(selShard1.calls)}`,
+      );
+
+      const selShard2 = runLane(
+        'sel-shard2',
+        {
+          GITHUB_EVENT_NAME: 'pull_request',
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha',
+          QWEN_CI_AFFECTED_TESTS_FILE: affectedFile,
+          QWEN_CI_EXTRA_TESTS: 'packages/beta:src/b.test.ts',
+        },
+        '--shard=2/2',
+      );
+      assert.equal(selShard2.status, 0, selShard2.stdout + selShard2.stderr);
+      assert.match(
+        selShard2.stdout,
+        /\[affected-tests\] packages\/alpha: 0 of 1 selected test file\(s\) assigned to shard 2\/2/,
+      );
+      assert.deepEqual(selShard2.calls, [
+        'npm run test:ci --workspace=packages/beta -- src/b.test.ts --shard=2/2 --passWithNoTests --retry=2',
+      ]);
+
+      // 6. Malformed affected-tests JSON fails closed to full workspace suite.
+      const badAffected = join(dir, 'bad-affected.json');
+      writeFileSync(badAffected, 'not-json');
+      const fallback = runLane('bad-affected', {
+        GITHUB_EVENT_NAME: 'pull_request',
+        QWEN_CI_WORKSPACE: 'packages/alpha',
+        QWEN_CI_AFFECTED_TESTS_FILE: badAffected,
+      });
+      assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
+      assert.deepEqual(fallback.calls, [
+        'npm run test:ci --workspace=packages/alpha -- --shard=1/2 --passWithNoTests --retry=2',
+      ]);
+
+      // Verify runtime context sanity (helper imports work dep-free).
+      assert.equal(
+        typeof defaultRuntimeContext({ QWEN_CI_COVERAGE: '' }).coverage,
+        'boolean',
+      );
+      assert.equal(typeof computeWorkspaceTestSignatures, 'function');
+      assert.equal(typeof recordPassedWorkspaces, 'function');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
+  const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  assert.ok(ci.includes("WEB_SHELL_E2E_USE_PREVIEW: '1'"));
+  assert.ok(ci.includes("QWEN_CI_USE_BUILT_CORE: '1'"));
+  assert.ok(ci.includes("- name: 'Restore workspace test cache'"));
+  assert.ok(ci.includes("- name: 'Record workspace test cache'"));
+  assert.ok(ci.includes("- name: 'Save workspace test cache'"));
+  assert.ok(ci.includes("- name: 'Select affected unit tests'"));
+  // Save workspace test cache must be restricted to push on refs/heads/main.
+  const saveIdx = ci.indexOf("- name: 'Save workspace test cache'");
+  const saveBlock = ci.slice(saveIdx, saveIdx + 500);
+  assert.ok(
+    saveBlock.includes(
+      "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    ),
+  );
+  for (const list of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
+    const match = new RegExp(`^ {2}${list}:\\s+'([^']+)'`, 'm').exec(ci);
+    assert.ok(match, `${list} missing`);
+    assert.ok(
+      match[1].includes('.github/scripts/ci/run-unit-test-lanes.test.mjs'),
+      `run-unit-test-lanes.test.mjs missing from ${list}`,
+    );
+  }
+});
