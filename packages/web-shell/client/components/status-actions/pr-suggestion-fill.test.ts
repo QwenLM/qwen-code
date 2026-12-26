@@ -43,6 +43,8 @@ const fixCiRecord: PrSuggestionFillRecord = {
   prUrl: PR_URL,
 };
 
+const scopeFor = (sessionId: string) => ({ sessionId, workspaceCwd: '/repo' });
+
 const withUrl = (url: string) => fixCiRecord.prompt.replaceAll(PR_URL, url);
 const derived = (text: string, record: PrSuggestionFillRecord = fixCiRecord) =>
   isDerivedFromPrSuggestionFill(text, record);
@@ -361,7 +363,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
   it('details trackDetails checks full block with empty prior draft', () => {
     const prompt = `Resolve conflicts\nRun tests\nPush changes\n${PR_URL}`;
     const text = `${prompt.replace(PR_URL, 'the PR below.')}\nRun only the affected tests.\nTarget #999`;
-    const scope = { sessionId: 's1', workspaceCwd: '/repo' };
+    const scope = scopeFor('s1');
     const tracker = createPrSuggestionFillTracker();
     const rec = { ...fixCiRecord, prompt };
     tracker.trackDetails(rec, text);
@@ -516,7 +518,7 @@ describe('createPrSuggestionFillTracker', () => {
     const restored = createFakeEditor(`Note\n${analyzeRecord.prompt}`);
     expect(reloaded.fill(restored.editor, fixCiRecord)).toBe(true);
     expect(restored.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
-    reloaded.syncDraft('  ', { sessionId: 's1', workspaceCwd: '/repo' });
+    reloaded.syncDraft('  ', scopeFor('s1'));
     expect(createPrSuggestionFillTracker().getLastFill()).toBeNull();
     localStorage.setItem(
       prSuggestionFillStorageKey(analyzeRecord),
@@ -560,7 +562,7 @@ describe('createPrSuggestionFillTracker', () => {
     expect(editorA.getText()).toBe(`Note\n${fixCiRecord.prompt}`);
 
     // Clearing A's draft removes only A's attribution; B stays restorable.
-    reloadedA.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    reloadedA.syncDraft('', scopeFor('s1'));
     const reloadedB = createPrSuggestionFillTracker();
     const editorB = createFakeEditor(recordB.prompt);
     const recordB2 = {
@@ -656,7 +658,7 @@ describe('createPrSuggestionFillTracker', () => {
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
     expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
     // Clearing draft in another session must not wipe this session's fill.
-    tracker.syncDraft('', { sessionId: 'other', workspaceCwd: '/repo' });
+    tracker.syncDraft('', scopeFor('other'));
     expect(tracker.getLastFill()).toEqual(fixCiRecord);
     // Submitting from another session must not match.
     expect(
@@ -668,10 +670,10 @@ describe('createPrSuggestionFillTracker', () => {
     // Prepare submit in the owning session, then clear draft (as composer does on submit).
     const commit = tracker.prepareSubmit(
       `${fixCiRecord.prompt}\nInspect tests first.`,
-      { sessionId: 's1', workspaceCwd: '/repo' },
+      scopeFor('s1'),
     );
     expect(commit).toBeTypeOf('function');
-    tracker.syncDraft('', { sessionId: 's1', workspaceCwd: '/repo' });
+    tracker.syncDraft('', scopeFor('s1'));
     // Commit is idempotent and notifies with the latest replaced kind ('ci').
     commit!();
     commit!();
@@ -686,7 +688,7 @@ describe('createPrSuggestionFillTracker', () => {
     });
     // Clearing draft manually before typing an unrelated message prevents false handled marking.
     expect(tracker.fill(fake.editor, analyzeRecord)).toBe(true);
-    tracker.syncDraft('   ', { sessionId: 's1', workspaceCwd: '/repo' });
+    tracker.syncDraft('   ', scopeFor('s1'));
     expect(tracker.getLastFill()).toBeNull();
     expect(
       tracker.prepareSubmit(analyzeRecord.prompt, {

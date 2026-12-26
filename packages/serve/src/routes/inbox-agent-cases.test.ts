@@ -18,6 +18,15 @@ import { InboxEvents } from '../inbox/events.js';
 import { inboxExpectedHeadCurrent } from '../inbox/expected-head.js';
 import { listenForInboxTest } from '../inbox/inbox-fixtures.test-helper.js';
 import { registerInboxAgentCaseRoutes } from './inbox-agent-cases.js';
+const FIX_CI_PLAN = {
+  action: 'dispatch_playbook' as const,
+  playbookId: 'fix_ci',
+  targetSessionId: 's',
+  settingsRevision: 1,
+  reason: 'ci',
+  expectedOutcome: 'green',
+};
+
 const cancelBody = (revision: number, expectedHead?: string) => ({
   revision,
   choice: 'cancel' as const,
@@ -102,6 +111,17 @@ async function setup(
   const post = (input: object) => postTo(id, input);
   return { access, http, body, id, post, postTo, store, signal };
 }
+async function withClientDispose(
+  client: { dispose: () => void },
+  run: () => Promise<void>,
+) {
+  try {
+    await run();
+  } finally {
+    client.dispose();
+  }
+}
+
 it('gates requests and rechecks visibility on every endpoint', async () => {
   const { access, http, id, post, body } = await setup();
   await http.get(base).expect(401).expect('Cache-Control', 'no-store');
@@ -505,7 +525,7 @@ async function setupHeadGuardedClient(
 
 it('rejects head-A cancel when head B arrives between list and decision (409)', async () => {
   const { client, ingestPr, store } = await setupHeadGuardedClient();
-  try {
+  await withClientDispose(client, async () => {
     const caseA = ingestPr(prForHead(HEAD_A));
     const page = await client.listInboxCases({
       correlationKey: caseA.correlationKey,
@@ -524,14 +544,12 @@ it('rejects head-A cancel when head B arrives between list and decision (409)', 
     expect(error?.status).toBe(409);
     expect(error?.body?.code).toBe('expected_head_mismatch');
     expect(store.get(caseA.id).case.state).not.toBe('cancelled');
-  } finally {
-    client.dispose();
-  }
+  });
 });
 
 it('rejects head-A cancel when head B is already current at first list, but cancels head B on head-B action', async () => {
   const { client, ingestPr, store } = await setupHeadGuardedClient();
-  try {
+  await withClientDispose(client, async () => {
     ingestPr(prForHead(HEAD_A));
     const caseB = ingestPr(prForHead(HEAD_B));
     const page = await client.listInboxCases({
@@ -550,58 +568,65 @@ it('rejects head-A cancel when head B is already current at first list, but canc
       cancelBody(listed.revision, HEAD_B),
     );
     expect(cancelled.state).toBe('cancelled');
-  } finally {
-    client.dispose();
-  }
+  });
 });
 
-it('skips human feedback and learning capture for expectedHead auto-cancel but keeps both for manual cancel', async () => {
+it('separates expectedHead auto-cancel from manual and other expectedHead choices in learning', async () => {
   const captureDecision = vi.fn();
   const { client, ingestPr, store } = await setupHeadGuardedClient(
     0,
     captureDecision,
   );
-  try {
-    const propose = (c: ReturnType<typeof ingestPr>) => {
-      const a = store.analyze(c.id, c.revision);
-      return store.propose(
-        c.id,
-        a.revision,
-        {
-          action: 'dispatch_playbook',
-          playbookId: 'fix_ci',
-          targetSessionId: 's',
-          settingsRevision: 1,
-          reason: 'ci',
-          expectedOutcome: 'green',
-        },
-        [],
-        'assist',
-      );
+  await withClientDispose(client, async () => {
+    const propose = (pr: number) => {
+      const c = ingestPr(prForHead(HEAD_A, pr));
+      const an = store.analyze(c.id, c.revision);
+      return store.propose(c.id, an.revision, FIX_CI_PLAN, [], 'assist');
     };
-    const auto = propose(ingestPr(prForHead(HEAD_A)));
-    const cancelledAuto = await client.decideInboxCase(auto.id, {
-      revision: auto.revision,
-      choice: 'cancel',
-      expectedHead: HEAD_A,
-    });
-    expect(cancelledAuto.state).toBe('cancelled');
+    const req = (
+      c: { revision: number },
+      choice: 'cancel' | 'reject' | 'defer',
+      extra: Record<string, unknown> = {},
+    ) =>
+      ({ revision: c.revision, choice, ...extra }) as Parameters<
+        DaemonClient['decideInboxCase']
+      >[1];
+    const auto = propose(7);
+    expect(
+      (
+        await client.decideInboxCase(
+          auto.id,
+          req(auto, 'cancel', { expectedHead: HEAD_A }),
+        )
+      ).state,
+    ).toBe('cancelled');
     expect(store.journal(auto.id).feedback).toEqual([]);
     expect(captureDecision).not.toHaveBeenCalled();
-
-    const manual = propose(ingestPr(prForHead(HEAD_A, 8)));
-    const cancelledManual = await client.decideInboxCase(manual.id, {
-      revision: manual.revision,
-      choice: 'cancel',
-    });
-    expect(cancelledManual.state).toBe('cancelled');
+    const manual = propose(8);
+    expect(
+      (await client.decideInboxCase(manual.id, req(manual, 'cancel'))).state,
+    ).toBe('cancelled');
     expect(store.journal(manual.id).feedback).toEqual([
       expect.objectContaining({ feedback: 'cancel' }),
     ]);
     expect(captureDecision).toHaveBeenCalledTimes(1);
-  } finally {
-    client.dispose();
-  }
+    for (const [i, choice] of (['reject', 'defer'] as const).entries()) {
+      const c = propose(9 + i);
+      expect(
+        (
+          await client.decideInboxCase(
+            c.id,
+            req(c, choice, {
+              decisionId: c.decision!.id,
+              expectedHead: HEAD_A,
+            }),
+          )
+        ).state,
+      ).not.toBe('cancelled');
+      expect(store.journal(c.id).feedback.length).toBeGreaterThan(0);
+    }
+    expect(captureDecision).toHaveBeenCalledTimes(3);
+  });
 });
 
 it('refuses auto-cancel (expectedHead) on manual holds and non-attention events but allows explicit cancel, and tolerates version bumps on same head', async () => {
@@ -659,7 +684,7 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
 
 it('correlationKey list filter isolates a target PR from 1,000+ historical cases and pages by cursor', async () => {
   const { client, ingestPr, store } = await setupHeadGuardedClient(1001);
-  try {
+  await withClientDispose(client, async () => {
     expect(store.list({ limit: 1000 }).nextCursor).toBeDefined();
     // Several historical terminal versions for the target PR too, to test cursor paging.
     const targetPrNum = 99999;
@@ -718,15 +743,13 @@ it('correlationKey list filter isolates a target PR from 1,000+ historical cases
     } while (cursor);
     expect(allTargetIds).toHaveLength(3);
     expect(new Set(allTargetIds).has(target!.id)).toBe(true);
-  } finally {
-    client.dispose();
-  }
+  });
 });
 
 it('ignores other sessions stale or headless pr_attention rows sharing the correlationKey', async () => {
   const { client, ingestPr, store, inboxOnlyUpdate } =
     await setupHeadGuardedClient();
-  try {
+  await withClientDispose(client, async () => {
     const c = ingestPr(prForHead(HEAD_A));
     inboxOnlyUpdate('w', 's2', prForHead(HEAD_B));
     inboxOnlyUpdate('w', 's3', {
@@ -739,15 +762,13 @@ it('ignores other sessions stale or headless pr_attention rows sharing the corre
     );
     expect(cancelled.state).toBe('cancelled');
     expect(store.get(c.id).case.state).toBe('cancelled');
-  } finally {
-    client.dispose();
-  }
+  });
 });
 
 it('does not cancel a stale head-A case by a head-B action before ingest catches up', async () => {
   const { client, ingestPr, store, inboxOnlyUpdate } =
     await setupHeadGuardedClient();
-  try {
+  await withClientDispose(client, async () => {
     const caseA = ingestPr(prForHead(HEAD_A));
     inboxOnlyUpdate('w', 's1', prForHead(HEAD_B));
     const error = await client
@@ -765,7 +786,5 @@ it('does not cancel a stale head-A case by a head-B action before ingest catches
       cancelBody(updated.revision, HEAD_B),
     );
     expect(cancelled.state).toBe('cancelled');
-  } finally {
-    client.dispose();
-  }
+  });
 });

@@ -107,3 +107,37 @@ export function removeInjectedFromQueue<T extends MidTurnQueueItem>(
   }
   return changed ? remaining : null;
 }
+
+export function onceCallback(cb?: () => void): (() => void) | undefined {
+  if (!cb) return undefined;
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    cb();
+  };
+}
+
+export type AdmissionLifecycle = 'started' | 'removed';
+
+export function recordAdmissionLifecycle(
+  map: Map<string, AdmissionLifecycle>,
+  promptId: string,
+  state: AdmissionLifecycle,
+) {
+  if (state === 'removed' && map.get(promptId) === 'started') return;
+  map.delete(promptId);
+  map.set(promptId, state);
+  while (map.size > 500) {
+    const oldest = map.keys().next().value;
+    if (typeof oldest !== 'string') break;
+    map.delete(oldest);
+  }
+}
+
+export function removedBeforeAdmissionStart(
+  map: ReadonlyMap<string, AdmissionLifecycle>,
+  promptId: string,
+) {
+  return map.get(promptId) === 'removed';
+}

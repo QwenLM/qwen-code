@@ -88,6 +88,21 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+const ciPlan = (targetSessionId: string) => ({
+  action: 'dispatch_playbook' as const,
+  playbookId: 'fix_ci',
+  targetSessionId,
+  settingsRevision: 1,
+  reason: 'ci',
+  expectedOutcome: 'green',
+});
+
+const mkSig = (id: string, version: string, repo: string, pr: number) => ({
+  ...signal,
+  event: { id, version },
+  source: { repository: repo, pr },
+});
+
 it('orders recent cases by latest update for bounded context scans', () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_767_225_600_000);
@@ -95,11 +110,9 @@ it('orders recent cases by latest update for bounded context scans', () => {
   vi.setSystemTime(1_767_225_602_000);
   const newest = store.ingest({ ...signal, workspaceId: 'w' }).case;
   vi.setSystemTime(1_767_225_601_000);
-  const middle = store.ingest({
-    ...signal,
-    event: { id: 'ci-8', version: '1' },
-    source: { repository: 'github.com/org/repo', pr: 8 },
-  }).case;
+  const middle = store.ingest(
+    mkSig('ci-8', '1', 'github.com/org/repo', 8),
+  ).case;
   const ids = (options = {}) =>
     store.list({ order: 'recent', ...options }).items.map((c) => c.id);
   expect(ids()).toEqual([newest.id, middle.id, older.id]);
@@ -490,11 +503,9 @@ it('cancels human-review and pending cases without a decision', () => {
   expect(() =>
     store.decide(other.id, { revision: other.revision + 1, choice: 'cancel' }),
   ).toThrow('409');
-  const pending = store.ingest({
-    ...signal,
-    event: { id: 'other', version: '1' },
-    source: { repository: 'github.com/org/other', pr: 7 },
-  }).case;
+  const pending = store.ingest(
+    mkSig('other', '1', 'github.com/org/other', 7),
+  ).case;
   expect(pending.state).toBe('pending');
   expect(
     store.decide(pending.id, {
@@ -531,11 +542,7 @@ it('rejects retry for human-review notifications and keeps their state', () => {
     store.decide(human.id, { revision: human.revision, choice: 'retry' }),
   ).toThrow('409');
   const ready = store.ingest(
-    {
-      ...signal,
-      event: { id: 'ready', version: '1' },
-      source: { repository: 'github.com/org/other', pr: 8 },
-    },
+    mkSig('ready', '1', 'github.com/org/other', 8),
     'pr_ready_to_merge',
   ).case;
   expect(ready).toMatchObject({ state: 'awaiting_user' });
@@ -770,38 +777,20 @@ it('resolves waiting cases matching latest eventRef while preserving running, un
   const awaiting = store.propose(
     waiting.id,
     analyzed.revision,
-    {
-      action: 'dispatch_playbook',
-      playbookId: 'fix_ci',
-      targetSessionId: 's',
-      settingsRevision: 1,
-      reason: 'ci',
-      expectedOutcome: 'green',
-    },
+    ciPlan('s'),
     [],
     'assist',
   );
   expect(awaiting.state).toBe('awaiting_user');
 
   // Case with an unresolved reserved intent must not be externally resolved.
-  const activeSignal = {
-    ...signal,
-    event: { id: 'e-active', version: 'v-active' },
-    source: { repository: 'github.com/org/other', pr: 9 },
-  };
+  const activeSignal = mkSig('e-active', 'v-active', 'github.com/org/other', 9);
   const active = store.ingest(activeSignal).case;
   const activeA = store.analyze(active.id, active.revision);
   const activeReady = store.propose(
     active.id,
     activeA.revision,
-    {
-      action: 'dispatch_playbook',
-      playbookId: 'fix_ci',
-      targetSessionId: 's2',
-      settingsRevision: 1,
-      reason: 'ci',
-      expectedOutcome: 'green',
-    },
+    ciPlan('s2'),
     [],
     'automatic',
   );
@@ -813,19 +802,16 @@ it('resolves waiting cases matching latest eventRef while preserving running, un
   );
 
   // Case that is not in the resolved set must stay pending.
-  const untouchedSignal = {
-    ...signal,
-    event: { id: 'e-untouched', version: 'v1' },
-    source: { repository: 'github.com/org/untouched', pr: 12 },
-  };
+  const untouchedSignal = mkSig(
+    'e-untouched',
+    'v1',
+    'github.com/org/untouched',
+    12,
+  );
   const untouched = store.ingest(untouchedSignal).case;
 
   // Multi-ref case only completes once EVERY referenced event id is resolved.
-  const multiA = {
-    ...signal,
-    event: { id: 'e-multi-a', version: 'v1' },
-    source: { repository: 'github.com/org/multi', pr: 13 },
-  };
+  const multiA = mkSig('e-multi-a', 'v1', 'github.com/org/multi', 13);
   const multiCase = store.ingest(multiA).case;
   const multiB = {
     ...multiA,
@@ -872,28 +858,20 @@ it('resolves waiting cases matching latest eventRef while preserving running, un
 });
 
 it('resolveByEventRefs preserves manual verification holds and manual human-review cases', () => {
-  const held = store.ingest({
-    ...signal,
-    event: { id: 'e-held', version: 'v-held' },
-    source: { repository: 'github.com/org/held', pr: 21 },
-  }).case;
+  const held = store.ingest(
+    mkSig('e-held', 'v-held', 'github.com/org/held', 21),
+  ).case;
   store.hold(held.id, held.revision, 'pr_closed_before_verification', true);
 
   const human = store.ingest(
-    {
-      ...signal,
-      event: { id: 'e-human', version: 'v-human' },
-      source: { repository: 'github.com/org/human', pr: 22 },
-    },
+    mkSig('e-human', 'v-human', 'github.com/org/human', 22),
     true,
   ).case;
   expect(human.state).toBe('awaiting_user');
 
-  const normal = store.ingest({
-    ...signal,
-    event: { id: 'e-normal', version: 'v-normal' },
-    source: { repository: 'github.com/org/normal', pr: 23 },
-  }).case;
+  const normal = store.ingest(
+    mkSig('e-normal', 'v-normal', 'github.com/org/normal', 23),
+  ).case;
 
   const map = new Map([
     ['e-held', 'v-held'],
@@ -913,11 +891,9 @@ it('resolveByEventRefs preserves manual verification holds and manual human-revi
 });
 
 it('canAutoCancel allows analyzing cases and resolveByEventRefs settles them when their event resolved', () => {
-  const ing = store.ingest({
-    ...signal,
-    event: { id: 'e-analyzing', version: 'v1' },
-    source: { repository: 'github.com/org/an', pr: 31 },
-  }).case;
+  const ing = store.ingest(
+    mkSig('e-analyzing', 'v1', 'github.com/org/an', 31),
+  ).case;
   const analyzing = store.analyze(ing.id, ing.revision);
   expect(analyzing.state).toBe('analyzing');
   expect(store.canAutoCancel(analyzing.id)).toBe(true);

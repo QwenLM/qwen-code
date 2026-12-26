@@ -101,6 +101,21 @@ interface HarnessOptions {
   }) => void;
 }
 
+const batch = (messages: string[], messageIds: string[]) => ({
+  sessionId: 'session-a',
+  messages,
+  messageIds,
+});
+
+const RESP_OPTS = {
+  streamingState: 'responding',
+  sessionHasActivePrompt: true,
+} as const;
+const IDLE_OPTS = {
+  streamingState: 'idle',
+  sessionHasActivePrompt: false,
+} as const;
+
 function createHarness() {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -246,10 +261,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     );
     const harness = createHarness();
     try {
-      await harness.render({
-        streamingState: 'responding',
-        sessionHasActivePrompt: true,
-      });
+      await harness.render(RESP_OPTS);
       for (let i = 0; i < 3; i += 1) {
         await act(async () => {
           await Promise.resolve();
@@ -492,10 +504,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     const harness = createHarness();
     const onAdmitted = vi.fn();
     try {
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-      });
+      await harness.render(IDLE_OPTS);
       await actPump(() => send(harness.result(), onAdmitted), 1);
       expect(sdkMock.actions.submitPrompt).toHaveBeenCalledTimes(1);
       expect(onAdmitted).not.toHaveBeenCalled();
@@ -532,19 +541,13 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     const harness = createHarness();
     const onAdmitted = vi.fn();
     try {
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-      });
+      await harness.render(IDLE_OPTS);
       await actPump(() => send(harness.result(), onAdmitted), 2);
       await actPump(() =>
         sdkMock.publishPendingEvents([removedEvent('prompt-1')]),
       );
       sdkMock.ownerVersion += 1;
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-      });
+      await harness.render(IDLE_OPTS);
       await actPump(() => reject?.(abortWithAdmission('prompt-1')), 8);
       expect(onAdmitted).not.toHaveBeenCalled();
     } finally {
@@ -565,10 +568,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     const harness = createHarness();
     const onAdmitted = vi.fn();
     try {
-      await harness.render({
-        streamingState: 'responding',
-        sessionHasActivePrompt: true,
-      });
+      await harness.render(RESP_OPTS);
       await actPump(() => send(harness.result(), onAdmitted));
       const messageId = sdkMock.actions.enqueueMidTurnMessage.mock.calls[0]![1]!
         .messageId as string;
@@ -607,10 +607,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       const harness = createHarness();
       const onAdmitted = vi.fn();
       try {
-        await harness.render({
-          streamingState: 'responding',
-          sessionHasActivePrompt: true,
-        });
+        await harness.render(RESP_OPTS);
         await actPump(() => send(harness.result(), onAdmitted), 15);
         expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(1);
         expect(onAdmitted).toHaveBeenCalledTimes(expected);
@@ -632,10 +629,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     const harness = createHarness();
     const onAdmitted = vi.fn();
     try {
-      await harness.render({
-        streamingState: 'responding',
-        sessionHasActivePrompt: true,
-      });
+      await harness.render(RESP_OPTS);
       await actPump(() => {}, 8);
       sdkMock.actions.getMidTurnMessages.mockClear();
       let getCount = 0;
@@ -654,18 +648,9 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await actPump(() => send(harness.result(), onAdmitted), 8);
       expect(getCount).toBe(1);
       expect(releaseGet1).toBeDefined();
-      sdkMock.injectedBatches = [
-        {
-          sessionId: 'session-a',
-          messages: ['other'],
-          messageIds: ['other-mid'],
-        },
-      ];
+      sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
       await act(async () => {
-        await harness.render({
-          streamingState: 'idle',
-          sessionHasActivePrompt: false,
-        });
+        await harness.render(IDLE_OPTS);
       });
       await actPump(() => {}, 12);
       expect(getCount).toBeGreaterThanOrEqual(2);
@@ -699,28 +684,12 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     const harness = createHarness();
     const onAdmitted = vi.fn();
     try {
-      await harness.render({
-        streamingState: 'responding',
-        sessionHasActivePrompt: true,
-      });
+      await harness.render(RESP_OPTS);
       await actPump(() => send(harness.result(), onAdmitted), 5);
       const midId = sdkMock.actions.enqueueMidTurnMessage.mock.calls[0]![1]!
         .messageId as string;
-      sdkMock.injectedBatches = [
-        {
-          sessionId: 'session-a',
-          messages: ['fix PR CI'],
-          messageIds: [midId],
-        },
-      ];
-      await actPump(
-        async () =>
-          harness.render({
-            streamingState: 'idle',
-            sessionHasActivePrompt: false,
-          }),
-        8,
-      );
+      sdkMock.injectedBatches = [batch(['fix PR CI'], [midId])];
+      await actPump(async () => harness.render(IDLE_OPTS), 8);
       expect(onAdmitted).toHaveBeenCalledTimes(1);
       sdkMock.injectedBatches = [];
       await actPump(() => release?.({ accepted: true, messageId: midId }), 8);
@@ -729,4 +698,74 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
+
+  it.each(['added', 'settled'] as const)(
+    'keeps admission callback across %s cleanup until injection',
+    async (mode) => {
+      let releasePost:
+        | ((v: { accepted: boolean; messageId: string }) => void)
+        | undefined;
+      sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            releasePost = r;
+          }),
+      );
+      const harness = createHarness();
+      const onAdmitted = vi.fn();
+      const rerender = (st: 'responding' | 'idle') =>
+        act(async () => {
+          await harness.render({
+            streamingState: st,
+            sessionHasActivePrompt: st === 'responding',
+          });
+        });
+      try {
+        await rerender('responding');
+        await actPump(() => send(harness.result(), onAdmitted), 5);
+        const midId = sdkMock.actions.enqueueMidTurnMessage.mock.calls[0]![1]!
+          .messageId as string;
+        if (mode === 'added') {
+          await actPump(
+            () =>
+              sdkMock.publishPendingEvents([
+                {
+                  type: 'pending_prompt_added',
+                  data: {
+                    sessionId: 'session-a',
+                    promptId: midId,
+                    text: 'fix PR CI',
+                  },
+                },
+              ]),
+            4,
+          );
+        } else {
+          sdkMock.actions.getMidTurnMessages.mockResolvedValueOnce({
+            messages: [],
+            settledMessageIds: [midId],
+            promotedMessageIds: [],
+          });
+          sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
+          await rerender('responding');
+          await actPump(() => {}, 8);
+          sdkMock.injectedBatches = [];
+          await rerender('responding');
+          await actPump(() => {}, 4);
+        }
+        expect(onAdmitted).not.toHaveBeenCalled();
+        sdkMock.injectedBatches = [batch(['fix PR CI'], [midId])];
+        await rerender('idle');
+        await actPump(() => {}, 8);
+        expect(onAdmitted).toHaveBeenCalledTimes(1);
+        await actPump(
+          () => releasePost?.({ accepted: true, messageId: midId }),
+          8,
+        );
+        expect(onAdmitted).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
 });
