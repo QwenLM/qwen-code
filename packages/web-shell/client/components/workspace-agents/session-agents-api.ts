@@ -39,6 +39,11 @@ export interface SessionAgentsApi {
     sessionId: string,
     input: { text: string; clientMessageId: string },
   ): Promise<SessionMentionResult>;
+  codexAvailable?(sessionId: string): Promise<{ available: boolean }>;
+  mentionCodex?(
+    sessionId: string,
+    input: { text: string; clientMessageId: string; codexOffset?: number },
+  ): Promise<SessionMentionResult>;
   cancelRun(sessionId: string, runId: string): Promise<unknown>;
   /** Runs a failed run marked `retryable` again. */
   retryRun(sessionId: string, runId: string): Promise<unknown>;
@@ -92,6 +97,9 @@ export function createSessionAgentsHttpApi(
     request<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
   return {
+    codexAvailable: (sessionId) => request(`${session(sessionId)}/codex`),
+    mentionCodex: (sessionId, input) =>
+      post(`${session(sessionId)}/codex`, input),
     listRuns: (sessionId) => request(`${session(sessionId)}/runs`),
     mention: (sessionId, input) =>
       post(`${session(sessionId)}/mentions`, input),

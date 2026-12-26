@@ -1097,6 +1097,9 @@ const {
     },
     testState: {
       transcriptListeners,
+      sessionAgentListRuns: vi.fn(() =>
+        Promise.resolve({ frames: [], authoritative: true }),
+      ),
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -4265,7 +4268,7 @@ vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
 const mentionApiSpy = vi.fn(() => Promise.resolve({ recordId: '', runs: [] }));
 vi.doMock('../components/workspace-agents/session-agents-api', () => ({
   createSessionAgentsHttpApi: () => ({
-    listRuns: () => Promise.resolve({ frames: [] }),
+    listRuns: () => testState.sessionAgentListRuns(),
     mention: mentionApiSpy,
     cancelRun: () => Promise.resolve({}),
     stopAll: () => Promise.resolve({}),

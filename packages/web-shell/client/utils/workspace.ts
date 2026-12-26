@@ -34,6 +34,16 @@ export function isAgentCollaborationEnabledForWorkspace(
   );
 }
 
+export function isLocalCodexEnabledForWorkspace(
+  capabilities: DaemonCapabilities | undefined,
+  cwd: string | undefined,
+): boolean {
+  const workspaces = capabilities?.workspaces;
+  if (!workspaces?.length) return false;
+  if (!cwd) return workspaces.some((entry) => entry.localCodex === true);
+  return workspaces.find((entry) => entry.cwd === cwd)?.localCodex === true;
+}
+
 /**
  * Last path segment of an absolute workspace cwd, for a compact per-workspace
  * label (e.g. `/home/me/projects/api` → `api`). Falls back to the full path when

@@ -6,7 +6,7 @@
 
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   AgentAdapterEvent,
   AgentAdapterTurnInput,
@@ -248,6 +248,101 @@ describe('codex-app-server adapter', () => {
     });
     expect(events).toContainEqual({ type: 'text_delta', text: 'narration' });
     expect(events).toContainEqual({ type: 'text_delta', text: 'The answer.' });
+  });
+
+  it('streams only current public deltas and reconciles each completed item once', async () => {
+    const { input, events } = turnInput();
+    let finish!: () => void;
+    const { spawn } = harness([
+      codexScript({
+        onTurn(request, fake) {
+          const scope = { threadId: 'th_new', turnId: 't' };
+          const delta = (itemId: string, text: string, extra: Message = {}) =>
+            fake.notify('item/agentMessage/delta', {
+              ...scope,
+              itemId,
+              delta: text,
+              ...extra,
+            });
+          const done = (item: Message) =>
+            fake.notify('item/completed', { ...scope, item });
+          delta('a', 'foreign', { turnId: 'old' });
+          delta('a', 'A');
+          fake.reply(request, { turn: { id: 't' } });
+          fake.notify('turn/started', {
+            threadId: 'th_new',
+            turn: { id: 'old' },
+          });
+          delta('a', 'elsewhere', { threadId: 'foreign' });
+          delta('b', 'B');
+          fake.notify('item/reasoning/textDelta', {
+            ...scope,
+            itemId: 'r',
+            delta: 'secret',
+          });
+          fake.notify('item/reasoning/summaryTextDelta', {
+            ...scope,
+            itemId: 'r',
+            delta: 'public',
+            summaryIndex: 0,
+          });
+          finish = () => {
+            done({
+              type: 'reasoning',
+              id: 'r',
+              summary: ['public', 'more'],
+              content: ['secret'],
+            });
+            done({
+              type: 'agentMessage',
+              id: 'a',
+              text: 'A!',
+              phase: 'final_answer',
+            });
+            done({
+              type: 'agentMessage',
+              id: 'a',
+              text: 'overwrite',
+              phase: 'final_answer',
+            });
+            delta('a', 'late');
+            done({
+              type: 'agentMessage',
+              id: 'b',
+              text: 'B',
+              phase: 'commentary',
+            });
+            done({ type: 'agentMessage', id: 'c', text: 'legacy' });
+            fake.notify('turn/completed', {
+              threadId: 'th_new',
+              turn: { id: 't', status: 'completed' },
+            });
+            delta('d', 'late');
+          };
+        },
+      }),
+    ]);
+    const result = createCodexAppServerAdapter({ spawn, env: {} }).runTurn(
+      input,
+    );
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({ type: 'thought_delta', text: 'public' }),
+    );
+    expect(events.slice(1)).toEqual([
+      { type: 'text_delta', text: 'A' },
+      { type: 'text_delta', text: 'B' },
+      { type: 'thought_delta', text: 'public' },
+    ]);
+    finish();
+    expect(await result).toMatchObject({
+      status: 'completed',
+      outputText: 'A!',
+    });
+    expect(events.slice(4)).toEqual([
+      { type: 'thought_delta', text: '\nmore' },
+      { type: 'text_delta', text: '!' },
+      { type: 'text_delta', text: 'legacy' },
+    ]);
   });
 
   it('resumes, drops replay before turn/start and foreign threads', async () => {
@@ -596,6 +691,38 @@ describe('codex-app-server adapter', () => {
     }).runTurn(turnInput().input);
     expect(result.status).toBe('failed');
     expect(result.error).toContain('no progress');
+  });
+
+  it('ignores late items after a non-retrying error', async () => {
+    const { input, events } = turnInput();
+    const { spawn } = harness([
+      codexScript({
+        onTurn(request, fake) {
+          const scope = { threadId: 'th_new', turnId: 't' };
+          fake.reply(request, { turn: { id: 't' } });
+          fake.notify('error', { ...scope, willRetry: false });
+          fake.notify('item/agentMessage/delta', {
+            ...scope,
+            itemId: 'a',
+            delta: 'late',
+          });
+          fake.notify('item/completed', {
+            ...scope,
+            item: { id: 'a', type: 'agentMessage', text: 'late' },
+          });
+          fake.notify('turn/completed', {
+            threadId: 'th_new',
+            turn: { id: 't', status: 'completed' },
+          });
+        },
+      }),
+    ]);
+    const result = await createCodexAppServerAdapter({
+      spawn,
+      env: {},
+    }).runTurn(input);
+    expect(result).toMatchObject({ status: 'failed', outputText: '' });
+    expect(events.map((event) => event.type)).toEqual(['native_session']);
   });
 
   it('cancels with turn/interrupt and stops the process', async () => {

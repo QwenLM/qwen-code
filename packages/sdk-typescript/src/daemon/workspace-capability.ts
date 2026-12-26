@@ -24,6 +24,8 @@ export interface DaemonWorkspaceCapability {
   /** Whether persistent Agent collaboration is enabled for this workspace. */
   agentCollaborationEnabled?: boolean;
   codexDiagnostics?: boolean;
+  /** Whether this local client can use the workspace's local Codex routes. */
+  localCodex?: boolean;
   /** Whether new sessions in this workspace can use Workflow. */
   workflowsEnabled?: boolean;
   /**

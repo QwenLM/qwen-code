@@ -784,6 +784,27 @@ describe('agent-transcript', () => {
       });
     });
 
+    it('marks a finalized tool response with success:false as an error', () => {
+      const records = write([
+        (e) =>
+          e.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
+            ...ev,
+            responses: [
+              {
+                callId: 'c1',
+                success: false,
+                responseParts: [fnResponse('read_file', { output: 'x' }, 'c1')],
+              },
+            ],
+            timestamp: Date.now(),
+          }),
+      ]);
+      expect(records[0].toolCallResult).toMatchObject({
+        callId: 'c1',
+        status: 'error',
+      });
+    });
+
     it('preserves finalized responseParts', () => {
       const records = write([
         finalized('c1', 'read_file', { output: 'line1\nline2\n' }),

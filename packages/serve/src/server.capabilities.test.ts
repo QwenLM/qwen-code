@@ -57,7 +57,9 @@ describe('createServeApp', () => {
       expect(capabilities.body.features).not.toContain(
         'agent_collaboration_v1',
       );
-      expect(app.locals['stopSessionAgentOrchestrators']).toBeUndefined();
+      expect(typeof app.locals['stopSessionAgentOrchestrators']).toBe(
+        'function',
+      );
 
       const primary = capabilities.body.workspaces.find(
         (workspace: { primary?: boolean }) => workspace.primary,
@@ -68,6 +70,14 @@ describe('createServeApp', () => {
         .get(`/workspaces/${primary.id}/agent/agents`)
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .expect(404);
+    });
+
+    it('does not mount local Codex routes on a non-loopback bind', async () => {
+      const app = createServeApp(nonTrustedEmbedOpts, undefined, {
+        bridge: fakeBridge(),
+      });
+
+      expect(app.locals['stopSessionAgentOrchestrators']).toBeUndefined();
     });
 
     it('keeps collaboration enabled while workspace settings are malformed', async () => {
@@ -1037,10 +1047,140 @@ describe('createServeApp', () => {
       expect(capabilities.body.workspaces[0]).not.toHaveProperty(
         'codexDiagnostics',
       );
+      expect(capabilities.body.workspaces[0]).not.toHaveProperty('localCodex');
 
       await request(app)
         .post('/workspaces/primary-id/codex/diagnostics')
         .expect(404);
+    });
+
+    it('advertises local Codex independently of diagnostics policy', async () => {
+      const bridge = {
+        ...fakeBridge(),
+        permissionPolicy: 'local-only' as const,
+      } as unknown as AcpSessionBridge;
+      const baseRuntime = makeWorkspaceRuntimeForTest({
+        workspaceId: 'primary-id',
+        workspaceCwd: WS_BOUND,
+        primary: true,
+        bridge,
+      });
+      const runtime = {
+        ...baseRuntime,
+        env: { ...baseRuntime.env, effectiveEnv: {} },
+      } as WorkspaceRuntime;
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        workspaceRegistry: createWorkspaceRegistry([runtime]),
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+      const capabilities = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(capabilities.body.workspaces[0]).toMatchObject({
+        id: 'primary-id',
+        localCodex: true,
+      });
+      expect(capabilities.body.workspaces[0].codexDiagnostics).toBeUndefined();
+      runtime.trusted = false;
+      const untrusted = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(untrusted.body.workspaces[0]).not.toHaveProperty('localCodex');
+    });
+
+    it('does not advertise local Codex when a loopback admission guard is active', async () => {
+      const localCodexScenario = async (
+        opts: Record<string, unknown> = {},
+        deps: Record<string, unknown> = {},
+      ) => {
+        const bridge = {
+          ...fakeBridge(),
+          permissionPolicy: 'local-only' as const,
+        } as unknown as AcpSessionBridge;
+        const baseRuntime = makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        });
+        const runtime = {
+          ...baseRuntime,
+          env: { ...baseRuntime.env, effectiveEnv: {} },
+        } as WorkspaceRuntime;
+        const app = createServeApp(
+          { ...baseOpts, ...opts } as unknown as Parameters<
+            typeof createServeApp
+          >[0],
+          undefined,
+          {
+            bridge,
+            workspaceRegistry: createWorkspaceRegistry([runtime]),
+            createWorkspaceRuntime: vi.fn(),
+            workspaceRegistrationStore:
+              {} as unknown as WorkspaceRegistrationStore,
+            daemonEnv: {},
+            ...deps,
+          } as unknown as Parameters<typeof createServeApp>[2],
+        );
+        const req = request(app)
+          .get('/capabilities')
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        const response = await (opts['token']
+          ? req.set('Authorization', `Bearer ${String(opts['token'])}`)
+          : req);
+        return {
+          app,
+          workspace: response.body.workspaces[0] as Record<string, unknown>,
+        };
+      };
+      expect((await localCodexScenario()).workspace).toMatchObject({
+        localCodex: true,
+      });
+      const exclusions: Array<
+        [Record<string, unknown>, Record<string, unknown>]
+      > = [
+        [{ experimentalPairedEngines: true }, {}],
+        [
+          {
+            externalToolGuard: {
+              mode: 'required',
+              endpoint: 'http://127.0.0.1:9',
+              token: 'guard',
+            },
+          },
+          {},
+        ],
+        [
+          {
+            profile: 'hosted-harness',
+            token: 'hosted-secret',
+            serveWebShell: false,
+            hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+          },
+          {},
+        ],
+        [{ hostname: '0.0.0.0' }, {}],
+        [
+          {},
+          { executionSandbox: { filesystem: 'read-only', network: 'closed' } },
+        ],
+      ];
+      for (const [opts, deps] of exclusions) {
+        const { app, workspace } = await localCodexScenario(opts, deps);
+        expect(workspace).not.toHaveProperty('localCodex');
+        if (opts['externalToolGuard'] || opts['experimentalPairedEngines']) {
+          await request(app)
+            .post(
+              '/workspaces/primary-id/agent/sessions/0f8fad5b-d9cb-469f-a165-70867728950e/codex',
+            )
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({})
+            .expect(404);
+        }
+      }
     });
 
     it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {

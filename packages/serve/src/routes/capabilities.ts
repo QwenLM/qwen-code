@@ -55,6 +55,10 @@ interface RegisterCapabilitiesRoutesDeps {
     req: import('express').Request,
     runtime: WorkspaceRuntime,
   ) => boolean;
+  localCodex?: (
+    req: import('express').Request,
+    runtime: WorkspaceRuntime,
+  ) => boolean;
   maxSessionsPerWorkspace: ServeOptions['maxSessions'];
   maxRegisteredWorkspaces: number;
   maxChannelControlWorkspaces?: number;
@@ -178,6 +182,7 @@ export function registerCapabilitiesRoutes(
         generatedUiAvailable,
         codexDiagnostics:
           activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
+        localCodex: activeRuntime && deps.localCodex?.(req, activeRuntime),
         workspaceGeneration,
         scopedFiles: Boolean(
           trusted &&
@@ -240,6 +245,7 @@ export function registerCapabilitiesRoutes(
         snapshot.active,
         snapshot.generatedUiAvailable,
         snapshot.codexDiagnostics,
+        snapshot.localCodex,
         snapshot.workspaceGeneration ?? null,
         snapshot.scopedFiles,
         snapshot.crossWorkspaceSessionReferences,
@@ -343,6 +349,7 @@ export function registerCapabilitiesRoutes(
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
           ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
+          ...(snapshot.localCodex ? { localCodex: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),

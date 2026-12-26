@@ -6,6 +6,7 @@
 
 import express from 'express';
 import request from 'supertest';
+import { listenForRouteTest } from './loopback.test-helper.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   WorkspaceRegistry,
@@ -98,7 +99,7 @@ beforeEach(() => {
   ensure.mockResolvedValue([]);
 });
 
-function setup(
+async function setup(
   initiallyEnabled = true,
   trusted = true,
   limiters: {
@@ -125,8 +126,9 @@ function setup(
     () => enabled,
     limiters.hostRateLimiter,
   );
+  const server = await listenForRouteTest(app);
   const post = (route: string, input: unknown, hostId = 'host') =>
-    request(app)
+    request(server)
       .post(`/agent-hosts/workspace/${hostId}/${route}`)
       .set('Authorization', `AgentHost ${SECRET}`)
       .send(input as object);
@@ -143,7 +145,7 @@ function setup(
     result: (input: Record<string, unknown>) => post('result', input),
     decisions: (input: Record<string, unknown>) => post('decisions', input),
     post,
-    app,
+    app: server,
   };
 }
 
@@ -177,7 +179,8 @@ describe('enrollment', () => {
   ])('passes on %s', async (_label, extra) => {
     enroll.mockResolvedValue({ host: { id: 'host' }, secret: 'p'.repeat(43) });
 
-    const response = await request(setup().app)
+    const { app } = await setup();
+    const response = await request(app)
       .post('/agent-hosts/enroll')
       .send({ ...ENROLLMENT, ...extra });
 
@@ -224,7 +227,8 @@ describe('enrollment', () => {
   ])('says so for %s', async (_label, failure, status, error) => {
     enroll.mockRejectedValue(failure);
 
-    const response = await request(setup().app)
+    const { app } = await setup();
+    const response = await request(app)
       .post('/agent-hosts/enroll')
       .send({ ...ENROLLMENT, secret: 'p'.repeat(43) });
 
@@ -233,7 +237,8 @@ describe('enrollment', () => {
   });
 
   it('refuses a secret that is not a string before reaching the store', async () => {
-    const response = await request(setup().app)
+    const { app } = await setup();
+    const response = await request(app)
       .post('/agent-hosts/enroll')
       .send({ ...ENROLLMENT, secret: 42 });
 
@@ -251,7 +256,8 @@ describe('enrollment', () => {
       );
       enroll.mockRejectedValue(failure);
 
-      const response = await request(setup().app)
+      const { app } = await setup();
+      const response = await request(app)
         .post('/agent-hosts/enroll')
         .send({ ...ENROLLMENT, secret: 'p'.repeat(43) });
 
@@ -280,7 +286,8 @@ it('stores the probe, renews the listed leases and returns decisions on heartbea
   };
   orchestrator.decisionsForHost.mockReturnValue([decision]);
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen', 'claude'],
@@ -319,7 +326,8 @@ it('reports every lease lost when the workspace has no orchestrator', async () =
   heartbeat.mockResolvedValue(V2_HOST);
   getOrchestrator.mockReturnValue(undefined);
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen'],
@@ -341,7 +349,8 @@ it('announces auto-created agents on the workspace event stream', async () => {
     (frame) => frames.push(frame),
   );
   try {
-    await setup().beat({
+    const { beat } = await setup();
+    await beat({
       workspaceCwd: '/remote',
       protocol: 2,
       providers: ['qwen'],
@@ -355,7 +364,8 @@ it('announces auto-created agents on the workspace event stream', async () => {
 it('refuses a v1 Host heartbeat with an upgrade notice and never records it', async () => {
   heartbeat.mockResolvedValue({ ...V2_HOST, protocol: undefined });
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     providers: ['Qwen Code ACP'],
   });
@@ -369,7 +379,8 @@ it('refuses a v1 Host heartbeat with an upgrade notice and never records it', as
 });
 
 it('rejects a malformed program probe', async () => {
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen'],
@@ -381,7 +392,8 @@ it('rejects a malformed program probe', async () => {
 });
 
 it('does not expose host work for a collaboration-disabled workspace', async () => {
-  const response = await setup(false).poll();
+  const { poll } = await setup(false);
+  const response = await poll();
 
   expect(response.status).toBe(404);
   // Byte-identical to the unknown-workspace answer, so a caller cannot tell
@@ -394,7 +406,8 @@ it('hands a v2 assignment only to a v2 Host, for the programs it offers', async 
   const assignment = { protocol: 2, ...LEASE, program: 'claude' };
   orchestrator.pickupForHost.mockResolvedValue(assignment);
 
-  const response = await setup().poll();
+  const { poll } = await setup();
+  const response = await poll();
 
   expect(response.status).toBe(200);
   expect(response.body).toEqual({ assignment });
@@ -412,7 +425,8 @@ it('never hands work to a v1 Host', async () => {
     providers: ['Qwen Code ACP'],
   });
 
-  const response = await setup().poll(0);
+  const { poll } = await setup();
+  const response = await poll(0);
 
   expect(response.status).toBe(204);
   expect(orchestrator.pickupForHost).not.toHaveBeenCalled();
@@ -424,9 +438,8 @@ it('wakes an idle pickup poll when a run is queued', async () => {
     .mockResolvedValueOnce(undefined)
     .mockResolvedValue({ protocol: 2, ...LEASE, program: 'qwen' });
   // supertest only sends once awaited; start it now.
-  const response = setup()
-    .poll(20_000)
-    .then((answer) => answer);
+  const { poll } = await setup();
+  const response = poll(20_000).then((answer) => answer);
   await vi.waitFor(() =>
     expect(orchestrator.pickupForHost).toHaveBeenCalledTimes(2),
   );
@@ -449,7 +462,7 @@ it('wakes an idle pickup poll when a run is queued', async () => {
 });
 
 it('stops polling when collaboration is disabled', async () => {
-  const { poll, disable } = setup();
+  const { poll, disable } = await setup();
   orchestrator.pickupForHost.mockResolvedValue(undefined);
   const response = poll().then((answer) => answer);
   await vi.waitFor(() =>
@@ -461,7 +474,7 @@ it('stops polling when collaboration is disabled', async () => {
 });
 
 it('stops an open pickup poll when the Host credential is revoked', async () => {
-  const { poll } = setup();
+  const { poll } = await setup();
   orchestrator.pickupForHost.mockResolvedValue(undefined);
   const response = poll().then((answer) => answer);
   await vi.waitFor(() =>
@@ -479,7 +492,8 @@ it('answers a failing pickup scan as retryable 503 without detail', async () => 
     new Error('/private/coordinator/path is broken'),
   );
 
-  const response = await setup().poll(0);
+  const { poll } = await setup();
+  const response = await poll(0);
 
   expect(response.status).toBe(503);
   expect(JSON.stringify(response.body)).not.toContain('/private');
@@ -513,7 +527,8 @@ it('folds a valid event batch and returns pending decisions', async () => {
     ],
   };
 
-  const response = await setup().events(batch);
+  const { events } = await setup();
+  const response = await events(batch);
 
   expect(response.status).toBe(200);
   expect(response.body).toEqual({
@@ -530,14 +545,16 @@ it('answers a stale lease on events with 409', async () => {
     reason: 'lease_mismatch',
   });
 
-  const response = await setup().events({ ...LEASE, sequence: 2, events: [] });
+  const { events } = await setup();
+  const response = await events({ ...LEASE, sequence: 2, events: [] });
 
   expect(response.status).toBe(409);
   expect(response.body).toEqual({ error: 'lease_mismatch' });
 });
 
 it('refuses a batch carrying an unknown event', async () => {
-  const response = await setup().events({
+  const { events } = await setup();
+  const response = await events({
     ...LEASE,
     sequence: 1,
     events: [{ type: 'shell', command: 'rm -rf /' }],
@@ -559,14 +576,15 @@ it('completes a turn with the native session id', async () => {
     },
   };
 
-  const response = await setup().result(input);
+  const { result } = await setup();
+  const response = await result(input);
 
   expect(response.status).toBe(200);
   expect(orchestrator.completeHostTurn).toHaveBeenCalledWith('host', input);
 });
 
 it('answers a stale result with 409 and a failing one with 503', async () => {
-  const { result } = setup();
+  const { result } = await setup();
   const input = {
     ...LEASE,
     result: { status: 'failed', outputText: '', error: 'boom' },
@@ -586,7 +604,7 @@ it('answers a stale result with 409 and a failing one with 503', async () => {
 });
 
 it('refuses untrusted workspaces on every transport route', async () => {
-  const app = setup(true, false);
+  const app = await setup(true, false);
   const responses = await Promise.all([
     app.poll(0),
     app.beat({ workspaceCwd: '/remote', protocol: 2, providers: ['qwen'] }),
@@ -608,7 +626,8 @@ it('directs a valid replacement token to enrollment instead of consuming it as a
     new Error('Agent Host replacement requires enrollment.'),
   );
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen'],
@@ -713,7 +732,8 @@ it('reports a cancelled run in the heartbeat leases', async () => {
     .mockReturnValueOnce({ ok: true, cancelled: true } as never)
     .mockReturnValueOnce({ ok: true });
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen'],
@@ -732,7 +752,7 @@ it('reports a cancelled run in the heartbeat leases', async () => {
 });
 
 it('answers events and results of a cancelled run with 409 cancelled', async () => {
-  const app = setup();
+  const app = await setup();
   orchestrator.acceptHostEvents.mockReturnValue({
     ok: false,
     reason: 'cancelled',
@@ -761,7 +781,8 @@ it('gives a claimed turn back when the Host hung up before it was written', asyn
     return assignment;
   });
 
-  await expect(setup().poll(1_000).timeout(100)).rejects.toThrow();
+  const { poll } = await setup();
+  await expect(poll(1_000).timeout(100)).rejects.toThrow();
 
   await vi.waitFor(() =>
     expect(orchestrator.releaseHostAssignment).toHaveBeenCalledWith('host', {
@@ -780,7 +801,8 @@ it('does not release a turn the Host received', async () => {
     program: 'claude',
   });
 
-  expect((await setup().poll()).status).toBe(200);
+  const { poll } = await setup();
+  expect((await poll()).status).toBe(200);
   expect(orchestrator.releaseHostAssignment).not.toHaveBeenCalled();
 });
 
@@ -793,7 +815,8 @@ it('answers a decisions poll with unused decisions for awaited requests only', a
   const other = { ...P1, runId: 'run-9', optionId: 'allow' };
   orchestrator.decisionsForHost.mockReturnValue([used, fresh, other]);
 
-  const response = await setup().decisions({
+  const { decisions } = await setup();
+  const response = await decisions({
     waitMs: 1_000,
     awaiting: [
       { ...P1, seen: ['id:d1'] },
@@ -811,7 +834,8 @@ it('takes a second answer for a re-armed request', async () => {
     { ...P1, optionId: 'allow', decisionId: 'd2' },
   ]);
 
-  const response = await setup().decisions({
+  const { decisions } = await setup();
+  const response = await decisions({
     waitMs: 0,
     awaiting: [{ ...P1, seen: ['id:d1'] }],
   });
@@ -821,12 +845,11 @@ it('takes a second answer for a re-armed request', async () => {
 
 it('wakes a decisions poll when this Host gets a decision', async () => {
   orchestrator.decisionsForHost.mockReturnValue([]);
-  const response = setup()
-    .decisions({
-      waitMs: 20_000,
-      awaiting: [{ ...P1, seen: [] }],
-    })
-    .then((answer) => answer);
+  const { decisions } = await setup();
+  const response = decisions({
+    waitMs: 20_000,
+    awaiting: [{ ...P1, seen: [] }],
+  }).then((answer) => answer);
   await vi.waitFor(() =>
     expect(orchestrator.decisionsForHost).toHaveBeenCalled(),
   );
@@ -850,7 +873,7 @@ it('wakes a decisions poll when this Host gets a decision', async () => {
 });
 
 it('answers an empty decisions poll at its deadline and refuses a malformed one', async () => {
-  const app = setup();
+  const app = await setup();
   const empty = await app.decisions({
     waitMs: 0,
     awaiting: [{ ...P1, seen: [] }],
@@ -870,7 +893,7 @@ it('throttles Host traffic per authenticated Host, not by the general read tier'
   orchestrator.acceptHostEvents.mockReturnValue({ ok: true });
   const general = limiter(1);
   const perHost = limiter(3);
-  const app = setup(true, true, {
+  const app = await setup(true, true, {
     rateLimiter: general,
     hostRateLimiter: perHost,
   });
@@ -893,7 +916,7 @@ it('throttles Host traffic per authenticated Host, not by the general read tier'
 it('throttles failed Host authentication per source', async () => {
   authenticate.mockResolvedValue(undefined);
   const general = limiter(1);
-  const app = setup(true, true, { rateLimiter: general });
+  const app = await setup(true, true, { rateLimiter: general });
   try {
     const first = await app.events({ ...LEASE, sequence: 1, events: [] });
     expect(first.status).toBe(401);
@@ -907,7 +930,7 @@ it('throttles failed Host authentication per source', async () => {
 
 it('throttles refusals before authentication per source', async () => {
   const general = limiter(1);
-  const app = setup(true, true, { rateLimiter: general });
+  const app = await setup(true, true, { rateLimiter: general });
   try {
     // Malformed: no credential, no workspaceCwd.
     const first = await request(app.app)
@@ -930,7 +953,7 @@ it('throttles refusals before authentication per source', async () => {
 
 it('answers an unknown workspace with 404 while the source has budget', async () => {
   const general = limiter(5);
-  const app = setup(true, true, { rateLimiter: general });
+  const app = await setup(true, true, { rateLimiter: general });
   try {
     const response = await request(app.app)
       .post('/agent-hosts/elsewhere/host/events')

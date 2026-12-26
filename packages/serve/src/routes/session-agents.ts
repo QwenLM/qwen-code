@@ -7,10 +7,12 @@
 /**
  * HTTP surface of session multi-agent collaboration (agents answering
  * @-mentions inside an ordinary chat session). Mounted next to
- * `registerWorkspaceAgentRoutes` under the same prefix, opt-in and gates:
- * bearer auth (global), trusted workspace, per-workspace
- * `experimental.agentCollaboration` (404 `agent_collaboration_disabled`),
- * and strict `mutate` on every POST.
+ * `registerWorkspaceAgentRoutes` under the same prefix. Global auth, trusted
+ * workspace and strict `mutate` on every POST. Workspace roles require
+ * `experimental.agentCollaboration`; the local built-in only exposes its
+ * own turns on a live session.
+ *
+ *   GET/POST /workspaces/:workspace/agent/sessions/:sessionId/codex
  *
  *   GET  /workspaces/:workspace/agent/sessions/:sessionId/runs
  *   GET  /workspaces/:workspace/agent/session-events?sessionId=
@@ -29,7 +31,15 @@
 
 import express from 'express';
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
+import { realpathSync } from 'node:fs';
+import {
+  isWorktreePathInManagedRoots,
+  readRuntimeWorktreeRoot,
+  resolveRuntimeWorktreeRootSetting,
+} from '../server/worktree-root.js';
+import { BUILTIN_CODEX } from '../session-agents/builtin-codex.js';
+import { readWorkspaceAgents } from '@qwen-code/qwen-code-core/agents/workspace-agents/store.js';
+import { readSquads } from '@qwen-code/qwen-code-core/agents/session-agents/squad-store.js';
 import type { SessionAgentEventFrame } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import {
   isTerminalSessionAgentRunStatus,
@@ -46,7 +56,20 @@ import {
 } from '../session-agents/orchestrator.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
 import { AGENT_SESSION_SOURCE_TYPE } from '../support/runtime/agent-session-source.js';
-import { detectFromLoopback } from '../server/request-helpers.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import {
+  detectFromLoopback,
+  isLocalDesktopRequest,
+} from '../server/request-helpers.js';
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
+import {
+  localCodex,
+  probeLocalCodex,
+} from '../session-agents/codex-diagnostics.js';
+import { createCodexAppServerAdapter } from '../session-agents/adapters/codex-app-server.js';
+import { getAdapter } from '../session-agents/adapters/index.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -82,6 +105,8 @@ export function ensureSessionAgentOrchestratorForRuntime(
 export interface RegisterSessionAgentRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
+  allowLocalCodex?: boolean;
+  trustedLoopbackMode?: boolean;
   /** Same per-workspace opt-in check `registerWorkspaceAgentRoutes` uses. */
   isAgentCollaborationEnabledFor: (workspaceCwd: string) => boolean;
   /** `experimental.agentChainLimit` for a workspace; absent means unlimited. */
@@ -128,6 +153,39 @@ export function sessionSendPath(
 const TEARDOWN_CHECK_MS = 5_000;
 const SSE_HEARTBEAT_MS = 20_000;
 
+function isLocalCodexRequest(
+  req: Request,
+  allowLocalCodex: boolean,
+  trustedLoopbackMode: boolean,
+): boolean {
+  return (
+    allowLocalCodex &&
+    (isLocalDesktopRequest(req) ||
+      (trustedLoopbackMode &&
+        detectFromLoopback(req) &&
+        listenerIdentityOf(req).kind === 'primary'))
+  );
+}
+
+export function canRunLocalCodex(
+  req: Request,
+  runtime: WorkspaceRuntime,
+  allowLocalCodex: boolean,
+  trustedLoopbackMode: boolean,
+): boolean {
+  const env = runtime.env.effectiveEnv;
+  return (
+    isLocalCodexRequest(req, allowLocalCodex, trustedLoopbackMode) &&
+    runtime.trusted &&
+    !runtime.generationGuard?.closed &&
+    !runtime.env.envFileReadFailed &&
+    Boolean(env) &&
+    !isSafeModeEnv() &&
+    !isTruthy(env?.['QWEN_CODE_SAFE_MODE']) &&
+    !process.argv.some((arg) => /^--safe(?:-m|M)ode(?:=true)?$/.test(arg))
+  );
+}
+
 export function registerSessionAgentRoutes(
   app: Application,
   deps: RegisterSessionAgentRoutesDeps,
@@ -137,14 +195,88 @@ export function registerSessionAgentRoutes(
   const owners = new Map<
     string,
     {
+      collaboration: boolean;
       bridge: WorkspaceRuntime['bridge'];
       generationGuard: WorkspaceRuntime['generationGuard'];
     }
   >();
 
+  const local = (req: Request) =>
+    isLocalCodexRequest(
+      req,
+      Boolean(deps.allowLocalCodex),
+      Boolean(deps.trustedLoopbackMode),
+    );
+  const codexCwd = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    requireProjectRoot = true,
+  ) => {
+    const owner = deps.workspaceRegistry.resolveLiveSessionOwner(sessionId);
+    const env = runtime.env.effectiveEnv;
+    if (
+      !deps.allowLocalCodex ||
+      owner.kind !== 'found' ||
+      owner.runtime !== runtime ||
+      !runtime.trusted ||
+      runtime.generationGuard?.closed ||
+      runtime.env.envFileReadFailed ||
+      !env ||
+      isSafeModeEnv() ||
+      isTruthy(env['QWEN_CODE_SAFE_MODE']) ||
+      process.argv.some((arg) => /^--safe(?:-m|M)ode(?:=true)?$/.test(arg))
+    ) {
+      throw new SessionAgentError(
+        403,
+        'codex_not_allowed',
+        'Codex requires a trusted live local session.',
+      );
+    }
+    const cwd = runtime.bridge.getSessionCurrentCwd(sessionId);
+    const session = runtime.bridge.getSessionSummary(sessionId);
+    const cwdChanged = () =>
+      new SessionAgentError(
+        409,
+        'codex_cwd_changed',
+        'Codex requires the session project root.',
+      );
+    if (
+      session.sourceType === AGENT_SESSION_SOURCE_TYPE ||
+      session.workspaceCwd !== runtime.workspaceCwd
+    ) {
+      throw cwdChanged();
+    }
+    if (requireProjectRoot) {
+      if (
+        session.isArchived ||
+        cwd !== (session.worktree?.path ?? runtime.workspaceCwd)
+      ) {
+        throw cwdChanged();
+      }
+      if (session.worktree) {
+        let resolvedCwd: string;
+        try {
+          resolvedCwd = realpathSync(cwd);
+        } catch {
+          throw cwdChanged();
+        }
+        if (
+          !isWorktreePathInManagedRoots(
+            resolvedCwd,
+            [runtime.workspaceCwd],
+            readRuntimeWorktreeRoot(runtime),
+          )
+        ) {
+          throw cwdChanged();
+        }
+      }
+    }
+    return cwd;
+  };
   const runtimeFor = (
     req: Request,
     res: Response,
+    scope: 'collaboration' | 'codex' | 'runs' = 'runs',
   ): WorkspaceRuntime | undefined => {
     const runtime = resolveWorkspaceRuntimeFromParam(
       deps.workspaceRegistry,
@@ -153,7 +285,29 @@ export function registerSessionAgentRoutes(
     );
     if (!runtime) return undefined;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return undefined;
-    if (!deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd)) {
+    const collaboration = deps.isAgentCollaborationEnabledFor(
+      runtime.workspaceCwd,
+    );
+    const codex =
+      scope === 'codex' ||
+      (scope === 'runs' &&
+        (!collaboration || req.params['runId']?.startsWith('sr_codex_')));
+    if (codex && local(req)) {
+      const id = req.params['sessionId'] ?? req.query['sessionId'];
+      if (
+        !isValidSessionAgentsSessionId(id) ||
+        (req.params['runId'] && !req.params['runId'].startsWith('sr_codex_'))
+      ) {
+        res.status(404).json({ error: 'run_not_found' });
+        return undefined;
+      }
+      try {
+        codexCwd(runtime, id, scope === 'codex');
+      } catch (error) {
+        fail(res, error);
+        return undefined;
+      }
+    } else if (codex || !collaboration) {
       res.status(404).json({ error: 'agent_collaboration_disabled' });
       return undefined;
     }
@@ -169,9 +323,30 @@ export function registerSessionAgentRoutes(
   ): SessionAgentOrchestrator => {
     const workspaceCwd = runtime.workspaceCwd;
     const workspaceId = runtime.workspaceId;
+    startTeardown();
+    const collaboration = deps.isAgentCollaborationEnabledFor(workspaceCwd);
     const orchestrator = ensureSessionAgentOrchestrator({
+      readAgents: async (cwd) =>
+        deps.isAgentCollaborationEnabledFor(cwd)
+          ? readWorkspaceAgents(cwd)
+          : [],
+      readSquads: async (cwd) =>
+        deps.isAgentCollaborationEnabledFor(cwd) ? readSquads(cwd) : [],
+      collaborationEnabled: () =>
+        deps.isAgentCollaborationEnabledFor(workspaceCwd),
       workspaceCwd,
       bridge: runtime.bridge,
+      codexCwd: (id) => codexCwd(runtime, id),
+      getAdapter(program, context) {
+        if (context.agentId !== BUILTIN_CODEX.id)
+          return getAdapter(program, context);
+        const localProgram = localCodex(
+          workspaceCwd,
+          runtime.env.effectiveEnv!,
+        );
+        if (!localProgram) throw new Error('Local Codex CLI is unavailable.');
+        return createCodexAppServerAdapter(localProgram);
+      },
       getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
       chainLimit: () => deps.agentChainLimitFor?.(workspaceCwd) ?? 0,
       ...(deps.agentTokenBudgetFor
@@ -198,6 +373,8 @@ export function registerSessionAgentRoutes(
       },
     });
     owners.set(workspaceCwd, {
+      collaboration:
+        collaboration || owners.get(workspaceCwd)?.collaboration === true,
       bridge: runtime.bridge,
       generationGuard: runtime.generationGuard,
     });
@@ -220,6 +397,7 @@ export function registerSessionAgentRoutes(
 
   const fail = (res: Response, error: unknown) => {
     if (error instanceof SessionAgentError) {
+      if (error.status === 503) res.set('Retry-After', '11');
       res.status(error.status).json({
         error: error.code,
         message: error.message,
@@ -235,7 +413,12 @@ export function registerSessionAgentRoutes(
         .json({ error: 'workspace_busy' });
       return;
     }
-    res.status(500).json({ error: message });
+    if (deps.daemonLog) {
+      deps.daemonLog.warn('Session agent request failed', { error: message });
+    } else {
+      writeStderrLine(`qwen serve: session agent request failed: ${message}`);
+    }
+    res.status(500).json({ error: 'Session agents request failed.' });
   };
 
   /**
@@ -268,7 +451,8 @@ export function registerSessionAgentRoutes(
         if (
           runtime.trusted &&
           !runtime.generationGuard?.closed &&
-          deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd)
+          (deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd) ||
+            deps.allowLocalCodex === true)
         ) {
           orchestratorFor(runtime);
         }
@@ -292,7 +476,22 @@ export function registerSessionAgentRoutes(
           runtime.generationGuard !== owner.generationGuard
         ) {
           reason = 'runtime_replaced';
-        } else if (!deps.isAgentCollaborationEnabledFor(workspaceCwd)) {
+        } else if (deps.isAgentCollaborationEnabledFor(workspaceCwd)) {
+          const orchestrator = getSessionAgentOrchestrator(workspaceCwd);
+          if (!owner.collaboration || orchestrator?.hasPausedWakes?.()) {
+            void orchestrator?.ready().catch(() => {});
+          }
+          owner.collaboration = true;
+        } else if (owner.collaboration) {
+          const orchestrator = getSessionAgentOrchestrator(workspaceCwd);
+          if (orchestrator?.hasLiveBuiltinRuns?.()) {
+            owner.collaboration = false;
+            void Promise.resolve(orchestrator.stopCollaborationRuns())
+              .catch(() => {})
+              .then(() => closeAgentSessions(runtime))
+              .catch(() => {});
+            continue;
+          }
           reason = 'collaboration_disabled';
         }
       } catch {
@@ -308,14 +507,18 @@ export function registerSessionAgentRoutes(
         .catch(() => {});
     }
   };
-  const teardownTimer = setInterval(teardownCheck, TEARDOWN_CHECK_MS);
-  teardownTimer.unref?.();
-  teardownCheck();
-  app.locals['stopSessionAgentOrchestrators'] = () => {
-    clearInterval(teardownTimer);
-    owners.clear();
-    void disposeAllSessionAgentOrchestrators().catch(() => {});
+  const startTeardown = () => {
+    if (app.locals['stopSessionAgentOrchestrators']) return;
+    const teardownTimer = setInterval(teardownCheck, TEARDOWN_CHECK_MS);
+    teardownTimer.unref?.();
+    app.locals['stopSessionAgentOrchestrators'] = () => {
+      clearInterval(teardownTimer);
+      owners.clear();
+      void disposeAllSessionAgentOrchestrators().catch(() => {});
+    };
   };
+  startTeardown();
+  teardownCheck();
 
   app.get(
     `${prefix}/sessions/:sessionId/runs`,
@@ -328,7 +531,13 @@ export function registerSessionAgentRoutes(
       const orchestrator = getSessionAgentOrchestrator(runtime.workspaceCwd);
       try {
         res.json({
-          frames: orchestrator ? await orchestrator.snapshot(sessionId) : [],
+          frames: orchestrator
+            ? (await orchestrator.snapshot(sessionId)).filter((frame) =>
+                frame.author?.agentId === BUILTIN_CODEX.id
+                  ? local(req)
+                  : deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd),
+              )
+            : [],
           authoritative: orchestrator !== undefined,
         });
       } catch (error) {
@@ -385,6 +594,15 @@ export function registerSessionAgentRoutes(
       congested = false;
     });
     const send = (frame: SessionAgentEventFrame) => {
+      const codexFrame =
+        frame.type === 'run' && frame.author?.agentId === BUILTIN_CODEX.id;
+      if (
+        codexFrame
+          ? !local(req)
+          : !deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd)
+      ) {
+        return;
+      }
       if (runtime.generationGuard?.closed) {
         stop(true);
         return;
@@ -424,23 +642,61 @@ export function registerSessionAgentRoutes(
     }
   });
 
+  const requireCodexAvailable = async (
+    runtime: WorkspaceRuntime,
+    res: Response,
+  ): Promise<boolean> => {
+    const program = localCodex(runtime.workspaceCwd, runtime.env.effectiveEnv!);
+    if (
+      !program ||
+      !(await probeLocalCodex(runtime.workspaceCwd, program)).available
+    ) {
+      res.status(409).json({
+        error: 'codex_unavailable',
+        message: 'Install or update the local Codex CLI.',
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const codexPath = `${prefix}/sessions/:sessionId/codex`;
+  app.get(codexPath, async (req: Request, res: Response) => {
+    const runtime = runtimeFor(req, res, 'codex');
+    if (!runtime) return;
+    try {
+      const program = localCodex(
+        runtime.workspaceCwd,
+        runtime.env.effectiveEnv!,
+      );
+      res.set('Cache-Control', 'no-store').json({ available: !!program });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
   app.post(
-    `${prefix}/sessions/:sessionId/mentions`,
+    [`${prefix}/sessions/:sessionId/mentions`, codexPath],
     deps.mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      const runtime = runtimeFor(req, res);
+      const builtin = /\/codex\/?$/i.test(req.path);
+      const runtime = runtimeFor(req, res, builtin ? 'codex' : 'collaboration');
       if (!runtime) return;
       const sessionId = sessionIdParam(req, res);
       if (!sessionId) return;
-      const orchestrator = orchestratorFor(runtime);
       const body = (req.body ?? {}) as {
         text?: unknown;
         clientMessageId?: unknown;
+        codexOffset?: unknown;
       };
       try {
         // TODO(multi-agent): attachments on an @-mention are refused for now
         // (session-multi-agent design §8-6); the body carries text only.
-        const result = await orchestrator.mention(sessionId, {
+        if (builtin && !(await requireCodexAvailable(runtime, res))) return;
+        if (builtin) codexCwd(runtime, sessionId);
+        const result = await orchestratorFor(runtime).mention(sessionId, {
+          ...(builtin
+            ? { builtinCodex: true as const, codexOffset: body.codexOffset }
+            : {}),
           text: body.text,
           clientMessageId: body.clientMessageId,
         });
@@ -489,12 +745,16 @@ export function registerSessionAgentRoutes(
       if (!runtime) return;
       const sessionId = sessionIdParam(req, res);
       if (!sessionId) return;
-      const orchestrator = orchestratorFor(runtime);
+      const runId = req.params['runId'] ?? '';
       try {
-        const run = await orchestrator.retry(
-          sessionId,
-          req.params['runId'] ?? '',
-        );
+        if (
+          runId.startsWith('sr_codex_') &&
+          !(await requireCodexAvailable(runtime, res))
+        ) {
+          return;
+        }
+        const orchestrator = orchestratorFor(runtime);
+        const run = await orchestrator.retry(sessionId, runId);
         res.status(202).json(run);
       } catch (error) {
         fail(res, error);
@@ -513,7 +773,14 @@ export function registerSessionAgentRoutes(
       const orchestrator = getSessionAgentOrchestrator(runtime.workspaceCwd);
       try {
         const runIds = orchestrator
-          ? await orchestrator.stopAll(sessionId)
+          ? await orchestrator.stopAll(
+              sessionId,
+              deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd)
+                ? local(req)
+                  ? 'all'
+                  : 'roster'
+                : 'codex',
+            )
           : [];
         res.json({ stopped: runIds });
       } catch (error) {
@@ -658,9 +925,12 @@ export function registerSessionAgentSendRoute(
           });
           return;
         }
-        res.status(500).json({
-          error: error instanceof Error ? error.message : String(error),
-        });
+        writeStderrLine(
+          `qwen serve: session agent send failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        res.status(500).json({ error: 'Session agents request failed.' });
       }
     },
   );

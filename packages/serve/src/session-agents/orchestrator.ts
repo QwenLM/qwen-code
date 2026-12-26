@@ -54,6 +54,12 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
+  BUILTIN_CODEX,
+  codexPrompt as parseCodexPrompt,
+  originalCodexPrompt,
+  runBuiltinCodex,
+} from './builtin-codex.js';
+import {
   isAgentAddressable,
   maxConcurrentRunsFor,
   readWorkspaceAgents,
@@ -220,6 +226,13 @@ export const RECORD_WATCH_MAX_MS = PENDING_POST_TTL_MS;
  * this only catches a record that landed before the run's state was saved.
  */
 export const RECORD_RECOVERY_WATCH_MAX_MS = 30_000;
+/** Incomplete recovery passes allowed before ready() backs off. */
+const COLLABORATION_RECOVERY_RAPID_ATTEMPTS = 1;
+/** First backoff after the rapid recovery attempts are exhausted. */
+const COLLABORATION_RECOVERY_RETRY_INITIAL_MS = 1_000;
+const COLLABORATION_RECOVERY_RETRY_MAX_MS = 30_000;
+/** Automatic retry timers scheduled before relying on ready()/teardown. */
+const COLLABORATION_RECOVERY_TIMER_ATTEMPTS = 5;
 /** Terminal runs the snapshot still reports (record pending, or retryable). */
 const MAX_SETTLED_RUNS = 200;
 /** How long a Host is told "cancelled" for a run stopped while it ran it. */
@@ -281,6 +294,13 @@ export interface SessionAgentLiveRunSummary {
   hostId?: string;
 }
 
+interface SessionAgentMentionInput {
+  text: unknown;
+  clientMessageId: unknown;
+  builtinCodex?: true;
+  codexOffset?: unknown;
+}
+
 export interface SessionAgentMentionResult {
   /** uuid of the `agent_mention` record; empty while it is deferred. */
   recordId: string;
@@ -313,9 +333,12 @@ export interface SessionAgentOrchestratorOptions {
   tokenBudget?: () => number;
   /** Configured `worktree.root` setting (or fail-closed sentinel) for this workspace. */
   getWorktreeRoot?: () => string | undefined;
+  codexCwd?: (sessionId: string) => string;
   /** Test seams. */
   readAgents?: (workspaceCwd: string) => Promise<WorkspaceAgent[]>;
   readSquads?: (workspaceCwd: string) => Promise<SessionSquad[]>;
+  /** Whether named collaboration is enabled for this workspace. */
+  collaborationEnabled?: () => boolean;
   loadRecords?: (
     sessionId: string,
   ) => Promise<readonly ConversationRecordLike[]>;
@@ -363,6 +386,8 @@ interface PendingPermission {
 }
 
 interface LiveRun {
+  codexPrompt?: string;
+  suppressFollowUps?: boolean;
   sessionId: string;
   run: SessionAgentRun;
   author: SessionAgentAuthor;
@@ -372,7 +397,7 @@ interface LiveRun {
   steps: Map<string, SessionAgentStep>;
   controller?: AbortController;
   /** `shutdown`: the orchestrator is stopping (see dispose). */
-  abortReason?: 'cancelled' | 'stalled' | 'shutdown';
+  abortReason?: 'cancelled' | 'stalled' | 'shutdown' | 'collaboration_disabled';
   pendingPermissions: Map<string, PendingPermission>;
   voterContexts: Map<string, BridgeClientRequestContext>;
   /** Newest chat record the run's prompt included (the next read cursor). */
@@ -435,6 +460,8 @@ interface PendingWake {
   /** As read when the member finished; its run re-checks the roster. */
   leader: WorkspaceAgent;
   chainDepth: number;
+  /** Member run whose persisted pending wake this delivery clears. */
+  runId?: string;
 }
 
 /** A squad an agent's post addressed, with the leader it runs. */
@@ -781,6 +808,8 @@ export async function resolveTurnPersona(
 export class SessionAgentOrchestrator {
   readonly workspaceCwd: string;
   readonly bridge: SessionAgentBridge;
+  private readonly codexCwd: SessionAgentOrchestratorOptions['codexCwd'];
+  private builtinRequests = 0;
   private readonly hub: SessionAgentEventHub;
   private readonly chainLimit: () => number;
   private readonly tokenBudget: () => number;
@@ -790,6 +819,16 @@ export class SessionAgentOrchestrator {
   private readonly readSquads: (
     workspaceCwd: string,
   ) => Promise<SessionSquad[]>;
+  private readonly collaborationEnabled: () => boolean;
+  private collaborationRecovered = false;
+  private collaborationRecovery: Promise<void> | undefined;
+  private collaborationStopEpoch = 0;
+  private startupScanIncomplete = false;
+  private readonly unrecoveredSessions = new Set<string>();
+  private readonly stopEpochs = new Map<
+    string,
+    { named: number; codex: number }
+  >();
   /** Squad names by id, as last read (frames carry them). */
   private readonly squadNames = new Map<string, string>();
   private readonly loadRecords: (
@@ -822,6 +861,13 @@ export class SessionAgentOrchestrator {
   private readonly pendingPosts = new Map<string, PendingPost>();
   /** By run id; insertion order is age (oldest evicted first). */
   private readonly settled = new Map<string, SettledRun>();
+  /** Named wakes deferred while collaboration is off for a preserved Codex. */
+  private readonly pausedWakes: Array<{
+    sessionId: string;
+    wakes: PendingWake[];
+    triggerId: string;
+    leaderMissingLogged?: boolean;
+  }> = [];
   /** By run id: remote runs cancelled here while a Host executed them. */
   private readonly cancelledLeases = new Map<string, CancelledLease>();
   /**
@@ -833,11 +879,22 @@ export class SessionAgentOrchestrator {
   private readonly dirty = new Set<SessionState>();
   private readonly recovered: Promise<void>;
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private collaborationRecoveryRerun = false;
+  private collaborationRecoveryScope?: boolean;
+  private recoveryBlocked = false;
+  private collaborationRecoveryFailures = 0;
+  private collaborationRecoveryRetryAt = 0;
+  private collaborationRecoveryRetryTimer:
+    | ReturnType<typeof setTimeout>
+    | undefined;
+  /** Sessions whose recorded pending wakes hit a transcript read error. */
+  private readonly recordedWakeRestorePending = new Set<string>();
   private stopped = false;
   /** What a local run dispose stops ends with (see dispose's reason). */
   private stoppedError = SESSION_AGENT_RESTARTED_ERROR;
 
   constructor(options: SessionAgentOrchestratorOptions) {
+    this.codexCwd = options.codexCwd;
     this.workspaceCwd = options.workspaceCwd;
     this.bridge = options.bridge;
     this.hub = options.hub ?? getSessionAgentEventHub(options.workspaceCwd);
@@ -846,6 +903,7 @@ export class SessionAgentOrchestrator {
       options.tokenBudget ?? (() => DEFAULT_AGENT_TOKEN_BUDGET);
     this.readAgents = options.readAgents ?? readWorkspaceAgents;
     this.readSquads = options.readSquads ?? readWorkspaceSquads;
+    this.collaborationEnabled = options.collaborationEnabled ?? (() => true);
     this.getWorktreeRoot = options.getWorktreeRoot;
     this.loadRecords =
       options.loadRecords ??
@@ -894,9 +952,30 @@ export class SessionAgentOrchestrator {
    */
   async mention(
     sessionId: string,
-    input: { text: unknown; clientMessageId: unknown },
+    input: SessionAgentMentionInput,
+  ): Promise<SessionAgentMentionResult> {
+    if (input.builtinCodex !== true) {
+      return this.mentionRequest(sessionId, input);
+    }
+    this.builtinRequests += 1;
+    try {
+      return await this.mentionRequest(sessionId, input);
+    } finally {
+      this.builtinRequests -= 1;
+    }
+  }
+
+  private async mentionRequest(
+    sessionId: string,
+    input: SessionAgentMentionInput,
   ): Promise<SessionAgentMentionResult> {
     this.assertRunning();
+    const stopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    const collaborationStopEpoch = this.collaborationStopEpoch;
+    await this.ready();
     if (!isValidSessionAgentsSessionId(sessionId)) {
       throw new SessionAgentError(
         400,
@@ -904,6 +983,7 @@ export class SessionAgentOrchestrator {
         'Invalid session id.',
       );
     }
+    this.assertSessionRecovered(sessionId);
     const { text, clientMessageId } = input;
     if (
       typeof text !== 'string' ||
@@ -922,9 +1002,25 @@ export class SessionAgentOrchestrator {
         'clientMessageId must be 1-128 characters of [A-Za-z0-9_.:-].',
       );
     }
-    const roster = await this.readAgents(this.workspaceCwd);
-    const squads = await this.loadSquads();
-    const targets = resolveMentionTargetsWithSquads(text, roster, squads);
+    const builtin = input.builtinCodex;
+    const prompt = builtin
+      ? parseCodexPrompt(text, input.codexOffset)
+      : undefined;
+    if (builtin && (!this.codexCwd || !prompt))
+      throw new SessionAgentError(
+        400,
+        'invalid_codex_request',
+        'Select @codex and enter a request.',
+      );
+    const roster = builtin
+      ? [BUILTIN_CODEX]
+      : await this.readAgents(this.workspaceCwd);
+    const squads = builtin ? [] : await this.loadSquads();
+    const targets = resolveMentionTargetsWithSquads(
+      builtin ? '@codex' : text,
+      roster,
+      squads,
+    );
     // A squad target runs its leader (resolution already checked it can).
     const squadLeaders = targets.squads.flatMap((squad) => {
       const leader = roster.find((agent) => agent.id === squad.leaderAgentId);
@@ -963,7 +1059,10 @@ export class SessionAgentOrchestrator {
       );
     }
     const state = await this.session(sessionId);
-    const recordKey = `mention:${clientMessageId}`;
+    if (builtin) this.codexCwd!(sessionId);
+    const recordKey = builtin
+      ? `codex:${clientMessageId}`
+      : `mention:${clientMessageId}`;
     let record: SessionExternalRecordResponse;
     try {
       record = await this.appendRecord(sessionId, {
@@ -978,6 +1077,9 @@ export class SessionAgentOrchestrator {
         payload: {
           displayText: text,
           mentionedAgentIds: targets.agents.map((agent) => agent.id),
+          ...(builtin && typeof input.codexOffset === 'number'
+            ? { codexOffset: input.codexOffset }
+            : {}),
           ...(squadLeaders.length > 0
             ? { mentionedSquadIds: squadLeaders.map(({ squad }) => squad.id) }
             : {}),
@@ -988,19 +1090,50 @@ export class SessionAgentOrchestrator {
       throw recordWriteError(error);
     }
     const triggerId = triggerIdFor(record, recordKey);
-    if (!record.created) {
-      // A replayed request: the first one already queued its runs.
+    // A replayed request whose first one queued its runs returns them; when
+    // it stopped before enqueueing (or the daemon died in between), fall
+    // through so the retry can start them from the existing record.
+    const triggerIds = new Set([triggerId, `pending:${recordKey}`]);
+    const existingRuns = state.file.runs.filter((run) =>
+      run.triggerRecordIds.some((id) => triggerIds.has(id)),
+    );
+    if (existingRuns.length > 0) {
       return {
         recordId: record.recordId,
         ...(record.deferred ? { deferred: true } : {}),
-        runs: state.file.runs
-          .filter((run) => run.triggerRecordIds.includes(triggerId))
-          .map((run) => ({
-            runId: run.id,
-            agentId: run.agentId,
-            status: run.status,
-          })),
+        runs: existingRuns.map((run) => ({
+          runId: run.id,
+          agentId: run.agentId,
+          status: run.status,
+        })),
       };
+    }
+    this.assertRunning();
+    const currentStopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    if (
+      builtin
+        ? currentStopEpoch.codex !== stopEpoch.codex
+        : currentStopEpoch.named !== stopEpoch.named
+    ) {
+      throw new SessionAgentError(
+        503,
+        'mention_stopped',
+        'The agent request was stopped before it started.',
+      );
+    }
+    if (
+      !builtin &&
+      (!this.collaborationEnabled() ||
+        this.collaborationStopEpoch !== collaborationStopEpoch)
+    ) {
+      throw new SessionAgentError(
+        503,
+        'agent_collaboration_disabled',
+        SESSION_AGENT_STOPPED_ERRORS.collaboration_disabled,
+      );
     }
     if (record.deferred) {
       this.addPendingPost({
@@ -1013,7 +1146,7 @@ export class SessionAgentOrchestrator {
       });
     }
     // A person posted: the agents' shared token budget starts over.
-    delete state.file.chainTokens;
+    if (!builtin) delete state.file.chainTokens;
     const depth = nextChainDepth({ kind: 'human' });
     const runs: SessionAgentRunSummary[] = [];
     const addRun = (summary: SessionAgentRunSummary) => {
@@ -1027,7 +1160,9 @@ export class SessionAgentOrchestrator {
       addRun(this.enqueue(state, leader, triggerId, depth, squad.id));
     }
     for (const agent of targets.agents) {
-      addRun(this.enqueue(state, agent, triggerId, depth));
+      const summary = this.enqueue(state, agent, triggerId, depth);
+      if (prompt) this.live.get(summary.runId)!.codexPrompt = prompt;
+      addRun(summary);
     }
     // The runs are already queued in memory and the record is written, so a
     // failed save is logged (by persist) rather than reported as a refusal;
@@ -1050,6 +1185,8 @@ export class SessionAgentOrchestrator {
    * pending.
    */
   async cancel(sessionId: string, runId: string): Promise<boolean> {
+    await this.ready();
+    this.assertSessionRecovered(sessionId);
     const live = this.live.get(runId);
     if (!live || live.sessionId !== sessionId) {
       const settled = this.settled.get(runId);
@@ -1100,6 +1237,8 @@ export class SessionAgentOrchestrator {
         'Invalid session id.',
       );
     }
+    await this.ready();
+    this.assertSessionRecovered(sessionId);
     const state = await this.session(sessionId);
     const run = state.file.runs.find((candidate) => candidate.id === runId);
     if (!run) {
@@ -1116,106 +1255,176 @@ export class SessionAgentOrchestrator {
         'Only a failed or offline run can be retried.',
       );
     }
-    const roster = await this.readAgents(this.workspaceCwd);
-    const agent = roster.find((candidate) => candidate.id === run.agentId);
-    if (!agent || !isAgentAddressable(agent)) {
-      throw new SessionAgentError(
-        409,
-        'agent_unavailable',
-        'This agent is disabled or no longer exists.',
-      );
+    const builtin = run.agentId === BUILTIN_CODEX.id;
+    if (builtin) this.builtinRequests += 1;
+    try {
+      if (builtin !== runId.startsWith('sr_codex_'))
+        throw new SessionAgentError(
+          409,
+          'agent_unavailable',
+          'Run identity mismatch.',
+        );
+      const roster = builtin
+        ? [BUILTIN_CODEX]
+        : await this.readAgents(this.workspaceCwd);
+      const agent = roster.find((candidate) => candidate.id === run.agentId);
+      if (!agent || !isAgentAddressable(agent)) {
+        throw new SessionAgentError(
+          409,
+          'agent_unavailable',
+          'This agent is disabled or no longer exists.',
+        );
+      }
+      // The squad a leader run led, if it still exists and is still led by
+      // this agent.
+      const ledSquad = run.squadId
+        ? (await this.loadSquads()).find(
+            (candidate) =>
+              candidate.id === run.squadId &&
+              candidate.leaderAgentId === agent.id,
+          )
+        : undefined;
+      let codexPrompt: string | undefined;
+      if (builtin) {
+        codexPrompt = originalCodexPrompt(
+          await this.loadRecords(sessionId),
+          run.triggerRecordIds,
+        );
+        if (!this.codexCwd || !codexPrompt)
+          throw new SessionAgentError(
+            409,
+            'run_not_retryable',
+            'Original Codex request unavailable.',
+          );
+        this.codexCwd(sessionId);
+      }
+      // After the roster, squad and record reads, which another retry call or
+      // a daemon shutdown may have raced.
+      this.assertRunning();
+      if (state.file.runs.some((candidate) => candidate.retryOf === runId)) {
+        throw new SessionAgentError(
+          409,
+          'run_already_retried',
+          'This run was already retried.',
+        );
+      }
+      const trigger = run.triggerRecordIds[0];
+      if (trigger === undefined) {
+        throw new SessionAgentError(
+          409,
+          'run_not_retryable',
+          'This run has no trigger to answer.',
+        );
+      }
+      // Synchronous from here to the persist, so no settle ends a carried
+      // engagement in between.
+      if (ledSquad) this.startEngagement(state, ledSquad, trigger);
+      // A new run id: the record key is `agent:<runId>`, and the old run may
+      // already own one, which would make the retry's reply a silent no-op.
+      let summary: SessionAgentRunSummary | undefined;
+      for (const triggerId of run.triggerRecordIds) {
+        summary = this.enqueue(
+          state,
+          agent,
+          triggerId,
+          run.chainDepth,
+          ledSquad?.id,
+        );
+      }
+      const retried = summary && this.live.get(summary.runId)?.run;
+      if (!retried) {
+        throw new SessionAgentError(
+          409,
+          'run_not_retryable',
+          'This run has no trigger to answer.',
+        );
+      }
+      if (codexPrompt) this.live.get(retried.id)!.codexPrompt = codexPrompt;
+      retried.retryOf ??= runId;
+      if (run.recorded === false) delete run.recorded;
+      // The wakes a member's pending record owed: the new run answers for it.
+      for (const { squadId } of this.settled.get(runId)?.wakes ?? []) {
+        this.trackDelegation(state, squadId, retried.id);
+      }
+      this.dropSettled(runId, { retriedAsRunId: retried.id });
+      // Saves the dropped `pendingWakeRunIds`; the engagements stay open on
+      // the new run.
+      this.settleEngagements(state);
+      await this.persist(state).catch(() => {});
+      this.pumpAgent(agent.id);
+      return {
+        runId: retried.id,
+        agentId: agent.id,
+        status: retried.status,
+      };
+    } finally {
+      if (builtin) this.builtinRequests -= 1;
     }
-    // The squad a leader run led, if it still exists and is still led by
-    // this agent.
-    const ledSquad = run.squadId
-      ? (await this.loadSquads()).find(
-          (candidate) =>
-            candidate.id === run.squadId &&
-            candidate.leaderAgentId === agent.id,
-        )
-      : undefined;
-    // After the roster and squad reads, which another retry call may have
-    // raced.
-    if (state.file.runs.some((candidate) => candidate.retryOf === runId)) {
-      throw new SessionAgentError(
-        409,
-        'run_already_retried',
-        'This run was already retried.',
-      );
-    }
-    const trigger = run.triggerRecordIds[0];
-    if (trigger === undefined) {
-      throw new SessionAgentError(
-        409,
-        'run_not_retryable',
-        'This run has no trigger to answer.',
-      );
-    }
-    // Synchronous from here to the persist, so no settle ends a carried
-    // engagement in between.
-    if (ledSquad) this.startEngagement(state, ledSquad, trigger);
-    // A new run id: the record key is `agent:<runId>`, and the old run may
-    // already own one, which would make the retry's reply a silent no-op.
-    let summary: SessionAgentRunSummary | undefined;
-    for (const triggerId of run.triggerRecordIds) {
-      summary = this.enqueue(
-        state,
-        agent,
-        triggerId,
-        run.chainDepth,
-        ledSquad?.id,
-      );
-    }
-    const retried = summary && this.live.get(summary.runId)?.run;
-    if (!retried) {
-      throw new SessionAgentError(
-        409,
-        'run_not_retryable',
-        'This run has no trigger to answer.',
-      );
-    }
-    retried.retryOf ??= runId;
-    if (run.recorded === false) delete run.recorded;
-    // The wakes a member's pending record owed: the new run answers for it.
-    for (const { squadId } of this.settled.get(runId)?.wakes ?? []) {
-      this.trackDelegation(state, squadId, retried.id);
-    }
-    this.dropSettled(runId, { retriedAsRunId: retried.id });
-    // Saves the dropped `pendingWakeRunIds`; the engagements stay open on
-    // the new run.
-    this.settleEngagements(state);
-    await this.persist(state).catch(() => {});
-    this.pumpAgent(agent.id);
-    return {
-      runId: retried.id,
-      agentId: agent.id,
-      status: retried.status,
-    };
   }
 
   /** "Stop all agents" for one chat session. Returns the runs it stopped. */
-  async stopAll(sessionId: string): Promise<string[]> {
+  async stopAll(
+    sessionId: string,
+    scope: 'all' | 'codex' | 'roster' = 'all',
+  ): Promise<string[]> {
+    await this.ready();
+    this.assertSessionRecovered(sessionId);
+    const stopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    if (scope !== 'codex') stopEpoch.named += 1;
+    if (scope !== 'roster') stopEpoch.codex += 1;
+    this.stopEpochs.set(sessionId, stopEpoch);
     // A member reply still being recorded no longer wakes its leader.
-    let droppedWakes = false;
-    for (const settled of this.settled.values()) {
-      if (settled.sessionId === sessionId && settled.wakes) {
-        delete settled.wakes;
-        droppedWakes = true;
+    if (scope !== 'codex') {
+      for (const settled of this.settled.values()) {
+        if (settled.sessionId === sessionId && settled.wakes) {
+          delete settled.wakes;
+        }
+      }
+      for (let index = this.pausedWakes.length - 1; index >= 0; index -= 1) {
+        const pending = this.pausedWakes[index]!;
+        if (pending.sessionId === sessionId) this.pausedWakes.splice(index, 1);
       }
     }
     const runs = [...this.live.values()].filter(
-      (live) => live.sessionId === sessionId,
+      (live) =>
+        live.sessionId === sessionId &&
+        (scope === 'all' ||
+          (live.run.agentId === BUILTIN_CODEX.id) === (scope === 'codex')),
     );
+    // finishRun can be awaiting its first transcript write with a terminal status.
+    for (const live of runs) live.suppressFollowUps = true;
+    const clearWakeIds = (state: SessionState): boolean => {
+      if (scope === 'codex') return false;
+      let changed = false;
+      for (const engagement of Object.values(state.file.squads ?? {})) {
+        if (!engagement.pendingWakeRunIds) continue;
+        delete engagement.pendingWakeRunIds;
+        changed = true;
+      }
+      return changed;
+    };
+    const knownSession =
+      this.states.has(sessionId) ||
+      this.sessions.has(sessionId) ||
+      this.startupStates.has(sessionId);
     if (runs.length === 0) {
-      if (droppedWakes) {
+      if (scope !== 'codex' && knownSession) {
         const state = await this.session(sessionId);
-        if (this.settleEngagements(state)) {
+        const cleared = clearWakeIds(state);
+        if (this.settleEngagements(state) || cleared) {
           await this.persist(state).catch(() => {});
         }
       }
       return [];
     }
     const state = await this.session(sessionId);
+    if (clearWakeIds(state)) {
+      this.settleEngagements(state);
+      await this.persist(state).catch(() => {});
+    }
     // Queued first, so finishing an executing run cannot start one of them.
     runs.sort(
       (a, b) => Number(isExecutingRun(a.run)) - Number(isExecutingRun(b.run)),
@@ -1236,6 +1445,7 @@ export class SessionAgentOrchestrator {
     optionId: unknown,
     voter?: BridgeClientRequestContext,
   ): void {
+    this.assertSessionRecovered(sessionId);
     const live = this.live.get(runId);
     if (!live || live.sessionId !== sessionId) {
       throw new SessionAgentError(404, 'run_not_found', 'No such live run.');
@@ -1350,7 +1560,8 @@ export class SessionAgentOrchestrator {
         'Invalid session id.',
       );
     }
-    await this.recovered;
+    await this.ready();
+    this.assertSessionRecovered(sessionId);
     const frames = [...this.live.values()]
       .filter((live) => live.sessionId === sessionId)
       .map((live) => this.buildFrame(live));
@@ -1368,7 +1579,7 @@ export class SessionAgentOrchestrator {
    * startup recovery, so a run recovered from disk is never missed.
    */
   async liveRuns(): Promise<SessionAgentLiveRunSummary[]> {
-    await this.recovered;
+    await this.ready();
     return [...this.live.values()].map((live) => ({
       sessionId: live.sessionId,
       runId: live.run.id,
@@ -1384,8 +1595,166 @@ export class SessionAgentOrchestrator {
    * `completeHostTurn`, so a Host whose run is being re-adopted is not
    * told `unknown_run` in that window.
    */
-  ready(): Promise<void> {
-    return this.recovered;
+  async ready(): Promise<void> {
+    await this.recovered;
+    await this.resumeCollaborationRecovery();
+  }
+
+  /**
+   * Workspace-wide recovery work (a running pass, an incomplete scan, or a
+   * recovery that has not settled any session state yet). Per-session
+   * unrecovered files and transcript reads are excluded.
+   */
+  hasGlobalCollaborationRecovery(): boolean {
+    return (
+      this.collaborationRecovery !== undefined ||
+      this.startupScanIncomplete ||
+      (this.collaborationEnabled() &&
+        !this.collaborationRecovered &&
+        this.unrecoveredSessions.size === 0 &&
+        this.recordedWakeRestorePending.size === 0)
+    );
+  }
+
+  /**
+   * Named-collaboration recovery still has sessions it could not read (or
+   * has not finished adopting). Callers that cannot tell whether a run is
+   * gone from an empty live map should fail retryably.
+   */
+  hasPendingCollaborationRecovery(): boolean {
+    return (
+      this.hasGlobalCollaborationRecovery() ||
+      this.unrecoveredSessions.size > 0 ||
+      (this.collaborationEnabled() && this.recordedWakeRestorePending.size > 0)
+    );
+  }
+
+  hasPendingCollaborationRecoveryForSession(sessionId: string): boolean {
+    return (
+      this.hasGlobalCollaborationRecovery() ||
+      this.unrecoveredSessions.has(sessionId) ||
+      (this.collaborationEnabled() &&
+        this.recordedWakeRestorePending.has(sessionId))
+    );
+  }
+
+  /**
+   * Whether a recovery pass is running right now. Persistent per-session
+   * failures must not hold up revoking a Host's credential.
+   */
+  hasActiveCollaborationRecovery(): boolean {
+    return this.collaborationRecovery !== undefined;
+  }
+
+  hasUnrecoveredSession(sessionId: string): boolean {
+    return this.unrecoveredSessions.has(sessionId);
+  }
+
+  hasPausedWakes(): boolean {
+    return this.pausedWakes.length > 0;
+  }
+
+  hasLiveBuiltinRuns(): boolean {
+    if (this.builtinRequests > 0) return true;
+    if (
+      [...this.live.values()].some(
+        (live) => live.run.agentId === BUILTIN_CODEX.id,
+      )
+    ) {
+      return true;
+    }
+    for (const settled of this.settled.values()) {
+      if (
+        (settled.request !== undefined || settled.recovered) &&
+        settled.frame.author?.agentId === BUILTIN_CODEX.id
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Stops named collaboration runs while keeping built-in Codex turns alive:
+   * local named turns abort with the collaboration stop reason, queued runs
+   * fail retryably, and running remote runs end offline so their lease is
+   * dropped. Queued remote runs stay queued for pickup when collaboration is
+   * enabled again. The orchestrator stays usable for local Codex.
+   */
+  async stopCollaborationRuns(): Promise<void> {
+    if (this.stopped) return;
+    this.collaborationStopEpoch += 1;
+    const named = [...this.live.values()].filter(
+      (live) => live.run.agentId !== BUILTIN_CODEX.id,
+    );
+    const stopError = SESSION_AGENT_STOPPED_ERRORS.collaboration_disabled;
+    const changed = new Set<SessionState>();
+    for (const live of named) {
+      const state = this.states.get(live.sessionId);
+      if (!state) continue;
+      const { run } = live;
+      if (live.remote || live.frame.executionMode === 'managed-host') {
+        if (run.status === 'queued') {
+          this.hub.forgetRun(state.sessionId, run.id);
+          this.live.delete(run.id);
+          this.republishQueued(run.agentId);
+          continue;
+        }
+        live.abortReason = 'collaboration_disabled';
+        await this.finishRun(state, live, {
+          status: 'offline',
+          outputText: '',
+          error: stopError,
+        });
+        continue;
+      }
+      if (run.status === 'queued') {
+        run.status = 'failed';
+        run.endedAt = this.now();
+        run.error = stopError;
+        run.recorded = false;
+        delete run.lease;
+        live.frame.error = stopError;
+        live.frame.recorded = false;
+        live.frame.retryable = true;
+        this.releaseOutstanding(state, run.id);
+        this.settleEngagements(state);
+        this.publish(live);
+        this.hub.forgetRun(state.sessionId, run.id);
+        this.live.delete(run.id);
+        this.republishQueued(run.agentId);
+        this.addSettled(run.id, {
+          sessionId: state.sessionId,
+          frame: this.buildFrame(live),
+        });
+        changed.add(state);
+        continue;
+      }
+      live.abortReason = 'collaboration_disabled';
+      for (const pending of live.pendingPermissions.values()) {
+        pending.reject(new Error('agent collaboration was turned off'));
+      }
+      live.pendingPermissions.clear();
+      live.controller?.abort();
+    }
+    this.collaborationRecovered = false;
+    this.resetCollaborationRecoveryBackoff();
+    for (const state of changed) {
+      await this.persist(state).catch(() => {});
+    }
+  }
+
+  private assertSessionRecovered(sessionId: string): void {
+    if (this.unrecoveredSessions.has(sessionId))
+      throw this.recoveryUnavailable();
+  }
+
+  private recoveryUnavailable(): SessionAgentError {
+    return new SessionAgentError(
+      503,
+      'session_agents_recovering',
+      'Session agent state is still recovering; retry shortly.',
+    );
   }
 
   /**
@@ -1405,6 +1774,8 @@ export class SessionAgentOrchestrator {
     this.stopped = true;
     this.stoppedError = SESSION_AGENT_STOPPED_ERRORS[reason];
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.collaborationRecoveryRetryTimer)
+      clearTimeout(this.collaborationRecoveryRetryTimer);
     for (const settled of this.settled.values()) {
       if (settled.timer) clearTimeout(settled.timer);
     }
@@ -1730,7 +2101,7 @@ export class SessionAgentOrchestrator {
       const state = await this.session(live.sessionId);
       await this.finishRun(state, live, {
         status: 'offline',
-        outputText: live.frame.outputText ?? '',
+        outputText: '',
         error: SESSION_AGENT_HOST_REMOVED_ERROR,
         // A queued run never started a turn: charging it the unreported-turn
         // fallback would burn the session's agent chain budget for nothing
@@ -1764,7 +2135,7 @@ export class SessionAgentOrchestrator {
           void this.session(live.sessionId).then((state) =>
             this.finishRun(state, live, {
               status: 'offline',
-              outputText: live.frame.outputText ?? '',
+              outputText: '',
               error: SESSION_AGENT_OFFLINE_ERROR,
             }),
           );
@@ -1800,10 +2171,17 @@ export class SessionAgentOrchestrator {
       state = this.recovered.then(async () => {
         // Recovery may have adopted this session after this call began;
         // one in-memory state per session, always.
+        await this.resumeCollaborationRecovery();
         const recovered = this.startupStates.get(sessionId);
         if (recovered) return recovered;
         const file = await readSessionAgents(this.workspaceCwd, sessionId);
-        return this.adopt(file, undefined);
+        let collaboration = this.collaborationEnabled();
+        let roster: WorkspaceAgent[] | undefined;
+        if (collaboration && this.hasRunsToAdopt(file)) {
+          roster = await this.readAgents(this.workspaceCwd);
+          if (!this.collaborationEnabled()) collaboration = false;
+        }
+        return this.adopt(file, roster, collaboration ? 'all' : 'builtin');
       });
       this.sessions.set(sessionId, state);
       // A failed read must not poison the session for the daemon's life.
@@ -1831,17 +2209,39 @@ export class SessionAgentOrchestrator {
   private adopt(
     file: SessionAgentsFile,
     roster: readonly WorkspaceAgent[] | undefined,
+    scope: 'all' | 'builtin' | 'nonBuiltin' = 'all',
   ): SessionState {
     const state: SessionState = {
       sessionId: file.sessionId,
       file,
       writeChain: Promise.resolve(),
     };
+    this.unrecoveredSessions.delete(file.sessionId);
     this.states.set(file.sessionId, state);
+    let changed = this.adoptRuns(state, roster, scope);
+    if (scope !== 'builtin') {
+      if (this.restorePendingWakes(state, roster)) changed = true;
+      // Member runs that died with the previous daemon wake no leader.
+      if (this.settleEngagements(state, true)) changed = true;
+    }
+    if (changed) void this.persist(state).catch(() => {});
+    return state;
+  }
+
+  private adoptRuns(
+    state: SessionState,
+    roster: readonly WorkspaceAgent[] | undefined,
+    scope: 'all' | 'builtin' | 'nonBuiltin',
+  ): boolean {
+    const { file } = state;
     const now = this.now();
     let changed = false;
+    const agentFor = (run: SessionAgentRun) =>
+      run.agentId === BUILTIN_CODEX.id
+        ? BUILTIN_CODEX
+        : roster?.find((candidate) => candidate.id === run.agentId);
     const authorOf = (run: SessionAgentRun): SessionAgentAuthor => {
-      const agent = roster?.find((candidate) => candidate.id === run.agentId);
+      const agent = agentFor(run);
       return agent
         ? authorFor(
             agent,
@@ -1853,6 +2253,14 @@ export class SessionAgentOrchestrator {
         : { agentId: run.agentId, name: run.agentId };
     };
     for (const run of file.runs) {
+      if (
+        (scope === 'builtin' && run.agentId !== BUILTIN_CODEX.id) ||
+        (scope === 'nonBuiltin' && run.agentId === BUILTIN_CODEX.id)
+      ) {
+        continue;
+      }
+      // A run still finishing in this process is not re-adopted mid-write.
+      if (this.live.has(run.id)) continue;
       if (isTerminalSessionAgentRunStatus(run.status)) {
         // A run cancelled while a Host ran it keeps its lease (finishRun).
         if (
@@ -1869,15 +2277,23 @@ export class SessionAgentOrchestrator {
         }
         continue;
       }
-      if (this.live.has(run.id)) continue;
-      const agent = roster?.find((candidate) => candidate.id === run.agentId);
-      const remoteAgent =
-        agent !== undefined && agent.execution?.mode === 'managed-host';
+      const agent = agentFor(run);
+      const remoteAgent = agent?.execution?.mode === 'managed-host';
       if (run.status === 'queued' && remoteAgent) {
         this.live.set(run.id, this.newLive(file.sessionId, run, agent));
         continue;
       }
-      if (run.status === 'running' && run.lease && remoteAgent) {
+      const removedHost =
+        run.lease &&
+        agent !== undefined &&
+        (agent.execution?.mode !== 'managed-host' ||
+          !agent.execution.hostIds.includes(run.lease.hostId));
+      if (
+        run.status === 'running' &&
+        run.lease &&
+        remoteAgent &&
+        !removedHost
+      ) {
         const live = this.newLive(file.sessionId, run, agent);
         const program = programForAgent(agent) ?? 'qwen';
         live.author = authorFor(agent, run.lease.hostId, program);
@@ -1888,8 +2304,10 @@ export class SessionAgentOrchestrator {
         continue;
       }
       if (run.lease) this.rememberCancelledLease(file.sessionId, run);
-      run.status = 'failed';
-      run.error = SESSION_AGENT_RESTARTED_ERROR;
+      run.status = removedHost ? 'offline' : 'failed';
+      run.error = removedHost
+        ? SESSION_AGENT_HOST_REMOVED_ERROR
+        : SESSION_AGENT_RESTARTED_ERROR;
       run.endedAt = now;
       // No record: a further restart still offers it (see adoptUnrecorded).
       run.recorded = false;
@@ -1902,19 +2320,276 @@ export class SessionAgentOrchestrator {
           sessionId: file.sessionId,
           runId: run.id,
           author: authorOf(run),
-          status: 'failed',
-          error: SESSION_AGENT_RESTARTED_ERROR,
+          status: run.status,
+          error: run.error,
           activityAt: now,
           recorded: false,
           retryable: true,
         },
       });
     }
-    this.restorePendingWakes(state, roster);
-    // Member runs that died with the previous daemon wake no leader.
-    if (this.settleEngagements(state)) changed = true;
-    if (changed) void this.persist(state).catch(() => {});
-    return state;
+    return changed;
+  }
+
+  /**
+   * Takes over runs that were preserved while named collaboration was off
+   * once it is enabled again (queued remote runs for pickup, leased remote
+   * runs for renewal, and unrecorded/cancelled terminal runs). No-op until
+   * collaboration is enabled or after the workspace has already recovered.
+   */
+  private async recoverySessionIds(): Promise<string[]> {
+    try {
+      const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
+      this.startupScanIncomplete = false;
+      return ids;
+    } catch (error) {
+      this.startupScanIncomplete = true;
+      writeStderrLine(
+        `qwen serve: session agent scan failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+      );
+      throw this.recoveryUnavailable();
+    }
+  }
+
+  private hasCollaborationRecoveryWork(): boolean {
+    return (
+      this.startupScanIncomplete ||
+      this.unrecoveredSessions.size > 0 ||
+      (this.collaborationEnabled() &&
+        (!this.collaborationRecovered ||
+          this.pausedWakes.length > 0 ||
+          this.recordedWakeRestorePending.size > 0))
+    );
+  }
+
+  private resetCollaborationRecoveryBackoff(): void {
+    this.recoveryBlocked = false;
+    this.collaborationRecoveryFailures = 0;
+    this.collaborationRecoveryRetryAt = 0;
+    if (this.collaborationRecoveryRetryTimer) {
+      clearTimeout(this.collaborationRecoveryRetryTimer);
+      this.collaborationRecoveryRetryTimer = undefined;
+    }
+  }
+
+  private scheduleCollaborationRecoveryRetry(delayMs: number): void {
+    if (this.stopped || this.collaborationRecoveryRetryTimer) return;
+    this.collaborationRecoveryRetryTimer = setTimeout(() => {
+      this.collaborationRecoveryRetryTimer = undefined;
+      if (this.stopped) return;
+      void this.resumeCollaborationRecovery().catch(() => {});
+    }, delayMs);
+    this.collaborationRecoveryRetryTimer.unref?.();
+  }
+
+  private recordCollaborationRecoveryFailure(blocked = false): void {
+    this.recoveryBlocked = blocked;
+    const attempt =
+      ++this.collaborationRecoveryFailures -
+      COLLABORATION_RECOVERY_RAPID_ATTEMPTS;
+    const delayMs = Math.min(
+      COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** Math.max(0, attempt - 1),
+      COLLABORATION_RECOVERY_RETRY_MAX_MS,
+    );
+    if (attempt > 0) this.collaborationRecoveryRetryAt = this.now() + delayMs;
+    // An exception needs a timer even during the immediate retry window.
+    const timerAttempt = blocked ? this.collaborationRecoveryFailures : attempt;
+    if (
+      timerAttempt > 0 &&
+      timerAttempt <= COLLABORATION_RECOVERY_TIMER_ATTEMPTS
+    ) {
+      this.scheduleCollaborationRecoveryRetry(delayMs);
+    }
+  }
+
+  private async resumeCollaborationRecovery(): Promise<void> {
+    await this.recovered;
+    for (;;) {
+      let pass = this.collaborationRecovery;
+      let starter = false;
+      if (!pass) {
+        const collaboration = this.collaborationEnabled();
+        if (this.collaborationRecoveryScope !== collaboration) {
+          this.resetCollaborationRecoveryBackoff();
+          this.collaborationRecoveryScope = collaboration;
+        }
+        if (!this.hasCollaborationRecoveryWork()) {
+          this.resetCollaborationRecoveryBackoff();
+          return;
+        }
+        if (
+          !this.collaborationRecoveryRerun &&
+          this.now() < this.collaborationRecoveryRetryAt
+        ) {
+          if (this.recoveryBlocked) throw this.recoveryUnavailable();
+          return;
+        }
+        if (this.collaborationRecoveryRetryTimer) {
+          clearTimeout(this.collaborationRecoveryRetryTimer);
+          this.collaborationRecoveryRetryTimer = undefined;
+        }
+        this.collaborationRecoveryRerun = false;
+        starter = true;
+        pass = this.runCollaborationRecovery()
+          .catch((error) => {
+            writeStderrLine(
+              `qwen serve: session agent collaboration recovery failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+            );
+            throw error;
+          })
+          .finally(() => {
+            if (this.collaborationRecovery === pass) {
+              this.collaborationRecovery = undefined;
+            }
+          });
+        this.collaborationRecovery = pass;
+      }
+      try {
+        await pass;
+      } catch (error) {
+        if (starter) this.recordCollaborationRecoveryFailure(true);
+        throw error;
+      }
+      if (
+        this.collaborationRecoveryRerun ||
+        this.collaborationRecoveryScope !== this.collaborationEnabled()
+      )
+        continue;
+      if (this.collaborationRecovery) continue;
+      if (starter) {
+        if (this.hasCollaborationRecoveryWork()) {
+          this.recordCollaborationRecoveryFailure();
+        } else {
+          this.resetCollaborationRecoveryBackoff();
+        }
+      }
+      return;
+    }
+  }
+
+  private async runCollaborationRecovery(): Promise<void> {
+    await this.recovered;
+    if (!this.collaborationEnabled()) {
+      const ids = await this.recoverySessionIds();
+      const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
+      for (const sessionId of pendingIds) {
+        if (this.states.has(sessionId)) {
+          this.unrecoveredSessions.delete(sessionId);
+          continue;
+        }
+        let file: SessionAgentsFile;
+        try {
+          file = await readSessionAgents(this.workspaceCwd, sessionId);
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
+          );
+          this.unrecoveredSessions.add(sessionId);
+          continue;
+        }
+        if (!this.hasRunsToAdopt(file)) {
+          this.unrecoveredSessions.delete(sessionId);
+          continue;
+        }
+        if (this.collaborationEnabled()) {
+          this.unrecoveredSessions.add(sessionId);
+          this.collaborationRecovered = false;
+          this.collaborationRecoveryRerun = true;
+          break;
+        }
+        const state = this.adopt(file, undefined, 'builtin');
+        this.unrecoveredSessions.delete(sessionId);
+        this.startupStates.set(sessionId, state);
+        if (!this.sessions.has(sessionId)) {
+          this.sessions.set(sessionId, Promise.resolve(state));
+        }
+        await this.persist(state).catch(() => {});
+      }
+      if (this.collaborationEnabled()) {
+        this.collaborationRecovered = false;
+        this.collaborationRecoveryRerun = true;
+      }
+      return;
+    }
+    let roster: WorkspaceAgent[];
+    try {
+      roster = await this.readAgents(this.workspaceCwd);
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: session agent roster read failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+      );
+      this.startupScanIncomplete = true;
+      return;
+    }
+    if (!this.collaborationEnabled()) {
+      this.startupScanIncomplete = true;
+      this.collaborationRecoveryRerun = true;
+      return;
+    }
+    const changed = new Set<SessionState>();
+    for (const state of this.states.values()) {
+      if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
+      if (this.restorePendingWakes(state, roster)) changed.add(state);
+      if (await this.restoreRecordedPendingWakes(state, roster)) {
+        changed.add(state);
+      }
+    }
+    const wakesFlushed = await this.flushPausedWakes();
+    for (const state of this.states.values()) {
+      if (this.settleEngagements(state, true)) changed.add(state);
+    }
+    let recoveredAll = true;
+    const ids = await this.recoverySessionIds();
+    const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
+    for (const sessionId of pendingIds) {
+      if (this.states.has(sessionId)) {
+        this.unrecoveredSessions.delete(sessionId);
+        continue;
+      }
+      let file: SessionAgentsFile;
+      try {
+        file = await readSessionAgents(this.workspaceCwd, sessionId);
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
+        );
+        this.unrecoveredSessions.add(sessionId);
+        recoveredAll = false;
+        continue;
+      }
+      if (!this.hasRunsToAdopt(file)) {
+        this.unrecoveredSessions.delete(sessionId);
+        continue;
+      }
+      if (!this.collaborationEnabled()) {
+        this.unrecoveredSessions.add(sessionId);
+        recoveredAll = false;
+        this.startupScanIncomplete = true;
+        this.collaborationRecoveryRerun = true;
+        break;
+      }
+      const state = this.adopt(file, roster, 'all');
+      this.unrecoveredSessions.delete(sessionId);
+      this.startupStates.set(sessionId, state);
+      if (!this.sessions.has(sessionId)) {
+        this.sessions.set(sessionId, Promise.resolve(state));
+      }
+      await this.restoreRecordedPendingWakes(state, roster);
+      changed.add(state);
+    }
+    const afterScanFlushed = await this.flushPausedWakes();
+    for (const state of changed) {
+      await this.persist(state).catch(() => {});
+    }
+    if (!wakesFlushed || !afterScanFlushed) this.startupScanIncomplete = true;
+    this.collaborationRecovered =
+      recoveredAll &&
+      wakesFlushed &&
+      afterScanFlushed &&
+      this.collaborationEnabled() &&
+      this.unrecoveredSessions.size === 0 &&
+      !this.startupScanIncomplete &&
+      this.recordedWakeRestorePending.size === 0;
   }
 
   /**
@@ -1973,11 +2648,45 @@ export class SessionAgentOrchestrator {
    * not watched, or whose leader is unavailable, wakes no one; the
    * engagement then ends as usual. Needs the roster (startup recovery).
    */
+  private parkedWakeRunIds(sessionId: string, squadId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const pending of this.pausedWakes) {
+      if (pending.sessionId !== sessionId) continue;
+      for (const wake of pending.wakes) {
+        if (wake.squadId === squadId && wake.runId) ids.add(wake.runId);
+      }
+    }
+    return ids;
+  }
+
+  /** Drops a leaderless squad's saved wakes, keeping still-parked ones. */
+  private dropUnavailableLeaderWakes(
+    state: SessionState,
+    squadId: string,
+    pendingWakeRunIds: readonly string[],
+  ): boolean {
+    const parked = this.parkedWakeRunIds(state.sessionId, squadId);
+    const kept =
+      parked.size > 0
+        ? pendingWakeRunIds.filter((runId) => parked.has(runId))
+        : [];
+    const engagement = state.file.squads?.[squadId];
+    if (!engagement) return false;
+    if (kept.length === pendingWakeRunIds.length) return false;
+    if (kept.length > 0) engagement.pendingWakeRunIds = [...kept];
+    else delete engagement.pendingWakeRunIds;
+    writeStderrLine(
+      `qwen serve: dropped ${pendingWakeRunIds.length - kept.length} pending squad wake(s) for ${squadId} in session ${state.sessionId} because the leader is unavailable.`,
+    );
+    return true;
+  }
+
   private restorePendingWakes(
     state: SessionState,
     roster: readonly WorkspaceAgent[] | undefined,
-  ): void {
-    if (!roster) return;
+  ): boolean {
+    if (!roster) return false;
+    let changed = false;
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},
     )) {
@@ -1986,9 +2695,15 @@ export class SessionAgentOrchestrator {
         (agent) => agent.id === engagement.leaderAgentId,
       );
       if (!leader || !isAgentAddressable(leader)) {
-        writeStderrLine(
-          `qwen serve: squad ${squadId} in session ${state.sessionId} lost its leader across a restart; its pending wake was dropped.`,
-        );
+        if (
+          this.dropUnavailableLeaderWakes(
+            state,
+            squadId,
+            engagement.pendingWakeRunIds,
+          )
+        ) {
+          changed = true;
+        }
         continue;
       }
       for (const runId of engagement.pendingWakeRunIds) {
@@ -2005,14 +2720,127 @@ export class SessionAgentOrchestrator {
             kind: 'agent',
             chainDepth: run.chainDepth,
           }),
+          runId,
         });
       }
     }
+    return changed;
+  }
+
+  private async restoreRecordedPendingWakes(
+    state: SessionState,
+    roster: readonly WorkspaceAgent[] | undefined,
+  ): Promise<boolean> {
+    if (!roster) return false;
+    let changed = false;
+    let failed = false;
+    let records: readonly ConversationRecordLike[] | undefined;
+    let recordsError: unknown;
+    let recordsFailed = false;
+    let recordsLoaded = false;
+    const conversation = async (): Promise<
+      readonly ConversationRecordLike[]
+    > => {
+      if (!recordsLoaded) {
+        recordsLoaded = true;
+        try {
+          records = await this.loadRecords(state.sessionId);
+        } catch (error) {
+          recordsFailed = true;
+          recordsError = error;
+        }
+      }
+      if (recordsFailed) throw recordsError;
+      return records ?? [];
+    };
+    for (const [squadId, engagement] of Object.entries(
+      state.file.squads ?? {},
+    )) {
+      if (!engagement.active || !engagement.pendingWakeRunIds) continue;
+      const leader = roster.find(
+        (agent) => agent.id === engagement.leaderAgentId,
+      );
+      if (!leader || !isAgentAddressable(leader)) {
+        if (
+          this.dropUnavailableLeaderWakes(
+            state,
+            squadId,
+            engagement.pendingWakeRunIds,
+          )
+        ) {
+          changed = true;
+        }
+        continue;
+      }
+      for (const runId of [...engagement.pendingWakeRunIds]) {
+        if (this.settled.has(runId)) continue;
+        if (
+          this.pausedWakes.some((pending) =>
+            pending.wakes.some(
+              (wake) => wake.runId === runId && wake.squadId === squadId,
+            ),
+          )
+        ) {
+          continue;
+        }
+        const run = state.file.runs.find((candidate) => candidate.id === runId);
+        if (!run || run.recorded !== true) continue;
+        let recordId: string | undefined;
+        try {
+          recordId = this.recordIdForRun(await conversation(), runId);
+        } catch (error) {
+          failed = true;
+          writeStderrLine(
+            `qwen serve: could not read the conversation for session ${state.sessionId} while restoring a squad wake: ${getErrorMessage(error)}`,
+          );
+          continue;
+        }
+        if (!recordId) {
+          writeStderrLine(
+            `qwen serve: squad wake for run ${runId} in session ${state.sessionId} has no recorded reply; dropping the wake.`,
+          );
+          const remaining: string[] = (
+            engagement.pendingWakeRunIds ?? []
+          ).filter((candidate) => candidate !== runId);
+          if (remaining.length > 0) engagement.pendingWakeRunIds = remaining;
+          else delete engagement.pendingWakeRunIds;
+          changed = true;
+          continue;
+        }
+        this.wakeLeaders(
+          state.sessionId,
+          [
+            {
+              squadId,
+              leader,
+              chainDepth: nextChainDepth({
+                kind: 'agent',
+                chainDepth: run.chainDepth,
+              }),
+              runId,
+            },
+          ],
+          recordId,
+        );
+        changed = true;
+      }
+    }
+    if (failed) this.recordedWakeRestorePending.add(state.sessionId);
+    else this.recordedWakeRestorePending.delete(state.sessionId);
+    if (changed && this.settleEngagements(state)) changed = true;
+    return changed;
   }
 
   private async recoverOnStartup(): Promise<void> {
-    const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
-    if (ids.length === 0) return;
+    let collaboration = this.collaborationEnabled();
+    this.collaborationRecovered = false;
+    this.startupScanIncomplete = true;
+    const ids = await this.recoverySessionIds();
+    if (ids.length === 0) {
+      this.collaborationRecovered =
+        collaboration && this.collaborationEnabled();
+      return;
+    }
     let roster: WorkspaceAgent[] | undefined;
     for (const sessionId of ids) {
       let file: SessionAgentsFile;
@@ -2022,28 +2850,78 @@ export class SessionAgentOrchestrator {
         writeStderrLine(
           `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
         );
+        this.unrecoveredSessions.add(sessionId);
+        if (collaboration) collaboration = false;
         continue;
       }
+      this.unrecoveredSessions.delete(sessionId);
       // Nothing to adopt: no live run, no remote run cancelled while its
       // Host ran it (whose Host must still be told), and no finished run
       // whose record is pending (offered for retry).
-      if (
-        file.runs.every(
-          (run) =>
-            isTerminalSessionAgentRunStatus(run.status) &&
-            !(run.status === 'cancelled' && run.lease) &&
-            run.recorded !== false,
-        )
-      ) {
+      if (!this.hasRunsToAdopt(file)) {
         continue;
       }
-      roster ??= await this.readAgents(this.workspaceCwd);
-      const state = this.adopt(file, roster);
+      // The scope and roster must come from the same switch state: if
+      // collaboration was turned off during the scan, keep remote runs for
+      // the next time it is enabled and only adopt `builtin:codex`.
+      let scopeCollaboration = this.collaborationEnabled();
+      if (scopeCollaboration && roster === undefined) {
+        try {
+          roster = await this.readAgents(this.workspaceCwd);
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: session agent roster read failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+          );
+          this.startupScanIncomplete = true;
+          collaboration = false;
+          const builtinState = this.adopt(file, undefined, 'builtin');
+          this.startupStates.set(sessionId, builtinState);
+          if (!this.sessions.has(sessionId)) {
+            this.sessions.set(sessionId, Promise.resolve(builtinState));
+          }
+          await this.persist(builtinState).catch(() => {});
+          return;
+        }
+        if (!this.collaborationEnabled()) scopeCollaboration = false;
+      }
+      if (!scopeCollaboration) collaboration = false;
+      const state = this.adopt(
+        file,
+        scopeCollaboration ? roster : undefined,
+        scopeCollaboration ? 'all' : 'builtin',
+      );
       this.startupStates.set(sessionId, state);
       if (!this.sessions.has(sessionId)) {
         this.sessions.set(sessionId, Promise.resolve(state));
       }
+      if (scopeCollaboration) {
+        if (await this.restoreRecordedPendingWakes(state, roster)) {
+          await this.persist(state).catch(() => {});
+        }
+      }
     }
+    this.collaborationRecovered =
+      collaboration &&
+      this.collaborationEnabled() &&
+      this.unrecoveredSessions.size === 0 &&
+      this.recordedWakeRestorePending.size === 0;
+  }
+
+  private hasRunsToAdopt(file: SessionAgentsFile): boolean {
+    if (
+      Object.values(file.squads ?? {}).some(
+        (engagement) =>
+          engagement.active && (engagement.pendingWakeRunIds?.length ?? 0) > 0,
+      )
+    ) {
+      return true;
+    }
+    return file.runs.some(
+      (run) =>
+        !isTerminalSessionAgentRunStatus(run.status) ||
+        (run.status === 'cancelled' && run.lease !== undefined) ||
+        run.recorded === false,
+    );
   }
 
   private newLive(
@@ -2102,7 +2980,11 @@ export class SessionAgentOrchestrator {
       recordId,
       chainDepth,
       now: this.now(),
-      newRunId: () => `sr_${randomUUID()}`,
+      separateTurn: agent.id === BUILTIN_CODEX.id,
+      newRunId: () =>
+        agent.id === BUILTIN_CODEX.id
+          ? `sr_codex_${randomUUID()}`
+          : `sr_${randomUUID()}`,
       ...(squad ? { squadId: squad } : {}),
     });
     let live = this.live.get(outcome.run.id);
@@ -2179,8 +3061,59 @@ export class SessionAgentOrchestrator {
     live.frame.activityAt = this.now();
     this.publish(live);
 
-    let outcome: FinishOutcome;
+    let outcome = await this.executeLocal(state, live, controller);
+    if (live.abortReason === 'stalled') {
+      outcome = {
+        ...outcome,
+        status: 'failed',
+        error: SESSION_AGENT_STALLED_ERROR,
+      };
+    } else if (live.abortReason === 'cancelled') {
+      outcome = { ...outcome, status: 'cancelled' };
+      delete outcome.error;
+    } else if (live.abortReason === 'shutdown') {
+      outcome = {
+        ...outcome,
+        status: 'failed',
+        error: this.stoppedError,
+      };
+    } else if (live.abortReason === 'collaboration_disabled') {
+      outcome = {
+        ...outcome,
+        status: 'failed',
+        error: SESSION_AGENT_STOPPED_ERRORS.collaboration_disabled,
+      };
+    }
+    await live.sendChain;
+    await this.finishRun(state, live, outcome);
+  }
+
+  private async executeLocal(
+    state: SessionState,
+    live: LiveRun,
+    controller: AbortController,
+  ): Promise<FinishOutcome> {
+    const { run } = live;
     try {
+      if (run.agentId === BUILTIN_CODEX.id) {
+        await this.persist(state);
+        if (controller.signal.aborted) throw new Error('cancelled');
+        if (!this.codexCwd || !live.codexPrompt)
+          throw new Error('Original Codex request unavailable.');
+        const cwd = this.codexCwd(state.sessionId);
+        const adapter = this.adapterFor('codex', {
+          workspaceCwd: this.workspaceCwd,
+          bridge: this.bridge,
+          agentId: run.agentId,
+        });
+        return await runBuiltinCodex(adapter, {
+          cwd,
+          prompt: live.codexPrompt,
+          signal: controller.signal,
+          onEvent: (event) => this.applyEvent(state, live, event),
+          awaitPermission: (prompt) => this.awaitPermission(live, prompt),
+        });
+      }
       const roster = await this.readAgents(this.workspaceCwd);
       const agent = roster.find((candidate) => candidate.id === run.agentId);
       if (!agent || !isAgentAddressable(agent)) {
@@ -2296,43 +3229,14 @@ export class SessionAgentOrchestrator {
         onEvent: (event) => this.applyEvent(state, live, event),
         awaitPermission: (prompt) => this.awaitPermission(live, prompt),
       });
-      outcome = {
-        status: result.status,
-        outputText: result.outputText,
-        ...(result.error ? { error: result.error } : {}),
-        ...(result.nativeSessionId
-          ? { nativeSessionId: result.nativeSessionId }
-          : {}),
-        ...(result.totalTokens !== undefined
-          ? { totalTokens: result.totalTokens }
-          : {}),
-        ...(result.resumeRejected ? { resumeRejected: true } : {}),
-      };
+      return result;
     } catch (error) {
-      outcome = {
+      return {
         status: controller.signal.aborted ? 'cancelled' : 'failed',
-        outputText: live.frame.outputText ?? '',
+        outputText: '',
         error: getErrorMessage(error),
       };
     }
-    if (live.abortReason === 'stalled') {
-      outcome = {
-        ...outcome,
-        status: 'failed',
-        error: SESSION_AGENT_STALLED_ERROR,
-      };
-    } else if (live.abortReason === 'cancelled') {
-      outcome = { ...outcome, status: 'cancelled' };
-      delete outcome.error;
-    } else if (live.abortReason === 'shutdown') {
-      outcome = {
-        ...outcome,
-        status: 'failed',
-        error: this.stoppedError,
-      };
-    }
-    await live.sendChain;
-    await this.finishRun(state, live, outcome);
   }
 
   private awaitPermission(
@@ -2361,7 +3265,8 @@ export class SessionAgentOrchestrator {
     if (
       live.abortReason &&
       event.type !== 'usage' &&
-      event.type !== 'native_session'
+      event.type !== 'native_session' &&
+      !(event.type === 'step' && event.step.status !== 'running')
     ) {
       return;
     }
@@ -2607,6 +3512,7 @@ export class SessionAgentOrchestrator {
 
   private async cancelLive(state: SessionState, live: LiveRun): Promise<void> {
     const { run } = live;
+    live.suppressFollowUps = true;
     if (isTerminalSessionAgentRunStatus(run.status)) return;
     if (run.status === 'queued') {
       // Never started: nothing to write into the transcript, so the final
@@ -2629,7 +3535,7 @@ export class SessionAgentOrchestrator {
       await live.sendChain;
       await this.finishRun(state, live, {
         status: 'cancelled',
-        outputText: live.frame.outputText ?? '',
+        outputText: '',
       });
       return;
     }
@@ -2662,15 +3568,35 @@ export class SessionAgentOrchestrator {
     // Mark first so a concurrent sweep / cancel cannot finish it twice.
     run.status = outcome.status;
     run.endedAt = this.now();
+    // A run still being recorded is not settled on the wire yet: a terminal
+    // frame without `recorded: false` would drop the final answer if the write
+    // needs retrying.
+    const retryable =
+      outcome.status === 'offline' ||
+      live.abortReason === 'shutdown' ||
+      live.abortReason === 'collaboration_disabled';
+    if (!retryable) {
+      live.frame.recorded = false;
+      run.recorded = false;
+    }
+    for (const [id, step] of live.steps) {
+      if (step.status === 'running') {
+        live.steps.set(id, { ...step, status: 'failed' });
+      }
+    }
+    if (live.steps.size > 0) {
+      live.frame.steps = [...live.steps.values()].slice(-MAX_FRAME_STEPS);
+    }
     const runtimeId = live.remote?.hostId ?? LOCAL_SESSION_AGENT_RUNTIME_ID;
     for (const pending of live.pendingPermissions.values()) {
       pending.reject(new Error('run ended'));
     }
     live.pendingPermissions.clear();
 
+    const previewOnly = live.author.program === 'codex';
     const replyText = !isBlankAgentText(outcome.outputText)
       ? outcome.outputText
-      : outcome.status === 'completed'
+      : outcome.status === 'completed' || previewOnly
         ? ''
         : (live.frame.outputText ?? '');
     // Only whitespace or invisible characters (a leader's U+200B) is no
@@ -2678,11 +3604,13 @@ export class SessionAgentOrchestrator {
     const displayText = isBlankAgentText(replyText)
       ? ''
       : clipReplyText(replyText);
-    // A remote run whose Host went away, or a local one the daemon stopped
-    // with: no record yet. It is offered for retry like a run a restart cut
-    // short; dismissing it lets it go.
-    const retryable =
-      outcome.status === 'offline' || live.abortReason === 'shutdown';
+    if (
+      !isBlankAgentText(outcome.outputText) ||
+      outcome.status === 'completed' ||
+      previewOnly
+    ) {
+      live.frame.outputText = displayText;
+    }
     const nativeSessionId = outcome.nativeSessionId ?? live.nativeSessionId;
     const totalTokens = outcome.totalTokens ?? live.totalTokens;
     /** What this turn costs the session's agent token budget. */
@@ -2693,7 +3621,12 @@ export class SessionAgentOrchestrator {
     /** Squads the reply addressed: each starts (or joins) an engagement. */
     let squadFollowUps: SquadTarget[] = [];
     let error = outcome.error;
-    if (outcome.status === 'completed' && displayText.trim() && !this.stopped) {
+    if (
+      run.agentId !== BUILTIN_CODEX.id &&
+      outcome.status === 'completed' &&
+      displayText.trim() &&
+      !this.stopped
+    ) {
       try {
         const roster = await this.readAgents(this.workspaceCwd);
         const targets = resolveMentionTargetsWithSquads(
@@ -2749,14 +3682,23 @@ export class SessionAgentOrchestrator {
       followUps.length > 0 ? await this.squadMembersFor(live) : undefined;
     // A member its leader is waiting on: wake the leader, which is one more
     // hop and is charged to the budget like any other.
-    const wakes: Array<{ squadId: string; leader: WorkspaceAgent }> = [];
-    const waiting = this.releaseOutstanding(state, run.id);
+    const wakes: Array<{
+      squadId: string;
+      leader: WorkspaceAgent;
+      runId: string;
+    }> = [];
+    const waiting = this.waitingSquadsFor(state, run.id);
     if (!run.squadId && waiting.length > 0) live.memberSquadId = waiting[0];
     const memberSquadName = live.memberSquadId
       ? this.squadNames.get(live.memberSquadId)
       : undefined;
     // A run a person stopped does not wake anyone.
-    if (waiting.length > 0 && outcome.status !== 'cancelled' && !this.stopped) {
+    if (
+      waiting.length > 0 &&
+      outcome.status !== 'cancelled' &&
+      !this.stopped &&
+      live.abortReason !== 'collaboration_disabled'
+    ) {
       try {
         const roster = await this.readAgents(this.workspaceCwd);
         const depth = nextChainDepth({
@@ -2779,7 +3721,7 @@ export class SessionAgentOrchestrator {
           } else if (!isWithinTokenBudget(spent, budget)) {
             error = joinErrors(error, tokenBudgetError(budget, [leader.name]));
           } else {
-            wakes.push({ squadId, leader });
+            wakes.push({ squadId, leader, runId: run.id });
           }
         }
       } catch (wakeError) {
@@ -2869,6 +3811,7 @@ export class SessionAgentOrchestrator {
     // What the leaders this reply owes a wake read it by. A reply whose write
     // is being retried wakes them once it lands (see watchRecord); one that
     // will never be recorded is carried to them as a post, with the error.
+    if (live.suppressFollowUps || this.stopped) wakes.length = 0;
     let wakeTrigger = recordId;
     if (!wakeTrigger && wakes.length > 0 && !watch) {
       wakeTrigger = this.addUnrecordedReply(
@@ -2906,7 +3849,8 @@ export class SessionAgentOrchestrator {
     else if (watch || retryable) run.recorded = false;
     else delete run.recorded;
     if (totalTokens !== undefined) run.totalTokens = totalTokens;
-    state.file.chainTokens = (state.file.chainTokens ?? 0) + chargedTokens;
+    if (run.agentId !== BUILTIN_CODEX.id)
+      state.file.chainTokens = (state.file.chainTokens ?? 0) + chargedTokens;
     // Kept on a remote run cancelled here, so a restarted daemon can still
     // answer its Host `cancelled` (see adopt).
     if (!(outcome.status === 'cancelled' && live.remote)) delete run.lease;
@@ -2920,6 +3864,8 @@ export class SessionAgentOrchestrator {
       live.frame.recordId = landedRecordId;
     } else if (watch || retryable) {
       live.frame.recorded = false;
+    } else {
+      delete live.frame.recorded;
     }
     if (retryable) live.frame.retryable = true;
     this.publish(live);
@@ -2938,10 +3884,11 @@ export class SessionAgentOrchestrator {
         ...(payload.error ? { recordedError: payload.error } : {}),
         ...(!wakeTrigger && wakes.length > 0
           ? {
-              wakes: wakes.map(({ squadId, leader }) => ({
+              wakes: wakes.map(({ squadId, leader, runId }) => ({
                 squadId,
                 leader,
                 chainDepth: nextDepth,
+                runId,
               })),
             }
           : {}),
@@ -2949,6 +3896,15 @@ export class SessionAgentOrchestrator {
       this.watchRecord(run.id);
     }
 
+    if (
+      live.suppressFollowUps ||
+      this.stopped ||
+      !this.collaborationEnabled() ||
+      live.abortReason === 'collaboration_disabled'
+    ) {
+      followUps = [];
+      squadFollowUps = [];
+    }
     if (recordId) {
       // Squads first, so a leader also named directly runs in squad mode.
       for (const { squad, leader } of squadFollowUps) {
@@ -2962,17 +3918,49 @@ export class SessionAgentOrchestrator {
         }
       }
     }
-    if (wakeTrigger) {
-      for (const { squadId, leader } of wakes) {
-        this.enqueue(state, leader, wakeTrigger, nextDepth, squadId);
+    const wakeDeferred = wakes.length > 0 && !this.collaborationEnabled();
+    // While collaboration is off, settleEngagements cannot save the watcher's wakes.
+    if (wakeDeferred) {
+      for (const { squadId, runId } of wakes) {
+        const engagement = state.file.squads?.[squadId];
+        if (
+          engagement?.active &&
+          !engagement.pendingWakeRunIds?.includes(runId)
+        ) {
+          engagement.pendingWakeRunIds = [
+            ...(engagement.pendingWakeRunIds ?? []),
+            runId,
+          ];
+        }
       }
     }
+    if (wakeTrigger && wakes.length > 0) {
+      if (wakeDeferred) {
+        this.pausedWakes.push({
+          sessionId: state.sessionId,
+          wakes: wakes.map(({ squadId, leader, runId }) => ({
+            squadId,
+            leader,
+            chainDepth: nextDepth,
+            runId,
+          })),
+          triggerId: wakeTrigger,
+        });
+      } else {
+        for (const { squadId, leader } of wakes) {
+          this.enqueue(state, leader, wakeTrigger, nextDepth, squadId);
+        }
+      }
+    }
+    this.releaseOutstanding(state, run.id);
     this.settleEngagements(state);
     await this.persist(state).catch(() => {});
     this.pumpAgent(run.agentId);
     for (const { leader } of squadFollowUps) this.pumpAgent(leader.id);
     for (const agent of followUps) this.pumpAgent(agent.id);
-    if (wakeTrigger) for (const { leader } of wakes) this.pumpAgent(leader.id);
+    if (wakeTrigger && wakes.length > 0 && !wakeDeferred) {
+      for (const { leader } of wakes) this.pumpAgent(leader.id);
+    }
   }
 
   /**
@@ -3006,6 +3994,61 @@ export class SessionAgentOrchestrator {
   }
 
   /**
+   * Re-reads the roster and delivers wakes parked while collaboration was
+   * off or its leader was unavailable. Wakes with no addressable leader stay
+   * parked (logged once) while their persisted pending ids remain.
+   */
+  private async flushPausedWakes(): Promise<boolean> {
+    if (!this.collaborationEnabled() || this.pausedWakes.length === 0)
+      return true;
+    let roster: WorkspaceAgent[];
+    try {
+      roster = await this.readAgents(this.workspaceCwd);
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: session agent roster read failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+      );
+      this.startupScanIncomplete = true;
+      return false;
+    }
+    for (const pending of [...this.pausedWakes]) {
+      if (
+        !this.collaborationEnabled() ||
+        this.unrecoveredSessions.has(pending.sessionId) ||
+        !this.pausedWakes.includes(pending)
+      ) {
+        continue;
+      }
+      const deliverable: PendingWake[] = [];
+      const undeliverable: PendingWake[] = [];
+      for (const wake of pending.wakes) {
+        const leader = roster.find((agent) => agent.id === wake.leader.id);
+        if (!leader || !isAgentAddressable(leader)) {
+          undeliverable.push(wake);
+          continue;
+        }
+        deliverable.push({ ...wake, leader });
+      }
+      if (undeliverable.length > 0 && !pending.leaderMissingLogged) {
+        writeStderrLine(
+          `qwen serve: a squad wake in session ${pending.sessionId} is parked until its leader is available again.`,
+        );
+        pending.leaderMissingLogged = true;
+      }
+      if (undeliverable.length > 0) {
+        pending.wakes = undeliverable;
+      } else {
+        const index = this.pausedWakes.indexOf(pending);
+        if (index >= 0) this.pausedWakes.splice(index, 1);
+      }
+      if (deliverable.length > 0) {
+        this.wakeLeaders(pending.sessionId, deliverable, pending.triggerId);
+      }
+    }
+    return true;
+  }
+
+  /**
    * Wakes the leaders a member reply owed once its record settled (see
    * {@link SettledRun.wakes}). Synchronous up to the enqueue, so no settle
    * can end the engagement in between; a person who stopped everything
@@ -3018,10 +4061,26 @@ export class SessionAgentOrchestrator {
   ): void {
     const state = this.states.get(sessionId);
     if (!state || this.stopped) return;
+    if (!this.collaborationEnabled()) {
+      this.pausedWakes.push({
+        sessionId,
+        wakes: [...wakes],
+        triggerId,
+      });
+      return;
+    }
     const woken: string[] = [];
-    for (const { squadId, leader, chainDepth } of wakes) {
-      if (!state.file.squads?.[squadId]?.active) continue;
+    for (const { squadId, leader, chainDepth, runId } of wakes) {
+      const engagement = state.file.squads?.[squadId];
+      if (!engagement?.active) continue;
       this.enqueue(state, leader, triggerId, chainDepth, squadId);
+      if (runId && engagement.pendingWakeRunIds?.includes(runId)) {
+        const remaining = engagement.pendingWakeRunIds.filter(
+          (candidate) => candidate !== runId,
+        );
+        if (remaining.length > 0) engagement.pendingWakeRunIds = remaining;
+        else delete engagement.pendingWakeRunIds;
+      }
       woken.push(leader.id);
     }
     this.settleEngagements(state);
@@ -3334,7 +4393,13 @@ export class SessionAgentOrchestrator {
     sessionId: string,
     runId: string,
   ): Promise<string | undefined> {
-    const records = await this.loadRecords(sessionId);
+    return this.recordIdForRun(await this.loadRecords(sessionId), runId);
+  }
+
+  private recordIdForRun(
+    records: readonly ConversationRecordLike[],
+    runId: string,
+  ): string | undefined {
     return records.find(
       (record) =>
         record.subtype === AGENT_MESSAGE_SUBTYPE &&
@@ -3504,6 +4569,19 @@ export class SessionAgentOrchestrator {
     if (live) this.publish(live);
   }
 
+  /** Active squads whose leader is waiting on `runId`. */
+  private waitingSquadsFor(state: SessionState, runId: string): string[] {
+    const waiting: string[] = [];
+    for (const [squadId, engagement] of Object.entries(
+      state.file.squads ?? {},
+    )) {
+      if (engagement.active && engagement.outstandingRunIds.includes(runId)) {
+        waiting.push(squadId);
+      }
+    }
+    return waiting;
+  }
+
   /**
    * Stops waiting on a finished (or dropped) run. Returns the squads whose
    * leader was waiting on it.
@@ -3523,6 +4601,17 @@ export class SessionAgentOrchestrator {
   }
 
   /**
+   * Settle readable sessions while collaboration is on. A parked wake
+   * holds open only its own squad, checked in settleEngagements.
+   */
+  private canSettleEngagements(sessionId: string): boolean {
+    if (!this.collaborationEnabled()) return false;
+    return (
+      this.collaborationRecovered || !this.unrecoveredSessions.has(sessionId)
+    );
+  }
+
+  /**
    * Ends every engagement of this session with nothing outstanding and no
    * leader run queued or executing for it. Outstanding ids of runs that are
    * no longer live (ended without a wake: a restart, a cancel) are dropped
@@ -3530,11 +4619,21 @@ export class SessionAgentOrchestrator {
    * (`pendingWakeRunIds`, from {@link SettledRun.wakes}), so a restart
    * restores them (see restorePendingWakes). Returns whether anything changed.
    */
-  private settleEngagements(state: SessionState): boolean {
+  private settleEngagements(state: SessionState, force = false): boolean {
+    if (force && !this.collaborationEnabled()) return false;
+    if (!force && !this.canSettleEngagements(state.sessionId)) {
+      return false;
+    }
     let changed = false;
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},
     )) {
+      const parkedIds = this.parkedWakeRunIds(state.sessionId, squadId);
+      const hasParkedWake = this.pausedWakes.some(
+        (pending) =>
+          pending.sessionId === state.sessionId &&
+          pending.wakes.some((wake) => wake.squadId === squadId),
+      );
       const owed: string[] = [];
       for (const [runId, settled] of this.settled) {
         if (
@@ -3545,6 +4644,26 @@ export class SessionAgentOrchestrator {
         }
       }
       const saved = engagement.pendingWakeRunIds ?? [];
+      for (const runId of saved) {
+        if (owed.includes(runId)) continue;
+        if (parkedIds.has(runId)) {
+          owed.push(runId);
+          continue;
+        }
+        const run = state.file.runs.find((candidate) => candidate.id === runId);
+        if (
+          run &&
+          isTerminalSessionAgentRunStatus(run.status) &&
+          run.recorded === true
+        ) {
+          owed.push(runId);
+        }
+      }
+      if (engagement.active) {
+        for (const runId of parkedIds) {
+          if (!owed.includes(runId)) owed.push(runId);
+        }
+      }
       if (
         saved.length !== owed.length ||
         saved.some((runId, index) => runId !== owed[index])
@@ -3564,13 +4683,11 @@ export class SessionAgentOrchestrator {
       if (outstanding.length > 0) continue;
       const leading = [...this.live.values()].some(
         (live) =>
-          live.sessionId === state.sessionId &&
-          live.run.squadId === squadId &&
-          !isTerminalSessionAgentRunStatus(live.run.status),
+          live.sessionId === state.sessionId && live.run.squadId === squadId,
       );
       if (leading) continue;
       // A member reply still being recorded will wake the leader.
-      if (owed.length > 0) continue;
+      if (owed.length > 0 || hasParkedWake) continue;
       engagement.active = false;
       changed = true;
     }

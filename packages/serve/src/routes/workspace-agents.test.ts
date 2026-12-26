@@ -9,12 +9,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
+import { listenForRouteTest } from './loopback.test-helper.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   enrollAgentHost,
   heartbeatAgentHost,
   issueAgentHostEnrollment,
+  getAgentHostsFilePath,
   getAgentsDir,
   readAgentHosts,
   readWorkspaceAgents,
@@ -30,7 +32,10 @@ import { registerWorkspaceAgentRoutes } from './workspace-agents.js';
 
 const liveRuns = vi.hoisted(() => ({
   value: undefined as SessionAgentLiveRunSummary[] | undefined,
+  ready: vi.fn(async () => {}),
   endRunsForRemovedHost: vi.fn(async () => 0),
+  hasPendingCollaborationRecovery: vi.fn(() => false),
+  hasActiveCollaborationRecovery: vi.fn(() => false),
 }));
 
 vi.mock('../session-agents/orchestrator.js', () => ({
@@ -38,8 +43,16 @@ vi.mock('../session-agents/orchestrator.js', () => ({
     liveRuns.value === undefined
       ? undefined
       : {
-          liveRuns: async () => liveRuns.value,
+          liveRuns: async () => {
+            await liveRuns.ready();
+            return liveRuns.value;
+          },
+          ready: liveRuns.ready,
           endRunsForRemovedHost: liveRuns.endRunsForRemovedHost,
+          hasPendingCollaborationRecovery:
+            liveRuns.hasPendingCollaborationRecovery,
+          hasActiveCollaborationRecovery:
+            liveRuns.hasActiveCollaborationRecovery,
         },
 }));
 
@@ -84,7 +97,7 @@ function appFor(runtime: WorkspaceRuntime) {
     mutate: () => ((_req, _res, next) => next()) as RequestHandler,
     isAgentCollaborationEnabledFor: () => true,
   });
-  return app;
+  return listenForRouteTest(app);
 }
 
 function runtimeAt(workspaceCwd: string, bridge = bridgeStub()) {
@@ -101,6 +114,8 @@ beforeEach(async () => {
   runtimeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-route-'));
   Storage.setRuntimeBaseDir(runtimeDir);
   liveRuns.value = undefined;
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
+  liveRuns.hasActiveCollaborationRecovery.mockReturnValue(false);
   ensuring.orchestrator = undefined;
 });
 
@@ -131,11 +146,12 @@ it('answers 404 for a workspace whose settings have not opted in', async () => {
     isAgentCollaborationEnabledFor: (cwd) => cwd === on.workspaceCwd,
   });
 
-  await request(app)
+  const server = await listenForRouteTest(app);
+  await request(server)
     .get('/workspaces/off/agent/agents')
     .expect(404, { error: 'agent_collaboration_disabled' });
   // The enabled workspace answers the same route normally.
-  await request(app).get('/workspaces/on/agent/agents').expect(200);
+  await request(server).get('/workspaces/on/agent/agents').expect(200);
 
   // Nothing is written into the opted-out workspace.
   await expect(fs.stat(getAgentsDir(off.workspaceCwd))).rejects.toThrow();
@@ -163,7 +179,7 @@ it('reports local programs and agent status from the live session-agent runs', a
     { sessionId: 's1', runId: 'r2', agentId: 'ag_bob', status: 'queued' },
   ];
 
-  const response = await request(appFor(runtimeAt(workspaceCwd)))
+  const response = await request(await appFor(runtimeAt(workspaceCwd)))
     .get('/workspaces/workspace/agent/agents')
     .expect(200);
 
@@ -194,7 +210,7 @@ it('refuses to retire an agent while it has a live run', async () => {
   liveRuns.value = [
     { sessionId: 's1', runId: 'r1', agentId: 'ag_alice', status: 'queued' },
   ];
-  const app = appFor(runtimeAt(workspaceCwd));
+  const app = await appFor(runtimeAt(workspaceCwd));
 
   await request(app)
     .delete('/workspaces/workspace/agent/agents/ag_alice')
@@ -221,7 +237,7 @@ it('refuses to move an agent while it has a live session-agent run', async () =>
     { sessionId: 's1', runId: 'r1', agentId: 'ag_alice', status: 'running' },
   ];
 
-  await request(appFor(runtimeAt(workspaceCwd)))
+  await request(await appFor(runtimeAt(workspaceCwd)))
     .patch('/workspaces/workspace/agent/agents/ag_alice')
     .send({ execution: { mode: 'local', provider: 'claude' } })
     .expect(409, { error: 'agent_has_live_work' });
@@ -235,7 +251,7 @@ it('refuses to disable an agent whose queued run would be stranded', async () =>
   await updateWorkspaceAgents(workspaceCwd, () => [
     { id: 'ag_alice', name: 'alice', createdAt: 1 },
   ]);
-  const app = appFor(runtimeAt(workspaceCwd));
+  const app = await appFor(runtimeAt(workspaceCwd));
   liveRuns.value = [
     { sessionId: 's1', runId: 'r1', agentId: 'ag_alice', status: 'queued' },
   ];
@@ -278,7 +294,7 @@ it('sees a run an earlier daemon left queued before a roster change', async () =
     ],
   };
 
-  await request(appFor(runtimeAt(workspaceCwd)))
+  await request(await appFor(runtimeAt(workspaceCwd)))
     .delete('/workspaces/workspace/agent/agents/ag_alice')
     .expect(409, { error: 'agent_has_live_work' });
   expect(
@@ -286,7 +302,7 @@ it('sees a run an earlier daemon left queued before a roster change', async () =
   ).toBeUndefined();
 
   ensuring.orchestrator = undefined;
-  await request(appFor(runtimeAt(workspaceCwd)))
+  await request(await appFor(runtimeAt(workspaceCwd)))
     .delete('/workspaces/workspace/agent/agents/ag_alice')
     .expect(200);
 });
@@ -296,7 +312,7 @@ it('disables an agent and reports it offline', async () => {
   await updateWorkspaceAgents(workspaceCwd, () => [
     { id: 'ag_alice', name: 'alice', createdAt: 1 },
   ]);
-  const app = appFor(runtimeAt(workspaceCwd));
+  const app = await appFor(runtimeAt(workspaceCwd));
 
   await request(app)
     .patch('/workspaces/workspace/agent/agents/ag_alice')
@@ -315,6 +331,289 @@ it('disables an agent and reports it offline', async () => {
     enabled: false,
     status: 'offline',
   });
+});
+
+it('removes a Host even when recovery fails, then cleans up its runs', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-busy');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'busy',
+    workspaceCwd: '/remote/busy',
+    providers: ['Qwen Code ACP'],
+  });
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    {
+      id: 'ag_alice',
+      name: 'alice',
+      createdAt: 1,
+      execution: { mode: 'managed-host', hostIds: [host.id] },
+    },
+  ]);
+  liveRuns.value = [];
+  liveRuns.ready.mockClear();
+  liveRuns.endRunsForRemovedHost.mockClear();
+  liveRuns.ready.mockRejectedValueOnce(
+    new Error('Lock file is already being held'),
+  );
+  const app = await appFor(runtimeAt(workspaceCwd));
+  await request(app)
+    .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
+    .expect(200, { agentsMadeLocal: ['ag_alice'] });
+  expect(liveRuns.endRunsForRemovedHost).toHaveBeenCalledWith(host.id, [
+    'ag_alice',
+  ]);
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(false);
+});
+
+it('waits for orchestrator recovery before removing a Host', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-ready');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'gone',
+    workspaceCwd: '/remote/gone',
+    providers: ['Qwen Code ACP'],
+  });
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    {
+      id: 'ag_alice',
+      name: 'alice',
+      createdAt: 1,
+      execution: { mode: 'managed-host', hostIds: [host.id] },
+    },
+  ]);
+  liveRuns.value = [];
+  const order: string[] = [];
+  liveRuns.ready.mockImplementationOnce(async () => {
+    expect(
+      (await readAgentHosts(workspaceCwd)).some(
+        (candidate) => candidate.id === host.id,
+      ),
+    ).toBe(true);
+    order.push('ready');
+  });
+  liveRuns.endRunsForRemovedHost.mockImplementationOnce(async () => {
+    expect(
+      (await readAgentHosts(workspaceCwd)).some(
+        (candidate) => candidate.id === host.id,
+      ),
+    ).toBe(false);
+    order.push('end');
+    return 1;
+  });
+
+  await request(await appFor(runtimeAt(workspaceCwd)))
+    .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
+    .expect(200, { agentsMadeLocal: ['ag_alice'] });
+  expect(order).toEqual(['ready', 'end']);
+});
+
+it('refuses to remove a Host while collaboration recovery is incomplete', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-recovering');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'recovering',
+    workspaceCwd: '/remote/recovering',
+    providers: ['Qwen Code ACP'],
+  });
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasActiveCollaborationRecovery.mockReturnValue(true);
+  liveRuns.endRunsForRemovedHost.mockClear();
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    `/workspaces/workspace/agent/hosts/${host.id}`,
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(liveRuns.endRunsForRemovedHost).not.toHaveBeenCalled();
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(true);
+});
+
+it('revokes a Host while an unrelated session stays unreadable', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-unreadable');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'unreadable',
+    workspaceCwd: '/remote/unreadable',
+    providers: ['Qwen Code ACP'],
+  });
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasActiveCollaborationRecovery.mockReturnValue(false);
+  liveRuns.endRunsForRemovedHost.mockClear();
+  await request(await appFor(runtimeAt(workspaceCwd)))
+    .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
+    .expect(200);
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(false);
+});
+
+it('answers 409 when replacing a missing Agent Host', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'replace-missing');
+  const response = await request(await appFor(runtimeAt(workspaceCwd)))
+    .post('/workspaces/workspace/agent/hosts/enrollment')
+    .send({ supersedesHostId: 'missing-host' });
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: 'Agent Host to replace not found.',
+  });
+});
+
+it('answers 409 with retry guidance for a staged Host replacement', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'replace-pending');
+  const first = await issueAgentHostEnrollment(workspaceCwd);
+  const old = await enrollAgentHost(workspaceCwd, {
+    token: first.token,
+    name: 'old-host',
+    workspaceCwd: '/remote/old',
+    providers: ['Qwen Code ACP'],
+  });
+  const second = await issueAgentHostEnrollment(workspaceCwd);
+  const replacement = await enrollAgentHost(workspaceCwd, {
+    token: second.token,
+    name: 'staged-host',
+    workspaceCwd: '/remote/staged',
+    providers: ['Qwen Code ACP'],
+  });
+  await issueAgentHostEnrollment(workspaceCwd, old.host.id);
+  const hostsFile = getAgentHostsFilePath(workspaceCwd);
+  const raw = JSON.parse(await fs.readFile(hostsFile, 'utf8'));
+  raw.enrollment.replacementHostId = replacement.host.id;
+  await fs.writeFile(hostsFile, JSON.stringify(raw));
+  const response = await request(await appFor(runtimeAt(workspaceCwd)))
+    .post('/workspaces/workspace/agent/hosts/enrollment')
+    .send({});
+  expect(response.status).toBe(409);
+  expect(response.body).toMatchObject({
+    error: expect.stringContaining(
+      'Retry the pending Agent Host replacement first',
+    ),
+  });
+});
+
+it('revokes a Host while recovery is unavailable without leaking details', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-recovering-error');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'recovering-error',
+    workspaceCwd: '/remote/recovering-error',
+    providers: ['Qwen Code ACP'],
+  });
+  liveRuns.value = [];
+  liveRuns.endRunsForRemovedHost.mockClear();
+  liveRuns.ready.mockRejectedValueOnce(
+    Object.assign(
+      new Error('Session agent state is still recovering; retry shortly.'),
+      { status: 503, code: 'session_agents_recovering' },
+    ),
+  );
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    `/workspaces/workspace/agent/hosts/${host.id}`,
+  );
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ agentsMadeLocal: [] });
+  expect(response.text).not.toContain('still recovering');
+  expect(liveRuns.endRunsForRemovedHost).toHaveBeenCalledWith(host.id, []);
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(false);
+});
+
+it('refuses roster changes while collaboration recovery is incomplete', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-recovering');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(
+    (await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt,
+  ).toBeUndefined();
+});
+
+it('waits for recovery before refusing a roster change', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-waits');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.ready.mockImplementationOnce(async () => {
+    liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
+  });
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(200);
+  expect(liveRuns.ready).toHaveBeenCalled();
+  expect((await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt).toBeTypeOf(
+    'number',
+  );
+});
+
+it('maps a failing recovery scan on roster changes to a retryable 503', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-scan-fails');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.ready.mockRejectedValueOnce(
+    Object.assign(
+      new Error('Session agent state is still recovering; retry shortly.'),
+      { status: 503, code: 'session_agents_recovering' },
+    ),
+  );
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(response.text).not.toContain('/agent-host');
+  expect(
+    (await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt,
+  ).toBeUndefined();
+});
+
+it('hides unexpected errors from roster writes', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-generic-error');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.ready.mockRejectedValueOnce(
+    new Error("EACCES: permission denied, scandir '/srv/secret/agent-host'"),
+  );
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(500);
+  expect(response.body).toEqual({ error: 'Workspace agent request failed.' });
+  expect(response.text).not.toContain('/srv/secret');
 });
 
 it('ends the runs a removed Host leaves stranded', async () => {
@@ -336,7 +635,7 @@ it('ends the runs a removed Host leaves stranded', async () => {
   ]);
   liveRuns.value = [];
 
-  await request(appFor(runtimeAt(workspaceCwd)))
+  await request(await appFor(runtimeAt(workspaceCwd)))
     .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
     .expect(200, { agentsMadeLocal: ['ag_alice'] });
   expect(liveRuns.endRunsForRemovedHost).toHaveBeenCalledWith(host.id, [
@@ -372,7 +671,7 @@ it('answers a committed host removal even when ending its runs fails', async () 
     .mockImplementation(() => true);
 
   try {
-    await request(appFor(runtimeAt(workspaceCwd)))
+    await request(await appFor(runtimeAt(workspaceCwd)))
       .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
       .expect(200, { agentsMadeLocal: ['ag_alice'] });
 
@@ -403,7 +702,7 @@ it("closes only the retired agent's hidden sessions", async () => {
     { id: 'ag_bob', name: 'bob', createdAt: 2 },
   ]);
 
-  await request(appFor(runtimeAt(workspaceCwd, bridge)))
+  await request(await appFor(runtimeAt(workspaceCwd, bridge)))
     .delete('/workspaces/workspace/agent/agents/ag_bob')
     .expect(200);
 
@@ -413,7 +712,7 @@ it("closes only the retired agent's hidden sessions", async () => {
 
 it('refuses a local program this machine does not have', async () => {
   const workspaceCwd = path.join(runtimeDir, 'local-program');
-  const app = appFor(runtimeAt(workspaceCwd));
+  const app = await appFor(runtimeAt(workspaceCwd));
 
   await request(app)
     .post('/workspaces/workspace/agent/agents')
@@ -436,7 +735,7 @@ it('refuses an agent named like a squad', async () => {
   ]);
   await createSquad(workspaceCwd, { name: 'crew', leaderAgentId: 'ag_lead' });
 
-  await request(appFor(runtimeAt(workspaceCwd)))
+  await request(await appFor(runtimeAt(workspaceCwd)))
     .post('/workspaces/workspace/agent/agents')
     .send({ name: 'Crew' })
     .expect(409, { error: 'A squad named "Crew" already exists.' });
@@ -499,7 +798,7 @@ it('shows an online host offering the bound program when the first host is offli
     mutate: () => (_req, _res, next) => next(),
     isAgentCollaborationEnabledFor: () => true,
   });
-  const response = await request(app)
+  const response = await request(await listenForRouteTest(app))
     .get('/workspaces/workspace/agent/agents')
     .expect(200);
   expect(response.body.agents[0]).toMatchObject({
@@ -527,7 +826,7 @@ it.each([undefined, 1])(
     await updateWorkspaceAgents(workspaceCwd, () => [
       { id: 'ag_local', name: 'local', createdAt: 1 },
     ]);
-    const app = appFor(runtimeAt(workspaceCwd));
+    const app = await appFor(runtimeAt(workspaceCwd));
     const response = await request(app)
       .get('/workspaces/workspace/agent/agents')
       .expect(200);
@@ -584,7 +883,7 @@ it.each(['qwen', 'claude'])(
     } finally {
       clock.mockRestore();
     }
-    const app = appFor(runtimeAt(workspaceCwd));
+    const app = await appFor(runtimeAt(workspaceCwd));
     const response = await request(app)
       .get('/workspaces/workspace/agent/agents')
       .expect(200);

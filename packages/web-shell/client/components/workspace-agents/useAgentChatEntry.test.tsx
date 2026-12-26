@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionAgentsApi } from './session-agents-api';
+import { replyQuote } from '../../test/replyQuoteHelper';
 
 const createThreadsHttpApi = vi.hoisted(() => vi.fn());
 vi.mock('./threads-api', () => ({ createThreadsHttpApi }));
@@ -60,6 +61,7 @@ function Probe({
   sessionApiFor,
   sessionId,
   recordedMentionTexts,
+  localCodexAvailable = true,
 }: {
   enabled?: boolean;
   onSubmit: (...args: unknown[]) => boolean | void;
@@ -71,6 +73,7 @@ function Probe({
   sessionApiFor?: (workspaceCwd: string) => SessionAgentsApi;
   sessionId?: string;
   recordedMentionTexts?: readonly string[];
+  localCodexAvailable?: boolean;
 }) {
   latestEntry = useAgentChatEntry({
     enabled,
@@ -83,6 +86,7 @@ function Probe({
     onError,
     sessionId,
     recordedMentionTexts,
+    localCodexAvailable,
     t: ((key: string) => key) as never,
   });
   return null;
@@ -110,6 +114,293 @@ afterEach(() => {
   }
   mounted.length = 0;
   createThreadsHttpApi.mockReset();
+});
+
+describe('built-in Codex', () => {
+  it('leaves a same-name workspace agent addressable when local Codex is unsupported', async () => {
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    const mentionCodex = vi.fn();
+    const mention = vi.fn().mockResolvedValue({ recordId: 'r1', runs: [] });
+    const listAgents = vi.fn().mockResolvedValue({ agents: [agent('codex')] });
+    createThreadsHttpApi.mockReturnValue({ listAgents });
+    const api = { ...sessionApi(), mention, mentionCodex };
+    api.codexAvailable = async () => ({ available: true });
+    mount({
+      enabled: true,
+      localCodexAvailable: false,
+      sessionId: 'chat',
+      api,
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    await settle();
+    expect(latestEntry.providers.map((p) => p.id)).not.toContain(
+      'builtin-codex',
+    );
+    latestEntry.submit('@codex hi');
+    await settle();
+    expect(mention).toHaveBeenCalled();
+    expect(mentionCodex).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    const metadata = { sessionId: 'chat', cwd: '/repo' };
+    latestEntry.submit('@codex hi', undefined, undefined, undefined, {
+      codexTags: [{ id: 'builtin:codex', metadata }],
+    });
+    expect(onError).toHaveBeenCalledWith('collab.codex.invalid');
+  });
+
+  it('keeps @-prefixed technical terms as Codex request text when they name no roster recipient', async () => {
+    const mentionCodex = vi.fn().mockResolvedValue({ runs: [] });
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockResolvedValue({ agents: [agent('alice')] }),
+    });
+    mount({
+      enabled: true,
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    const tag = item!.composerTag!;
+    const withOffset = {
+      codexTags: [tag],
+      inputAnnotations: [
+        {
+          type: 'reference',
+          reference: tag,
+          text: '@codex',
+          start: 0,
+          end: 6,
+        },
+      ],
+    };
+    for (const body of [
+      '@media rules are ignored in Safari',
+      '@Override on an interface method errors',
+    ]) {
+      const text = `@codex ${body}`;
+      act(() => {
+        expect(
+          latestEntry.submit(text, undefined, undefined, undefined, withOffset),
+        ).toBe(false);
+      });
+      await settle();
+      expect(mentionCodex).toHaveBeenLastCalledWith(
+        'chat',
+        expect.objectContaining({ text, codexOffset: 0 }),
+      );
+    }
+    expect(onError).not.toHaveBeenCalled();
+    act(() => {
+      latestEntry.submit('@alice @codex hi', undefined, undefined, undefined, {
+        codexTags: [tag],
+      });
+    });
+    await settle();
+    expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+    expect(mentionCodex).toHaveBeenCalledTimes(2);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {
+    const onSubmit = vi.fn(),
+      onError = vi.fn(),
+      mentionCodex = vi.fn();
+    mount({
+      enabled: false,
+      sessionId: 'chat',
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: false }),
+        mentionCodex,
+      },
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: '',
+      signal: new AbortController().signal,
+    });
+    item!.onSelect?.();
+    expect(onError).toHaveBeenCalledWith('collab.codex.unavailable');
+    const tag = item!.composerTag!;
+    const quote = replyQuote('message-id', 'Earlier reply');
+    latestEntry.submit(
+      'Earlier reply\n\n@codex hi',
+      undefined,
+      undefined,
+      undefined,
+      {
+        codexTags: [tag],
+        draftReplyQuotes: [quote],
+      },
+    );
+    await settle();
+    expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+    expect(mentionCodex).not.toHaveBeenCalled();
+    latestEntry.submit('@codex @ext hi', undefined, undefined, undefined, {
+      codexTags: [tag],
+      inputAnnotations: [
+        {
+          type: 'reference',
+          reference: { id: 'ext:example' },
+          start: 7,
+          end: 11,
+          text: '@ext',
+        },
+      ],
+    });
+    await settle();
+    expect(mentionCodex).not.toHaveBeenCalled();
+    for (const codexTags of [
+      [tag, tag],
+      [{ ...tag, metadata: { sessionId: 'other', cwd: '/repo' } }],
+    ]) {
+      expect(
+        latestEntry.submit('@codex hi', undefined, undefined, undefined, {
+          codexTags,
+        }),
+      ).toBe(false);
+    }
+    await settle();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(mentionCodex).not.toHaveBeenCalled();
+  });
+  it('requires a selected chip, retries the same post and returns to Qwen', async () => {
+    const api = sessionApi();
+    const mentionCodex = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ runs: [] });
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockResolvedValue({ agents: [agent('alice')] }),
+    });
+    mount({
+      enabled: true,
+      api: {
+        ...api,
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    const metadata = { codexTags: [item!.composerTag!] };
+    latestEntry.submit('@codex hi');
+    await settle();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const commit = vi.fn();
+    for (let i = 0; i < 2; i++) {
+      act(() => {
+        latestEntry.submit('@codex hi', undefined, undefined, commit, metadata);
+      });
+      await settle();
+    }
+    expect(onError).toHaveBeenCalledWith('offline');
+    expect(mentionCodex).toHaveBeenCalledTimes(2);
+    expect(mentionCodex.mock.calls[0]).toEqual(mentionCodex.mock.calls[1]);
+    expect(api.mention).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledTimes(1);
+    act(() => {
+      latestEntry.submit(
+        'explain "@codex" @codex',
+        undefined,
+        undefined,
+        commit,
+        {
+          ...metadata,
+          inputAnnotations: [
+            {
+              type: 'reference',
+              reference: item!.composerTag!,
+              text: '@codex',
+              start: 17,
+              end: 23,
+            },
+          ],
+        },
+      );
+    });
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledTimes(3);
+    expect(mentionCodex.mock.calls[2]?.[1]).toMatchObject({
+      text: 'explain "@codex" @codex',
+      codexOffset: 17,
+    });
+    act(() => {
+      latestEntry.submit(
+        '请@codex修一下',
+        undefined,
+        undefined,
+        commit,
+        metadata,
+      );
+    });
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledTimes(4);
+    for (const invalid of [
+      '@alice @codex hi',
+      '@alice hello @codex fix',
+      '@codex，@alice hi',
+      '@codex\n\n@alice hi',
+      '@codex',
+      '@codex-C hi',
+      '@codex/foo',
+      '@codex修/foo',
+      '@codexé',
+    ]) {
+      expect(
+        latestEntry.submit(invalid, undefined, undefined, undefined, metadata),
+      ).toBe(false);
+      await settle();
+      expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+      expect(mentionCodex).toHaveBeenCalledTimes(4);
+    }
+    for (const body of [
+      'review @bob',
+      '"@alice" means what?',
+      '@scope/package usage',
+    ]) {
+      act(() => {
+        latestEntry.submit(
+          '@codex ' + body,
+          undefined,
+          undefined,
+          commit,
+          metadata,
+        );
+      });
+      await settle();
+      expect(mentionCodex).toHaveBeenLastCalledWith(
+        'chat',
+        expect.objectContaining({ text: '@codex ' + body }),
+      );
+    }
+    latestEntry.submit('next');
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('mention parsing', () => {

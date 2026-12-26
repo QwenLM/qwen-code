@@ -245,6 +245,27 @@ describe('SessionAgentLiveRuns', () => {
     expect(onCancel).toHaveBeenCalledWith('r1');
   });
 
+  it('renders only live Codex summaries alongside the streamed answer', () => {
+    const author = { ...run().author, program: 'codex' as const };
+    const { node } = render([
+      run({
+        author,
+        thoughtText: 'Public summary',
+        outputText: 'Partial output',
+      }),
+      run({ runId: 'other', thoughtText: 'Private thought' }),
+      run({
+        runId: 'ended',
+        author,
+        status: 'failed',
+        thoughtText: 'Old summary',
+      }),
+    ]);
+    expect(node.textContent).toContain('Public summary');
+    expect(node.textContent).toContain('Partial output');
+    expect(node.textContent).not.toMatch(/Private thought|Old summary/);
+  });
+
   it('shows an unfinished step of a stopped run as stopped, not running', () => {
     const { node } = render([
       run({
@@ -341,6 +362,34 @@ describe('SessionAgentLiveRuns', () => {
     expect(
       node.querySelector('[data-testid="session-agent-dismiss"]'),
     ).not.toBeNull();
+  });
+
+  it('renders Codex reasoning summaries line by line and skips blank ones', () => {
+    const codexRun = (thoughtText: string) =>
+      run({
+        status: 'running',
+        author: {
+          agentId: 'builtin:codex',
+          name: 'codex',
+          program: 'codex',
+        },
+        thoughtText,
+      });
+    const { node } = render([codexRun('first\nsecond')]);
+    const lines = [...node.querySelectorAll('div')].filter(
+      (element) =>
+        element.textContent === 'first' || element.textContent === 'second',
+    );
+    expect(lines.map((element) => element.textContent)).toEqual([
+      'first',
+      'second',
+    ]);
+    const blank = render([codexRun(' ')]);
+    expect(
+      [...blank.node.querySelectorAll('div')].filter(
+        (element) => element.textContent === ' ',
+      ),
+    ).toHaveLength(0);
   });
 
   it('shows no reply text for output of only invisible characters', () => {

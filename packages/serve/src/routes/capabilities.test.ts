@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import express from 'express';
 import request from 'supertest';
+import { listenForRouteTest } from './loopback.test-helper.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -117,7 +118,7 @@ function makeRuntime(
   };
 }
 
-function createCapabilitiesApp(options?: {
+async function createCapabilitiesApp(options?: {
   workspaceCount?: number;
   workspaceCwds?: string[];
   features?: () => string[];
@@ -163,7 +164,12 @@ function createCapabilitiesApp(options?: {
     generatedUiRoutesMounted: options?.generatedUiRoutesMounted,
     agentCollaborationEnabledFor: options?.agentCollaborationEnabledFor,
   });
-  return { app, workspaceRegistry, runtimes, currentServeFeatures };
+  return {
+    app: await listenForRouteTest(app),
+    workspaceRegistry,
+    runtimes,
+    currentServeFeatures,
+  };
 }
 
 describe('GET /capabilities caching and ETag / 304', () => {
@@ -188,7 +194,9 @@ describe('GET /capabilities caching and ETag / 304', () => {
     tmpDirs.push(home);
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
-    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 1 });
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 1,
+    });
     const primary = runtimes[0]!;
     expect(
       (await request(app).get('/capabilities')).body.firstTaskAvailable,
@@ -218,7 +226,9 @@ describe('GET /capabilities caching and ETag / 304', () => {
     tmpDirs.push(home);
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
-    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 2 });
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 2,
+    });
     Object.assign(runtimes[0]!, { sessionRuntimeBaseDir: home });
     const res = await request(app).get('/capabilities').expect(200);
     expect(res.body.firstTaskAvailable).toBeUndefined();
@@ -229,7 +239,9 @@ describe('GET /capabilities caching and ETag / 304', () => {
     tmpDirs.push(home);
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
-    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 2 });
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 2,
+    });
     Object.assign(runtimes[0]!, { sessionRuntimeBaseDir: home });
     Object.assign(runtimes[1]!, { provenance: 'live-conversation' as const });
     const live = await request(app).get('/capabilities').expect(200);
@@ -244,7 +256,9 @@ describe('GET /capabilities caching and ETag / 304', () => {
   });
 
   it('advertises reference search only on eligible bound runtimes and invalidates its ETag', async () => {
-    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 3 });
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 3,
+    });
     Object.assign(runtimes[0]!, { crossWorkspaceSessionReferences: true });
     Object.assign(runtimes[1]!, {
       crossWorkspaceSessionReferences: true,
@@ -273,7 +287,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
   });
 
   it('marks Generated UI unavailable when routes are not mounted or the environment is blocked', async () => {
-    const hidden = createCapabilitiesApp({
+    const hidden = await createCapabilitiesApp({
       workspaceCount: 2,
       generatedUiRoutesMounted: false,
     });
@@ -286,7 +300,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(unmounted.body.workspaces[0].generatedUiAvailable).toBe(false);
     expect(unmounted.body.workspaces[1].generatedUiAvailable).toBe(false);
 
-    const blocked = createCapabilitiesApp({ workspaceCount: 1 });
+    const blocked = await createCapabilitiesApp({ workspaceCount: 1 });
     Object.assign(blocked.runtimes[0]!, {
       generationGuard: { id: 'gen' } as never,
       env: {
@@ -302,7 +316,9 @@ describe('GET /capabilities caching and ETag / 304', () => {
   });
 
   it('marks active but structurally ineligible workspaces as unavailable', async () => {
-    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 3 });
+    const { app, runtimes } = await createCapabilitiesApp({
+      workspaceCount: 3,
+    });
     Object.assign(runtimes[0]!, { trusted: false });
     Object.assign(runtimes[1]!.routeFileSystemFactory, {
       sshWorkspace: { host: 'remote', directory: '/' },
@@ -318,7 +334,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {
-    const { app } = createCapabilitiesApp({ workspaceCount: 17 });
+    const { app } = await createCapabilitiesApp({ workspaceCount: 17 });
 
     const gzipFirst = await request(app)
       .get('/capabilities')
@@ -405,14 +421,16 @@ describe('GET /capabilities caching and ETag / 304', () => {
       daemonEnv: {},
     });
 
-    const res = await request(app).get('/capabilities');
+    const res = await request(await listenForRouteTest(app)).get(
+      '/capabilities',
+    );
     expect(res.status).toBe(200);
     expect(res.headers['vary']).toContain('Origin');
     expect(res.headers['vary']).toContain('Accept-Encoding');
   });
 
   it('supports HEAD /capabilities without a response body on both identity and gzip paths', async () => {
-    const { app } = createCapabilitiesApp({ workspaceCount: 17 });
+    const { app } = await createCapabilitiesApp({ workspaceCount: 17 });
 
     const headRes = await request(app)
       .head('/capabilities')
@@ -446,7 +464,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
       'workspace_runtime_removal',
     ];
     let collabEnabled = false;
-    const { app, workspaceRegistry, runtimes } = createCapabilitiesApp({
+    const { app, workspaceRegistry, runtimes } = await createCapabilitiesApp({
       workspaceCount: 2,
       features: () => [...featureList],
       agentCollaborationEnabledFor: () => collabEnabled,
@@ -516,7 +534,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
   });
 
   it('avoids re-serializing cached payload on repeated requests', async () => {
-    const { app } = createCapabilitiesApp({ workspaceCount: 17 });
+    const { app } = await createCapabilitiesApp({ workspaceCount: 17 });
     const first = await request(app)
       .get('/capabilities')
       .set('Accept-Encoding', 'gzip');
@@ -945,7 +963,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
       statSpy.mock.calls.filter(([p]) => p === userSettings).length;
 
     try {
-      const { app } = createCapabilitiesApp({
+      const { app } = await createCapabilitiesApp({
         workspaceCwds: wsDirs,
         features: () => ['agent_collaboration_v1'],
         agentCollaborationEnabledFor: createAgentCollaborationSettingsReader(),
@@ -1257,7 +1275,9 @@ describe('GET /capabilities caching and ETag / 304', () => {
       daemonEnv: {},
     });
 
-    const res = await request(app).get('/capabilities');
+    const res = await request(await listenForRouteTest(app)).get(
+      '/capabilities',
+    );
     expect(res.status).toBe(200);
     expect(res.body.workspaces).toEqual([
       expect.objectContaining({
@@ -1282,7 +1302,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
   });
 
   it('advertises limits.maxSessionLiveStateBatchWorkspaces only when workspace_session_live_state_batch is enabled', async () => {
-    const withBatch = createCapabilitiesApp({
+    const withBatch = await createCapabilitiesApp({
       features: () => [
         'workspace_session_live_state',
         'workspace_session_live_state_batch',
@@ -1294,7 +1314,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
       MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
     );
 
-    const withoutBatch = createCapabilitiesApp({
+    const withoutBatch = await createCapabilitiesApp({
       features: () => ['workspace_session_live_state'],
     });
     const resWithout = await request(withoutBatch.app).get('/capabilities');
@@ -1311,7 +1331,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
       argsPrefix: ['/d', '/s', '/c'],
     };
     try {
-      const { app } = createCapabilitiesApp();
+      const { app } = await createCapabilitiesApp();
       const res = await request(app).get('/capabilities');
       expect(res.status).toBe(200);
       expect(res.body.shell).toBe('cmd');
@@ -1346,11 +1366,11 @@ describe('GET /capabilities caching and ETag / 304', () => {
         daemonEnv: {},
         executionSandboxEnabled,
       });
-      return app;
+      return listenForRouteTest(app);
     };
-    const open = await request(makeApp(false)).get('/capabilities');
+    const open = await request(await makeApp(false)).get('/capabilities');
     expect(open.body.workspaces[0].scopedFiles).toBe(true);
-    const sandboxed = await request(makeApp(true)).get('/capabilities');
+    const sandboxed = await request(await makeApp(true)).get('/capabilities');
     expect(sandboxed.body.workspaces[0].scopedFiles).toBeUndefined();
   });
 });

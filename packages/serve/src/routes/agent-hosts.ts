@@ -49,7 +49,10 @@ import {
   type SessionAgentProgram,
   type SessionAgentStep,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { isTerminalSessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import {
+  isTerminalSessionAgentRunStatus,
+  isValidSessionAgentsSessionId,
+} from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -477,21 +480,44 @@ export function readHostTurnResult(
   return { sessionId, runId, attempt, leaseId, result: turn };
 }
 
-function readLeaseRefs(
-  value: unknown,
-): Array<{ runId: string; attempt: number; leaseId: string }> | undefined {
+function readLeaseRefs(value: unknown):
+  | Array<{
+      runId: string;
+      attempt: number;
+      leaseId: string;
+      sessionId?: string;
+    }>
+  | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_RUNS_PER_HEARTBEAT) {
     return undefined;
   }
-  const refs: Array<{ runId: string; attempt: number; leaseId: string }> = [];
+  const refs: Array<{
+    runId: string;
+    attempt: number;
+    leaseId: string;
+    sessionId?: string;
+  }> = [];
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return undefined;
-    const { runId, attempt, leaseId } = entry as Record<string, unknown>;
-    if (!isId(runId) || !isAttempt(attempt) || !isId(leaseId)) {
+    const { runId, attempt, leaseId, sessionId } = entry as Record<
+      string,
+      unknown
+    >;
+    if (
+      !isId(runId) ||
+      !isAttempt(attempt) ||
+      !isId(leaseId) ||
+      (sessionId !== undefined && !isValidSessionAgentsSessionId(sessionId))
+    ) {
       return undefined;
     }
-    refs.push({ runId, attempt, leaseId });
+    refs.push({
+      runId,
+      attempt,
+      leaseId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+    });
   }
   return refs;
 }
@@ -829,8 +855,21 @@ export function registerAgentHostTransportRoutes(
           getSessionAgentOrchestrator(runtime.workspaceCwd);
         // Startup recovery re-adopts leased runs; renewing before it ends
         // would answer `unknown_run` and make the Host drop a live turn.
-        await orchestrator?.ready();
-        const leases = runs.map((run): HostLeaseStatus => {
+        let readyFailed = false;
+        try {
+          await orchestrator?.ready();
+        } catch (error) {
+          debugLogger.warn('Agent Host heartbeat awaiting recovery:', error);
+          readyFailed = true;
+        }
+        const pendingRecovery = (sessionId: string | undefined): boolean =>
+          readyFailed ||
+          (sessionId !== undefined &&
+          typeof orchestrator?.hasPendingCollaborationRecoveryForSession ===
+            'function'
+            ? orchestrator.hasPendingCollaborationRecoveryForSession(sessionId)
+            : orchestrator?.hasPendingCollaborationRecovery?.() === true);
+        const leases = runs.flatMap((run): HostLeaseStatus[] => {
           const ack = readHostAck(
             orchestrator?.renewLease(
               hostId,
@@ -839,12 +878,30 @@ export function registerAgentHostTransportRoutes(
               run.leaseId,
             ),
           );
-          return {
-            runId: run.runId,
-            ok: ack.ok,
-            // The person stopped it: the Host aborts the turn, no result.
-            ...(ack.cancelled ? { cancelled: true } : {}),
-          };
+          if (ack.ok && readyFailed) {
+            // The write path answers 503 until recovery completes; do not
+            // confirm the renewal, so the Host keeps retrying only for one
+            // lease term instead of forever.
+            return [];
+          }
+          if (
+            !ack.ok &&
+            ack.reason === 'unknown_run' &&
+            pendingRecovery(run.sessionId)
+          ) {
+            // Recovery cannot tell yet whether this run still exists: leave
+            // the lease out of this heartbeat so the Host keeps the turn and
+            // its original lease window while results retry.
+            return [];
+          }
+          return [
+            {
+              runId: run.runId,
+              ok: ack.ok,
+              // The person stopped it: the Host aborts the turn, no result.
+              ...(ack.cancelled ? { cancelled: true } : {}),
+            },
+          ];
         });
         if (host.protocol === HOST_PROTOCOL_VERSION) {
           try {
@@ -1120,10 +1177,23 @@ export function registerAgentHostTransportRoutes(
         res.status(409).json({ error: 'unknown_run' });
         return;
       }
-      await orchestrator.ready();
+      try {
+        await orchestrator.ready();
+      } catch (error) {
+        debugLogger.warn('Agent Host events unavailable:', error);
+        res.status(503).json({ error: 'Agent Host events not applied.' });
+        return;
+      }
       const raw = orchestrator.acceptHostEvents(hostId, batch);
       const ack = readHostAck(raw);
       if (!ack.ok) {
+        if (
+          ack.reason === 'unknown_run' &&
+          orchestrator.hasUnrecoveredSession?.(batch.sessionId)
+        ) {
+          res.status(503).json({ error: 'Agent Host events not applied.' });
+          return;
+        }
         res.status(409).json(refusal(ack));
         return;
       }
@@ -1161,12 +1231,19 @@ export function registerAgentHostTransportRoutes(
         res.status(409).json({ error: 'unknown_run' });
         return;
       }
-      await orchestrator.ready();
       try {
+        await orchestrator.ready();
         const ack = readHostAck(
           await orchestrator.completeHostTurn(hostId, input),
         );
         if (!ack.ok) {
+          if (
+            ack.reason === 'unknown_run' &&
+            orchestrator.hasUnrecoveredSession?.(input.sessionId)
+          ) {
+            res.status(503).json({ error: 'Agent Host result not applied.' });
+            return;
+          }
           res.status(409).json(refusal(ack));
           return;
         }

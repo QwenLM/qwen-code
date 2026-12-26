@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import type { RequestHandler } from 'express';
 import request from 'supertest';
+import { listenForRouteTest } from './loopback.test-helper.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   resolveSseAdmissionCaps,
@@ -23,7 +24,9 @@ import {
   disposeSessionAgentOrchestrator,
   SessionAgentError,
 } from '../session-agents/orchestrator.js';
+import { getSessionAgentEventHub } from '../session-agents/events.js';
 import {
+  canRunLocalCodex,
   registerSessionAgentRoutes,
   registerSessionAgentSendRoute,
   sessionSendPath,
@@ -31,6 +34,7 @@ import {
 
 const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
   const orchestrator = {
+    ready: vi.fn<() => Promise<void>>(async () => {}),
     snapshot: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(),
     mention: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     cancel: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
@@ -38,6 +42,9 @@ const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
     stopAll: vi.fn<(...args: unknown[]) => Promise<string[]>>(),
     resolvePermission: vi.fn<(...args: unknown[]) => void>(),
     postFromAgent: vi.fn<(...args: unknown[]) => Promise<void>>(),
+    hasLiveBuiltinRuns: vi.fn<() => boolean>(() => false),
+    hasPausedWakes: vi.fn<() => boolean>(() => false),
+    stopCollaborationRuns: vi.fn<() => Promise<void>>(async () => {}),
   };
   return {
     orchestrator,
@@ -101,20 +108,40 @@ afterEach(() => {
   apps = [];
 });
 
-function setup(
+function createApp(
   options: {
     enabled?: boolean;
     trusted?: boolean;
     caps?: SseAdmissionCaps;
+    local?: boolean;
+    worktree?: string;
+    currentCwd?: string;
+    env?: Record<string, string>;
+    envFileReadFailed?: boolean;
   } = {},
 ) {
   const runtime = {
     workspaceId: 'ws',
     workspaceCwd: '/work/ws',
     trusted: options.trusted ?? true,
-    bridge: {},
+    env: {
+      effectiveEnv: options.env ?? {},
+      ...(options.envFileReadFailed ? { envFileReadFailed: true } : {}),
+    },
+    bridge: {
+      getSessionSummary: () => ({
+        workspaceCwd: '/work/ws',
+        worktree: options.worktree ? { path: options.worktree } : undefined,
+      }),
+      getSessionCurrentCwd: () =>
+        options.currentCwd ?? options.worktree ?? '/work/ws',
+    },
   } as unknown as WorkspaceRuntime;
-  const registry = { list: () => [runtime] } as unknown as WorkspaceRegistry;
+  const registry = {
+    list: () => [runtime],
+    resolveLiveSessionOwner: (id: string) =>
+      id === SESSION ? { kind: 'found', runtime } : { kind: 'not_found' },
+  } as unknown as WorkspaceRegistry;
   const enabled = () => options.enabled ?? true;
   const mutate: () => RequestHandler = () => (_req, _res, next) => next();
   const app = express();
@@ -129,15 +156,379 @@ function setup(
     isAgentCollaborationEnabledFor: enabled,
     daemonLoopbackBaseUrl: () => 'http://127.0.0.1:4170/',
     sseAdmissionCaps: options.caps,
+    allowLocalCodex: options.local,
+    trustedLoopbackMode: options.local,
   });
   apps.push(app);
   return app;
 }
 
+function setup(options?: Parameters<typeof createApp>[0]) {
+  return listenForRouteTest(createApp(options));
+}
+
 describe('session agent routes', () => {
+  it('brings up recovery for the local-only surface before any request', () => {
+    createApp({ enabled: false, local: true });
+    expect(ensureOrchestrator).toHaveBeenCalledTimes(1);
+    expect(ensureOrchestrator.mock.calls[0]![0]).toMatchObject({
+      workspaceCwd: '/work/ws',
+    });
+    ensureOrchestrator.mockClear();
+    createApp({ enabled: false, local: true, trusted: false });
+    expect(ensureOrchestrator).not.toHaveBeenCalled();
+  });
+  it('recovers a local Codex workspace while another workspace keeps collaboration on', () => {
+    const a = {
+      workspaceId: 'a',
+      workspaceCwd: '/work/a',
+      trusted: true,
+      bridge: {},
+    };
+    const b = {
+      workspaceId: 'b',
+      workspaceCwd: '/work/b',
+      trusted: true,
+      bridge: {},
+    };
+    const app = express();
+    registerSessionAgentRoutes(app, {
+      workspaceRegistry: {
+        list: () => [
+          a as unknown as WorkspaceRuntime,
+          b as unknown as WorkspaceRuntime,
+        ],
+      } as unknown as WorkspaceRegistry,
+      mutate: () => (_req, _res, next) => next(),
+      isAgentCollaborationEnabledFor: (cwd) => cwd === '/work/a',
+      allowLocalCodex: true,
+    });
+    apps.push(app);
+    expect(ensureOrchestrator).toHaveBeenCalledTimes(2);
+    expect(
+      ensureOrchestrator.mock.calls.map(
+        ([options]) => (options as { workspaceCwd: string }).workspaceCwd,
+      ),
+    ).toEqual(['/work/a', '/work/b']);
+    const collaborationFlags = ensureOrchestrator.mock.calls.map(([options]) =>
+      (
+        options as { collaborationEnabled?: () => boolean }
+      ).collaborationEnabled?.(),
+    );
+    expect(collaborationFlags).toEqual([true, false]);
+  });
+  it('answers workspace_busy with Retry-After when recovery is locked', async () => {
+    const app = await setup({ enabled: true, local: true });
+    const busy = new Error('Lock file is already being held');
+    orchestrator.snapshot.mockRejectedValueOnce(busy);
+    orchestrator.stopAll.mockRejectedValueOnce(busy);
+    orchestrator.cancel.mockRejectedValueOnce(busy);
+    const runs = await request(app).get(`${BASE}/runs`);
+    expect(runs.status).toBe(503);
+    expect(runs.headers['retry-after']).toBe('11');
+    expect(runs.body).toEqual({ error: 'workspace_busy' });
+    const stop = await request(app).post(`${BASE}/stop`).send({});
+    expect(stop.status).toBe(503);
+    expect(stop.headers['retry-after']).toBe('11');
+    expect(stop.body).toEqual({ error: 'workspace_busy' });
+    const cancel = await request(app)
+      .post(`${BASE}/runs/sr_remote_1/cancel`)
+      .send({});
+    expect(cancel.status).toBe(503);
+    expect(cancel.headers['retry-after']).toBe('11');
+    expect(cancel.body).toEqual({ error: 'workspace_busy' });
+  });
+  it('probes and dispatches only installed Codex for an owned live session', async () => {
+    const app = await setup({ local: true, enabled: false });
+    const input = { text: '@codex hi', clientMessageId: 'abc', codexOffset: 0 };
+    const diagnostics = await import('../session-agents/codex-diagnostics.js');
+    const resolve = vi
+      .spyOn(diagnostics, 'localCodex')
+      .mockReturnValue(undefined);
+    const probe = vi
+      .spyOn(diagnostics, 'probeLocalCodex')
+      .mockResolvedValue({ program: 'codex', available: true });
+    try {
+      expect((await request(app).get(`${BASE}/codex`)).body).toEqual({
+        available: false,
+      });
+      expect(
+        (await request(app).post(`${BASE}/codex`).send(input)).status,
+      ).toBe(409);
+      expect(orchestrator.mention).not.toHaveBeenCalled();
+      expect(resolve).toHaveBeenCalledWith('/work/ws', {});
+      const program = {
+        executable: '/work/ws/bin/codex',
+        env: { PATH: '/work/ws/bin' },
+      };
+      resolve.mockReturnValue(program);
+      expect((await request(app).get(`${BASE}/codex`)).body.available).toBe(
+        true,
+      );
+      expect(probe).not.toHaveBeenCalled();
+      probe.mockResolvedValueOnce({ program: 'codex', available: false });
+      expect(
+        (await request(app).post(`${BASE}/codex`).send(input)).status,
+      ).toBe(409);
+      expect(probe).toHaveBeenCalledWith('/work/ws', program);
+      expect(
+        (
+          await request(app)
+            .post(`${BASE.slice(0, -1)}a/codex`)
+            .send(input)
+        ).status,
+      ).toBe(403);
+      orchestrator.mention.mockResolvedValueOnce({ recordId: 'one', runs: [] });
+      expect(
+        (await request(app).post(`${BASE}/codex`).send(input)).status,
+      ).toBe(202);
+      expect(orchestrator.mention).toHaveBeenCalledExactlyOnceWith(SESSION, {
+        ...input,
+        builtinCodex: true,
+      });
+    } finally {
+      resolve.mockRestore();
+      probe.mockRestore();
+    }
+  });
+  it('probes Codex before retrying a built-in run', async () => {
+    const app = await setup({ local: true, enabled: false });
+    const diagnostics = await import('../session-agents/codex-diagnostics.js');
+    const program = {
+      executable: '/work/ws/bin/codex',
+      env: { PATH: '/work/ws/bin' },
+    };
+    const resolve = vi
+      .spyOn(diagnostics, 'localCodex')
+      .mockReturnValue(program);
+    const probe = vi
+      .spyOn(diagnostics, 'probeLocalCodex')
+      .mockResolvedValue({ program: 'codex', available: false });
+    try {
+      const refused = await request(app).post(
+        `${BASE}/runs/sr_codex_old/retry`,
+      );
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ error: 'codex_unavailable' });
+      expect(probe).toHaveBeenCalledWith('/work/ws', program);
+      expect(orchestrator.retry).not.toHaveBeenCalled();
+
+      probe.mockResolvedValueOnce({ program: 'codex', available: true });
+      orchestrator.retry.mockResolvedValueOnce({
+        runId: 'sr_codex_new',
+        agentId: 'builtin:codex',
+        status: 'queued',
+      });
+      const retried = await request(app).post(
+        `${BASE}/runs/sr_codex_old/retry`,
+      );
+      expect(retried.status).toBe(202);
+      expect(retried.body).toMatchObject({ runId: 'sr_codex_new' });
+      expect(orchestrator.retry).toHaveBeenCalledWith(SESSION, 'sr_codex_old');
+    } finally {
+      resolve.mockRestore();
+      probe.mockRestore();
+    }
+  });
+  it('keeps other roles inaccessible on the local-only surface', async () => {
+    const app = await setup({ enabled: false, local: true });
+    const codex = {
+      type: 'run',
+      author: { agentId: 'builtin:codex' },
+      runId: 'sr_codex_1',
+    };
+    orchestrator.snapshot.mockResolvedValueOnce([
+      codex,
+      { type: 'run', author: { agentId: 'ag_other' } },
+    ]);
+    expect((await request(app).get(`${BASE}/runs`)).body.frames).toEqual([
+      codex,
+    ]);
+    for (const path of [
+      'mentions',
+      'runs/r1/retry',
+      'runs/r1/cancel',
+      'runs/r1/permission/p',
+    ])
+      expect((await request(app).post(`${BASE}/${path}`)).status).toBe(404);
+    expect(
+      (await request(await setup({ local: false })).post(`${BASE}/codex`))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await request(await setup({ local: true, trusted: false })).post(
+          `${BASE}/codex`,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(
+          await setup({ local: true, worktree: process.cwd() }),
+        ).post(`${BASE}/codex`)
+      ).status,
+    ).toBe(409);
+    vi.stubEnv('QWEN_CODE_SAFE_MODE', '1');
+    try {
+      expect((await request(app).post(`${BASE}/codex`)).status).toBe(403);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(orchestrator.mention).not.toHaveBeenCalled();
+  });
+  it('answers codex_cwd_changed when the session worktree is missing', async () => {
+    const app = await setup({
+      enabled: false,
+      local: true,
+      worktree: '/nonexistent-verify-probe',
+      currentCwd: '/nonexistent-verify-probe',
+    });
+    const response = await request(app).get(`${BASE}/codex`);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: 'codex_cwd_changed' });
+  });
+  it('refuses Codex admission from workspace safe mode and unreadable env files', async () => {
+    for (const app of [
+      await setup({
+        enabled: false,
+        local: true,
+        env: { QWEN_CODE_SAFE_MODE: '1' },
+      }),
+      await setup({ enabled: false, local: true, envFileReadFailed: true }),
+    ]) {
+      const response = await request(app)
+        .post(`${BASE}/codex`)
+        .send({ text: '@codex hi', clientMessageId: 'm1' });
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject({ error: 'codex_not_allowed' });
+    }
+  });
+  it('filters Codex runs from a roster-only view and stops only roster runs', async () => {
+    const app = await setup({ local: false, enabled: true });
+    const codex = {
+      type: 'run',
+      author: { agentId: 'builtin:codex' },
+      runId: 'sr_codex_1',
+    };
+    const named = { type: 'run', author: { agentId: 'ag_1' }, runId: 'sr_1' };
+    orchestrator.snapshot.mockResolvedValueOnce([codex, named]);
+    expect((await request(app).get(`${BASE}/runs`)).body.frames).toEqual([
+      named,
+    ]);
+    orchestrator.stopAll.mockResolvedValueOnce(['sr_1']);
+    expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
+      stopped: ['sr_1'],
+    });
+    expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'roster');
+  });
+  it('stops all runs for a local collaboration request', async () => {
+    const app = await setup({ local: true, enabled: true });
+    orchestrator.stopAll.mockResolvedValueOnce(['sr_1', 'sr_codex_1']);
+    expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
+      stopped: ['sr_1', 'sr_codex_1'],
+    });
+    expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'all');
+  });
+  it('refuses local Codex admission in safe mode or with an unreadable env file', () => {
+    const localReq = {
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as express.Request;
+    const remoteReq = {
+      socket: { remoteAddress: '10.0.0.1' },
+    } as unknown as express.Request;
+    const runtime = {
+      trusted: true,
+      env: { effectiveEnv: {} },
+    } as unknown as WorkspaceRuntime;
+    expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(true);
+    expect(canRunLocalCodex(remoteReq, runtime, true, true)).toBe(false);
+    expect(
+      canRunLocalCodex(
+        localReq,
+        { ...runtime, trusted: false } as unknown as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canRunLocalCodex(
+        localReq,
+        {
+          ...runtime,
+          env: { effectiveEnv: {}, envFileReadFailed: true },
+        } as unknown as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canRunLocalCodex(
+        localReq,
+        {
+          ...runtime,
+          env: { effectiveEnv: { QWEN_CODE_SAFE_MODE: 'true' } },
+        } as unknown as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
+    vi.stubEnv('QWEN_CODE_SAFE_MODE', '1');
+    try {
+      expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const args = process.argv;
+    process.argv = [...args, '--safe-mode'];
+    try {
+      expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(false);
+    } finally {
+      process.argv = args;
+    }
+  });
+  it('keeps Codex controls usable after the session leaves the project root', async () => {
+    const app = await setup({
+      enabled: false,
+      local: true,
+      currentCwd: '/work/ws/sub',
+    });
+    const codex = {
+      type: 'run',
+      author: { agentId: 'builtin:codex' },
+      runId: 'sr_codex_1',
+    };
+    orchestrator.snapshot.mockResolvedValueOnce([codex]);
+    expect((await request(app).get(`${BASE}/runs`)).body.frames).toEqual([
+      codex,
+    ]);
+    orchestrator.cancel.mockResolvedValueOnce(true);
+    expect(
+      (await request(app).post(`${BASE}/runs/sr_codex_1/cancel`)).status,
+    ).toBe(200);
+    orchestrator.stopAll.mockResolvedValueOnce(['sr_codex_1']);
+    expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
+      stopped: ['sr_codex_1'],
+    });
+    const vote = await request(app)
+      .post(`${BASE}/runs/sr_codex_1/permission/p1`)
+      .send({ optionId: 'yes' });
+    expect(vote.status).toBe(200);
+    expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'codex');
+    expect(orchestrator.resolvePermission).toHaveBeenCalledWith(
+      SESSION,
+      'sr_codex_1',
+      'p1',
+      'yes',
+      { fromLoopback: true },
+    );
+    // Starting or discovering Codex still requires the project root.
+    expect((await request(app).post(`${BASE}/codex`)).status).toBe(409);
+    expect((await request(app).get(`${BASE}/codex`)).status).toBe(409);
+  });
   it('returns the run snapshot', async () => {
     orchestrator.snapshot.mockResolvedValue([{ type: 'run', runId: 'r1' }]);
-    const res = await request(setup()).get(`${BASE}/runs`);
+    const res = await request(await setup()).get(`${BASE}/runs`);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       frames: [{ type: 'run', runId: 'r1' }],
@@ -147,7 +538,7 @@ describe('session agent routes', () => {
   });
 
   it('distinguishes a missing orchestrator from a recovered empty snapshot', async () => {
-    const app = setup();
+    const app = await setup();
     getOrchestrator.mockReturnValueOnce(undefined);
     expect((await request(app).get(`${BASE}/runs`)).body).toEqual({
       frames: [],
@@ -162,12 +553,13 @@ describe('session agent routes', () => {
 
   it('refuses when collaboration is off, the workspace untrusted, or the id bad', async () => {
     expect(
-      (await request(setup({ enabled: false })).get(`${BASE}/runs`)).body,
+      (await request(await setup({ enabled: false })).get(`${BASE}/runs`)).body,
     ).toEqual({ error: 'agent_collaboration_disabled' });
     expect(
-      (await request(setup({ trusted: false })).get(`${BASE}/runs`)).status,
+      (await request(await setup({ trusted: false })).get(`${BASE}/runs`))
+        .status,
     ).toBe(403);
-    const bad = await request(setup()).get(
+    const bad = await request(await setup()).get(
       '/workspaces/ws/agent/sessions/not-a-session/runs',
     );
     expect(bad.status).toBe(400);
@@ -175,7 +567,7 @@ describe('session agent routes', () => {
   });
 
   it('posts a mention and maps orchestrator refusals', async () => {
-    const app = setup();
+    const app = await setup();
     orchestrator.mention.mockResolvedValue({ recordId: 'rec-1', runs: [] });
     const ok = await request(app)
       .post(`${BASE}/mentions`)
@@ -212,7 +604,7 @@ describe('session agent routes', () => {
   });
 
   it('cancels, retries, stops and answers permissions', async () => {
-    const app = setup();
+    const app = await setup();
     orchestrator.cancel.mockResolvedValueOnce(true);
     expect((await request(app).post(`${BASE}/runs/r1/cancel`)).body).toEqual({
       cancelled: true,
@@ -261,7 +653,7 @@ describe('session agent routes', () => {
   });
 
   it('authenticates session_send by the binding token on loopback', async () => {
-    const app = setup();
+    const app = await setup();
     const path = sessionSendPath('ws', SESSION, 'ag_1');
     const token = 'a'.repeat(64);
 
@@ -298,6 +690,23 @@ describe('session agent routes', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ text: 'hi' });
     expect(none.status).toBe(401);
+  });
+
+  it('does not expose paths when session_send fails unexpectedly', async () => {
+    const app = await setup();
+    const token = 'a'.repeat(64);
+    orchestrator.postFromAgent.mockRejectedValueOnce(
+      new Error("EACCES: permission denied, scandir '/srv/secret/agent-host'"),
+    );
+    const response = await request(app)
+      .post(sessionSendPath('ws', SESSION, 'ag_1'))
+      .set('Authorization', `Bearer ${token}`)
+      .send({ text: 'hi' });
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: 'Session agents request failed.',
+    });
+    expect(response.text).not.toContain('/srv/secret');
   });
 
   it('tells the orchestrator why it is torn down', () => {
@@ -341,6 +750,106 @@ describe('session agent routes', () => {
         'workspace_untrusted',
       );
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('advances paused wakes on an enabled teardown tick', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const runtime = {
+        workspaceId: 'ws',
+        workspaceCwd: '/work/ws',
+        trusted: true,
+        bridge: {},
+      };
+      const app = express();
+      registerSessionAgentRoutes(app, {
+        workspaceRegistry: {
+          list: () => [runtime as unknown as WorkspaceRuntime],
+        } as unknown as WorkspaceRegistry,
+        mutate: () => (_req, _res, next) => next(),
+        isAgentCollaborationEnabledFor: () => true,
+      });
+      apps.push(app);
+      orchestrator.ready.mockClear();
+      orchestrator.hasPausedWakes.mockReturnValueOnce(true);
+      vi.advanceTimersByTime(5_000);
+      expect(orchestrator.ready).toHaveBeenCalledTimes(1);
+    } finally {
+      orchestrator.hasPausedWakes.mockReturnValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps built-in Codex work when collaboration is turned off', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const diagnostics = await import('../session-agents/codex-diagnostics.js');
+    const resolve = vi.spyOn(diagnostics, 'localCodex').mockReturnValue({
+      executable: '/work/ws/bin/codex',
+      env: { PATH: '/work/ws/bin' },
+    });
+    const probe = vi
+      .spyOn(diagnostics, 'probeLocalCodex')
+      .mockResolvedValue({ program: 'codex', available: true });
+    try {
+      let enabled = true;
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => [
+          { sessionId: 'agent-session', sourceType: 'agent' },
+          { sessionId: 'chat-session', sourceType: 'default' },
+        ]),
+        cancelSession: vi.fn(async () => {}),
+        closeSession: vi.fn(async () => {}),
+        getSessionSummary: () => ({ workspaceCwd: '/work/ws' }),
+        getSessionCurrentCwd: () => '/work/ws',
+      };
+      const runtime = {
+        workspaceId: 'ws',
+        workspaceCwd: '/work/ws',
+        trusted: true,
+        env: { effectiveEnv: {} },
+        bridge,
+      };
+      const registry = {
+        list: () => [runtime],
+        resolveLiveSessionOwner: (id: string) =>
+          id === SESSION ? { kind: 'found', runtime } : { kind: 'not_found' },
+      };
+      const app = express();
+      app.use(express.json());
+      registerSessionAgentRoutes(app, {
+        workspaceRegistry: registry as unknown as WorkspaceRegistry,
+        mutate: () => (_req, _res, next) => next(),
+        isAgentCollaborationEnabledFor: () => enabled,
+        allowLocalCodex: true,
+        trustedLoopbackMode: true,
+      });
+      apps.push(app);
+      orchestrator.mention.mockResolvedValueOnce({ recordId: 'r', runs: [] });
+
+      enabled = false;
+      const accepted = await request(await listenForRouteTest(app))
+        .post(`${BASE}/codex`)
+        .send({ text: '@codex hi', clientMessageId: 'm1' });
+      expect(accepted.status).toBe(202);
+      expect(orchestrator.mention).toHaveBeenCalledWith(SESSION, {
+        text: '@codex hi',
+        clientMessageId: 'm1',
+        builtinCodex: true,
+      });
+
+      orchestrator.hasLiveBuiltinRuns.mockReturnValue(true);
+      vi.advanceTimersByTime(5_000);
+      expect(disposeSessionAgentOrchestrator).not.toHaveBeenCalled();
+      expect(orchestrator.stopCollaborationRuns).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() =>
+        expect(bridge.closeSession).toHaveBeenCalledWith('agent-session'),
+      );
+    } finally {
+      orchestrator.hasLiveBuiltinRuns.mockReturnValue(false);
+      resolve.mockRestore();
+      probe.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -426,11 +935,50 @@ describe('session agent routes', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not expose filesystem paths when a request fails unexpectedly', async () => {
+    const app = await setup();
+    orchestrator.snapshot.mockRejectedValueOnce(
+      new Error(
+        "EACCES: permission denied, scandir '/srv/daemon/agent-host/sessions'",
+      ),
+    );
+
+    const response = await request(app).get(`${BASE}/runs`);
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: 'Session agents request failed.',
+    });
+    expect(response.text).not.toContain('/srv/daemon');
+  });
+
+  it('logs unexpected failures to stderr when no daemon logger is attached', async () => {
+    const stdio = await import('../support/utils/stdioHelpers.js');
+    const write = vi
+      .spyOn(stdio, 'writeStderrLine')
+      .mockImplementation(() => {});
+    try {
+      const app = await setup();
+      orchestrator.snapshot.mockRejectedValueOnce(
+        new Error(
+          "EACCES: permission denied, scandir '/srv/daemon/agent-host'",
+        ),
+      );
+      const response = await request(app).get(`${BASE}/runs`);
+      expect(response.status).toBe(500);
+      expect(write).toHaveBeenCalledWith(
+        expect.stringContaining('session agent request failed'),
+      );
+    } finally {
+      write.mockRestore();
+    }
+  });
 });
 
 describe('session-events SSE admission (issue #17554)', () => {
   it('counts the agent event stream and refuses at the shared cap', async () => {
-    const app = setup({
+    const app = createApp({
       caps: resolveSseAdmissionCaps({
         maxConnections: 10,
         maxSseConnections: 1,
@@ -480,5 +1028,75 @@ describe('session-events SSE admission (issue #17554)', () => {
       },
       { timeout: 5_000 },
     );
+  });
+
+  it('starts delivering collaborator frames when collaboration turns on', async () => {
+    let enabled = false;
+    const runtime = {
+      workspaceId: 'ws',
+      workspaceCwd: '/work/ws',
+      trusted: true,
+      env: { effectiveEnv: {} },
+      bridge: {
+        getSessionSummary: () => ({ workspaceCwd: '/work/ws' }),
+        getSessionCurrentCwd: () => '/work/ws',
+      },
+    } as unknown as WorkspaceRuntime;
+    const registry = {
+      list: () => [runtime],
+      resolveLiveSessionOwner: (id: string) =>
+        id === SESSION ? { kind: 'found', runtime } : { kind: 'not_found' },
+    } as unknown as WorkspaceRegistry;
+    const app = express();
+    registerSessionAgentRoutes(app, {
+      workspaceRegistry: registry,
+      mutate: () => (_req, _res, next) => next(),
+      isAgentCollaborationEnabledFor: () => enabled,
+      allowLocalCodex: true,
+      trustedLoopbackMode: true,
+    });
+    apps.push(app);
+    orchestrator.snapshot.mockResolvedValue([]);
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}/workspaces/ws/agent/session-events?sessionId=${SESSION}`;
+    const controller = new AbortController();
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      expect(response.status).toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      enabled = true;
+      getSessionAgentEventHub('/work/ws').publish({
+        type: 'run',
+        sessionId: SESSION,
+        runId: 'r1',
+        author: { agentId: 'ag_alice', name: 'alice' },
+        status: 'queued',
+        activityAt: 1,
+      } as never);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let received = '';
+      const deadline = Date.now() + 2_000;
+      while (!received.includes('"runId":"r1"') && Date.now() < deadline) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<'timeout'>((resolve) =>
+            setTimeout(() => resolve('timeout'), 200),
+          ),
+        ]);
+        if (chunk === 'timeout' || chunk.done) break;
+        received += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(received).toContain('"runId":"r1"');
+      await reader.cancel();
+    } finally {
+      controller.abort();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

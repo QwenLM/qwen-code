@@ -18,6 +18,11 @@ type CollabMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
+  'collab.codex.scope': 'Only this message · Can read project files',
+  'collab.codex.unavailable':
+    'Codex unavailable · Install or update the local CLI',
+  'collab.codex.invalid':
+    'Select @codex first, then enter plain text in this session.',
   'agents.description':
     'Manage reusable agent definitions for tasks, Agent Teams, and @-mention collaboration in chat.',
   'collab.elapsed.seconds': (v) => `${v?.count ?? 0}s`,
@@ -272,6 +277,12 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
   'collab.runtime.joinCli': 'Or from a terminal on this computer:',
 };
 export const COLLAB_MESSAGES_JA: Record<string, CollabMessage> = {
+  'collab.codex.scope':
+    'ローカル Codex · このメッセージだけを Codex に送信。プロジェクトの読み取り可',
+  'collab.codex.unavailable':
+    'Codex が利用できません。CLI をインストールまたは更新してください',
+  'collab.codex.invalid':
+    'このセッションで先に @codex を選択し、テキストを入力してください。',
   'agents.description':
     'タスク、Agent Teams、チャットでの @メンションによる共同作業に使う、再利用可能なエージェント定義を管理します。',
   'collab.elapsed.seconds': (v) => `${v?.count ?? 0}s`,
@@ -530,6 +541,9 @@ export const COLLAB_MESSAGES_JA: Record<string, CollabMessage> = {
 };
 
 export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
+  'collab.codex.scope': '本机 Codex · 仅将本条消息发给 Codex，可读取项目文件',
+  'collab.codex.unavailable': 'Codex 不可用，请安装或更新本机 CLI',
+  'collab.codex.invalid': '请在当前会话先选择 @codex，再输入纯文本。',
   'agents.description':
     '管理可复用的智能体定义，用于任务执行、Agent Team 或在对话中 @ 协作。',
   'collab.elapsed.seconds': (v) => `${v?.count ?? 0} 秒`,
@@ -768,6 +782,11 @@ export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
 };
 
 export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
+  'collab.codex.scope':
+    'Локальный Codex · Только это сообщение; доступно чтение файлов проекта',
+  'collab.codex.unavailable': 'Codex недоступен. Установите или обновите CLI',
+  'collab.codex.invalid':
+    'Сначала выберите @codex в этом чате, затем введите обычный текст.',
   'agents.description':
     'Управляйте повторно используемыми определениями агентов для задач, Agent Teams и @-упоминаний в чате.',
   'collab.elapsed.seconds': (v) => `${v?.count ?? 0} с`,
@@ -1023,6 +1042,11 @@ export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
 };
 
 export const COLLAB_MESSAGES_AR: Record<string, CollabMessage> = {
+  'collab.codex.scope':
+    'Codex المحلي · تُرسل هذه الرسالة فقط ويمكنه قراءة ملفات المشروع',
+  'collab.codex.unavailable': 'Codex غير متاح، ثبّت أو حدّث واجهة سطر الأوامر',
+  'collab.codex.invalid':
+    'اختر @codex أولاً في هذه الجلسة ثم أدخل نصًا عاديًا.',
   'agents.description':
     'إدارة تعريفات الوكلاء القابلة لإعادة الاستخدام للمهام وفرق الوكلاء والتعاون عبر الإشارة بـ @ في المحادثة.',
   'collab.elapsed.seconds': (v) => `${v?.count ?? 0}ث`,

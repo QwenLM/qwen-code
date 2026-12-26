@@ -17,6 +17,14 @@
   gap: 6px;
 }
 
+.thought {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
 .statusLabel {
   font-weight: 600;
 }
