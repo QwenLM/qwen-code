@@ -7,7 +7,7 @@ npm run build                          # from the repository root
 cd packages/qwen && npm run test:e2e
 ```
 
-Each run gets its own temporary HOME, project and git config, an OpenAI-compatible fake model that replays a script in request order, and a black-hole proxy. Nothing from the developer's environment reaches the CLI except `PATH` and locale.
+Each run gets its own temporary HOME, project and git config, an OpenAI-compatible fake model that replays a script in request order, and a black-hole proxy. Nothing from the developer's environment reaches the CLI except `PATH` and locale. The sandbox sets `QWEN_TELEMETRY_DISABLED=1`, because telemetry does not go through the proxy; only `telemetry.e2e.test.ts` removes it, and it sends to a local receiver.
 
 ## Conventions
 

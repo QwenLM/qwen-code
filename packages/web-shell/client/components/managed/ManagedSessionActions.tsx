@@ -1,5 +1,5 @@
 import { MoreHorizontalIcon } from 'lucide-react';
-import { useContext, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import {
   SidebarActionSheet,
   type SidebarSheetAction,
@@ -74,9 +74,10 @@ export function ManagedSessionActions({
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
   onHooks?: () => void;
-  onBindPr?: () => void;
+  onBindPr?: (trigger: HTMLButtonElement | null) => void;
   onRefreshPrs?: () => void;
 }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
   const canManage = Object.entries(session.capabilities).some(
@@ -127,7 +128,7 @@ export function ManagedSessionActions({
         icon: null,
         label: t('sessionsOverview.bindPr'),
         opensDialog: true,
-        onSelect: onBindPr,
+        onSelect: () => onBindPr(triggerRef.current),
       });
     if (onRefreshPrs)
       items.push({
@@ -167,6 +168,7 @@ export function ManagedSessionActions({
     return (
       <ManagedTouchActions
         key={session.sessionId}
+        triggerRef={triggerRef}
         session={session}
         items={items}
       >
@@ -177,7 +179,7 @@ export function ManagedSessionActions({
   }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild ref={triggerRef}>
         {sidebar ? (
           <SessionMenuTrigger
             aria-label={`${t('managed.sessionActions')}: ${session.title}`}
@@ -209,7 +211,7 @@ export function ManagedSessionActions({
           </DropdownMenuItem>
         )}
         {onBindPr && (
-          <DropdownMenuItem onSelect={onBindPr}>
+          <DropdownMenuItem onSelect={() => onBindPr(triggerRef.current)}>
             {t('sessionsOverview.bindPr')}
           </DropdownMenuItem>
         )}
@@ -270,10 +272,12 @@ export function ManagedSessionActions({
 }
 
 function ManagedTouchActions({
+  triggerRef,
   session,
   items,
   children,
 }: {
+  triggerRef: React.Ref<HTMLButtonElement>;
   session: ManagedAgentSessionSummary;
   items: SidebarSheetAction[];
   children: React.ReactNode;
@@ -283,6 +287,7 @@ function ManagedTouchActions({
   return (
     <>
       <SessionMenuTrigger
+        ref={triggerRef}
         aria-label={`${t('managed.sessionActions')}: ${session.title}`}
         title={t('sidebar.moreActions')}
         aria-haspopup="dialog"

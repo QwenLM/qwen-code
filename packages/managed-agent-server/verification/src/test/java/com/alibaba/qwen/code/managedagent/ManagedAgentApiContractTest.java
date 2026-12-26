@@ -542,6 +542,8 @@ class ManagedAgentApiContractTest {
                     .add("invalid");
             assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isNotEmpty();
             ((ObjectNode) envelope.required("error")).remove("availableApprovalModes");
+            ((ObjectNode) envelope.required("error")).putArray("reasons").add("manifest.workflows: unsupported");
+            assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isEmpty();
             ((ObjectNode) envelope.required("error")).put("retryable", "true");
             assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isNotEmpty();
         }
