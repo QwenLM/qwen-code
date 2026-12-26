@@ -1417,6 +1417,8 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     );
     const mined = await h.service.mine();
     expect(mined.created).toHaveLength(1);
+    if (mined.created[0]!.kind !== 'tighten_policy')
+      throw new Error('MINED_DETAIL ' + JSON.stringify(mined.created));
     expect(mined.created[0]!.kind).toBe('tighten_policy');
     expect(mined.created[0]!.draftPolicy?.mode).toBe('observe');
     expect(h.service.get(ext!.id).status).toBe('superseded');
@@ -2087,6 +2089,53 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
       mined.created.filter((p) => p.kind === 'create_policy'),
     ).toHaveLength(2);
   });
+  it('rejects sample-invalid proposals before refreshing stale replays', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          allowCreate: true,
+          useWorktree: false,
+          strategy: 'new_per_case',
+        },
+      }),
+    });
+    h.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      sessionOwnership: 'developer',
+      proposedAction: 'create_session',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal?.kind).toBe('create_policy');
+    expect(proposal?.draftPolicy?.allowedActions).toEqual(['create_session']);
+    const staleReplayId = proposal!.replaySummary.id!;
+    h.state.settings = {
+      ...h.state.settings,
+      session: {
+        ...h.state.settings.session,
+        strategy: 'prefer_existing',
+      },
+    };
+    h.state.revision++;
+    expectStatus(
+      () =>
+        h.service.decide(proposal!.id, {
+          choice: 'accept',
+          settingsRevision: h.state.revision,
+          expectedReplayId: staleReplayId,
+        }),
+      403,
+    );
+    const unchanged = h.service.get(proposal!.id);
+    expect(unchanged.status).toBe('pending');
+    expect(unchanged.replaySummary.id).toBe(staleReplayId);
+    expect(h.state.settings.policies).toEqual([]);
+  });
+
   it('rejects create_session proposals once executionModelServiceId is configured', async () => {
     const session = {
       ...DEFAULT_INBOX_AGENT_SETTINGS.session,

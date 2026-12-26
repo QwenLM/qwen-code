@@ -69,7 +69,7 @@ describe('SessionDetailsContent sheet primary dedup', () => {
       const primary = container.querySelector(
         '[data-web-shell-session-pr-primary="ci"]',
       );
-      expect(primary?.textContent).toContain('CI failing (1)');
+      expect(primary?.textContent).toContain('Checks failing (1)');
       const details = container.querySelector(
         '[data-web-shell-pr-attention-details]',
       );
@@ -88,7 +88,7 @@ describe('SessionDetailsContent sheet primary dedup', () => {
         'a[href="https://github.com/o/r/pull/19802"] .sr-only',
       )?.textContent;
       expect(srSuffix).toContain('Checks pending (1)');
-      expect(srSuffix).not.toContain('CI failing (1)');
+      expect(srSuffix).not.toContain('Checks failing (1)');
 
       // 2. Single signal + metaLines: banner only, zero signal rows below, but
       // the metadata lines are still rendered.

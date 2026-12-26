@@ -31,6 +31,7 @@ import {
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
   hasWindowsEnrollShellSpecials,
+  isPairingLoopbackHost,
   isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
   type WorkerGatewayClient,
@@ -62,8 +63,7 @@ function validGateway(value: string) {
       !url.username &&
       !url.password &&
       (url.protocol === 'https:' ||
-        (url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+        (url.protocol === 'http:' && isPairingLoopbackHost(url.hostname)))
     );
   } catch {
     return false;
@@ -94,6 +94,7 @@ export const WorkerPairingDialog = React.forwardRef<
   const copy = useComputeNodesMessages();
   const [activeTab, setActiveTab] = useState('enrollment');
   const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
+  const [serverEdited, setServerEdited] = useState(false);
   const [root, setRoot] = useState('');
   const [lookupError, setLookupError] = useState<
     'invalid' | 'unsupported' | 'transient' | null
@@ -295,12 +296,19 @@ export const WorkerPairingDialog = React.forwardRef<
     }
   };
 
+  const resolvedOrigin =
+    (serverEdited ? server.trim() : '') ||
+    enrollment?.gatewayOrigin ||
+    server.trim() ||
+    gatewayOrigin ||
+    client.baseUrl ||
+    '';
   const invalidSettings = enrollError === copy.invalidSettings;
   const enrollCommand =
     enrollment && !enrollmentExpired && !registered
       ? buildWorkerEnrollCommand(
           enrollment.enrollmentToken,
-          server.trim(),
+          resolvedOrigin,
           root.trim(),
         )
       : '';
@@ -483,7 +491,10 @@ export const WorkerPairingDialog = React.forwardRef<
                       required
                       type="url"
                       value={server}
-                      onChange={(event) => setServer(event.target.value)}
+                      onChange={(event) => {
+                        setServer(event.target.value);
+                        setServerEdited(true);
+                      }}
                       placeholder="https://gateway.example.com"
                       aria-invalid={invalidSettings || undefined}
                       aria-describedby={

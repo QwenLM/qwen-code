@@ -3,7 +3,6 @@
  * Copyright 2025 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   EXPECTED_STAGE1_FEATURES,
   EXPECTED_REGISTERED_FEATURES,
@@ -18,19 +17,16 @@ import {
   SERVE_CAPABILITY_REGISTRY,
   type ServeProtocolVersion,
 } from './capabilities.js';
-
 describe('createServeApp', () => {
   describe('serve capability registry', () => {
     it('returns a fresh ordered registered feature list', () => {
       const features = getRegisteredServeFeatures();
       expect(features).toEqual([...EXPECTED_REGISTERED_FEATURES]);
-
       features.pop();
       expect(getRegisteredServeFeatures()).toEqual([
         ...EXPECTED_REGISTERED_FEATURES,
       ]);
     });
-
     it('advertises current-protocol features separately from the registry', () => {
       // Conditional tags (currently `require_auth`) are absent unless
       // a runtime toggle is supplied; this is the "no toggles passed"
@@ -38,7 +34,6 @@ describe('createServeApp', () => {
       expect(getAdvertisedServeFeatures()).toEqual(EXPECTED_STAGE1_FEATURES);
       expect(getServeFeatures()).toEqual(getAdvertisedServeFeatures());
     });
-
     it('advertises `require_auth` only when the runtime toggle is on (#4175 PR 15)', () => {
       // Tag presence = behavior is on. SDK clients use it to surface a
       // "this deployment requires auth" hint; the toggle must therefore
@@ -53,7 +48,6 @@ describe('createServeApp', () => {
         'require_auth',
       );
     });
-
     it('advertises `voice_transcribe` only when the voice WebSocket route is active', () => {
       expect(
         getAdvertisedServeFeatures(undefined, { voiceWsAvailable: true }),
@@ -71,7 +65,6 @@ describe('createServeApp', () => {
         }),
       ).toContain('voice_transcribe');
     });
-
     it('advertises `web_terminal` only with the ACP HTTP surface', () => {
       expect(
         getAdvertisedServeFeatures(undefined, { acpHttpEnabled: true }),
@@ -80,7 +73,6 @@ describe('createServeApp', () => {
         getAdvertisedServeFeatures(undefined, { acpHttpEnabled: false }),
       ).not.toContain('web_terminal');
     });
-
     it('honors every entry in CONDITIONAL_SERVE_FEATURES (PR #4236 review #3254467192 — drift insurance)', () => {
       // Iterate the Map so any future conditional tag added here whose
       // predicate isn't honored by `getAdvertisedServeFeatures` fails
@@ -100,7 +92,8 @@ describe('createServeApp', () => {
         if (
           feature === 'session_message_deletion' ||
           feature === 'session_pr_actions' ||
-          feature === 'session_pr_merge'
+          feature === 'session_pr_merge' ||
+          feature === 'scheduled_task_webhooks'
         ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
           expect(predicate({})).toBe(true);
@@ -1012,7 +1005,6 @@ describe('createServeApp', () => {
         );
       }
     });
-
     it('marks every current feature with its historical v1 origin', () => {
       expect(Object.keys(SERVE_CAPABILITY_REGISTRY)).toEqual([
         ...EXPECTED_REGISTERED_FEATURES,
@@ -1021,7 +1013,6 @@ describe('createServeApp', () => {
         Object.values(SERVE_CAPABILITY_REGISTRY).map(({ since }) => since),
       ).toEqual(EXPECTED_REGISTERED_FEATURES.map(() => 'v1'));
     });
-
     it('exposes `modes` metadata on mcp_guardrails (#4175 PR 14)', () => {
       // `modes` is currently registry-only documentation (no wire
       // surface yet) — a client wanting to feature-detect `enforce`
@@ -1034,7 +1025,6 @@ describe('createServeApp', () => {
         modes: ['warn', 'enforce'],
       });
     });
-
     it('registers mcp_guardrail_events as a baseline tag (#4175 PR 14b)', () => {
       // PR 14b's push events are unconditional once advertised — there's
       // no operator toggle. So no `modes`, no entry in
@@ -1046,7 +1036,6 @@ describe('createServeApp', () => {
         since: 'v1',
       });
     });
-
     it('registers mcp_server_runtime_mutation as a baseline tag (T2.8 #4514)', () => {
       // Always-on tag. SDK clients pre-flight
       // `caps.features.includes('mcp_server_runtime_mutation')` before
@@ -1058,11 +1047,9 @@ describe('createServeApp', () => {
         'mcp_server_runtime_mutation',
       );
     });
-
     it('returns protocol version metadata with a fresh supported array', () => {
       const versions = getServeProtocolVersions();
       expect(versions).toEqual({ current: 'v1', supported: ['v1'] });
-
       versions.supported.push('v99' as ServeProtocolVersion);
       expect(getServeProtocolVersions()).toEqual({
         current: 'v1',

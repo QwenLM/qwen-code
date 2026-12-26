@@ -26,6 +26,17 @@ export function isLocalDesktopRequest(req: Request): true | undefined {
     : undefined;
 }
 
+// Express 5 leaves req.body undefined for skipped media types. Treating that
+// as an empty request could turn a dry run into cleanup or clear every alert.
+export function hasUnparsedBody(req: Request): boolean {
+  if (req.body !== undefined) return false;
+  const length = req.headers['content-length'];
+  const transferEncoding = req.headers['transfer-encoding'];
+  return (
+    (length !== undefined && length !== '0') || transferEncoding !== undefined
+  );
+}
+
 export function sendJsonBodyParserError(res: Response, err: unknown): boolean {
   if (
     err instanceof SyntaxError &&

@@ -986,6 +986,16 @@ class HostedAutomationSpringCrashIT {
                     .filteredOn(command -> command.startsWith(runId + ":"))
                     .as("the run settled once from the journal")
                     .containsExactly(runId + ":3");
+            // An interrupted wake Turn fails its run first and settles last.
+            await("wake Turn settled", 60, () -> {
+                try {
+                    return journalEvents(session, "turn.settled").stream()
+                            .anyMatch(event -> event.contains(runId))
+                            ? true : null;
+                } catch (Exception failure) {
+                    return failure;
+                }
+            });
             assertThat(journalEvents(session, "turn.settled"))
                     .filteredOn(event -> event.contains(runId))
                     .as("one wake Turn settled in the journal")

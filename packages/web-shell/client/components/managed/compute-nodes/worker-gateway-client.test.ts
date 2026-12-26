@@ -17,6 +17,7 @@ import {
   formatCapacityBytes,
   formatCountdownMmSs,
   isCandidateEligible,
+  isPairingLoopbackHost,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -89,6 +90,64 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('worker-gateway-client', () => {
+  it.each([
+    undefined,
+    'http://remote.example',
+    'https://gw.example/?x=1',
+    'https://gw.example/qwen',
+    'http://192.168.1.2:8780',
+  ])(
+    'does not issue a token without a trusted managed gateway origin (%s)',
+    async (publicUrl) => {
+      const request = vi.fn(async () =>
+        jsonResponse({ workerGateway: { enabled: true, publicUrl } }),
+      );
+      await expect(
+        createWorkerGatewayClient({ request }).createEnrollmentToken(),
+      ).rejects.toThrow('Worker gateway address unavailable');
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(
+        '/managed/local/ops/status',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    },
+  );
+
+  it('accepts the full loopback range for pairing gateway hosts', () => {
+    for (const host of [
+      'localhost',
+      '127.0.0.1',
+      '127.0.0.2',
+      '::1',
+      '[::1]',
+    ]) {
+      expect(isPairingLoopbackHost(host)).toBe(true);
+    }
+    expect(isPairingLoopbackHost('192.168.1.2')).toBe(false);
+  });
+
+  it('carries a verified loopback Gateway origin on the issued enrollment token', async () => {
+    const request = vi.fn(async (path: string) =>
+      path === '/managed/local/ops/status'
+        ? jsonResponse({
+            workerGateway: {
+              enabled: true,
+              publicUrl: 'http://127.0.0.2:8780',
+            },
+          })
+        : jsonResponse({
+            pairingId: 'pair',
+            enrollmentToken: 'qw_enr_once',
+            displayName: 'Host',
+            expiresAt: 1,
+          }),
+    );
+    const issued = await createWorkerGatewayClient({
+      request,
+    }).createEnrollmentToken();
+    expect(issued.gatewayOrigin).toBe('http://127.0.0.2:8780');
+  });
+
   it('calls device-code approve/deny and enrollment token endpoints with expected payloads and headers without exposing browser device-code start or poll', async () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {

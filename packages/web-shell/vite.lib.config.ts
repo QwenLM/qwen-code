@@ -353,6 +353,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/turn-bookmarks-messages.transcript-stub.ts',
     ],
     [
+      './client/utils/reply-quote-messages.ts',
+      './client/utils/reply-quote-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/MessageBookmarkButton.tsx',
       './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
@@ -588,6 +592,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/scheduled-task-webhook-messages.ts',
+      './client/components/dialogs/scheduled-task-webhook-messages.transcript-stub.ts',
     ],
     [
       './client/components/pr-panel/pr-panel-messages.ts',

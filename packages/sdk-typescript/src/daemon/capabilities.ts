@@ -45,6 +45,8 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
+  'scheduled_task_webhooks' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
   'workspace_github_pr_discussion_actions' as const;
 export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
@@ -786,6 +788,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/move` moves an idle session's storage into another
   // registered workspace, which then lists, loads and runs it.
   session_move_v1: { since: 'v1' },
+  // `POST /session/:id/move` also moves idle worktree-bound sessions across
+  // workspaces (migrating branch/commits/uncommitted changes when source and
+  // target belong to the same repository, or detaching to target root across
+  // different repositories).
+  session_move_worktree_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and
@@ -851,6 +858,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `experimental.agentCollaboration`. Managed sessions refuse these writes
   // explicitly (`managed_session_unsupported`).
   session_external_records: { since: 'v1' },
+  // Scheduled-task external webhook triggers (per-task high-entropy Bearer or
+  // HMAC-SHA256 secret, lightweight event/payload filtering, per-task rate and
+  // concurrency limits, and bounded redacted delivery history).
+  scheduled_task_webhooks: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

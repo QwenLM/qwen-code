@@ -278,6 +278,12 @@ export async function rotateWorkerToken(
   return readJsonOrThrow<WorkerRotateTokenResponse>(response);
 }
 
+function reportGateway(event: 'ack' | 'reconnecting' | 'offline') {
+  if (process.env['QWEN_MANAGED_WORKER_IPC'] !== '1' || !process.connected)
+    return;
+  process.send?.({ type: 'worker.gateway', event, at: Date.now() }, () => {});
+}
+
 export class PersonalWorkerAgent {
   readonly #config: PersonalWorkerConfig;
   readonly #clientVersion: string;
@@ -375,12 +381,14 @@ export class PersonalWorkerAgent {
             getRuntimeEndpoint: (runtimeInstanceId) =>
               this.#resolveTerminalEndpoint(runtimeInstanceId),
             onLog: this.#onLog,
+            onGatewayAck: () => reportGateway('ack'),
             signal: controller.signal,
             welcomeTimeoutMs: this.#welcomeTimeoutMs,
             heartbeatIntervalMs: this.#heartbeatIntervalMs,
           });
 
           if (outcome.outcome === 'replaced') {
+            reportGateway('offline');
             this.#onLog(
               'Personal worker connection was replaced by a newer session (4409); draining active runtimes.',
             );
@@ -392,6 +400,7 @@ export class PersonalWorkerAgent {
             return;
           }
 
+          reportGateway('reconnecting');
           if (outcome.outcome === 'fallback') {
             this.#onLog(
               `WSS stream unavailable (${outcome.reason}); falling back to HTTPS long-poll.`,
@@ -430,6 +439,7 @@ export class PersonalWorkerAgent {
           if (controller.signal.aborted) {
             return;
           }
+          reportGateway('reconnecting');
           const delayMs = withJitter(reconnectDelayMs);
           this.#onLog(
             `Long-poll error (${error instanceof Error ? error.message : 'unknown'}); retrying in ${delayMs}ms.`,
@@ -442,6 +452,7 @@ export class PersonalWorkerAgent {
         }
       }
     } finally {
+      reportGateway('offline');
       externalSignal?.removeEventListener('abort', onExternalAbort);
       await this.stop();
     }
@@ -530,6 +541,14 @@ export class PersonalWorkerAgent {
       nodeId?: string;
       requests?: RelayedWorkerRequest[];
     }>(response);
+    if (!signal.aborted) {
+      reportGateway(
+        payload.nodeId === this.#config.nodeId &&
+          Array.isArray(payload.requests)
+          ? 'ack'
+          : 'reconnecting',
+      );
+    }
     const requests = Array.isArray(payload.requests) ? payload.requests : [];
     await Promise.all(
       requests.map(async (req) => {

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorkspaceFiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -43,7 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 @Component
-public class WorkspaceFileStore {
+public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     private static final int MAX_EDIT_BYTES = 256 * 1024;
     private static final int EDIT_CHUNK_BYTES = 40 * 1024;
 
@@ -64,6 +65,7 @@ public class WorkspaceFileStore {
     private final TransactionTemplate readTransaction;
     private final ObjectMapper mapper;
     private final Semaphore reads = new Semaphore(4);
+    private final Semaphore githubReads = new Semaphore(2);
 
     public WorkspaceFileStore(JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard,
             SshWorkspaceFiles ssh, ManagedAgentSettings properties, @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -349,6 +351,67 @@ public class WorkspaceFileStore {
         }
     }
 
+    @Override
+    public Map<String, Object> execute(String tenantId, String actorId,
+            String sessionId, String workspaceId, String cwdRelative,
+            Map<String, Object> githubRequest) {
+        return github(tenantId, actorId, new Locator(sessionId, workspaceId, cwdRelative), githubRequest);
+    }
+
+    public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
+        boolean allowWorkspaceReader = locator.sessionId() == null;
+        Scope before = readScope(tenant, actor, locator, allowWorkspaceReader);
+        if (!githubReads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "GitHub access is busy; try again.");
+        }
+        try {
+            Map<String, Object> result;
+            if ("SSH_LOCAL".equals(before.kind())) {
+                result = ssh.github(before.binding(), before.sessionFileScope(), github);
+            } else if ("LOCAL".equals(before.kind())) {
+                var root = guard.fileRoot(before.binding());
+                result = localGitHub(root, before.binding(), before.sessionFileScope(), github);
+                if (!root.equals(guard.fileRoot(before.binding()))) {
+                    throw changed();
+                }
+            } else {
+                throw new ManagedAgentException(409, "workspace_github_unsupported",
+                        "This Workspace storage does not support GitHub PR access.");
+            }
+            Scope after = readScope(tenant, actor, locator, allowWorkspaceReader);
+            if (!before.revision().equals(after.revision())) {
+                throw changed();
+            }
+            if (!(result.get("github") instanceof Map<?, ?> contents) || !Integer.valueOf(1).equals(
+                    mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
+                throw LocalWorkspaceFiles.unsupported();
+            }
+            return mapper.convertValue(contents,
+                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+        } finally {
+            githubReads.release();
+        }
+    }
+
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding,
+            Map<String, Object> sessionFileScope, Map<String, Object> github) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("protocolVersion", 1);
+        request.put("operation", "probe");
+        request.put("nodeId", "local-files");
+        request.put("stateDirectory", properties.getRuntimeBroker().getStateDirectory());
+        request.put("root", root.get("root"));
+        request.put("allowedRoots", List.of(root.get("root")));
+        request.put("cwdRelative", binding.getCwdRelative());
+        request.put("localRootIdentity", Map.of("device", root.get("device"), "inode", root.get("inode")));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
+        request.put("github", github);
+        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(),
+                properties.getRuntimeBroker().getWorkerEntry(), request);
+    }
+
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding,
             Map<String, Object> sessionFileScope, Map<String, Object> files) {
         Map<String, Object> request = new LinkedHashMap<>();
@@ -419,17 +482,24 @@ public class WorkspaceFileStore {
     }
 
     Scope scope(String tenant, String actor, Locator locator) {
-        return Objects.requireNonNull(transaction.execute(status -> resolveScope(tenant, actor, locator, true)));
+        return Objects.requireNonNull(
+                transaction.execute(status -> resolveScope(tenant, actor, locator, true, false)));
     }
 
     Scope readScope(String tenant, String actor, Locator locator) {
-        WorkspaceStorageKindGuard.requireFreshTransaction();
-        return Objects.requireNonNull(readTransaction.execute(status -> resolveScope(tenant, actor, locator, false)));
+        return readScope(tenant, actor, locator, false);
     }
 
-    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock) {
+    Scope readScope(String tenant, String actor, Locator locator, boolean allowWorkspaceReader) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        return Objects.requireNonNull(
+                readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader)));
+    }
+
+    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock,
+            boolean allowWorkspaceReader) {
         ContextBinding binding = locator.sessionId() == null
-                ? workspaceBinding(tenant, actor, locator, lock)
+                ? workspaceBinding(tenant, actor, locator, lock, allowWorkspaceReader)
                 : sessionBinding(tenant, actor, locator.sessionId(), lock);
         if (!properties.getHarness().isWorkspaceFilesEnabled()) {
             throw new ManagedAgentException(409, "workspace_files_disabled", "Workspace file access is disabled.");
@@ -504,9 +574,14 @@ public class WorkspaceFileStore {
         }
     }
 
-    private ContextBinding workspaceBinding(String tenant, String actor, Locator locator, boolean lock) {
+    private ContextBinding workspaceBinding(String tenant, String actor, Locator locator, boolean lock,
+            boolean allowWorkspaceReader) {
         var selection = new WorkspaceSelection(locator.workspaceId(), locator.cwdRelative());
-        return (lock ? registry.resolveForCreation(tenant, actor, selection)
+        if (lock) {
+            return registry.resolveForCreation(tenant, actor, selection).binding();
+        }
+        return (allowWorkspaceReader
+                ? registry.resolveForReader(tenant, actor, selection)
                 : registry.resolveForRead(tenant, actor, selection)).binding();
     }
 

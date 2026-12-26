@@ -44,6 +44,7 @@ import {
   isLoopbackBind,
 } from './loopback-binds.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
+import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
 import {
   forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
@@ -75,6 +76,7 @@ export interface ManagedLocalGatewayOptions {
   hostname: string;
   token: string;
   dataDirectory: string;
+  managedOnlyWorkspaces?: string[];
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
@@ -427,6 +429,9 @@ export async function startManagedLocalGateway(
   // process-global: read-only local Managed diagnostics (/managed/local/ops/status, /managed/local/ops/logs)
   mountManagedLocalDiagnostics(app, managedWebOptions);
 
+  // process-global: read-only local Managed OTel per-request telemetry (/managed/local/telemetry/sessions/:sessionId)
+  mountManagedLocalTelemetry(app, managedWebOptions);
+
   // process-global: catch-all JSON 404 (no legacy daemon routes exist)
   app.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });
@@ -518,6 +523,7 @@ export async function startManagedLocalGateway(
         url,
         workspaces: [workspacesRoot],
         startupWorkspaces: [workspacesRoot],
+        managedOnlyWorkspaces: options.managedOnlyWorkspaces,
         primaryWorkspace: workspacesRoot,
         startedAt: inheritedProcessStartedAt ?? startedAtIso,
         ...(inheritedProcessStartedAt

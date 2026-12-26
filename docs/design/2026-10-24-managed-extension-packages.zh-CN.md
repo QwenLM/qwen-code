@@ -16,7 +16,8 @@ Managed Session 已能加载发布的静态 Skills、MCP pins 和 Hook catalog�
 
 首期支持静态 Skills 与资产、commands、声明式 agents、context、MCP、Hooks 和版本化 settings。
 在有损转换前拒绝动态 Skill 权限、Hooks、模型覆盖、路径激活，agent 私有 MCP/Hook，
-executor、LSP、channels 和 workflows。不构建依赖。
+executor、LSP 和 channels。接受 workflows，但不运行
+（见[扩展 workflow](2026-12-25-managed-extension-workflows.zh-CN.md)）。不构建依赖。
 执行目标为本地 Linux、SSH Linux，以及显式开启的原生 macOS 开发者进程组监管。
 这不表示兼容普通 CLI 的所有语义。
 

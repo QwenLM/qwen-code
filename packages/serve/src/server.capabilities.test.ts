@@ -952,6 +952,7 @@ describe('createServeApp', () => {
           primary: true,
           trusted: true,
           codexDiagnostics: true,
+          generatedUiAvailable: false,
           workflowsEnabled: false,
         },
       ]);
@@ -1223,6 +1224,7 @@ describe('createServeApp', () => {
         displayName: 'Conversations',
         primary: false,
         trusted: true,
+        generatedUiAvailable: false,
         workflowsEnabled: false,
         kind: 'live',
       });

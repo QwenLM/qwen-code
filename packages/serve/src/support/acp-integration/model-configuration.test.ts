@@ -1151,6 +1151,24 @@ describe('model configuration manifest', () => {
 
     expect(live.reasoning).toBe(false);
   });
+
+  it('enables a toggle-only model on default despite a configured default-off state', () => {
+    const live: Partial<ContentGeneratorConfig> = {
+      reasoning: { effort: 'max' },
+    };
+    const rebuildable: Partial<ContentGeneratorConfig> = { ...live };
+    const config = {
+      getContentGeneratorConfig: () => live,
+      getModelsConfig: () => ({
+        getGenerationConfig: () => rebuildable,
+      }),
+    } as unknown as Config;
+
+    applyReasoningSelection(config, 'default', false, { toggleOnly: true });
+
+    expect(live.reasoning).toEqual({});
+    expect(rebuildable.reasoning).toEqual({});
+  });
 });
 
 describe('GPT raw reasoning reporting', () => {

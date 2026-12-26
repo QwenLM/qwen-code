@@ -310,11 +310,12 @@ import {
   type WorkspaceInputHistoryKind,
 } from '../workspace-input-history.js';
 import { GENERATION_MAX_PROMPT_BYTES } from '../support/acp-integration/generation.js';
+import { REASONING_SELECTION_PERSISTED_META_KEY } from '../support/acp-integration/model-configuration.js';
 import {
-  PERSIST_REASONING_SELECTION_META_KEY,
-  REASONING_SELECTION_PERSISTED_META_KEY,
-  SEED_REASONING_DEFAULT_META_KEY,
-} from '../support/acp-integration/model-configuration.js';
+  parseOptionalPersistReasoningPreference,
+  parseReasoningPersistenceMetaKey,
+  publishPersistedReasoningEvent,
+} from './session-reasoning.js';
 import {
   formatGenerationSse,
   GENERATION_HEARTBEAT_MS,
@@ -353,7 +354,6 @@ import {
   MAX_BATCH_WORKSPACES,
   MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
-  canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   realpathAsync,
@@ -366,6 +366,7 @@ import {
   sendWorkspaceMismatch as sendWorkspaceMismatchWithoutPaths,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
+import { isReservedConversationWorkspacePath } from '../serve-option-validation.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -888,21 +889,18 @@ export function registerSessionRoutes(
       sendBridgeError(res, err, { route: 'POST /session' });
       return undefined;
     }
-    const liveRoots = [
-      ...workspaceRegistry
-        .listAllEntries()
-        .filter((entry) => entry.internal)
-        .map((entry) => entry.workspaceCwd),
-      ...(deps.liveConversationRootPath
-        ? [
-            path.resolve(deps.liveConversationRootPath),
-            await canonicalizeIfPresentAsync(deps.liveConversationRootPath),
-          ]
-        : []),
-    ];
+    const liveInternalRoots = workspaceRegistry
+      .listAllEntries()
+      .filter((entry) => entry.internal)
+      .map((entry) => entry.workspaceCwd);
     if (
       'cwd' in body &&
-      liveRoots.some((root) => isWithinRoot(reservedCheckKey, root))
+      ((deps.liveConversationRootPath !== undefined &&
+        isReservedConversationWorkspacePath(
+          reservedCheckKey,
+          deps.liveConversationRootPath,
+        )) ||
+        liveInternalRoots.some((root) => isWithinRoot(reservedCheckKey, root)))
     ) {
       return rejectReservedConversationRoot();
     }
@@ -2601,6 +2599,13 @@ export function registerSessionRoutes(
       sendBridgeError(res, error, { route: 'POST /session' });
       return;
     }
+    const callerReasoningEffort = startupConfig?.reasoningEffort;
+    const persistReasoningPreference = parseOptionalPersistReasoningPreference(
+      body,
+      runtime,
+      res,
+    );
+    if (persistReasoningPreference === null) return;
     let modelServiceId =
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
@@ -3170,6 +3175,9 @@ export function registerSessionRoutes(
         workspaceCwd,
         modelServiceId,
         ...(startupConfig ? { startupConfig } : {}),
+        ...(persistReasoningPreference && callerReasoningEffort !== undefined
+          ? { persistReasoningPreference: true }
+          : {}),
         ...(clientId !== undefined ? { clientId } : {}),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
@@ -4073,26 +4081,42 @@ export function registerSessionRoutes(
       if (rejectActiveLiveSessionMutation(res, sessionIds)) return;
       if (!sessionIds.every((id) => matchesLiveOwner(source, id, res, route)))
         return;
-      await runWithSessionListInvalidation(target, ['active'], () =>
-        runWithSessionListInvalidation(source, ['active'], () =>
-          archiveCoordinator.runExclusiveMany(sessionIds, () =>
-            runWithWorkspaceRuntimeStorage(source, () =>
-              moveDaemonSession({
-                sessionIds,
-                source: service,
-                target: createWorkspaceRuntimeSessionService(target),
-                bridge: source.bridge,
-                assertCanMutate,
-              }),
+      const moveResult = await runWithSessionListInvalidation(
+        target,
+        ['active'],
+        () =>
+          runWithSessionListInvalidation(source, ['active'], () =>
+            archiveCoordinator.runExclusiveMany(sessionIds, () =>
+              runWithWorkspaceRuntimeStorage(source, () =>
+                moveDaemonSession({
+                  sessionIds,
+                  source: service,
+                  target: createWorkspaceRuntimeSessionService(target),
+                  sourceRuntime: source,
+                  targetRuntime: target,
+                  bridge: source.bridge,
+                  assertCanMutate,
+                  protectedWorkspaceCwds: workspaceRegistry
+                    .listEntries()
+                    .map((entry) => entry.workspaceCwd),
+                  onWarning: logSessionArchiveWarning,
+                }),
+              ),
             ),
           ),
-        ),
       );
       for (const id of sessionIds) clearBranchSessionEntry(id);
       res.status(200).json({
         sessionId,
         workspaceCwd: target.workspaceCwd,
         ...(sessionIds.length > 1 && { movedSessionIds: sessionIds }),
+        ...(moveResult.worktree ? { worktree: moveResult.worktree } : {}),
+        ...(moveResult.worktreeOutcome
+          ? { worktreeOutcome: moveResult.worktreeOutcome }
+          : {}),
+        ...(moveResult.preservedWorktreePath
+          ? { preservedWorktreePath: moveResult.preservedWorktreePath }
+          : {}),
       });
     } catch (err) {
       if (!res.headersSent) {
@@ -10091,8 +10115,6 @@ export function registerSessionRoutes(
         const body = safeBody(req);
         const configId = body['configId'];
         const value = body['value'];
-        const persist = body['persist'];
-        const persistIfUnset = body['persistIfUnset'];
         if (configId !== 'reasoning_effort' && configId !== 'workflow_mode') {
           res.status(400).json({
             error: '`configId` must be reasoning_effort or workflow_mode',
@@ -10108,8 +10130,9 @@ export function registerSessionRoutes(
         if (configId === 'workflow_mode') {
           if (
             (value !== 'on' && value !== 'off') ||
-            persist !== undefined ||
-            persistIfUnset !== undefined
+            body['persist'] !== undefined ||
+            body['persistIfUnset'] !== undefined ||
+            body['persistModelPreference'] !== undefined
           ) {
             res.status(400).json({
               error:
@@ -10134,29 +10157,12 @@ export function registerSessionRoutes(
             return;
           }
         }
-        if (persist !== undefined && typeof persist !== 'boolean') {
-          res.status(400).json({
-            error: '`persist` must be a boolean when provided',
-          });
-          return;
-        }
-        if (
-          (persistIfUnset !== undefined &&
-            typeof persistIfUnset !== 'boolean') ||
-          (persistIfUnset === true && persist !== undefined)
-        ) {
-          res.status(400).json({
-            error:
-              '`persistIfUnset` must be a boolean and used without `persist`',
-          });
-          return;
-        }
-        const persistenceKey =
-          persistIfUnset === true
-            ? SEED_REASONING_DEFAULT_META_KEY
-            : persist === true
-              ? PERSIST_REASONING_SELECTION_META_KEY
-              : undefined;
+        const persistenceKey = parseReasoningPersistenceMetaKey(
+          body,
+          runtime,
+          res,
+        );
+        if (persistenceKey === null) return;
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
         const assertOpen = captureRuntimeGenerationAssertion(runtime);
@@ -10172,13 +10178,22 @@ export function registerSessionRoutes(
           assertOpen,
         );
         assertOpen?.();
+        const persisted =
+          configId === 'workflow_mode' ||
+          response._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true;
+        if (configId === 'reasoning_effort' && persisted) {
+          await publishPersistedReasoningEvent(
+            runtime,
+            response._meta,
+            clientId,
+          );
+          assertOpen?.();
+        }
         res.status(200).json({
           configOptions: runtime.trusted
             ? response.configOptions
             : redactWorkflowModeFromConfigOptions(response).configOptions,
-          persisted:
-            configId === 'workflow_mode' ||
-            response._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true,
+          persisted,
         });
       },
     ),

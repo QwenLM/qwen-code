@@ -121,6 +121,7 @@ function createCapabilitiesApp(options?: {
   workspaceCount?: number;
   workspaceCwds?: string[];
   features?: () => string[];
+  generatedUiRoutesMounted?: boolean;
   agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
     forPass?: () => (cwd: string) => boolean;
   };
@@ -159,6 +160,7 @@ function createCapabilitiesApp(options?: {
     sessionRestoreTimeoutMs: 60_000,
     languageCodes: ['en', 'zh', 'auto'],
     daemonEnv: {},
+    generatedUiRoutesMounted: options?.generatedUiRoutesMounted,
     agentCollaborationEnabledFor: options?.agentCollaborationEnabledFor,
   });
   return { app, workspaceRegistry, runtimes, currentServeFeatures };
@@ -251,9 +253,14 @@ describe('GET /capabilities caching and ETag / 304', () => {
     const first = await request(app).get('/capabilities').expect(200);
     const rows = first.body.workspaces;
     expect(rows[0].crossWorkspaceSessionReferences).toBe(true);
+    expect(rows[0].generatedUiAvailable).toBeUndefined();
+    expect(rows[1].generatedUiAvailable).toBe(false);
     expect(rows[1].crossWorkspaceSessionReferences).toBeUndefined();
     expect(rows[2].crossWorkspaceSessionReferences).toBeUndefined();
-    Object.assign(runtimes[0]!, { provenance: 'managed-scratch' });
+    Object.assign(runtimes[0]!, {
+      provenance: 'managed-scratch',
+      generationGuard: { id: 'gen' } as never,
+    });
     const next = await request(app)
       .get('/capabilities')
       .set('If-None-Match', first.headers['etag'] as string)
@@ -261,7 +268,53 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(
       next.body.workspaces[0].crossWorkspaceSessionReferences,
     ).toBeUndefined();
+    expect(next.body.workspaces[0].generatedUiAvailable).toBe(false);
     expect(next.headers['etag']).not.toBe(first.headers['etag']);
+  });
+
+  it('marks Generated UI unavailable when routes are not mounted or the environment is blocked', async () => {
+    const hidden = createCapabilitiesApp({
+      workspaceCount: 2,
+      generatedUiRoutesMounted: false,
+    });
+    Object.assign(hidden.runtimes[0]!, {
+      generationGuard: { id: 'gen' } as never,
+    });
+    const unmounted = await request(hidden.app)
+      .get('/capabilities')
+      .expect(200);
+    expect(unmounted.body.workspaces[0].generatedUiAvailable).toBe(false);
+    expect(unmounted.body.workspaces[1].generatedUiAvailable).toBe(false);
+
+    const blocked = createCapabilitiesApp({ workspaceCount: 1 });
+    Object.assign(blocked.runtimes[0]!, {
+      generationGuard: { id: 'gen' } as never,
+      env: {
+        mode: 'runtime-overlay' as const,
+        overlayKeys: ['QWEN_CODE_SAFE_MODE'],
+        effectiveEnv: { QWEN_CODE_SAFE_MODE: '1' },
+      },
+    });
+    const envDenied = await request(blocked.app)
+      .get('/capabilities')
+      .expect(200);
+    expect(envDenied.body.workspaces[0].generatedUiAvailable).toBe(false);
+  });
+
+  it('marks active but structurally ineligible workspaces as unavailable', async () => {
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 3 });
+    Object.assign(runtimes[0]!, { trusted: false });
+    Object.assign(runtimes[1]!.routeFileSystemFactory, {
+      sshWorkspace: { host: 'remote', directory: '/' },
+    });
+    Object.assign(runtimes[2]!, { provenance: 'live-conversation' });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(
+      res.body.workspaces.map(
+        (row: { generatedUiAvailable?: boolean }) => row.generatedUiAvailable,
+      ),
+    ).toEqual([false, false, false]);
+    expect(res.body.workspaces[2].kind).toBe('live');
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {

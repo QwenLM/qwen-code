@@ -41,6 +41,7 @@ import { prActionTemplateStarter, type PrMessages } from './pr-messages';
 import {
   countCodePoints,
   PR_ACTION_TEMPLATE_MAX_CODE_POINTS,
+  type RenderedPrActionPrompt,
 } from './pr-prompt-templates';
 import {
   PrPromptEditDialog,
@@ -136,14 +137,13 @@ type PendingMenuAction =
   | { readonly kind: 'fill'; readonly action: PrSuggestionBarAction }
   | { readonly kind: 'openWatch' };
 
-export interface PrSuggestionBarAction {
+export interface PrSuggestionBarAction extends RenderedPrActionPrompt {
   readonly kind: PrSuggestionKind;
   readonly label: string;
   readonly shortLabel: string;
-  readonly prompt: string;
   readonly templateKey?: string;
   readonly templateText?: string;
-  readonly renderDraft?: (draft: string) => string;
+  readonly renderDraft?: (draft: string) => RenderedPrActionPrompt;
 }
 
 export interface PrSuggestionBarProps {
@@ -545,10 +545,10 @@ export function PrSuggestionBar({
   const handleFillOnce = () => {
     if (!activeEdit || disabled || savingTemplate) return;
     if (!activeEdit.text.trim()) return;
-    const rendered = activeEdit.action.renderDraft
-      ? activeEdit.action.renderDraft(activeEdit.text)
-      : activeEdit.text;
-    if (handleFill({ ...activeEdit.action, prompt: rendered })) {
+    const rendered = activeEdit.action.renderDraft?.(activeEdit.text) ?? {
+      prompt: activeEdit.text,
+    };
+    if (handleFill({ ...activeEdit.action, ...rendered })) {
       closeFocusRef.current = 'composer';
       setModeSwitchConfirm(false);
       setEdit(undefined);
@@ -591,10 +591,8 @@ export function PrSuggestionBar({
         if (!guard.isCurrent() || stateKeyRef.current !== targetStateKey) {
           return;
         }
-        const rendered = action.renderDraft
-          ? action.renderDraft(trimmed)
-          : trimmed;
-        if (handleFill({ ...action, prompt: rendered })) {
+        const rendered = action.renderDraft?.(trimmed) ?? { prompt: trimmed };
+        if (handleFill({ ...action, ...rendered })) {
           closeFocusRef.current = 'composer';
           setEdit((current) =>
             current?.stateKey === targetStateKey ? undefined : current,

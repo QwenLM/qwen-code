@@ -232,7 +232,10 @@ import {
   hostedShellHookInputError,
   hostedShellInputError,
 } from './hosted-shell-input.js';
-import type { HostedMcpSession } from './hosted-mcp-session.js';
+import {
+  HOSTED_MCP_PROFILE,
+  type HostedMcpSession,
+} from './hosted-mcp-session.js';
 import type { HostedClientFilesSession } from './hosted-client-files-session.js';
 import { clientFilesResultParts } from './hosted-client-files-result.js';
 import type {
@@ -1964,6 +1967,7 @@ export class HostedWorkspaceToolTurn {
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private readonly deliverablePublisher?: HostedDeliverablePublisher;
+  private readonly deliverablesClient?: ManagedDeliverableStoreClient;
   private readonly recordArtifactEnabled: boolean;
   private readonly workerRestart: HostedWorkerRestart;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
@@ -2181,6 +2185,7 @@ export class HostedWorkspaceToolTurn {
     this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
       extras?.recordArtifactEnabled,
     );
+    this.deliverablesClient = extras?.deliverables;
     this.deliverablePublisher = extras?.deliverables
       ? new HostedDeliverablePublisher(
           extras.deliverables,
@@ -2360,8 +2365,12 @@ export class HostedWorkspaceToolTurn {
   private questionsAdmitted(): boolean {
     return (
       this.approval !== undefined &&
-      !this.hooks &&
-      !this.mcp &&
+      // A question waits on its saved batch, so the owner must be one that the
+      // batch can name.
+      hostedNativeOwnerRefusal({
+        mcp: this.mcp?.broker.runtimeSessionId,
+        hooks: this.hooks?.broker.runtimeSessionId,
+      }) === undefined &&
       !this.foregroundOnly &&
       !this.residentWorkspace &&
       (this.childDepth === 0 ||
@@ -2377,11 +2386,16 @@ export class HostedWorkspaceToolTurn {
         HOSTED_WORKSPACE_SHELL_PROFILE,
         HOSTED_WORKSPACE_SHELL_PROFILE_V3,
         HOSTED_WORKSPACE_SHELL_PROFILE_V4,
+        HOSTED_MCP_PROFILE,
       ].includes(this.profile ?? HOSTED_WORKSPACE_FILE_PROFILE)
     );
   }
 
+  /** Whether a question may hand the Workspace mount back while it waits. */
   private async questionWaitAdmitted(): Promise<boolean> {
+    // The Hook or MCP owner holds the mount, not the Turn. An extension's
+    // Hooks and MCP servers are not in the Session definition.
+    if (this.hooks || this.mcp) return false;
     this.questionDefinition ??= this.session.resources
       .read(this.session.authority.sessionHeader.definitionRef)
       .then((bytes) =>
@@ -3614,6 +3628,7 @@ export class HostedWorkspaceToolTurn {
         // its error, so its committed answer is its own dispatch evidence.
         (((call.name === 'skill' && this.skills !== undefined) ||
           (call.name === 'todo_write' && this.declaresTodoTool()) ||
+          call.name === 'ask_user_question' ||
           (call.name === 'loop_wakeup' && this.declaresLoopTool()) ||
           (call.name === 'cron_create' && this.declaresCronCreate()) ||
           (call.name === 'cron_list' && this.declaresCronTools()) ||
@@ -3815,7 +3830,11 @@ export class HostedWorkspaceToolTurn {
       );
     return {
       ...decided,
-      args: permissionRequestDecision(permission.output).input ?? decided.args,
+      args:
+        permissionRequestDecision(
+          permission.output,
+          call.name === 'ask_user_question',
+        ).input ?? decided.args,
     };
   }
 
@@ -3905,7 +3924,9 @@ export class HostedWorkspaceToolTurn {
         HookEventName.PermissionRequest,
         occurrence,
       );
-      if (permissionRequestDecision(permission?.output).allowed)
+      if (
+        permissionRequestDecision(permission?.output, request.question).allowed
+      )
         this.hookAllowed.add(request.call.callId);
     }
   }
@@ -7556,17 +7577,23 @@ export class HostedWorkspaceToolTurn {
       await this.broker.acknowledge(executionCallId, receipt, signal);
       throw new Error('Complete Shell output was not admitted.');
     }
-    const { converted, outcome, artifacts } = formatHostedBrokerToolResult({
-      call: request.call,
-      executionCallId,
-      result,
-      shellResult,
-      hasReceipt: receipt !== undefined,
-      residentWorkspace: this.residentWorkspace,
-      model,
-      toFunctionResponse: convertToFunctionResponse,
-      fitsInline: this.messageFitsInline,
-    });
+    const { converted, outcome, artifacts, createdPrs } =
+      formatHostedBrokerToolResult({
+        call: request.call,
+        executionCallId,
+        result,
+        shellResult,
+        hasReceipt: receipt !== undefined,
+        residentWorkspace: this.residentWorkspace,
+        model,
+        toFunctionResponse: convertToFunctionResponse,
+        fitsInline: this.messageFitsInline,
+      });
+    if (createdPrs && createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: createdPrs, signal })
+        .catch(() => undefined);
+    }
     const outcomeRef =
       receipt?.outcomeRef ??
       (await this.session.resources.publish('managed-tool-outcome', outcome));
@@ -9935,6 +9962,11 @@ export class HostedWorkspaceToolTurn {
     const envelope = parseToolResultEnvelope(source['result']);
     if (!isDeepStrictEqual(envelope, parseToolResultEnvelope(brokerResult)))
       throw new Error('Broker result differs from the finished publication.');
+    if (envelope.createdPrs && envelope.createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: envelope.createdPrs })
+        .catch(() => undefined);
+    }
     const manifestRef = envelope.capture?.manifest ?? null;
     const decision =
       envelope.capture?.captureStatus === 'complete' ? 'committed' : 'blocked';
@@ -10110,6 +10142,8 @@ export class HostedWorkspaceToolTurn {
    * Runs PreToolUse once on each call's model input and admits the input it
    * leaves; then, for each call the approval mode asks about, runs
    * PermissionRequest once on that input, and only its allow may replace it.
+   * A question always asks the user, so its PermissionRequest runs in every
+   * mode unless a rule denies the call, and it may refuse but not replace.
    * A Hook may also have taken the Workspace mount, so every call is admitted
    * again after the last Hook, changed or not. Records each refusal and each
    * PreToolUse ask still owed to the owner, and returns the final requests.
@@ -10169,13 +10203,19 @@ export class HostedWorkspaceToolTurn {
         unicode[index] !== undefined ||
         refusals[index] !== undefined ||
         !this.approval ||
-        request.skill ||
-        (await this.permissionDecision(request)) !== 'default' ||
-        !hostedApprovalAsks(
-          await this.readApprovalSettings(),
-          request.call.name,
-          this.globProfile,
-        )
+        request.skill
+      )
+        continue;
+      const policy = await this.permissionDecision(request);
+      if (
+        request.question
+          ? policy === 'deny'
+          : policy !== 'default' ||
+            !hostedApprovalAsks(
+              await this.readApprovalSettings(),
+              request.call.name,
+              this.globProfile,
+            )
       )
         continue;
       permissionRan = true;
@@ -10188,7 +10228,7 @@ export class HostedWorkspaceToolTurn {
         undefined,
         HOSTED_TOOL_INPUT_ORDER,
       );
-      const decision = permissionRequestDecision(output);
+      const decision = permissionRequestDecision(output, request.question);
       const unicodeError =
         hostedShellInputError(request.call.name, decision.input) ??
         hostedShellHookInputError(request.call.name, output);

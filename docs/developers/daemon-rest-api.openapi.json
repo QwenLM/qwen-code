@@ -3819,6 +3819,10 @@
           "workflowsEnabled": {
             "type": "boolean"
           },
+          "generatedUiAvailable": {
+            "type": "boolean",
+            "description": "False when this active workspace structurally cannot use Generated UI; absent means available, inactive, or not advertised by an older daemon."
+          },
           "kind": {
             "type": "string",
             "enum": ["live"],
