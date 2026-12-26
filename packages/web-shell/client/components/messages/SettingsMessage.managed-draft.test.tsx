@@ -147,6 +147,12 @@ async function renderManagedSettings(options: RenderOptions = {}) {
     fetchMock,
     rerender: (overrides: RenderOptions) =>
       act(() => root.render(element(overrides))),
+    unmount: () => {
+      const index = mounted.findIndex((entry) => entry.root === root);
+      if (index !== -1) mounted.splice(index, 1);
+      act(() => root.unmount());
+      container.remove();
+    },
   };
 }
 
@@ -452,5 +458,20 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(action2).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledOnce();
     expect(cancel2).toHaveBeenCalledOnce();
+  });
+
+  it('clears the close guard when SettingsMessage unmounts', async () => {
+    const registerCloseGuard =
+      vi.fn<
+        (
+          guard: ((action: () => void, onCancel?: () => void) => void) | null,
+        ) => void
+      >();
+    const { unmount } = await renderManagedSettings({ registerCloseGuard });
+    expect(registerCloseGuard).toHaveBeenCalledTimes(1);
+    expect(registerCloseGuard.mock.calls[0][0]).toEqual(expect.any(Function));
+    unmount();
+    expect(registerCloseGuard).toHaveBeenCalledTimes(2);
+    expect(registerCloseGuard.mock.calls[1][0]).toBeNull();
   });
 });

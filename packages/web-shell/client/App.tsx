@@ -22034,25 +22034,26 @@ export function App({
       workflowsEnabled,
     ],
   );
-  const openCockpit = useCallback((): boolean => {
-    if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
-    if (!requireActiveSessionForLocalCommand()) return false;
-    let opened = false;
-    guardLeave(() => {
-      if (!cockpitViewRequested()) updateCockpitLocation(true);
-      setActivePanel(null);
-      closeTasksPanel();
-      setMainView('cockpit');
-      opened = true;
-    });
-    return opened;
-  }, [
-    approvalOverlayActive,
-    closeTasksPanel,
-    guardLeave,
-    requireActiveSessionForLocalCommand,
-    workflowSurfaceEnabled,
-  ]);
+  const openCockpit = useCallback(
+    (onOpened?: () => void) => {
+      if (!workflowSurfaceEnabled || approvalOverlayActive) return;
+      if (!requireActiveSessionForLocalCommand()) return;
+      guardLeave(() => {
+        if (!cockpitViewRequested()) updateCockpitLocation(true);
+        setActivePanel(null);
+        closeTasksPanel();
+        setMainView('cockpit');
+        onOpened?.();
+      });
+    },
+    [
+      approvalOverlayActive,
+      closeTasksPanel,
+      guardLeave,
+      requireActiveSessionForLocalCommand,
+      workflowSurfaceEnabled,
+    ],
+  );
   const openWorkflowInspector = useCallback(() => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return;
     if (!requireActiveSessionForLocalCommand()) return;
@@ -22083,16 +22084,16 @@ export function App({
   const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
   const workflowCanvasEntryHandledRef = useRef(false);
   const expandWorkflowGraph = useCallback(() => {
-    // Only close the floating inspector drawer when the cockpit actually
-    // opened: openCockpit() silently aborts on the approval-overlay and
-    // active-session guards, and closing the drawer anyway would drop the
-    // interactive workflow surface without delivering the expand action.
-    if (!openCockpit()) return;
-    if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
-    if (useFloatingArtifactPanel) {
-      keepWorkflowDrawerClosedForCanvasRef.current = true;
-      setArtifactPanelOpen(false);
-    }
+    // Close the drawer from inside the guarded action so it runs only when
+    // the cockpit actually opens, including after a deferred discard
+    // confirmation; an abort or cancel leaves the workflow surface intact.
+    openCockpit(() => {
+      if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
+      if (useFloatingArtifactPanel) {
+        keepWorkflowDrawerClosedForCanvasRef.current = true;
+        setArtifactPanelOpen(false);
+      }
+    });
   }, [artifactPanelFullscreen, openCockpit, useFloatingArtifactPanel]);
   useEffect(() => {
     if (mainView !== 'cockpit') {

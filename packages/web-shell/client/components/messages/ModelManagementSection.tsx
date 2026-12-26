@@ -58,12 +58,14 @@ import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import {
   ModelDefaultsEditor,
   useModelDefaults,
-  useModelDraftLeaveGuard,
   useWorkspaceModelDefaults,
   type ModelDefaults,
   type ModelDefaultsState,
 } from './ModelPreferencesSection';
-import { ModelDefaultsDiscardDialog } from './settings/ModelDraftGuard';
+import {
+  ModelDefaultsDiscardDialog,
+  useModelDraftLeaveGuard,
+} from './settings/ModelDraftGuard';
 import {
   ModelProviderEditDialog,
   type ModelProviderEditDialogEntry,

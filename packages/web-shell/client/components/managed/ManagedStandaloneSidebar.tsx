@@ -42,7 +42,10 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
-import { ModelDefaultsDiscardDialog } from '../messages/settings/ModelDraftGuard';
+import {
+  ModelDefaultsDiscardDialog,
+  useModelDraftLeaveGuard,
+} from '../messages/settings/ModelDraftGuard';
 import {
   ManagedSettingsDraftContext,
   type ManagedSettingsDraft,
@@ -146,45 +149,25 @@ export function ManagedStandaloneSidebar({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
-  const [settingsDiscardOpen, setSettingsDiscardOpen] = useState(false);
-  const [settingsDiscardDeferred, setSettingsDiscardDeferred] = useState(false);
-  const settingsDirtyRef = useRef(false);
-  const settingsSavingRef = useRef(false);
-  const pendingSettingsAction = useRef<(() => void) | null>(null);
   const setSettingsDraftDirty = useCallback((dirty: boolean) => {
-    settingsDirtyRef.current = dirty;
     setSettingsDirty(dirty);
   }, []);
   const setSettingsDraftSaving = useCallback((saving: boolean) => {
-    settingsSavingRef.current = saving;
     setSettingsSaving(saving);
   }, []);
-  const guardSettingsNavigation = useCallback((action: () => void) => {
-    if (!settingsDirtyRef.current) {
-      action();
-      return;
-    }
-    pendingSettingsAction.current = action;
-    setSettingsDiscardOpen(true);
-  }, []);
-  const cancelSettingsDiscard = useCallback(() => {
-    pendingSettingsAction.current = null;
-    setSettingsDiscardOpen(false);
-    setSettingsDiscardDeferred(false);
-  }, []);
-  const confirmSettingsDiscard = useCallback(() => {
-    const action = pendingSettingsAction.current;
-    if (!action) return;
-    setSettingsDiscardOpen(false);
-    if (settingsSavingRef.current) {
-      setSettingsDiscardDeferred(true);
-      return;
-    }
-    pendingSettingsAction.current = null;
-    settingsDirtyRef.current = false;
+  const discardSettingsDraft = useCallback(() => {
     setSettingsDirty(false);
-    action();
   }, []);
+  const {
+    dialogOpen: settingsDiscardOpen,
+    guardNavigation: guardSettingsNavigation,
+    cancelDiscard: cancelSettingsDiscard,
+    confirmDiscard: confirmSettingsDiscard,
+  } = useModelDraftLeaveGuard(
+    settingsDirty,
+    discardSettingsDraft,
+    settingsSaving,
+  );
   const settingsDraft = useMemo<ManagedSettingsDraft>(
     () => ({
       dirty: settingsDirty,
@@ -199,30 +182,6 @@ export function ManagedStandaloneSidebar({
       guardSettingsNavigation,
     ],
   );
-  useEffect(() => {
-    if (settingsDirty) return;
-    const action = pendingSettingsAction.current;
-    if (!action) return;
-    pendingSettingsAction.current = null;
-    setSettingsDiscardOpen(false);
-    action();
-  }, [settingsDirty]);
-  useEffect(() => {
-    if (settingsSaving || !settingsDiscardDeferred) return;
-    setSettingsDiscardDeferred(false);
-    if (!settingsDirtyRef.current) return;
-    settingsDirtyRef.current = false;
-    setSettingsDirty(false);
-  }, [settingsSaving, settingsDiscardDeferred]);
-  useEffect(() => {
-    if (!settingsDirty) return;
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [settingsDirty]);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
