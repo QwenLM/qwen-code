@@ -34,6 +34,7 @@ import {
   CoreEvent,
   coreEvents,
   getSessionTranscriptPath,
+  type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import {
   CHANNEL_LIVENESS_VERSION,
@@ -61,6 +62,15 @@ import {
   SessionTurnLedger,
   truncateTurnText,
 } from './ext/session-turn-status.js';
+import {
+  createRuntimeMcpControl,
+  type RuntimeMcpController,
+} from './ext/runtime-mcp-control.js';
+import {
+  createWorkspaceMcpControlHandlers,
+  createWorkspaceMcpDiscoveryTracker,
+  readMergedExcludedMcpServers,
+} from './ext/workspace-mcp-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
@@ -114,6 +124,8 @@ export class QwenAcpServer extends AcpServer {
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
+  private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
+  private readonly runtimeMcp: RuntimeMcpController;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -131,9 +143,46 @@ export class QwenAcpServer extends AcpServer {
       this.emitTitleUpdate(sessionId, title);
     };
     coreEvents.on(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    this.runtimeMcp = createRuntimeMcpControl({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+      getSessionConfig: (sessionId) =>
+        this.manager.get?.(sessionId)?.requireConfig?.(),
+      isTrustedParent: () =>
+        this.options.parentCapability !== undefined &&
+        this.parentState === 'accepted',
+      addDynamicMcpServer: (sessionId, name, config) =>
+        this.manager.addDynamicMcpServer(
+          this.getCallContext(sessionId),
+          sessionId,
+          name,
+          config,
+        ),
+      removeDynamicMcpServer: (sessionId, name) =>
+        this.manager.removeDynamicMcpServer(
+          this.getCallContext(sessionId),
+          sessionId,
+          name,
+        ),
+      sendSdkMcpMessage:
+        typeof params.connection.extMethod === 'function'
+          ? async (serverName, message) => {
+              const response = await params.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
+                { server: serverName, payload: message },
+              );
+              return (response as { payload: unknown }).payload as Awaited<
+                ReturnType<SendMcpMessageCallback>
+              >;
+            }
+          : undefined,
+      emitSessionMcpChanged: (sessionId) =>
+        this.emitSessionMcpChanged(sessionId),
+    });
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
         this.attachSessionMcpListener(event.sessionId);
+        void this.runtimeMcp.replayWorkspaceServersToSession(event.sessionId);
         return;
       }
       if (event.type === 'sessionRenamed') {
@@ -349,7 +398,7 @@ export class QwenAcpServer extends AcpServer {
           this.manager.get?.(sessionId)?.requireConfig?.(),
         listDaemonMcpServers:
           typeof this.manager.listMcpServers === 'function'
-            ? () => this.manager.listMcpServers()
+            ? (options) => this.manager.listMcpServers(options)
             : undefined,
         getDaemonMcpServer:
           typeof this.manager.getMcpServer === 'function'
@@ -359,7 +408,81 @@ export class QwenAcpServer extends AcpServer {
           typeof this.manager.listMcpServerResources === 'function'
             ? (serverId) => this.manager.listMcpServerResources(serverId)
             : undefined,
+        getMcpDiscoveryOverride: (workspaceCwd) =>
+          this.mcpDiscovery.get(workspaceCwd),
+        getExcludedMcpServers: (workspaceCwd) =>
+          readMergedExcludedMcpServers(workspaceCwd),
       }),
+      ...createWorkspaceMcpControlHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        reconnectMcp: (sessionId, serverName) =>
+          this.manager.reconnectMcp(
+            this.getCallContext(sessionId),
+            sessionId,
+            serverName,
+          ),
+        toggleMcp: (sessionId, serverName, enabled) =>
+          this.manager.toggleMcp(
+            this.getCallContext(sessionId),
+            sessionId,
+            serverName,
+            enabled,
+          ),
+        reloadMcp: (sessionId, options) =>
+          this.manager.reloadMcp(
+            this.getCallContext(sessionId),
+            sessionId,
+            options,
+          ),
+        reloadMcpForAllSessions:
+          typeof this.manager.reloadMcpForAllSessions === 'function'
+            ? (options) => this.manager.reloadMcpForAllSessions(options)
+            : undefined,
+        authenticateMcp:
+          typeof this.manager.authenticateMcp === 'function'
+            ? (sessionId, payload) =>
+                this.manager.authenticateMcp(
+                  this.getCallContext(sessionId),
+                  sessionId,
+                  payload,
+                )
+            : undefined,
+        clearMcpAuth:
+          typeof this.manager.clearMcpAuth === 'function'
+            ? (sessionId, payload) =>
+                this.manager.clearMcpAuth(
+                  this.getCallContext(sessionId),
+                  sessionId,
+                  payload,
+                )
+            : undefined,
+        loadProjectMcp:
+          typeof this.manager.loadProject === 'function'
+            ? (cwds) => this.manager.loadProject(cwds)
+            : undefined,
+        listDaemonMcpServers:
+          typeof this.manager.listMcpServers === 'function'
+            ? (options) => this.manager.listMcpServers(options)
+            : undefined,
+        reloadDaemonMcpServers:
+          typeof this.manager.reloadMcpServers === 'function'
+            ? (options) => this.manager.reloadMcpServers(options)
+            : undefined,
+        reconnectDaemonMcpServer:
+          typeof this.manager.reconnectMcpServer === 'function'
+            ? (serverId) => this.manager.reconnectMcpServer(serverId)
+            : undefined,
+        authDaemonMcpServer:
+          typeof this.manager.authMcpServer === 'function'
+            ? (request) => this.manager.authMcpServer(request)
+            : undefined,
+        emitSessionMcpChanged: (sessionId) =>
+          this.emitSessionMcpChanged(sessionId),
+        discovery: this.mcpDiscovery,
+      }),
+      ...this.runtimeMcp.handlers(),
     ]);
   }
 
@@ -738,6 +861,12 @@ export class QwenAcpServer extends AcpServer {
   }
 
   private emitSessionMcpChanged(sessionId: string): void {
+    if (
+      this.options.parentCapability === undefined ||
+      !this.manager.isLive(sessionId)
+    ) {
+      return;
+    }
     void this.connection
       .extNotification(CHILD_NOTIFICATIONS.mcpChanged, { sessionId })
       .catch(() => {
@@ -846,6 +975,7 @@ export class QwenAcpServer extends AcpServer {
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.turnLedger.clearSession(key);
+    this.runtimeMcp.cleanupSession(key);
     this.options.updateMeta?.clearSession(key);
   }
 

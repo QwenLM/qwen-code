@@ -14,6 +14,11 @@ import {
   type ToolRegistry,
 } from '@qwen-code/core';
 
+import {
+  matchesAnyMcpServerPattern,
+  type WorkspaceMcpDiscoveryOverride,
+} from './workspace-mcp-control.js';
+
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
 export type ServeStatus =
@@ -185,11 +190,17 @@ export interface WorkspaceMcpSessionContext {
 
 export interface WorkspaceMcpHost {
   resolveSession(params: Record<string, unknown>): WorkspaceMcpSessionContext;
-  listDaemonMcpServers?: () => Promise<DaemonMcpListLike>;
+  listDaemonMcpServers?: (options?: {
+    readonly cwds?: readonly string[];
+  }) => Promise<DaemonMcpListLike>;
   getDaemonMcpServer?: (serverId: string) => Promise<DaemonMcpDetailLike>;
   listDaemonMcpResources?: (
     serverId: string,
   ) => Promise<DaemonMcpResourcesResultLike>;
+  getDiscoveryOverride?: (
+    workspaceCwd: string,
+  ) => WorkspaceMcpDiscoveryOverride | undefined;
+  getExcludedServerNames?: (workspaceCwd: string) => readonly string[];
 }
 
 export function sanitizeUrlCredentials(raw: string): string {
@@ -394,8 +405,13 @@ export function projectWorkspaceMcpStatusFromSession(
   sessionMcpManager: NonNullable<
     WorkspaceMcpSessionContext['sessionMcpManager']
   >,
+  options?: {
+    excludedNames?: readonly string[];
+    discoveryOverride?: WorkspaceMcpDiscoveryOverride;
+  },
 ): ServeWorkspaceMcpStatus {
   const views = sessionMcpManager.listMcpServers();
+  const excludedNames = options?.excludedNames ?? [];
   const resourcesByServer = new Map<string, number>();
   for (const resource of sessionMcpManager.getResources()) {
     resourcesByServer.set(
@@ -407,9 +423,16 @@ export function projectWorkspaceMcpStatusFromSession(
   let liveCount = 0;
   const servers: ServeWorkspaceMcpServerStatus[] = views
     .map((view): ServeWorkspaceMcpServerStatus => {
+      const excludedByGate =
+        !view.allowed &&
+        !view.hostPolicyBlocked &&
+        typeof view.denyMessage === 'string' &&
+        view.denyMessage.includes('mcp.excluded');
       const disabled =
         view.config.disabled === true ||
-        !sessionMcpManager.isServerEnabled(view.name);
+        !sessionMcpManager.isServerEnabled(view.name) ||
+        excludedByGate ||
+        matchesAnyMcpServerPattern(view.name, excludedNames);
       const rawStatus = view.status;
       if (!disabled && rawStatus === MCPServerStatus.CONNECTED) {
         liveCount += 1;
@@ -460,12 +483,33 @@ export function projectWorkspaceMcpStatusFromSession(
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const sessionDiscoveryState = mapDiscoveryState(
+    sessionMcpManager.getDiscoveryState(),
+  );
+  const discoveryState: ServeMcpDiscoveryState =
+    options?.discoveryOverride?.discoveryState === 'in_progress'
+      ? 'in_progress'
+      : sessionDiscoveryState !== 'not_started'
+        ? sessionDiscoveryState
+        : (options?.discoveryOverride?.discoveryState ?? 'not_started');
+
   return {
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
     initialized: true,
-    discoveryState: mapDiscoveryState(sessionMcpManager.getDiscoveryState()),
+    discoveryState,
     servers,
+    ...(options?.discoveryOverride?.error
+      ? {
+          errors: [
+            {
+              kind: 'mcp',
+              status: 'error',
+              error: options.discoveryOverride.error,
+            },
+          ],
+        }
+      : {}),
     clientCount: liveCount,
     budgetMode: 'off',
     budgets: [],
@@ -475,14 +519,21 @@ export function projectWorkspaceMcpStatusFromSession(
 export function projectWorkspaceMcpStatusFromDaemonList(
   workspaceCwd: string,
   list: DaemonMcpListLike,
+  options?: {
+    excludedNames?: readonly string[];
+    discoveryOverride?: WorkspaceMcpDiscoveryOverride;
+  },
 ): ServeWorkspaceMcpStatus {
+  const excludedNames = options?.excludedNames ?? [];
   let liveCount = 0;
   let hasConnecting = false;
   let hasResolved = false;
 
   const servers: ServeWorkspaceMcpServerStatus[] = list.servers
     .map((summary): ServeWorkspaceMcpServerStatus => {
-      const disabled = !summary.enabled;
+      const disabled =
+        !summary.enabled ||
+        matchesAnyMcpServerPattern(summary.configKey, excludedNames);
       if (!disabled && summary.status === MCPServerStatus.CONNECTED) {
         liveCount += 1;
         hasResolved = true;
@@ -528,19 +579,33 @@ export function projectWorkspaceMcpStatusFromDaemonList(
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const discoveryState: ServeMcpDiscoveryState = hasConnecting
-    ? 'in_progress'
-    : hasResolved ||
-        (servers.length > 0 && servers.every((server) => server.disabled))
-      ? 'completed'
-      : 'not_started';
+  const override = options?.discoveryOverride;
+  const discoveryState: ServeMcpDiscoveryState =
+    override?.discoveryState === 'in_progress' || hasConnecting
+      ? 'in_progress'
+      : override?.discoveryState === 'completed' ||
+          hasResolved ||
+          (servers.length > 0 && servers.every((server) => server.disabled))
+        ? 'completed'
+        : 'not_started';
 
   return {
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
-    initialized: servers.length > 0,
+    initialized: override?.initialized === true || servers.length > 0,
     discoveryState,
     servers,
+    ...(override?.error
+      ? {
+          errors: [
+            {
+              kind: 'mcp',
+              status: 'error',
+              error: override.error,
+            },
+          ],
+        }
+      : {}),
     clientCount: liveCount,
     budgetMode: 'off',
     budgets: [],
@@ -622,28 +687,68 @@ function requireServerName(params: Record<string, unknown>): string {
   return serverName;
 }
 
+async function listCombinedDaemonMcp(
+  workspaceCwd: string,
+  listDaemonMcpServers: NonNullable<WorkspaceMcpHost['listDaemonMcpServers']>,
+): Promise<DaemonMcpListLike> {
+  const byName = new Map<string, DaemonMcpServerSummaryLike>();
+  const userList = await listDaemonMcpServers();
+  for (const server of userList.servers) {
+    byName.set(server.configKey, server);
+  }
+  try {
+    const projectList = await listDaemonMcpServers({ cwds: [workspaceCwd] });
+    for (const server of projectList.servers) {
+      byName.set(server.configKey, server);
+    }
+  } catch {
+    // Project pool may not be loaded for this cwd yet.
+  }
+  return { servers: [...byName.values()] };
+}
+
 export async function handleWorkspaceMcpStatus(
   params: Record<string, unknown>,
   host: WorkspaceMcpHost,
 ): Promise<ServeWorkspaceMcpStatus> {
   const { workspaceCwd, sessionMcpManager } = host.resolveSession(params);
+  const excludedNames = host.getExcludedServerNames?.(workspaceCwd);
+  const discoveryOverride = host.getDiscoveryOverride?.(workspaceCwd);
   try {
     if (sessionMcpManager) {
       return projectWorkspaceMcpStatusFromSession(
         workspaceCwd,
         sessionMcpManager,
+        { excludedNames, discoveryOverride },
       );
     }
     if (host.listDaemonMcpServers) {
-      const list = await host.listDaemonMcpServers();
-      return projectWorkspaceMcpStatusFromDaemonList(workspaceCwd, list);
+      const list = await listCombinedDaemonMcp(
+        workspaceCwd,
+        host.listDaemonMcpServers,
+      );
+      return projectWorkspaceMcpStatusFromDaemonList(workspaceCwd, list, {
+        excludedNames,
+        discoveryOverride,
+      });
     }
     return {
       v: STATUS_SCHEMA_VERSION,
       workspaceCwd,
-      initialized: false,
-      discoveryState: 'not_started',
+      initialized: discoveryOverride?.initialized ?? false,
+      discoveryState: discoveryOverride?.discoveryState ?? 'not_started',
       servers: [],
+      ...(discoveryOverride?.error
+        ? {
+            errors: [
+              {
+                kind: 'mcp',
+                status: 'error',
+                error: discoveryOverride.error,
+              },
+            ],
+          }
+        : {}),
       clientCount: 0,
       budgetMode: 'off',
       budgets: [],
@@ -672,6 +777,7 @@ export async function handleWorkspaceMcpToolsStatus(
   const serverName = requireServerName(params);
   const { workspaceCwd, sessionMcpManager, toolRegistry } =
     host.resolveSession(params);
+  const excludedNames = host.getExcludedServerNames?.(workspaceCwd) ?? [];
   try {
     if (sessionMcpManager) {
       const configured = sessionMcpManager.getMcpServers();
@@ -690,6 +796,16 @@ export async function handleWorkspaceMcpToolsStatus(
               error: `MCP server not configured: ${serverName}`,
             },
           ],
+        };
+      }
+      if (matchesAnyMcpServerPattern(serverName, excludedNames)) {
+        return {
+          v: STATUS_SCHEMA_VERSION,
+          workspaceCwd,
+          serverName,
+          initialized: true,
+          acpChannelLive: true,
+          tools: [],
         };
       }
       const discovered = sessionMcpManager
@@ -730,10 +846,17 @@ export async function handleWorkspaceMcpToolsStatus(
     }
 
     if (host.listDaemonMcpServers && host.getDaemonMcpServer) {
-      const list = await host.listDaemonMcpServers();
+      const list = await listCombinedDaemonMcp(
+        workspaceCwd,
+        host.listDaemonMcpServers,
+      );
       const summary = list.servers.find((s) => s.configKey === serverName);
       if (summary) {
-        if (!summary.enabled || summary.status !== MCPServerStatus.CONNECTED) {
+        if (
+          !summary.enabled ||
+          matchesAnyMcpServerPattern(serverName, excludedNames) ||
+          summary.status !== MCPServerStatus.CONNECTED
+        ) {
           return {
             v: STATUS_SCHEMA_VERSION,
             workspaceCwd,
@@ -795,6 +918,7 @@ export async function handleWorkspaceMcpResourcesStatus(
 ): Promise<ServeWorkspaceMcpResourcesStatus> {
   const serverName = requireServerName(params);
   const { workspaceCwd, sessionMcpManager } = host.resolveSession(params);
+  const excludedNames = host.getExcludedServerNames?.(workspaceCwd) ?? [];
   try {
     if (sessionMcpManager) {
       const configured = sessionMcpManager.getMcpServers();
@@ -813,6 +937,16 @@ export async function handleWorkspaceMcpResourcesStatus(
               error: `MCP server not configured: ${serverName}`,
             },
           ],
+        };
+      }
+      if (matchesAnyMcpServerPattern(serverName, excludedNames)) {
+        return {
+          v: STATUS_SCHEMA_VERSION,
+          workspaceCwd,
+          serverName,
+          initialized: true,
+          acpChannelLive: true,
+          resources: [],
         };
       }
       const resources = sessionMcpManager
@@ -835,10 +969,17 @@ export async function handleWorkspaceMcpResourcesStatus(
     }
 
     if (host.listDaemonMcpServers && host.listDaemonMcpResources) {
-      const list = await host.listDaemonMcpServers();
+      const list = await listCombinedDaemonMcp(
+        workspaceCwd,
+        host.listDaemonMcpServers,
+      );
       const summary = list.servers.find((s) => s.configKey === serverName);
       if (summary) {
-        if (!summary.enabled || summary.status !== MCPServerStatus.CONNECTED) {
+        if (
+          !summary.enabled ||
+          matchesAnyMcpServerPattern(serverName, excludedNames) ||
+          summary.status !== MCPServerStatus.CONNECTED
+        ) {
           return {
             v: STATUS_SCHEMA_VERSION,
             workspaceCwd,

@@ -494,4 +494,112 @@ describe('workspace MCP status projections', () => {
     expect(getDaemonMcpServer).not.toHaveBeenCalled();
     expect(listDaemonMcpResources).not.toHaveBeenCalled();
   });
+
+  it('projects mcp.excluded servers as disabled and honors discovery overrides with zero servers', async () => {
+    const cfg = new MCPServerConfig('node', ['a.js']);
+    const sessionStatus = projectWorkspaceMcpStatusFromSession(
+      '/work',
+      {
+        listMcpServers: () => [
+          {
+            key: { scope: 'user', name: 'excluded-srv', id: '1' } as never,
+            name: 'excluded-srv',
+            config: cfg,
+            status: MCPServerStatus.DISCONNECTED,
+            allowed: false,
+            denyMessage:
+              "Server 'excluded-srv' is blocked by mcp.excluded. Remove it from settings.json mcp.excluded array to enable.",
+            hostPolicyBlocked: false,
+          },
+        ],
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+        isServerEnabled: () => true,
+        getLastError: () => undefined,
+        getResources: () => [],
+        getPromptsByServer: () => [],
+        getMcpServers: () => ({ 'excluded-srv': cfg }),
+        getAllDiscoveredMcpTools: () => [],
+        getServerTools: () => null,
+      },
+      { excludedNames: ['excluded-srv'] },
+    );
+    expect(sessionStatus.servers[0]).toMatchObject({
+      name: 'excluded-srv',
+      disabled: true,
+      disabledReason: 'config',
+      status: 'disabled',
+      mcpStatus: 'disconnected',
+    });
+    expect(sessionStatus.servers[0]?.error).toBeUndefined();
+
+    const emptyCompleted = await handleWorkspaceMcpStatus(
+      {},
+      {
+        resolveSession: () => ({ workspaceCwd: '/work' }),
+        listDaemonMcpServers: async () => ({ servers: [] }),
+        getDiscoveryOverride: () => ({
+          initialized: true,
+          discoveryState: 'completed',
+        }),
+      },
+    );
+    expect(emptyCompleted).toMatchObject({
+      initialized: true,
+      discoveryState: 'completed',
+      servers: [],
+    });
+
+    const sessionNotStartedWithCompletedOverride =
+      projectWorkspaceMcpStatusFromSession(
+        '/work',
+        {
+          listMcpServers: () => [],
+          getDiscoveryState: () => MCPDiscoveryState.NOT_STARTED,
+          isServerEnabled: () => true,
+          getLastError: () => undefined,
+          getResources: () => [],
+          getPromptsByServer: () => [],
+          getMcpServers: () => ({}),
+          getAllDiscoveredMcpTools: () => [],
+          getServerTools: () => null,
+        },
+        {
+          discoveryOverride: {
+            initialized: true,
+            discoveryState: 'completed',
+          },
+        },
+      );
+    expect(sessionNotStartedWithCompletedOverride.discoveryState).toBe(
+      'completed',
+    );
+
+    const getDaemonMcpServer = vi.fn();
+    expect(
+      await handleWorkspaceMcpToolsStatus(
+        { serverName: 'excluded-srv' },
+        {
+          resolveSession: () => ({ workspaceCwd: '/work' }),
+          getExcludedServerNames: () => ['excluded-srv'],
+          listDaemonMcpServers: async () => ({
+            servers: [
+              {
+                serverId: 'user:excluded-srv',
+                configKey: 'excluded-srv',
+                source: 'user',
+                writable: true,
+                transport: 'stdio',
+                config: { command: 'node' },
+                enabled: true,
+                status: MCPServerStatus.CONNECTED,
+                hasCredentials: false,
+              },
+            ],
+          }),
+          getDaemonMcpServer,
+        },
+      ),
+    ).toMatchObject({ serverName: 'excluded-srv', tools: [] });
+    expect(getDaemonMcpServer).not.toHaveBeenCalled();
+  });
 });
