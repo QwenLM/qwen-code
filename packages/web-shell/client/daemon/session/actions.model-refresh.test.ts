@@ -153,6 +153,34 @@ describe('model catalog refresh races', () => {
     expect(h.getConnection().reasoning?.effort).toBe('xhigh');
   });
 
+  it('does not let a pre-reconnect read-only snapshot overwrite a newer reasoning mutation', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model', name: 'Old' }],
+    };
+    h.context.state.configOptions = reasoningConfigOptions('low');
+    const oldContext = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(oldContext.promise);
+    const refresh = h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalled());
+    resetSessionConfigSync(h.sessionConfigGeneration, h.session);
+    h.session.setConfigOption.mockResolvedValueOnce({
+      configOptions: reasoningConfigOptions('xhigh'),
+      persisted: true,
+    } as never);
+    await h.actions.setReasoningEffort('xhigh', {
+      persistModelPreference: true,
+    });
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+    oldContext.resolve(h.context);
+    await refresh;
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+  });
+
   it('prevents an earlier config read from overwriting a read-only refresh', async () => {
     const h = createModelRefreshHarness();
     h.context.state.models = {
