@@ -42,10 +42,6 @@ describe('reasoning selection wire-aware disable detection', () => {
       label: 'samplingParams.reasoning_effort',
       override: { samplingParams: { reasoning_effort: 'none' } },
     },
-    {
-      label: 'extra_body.reasoning_effort',
-      override: { extra_body: { reasoning_effort: 'none' } },
-    },
   ])(
     'accepts high on a GPT Responses route when $label is ignored by that wire',
     async ({ label, override }) => {
@@ -99,6 +95,117 @@ describe('reasoning selection wire-aware disable detection', () => {
         expect(
           lastSessionMock!.persistModelReasoningPreference,
         ).toHaveBeenCalledWith('high');
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it('rejects high on a GPT Responses route when extra_body forwards reasoning_effort none', async () => {
+    const sessionId = 'responses-forwarded-flat-none';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const route = 'openai-responses/gpt-5.2#forwarded-flat-none';
+    const generation: {
+      model: string;
+      authType: AuthType;
+      baseUrl: string;
+      reasoning?: false | { effort?: string };
+      extra_body?: Record<string, unknown>;
+    } = {
+      model: 'gpt-5.2',
+      authType: AuthType.USE_OPENAI_RESPONSES,
+      baseUrl: 'https://api.openai.com/v1',
+      reasoning: { effort: 'medium' },
+      extra_body: { reasoning_effort: 'none' },
+    };
+    const settings = policyEnabledSettings(route);
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    innerConfig.getModel = vi.fn(() => generation.model);
+    innerConfig.getAuthType = vi.fn(() => generation.authType);
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig, {
+      getModelPreferenceKey: vi.fn(() => route),
+      getResolvedModelConfig: vi.fn(() => undefined),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() =>
+      generation.reasoning ? generation.reasoning.effort : undefined,
+    );
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getSettings.mockReturnValue(settings);
+
+      await expect(
+        agent.setSessionConfigOption({
+          sessionId,
+          configId: 'reasoning_effort',
+          value: 'high',
+        }),
+      ).rejects.toThrow('Reasoning selection was not applied: high');
+      expect(generation.reasoning).toEqual({ effort: 'medium' });
+      expect(generation.extra_body).toEqual({ reasoning_effort: 'none' });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it.each([
+    {
+      label: 'thinking.type',
+      override: { thinking: { type: 'disabled' } },
+    },
+    {
+      label: 'chat_template_kwargs.enable_thinking',
+      override: { chat_template_kwargs: { enable_thinking: false } },
+    },
+  ])(
+    'rejects high on a mandatory Responses route when extra_body forwards $label',
+    async ({ label, override }) => {
+      const sessionId = `mandatory-responses-${label}`;
+      const innerConfig = await setupSessionMocks(sessionId);
+      const route = `openai-responses/gpt-5-pro#${label}`;
+      const generation: {
+        model: string;
+        authType: AuthType;
+        baseUrl: string;
+        reasoning?: false | { effort?: string };
+        extra_body?: Record<string, unknown>;
+      } = {
+        model: 'gpt-5-pro',
+        authType: AuthType.USE_OPENAI_RESPONSES,
+        baseUrl: 'https://api.openai.com/v1',
+        reasoning: { effort: 'high' },
+        extra_body: structuredClone(override),
+      };
+      const settings = policyEnabledSettings(route);
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      innerConfig.getModel = vi.fn(() => generation.model);
+      innerConfig.getAuthType = vi.fn(() => generation.authType);
+      innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+      Object.assign(innerConfig, {
+        getModelPreferenceKey: vi.fn(() => route),
+        getResolvedModelConfig: vi.fn(() => undefined),
+      });
+      innerConfig.getReasoningEffort = vi.fn(() =>
+        generation.reasoning ? generation.reasoning.effort : undefined,
+      );
+
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        lastSessionMock!.getSettings.mockReturnValue(settings);
+
+        await expect(
+          agent.setSessionConfigOption({
+            sessionId,
+            configId: 'reasoning_effort',
+            value: 'high',
+          }),
+        ).rejects.toThrow('Reasoning selection was not applied: high');
+        expect(generation.extra_body).toEqual(override);
       } finally {
         mockConnectionState.resolve();
         await agentPromise;

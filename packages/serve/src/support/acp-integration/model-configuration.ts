@@ -205,21 +205,21 @@ export function getGptReasoningOverrideState(
     reasoning && !reasoning.toggleOnly
       ? reasoning.efforts
       : (capabilities?.efforts ?? REASONING_EFFORT_TIERS);
-  if (generation.authType === AuthType.USE_OPENAI_RESPONSES) {
-    const configuredEffort =
-      generation.reasoning && typeof generation.reasoning === 'object'
-        ? generation.reasoning.effort
-        : undefined;
-    if (typeof configuredEffort === 'string') {
-      return undefined;
-    }
-  }
-  const raw =
-    generation.authType === AuthType.USE_OPENAI_RESPONSES
-      ? { ...generation.extra_body }
-      : { ...generation.samplingParams, ...generation.extra_body };
-  if (generation.authType === AuthType.USE_OPENAI_RESPONSES) {
-    delete raw['reasoning_effort'];
+  const responsesWire = generation.authType === AuthType.USE_OPENAI_RESPONSES;
+  const responsesConfiguredEffort =
+    responsesWire &&
+    generation.reasoning &&
+    typeof generation.reasoning === 'object' &&
+    typeof generation.reasoning.effort === 'string'
+      ? generation.reasoning.effort
+      : undefined;
+  const raw = responsesWire
+    ? { ...generation.extra_body }
+    : { ...generation.samplingParams, ...generation.extra_body };
+  // Responses fills extra_body.reasoning only when the configured effort did
+  // not already produce `reasoning`; the flat reasoning_effort still forwards.
+  if (responsesConfiguredEffort !== undefined) {
+    delete raw['reasoning'];
   }
   const flat = raw['reasoning_effort'];
   const nested = raw['reasoning'] as

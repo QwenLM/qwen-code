@@ -4108,15 +4108,14 @@ function hasEffectiveDisablingRequestOverride(
   if (responsesWire) {
     delete override['enable_thinking'];
     delete override['thinking_budget'];
-    delete override['reasoning_effort'];
   }
   const thinkingEnabledDisabled = (() => {
     const thinking = override['thinking'];
     return isObjectRecord(thinking) && thinking['enabled'] === false;
   })();
-  if (options.mandatory) {
-    // The mandatory-thinking rewrite strips or restores every other disable
-    // shape, while GLM's raw thinking.enabled is forwarded untouched.
+  if (options.mandatory && !responsesWire) {
+    // The Chat mandatory-thinking rewrite strips or restores every other
+    // disable shape, while GLM's raw thinking.enabled is forwarded untouched.
     return thinkingEnabledDisabled;
   }
   if (override['enable_thinking'] === false) return true;
