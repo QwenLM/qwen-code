@@ -26,15 +26,14 @@ export type TranscriptHeaderPrefetchResult =
       kind: 'header';
       sessionId: string;
       project: string | null | undefined;
-      size: number;
     };
 
 /**
  * Reads only the initial header block of a transcript to extract `(sessionId,
  * canonicalProject)` so pre-deletion salvage can skip `summarizeTranscriptFile`
  * completely when the usage ledger already has an authoritative legacy record.
- * Falls back to full summarization on wide headers, missing cwd, or empty
- * transcripts that may still have a telemetry sidecar.
+ * Falls back to full summarization below the prefetch window, on wide headers,
+ * missing cwd, or empty transcripts that may still have a telemetry sidecar.
  */
 export async function readTranscriptHeaderIdentityForSalvage(
   transcriptPath: string,
@@ -67,6 +66,9 @@ export async function readTranscriptHeaderIdentityForSalvage(
     if (!st.isFile()) return { kind: 'skip' };
     // A zero-byte transcript may still carry records in its telemetry sidecar.
     if (st.size === 0) return { kind: 'fallback' };
+    // Below the prefetch window, summarizing is cheaper than a header probe
+    // whose result the caller would discard.
+    if (st.size < TRANSCRIPT_HEADER_PREFETCH_BYTES) return { kind: 'fallback' };
 
     // Probe one byte past st.size (capped at the prefetch window) so
     // `bytesRead < toRead` proves true kernel EOF even if the file grows
@@ -101,7 +103,6 @@ export async function readTranscriptHeaderIdentityForSalvage(
                   rawCwd,
                   transcriptPath,
                 ),
-                size: st.size,
               };
             }
             if (rawCwd === undefined || rawCwd === null) {
@@ -109,7 +110,6 @@ export async function readTranscriptHeaderIdentityForSalvage(
                 kind: 'header',
                 sessionId: candidateHeader.sessionId,
                 project: rawCwd,
-                size: st.size,
               };
             }
           }

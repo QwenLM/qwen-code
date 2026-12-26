@@ -621,26 +621,16 @@ async function scanRangeAsync(options: {
   return finalizeRangeScan(state, key, onTrailing);
 }
 
-function lineMatchesPredicate(
-  rawLine: string,
-  key: string,
-  predicate: (row: UsageSummaryRecord) => boolean,
-): boolean {
-  const trimmed = rawLine.trim();
-  if (!trimmed) return false;
-  return jsonl
-    .parseLineTolerantWithIntegrity<UsageSummaryRecord>(trimmed, key)
-    .records.some(predicate);
-}
-
 function lineCoversTarget(
   rawLine: string,
   key: string,
   target: UsageSummaryRecord,
 ): boolean {
-  return lineMatchesPredicate(rawLine, key, (row) =>
-    isTranscriptAlreadyCovered(row, target),
-  );
+  const trimmed = rawLine.trim();
+  if (!trimmed) return false;
+  return jsonl
+    .parseLineTolerantWithIntegrity<UsageSummaryRecord>(trimmed, key)
+    .records.some((row) => isTranscriptAlreadyCovered(row, target));
 }
 
 function streamingMatchSync(
@@ -679,10 +669,10 @@ function streamingMatchSync(
   );
 }
 
-async function streamingPredicateMatchAsync(
+async function streamingMatchAsync(
   handle: fs.promises.FileHandle,
   key: string,
-  predicate: (row: UsageSummaryRecord) => boolean,
+  target: UsageSummaryRecord,
   size: number,
 ): Promise<boolean> {
   stats.streamingFallbackScans++;
@@ -704,7 +694,7 @@ async function streamingPredicateMatchAsync(
       const fullLineBuf =
         carry.length > 0 ? Buffer.concat([carry, segNoNl]) : segNoNl;
       carry = Buffer.alloc(0);
-      if (lineMatchesPredicate(fullLineBuf.toString('utf8'), key, predicate)) {
+      if (lineCoversTarget(fullLineBuf.toString('utf8'), key, target)) {
         return true;
       }
       lineStart = i + 1;
@@ -716,22 +706,7 @@ async function streamingPredicateMatchAsync(
     carry = appendCarrySlice(carry, chunk, lineStart);
   }
   return (
-    carry.length > 0 &&
-    lineMatchesPredicate(carry.toString('utf8'), key, predicate)
-  );
-}
-
-async function streamingMatchAsync(
-  handle: fs.promises.FileHandle,
-  key: string,
-  target: UsageSummaryRecord,
-  size: number,
-): Promise<boolean> {
-  return streamingPredicateMatchAsync(
-    handle,
-    key,
-    (row) => isTranscriptAlreadyCovered(row, target),
-    size,
+    carry.length > 0 && lineCoversTarget(carry.toString('utf8'), key, target)
   );
 }
 

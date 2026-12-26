@@ -90,10 +90,7 @@ import {
   preferEqualTimestampRecord,
   rebuildCoversRun,
 } from './usage-history-dedup.js';
-import {
-  readTranscriptHeaderIdentityForSalvage,
-  TRANSCRIPT_HEADER_PREFETCH_BYTES,
-} from './usage-salvage-prefetch.js';
+import { readTranscriptHeaderIdentityForSalvage } from './usage-salvage-prefetch.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1081,11 +1078,7 @@ export async function prepareUsageBeforeTranscriptDeletion(
     if (header.kind === 'skip') return null;
     let prefetchStamp: string | undefined;
     let streamingFallback = false;
-    // Small transcripts are cheaper to summarize than to build a cold ledger index.
-    if (
-      header.kind === 'header' &&
-      header.size >= TRANSCRIPT_HEADER_PREFETCH_BYTES
-    ) {
+    if (header.kind === 'header') {
       try {
         const legacyCheck =
           await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
@@ -3740,7 +3733,8 @@ export function dedupBySessionId(
           ) {
             continue;
           }
-          match = matchSnapshotToRuns(candidate, kept) ?? match;
+          const retried = matchSnapshotToRuns(candidate, kept);
+          if (retried) match = retried;
         }
       }
       if (match) {
