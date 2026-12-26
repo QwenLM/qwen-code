@@ -10,6 +10,8 @@ import {
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
 import { TooltipProvider } from '../ui/tooltip';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
+import { copyTableButton } from '../../test/copy-table-button';
+import { createDeferred } from '../../test/deferred';
 import {
   TableComposerProvider,
   TableSelectionAction,
@@ -630,10 +632,7 @@ describe('table draft references', () => {
       />
     );
     await render(preview);
-    const copyButton = () =>
-      [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-        (b) => b.textContent === 'Copy table' || b.textContent === 'Copied',
-      )!;
+    const copyButton = () => copyTableButton(container);
     await act(async () => {
       copyButton().click();
       await Promise.resolve();
@@ -653,24 +652,24 @@ describe('table draft references', () => {
       navigator,
       'clipboard',
     )!;
-    let finishWrite!: () => void;
-    const writeDone = new Promise<void>((resolve) => {
-      finishWrite = resolve;
-    });
+    const writeDone = createDeferred<void>();
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
-      value: { writeText: vi.fn(() => writeDone) },
+      value: { writeText: vi.fn(() => writeDone.promise) },
     });
     try {
       await act(async () => {
         copyButton().click();
         await Promise.resolve();
       });
+      expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+        'A\tB\n1\t2\n3\t4',
+      );
       target = { ...target, scope: 'workspace/session' };
       await render(preview);
       await act(async () => {
-        finishWrite();
-        await writeDone;
+        writeDone.resolve();
+        await writeDone.promise;
         await Promise.resolve();
       });
       expect(copyButton().textContent).toBe('Copy table');

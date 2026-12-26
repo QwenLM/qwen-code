@@ -298,6 +298,10 @@ export default function DelimitedTablePreview({
     });
   }, [allDataRows, normalizedQuery, activeSortState]);
 
+  useEffect(() => {
+    resetCopyConfirmation();
+  }, [resetCopyConfirmation, visibleRows, headerCells]);
+
   const baseColumnWidths = useMemo(() => {
     if (!parsed || parsed.columnCount === 0) return [];
     return computeSpreadsheetColumnWidths({
@@ -377,12 +381,19 @@ export default function DelimitedTablePreview({
         }
         copyTimerRef.current = setTimeout(() => {
           copyTimerRef.current = undefined;
-          if (copyGenRef.current === gen) {
-            setTableCopied(false);
-          }
+          setTableCopied(false);
         }, COPY_CONFIRMED_MS);
       })
-      .catch(warnClipboardWriteFailure);
+      .catch((error: unknown) => {
+        if (copyGenRef.current === gen) {
+          if (copyTimerRef.current !== undefined) {
+            clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = undefined;
+          }
+          setTableCopied(false);
+        }
+        warnClipboardWriteFailure(error);
+      });
   }, [parsed, firstRowHeader, headerCells, visibleRows]);
 
   useLayoutEffect(() => {
@@ -599,6 +610,7 @@ export default function DelimitedTablePreview({
             </Button>
             <Button
               type="button"
+              data-web-shell-copy-table
               variant="ghost"
               size="sm"
               className="h-7 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-8"
