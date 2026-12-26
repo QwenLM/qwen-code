@@ -448,12 +448,18 @@ export async function searchHarnessSessionFileForQuery(
   lowerQuery: string,
   belongsToProject: ProjectMembershipCheck,
   signal?: AbortSignal,
+  preloadedHeadMeta?: Awaited<
+    ReturnType<typeof readHarnessTranscriptMetaAsync>
+  > | null,
 ): Promise<SessionContentSearchHit | undefined> {
   try {
     signal?.throwIfAborted();
     // Verify project membership from head/tail metadata before reading the full
     // transcript so foreign-project files in a shared bucket are skipped early.
-    const headMeta = await readHarnessTranscriptMetaAsync(filePath, { signal });
+    const headMeta =
+      preloadedHeadMeta === undefined
+        ? await readHarnessTranscriptMetaAsync(filePath, { signal })
+        : (preloadedHeadMeta ?? undefined);
     signal?.throwIfAborted();
     if (headMeta) {
       if (
@@ -1506,6 +1512,10 @@ export async function searchSessionContentInDir(options: {
     filePath: string;
   }> = [];
   const shadowedLegacyLowerNames = new Set<string>();
+  const harnessHeadMetaByPath = new Map<
+    string,
+    Awaited<ReturnType<typeof readHarnessTranscriptMetaAsync>> | null
+  >();
   if (harnessDir !== undefined && harnessFileNames.length > 0) {
     for (const [index, name] of harnessFileNames.entries()) {
       if (SESSION_FILE_PATTERN.test(name)) {
@@ -1513,13 +1523,14 @@ export async function searchSessionContentInDir(options: {
         try {
           const st = fs.lstatSync(filePath);
           if (st.isSymbolicLink() || !st.isFile()) continue;
+          if (st.size === 0 || st.size > MAX_HARNESS_SEARCH_BYTES) continue;
           const lowerName = name.toLowerCase();
           if (legacyLowerNames.has(lowerName)) {
-            if (st.size === 0) continue;
             const meta = await readHarnessTranscriptMetaAsync(filePath, {
               signal,
             });
             signal?.throwIfAborted();
+            harnessHeadMetaByPath.set(filePath, meta ?? null);
             const expectedId = name.slice(0, -'.jsonl'.length).toLowerCase();
             if (
               !meta ||
@@ -1538,10 +1549,10 @@ export async function searchSessionContentInDir(options: {
           // Skip files we can't stat
         }
       }
-      if (signal && (index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
-        signal.throwIfAborted();
+      if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+        signal?.throwIfAborted();
         await new Promise<void>((resolve) => setImmediate(resolve));
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
       }
     }
   }
@@ -1730,6 +1741,7 @@ export async function searchSessionContentInDir(options: {
             lowerQuery,
             belongsToProject,
             signal,
+            harnessHeadMetaByPath.get(file.filePath),
           );
           if (
             hit &&
@@ -1903,6 +1915,7 @@ export async function searchSessionContentInDir(options: {
           lowerQuery,
           belongsToProject,
           signal,
+          harnessHeadMetaByPath.get(file.filePath),
         )
       : await searchSessionFileForQuery(
           file.filePath,

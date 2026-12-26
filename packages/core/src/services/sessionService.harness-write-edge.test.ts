@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from './sessionService.js';
 import { clearChatsDirIndexCacheForTesting } from './session-dir-index-cache.js';
 import { resetSessionTranscriptIndexCacheForTest } from './session-transcript-reader.js';
@@ -15,7 +15,7 @@ import { resetSessionTranscriptIndexCacheForTest } from './session-transcript-re
 function makeHarnessLines(
   sessionId: string,
   cwd: string,
-  options: { prompt?: string; title?: string } = {},
+  options: { prompt?: string; reply?: string; title?: string } = {},
 ): string {
   const lines: Array<Record<string, unknown>> = [
     {
@@ -40,7 +40,7 @@ function makeHarnessLines(
       sessionId,
       version: '1.0.0',
       timestamp: '2026-04-01T10:00:01.000Z',
-      message: { role: 'assistant', content: 'Hi there' },
+      message: { role: 'assistant', content: options.reply ?? 'Hi there' },
     },
   ];
   if (options.title) {
@@ -144,37 +144,53 @@ describe('SessionService Harness write edge cases', () => {
     const harnessDir = service.getHarnessProjectDir();
     const chatsDir = service.getChatsDirForArchiveState('active');
     const legacyActivePath = path.join(chatsDir, `${id}.jsonl`);
+    const legacyArchivedPath = path.join(
+      service.getChatsDirForArchiveState('archived'),
+      `${id}.jsonl`,
+    );
     const harnessActivePath = path.join(harnessDir, `${id}.jsonl`);
     const harnessArchivedPath = path.join(harnessDir, 'archive', `${id}.jsonl`);
+    const legacyContent = makeLegacyLines(
+      id,
+      workspaceCwd,
+      'Legacy rollback payload',
+    );
+    const harnessContent = makeHarnessLines(id, workspaceCwd, {
+      prompt: 'Harness rollback',
+    });
 
     fs.mkdirSync(harnessDir, { recursive: true });
     fs.mkdirSync(chatsDir, { recursive: true });
-    fs.writeFileSync(
-      legacyActivePath,
-      makeLegacyLines(id, workspaceCwd, 'Legacy rollback payload'),
-    );
-    fs.writeFileSync(
-      harnessActivePath,
-      makeHarnessLines(id, workspaceCwd, { prompt: 'Harness rollback' }),
-    );
-    // Pre-create a non-empty directory at the Harness archive target so the
-    // second rename fails (EISDIR/ENOTEMPTY) after legacy rename succeeds.
-    fs.mkdirSync(harnessArchivedPath, { recursive: true });
-    fs.writeFileSync(path.join(harnessArchivedPath, 'blocker'), 'block');
+    fs.writeFileSync(legacyActivePath, legacyContent);
+    fs.writeFileSync(harnessActivePath, harnessContent);
 
-    const res = await service.archiveSessions([id]);
-    expect(res.archived).toEqual([]);
-    expect(res.errors).toHaveLength(1);
-    expect(fs.existsSync(legacyActivePath)).toBe(true);
-    expect(fs.existsSync(harnessActivePath)).toBe(true);
-    expect(
-      fs.existsSync(
-        path.join(
-          service.getChatsDirForArchiveState('archived'),
-          `${id}.jsonl`,
-        ),
-      ),
-    ).toBe(false);
+    // Let legacy rename succeed and fail only on the Harness→archive rename
+    // inside renameFilesWithRollback so rollback is genuinely exercised.
+    const realRenameSync = fs.renameSync.bind(fs);
+    const renameSpy = vi
+      .spyOn(fs, 'renameSync')
+      .mockImplementation((oldPath, newPath) => {
+        if (String(oldPath) === harnessActivePath) {
+          throw Object.assign(new Error('simulated harness rename failure'), {
+            code: 'EACCES',
+          });
+        }
+        return realRenameSync(oldPath, newPath);
+      });
+
+    try {
+      const res = await service.archiveSessions([id]);
+      expect(res.archived).toEqual([]);
+      expect(res.errors).toHaveLength(1);
+      expect(res.errors[0]?.error.message).toMatch(/EACCES|archive/i);
+      expect(renameSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(fs.readFileSync(legacyActivePath, 'utf8')).toBe(legacyContent);
+      expect(fs.readFileSync(harnessActivePath, 'utf8')).toBe(harnessContent);
+      expect(fs.existsSync(legacyArchivedPath)).toBe(false);
+      expect(fs.existsSync(harnessArchivedPath)).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
   });
 
   it('selects preferred identity in resolveArtifactScanCandidate for same-ID active shadow pair', async () => {
@@ -290,5 +306,120 @@ describe('SessionService Harness write edge cases', () => {
     expect(fs.existsSync(hArchived2)).toBe(false);
     expect(fs.existsSync(hActive2)).toBe(true);
     expect(fs.existsSync(lActive2)).toBe(true);
+  });
+
+  it('keeps legacy twin searchable when same-ID Harness file exceeds search byte cap', async () => {
+    const prevDisable = process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
+    process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
+    try {
+      const id = '70707070-7070-4070-8070-707070707070';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.mkdirSync(chatsDir, { recursive: true });
+
+      const harnessPath = path.join(harnessDir, `${id}.jsonl`);
+      fs.writeFileSync(
+        harnessPath,
+        makeHarnessLines(id, workspaceCwd, { prompt: 'Oversized harness' }),
+      );
+      fs.truncateSync(harnessPath, 257 * 1024 * 1024);
+      fs.writeFileSync(
+        path.join(chatsDir, `${id}.jsonl`),
+        makeLegacyLines(
+          id,
+          workspaceCwd,
+          'oversized-harness-legacy-fallback-needle',
+        ),
+      );
+
+      const res = await service.searchSessionContent(
+        'oversized-harness-legacy-fallback-needle',
+      );
+      expect(res.hits.map((h) => h.sessionId)).toEqual([id]);
+    } finally {
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = prevDisable;
+      }
+    }
+  });
+
+  it('memoizes Harness head metadata between shadow pre-scan and search phase', async () => {
+    const prevDisable = process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
+    process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      const id = '80808080-8080-4080-8080-808080808080';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.mkdirSync(chatsDir, { recursive: true });
+
+      const harnessPath = path.join(harnessDir, `${id}.jsonl`);
+      fs.writeFileSync(
+        harnessPath,
+        makeHarnessLines(id, workspaceCwd, { prompt: 'memoized-meta-needle' }),
+      );
+      fs.writeFileSync(
+        path.join(chatsDir, `${id}.jsonl`),
+        makeLegacyLines(id, workspaceCwd, 'shadowed legacy text'),
+      );
+
+      const res = await service.searchSessionContent('memoized-meta-needle');
+      expect(res.hits.map((h) => h.sessionId)).toEqual([id]);
+      const harnessOpens = openSpy.mock.calls.filter(
+        ([p]) => String(p) === harnessPath,
+      );
+      // 1 open for head/tail meta during pre-scan + 1 open for full read
+      // (no duplicate meta open in searchHarnessSessionFileForQuery).
+      expect(harnessOpens).toHaveLength(2);
+    } finally {
+      openSpy.mockRestore();
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = prevDisable;
+      }
+    }
+  });
+
+  it('rejects foreign-project Harness files from head metadata before full search read', async () => {
+    const prevDisable = process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
+    process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      const foreignId = 'aaaa1515-1515-4515-8515-151515151515';
+      const foreignCwd = path.join(tmpRoot, 'OtherWorkspace');
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      const foreignPath = path.join(harnessDir, `${foreignId}.jsonl`);
+      const bigBody = 'x'.repeat(200 * 1024);
+      fs.writeFileSync(
+        foreignPath,
+        makeHarnessLines(foreignId, foreignCwd, {
+          prompt: 'Foreign head prompt',
+          reply: `foreign-secret-needle ${bigBody}`,
+        }),
+      );
+
+      const res = await service.searchSessionContent('foreign-secret-needle');
+      expect(res.hits).toEqual([]);
+      const foreignOpens = openSpy.mock.calls.filter(
+        ([p]) => String(p) === foreignPath,
+      );
+      expect(foreignOpens).toHaveLength(1);
+    } finally {
+      openSpy.mockRestore();
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = prevDisable;
+      }
+    }
   });
 });

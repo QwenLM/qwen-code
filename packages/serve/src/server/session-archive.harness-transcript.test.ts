@@ -427,6 +427,10 @@ describe('serve lifecycle (archive, unarchive, rename, delete, search) for Harne
       ).archived,
     ).toEqual([id]);
 
+    // Let archivedChatsDir's ctime/mtime settle past COARSE_FS_CLOCK_TICK_MS (50ms)
+    // so the list cache captures clockTickSettled=true and serves fresh peeks.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
     const initial = await listWorkspaceSessionsForResponse(
       undefined,
       workspaceCwd,
@@ -435,6 +439,19 @@ describe('serve lifecycle (archive, unarchive, rename, delete, search) for Harne
     );
     expect(initial.sessions).toHaveLength(1);
     expect(initial.sessions[0]?.displayName).toBe('Archived stamp init');
+
+    // Confirm the archived cache is fresh before mutating disk so dropping the
+    // `archiveState === 'archived'` branch in getHarnessDirForScope fails this test.
+    const archivedScope = {
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'archived' as const,
+    };
+    const freshBeforeMutation = await peekFreshPersistedSessionListVersions(
+      archivedScope,
+      archivedChatsDir,
+    );
+    expect(freshBeforeMutation).toBeDefined();
 
     // Mutate the archived Harness transcript directly on disk without calling
     // invalidateWorkspaceSessionListCache.
@@ -452,11 +469,7 @@ describe('serve lifecycle (archive, unarchive, rename, delete, search) for Harne
     fs.utimesSync(archivedHarnessPath, future, future);
 
     const freshVersion = await peekFreshPersistedSessionListVersions(
-      {
-        runtimeBaseDir,
-        workspaceCwd,
-        archiveState: 'archived',
-      },
+      archivedScope,
       archivedChatsDir,
     );
     expect(freshVersion).toBeUndefined();

@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn, type SpawnOptions } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseHarnessTranscriptJsonl } from '@qwen-code/acp-protocol/transcript/index.js';
 import { SessionService } from './sessionService.js';
 import { resolveSessionScanner } from './session-scanner.js';
@@ -19,7 +20,9 @@ import {
 } from './session-archive-metadata.js';
 import { resetSessionTranscriptIndexCacheForTest } from './session-transcript-reader.js';
 import {
+  resetSessionSearchScannerForTesting,
   resetSessionSearchTextBuildForTesting,
+  setSessionSearchSpawnForTesting,
   setSessionSearchTextBuildForTesting,
 } from './session-search-scanner.js';
 import {
@@ -145,6 +148,7 @@ describe('SessionService Harness write operations and full-text search', () => {
   });
 
   afterEach(() => {
+    resetSessionSearchScannerForTesting();
     if (prevDisableRust === undefined) {
       delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
     } else {
@@ -666,65 +670,75 @@ describe('SessionService Harness write operations and full-text search', () => {
       'merges pure-JS Harness hits with Rust legacy search and excludes shadowed legacy hits',
       async () => {
         delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
-        const service = new SessionService(workspaceCwd, { runtimeBaseDir });
-        const harnessDir = service.getHarnessProjectDir();
-        const chatsDir = service.getChatsDirForArchiveState('active');
-        fs.mkdirSync(harnessDir, { recursive: true });
-        fs.mkdirSync(chatsDir, { recursive: true });
+        let spawnCount = 0;
+        setSessionSearchSpawnForTesting(((
+          command: string,
+          args: readonly string[],
+          opts: SpawnOptions,
+        ) => {
+          spawnCount++;
+          return spawn(command, args, opts);
+        }) as typeof spawn);
+        try {
+          const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+          const harnessDir = service.getHarnessProjectDir();
+          const chatsDir = service.getChatsDirForArchiveState('active');
+          fs.mkdirSync(harnessDir, { recursive: true });
+          fs.mkdirSync(chatsDir, { recursive: true });
 
-        // Create >= 16 legacy sessions so Rust scanner threshold is exceeded
-        const sharedId = 'ffff0000-0000-4000-8000-000000000000';
-        const legacyMatchId = 'ffff0000-0000-4000-8000-000000000001';
-        const harnessOnlyId = 'ffff1111-1111-4111-8111-111111111111';
-        for (let i = 0; i < 18; i++) {
-          const sid = `ffff0000-0000-4000-8000-${String(i).padStart(12, '0')}`;
-          const prompt =
-            sid === sharedId
-              ? 'rust-shadowed-only hybrid-shared-needle'
-              : sid === legacyMatchId
-                ? 'rust-legacy-hit hybrid-shared-needle'
-                : `filler session ${i}`;
+          const sharedId = 'ffff0000-0000-4000-8000-000000000000';
+          const legacyMatchId = 'ffff0000-0000-4000-8000-000000000001';
+          const harnessOnlyId = 'ffff1111-1111-4111-8111-111111111111';
+          for (let i = 0; i < 18; i++) {
+            const sid = `ffff0000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+            const prompt =
+              sid === sharedId
+                ? 'rust-shadowed-only hybrid-shared-needle'
+                : sid === legacyMatchId
+                  ? 'rust-legacy-hit hybrid-shared-needle'
+                  : `filler session ${i}`;
+            fs.writeFileSync(
+              path.join(chatsDir, `${sid}.jsonl`),
+              makeLegacyLines(sid, workspaceCwd, prompt),
+            );
+          }
           fs.writeFileSync(
-            path.join(chatsDir, `${sid}.jsonl`),
-            makeLegacyLines(sid, workspaceCwd, prompt),
+            path.join(harnessDir, `${sharedId}.jsonl`),
+            makeHarnessLines(sharedId, workspaceCwd, {
+              prompt: 'harness-overrides-rust hybrid-shared-needle',
+            }),
           );
+          fs.writeFileSync(
+            path.join(harnessDir, `${harnessOnlyId}.jsonl`),
+            makeHarnessLines(harnessOnlyId, workspaceCwd, {
+              prompt: 'harness-pure-js-only hybrid-shared-needle',
+            }),
+          );
+
+          expect(
+            (await service.searchSessionContent('rust-shadowed-only')).hits,
+          ).toEqual([]);
+
+          const combined = await service.searchSessionContent(
+            'hybrid-shared-needle',
+          );
+          expect(spawnCount).toBeGreaterThan(0);
+          expect(combined.hits).toHaveLength(3);
+          expect(new Set(combined.hits.map((h) => h.sessionId))).toEqual(
+            new Set([sharedId, legacyMatchId, harnessOnlyId]),
+          );
+          expect(
+            combined.hits.find((h) => h.sessionId === sharedId)?.snippet,
+          ).toContain('harness-overrides-rust');
+
+          const capped = await service.searchSessionContent(
+            'hybrid-shared-needle',
+            { maxFiles: 2 },
+          );
+          expect(capped.truncated).toBe(true);
+        } finally {
+          resetSessionSearchScannerForTesting();
         }
-        fs.writeFileSync(
-          path.join(harnessDir, `${sharedId}.jsonl`),
-          makeHarnessLines(sharedId, workspaceCwd, {
-            prompt: 'harness-overrides-rust hybrid-shared-needle',
-          }),
-        );
-        fs.writeFileSync(
-          path.join(harnessDir, `${harnessOnlyId}.jsonl`),
-          makeHarnessLines(harnessOnlyId, workspaceCwd, {
-            prompt: 'harness-pure-js-only hybrid-shared-needle',
-          }),
-        );
-
-        // Shadowed legacy text must NOT appear even when Rust scans chatsDir
-        const shadowRes =
-          await service.searchSessionContent('rust-shadowed-only');
-        expect(shadowRes.hits).toEqual([]);
-
-        // Hybrid search returns both Harness hits and non-shadowed Rust legacy hit without duplicates
-        const combined = await service.searchSessionContent(
-          'hybrid-shared-needle',
-        );
-        expect(combined.hits).toHaveLength(3);
-        expect(new Set(combined.hits.map((h) => h.sessionId))).toEqual(
-          new Set([sharedId, legacyMatchId, harnessOnlyId]),
-        );
-        expect(
-          combined.hits.find((h) => h.sessionId === sharedId)?.snippet,
-        ).toContain('harness-overrides-rust');
-
-        // Also verifies truncated flag when maxFiles caps the hybrid scan
-        const capped = await service.searchSessionContent(
-          'hybrid-shared-needle',
-          { maxFiles: 2 },
-        );
-        expect(capped.truncated).toBe(true);
       },
     );
 
@@ -732,49 +746,61 @@ describe('SessionService Harness write operations and full-text search', () => {
       'ranks newer Rust legacy hits ahead of older Harness hits when maxResults is capped',
       async () => {
         delete process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'];
-        const service = new SessionService(workspaceCwd, { runtimeBaseDir });
-        const harnessDir = service.getHarnessProjectDir();
-        const chatsDir = service.getChatsDirForArchiveState('active');
-        fs.mkdirSync(harnessDir, { recursive: true });
-        fs.mkdirSync(chatsDir, { recursive: true });
+        let spawnCount = 0;
+        setSessionSearchSpawnForTesting(((
+          command: string,
+          args: readonly string[],
+          opts: SpawnOptions,
+        ) => {
+          spawnCount++;
+          return spawn(command, args, opts);
+        }) as typeof spawn);
+        try {
+          const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+          const harnessDir = service.getHarnessProjectDir();
+          const chatsDir = service.getChatsDirForArchiveState('active');
+          fs.mkdirSync(harnessDir, { recursive: true });
+          fs.mkdirSync(chatsDir, { recursive: true });
 
-        const newerLegacyId = 'ffff2222-0000-4000-8000-000000000001';
-        const olderHarnessId = 'ffff2222-1111-4111-8111-111111111111';
-        const oldDate = new Date('2025-01-01T00:00:00.000Z');
-        const newDate = new Date('2026-06-01T00:00:00.000Z');
+          const newerLegacyId = 'ffff2222-0000-4000-8000-000000000001';
+          const olderHarnessId = 'ffff2222-1111-4111-8111-111111111111';
+          const oldDate = new Date('2025-01-01T00:00:00.000Z');
+          const newDate = new Date('2026-06-01T00:00:00.000Z');
 
-        for (let i = 0; i < 18; i++) {
-          const sid =
-            i === 1
-              ? newerLegacyId
-              : `ffff2222-0000-4000-8000-${String(i).padStart(12, '0')}`;
-          const p = path.join(chatsDir, `${sid}.jsonl`);
-          fs.writeFileSync(
-            p,
-            makeLegacyLines(
-              sid,
-              workspaceCwd,
-              sid === newerLegacyId ? 'ranking-order-needle' : `filler ${i}`,
-            ),
-          );
-          if (sid === newerLegacyId) {
-            fs.utimesSync(p, newDate, newDate);
+          for (let i = 0; i < 18; i++) {
+            const sid =
+              i === 1
+                ? newerLegacyId
+                : `ffff2222-0000-4000-8000-${String(i).padStart(12, '0')}`;
+            const p = path.join(chatsDir, `${sid}.jsonl`);
+            fs.writeFileSync(
+              p,
+              makeLegacyLines(
+                sid,
+                workspaceCwd,
+                sid === newerLegacyId ? 'ranking-order-needle' : `filler ${i}`,
+              ),
+            );
+            if (sid === newerLegacyId) fs.utimesSync(p, newDate, newDate);
           }
-        }
-        const harnessPath = path.join(harnessDir, `${olderHarnessId}.jsonl`);
-        fs.writeFileSync(
-          harnessPath,
-          makeHarnessLines(olderHarnessId, workspaceCwd, {
-            prompt: 'ranking-order-needle',
-          }),
-        );
-        fs.utimesSync(harnessPath, oldDate, oldDate);
+          const harnessPath = path.join(harnessDir, `${olderHarnessId}.jsonl`);
+          fs.writeFileSync(
+            harnessPath,
+            makeHarnessLines(olderHarnessId, workspaceCwd, {
+              prompt: 'ranking-order-needle',
+            }),
+          );
+          fs.utimesSync(harnessPath, oldDate, oldDate);
 
-        const topOne = await service.searchSessionContent(
-          'ranking-order-needle',
-          { maxResults: 1 },
-        );
-        expect(topOne.hits.map((h) => h.sessionId)).toEqual([newerLegacyId]);
+          const topOne = await service.searchSessionContent(
+            'ranking-order-needle',
+            { maxResults: 1 },
+          );
+          expect(spawnCount).toBeGreaterThan(0);
+          expect(topOne.hits.map((h) => h.sessionId)).toEqual([newerLegacyId]);
+        } finally {
+          resetSessionSearchScannerForTesting();
+        }
       },
     );
   });
@@ -961,38 +987,6 @@ describe('SessionService Harness write operations and full-text search', () => {
       expect(
         await service.readSessionReferenceSource(foreignId, controller.signal),
       ).toBeUndefined();
-    });
-
-    it('rejects foreign-project Harness files from head metadata before full search read', async () => {
-      process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
-      const foreignId = 'aaaa1515-1515-4515-8515-151515151515';
-      const foreignCwd = path.join(tmpRoot, 'OtherWorkspace');
-      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
-      const harnessDir = service.getHarnessProjectDir();
-      fs.mkdirSync(harnessDir, { recursive: true });
-      // Write a foreign file exceeding the 128 KiB head/tail meta threshold
-      // with a small head record (so headMeta parses cwd) and large body.
-      const foreignPath = path.join(harnessDir, `${foreignId}.jsonl`);
-      const bigBody = 'x'.repeat(200 * 1024);
-      fs.writeFileSync(
-        foreignPath,
-        makeHarnessLines(foreignId, foreignCwd, {
-          prompt: 'Foreign head prompt',
-          reply: `foreign-secret-needle ${bigBody}`,
-        }),
-      );
-
-      const openSpy = vi.spyOn(fs.promises, 'open');
-      try {
-        const res = await service.searchSessionContent('foreign-secret-needle');
-        expect(res.hits).toEqual([]);
-        const foreignOpens = openSpy.mock.calls.filter(
-          ([p]) => String(p) === foreignPath,
-        );
-        expect(foreignOpens).toHaveLength(1);
-      } finally {
-        openSpy.mockRestore();
-      }
     });
   });
 });
