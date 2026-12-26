@@ -7212,6 +7212,33 @@ describe('daemon UI adapter conformance framework (PR-G)', () => {
     });
     expect(result.failed).toEqual([]);
   });
+
+  it('terminal formatter ignores name-only events from the tool-lifecycle-name-only conformance fixture', async () => {
+    const {
+      DAEMON_UI_CONFORMANCE_FIXTURES,
+      normalizeDaemonEvent: normalize,
+      daemonUiEventToTerminalText: toTerminalText,
+    } = await import('../../src/daemon/ui/index.js');
+
+    const fixture = DAEMON_UI_CONFORMANCE_FIXTURES.find(
+      (fx) => fx.name === 'tool-lifecycle-name-only',
+    );
+    expect(fixture).toBeDefined();
+
+    const events = fixture!.envelopes.flatMap((env) =>
+      normalize(env as never, fixture!.normalizeOptions ?? {}),
+    );
+    const nameOnlyEvents = events.filter(
+      (event) => event.type === 'tool.update' && event.nameOnly === true,
+    );
+    expect(nameOnlyEvents).toHaveLength(2);
+    for (const event of nameOnlyEvents) {
+      expect(toTerminalText(event)).toBe('');
+    }
+    const rendered = events.map((event) => toTerminalText(event)).join('\n');
+    expect(rendered).not.toContain('ghost_tool');
+    expect(rendered).not.toContain('undefined');
+  });
 });
 
 describe('daemon UI subagent nesting (PR-K, post-rebase)', () => {
