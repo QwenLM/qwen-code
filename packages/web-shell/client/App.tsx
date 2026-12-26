@@ -12074,6 +12074,20 @@ export function App({
     },
     [showChat],
   );
+  const navigateToPlugins = useCallback(
+    (tab: 'extensions' | 'mcp' | 'skills', workspaceCwd?: string) => {
+      runNavigationWithGuard(() => {
+        setPluginInitialTab(tab);
+        if (workspaceCwd !== undefined) {
+          setPluginWorkspaceCwd(workspaceCwd);
+        }
+        setPluginNavigationRequest((n) => (n ?? 0) + 1);
+        closeMobileDrawer();
+        openPanel('plugins');
+      });
+    },
+    [closeMobileDrawer, openPanel],
+  );
   const {
     settingsInitialCategory,
     settingsInitialScope,
@@ -12119,15 +12133,17 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
-      splitClassificationGenerationRef.current += 1;
-      setActivePanel(null);
-      // Route through showChat so leaving the cockpit strips its ?view=cockpit
-      // deep link — the URL-sync removal branch only fires when the feature is
-      // disabled, and a stale deep link would reopen the cockpit on reload or
-      // Forward navigation instead of the view actually on screen.
-      if (!navigationRef.current) showChat();
-      setMainView(view);
-      navigationRef.current?.openPage(page);
+      runNavigationWithGuard(() => {
+        splitClassificationGenerationRef.current += 1;
+        setActivePanel(null);
+        // Route through showChat so leaving the cockpit strips its ?view=cockpit
+        // deep link — the URL-sync removal branch only fires when the feature is
+        // disabled, and a stale deep link would reopen the cockpit on reload or
+        // Forward navigation instead of the view actually on screen.
+        if (!navigationRef.current) showChat();
+        setMainView(view);
+        navigationRef.current?.openPage(page);
+      });
     },
     [showChat],
   );
@@ -12137,10 +12153,12 @@ export function App({
   );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setMainView('workflows');
+    runNavigationWithGuard(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      showChat();
+      setMainView('workflows');
+    });
   }, [projectFeaturesAvailable, showChat, workflowsEnabled]);
   useEffect(() => {
     if (
@@ -12171,11 +12189,13 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    if (!navigationRef.current) showChat();
-    setMainView('artifacts');
-    navigationRef.current?.openPage('artifacts');
+    runNavigationWithGuard(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      if (!navigationRef.current) showChat();
+      setMainView('artifacts');
+      navigationRef.current?.openPage('artifacts');
+    });
   }, [projectFeaturesAvailable, showChat, workspaceArtifactLibraryAvailable]);
   useEffect(() => {
     if (
@@ -12614,71 +12634,73 @@ export function App({
       sessionIds?: readonly string[],
       explicitReturnTarget?: SplitReturnTarget,
     ) => {
-      if (!projectFeaturesAvailable) {
-        // No classification can start past this guard, so the split decision
-        // is final here: settle so pane-bound reclaim is not stranded.
-        setSplitViewSettled(true);
-        return;
-      }
-      if (explicitReturnTarget !== undefined) {
-        splitReturnTargetRef.current = explicitReturnTarget;
-      } else if (
-        mainViewRef.current !== 'split' ||
-        activePanelRef.current !== null
-      ) {
-        splitReturnTargetRef.current =
-          activePanelRef.current === 'sessions' ? 'sessions' : 'chat';
-      }
-      setActivePanel(null);
-      // See openScheduledTasks: leaving the cockpit must strip its deep link.
-      showChat();
-      const requested = Array.from(
-        new Set((sessionIds ?? []).filter(Boolean)),
-      ).slice(0, MAX_SPLIT_PANES);
-      const generation = beginSplitClassification(requested);
-      if (requested.length === 0) {
-        const currentWorkspaceSessionId =
-          connection.sessionId !== undefined &&
-          (connection.sessionContext?.kind === 'workspace' ||
-            (connection.sessionContext === undefined &&
-              connection.workspaceCwd !== undefined))
-            ? connection.sessionId
-            : undefined;
-        setSplitSessionIds((previous) =>
-          previous.length > 0
-            ? previous
-            : currentWorkspaceSessionId
-              ? [currentWorkspaceSessionId]
-              : [],
-        );
-        setMainView('split');
-        setSplitViewSettled(true);
-        return;
-      }
-      void sanitizeSplitSessionIds(requested).then((result) => {
-        settlePendingSplitOpen(generation);
-        if (splitClassificationGenerationRef.current !== generation) {
-          // Superseded: settle only when no newer classification started,
-          // otherwise the newer one owns the decision.
-          if (
-            splitClassificationStartGenerationRef.current !==
-            splitClassificationGenerationRef.current
-          ) {
-            setSplitViewSettled(true);
+      runNavigationWithGuard(() => {
+        if (!projectFeaturesAvailable) {
+          // No classification can start past this guard, so the split decision
+          // is final here: settle so pane-bound reclaim is not stranded.
+          setSplitViewSettled(true);
+          return;
+        }
+        if (explicitReturnTarget !== undefined) {
+          splitReturnTargetRef.current = explicitReturnTarget;
+        } else if (
+          mainViewRef.current !== 'split' ||
+          activePanelRef.current !== null
+        ) {
+          splitReturnTargetRef.current =
+            activePanelRef.current === 'sessions' ? 'sessions' : 'chat';
+        }
+        setActivePanel(null);
+        // See openScheduledTasks: leaving the cockpit must strip its deep link.
+        showChat();
+        const requested = Array.from(
+          new Set((sessionIds ?? []).filter(Boolean)),
+        ).slice(0, MAX_SPLIT_PANES);
+        const generation = beginSplitClassification(requested);
+        if (requested.length === 0) {
+          const currentWorkspaceSessionId =
+            connection.sessionId !== undefined &&
+            (connection.sessionContext?.kind === 'workspace' ||
+              (connection.sessionContext === undefined &&
+                connection.workspaceCwd !== undefined))
+              ? connection.sessionId
+              : undefined;
+          setSplitSessionIds((previous) =>
+            previous.length > 0
+              ? previous
+              : currentWorkspaceSessionId
+                ? [currentWorkspaceSessionId]
+                : [],
+          );
+          setMainView('split');
+          setSplitViewSettled(true);
+          return;
+        }
+        void sanitizeSplitSessionIds(requested).then((result) => {
+          settlePendingSplitOpen(generation);
+          if (splitClassificationGenerationRef.current !== generation) {
+            // Superseded: settle only when no newer classification started,
+            // otherwise the newer one owns the decision.
+            if (
+              splitClassificationStartGenerationRef.current !==
+              splitClassificationGenerationRef.current
+            ) {
+              setSplitViewSettled(true);
+            }
+            return;
           }
-          return;
-        }
-        setSplitViewSettled(true);
-        if (result.transientFailures.length > 0) {
-          // A named session was lost to a transient (non-404) classification
-          // error: say so instead of opening a partial split silently.
-          pushToast('info', t('session.splitAddFailed'));
-        }
-        if (result.kept.length === 0) {
-          return;
-        }
-        setSplitSessionIds(result.kept);
-        setMainView('split');
+          setSplitViewSettled(true);
+          if (result.transientFailures.length > 0) {
+            // A named session was lost to a transient (non-404) classification
+            // error: say so instead of opening a partial split silently.
+            pushToast('info', t('session.splitAddFailed'));
+          }
+          if (result.kept.length === 0) {
+            return;
+          }
+          setSplitSessionIds(result.kept);
+          setMainView('split');
+        });
       });
     },
     [
@@ -20404,21 +20426,23 @@ export function App({
   // by the handoff effect below.
   const handleOpenHostSession = useCallback(
     (origin: string, sessionId: string, workspaceCwd?: string) => {
-      if (!daemonTarget) return;
-      if (origin === focusedHostOrigin) {
-        showChat();
-        void loadSidebarSession(sessionId, workspaceCwd);
-        return;
-      }
-      const displayName = peekKnownSessionDisplayName(
-        getHostClient(origin),
-        sessionId,
-        workspaceCwd,
-      );
-      daemonTarget.focusHostWithHandoff(
-        { origin },
-        { kind: 'open', origin, sessionId, workspaceCwd, displayName },
-      );
+      runNavigationWithGuard(() => {
+        if (!daemonTarget) return;
+        if (origin === focusedHostOrigin) {
+          showChat();
+          void loadSidebarSession(sessionId, workspaceCwd);
+          return;
+        }
+        const displayName = peekKnownSessionDisplayName(
+          getHostClient(origin),
+          sessionId,
+          workspaceCwd,
+        );
+        daemonTarget.focusHostWithHandoff(
+          { origin },
+          { kind: 'open', origin, sessionId, workspaceCwd, displayName },
+        );
+      });
     },
     [daemonTarget, focusedHostOrigin, loadSidebarSession, showChat],
   );
@@ -26592,6 +26616,7 @@ export function App({
     onSelectWorkspace: handleSelectComposerWorkspace,
     selectedWorkspaceCwd: workspaceContextActive ? activeWorkspaceCwd : null,
     setPluginInitialTab,
+    setPluginNavigationRequest,
     openPanel,
     onOpenTokenUsage: connection.sessionId ? openComposerUsagePanel : undefined,
     onOpenContextUsage: contextUsageAvailable
@@ -29419,11 +29444,7 @@ export function App({
                         }
                       : undefined
                   }
-                  onOpenPlugins={() => {
-                    setPluginInitialTab('extensions');
-                    closeMobileDrawer();
-                    openPanel('plugins');
-                  }}
+                  onOpenPlugins={() => navigateToPlugins('extensions')}
                   onOpenChannels={() => {
                     closeMobileDrawer();
                     openPanel('channels');
@@ -29761,21 +29782,22 @@ export function App({
                       target === 'skills' ||
                       target === 'extensions'
                     ) {
-                      setPluginInitialTab(target);
-                      setPluginWorkspaceCwd(workspaceCwd);
-                      setPluginNavigationRequest((n) => (n ?? 0) + 1);
-                      openPanel('plugins');
+                      navigateToPlugins(target, workspaceCwd);
                       return;
                     }
                     if (target === 'channels') {
-                      setChannelsWorkspaceCwd(workspaceCwd);
-                      setChannelsNavigationRequest((n) => (n ?? 0) + 1);
-                      openPanel('channels');
+                      runNavigationWithGuard(() => {
+                        setChannelsWorkspaceCwd(workspaceCwd);
+                        setChannelsNavigationRequest((n) => (n ?? 0) + 1);
+                        openPanel('channels');
+                      });
                       return;
                     }
                     if (target === 'settings') {
-                      setSettingsWorkspaceCwd(workspaceCwd);
-                      openPanel('settings');
+                      runNavigationWithGuard(() => {
+                        setSettingsWorkspaceCwd(workspaceCwd);
+                        openPanel('settings');
+                      });
                       return;
                     }
                     if (target === 'context') {

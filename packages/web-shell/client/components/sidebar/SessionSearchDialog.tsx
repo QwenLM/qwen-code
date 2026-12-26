@@ -25,6 +25,7 @@ import { useI18n } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
 import { useThemePresets } from '../../themeContext';
+import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
 import { isItemVisible } from '../../settings';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { SearchDialogShell } from '../../sidebar-core/SearchDialogShell';
@@ -547,7 +548,7 @@ export function SessionSearchDialog({
   const select = useCallback(
     (entry: SearchEntry) => {
       onClose();
-      onSelect(entry);
+      runNavigationWithGuard(() => onSelect(entry));
     },
     [onClose, onSelect],
   );
@@ -555,7 +556,7 @@ export function SessionSearchDialog({
   const selectManaged = useCallback(
     (candidate: ManagedSidebarSearchCandidate) => {
       onClose();
-      candidate.onSelect();
+      runNavigationWithGuard(() => candidate.onSelect());
     },
     [onClose],
   );
@@ -566,7 +567,7 @@ export function SessionSearchDialog({
         if (item.disabled) return;
         recordUsage(item.id);
         onClose();
-        item.run();
+        runNavigationWithGuard(item.run);
         return;
       }
       if (item.kind === 'setting') {
@@ -575,7 +576,9 @@ export function SessionSearchDialog({
           suppressRestoreFocusRef.current = true;
         }
         onClose();
-        commandPalette?.onOpenSettingTarget?.(item.target);
+        runNavigationWithGuard(() => {
+          commandPalette?.onOpenSettingTarget?.(item.target);
+        });
         return;
       }
       recordUsage(item.id);
@@ -583,10 +586,12 @@ export function SessionSearchDialog({
         suppressRestoreFocusRef.current = true;
       }
       onClose();
-      commandPalette?.onRunCommand?.(
-        item.command,
-        forceExecute || item.autoExecute ? 'execute' : 'insert',
-      );
+      runNavigationWithGuard(() => {
+        commandPalette?.onRunCommand?.(
+          item.command,
+          forceExecute || item.autoExecute ? 'execute' : 'insert',
+        );
+      });
     },
     [commandPalette, onClose, recordUsage],
   );

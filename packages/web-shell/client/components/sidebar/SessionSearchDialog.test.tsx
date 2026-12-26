@@ -14,6 +14,10 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { isEditableTarget } from '../../utils/dom';
 import { DialogShell } from '../dialogs/DialogShell';
 import { clearPaletteStore } from './command-palette-frecency';
+import {
+  continueGuardedNavigation,
+  registerUnsavedNavigationGuard,
+} from '../../unsaved-navigation-guard';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useSessionSearch } from './use-session-search';
 
@@ -489,6 +493,39 @@ it('keeps the pinned item selected when pinning reorders the list', async () => 
   expect(targetAction).toHaveBeenCalledOnce();
   for (const [id, mock] of Object.entries(actionMocks)) {
     if (id !== targetId) expect(mock).not.toHaveBeenCalled();
+  }
+});
+
+it('defers palette action activation while a navigation guard is active', async () => {
+  const onOpenScheduledTasks = vi.fn();
+  await render({
+    commandPalette: {
+      onNewSession: vi.fn(() => true),
+      onOpenScheduledTasks,
+    },
+  });
+  await type('Scheduled');
+  const rows = Array.from(
+    portal.querySelectorAll<HTMLElement>('[role="option"]'),
+  );
+  expect(rows[0]?.getAttribute('data-palette-item-id')).toBe(
+    'action:open-scheduled-tasks',
+  );
+  const guarded: Array<() => void> = [];
+  const unregister = registerUnsavedNavigationGuard((proceed) => {
+    guarded.push(proceed);
+  });
+  try {
+    await key('Enter');
+    expect(guarded).toHaveLength(1);
+    expect(onOpenScheduledTasks).not.toHaveBeenCalled();
+
+    await act(async () => {
+      continueGuardedNavigation(guarded[0]!);
+    });
+    expect(onOpenScheduledTasks).toHaveBeenCalledOnce();
+  } finally {
+    unregister();
   }
 });
 

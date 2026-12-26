@@ -114,4 +114,107 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       unregister();
     }
   });
+
+  it('intercepts Plugins navigation while a guard is active and resumes after cleanup', () => {
+    const onOpenPlugins = vi.fn();
+    const guarded: Array<() => void> = [];
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar
+              collapsed={false}
+              onCollapsedChange={() => {}}
+              onOpenSettings={() => {}}
+              onOpenPlugins={onOpenPlugins}
+              onOpenDaemonStatus={() => {}}
+              onOpenScheduledTasks={() => {}}
+              onOpenWorkflows={() => {}}
+              onOpenGoals={() => {}}
+              onOpenSessions={() => {}}
+              onOpenSplitView={() => {}}
+              onNewSession={() => false}
+              onLoadSession={vi.fn()}
+              onError={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      mounted.push({ root, container });
+
+      const plugins = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Plugins"]',
+      );
+      expect(plugins).not.toBeNull();
+      act(() => plugins!.click());
+      expect(onOpenPlugins).not.toHaveBeenCalled();
+      expect(guarded).toHaveLength(1);
+
+      act(() => continueGuardedNavigation(guarded[0]!));
+      expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+
+      unregister();
+      act(() => plugins!.click());
+      expect(onOpenPlugins).toHaveBeenCalledTimes(2);
+    } finally {
+      unregister();
+    }
+  });
+
+  it('intercepts New session creation while a guard is active', async () => {
+    const onNewSession = vi.fn().mockResolvedValue(true);
+    const guarded: Array<() => void> = [];
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar
+              collapsed={false}
+              onCollapsedChange={() => {}}
+              onOpenSettings={() => {}}
+              onOpenPlugins={() => {}}
+              onOpenDaemonStatus={() => {}}
+              onOpenScheduledTasks={() => {}}
+              onOpenWorkflows={() => {}}
+              onOpenGoals={() => {}}
+              onOpenSessions={() => {}}
+              onOpenSplitView={() => {}}
+              onNewSession={onNewSession}
+              onLoadSession={vi.fn()}
+              onError={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      mounted.push({ root, container });
+
+      const newSession = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="New session"]',
+      );
+      expect(newSession).not.toBeNull();
+      act(() => newSession!.click());
+      expect(onNewSession).not.toHaveBeenCalled();
+      expect(guarded).toHaveLength(1);
+
+      await act(async () => {
+        continueGuardedNavigation(guarded[0]!);
+        await Promise.resolve();
+      });
+      expect(onNewSession).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
+  });
 });

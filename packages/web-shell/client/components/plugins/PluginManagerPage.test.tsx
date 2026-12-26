@@ -762,6 +762,66 @@ describe('PluginManagerPage MCP workspace selection', () => {
     ).toBe('/work/secondary');
   });
 
+  it('closes the embedded skills detail when navigationRequest advances', async () => {
+    const findButton = (label: string) =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === label,
+      );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PluginManagerPage
+            onClose={vi.fn()}
+            onUseSkill={vi.fn()}
+            initialTab="skills"
+            navigationRequest={1}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      findButton('open skill')?.click();
+    });
+    expect(findButton('back to skills')).toBeDefined();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PluginManagerPage
+            onClose={vi.fn()}
+            onUseSkill={vi.fn()}
+            initialTab="skills"
+            navigationRequest={2}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(findButton('back to skills')).toBeUndefined();
+    expect(findButton('open skill')).toBeDefined();
+
+    await act(async () => {
+      findButton('open skill')?.click();
+    });
+    expect(findButton('back to skills')).toBeDefined();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PluginManagerPage
+            onClose={vi.fn()}
+            onUseSkill={vi.fn()}
+            initialTab="extensions"
+            navigationRequest={3}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="daemon-extensions-page"]'),
+    ).not.toBeNull();
+    expect(findButton('back to skills')).toBeUndefined();
+  });
+
   it('targets initialWorkspaceCwd on Extensions and follows navigationRequest updates', async () => {
     await act(async () => {
       root.render(
