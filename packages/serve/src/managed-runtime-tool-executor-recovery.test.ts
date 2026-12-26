@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMcpRuntime } from './managed-mcp-runtime.js';
 import {
+  ManagedMcpToolUnknownError,
   ManagedToolExecutor,
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
@@ -138,6 +139,53 @@ describe('managed runtime tool executor recovery', () => {
         executor.execute(reference, 'managed_mcp_call', input),
       ).resolves.toMatchObject({ executionStatus: 'success' });
       expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      await executor.close();
+      await mcp.close();
+    }
+  });
+
+  it('keeps an mcpCalls record fail-closed when the first invoke outcome is unknown', async () => {
+    const ws = createWorkspace();
+    const sid = 'mcp-unknown-session';
+    sessionIds.push(sid);
+    const mcp = new ManagedMcpRuntime(
+      {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        workspaceGeneration: '1',
+      },
+      async () => ws,
+      { version: 1, servers: [] },
+    );
+    const reference = {
+      sessionId: sid,
+      promptId: 'prompt-mcp-unknown',
+      callId: 'call-mcp-unknown',
+      argsDigest: `sha256:${'e'.repeat(64)}`,
+    };
+    const invoke = vi
+      .spyOn(mcp, 'invokeTool')
+      .mockRejectedValue(new ManagedMcpToolUnknownError('outcome unknown'));
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        sessionId: sid,
+        directory: ws,
+        admitsDirectory: () => true,
+        tools: new Map(),
+      }),
+      undefined,
+      mcp,
+    );
+    try {
+      const input = mcpInvokeInput(reference);
+      await expect(
+        executor.execute(reference, 'managed_mcp_call', input),
+      ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
+      await expect(
+        executor.execute(reference, 'managed_mcp_call', input),
+      ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
+      expect(invoke).toHaveBeenCalledTimes(1);
     } finally {
       await executor.close();
       await mcp.close();

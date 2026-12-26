@@ -594,7 +594,9 @@ fs.writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({
       limitMB: number;
     };
     expect(parsed.status).toBe('success');
-    expect(parsed.workerLimitMB).toBeLessThanOrEqual(700);
+    // V8 adds platform-specific headroom over the requested cap (e.g. 704 MB on
+    // macOS arm64); bound relative to the 512 MB limit instead of one OS value.
+    expect(parsed.workerLimitMB).toBeLessThanOrEqual(512 * 1.5);
     expect(parsed.child.childLimitMB).toBe(controlLimitMB);
     expect(parsed.child.childNodeOptions).toBeNull();
     expect(parsed.child.childModel).toBe('managed-runtime-worker');
