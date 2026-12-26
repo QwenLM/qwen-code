@@ -46,6 +46,7 @@ import { registerUsageStatsRoutes } from '../routes/usage-stats.js';
 import { registerRemoteAccessRoutes } from '../routes/remote-access.js';
 import * as hostedHarnessSessions from '../hosted-harness-session.js';
 import { registerHostedPackagePreparation } from '../hosted-package-preparation.js';
+import { registerHostedSessionImport } from '../hosted-session-import.js';
 import { registerHostedSideQueryRoutes } from '../hosted-side-query.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -908,12 +909,18 @@ describe('createServeApp lazy-route wiring regressions', () => {
           hostedContract as never,
           ordinary,
         );
+        const imports = registerHostedSessionImport(
+          r,
+          hostedContract as never,
+          ordinary,
+        );
         registerHostedSideQueryRoutes(r, hostedContract as never, ordinary);
         return async () => {
           (
             r.locals as { stopHostedMountHandbacks?: () => void }
           ).stopHostedMountHandbacks?.();
           await prep.close();
+          await imports.close();
         };
       }),
     ];

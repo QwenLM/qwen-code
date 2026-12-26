@@ -49,7 +49,7 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 
 - 有未完成的 Hook 操作（`hooks.hasPendingOperations`）；
 - 有未完成的 MCP 操作，或未落定的 MCP 配置；
-- 生命周期协议 1 下的公开 Shell profile 带 MCP，空闲挂起同样排除这种情况。
+- 生命周期协议 1 下的公开 Shell profile 带 MCP，空闲挂起同样排除这种情况。[2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.zh-CN.md) 去掉了这一条。
 
 其他条件不变。实例上报的 `heldResources` 计数也不变：仍挂在本进程上的 Session 仍然占有它的 owner。
 
@@ -94,7 +94,7 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 
 - 带 Hook 的空闲 Session 和带 MCP server 的空闲 Session 都会被释放。owner 在请求 Store 静默之前关闭，实例到达 `DRAINED`。
 - 未完成的 Hook 操作、未完成的 MCP 操作、未落定的 MCP 配置，都会让 Session 留在本进程，且不动它的 owner。工作落定后，Session 被释放。
-- 生命周期协议 1 下，公开 Shell profile 带 MCP 的 Session 留在本进程。
+- 生命周期协议 1 下，公开 Shell profile 带 MCP 的 Session 留在本进程。从 [2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.zh-CN.md) 起，它会被释放。
 - 关闭失败后，Session 留在本进程并拒绝请求，由之后的某一轮释放。
 - 只有 placement 释放失败时，用相同的请求重试，不会再次关闭 owner。
 - 一个 owner 仍在关闭时，另一个空闲 Session 可以先释放；在此期间工作才落定的 Session 也可以。
