@@ -78,3 +78,63 @@ it('preserves roots and literal backslashes in POSIX project names', () => {
   expect(rows[1]).toMatch(/^\s*D:\\\s+1/);
   expect(rows[2]).toMatch(/^\s*one\\two\s+1/);
 });
+
+it('qualifies only colliding names in the five visible projects', () => {
+  const rows = projectRows([
+    'D:\\a\\app',
+    'D:\\b\\app',
+    '/work/beta',
+    '/work/api',
+    '/other/api',
+    '/hidden/beta',
+  ]);
+
+  expect(rows[0]).toMatch(/^\s*a\\app\s+1\s+99/);
+  expect(rows[1]).toMatch(/^\s*b\\app\s+1\s+98/);
+  expect(rows[2]).toMatch(/^\s*beta\s+1\s+97/);
+  expect(rows[3]).toMatch(/^\s*work\/api\s+1\s+96/);
+  expect(rows[4]).toMatch(/^\s*other\/api\s+1\s+95/);
+});
+
+it('adds only as much ancestry as each project needs, including the drive', () => {
+  const rows = projectRows(['C:\\src\\app', 'D:/src\\app', 'D:\\tools\\app']);
+
+  expect(rows[0]).toMatch(/^\s*C:\\src\\app\s/);
+  expect(rows[1]).toMatch(/^\s*D:\\src\\app\s/);
+  expect(rows[2]).toMatch(/^\s*tools\\app\s/);
+});
+
+it('keeps long labels recognizable when the project ranking changes', () => {
+  const paths = [
+    '/alpha/nested/shared/packages/app',
+    '/beta/nested/shared/packages/app',
+    'D:/work/team-frontend-001/app',
+    'D:/work/team-frontend-002/app',
+  ];
+  const names = (order: string[]) =>
+    projectRows(order).map((row) => row.trim().split(/\s{2,}/)[0]!);
+  const labels = names(paths);
+  expect(labels[0]).toContain('alpha');
+  expect(labels[1]).toContain('beta');
+  expect(labels[2]).toContain('001');
+  expect(labels[3]).toContain('002');
+  expect(names([...paths].reverse()).reverse()).toEqual(labels);
+  for (const label of labels) {
+    expect(label.length).toBeLessThanOrEqual(18);
+    expect(label).toContain('app');
+  }
+});
+
+it('reserves literal project names when a shortened label still collides', () => {
+  const rows = projectRows([
+    'D:\\a\\app',
+    'D:\\b\\app',
+    '/work/a\\app',
+    '/work/app#2',
+  ]);
+
+  expect(rows[0]).toMatch(/^\s*app#3\s/);
+  expect(rows[1]).toMatch(/^\s*b\\app\s/);
+  expect(rows[2]).toMatch(/^\s*a\\app\s/);
+  expect(rows[3]).toMatch(/^\s*app#2\s/);
+});

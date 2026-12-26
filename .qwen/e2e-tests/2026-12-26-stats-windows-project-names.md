@@ -26,4 +26,6 @@ console.log(stripVTControlCharacters(frame).trimEnd().split('\n').slice(-4).join
 
 Before the fix, both project labels show the same parent prefix. After the fix, expect `beta` with 77 tokens above `alpha` with 45 tokens. Both rows still have one session.
 
+Repeat with `path: i ? 'D:/b/app' : 'D:/a/app',`. Expect `a\app` above `b\app` with the same counts. Replace `a` and `b` with `team-frontend-001` and `team-frontend-002`, then swap the paths. The labels should retain `001` and `002` and swap rows with their projects.
+
 Run `npx vitest run src/ui/components/StatsActivityTab.test.tsx` for the mixed-separator, POSIX, root, truncation and five-row checks.

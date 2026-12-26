@@ -16,8 +16,74 @@ import {
 import { fmtTokens, fmtDurationShort, TableRow } from './stats-helpers.js';
 import { HeatmapView } from './StatsHeatmapView.js';
 import type { StatsData } from '../utils/statsDataService.js';
+import {
+  clipToWidth,
+  cpSlice,
+  getCachedStringWidth,
+} from '../utils/textUtils.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core';
 import { t } from '../../i18n/index.js';
+
+const PROJECT_LABEL_WIDTH = 18;
+
+function projectLabels(projects: StatsData['report']['projects']): string[] {
+  const entries = projects.map(({ path }, index) => {
+    const paths = posix.isAbsolute(path) ? posix : win32;
+    const name = clipToWidth(paths.basename(path) || path, PROJECT_LABEL_WIDTH);
+    const parts = path.split(paths === posix ? '/' : /[\\/]/).filter(Boolean);
+    return { path, index, name, sep: paths.sep, parents: parts.slice(0, -1) };
+  });
+  const labels = entries.map(({ name }) => name);
+  const used = new Set(labels);
+
+  // Allocate any fallback labels in path order, independent of usage rank.
+  for (const entry of entries.sort((a, b) => a.path.localeCompare(b.path))) {
+    const { name, sep, parents } = entry;
+    let peers = entries.filter((p) => p !== entry && p.name === name);
+    if (!peers.length) continue;
+
+    // Only extend the suffix while another visible project still shares it.
+    let depth = 0;
+    while (peers.length && depth < parents.length) {
+      depth++;
+      peers = peers.filter(
+        (p) => p.sep === sep && p.parents.at(-depth) === parents.at(-depth),
+      );
+    }
+    let prefix = parents.slice(-depth).join(sep);
+    const budget = PROJECT_LABEL_WIDTH - 1;
+    // Reserve half the column for the project name when both parts are long.
+    const leaf = clipToWidth(
+      name,
+      Math.max(PROJECT_LABEL_WIDTH / 2, budget - getCachedStringWidth(prefix)),
+    );
+    const width = budget - getCachedStringWidth(leaf);
+    if (getCachedStringWidth(prefix) > width) {
+      // Keep both ends of the distinguishing ancestor, e.g. team-frontend-001.
+      const ancestor = parents.at(-depth)!;
+      const remaining = width - getCachedStringWidth(ancestor);
+      if (remaining >= 0) {
+        prefix = remaining >= 2 ? ancestor + sep + '…' : ancestor;
+      } else {
+        const tail = cpSlice(ancestor, -Math.floor(width / 3));
+        const head = clipToWidth(
+          ancestor,
+          width - getCachedStringWidth(tail) - 1,
+        );
+        prefix = head + '…' + tail;
+      }
+    }
+    let label = prefix + sep + leaf;
+
+    // Clipping a long parent can hide the only distinguishing characters.
+    for (let n = 2; used.has(label); n++) {
+      label = clipToWidth(name, PROJECT_LABEL_WIDTH - 2) + '#' + n;
+    }
+    used.add(label);
+    labels[entry.index] = label;
+  }
+  return labels;
+}
 
 export const ActivityTab: React.FC<{
   data: StatsData;
@@ -30,6 +96,8 @@ export const ActivityTab: React.FC<{
     Math.max(8, Math.floor((bodyWidth - 4) / 2)),
   );
   const col1Width = Math.floor(bodyWidth / 3);
+  const projects = data.report.projects.slice(0, 5);
+  const labels = projectLabels(projects);
 
   let totalTokens = 0;
   for (const m of Object.values(data.report.models)) {
@@ -221,7 +289,7 @@ export const ActivityTab: React.FC<{
       </Box>
 
       {/* Project Ranking */}
-      {data.report.projects.length > 0 && (
+      {projects.length > 0 && (
         <Box flexDirection="column" marginTop={1}>
           <Text bold color={theme.text.primary}>
             {t('Projects')}
@@ -238,16 +306,14 @@ export const ActivityTab: React.FC<{
               { text: t('Duration'), width: 10, color: theme.text.secondary },
             ]}
           />
-          {data.report.projects.slice(0, 5).map((proj) => {
-            const paths = posix.isAbsolute(proj.path) ? posix : win32;
-            const name = paths.basename(proj.path) || proj.path;
+          {projects.map((proj, index) => {
             const tokens = proj.totalTokens;
             return (
               <TableRow
                 key={proj.path}
                 cells={[
                   {
-                    text: '  ' + name.slice(0, 18),
+                    text: '  ' + labels[index],
                     width: 22,
                     color: theme.text.primary,
                   },
