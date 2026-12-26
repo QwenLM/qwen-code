@@ -1493,13 +1493,13 @@ export class DaemonClient {
     );
   }
 
-  /** @internal Native streaming and multipart requests bypass ACP translation. */
+  /** @internal Session portability requests use native REST and the transfer timeout. */
   workspaceSessionRequest<T>(
     selector: string,
     path: string,
     opts: {
       headers: Record<string, string>;
-      body?: FormData;
+      body?: FormData | string;
       signal?: AbortSignal;
     },
     consume: (response: Response) => Promise<T>,
@@ -1514,7 +1514,7 @@ export class DaemonClient {
             response,
             method === 'GET'
               ? 'GET /workspaces/:workspace/session/:id/bundle'
-              : 'POST /workspaces/:workspace/session-imports',
+              : `POST /workspaces/:workspace${path}`,
           );
         }
         return consume(response);

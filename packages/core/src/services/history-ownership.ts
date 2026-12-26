@@ -61,7 +61,7 @@ function claim(root: string, key: string, kind: 'owner' | 'maintenance') {
   const owns = () => {
     const current = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
     return (
-      current?.isDirectory() &&
+      current?.isDirectory() === true &&
       current.ino !== 0n &&
       current.ino === identity.ino &&
       current.dev === identity.dev
@@ -76,7 +76,15 @@ function claim(root: string, key: string, kind: 'owner' | 'maintenance') {
   };
 }
 
-export function holdHistoryOwner(root: string, cwd: string) {
+// A transfer can run on the owning daemon. Never exempt a recorder simply
+// because it happens to be running in the same process.
+const localRuntimes = new Map<string, () => boolean>();
+
+export function holdHistoryOwner(
+  root: string,
+  cwd: string,
+  owner: 'recorder' | 'runtime' = 'recorder',
+) {
   try {
     const resolvedRoot = path.resolve(root);
     const resolvedCwd = path.resolve(cwd);
@@ -105,8 +113,13 @@ export function holdHistoryOwner(root: string, cwd: string) {
       }
       return undefined;
     }
+    if (owner === 'runtime') {
+      for (const item of claims)
+        localRuntimes.set(path.join(dirRoot, item.name), item.owns);
+    }
     return () => {
       for (const item of claims) {
+        localRuntimes.delete(path.join(dirRoot, item.name));
         try {
           item.release();
         } catch {
@@ -152,17 +165,32 @@ export async function withHistoryMaintenance<T>(
   root: string,
   cwd: string,
   run: (assertExclusive: () => void) => Promise<T>,
+  transfer?: { transcript: string },
 ) {
   const dirRoot = fs.realpathSync.native(path.resolve(root));
   const key = storagePrefix(cwd);
+  const keys = transfer ? [key, ...ownerPrefixes(transfer.transcript)] : [key];
   const marker = claim(dirRoot, key, 'maintenance');
   try {
     const assertExclusive = () => {
       if (!marker.owns()) throw new HistoryBusyError();
+      let allowRuntime = !!transfer;
       const stale: string[] = [];
       for (const entry of fs.readdirSync(dirRoot, { withFileTypes: true })) {
-        if (!entry.name.startsWith(key) || entry.name === marker.name) continue;
-        if (!entry.isDirectory() || !hasExited(entry.name.slice(key.length))) {
+        const matched = keys.find((prefix) => entry.name.startsWith(prefix));
+        if (!matched || entry.name === marker.name) continue;
+        if (
+          allowRuntime &&
+          matched === key &&
+          localRuntimes.get(path.join(dirRoot, entry.name))?.()
+        ) {
+          allowRuntime = false;
+          continue;
+        }
+        if (
+          !entry.isDirectory() ||
+          !hasExited(entry.name.slice(matched.length))
+        ) {
           throw new HistoryBusyError();
         }
         stale.push(entry.name);

@@ -464,3 +464,198 @@ describe('session imports', () => {
     expect(requests).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('cross-daemon session transfers', () => {
+  const capability = 'workspace_session_transfer_v1';
+  const receiverId = '9ef86110-392b-42aa-b07f-fdd62abd9091';
+  const target = {
+    workspaceId: '0123456789abcdef',
+    workspaceCwd: '/analysis',
+    workspaceGeneration: 'remote-generation',
+  };
+  const selection = {
+    ...options,
+    linkName: 'analysis.eu',
+    receiverId,
+    targetWorkspaceId: target.workspaceId,
+    targetWorkspaceGeneration: target.workspaceGeneration,
+  };
+  const operationId = 'original-key';
+  const receipt = {
+    operationId,
+    sessionId,
+    status: 'cleanup_pending',
+    sourceWorkspaceId: workspaceId,
+    workspaceId: target.workspaceId,
+    receiverId,
+    linkName: selection.linkName,
+    includeArtifacts: false,
+    artifacts: [
+      { artifactId: 'report', status: 'excluded', source: 'retained' },
+    ],
+  };
+
+  it('discovers the selected link through the source workspace', async () => {
+    const discovery = { receiverId, workspaces: [target] };
+    const { workspace, requests } = setup(
+      (path) =>
+        Response.json(
+          path.endsWith('/session-transfer-targets')
+            ? { links: [selection.linkName] }
+            : discovery,
+        ),
+      [capability],
+    );
+    await expect(workspace.listSessionTransferLinks()).resolves.toEqual([
+      selection.linkName,
+    ]);
+    await expect(
+      workspace.discoverSessionTransferTarget(selection.linkName),
+    ).resolves.toEqual(discovery);
+    expect(requests.mock.calls.map(([path]) => path)).toEqual([
+      workspacePath + '/session-transfer-targets',
+      workspacePath + '/session-transfer-targets/analysis.eu',
+    ]);
+  });
+
+  it.each([false, true])(
+    'queries a lost response without re-posting until explicit retry (includeArtifacts=%s)',
+    async (includeArtifacts) => {
+      const body = { ...selection, includeArtifacts };
+      const pending = {
+        ...receipt,
+        includeArtifacts,
+        artifacts: includeArtifacts
+          ? [
+              {
+                artifactId: 'report',
+                status: 'restored',
+                source: 'retained',
+                reason: 'shared',
+              },
+            ]
+          : receipt.artifacts,
+      };
+      let posts = 0;
+      const { workspace, requests } = setup(
+        (_, init) => {
+          if (init.method !== 'POST') return Response.json(pending);
+          if (++posts === 1) throw new Error('lost response');
+          return Response.json({ ...pending, status: 'completed' });
+        },
+        [capability],
+      );
+      const move = () =>
+        workspace.moveSessionToDaemon(sessionId, { operationId, ...body });
+      await expect(move()).rejects.toThrow('lost response');
+      await expect(
+        workspace.getSessionTransferStatus(operationId),
+      ).resolves.toEqual(pending);
+      expect(posts).toBe(1);
+      await expect(move()).resolves.toMatchObject({ status: 'completed' });
+      expect(requests.mock.calls.map(([path]) => path)).toEqual([
+        workspacePath + '/session-transfers',
+        workspacePath + '/session-transfers/' + operationId,
+        workspacePath + '/session-transfers',
+      ]);
+      for (const [, init] of requests.mock.calls.filter(
+        ([, r]) => r.method === 'POST',
+      )) {
+        expect(new Headers(init.headers).get('Idempotency-Key')).toBe(
+          operationId,
+        );
+        expect(new Headers(init.headers).get('Content-Type')).toBe(
+          'application/json',
+        );
+        expect(JSON.parse(String(init.body))).toEqual({ sessionId, ...body });
+      }
+    },
+  );
+
+  it('refuses unsupported, stale, invalid, and cancelled requests before sending', async () => {
+    const input = { ...selection, operationId };
+    const unsupported = setup(() => Response.json(receipt));
+    await expect(
+      unsupported.workspace.moveSessionToDaemon(sessionId, input),
+    ).rejects.toMatchObject({ capability });
+    expect(unsupported.requests).not.toHaveBeenCalled();
+    const { client, workspace, requests } = setup(
+      () => Response.json(receipt),
+      [capability],
+    );
+    await expect(
+      client.workspaceById('..').listSessionTransferLinks(),
+    ).rejects.toThrow('workspace ID');
+    await expect(
+      workspace.moveSessionToDaemon(sessionId, {
+        ...input,
+        workspaceGeneration: 'old',
+      }),
+    ).rejects.toThrow('registered workspace');
+    await expect(
+      workspace.moveSessionToDaemon(sessionId, {
+        ...input,
+        operationId: 'bad/id',
+      }),
+    ).rejects.toThrow();
+    await expect(
+      workspace.moveSessionToDaemon(sessionId, {
+        ...input,
+        signal: AbortSignal.abort(),
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(
+      workspace.discoverSessionTransferTarget('..'),
+    ).rejects.toThrow();
+    await expect(
+      workspace.getSessionTransferStatus('../other'),
+    ).rejects.toThrow();
+    expect(requests).not.toHaveBeenCalled();
+  });
+
+  it('does not accept a result for a different source, selection, or operation', async () => {
+    let reply: unknown;
+    const { workspace } = setup(() => Response.json(reply), [capability]);
+    for (const change of [
+      { sessionId: 'other' },
+      { workspaceId: 'abcdef0123456789' },
+      { receiverId: sessionId },
+      { linkName: 'other' },
+      { includeArtifacts: true },
+    ]) {
+      reply = { ...receipt, ...change };
+      await expect(
+        workspace.moveSessionToDaemon(sessionId, { ...selection, operationId }),
+      ).rejects.toThrow('Invalid session transfer');
+    }
+    for (const change of [
+      { operationId: 'wrong' },
+      { sourceWorkspaceId: 'other' },
+      { status: 'confirmed' },
+      {
+        artifacts: [
+          { artifactId: 'report', status: 'restored', source: 'released' },
+        ],
+      },
+      {
+        artifacts: [
+          { artifactId: 'report', status: 'restored', source: 'unknown' },
+        ],
+      },
+    ]) {
+      reply = { ...receipt, ...change };
+      await expect(
+        workspace.getSessionTransferStatus(operationId),
+      ).rejects.toThrow('Invalid session transfer');
+    }
+    reply = { links: ['..'] };
+    await expect(workspace.listSessionTransferLinks()).rejects.toThrow();
+    reply = {
+      receiverId,
+      workspaces: [{ ...target, workspaceGeneration: '' }],
+    };
+    await expect(
+      workspace.discoverSessionTransferTarget(selection.linkName),
+    ).rejects.toThrow();
+  });
+});

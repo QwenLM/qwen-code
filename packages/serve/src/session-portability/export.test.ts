@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { exportHistory } from './bundle.js';
+import { exportHistory, prepareSessionBundle } from './bundle.js';
 import {
   appendFile,
   mkdir,
@@ -15,6 +15,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   utimes,
   writeFile,
 } from 'node:fs/promises';
@@ -45,7 +46,11 @@ import {
   workspace,
 } from '../__tests__/portable-session-fixture.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
-import { registerPortableSessionRoutes } from './routes.js';
+import { portableContext, registerPortableSessionRoutes } from './routes.js';
+import {
+  matchesSnapshotForRelease,
+  matchesTransferFile,
+} from './export-files.js';
 
 const sessionId = randomUUID();
 const title = '分析原始数据';
@@ -61,14 +66,12 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function setup(registeredContent?: Buffer | string) {
+async function setup(
+  registeredContent?: Buffer | string,
+  runtimeBase = path.join(root, 'other-runtime'),
+) {
   const primary = await workspace(root, 'primary');
-  const selected = await workspace(
-    root,
-    'analysis',
-    false,
-    path.join(root, 'other-runtime'),
-  );
+  const selected = await workspace(root, 'analysis', false, runtimeBase);
   let original = history(sessionId, selected.workspaceCwd, title, report);
   if (registeredContent !== undefined) {
     const records = original.trimEnd().split('\n');
@@ -303,11 +306,15 @@ describe('workspace session history export', () => {
     expect(redactHistory).not.toHaveBeenCalled();
   });
 
-  it('exports verified workspace bytes and a local webpage only from the selected runtime', async () => {
+  it('exports verified bytes only from the selected runtime through its alias', async () => {
     const bytes = Buffer.alloc(300_000, 1);
     bytes[bytes.length - 1] = 255;
-    const { selected, original, transcript, query, download } =
-      await setup(bytes);
+    const runtimeBase = path.join(root, 'other-runtime');
+    const alias = path.join(root, 'runtime-alias');
+    await mkdir(runtimeBase);
+    await symlink(runtimeBase, alias, 'junction');
+    const { deps, selected, original, transcript, query, download } =
+      await setup(bytes, alias);
     await writeFile(path.join(selected.workspaceCwd, report), bytes);
     const html = '<p>本月销售</p>';
     const snapshot = await saveArtifactSnapshot(
@@ -373,6 +380,41 @@ describe('workspace session history export', () => {
     expect(JSON.stringify(manifest)).not.toContain(
       selected.sessionRuntimeBaseDir,
     );
+    const stage = path.join(root, 'transfer-staging');
+    await mkdir(stage);
+    const { stream, origins } = await prepareSessionBundle(
+      portableContext(deps, selected.workspaceId, query.workspaceGeneration),
+      sessionId,
+      stage,
+      new Date(),
+    );
+    await buffer(stream);
+    const managed = origins.find((file) => file.artifactId === id)!;
+    expect(matchesTransferFile(managed)).toBe(true);
+    expect(matchesSnapshotForRelease(managed)).toBe(true);
+    await rm(alias);
+    const other = path.join(root, 'different-runtime');
+    await mkdir(path.join(other, 'artifacts', 'snapshots'), {
+      recursive: true,
+    });
+    await symlink(other, alias, 'junction');
+    expect(matchesTransferFile(managed)).toBe(false);
+    expect(
+      matchesSnapshotForRelease({ ...managed, releaseStarted: true }),
+    ).toBe(false);
+    await rm(alias);
+    await symlink(runtimeBase, alias, 'junction');
+    expect(matchesTransferFile(managed)).toBe(true);
+
+    const before = await fs.promises.stat(managed.file);
+    await writeFile(managed.file, html.replace('销售', '开支'));
+    expect(await fs.promises.stat(managed.file)).toMatchObject({
+      ino: before.ino,
+      size: before.size,
+    });
+    expect(
+      matchesSnapshotForRelease({ ...managed, releaseStarted: true }),
+    ).toBe(false);
   });
 
   it('does not read a file without host permission, including after a live removal', async () => {

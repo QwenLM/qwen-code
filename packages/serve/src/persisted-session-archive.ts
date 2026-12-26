@@ -23,6 +23,7 @@ import {
   openSyncNoFollow,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { detectTurnInterruption } from '@qwen-code/qwen-code-core/core/turn-interruption.js';
 import { parseRuntimeStatus } from '@qwen-code/qwen-code-core/utils/runtimeStatus.js';
 import {
   readLocalBootId,
@@ -63,25 +64,53 @@ class HistoryWriteError extends Error {}
 
 // Older headless recorders can be awaiting a model without a writer lease
 // or runtime file. Never move a pending prompt or an in-flight tool call.
-async function hasCompletedReply(file: string, id: string) {
+export async function hasCompletedReply(
+  file: string,
+  id: string,
+  service?: SessionService,
+) {
   // Check the lease's original transcript once. A later title append can
   // push the last reply outside a fixed-size tail window.
   const handle = await openNoFollow(file, { nonBlocking: true });
   try {
-    let complete = false;
+    let last: ChatRecord | undefined;
     for await (const line of handle.readLines()) {
       if (!line.trim()) continue;
       const record = JSON.parse(line) as ChatRecord;
       if (record.sessionId !== id) return false;
-      if (record.type === 'system') continue;
-      const parts = record.message?.parts;
-      complete =
-        record.type === 'assistant' &&
-        Array.isArray(parts) &&
-        parts.some((part) => part.text && !part.thought) &&
-        !parts.some((part) => part.functionCall);
+      if (record.type !== 'system' || (service && record.subtype === 'rewind'))
+        last = record;
     }
-    return complete;
+    // Rewind leaves discarded turns on disk. The restore reader follows
+    // the active branch and verifies Goal permits and explicit tool-loop ends.
+    const rewound = last?.type === 'system';
+    const projection =
+      service && (rewound || last?.type === 'tool_result')
+        ? await service.readRestoreProjection(id, { replay: { kind: 'none' } })
+        : undefined;
+    const runtime = projection?.runtime;
+    if (
+      rewound &&
+      (!runtime?.sourceReadComplete || runtime.historyGaps?.length)
+    )
+      return false;
+    const message = rewound ? runtime?.apiHistory.at(-1) : last?.message;
+    const parts = message?.parts;
+    if (!Array.isArray(parts)) return false;
+    if (runtime && (last?.type === 'tool_result' || message?.role === 'user')) {
+      const completed = runtime.completedToolCallIds;
+      return (
+        parts.some((part) =>
+          completed?.includes(part.functionResponse?.id ?? ''),
+        ) &&
+        detectTurnInterruption(runtime.apiHistory, completed).kind === 'none'
+      );
+    }
+    return (
+      (rewound ? message?.role === 'model' : last?.type === 'assistant') &&
+      parts.some((part) => part.text && !part.thought) &&
+      !parts.some((part) => part.functionCall)
+    );
   } finally {
     await handle.close();
   }
@@ -130,7 +159,11 @@ function exitedRuntime(file: string, id: string, cwd: string) {
   }
 }
 
-function requiresTaskMaintenance(file: string, id: string) {
+function requiresTaskMaintenance(
+  file: string,
+  id: string,
+  allowUnbound = false,
+) {
   if (fs.lstatSync(file + '.lock', { throwIfNoEntry: false })) return true;
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return false;
@@ -144,8 +177,9 @@ function requiresTaskMaintenance(file: string, id: string) {
     return parseCronTasks(raw, file).some((task) => {
       const owner = parseCallerSuppliedSessionId(task.sessionId);
       return (
-        owner.kind !== 'valid' ||
-        owner.sessionId === id ||
+        owner.kind === 'invalid' ||
+        (owner.kind === 'absent' && !allowUnbound) ||
+        (owner.kind === 'valid' && owner.sessionId === id) ||
         task.runs?.some(
           (run) =>
             run.sessionId !== undefined &&
@@ -158,6 +192,19 @@ function requiresTaskMaintenance(file: string, id: string) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function canMoveIdleSession(
+  cwd: string,
+  transcript: string,
+  id: string,
+) {
+  const runtime = path.join(path.dirname(transcript), id + '.runtime.json');
+  return (
+    (!fs.lstatSync(runtime, { throwIfNoEntry: false }) ||
+      exitedRuntime(runtime, id, cwd)) &&
+    !requiresTaskMaintenance(getCronFilePath(cwd), id.toLowerCase(), true)
+  );
 }
 
 function checkMaintenance(
