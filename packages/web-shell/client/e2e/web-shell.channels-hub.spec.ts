@@ -29,6 +29,15 @@ async function installChannelsMock(
 ) {
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: CHANNELS_SCENARIO_FEATURES },
+    channelTypes: [
+      { type: 'github', displayName: 'GitHub', manageable: true, fields: [] },
+      {
+        type: 'dingtalk',
+        displayName: 'DingTalk',
+        manageable: true,
+        fields: [],
+      },
+    ],
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   const snapshot: {
@@ -284,6 +293,7 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     const next = await page.evaluate(() => ({
       tag: document.activeElement?.tagName,
       label: document.activeElement?.getAttribute('aria-label'),
+      testId: document.activeElement?.getAttribute('data-testid'),
       inNav: Boolean(
         document.activeElement?.closest('[data-web-shell-navigation-rail]'),
       ),
@@ -291,6 +301,7 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     expect(next.tag).not.toBe('BODY');
     expect(next.label).not.toBe('More actions for gh-bot');
     expect(next.inNav).toBe(false);
+    expect(next.testId).toMatch(/^channel-platform-/);
   });
 
   test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({
