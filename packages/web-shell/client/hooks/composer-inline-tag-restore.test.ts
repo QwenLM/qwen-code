@@ -49,6 +49,10 @@ it('rejects legacy inline tags embedded in a longer token', () => {
       '@src/app.ts%20',
       '@src/app.ts~',
       '@src/app.ts+',
+      '@src/app.ts\u{20000}',
+      '\u{20000}@src/app.ts',
+      '@src/app.ts\u{1D400}',
+      '@src/app.ts\u{1D7D9}',
     ].map((text) => planInlineTagRestore(text, [], [longer], serialize)),
-  ).toEqual(Array(7).fill([]));
+  ).toEqual(Array(11).fill([]));
 });

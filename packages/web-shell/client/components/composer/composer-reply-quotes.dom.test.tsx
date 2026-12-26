@@ -33,12 +33,9 @@ import {
 } from '../../test/composerHarness';
 import { cleanupReact, mountReact } from '../../test/reactHarness';
 import { replyQuote } from '../../test/replyQuoteHelper';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 const clearStorage = (...keys: string[]) =>
   keys.forEach((key) => localStorage.removeItem(key));
-
 describe('useComposerCore & ChatEditor reply quotes', () => {
   afterEach(() => {
     cleanupReact();

@@ -168,7 +168,15 @@ describe('Managed composer input snapshots', () => {
   });
   it('skips legacy tag-derived files while file tags exist', () => {
     const editor = createEditor({
-      getTags: vi.fn(() => [{ id: 'f', kind: 'file' as const, value: 'a' }]),
+      getTags: vi.fn(() => [
+        { id: 'f', kind: 'file' as const, value: 'a' },
+        {
+          id: 'u',
+          kind: 'file' as const,
+          value: 'd',
+          metadata: { managedUpload: { version: 1 } },
+        },
+      ]),
       getInlineTags: vi.fn(() => [
         { id: 'i', kind: 'file' as const, value: 'c' },
       ]),

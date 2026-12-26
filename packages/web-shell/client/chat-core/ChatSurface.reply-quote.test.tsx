@@ -16,7 +16,6 @@ import {
 } from '../utils/reply-quote.js';
 import type { SessionChatController } from './contract.js';
 import { regionsToCapabilities } from './capabilities.js';
-
 const captured = vi.hoisted(() => ({
   transcript: undefined as Record<string, unknown> | undefined,
   editor: undefined as Record<string, unknown> | undefined,
@@ -24,7 +23,6 @@ const captured = vi.hoisted(() => ({
   scrollToBottom: vi.fn(),
   addReplyQuote: vi.fn<(quote: ReplyQuote) => void>(),
 }));
-
 vi.mock('../components/TranscriptViewport.js', () => ({
   TranscriptViewport: forwardRef(function MockTranscriptViewport(
     props: Record<string, unknown>,
@@ -38,7 +36,6 @@ vi.mock('../components/TranscriptViewport.js', () => ({
     return <div data-testid="transcript-viewport" />;
   }),
 }));
-
 vi.mock('../components/ChatEditor.js', () => ({
   ChatEditor: forwardRef(function MockChatEditor(
     props: Record<string, unknown>,
@@ -51,17 +48,13 @@ vi.mock('../components/ChatEditor.js', () => ({
     return <div data-testid="chat-editor" />;
   }),
 }));
-
 vi.mock('../i18n.js', () => ({
   useI18n: () => ({ t: (key: string) => `localized:${key}` }),
 }));
-
 import { ChatSurface } from './ChatSurface.js';
 import { cleanupReact, mountReact } from '../test/reactHarness.js';
 import { replyQuote } from '../test/replyQuoteHelper.js';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 const transcriptQuote = () =>
   captured.transcript?.onQuoteReply as ((q: ReplyQuote) => void) | undefined;
 const transcriptLocate = () =>
@@ -70,7 +63,6 @@ const transcriptLocate = () =>
     | undefined;
 const editorLocate = () =>
   captured.editor?.onLocateReplyQuote as ((q: ReplyQuote) => void) | undefined;
-
 function fakeController(): SessionChatController {
   return {
     kind: 'managed',
@@ -94,7 +86,6 @@ function fakeController(): SessionChatController {
     capabilities: regionsToCapabilities([]),
   } as unknown as SessionChatController;
 }
-
 describe('ChatSurface reply-quote wiring', () => {
   beforeEach(() => {
     captured.transcript = undefined;

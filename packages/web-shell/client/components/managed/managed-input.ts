@@ -300,10 +300,12 @@ function isTagSnapshotName(
   name: string,
   candidates: readonly string[],
 ): boolean {
+  if (candidates.some((base) => name === base)) return true;
+  const renamed = /^reference-\d+-(.+)$/u.exec(name);
+  if (!renamed) return false;
+  const rest = renamed[1]!;
   return candidates.some(
-    (base) =>
-      name === base ||
-      (name.startsWith('reference-') && name.endsWith(base.slice(-100))),
+    (base) => rest === Array.from(base).slice(-100).join(''),
   );
 }
 
@@ -339,7 +341,10 @@ export function restoreManagedAttachments(
       ...(editor.getTags?.() ?? []),
       ...(editor.getInlineTags?.() ?? []),
     ]) {
-      if (tag.kind === 'file') fileTags.set(tag.id, tag);
+      if (tag.kind !== 'file') continue;
+      const metadata = tag.metadata as Record<string, unknown> | undefined;
+      if (metadata?.['managedUpload'] && !metadata['managedFile']) continue;
+      fileTags.set(tag.id, tag);
     }
   }
   const tagFileIndices = new Set<number>();
