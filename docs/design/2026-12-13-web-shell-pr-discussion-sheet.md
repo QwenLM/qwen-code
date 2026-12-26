@@ -171,6 +171,9 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 - `refresh=1` bypasses the TTL cache, starts a fresh fetch (with a monotonic
   sequence guard so an older in-flight response cannot overwrite a newer
   refresh), and refills or evicts the cache on settle.
+- Follows the `#21785` read-route convention: 200 responses carry a weak
+  `ETag` via `sendJsonWithWeakEtag` (matching `If-None-Match` answers 304), and
+  the SDK issues conditional GETs (`conditionalGet: true`).
 
 ### 4.3 Capability & OpenAPI Contract
 

@@ -155,6 +155,26 @@ describe('GET /workspaces/:workspace/github/prs/:number/discussion-summary', () 
     );
   });
 
+  it('serves weak ETags and answers matching conditional GETs with 304 from cache', async () => {
+    const discussion = makeDiscussion();
+    fetchDiscussionMock.mockResolvedValue({ kind: 'ok', discussion });
+    const app = mount();
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion-summary',
+    );
+    expect(first.status).toBe(200);
+    const etag = first.headers['etag'] as string | undefined;
+    expect(etag).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
+
+    const second = await request(app)
+      .get('/workspaces/primary/github/prs/42/discussion-summary')
+      .set('If-None-Match', etag!);
+    expect(second.status).toBe(304);
+    expect(second.headers['etag']).toBe(etag);
+    expect(fetchDiscussionMock).toHaveBeenCalledTimes(1);
+  });
+
   it('fails closed on unknown workspace without falling back to primary', async () => {
     const app = mount([makeRuntime('primary', '/work/main', true)]);
     const res = await request(app).get(

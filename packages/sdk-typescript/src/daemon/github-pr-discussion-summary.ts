@@ -395,6 +395,7 @@ export async function fetchWorkspaceGitHubPullRequestDiscussionSummary(
     'GET /workspaces/:workspace/github/prs/:number/discussion-summary',
     {
       mode: 'rest',
+      conditionalGet: true,
       ...(options?.signal ? { signal: options.signal } : {}),
     },
   );

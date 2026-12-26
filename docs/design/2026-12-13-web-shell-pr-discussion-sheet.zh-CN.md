@@ -70,6 +70,7 @@
 - 路由闭包内维护以 `(workspaceId, cwd, prNumber, canonicalRepo)` 为键的 **30 秒 TTL** 缓存（最多 100 条，超限淘汰最旧）与在途 promise 单飞表。
 - 仅 `kind: 'ok'` 写入缓存；非 `ok` 响应或异常按单调序号淘汰旧的缓存快照，避免失败刷新后继续返回过期快照。
 - `refresh=1` 绕过 TTL 发起新拉取（配合单调序号避免旧在途响应覆盖较新的刷新结果），落定后回填或清理缓存。
+- 遵循 `#21785` 读路由约定：200 响应经 `sendJsonWithWeakEtag` 携带弱 `ETag`（匹配 `If-None-Match` 时返回 304），SDK 侧使用 `conditionalGet: true` 发起条件 GET。
 
 ### 4.3 能力位与 OpenAPI 契约
 
