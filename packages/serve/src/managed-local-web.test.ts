@@ -980,6 +980,7 @@ describe('Managed local front door', () => {
     const externalBoot = await startBootOnly({ managedOnly: true });
     expect(externalBoot.managedOnly).toBe(true);
     expect('localOpsAvailable' in externalBoot).toBe(false);
+    expect('localTelemetryAvailable' in externalBoot).toBe(false);
 
     const localBoot = await startBootOnly({
       managedOnly: true,
@@ -988,5 +989,6 @@ describe('Managed local front door', () => {
     });
     expect(localBoot.managedOnly).toBe(true);
     expect(localBoot.localOpsAvailable).toBe(true);
+    expect(localBoot.localTelemetryAvailable).toBe(true);
   });
 });

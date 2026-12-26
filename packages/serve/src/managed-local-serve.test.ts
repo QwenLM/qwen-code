@@ -463,6 +463,9 @@ describe('Managed local startup supervision', () => {
             path.delimiter,
           ),
         ).toContain(directory);
+        expect(
+          harnessSpawnOptions?.env?.['QWEN_MANAGED_LOCAL_TELEMETRY_DIR'],
+        ).toBe(path.join(directory, 'telemetry', 'sessions'));
         expect(mocks.startWeb).toHaveBeenCalledWith(
           expect.objectContaining({
             workspace: process.cwd(),
@@ -670,10 +673,7 @@ describe('Managed local startup supervision', () => {
       mocks.openState.mockResolvedValue({
         state,
         directory,
-        storageBackup: {
-          backupCreated: false,
-          prunedBackups: [],
-        },
+        storageBackup: { backupCreated: false, prunedBackups: [] },
         markStartupReady,
         release,
       });
@@ -1332,10 +1332,7 @@ describe('Managed local startup supervision', () => {
         managedLocalWeb: {
           javaUrl: 'http://127.0.0.1:5011',
           dataDirectory: directory,
-          localOps: {
-            javaPid: 334_568,
-            harnessPid: 334_567,
-          },
+          localOps: { javaPid: 334_568, harnessPid: 334_567 },
         },
       });
       const stdoutLines = mocks.stdout.mock.calls.flat().join('\n');
