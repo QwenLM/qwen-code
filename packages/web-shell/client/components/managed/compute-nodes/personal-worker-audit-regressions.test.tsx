@@ -499,17 +499,18 @@ describe('Personal Worker UX audit regressions', () => {
     expect(isPageOriginDaemon(window.location.origin)).toBe(true);
   });
 
-  it('allows closing and aborting an in-flight create via enabled Cancel button', async () => {
+  it('blocks user close while createBusy and completes normally when create resolves', async () => {
     const node = makeWorkerNode();
-    let capturedSignal: AbortSignal | undefined;
+    let resolveCreate: ((value: PersonalWorkspaceRecord) => void) | undefined;
     const createWorkspace = vi.fn(
-      (_body: unknown, signal?: AbortSignal) =>
-        new Promise<PersonalWorkspaceRecord>(() => {
-          capturedSignal = signal;
+      () =>
+        new Promise<PersonalWorkspaceRecord>((resolve) => {
+          resolveCreate = resolve;
         }),
     );
     const client = { createWorkspace } as unknown as WorkerGatewayClient;
     const onOpenChange = vi.fn();
+    const onCreated = vi.fn();
 
     await act(async () => {
       root.render(
@@ -520,6 +521,7 @@ describe('Personal Worker UX audit regressions', () => {
               onOpenChange={onOpenChange}
               node={node}
               client={client}
+              onWorkspaceCreated={onCreated}
             />
           </I18nProvider>
         </WebShellPortalRootContext.Provider>,
@@ -536,17 +538,29 @@ describe('Personal Worker UX audit regressions', () => {
       );
       await new Promise((r) => setTimeout(r, 10));
     });
-    const footerButtons = Array.from(
-      dialog.querySelectorAll('button[type="button"]'),
-    ) as HTMLButtonElement[];
-    const footerCancel = footerButtons[footerButtons.length - 1]!;
-    expect(footerCancel.disabled).toBe(false);
+    const footerCancel = Array.from(
+      dialog.querySelectorAll('button:not([data-slot="dialog-close"])'),
+    )
+      .filter(
+        (b) =>
+          (b.textContent || '').trim() === 'Close' ||
+          (b.textContent || '').trim() === 'Cancel',
+      )
+      .pop() as HTMLButtonElement;
+    expect(footerCancel.disabled).toBe(true);
     await act(async () => {
-      footerCancel.click();
+      (
+        dialog.querySelector('[data-slot="dialog-close"]') as HTMLButtonElement
+      ).click();
       await new Promise((r) => setTimeout(r, 10));
     });
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(capturedSignal?.aborted).toBe(true);
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveCreate?.(makePersonalWorkspace());
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to an enabled sibling control when preferred returnFocus target is disabled at close', async () => {

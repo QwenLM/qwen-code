@@ -286,11 +286,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         : 'local_policy_denied');
 
   const handleOpenChange = (next: boolean) => {
-    if (!next) {
-      createAbortRef.current?.abort();
-      createAbortRef.current = null;
-      setCreateBusy(false);
-    }
+    if (!next && createBusy) return;
     onOpenChange(next);
   };
 
@@ -484,6 +480,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             <Button
               type="button"
               variant="outline"
+              disabled={createBusy}
               onClick={() => handleOpenChange(false)}
             >
               {copy.close}
