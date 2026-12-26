@@ -1147,6 +1147,35 @@ describe('MemoryPressureMonitor', () => {
       expect(setHistory).not.toHaveBeenCalled();
     });
 
+    it('records a rewrite even when estimated token savings are zero', async () => {
+      const history = Array.from({ length: 6 }, (_, i) =>
+        content(
+          'user',
+          fnResponse('read_file', { output: 'x'.repeat(34) }, String(i)),
+        ),
+      );
+      const setHistory = vi.fn();
+      const recordMicrocompaction = vi.fn();
+      const config = createMockConfig({
+        llmClient: chatClient(setHistory, history),
+      });
+      vi.spyOn(config, 'getChatRecordingService').mockReturnValue({
+        recordMicrocompaction,
+      } as unknown as ReturnType<Config['getChatRecordingService']>);
+      const monitor = new MemoryPressureMonitor(config, {
+        ...DEFAULT_PRESSURE_CONFIG,
+        cleanupCooldownMs: 0,
+      });
+
+      await checkAt(monitor, 11 * GB);
+
+      const compacted = setHistory.mock.calls[0]![0] as Content[];
+      expect(
+        compacted[0]!.parts![0]!.functionResponse!.response!['output'],
+      ).toBe(MICROCOMPACT_CLEARED_MESSAGE);
+      expect(recordMicrocompaction).toHaveBeenCalledWith(history, compacted);
+    });
+
     it('compacts history and clears fileReadCache when meta is non-null', async () => {
       const setHistory = vi.fn();
       const clearCache = vi.fn();

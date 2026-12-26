@@ -748,7 +748,7 @@ export class MemoryPressureMonitor extends EventEmitter {
             },
           );
           if (result.meta) {
-            if (result.meta.tokensSaved > 0) {
+            if (result.meta.toolsCleared > 0 || result.meta.mediaCleared > 0) {
               this.coreConfig
                 .getChatRecordingService()
                 ?.recordMicrocompaction(history, result.history);

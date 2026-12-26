@@ -3908,7 +3908,7 @@ export class LlmClient {
       }
 
       const m = mcResult.meta;
-      const changed = m.tokensSaved > 0;
+      const changed = m.toolsCleared > 0 || m.mediaCleared > 0;
       if (changed) {
         await applyMicrocompactionResult(
           this.config,

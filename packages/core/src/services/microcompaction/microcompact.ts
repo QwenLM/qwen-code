@@ -409,6 +409,17 @@ function hasNestedMedia(part: Part): boolean {
   return (nested as Part[]).some((p) => !!(p.inlineData || p.fileData));
 }
 
+function canClearToolResult(
+  part: Part | undefined,
+  chars: number,
+  persisted = false,
+): boolean {
+  return (
+    (!persisted && chars > MICROCOMPACT_CLEARED_MESSAGE.length) ||
+    (!!part && hasNestedMedia(part))
+  );
+}
+
 /**
  * Collect references to individual compactable parts across the
  * history, in encounter order, grouped by kind:
@@ -481,11 +492,8 @@ function isErrorResponse(part: Part): boolean {
 }
 
 /**
- * Approximate "tokens saved" per cleared part. Used only for metadata
- * reporting (`MicrocompactMeta.tokensSaved`) and the
- * `if (tokensSaved === 0) return { history }` short-circuit, so the
- * value just needs to be roughly proportional to the part's real cost
- * — exactness is not required.
+ * Approximate token cost before clearing. A shorter replacement can have
+ * the same estimated cost, so savings do not indicate whether history changed.
  *
  * Image/document parts use a fixed budget rather than base64 length
  * divided by 4: a 1 MB inline PNG occupies ~1,280 visual tokens on
@@ -988,10 +996,7 @@ function planSizeBasedClearing(
     }
 
     // Short results still count toward the threshold and keepRecent.
-    if (chars <= MICROCOMPACT_CLEARED_MESSAGE.length) {
-      const part = getPart(history, ref);
-      if (!part || !hasNestedMedia(part)) continue;
-    }
+    if (!canClearToolResult(getPart(history, ref), chars)) continue;
 
     clearRefs.push(ref);
     remainingChars -= chars;
@@ -1067,6 +1072,7 @@ export interface MicrocompactMeta {
   gapMinutes: number;
   thresholdMinutes: number;
   toolResultCharsBefore?: number;
+  /** Committed output charged to the size budget, excluding cleared placeholders. */
   toolResultCharsAfter?: number;
   pendingToolResultChars?: number;
   toolResultsTotalCharsThreshold?: number;
@@ -1264,7 +1270,7 @@ export function formatMicrocompactionLog(meta: MicrocompactMeta): string {
     return (
       `[TOOL-RESULT MC] tool result chars ${meta.toolResultCharsBefore} > ` +
       `${meta.toolResultsTotalCharsThreshold}, cleared ${meta.toolsCleared} ` +
-      `tool result(s) (~${meta.tokensSaved} tokens), history now ` +
+      `tool result(s) (~${meta.tokensSaved} tokens), uncleared history chars ` +
       `${meta.toolResultCharsAfter}${pendingNote}${targetNote}, kept ` +
       `${meta.toolsKept} tool result(s)`
     );
@@ -1397,21 +1403,13 @@ export function microcompactHistory(
     const toolKeys = new Set(tool.map(refKey));
     clearRefs = allRefs.filter((r) => {
       if (keepRefs.has(refKey(r))) return false;
+      if (!toolKeys.has(refKey(r))) return true;
       const part = getPart(history, r);
-      // A persisted-output stub is resident but not reclaimable: clearing it
-      // would destroy the only reference to the saved bytes. Plain text must
-      // shrink when replaced, but stripping media can still save space.
-      // For stubs with media, the clearing loop preserves the text.
-      if (toolKeys.has(refKey(r)) && !(part && hasNestedMedia(part))) {
-        const { chars, persisted } = getClearableToolOutput(
-          part,
-          callIdentityById,
-        );
-        if (chars <= MICROCOMPACT_CLEARED_MESSAGE.length || persisted) {
-          return false;
-        }
-      }
-      return true;
+      const { chars, persisted } = getClearableToolOutput(
+        part,
+        callIdentityById,
+      );
+      return canClearToolResult(part, chars, persisted);
     });
     keptPathRefs = tool;
   } else {
@@ -1505,11 +1503,11 @@ export function microcompactHistory(
             return clearPart(part, 'nested-media');
           }
           const replacement =
-            triggerReason === 'model' ? modelReplacementText : undefined;
-          const beforeTokens = estimatePartTokens(part);
-          tokensSaved += replacement
-            ? beforeTokens - Math.ceil(replacement.length / 4)
-            : beforeTokens;
+            modelReplacementText ?? MICROCOMPACT_CLEARED_MESSAGE;
+          tokensSaved += Math.max(
+            0,
+            estimatePartTokens(part) - Math.ceil(replacement.length / 4),
+          );
           toolsCleared++;
           touched = true;
           // Record the blanked file's path so the caller disarms its
@@ -1576,13 +1574,8 @@ export function microcompactHistory(
     });
   }
 
-  // A model prune replaces one result on request, so it stays applied even
-  // when the replacement estimates to the same token count.
-  if (
-    tokensSaved === 0 &&
-    triggerReason !== 'size' &&
-    triggerReason !== 'model'
-  ) {
+  // Size passes report overages even when there is nothing to clear.
+  if (toolsCleared === 0 && mediaCleared === 0 && triggerReason !== 'size') {
     return { history };
   }
 

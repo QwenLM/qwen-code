@@ -2087,7 +2087,7 @@ Full output sha256: ${'c'.repeat(64)}`;
     ).toBeUndefined();
   });
 
-  it('should estimate tokens saved', () => {
+  it('deducts the placeholder from the estimated tokens saved', () => {
     const longContent = 'x'.repeat(400);
     const history: Content[] = [
       makeToolCall('read_file'),
@@ -2099,7 +2099,7 @@ Full output sha256: ${'c'.repeat(64)}`;
     const result = microcompactHistory(history, twoHoursAgo, DEFAULT_SETTINGS);
 
     expect(result.meta).toBeDefined();
-    expect(result.meta!.tokensSaved).toBe(100);
+    expect(result.meta!.tokensSaved).toBe(91); // 100 original - 9 placeholder
   });
 
   it('should clear old inline image parts and keep recent ones', () => {

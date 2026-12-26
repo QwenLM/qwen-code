@@ -48,6 +48,7 @@ describe('microcompaction of short tool outputs', () => {
         triggerReason: trigger,
         toolsCleared: 1,
         toolsKept: 1,
+        tokensSaved: 0,
       });
       expect(result.history[0]).toBe(history[0]);
       expect(result.history[1]).toBe(history[1]);
@@ -60,6 +61,19 @@ describe('microcompaction of short tool outputs', () => {
       }
     },
   );
+
+  it('stops at the budget watermark without charging cleared placeholders', () => {
+    const history = ['a'.repeat(60), 'b'.repeat(40), 'OK'].map(resultWith);
+    const result = microcompactHistory(history, null, settings);
+
+    expect(result.meta).toMatchObject({
+      toolResultCharsBefore: 102,
+      toolResultCharsAfter: 42,
+      toolsCleared: 1,
+      tokensSaved: 6,
+    });
+    expect(result.history[1]).toBe(history[1]);
+  });
 
   it('leaves an idle history of short results untouched', () => {
     const history = Array.from({ length: 6 }, () => resultWith('OK'));
