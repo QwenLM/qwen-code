@@ -62,10 +62,6 @@
       "types": "./dist/src/board.d.ts",
       "import": "./dist/src/board.js"
     },
-    "./swarm": {
-      "types": "./dist/src/agents/swarm/index.d.ts",
-      "import": "./dist/src/agents/swarm/index.js"
-    },
     "./noFollowOpen": {
       "types": "./dist/src/utils/no-follow-open.d.ts",
       "import": "./dist/src/utils/no-follow-open.js"
