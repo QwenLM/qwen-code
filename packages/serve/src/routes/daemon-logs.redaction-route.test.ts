@@ -210,6 +210,46 @@ describe('daemon log route redaction matrix', () => {
     );
   });
 
+  it('redacts escaped-colon and whitespace-separated Cookie header pairs', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'cookie-colon-space.log');
+    const lines = [
+      String.raw`2026-12-18T00:00:01.000Z [WARN] [DAEMON] cookie\u003a session=routeCookieColonSecret status=200`,
+      String.raw`2026-12-18T00:00:02.000Z [WARN] [DAEMON] set-cookie\u003a session=routeSetCookieColonSecret status=200`,
+      '2026-12-18T00:00:03.000Z [WARN] [DAEMON] Cookie: a=1 session= routeCookieSpacedSecret status=200',
+      '2026-12-18T00:00:04.000Z [WARN] [DAEMON] Cookie: a=1 status=200',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    for (const secret of [
+      'routeCookieColonSecret',
+      'routeSetCookieColonSecret',
+      'routeCookieSpacedSecret',
+    ]) {
+      expect(combined).not.toContain(secret);
+      const probe = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+    expect(body.entries[0]?.raw).toContain(
+      String.raw`cookie\u003a [REDACTED] status=200`,
+    );
+    expect(body.entries[1]?.raw).toContain(
+      String.raw`set-cookie\u003a [REDACTED] status=200`,
+    );
+    expect(body.entries[2]?.raw).toContain('Cookie: [REDACTED] status=200');
+    expect(body.entries[3]?.raw).toContain('Cookie: [REDACTED] status=200');
+  });
+
   it('keeps a second cookie header on the same line redacted across whitespace, comma and quote boundaries', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'double-cookie-header.log');

@@ -59,7 +59,7 @@ const BEARER_OR_BASIC_RE =
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*)(?::([^/\s]+))?@/gi;
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*)(?::([^/\s]*))?@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE =
   /["']?(?:proxy-)?authorization["']?\s*(?:[:=]|\\+u003a)\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
 
@@ -170,7 +170,7 @@ const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
 // fail-closed by the Cookie pre-pass before this pattern runs.
 const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27]))(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27]))(?:set-)?cookie\\s*(?::|\\\\+u003a)\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
@@ -811,7 +811,7 @@ function findUnquotedCookieHeaderEnd(
   let spacedKey = false;
   const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
   const spacedPairAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/y;
-  const nextCookieHeader = /(?:set-)?cookie\s*:/iy;
+  const nextCookieHeader = /(?:set-)?cookie\s*(?::|\\+u003a)/iy;
   let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
   let i = start;
   while (i < line.length) {
@@ -902,7 +902,16 @@ function findUnquotedCookieHeaderEnd(
             i += 1;
             continue;
           }
-          return { end: i, spacedKey };
+          const afterFieldEquals = line[fieldAfter.lastIndex];
+          if (afterFieldEquals === undefined || !/\s/.test(afterFieldEquals)) {
+            return { end: i, spacedKey };
+          }
+          spacedKey = true;
+          i = fieldAfter.lastIndex;
+          afterEquals = true;
+          segmentHasEquals = true;
+          inKey = false;
+          continue;
         }
         spacedPairAfter.lastIndex = i;
         if (spacedPairAfter.test(line)) {
@@ -1015,7 +1024,7 @@ function findLastCookieContinuationSemicolon(
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
 const COOKIE_HEADER_PREFIX_RE =
-  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27]))(?:set-)?cookie\s*:\s*)/gi;
+  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27]))(?:set-)?cookie\s*(?::|\\+u003a)\s*)/gi;
 
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
@@ -1048,7 +1057,7 @@ function redactEscapedCookieHeaders(line: string): string {
     if (quotedEnd >= 0) {
       headerEnd = quotedEnd;
       spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
-      secondHeaderInSpan = /(?:set-)?cookie\s*:/i.test(
+      secondHeaderInSpan = /(?:set-)?cookie\s*(?::|\\+u003a)/i.test(
         line.slice(end, headerEnd),
       );
     } else {

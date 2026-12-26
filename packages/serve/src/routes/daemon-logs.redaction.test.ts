@@ -1273,6 +1273,23 @@ describe('daemon log redaction escape boundaries', () => {
       ],
       ['password=abc,token: xyz9Value', 'xyz9Value'],
       ['dbPassword: OAuth Zq9SECRETVAL', 'Zq9SECRETVAL'],
+      [
+        String.raw`cookie\u003a session=escapedCookieColonSecret`,
+        'escapedCookieColonSecret',
+      ],
+      [
+        String.raw`set-cookie\u003a session=escapedSetCookieColonSecret`,
+        'escapedSetCookieColonSecret',
+      ],
+      [
+        'Cookie: a=1 session= spacedCookieValueSecret',
+        'spacedCookieValueSecret',
+      ],
+      [
+        String.raw`headers="cookie\u003a session=quotedEscapedCookieSecret" status=200`,
+        'quotedEscapedCookieSecret',
+      ],
+      ['https://emptyPasswordUserSecret:@host/path', 'emptyPasswordUserSecret'],
     ];
     for (const [line, secret] of cases) {
       const output = redactDaemonLogText(line);
@@ -1285,6 +1302,32 @@ describe('daemon log redaction escape boundaries', () => {
     expect(redactDaemonLogText('Cookie: a=foo; session=SECRET_K')).toBe(
       'Cookie: [REDACTED]',
     );
+    expect(
+      redactDaemonLogText(
+        String.raw`cookie\u003a session=escapedCookieColonSecret status=200`,
+      ),
+    ).toBe(String.raw`cookie\u003a [REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`set-cookie\u003a session=escapedSetCookieColonSecret`,
+      ),
+    ).toBe(String.raw`set-cookie\u003a [REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        'Cookie: a=1 session= spacedCookieValueSecret status=200',
+      ),
+    ).toBe('Cookie: [REDACTED] status=200');
+    expect(redactDaemonLogText('Cookie: a=1 status=200')).toBe(
+      'Cookie: [REDACTED] status=200',
+    );
+    expect(
+      redactDaemonLogText(
+        'dbPassword: OAuth Zq9SECRETVAL status=200 note=keep',
+      ),
+    ).toBe('dbPassword: [REDACTED]');
+    expect(
+      redactDaemonLogText('clone ssh://git@github.com/QwenLM/qwen-code.git'),
+    ).toBe('clone ssh://[REDACTED]@github.com/QwenLM/qwen-code.git');
     expect(redactDaemonLogText('[{ "authorization": "x" }]')).toContain(
       '[REDACTED]',
     );
