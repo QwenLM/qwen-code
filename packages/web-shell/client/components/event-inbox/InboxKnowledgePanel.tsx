@@ -1,0 +1,281 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  DaemonInboxKnowledgeListResponse,
+  DaemonInboxKnowledgePreference,
+  DaemonInboxKnowledgePreviewRequest,
+  DaemonInboxKnowledgePreviewResponse,
+  DaemonInboxLearningClient,
+} from '@qwen-code/sdk/daemon';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+
+const signals = [
+  'conflict',
+  'failingCi',
+  'changesRequested',
+  'unresolvedThreads',
+  'behind',
+  'mergeReady',
+  'merged',
+] as const;
+const row = 'flex min-w-0 flex-wrap items-center gap-2';
+
+export function InboxKnowledgePanel({
+  learning,
+  workspaceId,
+}: {
+  learning: DaemonInboxLearningClient;
+  workspaceId: string;
+}) {
+  const { t } = useI18n();
+  const label = (key: string) => t(`eventInbox.learning.${key}`);
+  const signalLabel = (key?: string) =>
+    key ? t(`eventInbox.preference.signal.${key}`) : label('knowledgeAll');
+  const describe = (routine: string, preference: string) =>
+    `${label(routine)} · ${preference === 'flash' ? 'Flash' : label(preference)}`;
+  const [list, setList] = useState<DaemonInboxKnowledgeListResponse>();
+  const [text, setText] = useState('');
+  const [prSignal, setSignal] =
+    useState<DaemonInboxKnowledgePreference['prSignal']>();
+  const [preview, setPreview] = useState<DaemonInboxKnowledgePreviewResponse>();
+  const [revoke, setRevoke] = useState<DaemonInboxKnowledgePreference>();
+  const [status, setStatus] = useState<
+    'busy' | 'ready' | 'previewing' | 'error'
+  >('busy');
+  const controller = useRef<AbortController | null>(null);
+
+  function reset() {
+    controller.current?.abort();
+    setPreview(undefined);
+    setRevoke(undefined);
+    setStatus('ready');
+  }
+
+  const run = useCallback(
+    async (
+      action?:
+        | DaemonInboxKnowledgePreviewRequest
+        | ((signal: AbortSignal) => Promise<unknown>),
+    ) => {
+      reset();
+      const request = new AbortController();
+      controller.current = request;
+      const { signal } = request;
+      try {
+        if (action && typeof action !== 'function') {
+          setStatus('previewing');
+          const result = await learning.previewInboxKnowledge(action, signal);
+          if (!signal.aborted) setPreview(result);
+        } else {
+          setStatus('busy');
+          if (action) {
+            await action(signal);
+            if (signal.aborted) return;
+            setText('');
+          }
+          const result = await learning.listInboxKnowledge(
+            { workspaceId },
+            signal,
+          );
+          if (!signal.aborted) setList(result);
+        }
+        if (!signal.aborted) setStatus('ready');
+      } catch {
+        if (signal.aborted) return;
+        setList(undefined);
+        setText('');
+        setStatus('error');
+      }
+    },
+    [learning, workspaceId],
+  );
+
+  useEffect(() => {
+    void run();
+    return () => controller.current?.abort();
+  }, [run]);
+
+  const input: DaemonInboxKnowledgePreviewRequest = {
+    workspaceId,
+    eventKind: 'pr_attention',
+    source: 'user_preference',
+    text,
+    ...(prSignal ? { prSignal } : {}),
+  };
+  const token = preview?.token;
+
+  if (status === 'error')
+    return (
+      <div className={row}>
+        <span role="alert">{label('knowledgeUnavailable')}</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void run()}
+        >
+          {label('knowledgeReload')}
+        </Button>
+      </div>
+    );
+  if (!list) return <p role="status">{label('knowledgeBusy')}</p>;
+  const items = list.items.filter((item) => item.eventKind === 'pr_attention');
+  const blocked =
+    preview &&
+    (!preview.drafts.length ||
+      preview.drafts.some(
+        (draft) =>
+          draft.reviewReason !== null ||
+          draft.confidence !== 'explicit' ||
+          !draft.routine ||
+          !draft.preference ||
+          items.some(
+            (item) =>
+              item.prSignal === prSignal &&
+              item.routine === draft.routine &&
+              item.preference !== draft.preference,
+          ),
+      ));
+  const busy = status !== 'ready';
+  return (
+    <>
+      <p className="text-muted-foreground">{label('knowledgeHint')}</p>
+      <div className={row}>
+        <select
+          className="h-8 min-w-0 max-w-full rounded-md border bg-background px-2"
+          aria-label={t('eventInbox.schedulerSettings.prSignals')}
+          value={prSignal ?? ''}
+          disabled={status === 'busy'}
+          onChange={(e) => {
+            reset();
+            setSignal(signals.find((s) => s === e.target.value));
+          }}
+        >
+          <option value="">{signalLabel()}</option>
+          {signals.map((s) => (
+            <option key={s} value={s}>
+              {signalLabel(s)}
+            </option>
+          ))}
+        </select>
+        <Input
+          className="min-w-0 flex-[1_1_14rem]"
+          aria-label={label('knowledgeTitle')}
+          autoComplete="off"
+          maxLength={4096}
+          placeholder={label('knowledgeExample')}
+          disabled={status === 'busy'}
+          value={text}
+          onChange={(e) => {
+            reset();
+            setText(e.target.value);
+          }}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy || !text.trim()}
+          onClick={() => void run(input)}
+        >
+          {label('knowledgePreview')}
+        </Button>
+      </div>
+      {busy && <p role="status">{label('knowledgeBusy')}</p>}
+      {preview && (
+        <div role="status" className="space-y-2 rounded-md bg-muted p-2">
+          {blocked ? (
+            label('knowledgeReview')
+          ) : (
+            <>
+              <p>
+                {workspaceId} · {signalLabel(prSignal)}
+              </p>
+              {preview.drafts.map(
+                (draft) =>
+                  draft.routine &&
+                  draft.preference && (
+                    <p key={draft.routine}>
+                      {describe(draft.routine, draft.preference)}
+                    </p>
+                  ),
+              )}
+              {token ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    void run((signal) =>
+                      learning.saveInboxKnowledge(
+                        { preview: input, token, confirmed: true },
+                        signal,
+                      ),
+                    )
+                  }
+                >
+                  {label('knowledgeSave')}
+                </Button>
+              ) : (
+                label('knowledgeUnavailable')
+              )}
+            </>
+          )}
+        </div>
+      )}
+      <h4 className="font-medium">{label('knowledgeSaved')}</h4>
+      {!items.length && (
+        <p className="text-muted-foreground">{label('knowledgeEmpty')}</p>
+      )}
+      {items.map((item) => (
+        <div key={`${item.prSignal}:${item.routine}`} className={row}>
+          <span>
+            {signalLabel(item.prSignal)} ·{' '}
+            {describe(item.routine, item.preference)}
+          </span>
+          {revoke === item ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={() =>
+                  void run((signal) =>
+                    learning.revokeInboxKnowledge(
+                      { item, revision: list.revision, confirmed: true },
+                      signal,
+                    ),
+                  )
+                }
+              >
+                {label('knowledgeConfirm')}
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={reset}>
+                {label('cancelEdit')}
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                reset();
+                setRevoke(item);
+              }}
+            >
+              {label('knowledgeRevoke')}
+            </Button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
