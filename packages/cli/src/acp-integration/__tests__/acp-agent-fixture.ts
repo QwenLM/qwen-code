@@ -91,6 +91,7 @@ let lastSessionMock:
       reloadReasoningSelection: ReturnType<typeof vi.fn>;
       persistReasoningSelection: ReturnType<typeof vi.fn>;
       setSessionReasoningSelection: ReturnType<typeof vi.fn>;
+      restoreSessionReasoningSelection: ReturnType<typeof vi.fn>;
       getSessionReasoningSelection: ReturnType<typeof vi.fn>;
       beginClose: ReturnType<typeof vi.fn>;
       beginCloseIfAvailable: ReturnType<typeof vi.fn>;
@@ -703,6 +704,7 @@ async function setupSessionMocks(sessionId: string) {
         reloadReasoningSelection: vi.fn(),
         persistReasoningSelection: vi.fn(),
         setSessionReasoningSelection: vi.fn(),
+        restoreSessionReasoningSelection: vi.fn(),
         getSessionReasoningSelection: vi.fn(),
         sendMidTurnInputNow: vi.fn(),
         isIdle: vi.fn().mockReturnValue(true),

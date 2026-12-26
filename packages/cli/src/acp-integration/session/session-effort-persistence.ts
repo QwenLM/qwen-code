@@ -43,6 +43,12 @@ export class SessionEffortPersistence {
     );
   }
 
+  private get persists(): boolean {
+    return (
+      this.records && this.config.getSessionExecutionEngine?.() !== 'managed'
+    );
+  }
+
   get selected(): ReasoningSelection | undefined {
     return this.selection;
   }
@@ -51,8 +57,16 @@ export class SessionEffortPersistence {
     this.selection = selection;
   }
 
+  get hasSessionOverride(): boolean {
+    return (
+      this.records &&
+      this.selection !== undefined &&
+      this.selection !== REASONING_EFFORT_DEFAULT
+    );
+  }
+
   get recorded(): SessionModelRecordPayload['reasoningEffort'] {
-    return this.records && this.selection !== REASONING_EFFORT_DEFAULT
+    return this.persists && this.selection !== REASONING_EFFORT_DEFAULT
       ? this.selection
       : undefined;
   }
@@ -86,13 +100,15 @@ export class SessionEffortPersistence {
 
   async setSelection(selection: ReasoningSelection | undefined): Promise<void> {
     this.selection = selection;
-    if (this.records) {
+    if (this.persists) {
       await recordDaemonSessionModelFromConfig(this.config, this.recorded);
     }
   }
 
   async recordModelChange(): Promise<void> {
     this.reconcile(this.config.getModel(), { persist: false });
-    await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+    if (this.persists) {
+      await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+    }
   }
 }

@@ -7040,7 +7040,7 @@ export class Session implements SessionContext {
                     this.rebindGoalRuntimeForNewSession();
                     this.effortPersistence.clear();
                   },
-                  ...(this.effortPersistence.recorded
+                  ...(this.effortPersistence.hasSessionOverride
                     ? {
                         recordModelChange: () =>
                           this.effortPersistence.recordModelChange(),

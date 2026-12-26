@@ -1403,6 +1403,48 @@ describe('QwenAgent loadSession / resumeSession', () => {
     },
   );
 
+  it.each(['load', 'resume'] as const)(
+    'cold %s restores the recorded session reasoning effort before publishing',
+    async (action) => {
+      bindRestoreMocks({
+        sessionExists: true,
+        resumedConversation: {
+          messages: [
+            {
+              uuid: 'model-1',
+              type: 'system',
+              subtype: 'session_model',
+              systemPayload: {
+                modelId: 'qwen3-coder-plus',
+                authType: 'openai',
+                reasoningEffort: 'max',
+              },
+            },
+          ],
+        },
+      });
+      const { agent, agentPromise } = await spawnAgent();
+      const request = {
+        cwd: '/tmp',
+        sessionId: 'persisted-1',
+        mcpServers: [],
+      };
+
+      if (action === 'load') {
+        await agent.loadSession(request);
+      } else {
+        await agent.resumeSession(request);
+      }
+
+      expect(
+        lastSessionMock?.restoreSessionReasoningSelection,
+      ).toHaveBeenCalledWith('max');
+
+      mockConnectionState.resolve();
+      await agentPromise;
+    },
+  );
+
   it('cold resume still succeeds when restoring the session model fails', async () => {
     const innerConfig = bindRestoreMocks({
       sessionExists: true,

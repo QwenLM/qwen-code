@@ -62,4 +62,39 @@ describe('daemon session effort', () => {
       1,
     );
   });
+
+  it('keeps managed-engine effort in memory without transcript writes and clears it on /clear', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    const model = 'deepseek-v4-pro';
+    setTestModel(model);
+    const live = {
+      model,
+      authType: AuthType.USE_OPENAI,
+      reasoning: { effort: 'high' as const },
+    };
+    Object.assign(mockConfig, {
+      getContentGeneratorConfig: () => live,
+      getSessionExecutionEngine: vi.fn().mockReturnValue('managed'),
+    });
+    mockSettings.merged.model = { reasoningEffort: 'high' };
+
+    await session.setSessionReasoningSelection('max');
+    expect(session.getSessionReasoningSelection()).toBe('max');
+    expect(mockChatRecordingService.recordSessionModel).not.toHaveBeenCalled();
+
+    vi.mocked(handleSlashCommand).mockImplementationOnce(
+      async (_query, _abort, _config, _settings, hooks) => {
+        vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+        hooks?.startNewSession?.('new-session-id');
+        return { type: 'message', messageType: 'info', content: 'Cleared.' };
+      },
+    );
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: '/clear' }],
+    });
+    expect(session.getSessionReasoningSelection()).toBeUndefined();
+    expect(live.reasoning).toEqual({ effort: 'high' });
+    expect(mockChatRecordingService.recordSessionModel).not.toHaveBeenCalled();
+  });
 });
