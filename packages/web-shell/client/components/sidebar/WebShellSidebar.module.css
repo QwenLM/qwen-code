@@ -3463,7 +3463,7 @@ button.livePendingSession:hover {
 .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'],
 .sidebar[data-action-sheet]
   .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1'] {
-  padding-inline-start: 60px;
+  padding-inline-start: 0;
 }
 
 .sessionRow.selectionRow.sessionTreeRow[data-session-tree-depth='1']

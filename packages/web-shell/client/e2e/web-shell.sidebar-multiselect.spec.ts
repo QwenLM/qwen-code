@@ -271,6 +271,18 @@ test('narrow selection distinguishes identical titles without hover', async ({
       ],
     })),
   });
+  scenario.sessions.push({
+    sessionId: 'child',
+    parentSessionId: 'current',
+    workspaceCwd: cwd,
+    displayName: 'API changes',
+    createdAt: stamp,
+    updatedAt: stamp,
+    clientCount: 0,
+    hasActivePrompt: true,
+    branch: { name: 'fix/api', baseBranch: 'main' },
+    prs: [{ number: 44, url: 'https://github.com/o/r/pull/44', state: 'open' }],
+  });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
@@ -298,7 +310,22 @@ test('narrow selection distinguishes identical titles without hover', async ({
       await row.evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBeLessThanOrEqual(1);
   }
+  await sidebar.locator('[data-web-shell-session-tree-count]').click();
+  const child = sidebar.locator('[data-session-tree-depth="1"]');
+  const checkbox = child.getByRole('checkbox', { name: 'Select API changes' });
+  const pr = child.locator('[data-web-shell-pr-badge]');
+  await expect(pr).toHaveText('#44');
+  await expect(pr).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('selection-narrow.png') });
+  for (const text of ['Running', 'fix/api']) {
+    const label = checkbox.getByText(text, { exact: true });
+    await expect(label).toBeVisible();
+    expect
+      .soft(await label.evaluate((el) => el.scrollWidth - el.clientWidth), text)
+      .toBe(0);
+  }
+  await pr.click();
+  await expect(checkbox).toHaveAttribute('aria-checked', 'false');
 });
 
 test('workspace select-all never selects or deletes pinned members in a named group', async ({
