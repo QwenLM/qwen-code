@@ -17,8 +17,7 @@ use crate::{
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const CATALOG_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const DAEMON_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const CATALOG_REQUEST_BODY: &str =
-    r#"{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":100}}"#;
+const MAX_CATALOG_PAGES: usize = 5;
 const MAX_DIALOG_TITLES: usize = 3;
 const MAX_DIALOG_TITLE_CHARS: usize = 48;
 
@@ -95,6 +94,8 @@ struct SessionCatalogResponse {
 #[serde(rename_all = "camelCase")]
 struct SessionCatalogWorkspace {
     #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
     workspace_id: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
@@ -119,11 +120,7 @@ pub(crate) struct SessionCatalogFetch {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ActiveWorkSummary {
     pub active_count: usize,
-    pub active_prompts: usize,
-    pub pending_permissions: usize,
-    pub active_work: bool,
     pub active_titles: Vec<String>,
-    pub probe_failed: bool,
     pub probe_incomplete: bool,
 }
 
@@ -362,40 +359,73 @@ pub(crate) fn probe_daemon_health(
     Ok(snapshot)
 }
 
-pub(crate) fn fetch_session_catalog(
-    base_url: &Url,
+fn send_catalog_request(
+    agent: &ureq::Agent,
+    url: &Url,
     token: &str,
-) -> Result<SessionCatalogFetch, String> {
-    let url = base_url
-        .join("sessions/catalog")
-        .map_err(|error| format!("Failed to construct session catalog URL: {error}"))?;
-    let agent = build_catalog_agent();
+    selector: Option<&str>,
+    cursor: Option<&str>,
+) -> Result<SessionCatalogResponse, String> {
+    let workspaces = match selector {
+        Some(selector) => {
+            let mut entry = serde_json::Map::new();
+            entry.insert("workspace".to_string(), serde_json::json!(selector));
+            if let Some(cursor) = cursor {
+                entry.insert("cursor".to_string(), serde_json::json!(cursor));
+            }
+            serde_json::json!(vec![serde_json::Value::Object(entry)])
+        }
+        None => serde_json::json!("all"),
+    };
+    let body = serde_json::json!({
+        "workspaces": workspaces,
+        "options": {"sortBy": "recencyAt", "archiveState": "active", "size": 100},
+    })
+    .to_string();
     let response = agent
         .post(url.as_str())
         .header("Authorization", &format!("Bearer {token}"))
         .header("Content-Type", "application/json")
-        .send(CATALOG_REQUEST_BODY)
+        .send(body.as_str())
         .map_err(|error| format!("Session catalog request failed: {error}"))?;
     let http_status = response.status().as_u16();
-    let body = response
+    let response_body = response
         .into_body()
         .read_to_string()
         .map_err(|error| format!("Failed to read session catalog response: {error}"))?;
     if http_status != 200 {
         return Err(format!("Session catalog returned HTTP {http_status}"));
     }
-    let parsed: SessionCatalogResponse = serde_json::from_str(&body)
-        .map_err(|error| format!("Failed to parse session catalog response: {error}"))?;
+    serde_json::from_str::<SessionCatalogResponse>(&response_body)
+        .map_err(|error| format!("Failed to parse session catalog response: {error}"))
+}
 
-    let mut sessions = Vec::new();
-    let mut incomplete = parsed.error.is_some();
-    for workspace in parsed.workspaces {
-        if workspace.error.is_some()
-            || workspace.next_cursor.is_some()
-            || workspace.live_merge_failed
-            || workspace.truncated
-        {
-            incomplete = true;
+fn absorb_catalog_workspaces(
+    workspaces: Vec<SessionCatalogWorkspace>,
+    sessions: &mut Vec<CatalogSessionEntry>,
+    continuations: &mut Vec<(String, String)>,
+    incomplete: &mut bool,
+) {
+    for workspace in workspaces {
+        let metadata_complete = workspace.error.is_none()
+            && !workspace.live_merge_failed
+            && !workspace.truncated;
+        if !metadata_complete {
+            *incomplete = true;
+        }
+        if metadata_complete {
+            if let Some(cursor) = workspace.next_cursor.clone() {
+                let selector = workspace
+                    .workspace
+                    .clone()
+                    .or_else(|| workspace.cwd.clone())
+                    .or_else(|| workspace.workspace_id.clone());
+                if let Some(selector) = selector {
+                    continuations.push((selector, cursor));
+                } else {
+                    *incomplete = true;
+                }
+            }
         }
         for mut session in workspace.sessions {
             if session.workspace_id.is_none() {
@@ -407,6 +437,57 @@ pub(crate) fn fetch_session_catalog(
             sessions.push(session);
         }
     }
+}
+
+pub(crate) fn fetch_session_catalog(
+    base_url: &Url,
+    token: &str,
+) -> Result<SessionCatalogFetch, String> {
+    let url = base_url
+        .join("sessions/catalog")
+        .map_err(|error| format!("Failed to construct session catalog URL: {error}"))?;
+    let agent = build_catalog_agent();
+    let first = send_catalog_request(&agent, &url, token, None, None)?;
+    let mut incomplete = first.error.is_some();
+    let mut sessions = Vec::new();
+    let mut continuations = Vec::new();
+    absorb_catalog_workspaces(
+        first.workspaces,
+        &mut sessions,
+        &mut continuations,
+        &mut incomplete,
+    );
+
+    for (selector, cursor) in continuations {
+        let mut cursor = Some(cursor);
+        let mut pages = 1;
+        while let Some(current_cursor) = cursor.take() {
+            if pages >= MAX_CATALOG_PAGES {
+                incomplete = true;
+                break;
+            }
+            pages += 1;
+            let page = send_catalog_request(
+                &agent,
+                &url,
+                token,
+                Some(&selector),
+                Some(&current_cursor),
+            )?;
+            if page.error.is_some() {
+                incomplete = true;
+            }
+            let mut page_continuations = Vec::new();
+            absorb_catalog_workspaces(
+                page.workspaces,
+                &mut sessions,
+                &mut page_continuations,
+                &mut incomplete,
+            );
+            cursor = page_continuations.into_iter().next().map(|(_, next)| next);
+        }
+    }
+
     Ok(SessionCatalogFetch {
         sessions,
         incomplete,
@@ -455,14 +536,9 @@ pub(crate) fn probe_active_work(
         Ok(probe) => probe,
         Err(_) => {
             if let Some(hint) = cached_hint.filter(|hint| hint.needs_warning()) {
-                let mut fallback = hint.clone();
-                fallback.probe_failed = true;
-                return fallback;
+                return hint.clone();
             }
-            return ActiveWorkSummary {
-                probe_failed: true,
-                ..ActiveWorkSummary::default()
-            };
+            return ActiveWorkSummary::default();
         }
     };
     let health = &probe.health;
@@ -488,11 +564,7 @@ pub(crate) fn probe_active_work(
 
     ActiveWorkSummary {
         active_count,
-        active_prompts: health.active_prompts,
-        pending_permissions: health.pending_permissions,
-        active_work: health.active_work,
         active_titles,
-        probe_failed: false,
         probe_incomplete: probe.incomplete,
     }
 }
@@ -941,12 +1013,23 @@ mod tests {
         expected_token: &'static str,
         expected_requests: usize,
     ) -> (Url, thread::JoinHandle<()>) {
+        spawn_mock_daemon_with_pages(health, vec![catalog], expected_token, expected_requests)
+    }
+
+    fn spawn_mock_daemon_with_pages(
+        health: MockReply,
+        catalog_pages: Vec<MockReply>,
+        expected_token: &'static str,
+        expected_requests: usize,
+    ) -> (Url, thread::JoinHandle<()>) {
+        assert!(!catalog_pages.is_empty());
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock daemon");
         listener.set_nonblocking(true).expect("nonblocking mock");
         let port = listener.local_addr().expect("local addr").port();
         let handle = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(6);
             let mut served = 0;
+            let mut catalog_index = 0;
             while served < expected_requests && Instant::now() < deadline {
                 let mut stream = match listener.accept() {
                     Ok((stream, _)) => {
@@ -972,7 +1055,10 @@ mod tests {
                 } else if first_line.starts_with("GET /health?deep=true") {
                     health.clone()
                 } else if first_line.starts_with("POST /sessions/catalog") {
-                    catalog.clone()
+                    let reply =
+                        catalog_pages[catalog_index.min(catalog_pages.len() - 1)].clone();
+                    catalog_index += 1;
+                    reply
                 } else {
                     MockReply::status(404, r#"{"error":"not_found"}"#)
                 };
@@ -1105,11 +1191,8 @@ mod tests {
         let catalog = fetch_session_catalog(&url, "tok-123").expect("catalog");
         server.join().expect("server finishes");
 
-        assert!(!work.probe_failed);
         assert!(!work.probe_incomplete);
         assert_eq!(work.active_count, 2);
-        assert_eq!(work.active_prompts, 1);
-        assert!(work.active_work);
         assert_eq!(work.active_titles, vec!["Fix auth bug", "Older active"]);
         assert_eq!(catalog.sessions[0].workspace_id.as_deref(), Some("ws-1"));
         assert_eq!(catalog.sessions[0].workspace_cwd.as_deref(), Some("/repo"));
@@ -1121,15 +1204,10 @@ mod tests {
         let dead_url = Url::parse("http://127.0.0.1:1/").expect("dead URL");
         let cached = ActiveWorkSummary {
             active_count: 2,
-            active_prompts: 2,
-            pending_permissions: 0,
-            active_work: true,
             active_titles: vec!["Build release".to_string()],
-            probe_failed: false,
             probe_incomplete: false,
         };
         let work = probe_active_work(&dead_url, "tok", Some(&cached));
-        assert!(work.probe_failed);
         assert_eq!(work.active_count, 2);
         assert_eq!(work.active_titles, vec!["Build release"]);
 
@@ -1138,12 +1216,10 @@ mod tests {
             ..ActiveWorkSummary::default()
         };
         let unknown = probe_active_work(&dead_url, "tok", Some(&cached_unknown));
-        assert!(unknown.probe_failed);
         assert!(unknown.probe_incomplete);
         assert!(unknown.needs_warning());
 
         let fail_open = probe_active_work(&dead_url, "tok", None);
-        assert!(fail_open.probe_failed);
         assert!(!fail_open.needs_warning());
         assert_eq!(fail_open.active_count, 0);
     }
@@ -1192,15 +1268,11 @@ mod tests {
     fn warning_and_update_messages_list_active_tasks_and_overflow() {
         let work = ActiveWorkSummary {
             active_count: 4,
-            active_prompts: 4,
-            pending_permissions: 0,
-            active_work: true,
             active_titles: vec![
                 "Task A".to_string(),
                 "Task B".to_string(),
                 "Task C".to_string(),
             ],
-            probe_failed: false,
             probe_incomplete: false,
         };
         let warning = format_active_work_warning("Restarting stops all turns.", &work);
@@ -1265,7 +1337,6 @@ mod tests {
         );
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
-        assert!(!work.probe_failed);
         assert!(work.probe_incomplete);
         assert!(work.needs_warning());
         assert_eq!(work.active_count, 1);
@@ -1283,7 +1354,6 @@ mod tests {
         );
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
-        assert!(!work.probe_failed);
         assert!(work.probe_incomplete);
         assert!(work.needs_warning());
         assert_eq!(work.active_count, 0);
@@ -1301,7 +1371,6 @@ mod tests {
         );
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
-        assert!(!work.probe_failed);
         assert!(work.probe_incomplete);
         assert!(work.needs_warning());
         assert_eq!(work.active_count, 0);
@@ -1320,7 +1389,6 @@ mod tests {
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
         assert!(!work.probe_incomplete);
-        assert!(!work.probe_failed);
         assert_eq!(work.active_count, 1);
         assert_eq!(work.active_titles, vec!["Background work"]);
     }
@@ -1363,13 +1431,45 @@ mod tests {
     }
 
     #[test]
-    fn catalog_pagination_or_truncation_marks_probe_unknown() {
+    fn catalog_follows_next_cursor_until_complete() {
         let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
-        for marker in [
-            r#""nextCursor":"cursor-2""#,
-            r#""liveMergeFailed":true"#,
-            r#""truncated":true"#,
-        ] {
+        let page1 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"page-2","sessions":[{"sessionId":"s-1","displayName":"First page"}]}]}"#;
+        let page2 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-bg","displayName":"Background page two","hasRunningBackgroundTasks":true}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with_pages(
+            MockReply::ok(health),
+            vec![MockReply::ok(page1), MockReply::ok(page2)],
+            "tok",
+            3,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(!work.probe_incomplete);
+        assert!(work.needs_warning());
+        assert_eq!(work.active_count, 1);
+        assert_eq!(work.active_titles, vec!["Background page two"]);
+    }
+
+    #[test]
+    fn catalog_pagination_cap_marks_probe_unknown() {
+        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let page = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"more","sessions":[{"sessionId":"s-1","displayName":"Page"}]}]}"#;
+        let pages = (0..5).map(|_| MockReply::ok(page)).collect();
+        let (url, server) = spawn_mock_daemon_with_pages(
+            MockReply::ok(health),
+            pages,
+            "tok",
+            6,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+    }
+
+    #[test]
+    fn catalog_truncation_marks_probe_unknown() {
+        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        for marker in [r#""liveMergeFailed":true"#, r#""truncated":true"#] {
             let catalog = Box::leak(
                 format!(
                     r#"{{"workspaces":[{{"workspaceId":"ws-1","cwd":"/repo",{marker},"sessions":[]}}]}}"#

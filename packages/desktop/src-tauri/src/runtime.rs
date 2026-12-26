@@ -366,9 +366,88 @@ fn open_log(path: &Path) -> Result<File, String> {
         .map_err(|error| format!("Failed to open desktop runtime log: {error}"))
 }
 
+#[cfg(not(unix))]
 fn stop_runtime_child(child: &mut GroupChild) -> bool {
     let _ = child.kill();
     child.wait().is_ok()
+}
+
+#[cfg(unix)]
+fn kill_group_alive(pgid: i32) -> bool {
+    if pgid <= 0 {
+        return false;
+    }
+    let result = unsafe { libc::kill(-pgid, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(target_os = "linux")]
+fn process_group_alive(pgid: i32) -> bool {
+    if pgid <= 0 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return kill_group_alive(pgid);
+    };
+    let mut scanned_any = false;
+    for entry in entries.flatten() {
+        let Ok(_pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        scanned_any = true;
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let state = fields.next();
+        let _ppid = fields.next();
+        let member_pgid = fields.next().and_then(|value| value.parse::<i32>().ok());
+        if matches!(state, Some("Z" | "X" | "x")) {
+            continue;
+        }
+        if member_pgid == Some(pgid) {
+            return true;
+        }
+    }
+    if scanned_any {
+        false
+    } else {
+        kill_group_alive(pgid)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_group_alive(pgid: i32) -> bool {
+    kill_group_alive(pgid)
+}
+
+#[cfg(unix)]
+fn wait_for_process_group_exit(pgid: i32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !process_group_alive(pgid) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return !process_group_alive(pgid);
+        }
+        thread::sleep(STOP_POLL_INTERVAL.min(deadline - now));
+    }
+}
+
+#[cfg(unix)]
+fn stop_runtime_child(child: &mut GroupChild) -> bool {
+    let pgid = child.id() as i32;
+    let _ = child.kill();
+    let _ = child.wait();
+    wait_for_process_group_exit(pgid, Duration::from_secs(2))
 }
 
 #[cfg(all(unix, test))]
@@ -385,26 +464,27 @@ fn is_pid_alive(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn stop_runtime_child_gracefully(child: &mut GroupChild, graceful_timeout: Duration) -> bool {
-    if matches!(child.try_wait(), Ok(Some(_))) {
+    let pgid = child.id() as i32;
+    if !process_group_alive(pgid) {
+        let _ = child.try_wait();
         return true;
     }
-    if child.signal(Signal::SIGTERM).is_ok() {
-        let deadline = Instant::now() + graceful_timeout;
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break;
-                    }
-                    thread::sleep(STOP_POLL_INTERVAL.min(remaining));
-                }
-                Err(_) => break,
-            }
+    let _ = child.signal(Signal::SIGTERM);
+    let deadline = Instant::now() + graceful_timeout;
+    loop {
+        let _ = child.try_wait();
+        if !process_group_alive(pgid) {
+            return true;
         }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        thread::sleep(STOP_POLL_INTERVAL.min(deadline - now));
     }
-    stop_runtime_child(child)
+    let _ = child.kill();
+    let _ = child.wait();
+    wait_for_process_group_exit(pgid, Duration::from_secs(2))
 }
 
 #[cfg(windows)]
@@ -743,8 +823,8 @@ mod tests {
     };
     #[cfg(unix)]
     use super::{
-        graceful_stop_runtime_handle, is_pid_alive, stop_outcome, stop_runtime_handle,
-        wait_for_listening, GracefulStopOutcome,
+        graceful_stop_runtime_handle, is_pid_alive, process_group_alive, stop_outcome,
+        stop_runtime_handle, wait_for_listening, GracefulStopOutcome,
     };
     #[cfg(windows)]
     use super::{layout_from_root, spawn_runtime_group};
@@ -1249,6 +1329,49 @@ mod tests {
             "expected graceful window before SIGKILL escalation, elapsed: {elapsed:?}"
         );
         assert!(elapsed < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_waits_for_group_members_after_leader_exits() {
+        use command_group::CommandGroup;
+        let marker_dir = std::env::temp_dir().join(format!(
+            "qwen-desktop-group-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+        let ready_file = marker_dir.join("ready");
+        let script = format!(
+            "sleep 30 & echo ready > \"{}\"; exit 0",
+            ready_file.display(),
+        );
+        let child = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .group_spawn()
+            .expect("spawn group");
+        let pgid = child.id() as i32;
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready_file.exists() && std::time::Instant::now() < ready_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready_file.exists(), "group leader never became ready");
+        let handle = Arc::new(Mutex::new(Some(child)));
+        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
+        let group_alive = process_group_alive(pgid);
+        let _ = std::fs::remove_dir_all(&marker_dir);
+
+        assert_eq!(outcome, GracefulStopOutcome::Exited);
+        assert!(
+            !group_alive,
+            "a process-group member outlived the reported stop"
+        );
     }
 
     #[cfg(unix)]

@@ -21,7 +21,7 @@ use crate::{
     check_for_update, focus_main_window, initial_workspace, is_same_origin, lock,
     navigate_to_bootstrap, origin_of, runtime_credentials, start_runtime_async,
     stop_runtime_gracefully, update_check_notice, update_check_notice_dialog, updates_disabled,
-    ApplicationState, UpdateCheckResult,
+    ApplicationState, UpdateCheckResult, STOP_UNCONFIRMED_START_ERROR,
 };
 
 pub(crate) const TRAY_ID: &str = "qwen-code-tray";
@@ -197,8 +197,13 @@ pub(crate) fn init_tray(app: &AppHandle) -> Result<Arc<TrayController>, String> 
         shutdown: AtomicBool::new(false),
     });
 
-    spawn_poller(app.clone(), Arc::clone(&controller));
     Ok(controller)
+}
+
+pub(crate) fn start_poller(app: &AppHandle) {
+    if let Some(controller) = current_controller(app) {
+        spawn_poller(app.clone(), controller);
+    }
 }
 
 pub(crate) fn is_available(app: &AppHandle) -> bool {
@@ -439,15 +444,11 @@ pub(crate) fn build_tray_snapshot(
 
     let active_summary = ActiveWorkSummary {
         active_count,
-        active_prompts: health.active_prompts,
-        pending_permissions: health.pending_permissions,
-        active_work: health.active_work,
         active_titles: active_sessions
             .iter()
             .take(3)
             .map(|item| item.title.clone())
             .collect(),
-        probe_failed: false,
         probe_incomplete,
     };
 
@@ -882,6 +883,17 @@ fn resolve_tray_workspace(app: &AppHandle) -> Result<(std::path::PathBuf, bool),
     initial_workspace(app)
 }
 
+fn show_stop_unconfirmed_error(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(STOP_UNCONFIRMED_START_ERROR)
+            .title("Previous daemon may still be running")
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+    });
+}
+
 fn start_daemon_from_tray(app: AppHandle) {
     let Some(_guard) = try_begin_lifecycle_action(&app) else {
         return;
@@ -890,6 +902,10 @@ fn start_daemon_from_tray(app: AppHandle) {
     if state.update_in_progress.load(Ordering::SeqCst)
         || state.exit_confirmed.load(Ordering::SeqCst)
     {
+        return;
+    }
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        show_stop_unconfirmed_error(&app);
         return;
     }
     match resolve_tray_workspace(&app) {
@@ -917,6 +933,10 @@ fn restart_daemon_from_tray(app: AppHandle) {
     if state.update_in_progress.load(Ordering::SeqCst)
         || state.exit_confirmed.load(Ordering::SeqCst)
     {
+        return;
+    }
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        show_stop_unconfirmed_error(&app);
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -980,6 +1000,10 @@ fn stop_daemon_from_tray(app: AppHandle) {
     if state.update_in_progress.load(Ordering::SeqCst)
         || state.exit_confirmed.load(Ordering::SeqCst)
     {
+        return;
+    }
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        show_stop_unconfirmed_error(&app);
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {

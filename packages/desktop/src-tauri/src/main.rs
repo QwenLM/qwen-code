@@ -207,6 +207,7 @@ pub(crate) struct ApplicationState {
     pub(crate) exit_confirmed: AtomicBool,
     pub(crate) exit_prompt_open: AtomicBool,
     pub(crate) update_in_progress: AtomicBool,
+    pub(crate) stop_unconfirmed: AtomicBool,
     pub(crate) lifecycle_action: Arc<AtomicBool>,
     pub(crate) graceful_stop_serial: Mutex<()>,
     pub(crate) runtime_spawn_serial: Mutex<()>,
@@ -535,6 +536,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         exit_confirmed: AtomicBool::new(false),
         exit_prompt_open: AtomicBool::new(false),
         update_in_progress: AtomicBool::new(false),
+        stop_unconfirmed: AtomicBool::new(false),
         lifecycle_action: Arc::new(AtomicBool::new(false)),
         graceful_stop_serial: Mutex::new(()),
         runtime_spawn_serial: Mutex::new(()),
@@ -562,9 +564,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             };
             *lock(&handle.state::<ApplicationState>().last_error) = Some(failure.clone());
             let _ = handle.emit("runtime-failed", failure);
-            tray::request_refresh(&handle);
         }
     }
+    tray::start_poller(&handle);
     check_updates_silently(handle.clone());
     spawn_window_state_flusher(handle);
     Ok(())
@@ -640,6 +642,13 @@ async fn choose_workspace(
     app: AppHandle,
 ) -> Result<Option<String>, String> {
     require_bootstrap_origin(&webview)?;
+    if app
+        .state::<ApplicationState>()
+        .stop_unconfirmed
+        .load(Ordering::SeqCst)
+    {
+        return Err(STOP_UNCONFIRMED_START_ERROR.to_string());
+    }
     if app
         .state::<ApplicationState>()
         .exit_confirmed
@@ -851,21 +860,36 @@ async fn install_update(webview: WebviewWindow, app: AppHandle) -> Result<(), St
     }
 }
 
+pub(crate) const STOP_UNCONFIRMED_START_ERROR: &str =
+    "A previous local daemon stop could not be confirmed; quit and relaunch Qwen Code after checking for a lingering Qwen Code process.";
+
+fn runtime_start_block_reason(
+    stop_unconfirmed: bool,
+    exit_confirmed: bool,
+) -> Option<&'static str> {
+    if stop_unconfirmed {
+        Some(STOP_UNCONFIRMED_START_ERROR)
+    } else if exit_confirmed {
+        Some(
+            "Qwen Code is exiting or installing an update; the local daemon cannot start right now.",
+        )
+    } else {
+        None
+    }
+}
+
 fn begin_runtime_start_action(
     app: &AppHandle,
 ) -> Result<lifecycle_gate::LifecycleActionGuard, String> {
     let Some(guard) = lifecycle_gate::try_begin_lifecycle_action(app) else {
         return Err("Another update or local daemon action is already in progress.".to_string());
     };
-    if app
-        .state::<ApplicationState>()
-        .exit_confirmed
-        .load(Ordering::SeqCst)
-    {
-        return Err(
-            "Qwen Code is exiting or installing an update; the local daemon cannot start right now."
-                .to_string(),
-        );
+    let state = app.state::<ApplicationState>();
+    if let Some(reason) = runtime_start_block_reason(
+        state.stop_unconfirmed.load(Ordering::SeqCst),
+        state.exit_confirmed.load(Ordering::SeqCst),
+    ) {
+        return Err(reason.to_string());
     }
     Ok(guard)
 }
@@ -875,10 +899,12 @@ pub(crate) fn start_runtime_async(
     workspace: PathBuf,
     create_if_missing: bool,
 ) -> bool {
-    if app
-        .state::<ApplicationState>()
-        .exit_confirmed
-        .load(Ordering::SeqCst)
+    let state = app.state::<ApplicationState>();
+    if runtime_start_block_reason(
+        state.stop_unconfirmed.load(Ordering::SeqCst),
+        state.exit_confirmed.load(Ordering::SeqCst),
+    )
+    .is_some()
     {
         return false;
     }
@@ -972,7 +998,9 @@ pub(crate) fn start_runtime_async(
             },
         ) {
             Ok(runtime) => {
+                let mut finalize_guard = Some(lock(&spawn_state.runtime_spawn_serial));
                 if state.start_generation.load(Ordering::SeqCst) != generation {
+                    drop(finalize_guard.take());
                     runtime.stop();
                     clear_pending_runtime(&state, generation);
                     return;
@@ -980,6 +1008,9 @@ pub(crate) fn start_runtime_async(
                 let origin = match origin_of(runtime.base_url()) {
                     Ok(origin) => origin,
                     Err(error) => {
+                        *lock(&state.origin) = None;
+                        lock(&state.preview_origins).clear();
+                        drop(finalize_guard.take());
                         runtime.stop();
                         clear_pending_runtime(&state, generation);
                         emit_runtime_failure(&app, generation, error, false);
@@ -988,6 +1019,9 @@ pub(crate) fn start_runtime_async(
                 };
                 *lock(&state.origin) = Some(origin);
                 let Some(window) = app.get_webview_window("main") else {
+                    *lock(&state.origin) = None;
+                    lock(&state.preview_origins).clear();
+                    drop(finalize_guard.take());
                     runtime.stop();
                     clear_pending_runtime(&state, generation);
                     emit_runtime_failure(
@@ -999,6 +1033,9 @@ pub(crate) fn start_runtime_async(
                     return;
                 };
                 if let Err(error) = window.navigate(runtime.authenticated_web_url()) {
+                    *lock(&state.origin) = None;
+                    lock(&state.preview_origins).clear();
+                    drop(finalize_guard.take());
                     runtime.stop();
                     clear_pending_runtime(&state, generation);
                     emit_runtime_failure(
@@ -1012,6 +1049,9 @@ pub(crate) fn start_runtime_async(
                 let mut runtime_slot = lock(&state.runtime);
                 if state.start_generation.load(Ordering::SeqCst) != generation {
                     drop(runtime_slot);
+                    *lock(&state.origin) = None;
+                    lock(&state.preview_origins).clear();
+                    drop(finalize_guard.take());
                     runtime.stop();
                     clear_pending_runtime(&state, generation);
                     return;
@@ -1019,6 +1059,7 @@ pub(crate) fn start_runtime_async(
                 *runtime_slot = Some(runtime);
                 drop(runtime_slot);
                 clear_pending_runtime(&state, generation);
+                drop(finalize_guard.take());
                 if state
                     .starting
                     .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
@@ -1073,6 +1114,7 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
 
 pub(crate) fn mark_stop_unconfirmed(app: &AppHandle) {
     let state = app.state::<ApplicationState>();
+    state.stop_unconfirmed.store(true, Ordering::SeqCst);
     *lock(&state.origin) = None;
     lock(&state.preview_origins).clear();
     state.manually_stopped.store(false, Ordering::SeqCst);
@@ -1682,10 +1724,11 @@ mod tests {
         configured_updater_target_from_plugins, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
-        preview_origin_of, resolve_update_endpoints, update_check_notice,
-        update_check_notice_dialog, update_web_preview_origin, updates_disabled_value,
-        BootstrapState, ErrorKind, RuntimeFailure, UpdateCheckNotice, UpdateCheckResult,
-        BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, UPDATE_FEED_URLS,
+        preview_origin_of, resolve_update_endpoints, runtime_start_block_reason,
+        update_check_notice, update_check_notice_dialog, update_web_preview_origin,
+        updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure, UpdateCheckNotice,
+        UpdateCheckResult, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, STOP_UNCONFIRMED_START_ERROR,
+        UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
     use super::{
@@ -1701,6 +1744,18 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use url::Url;
+
+    #[test]
+    fn unconfirmed_stop_blocks_new_runtime_starts() {
+        assert_eq!(
+            runtime_start_block_reason(true, false),
+            Some(STOP_UNCONFIRMED_START_ERROR)
+        );
+        assert!(runtime_start_block_reason(false, true)
+            .expect("exit confirmation blocks starts")
+            .contains("exiting or installing an update"));
+        assert_eq!(runtime_start_block_reason(false, false), None);
+    }
 
     #[test]
     fn tray_initialization_panic_degrades_without_aborting_startup() {
