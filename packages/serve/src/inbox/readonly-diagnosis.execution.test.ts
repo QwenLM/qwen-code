@@ -337,7 +337,11 @@ async function setupExecution(
   dirs.push(f.base);
 
   Object.assign(f.rt.env, {
-    effectiveEnv: { HOME: f.base, QWEN_HOME: f.base },
+    effectiveEnv: {
+      HOME: f.base,
+      QWEN_HOME: f.base,
+      PATH: process.env['PATH'],
+    },
   });
   execFileSync('git', ['init'], { cwd: f.ws, stdio: 'pipe' });
   execFileSync(
@@ -435,6 +439,7 @@ async function setupExecution(
     createInboxCaseExecution({
       registry: reg,
       executor,
+      collectPrWatches: async () => new Map(),
       store: s,
       service: {
         current: () => ({

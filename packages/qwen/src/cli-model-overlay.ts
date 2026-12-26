@@ -4,10 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isRecord, providerHasModel } from './legacy-settings-keys.js';
 import {
   extractConfiguredModelName,
-  isRecord,
-  providerHasModel,
   stripJsonc,
 } from './legacy-settings-migration.js';
 
