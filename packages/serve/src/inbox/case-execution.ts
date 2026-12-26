@@ -136,6 +136,7 @@ export interface InboxExecutionDeps
       sessionId: string,
     ): string;
   };
+  readPreferences?: InboxCasePlanInput['readPreferences'];
   readActiveExperience?: (
     workspaceId: string,
   ) => readonly InboxExperienceEntry[];
@@ -493,6 +494,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
         learningEnabled,
+        readPreferences: result.actionable ? deps.readPreferences : undefined,
         experienceEntries,
         target:
           'sessionId' in selected
