@@ -48,17 +48,18 @@
   - 单引号 `'...'` 与双引号 `"..."` 字符串（正确处理 `\\`、转义引号与 `\<newline>` 续行；遇到未转义换行或 EOF 立即失败关闭）。
   - 模板字符串 `` `...${ ... }...` ``：通过显式上下文栈追踪任意层级的 `${...}` 嵌套表达式与 `{}` 花括号。模板文本原样保留，绝不剥离其中的 `//` 与 `/*`。
   - 正则字面量 `/.../[flags]` 与除法运算符 `/`、`/=` 消歧：基于前一个有效（非注释）token、属性访问追踪（如 `.` / `?.` 后的关键字 `obj.return / 2`）、圆括号头部追踪（`if`/`while`/`for`/`for await`/`with (...)` 与表达式括号 `(a + b) / 2`）以及 TypeScript 后置非空断言 `!`（`a! / 2`）与前置逻辑非 `!`（`!/re/`）区分。任何真正存在歧义的 `/`（紧跟在 `}`、`++`、`--`、`yield`、`await`、`of` 之后）直接**失败关闭**为 `ambiguous-slash`。
-  - JSX/TSX 模式（仅对 `.jsx` 与 `.tsx` 开启）：追踪开始标签（`<Tag ...>`、`<>`）、属性表达式、自闭合标签（`/>`）与匹配的结束标签（`</Tag>`、`</>`）。JSX 子节点文本以 `jsx_text` 原样输出，因此 `<div>// text</div>` 与 `<div>/* text */</div>` 绝不会被当作注释剥离。位于歧义语句边界的 JSX（如紧跟 `}` 或 `yield` 之后）、泛型 JSX 组件（`<List<Item> />`）、TS 泛型箭头函数（`<T,>(...)`）或标签不匹配/未闭合均**失败关闭**（`ambiguous-jsx`、`mismatched-jsx-tag`、`unterminated-jsx`）。
+  - JSX/TSX 模式（仅对 `.jsx` 与 `.tsx` 开启）：追踪开始标签（`<Tag ...>`、`<>`）、属性表达式、自闭合标签（`/>`）与匹配的结束标签（`</Tag>`、`</>`）。JSX 子节点文本以 `jsx_text` 原样输出，因此 `<div>// text</div>` 与 `<div>/* text */</div>` 绝不会被当作注释剥离。空 JSX 表达式（`<div>{}</div>`、`<div a={} />`、`<div a={/* note */} />`）、位于歧义语句边界的 JSX（如紧跟 `}` 或 `yield` 之后）、泛型 JSX 组件（`<List<Item> />`）、TS 泛型箭头函数（`<T,>(...)`）或标签不匹配/未闭合均**失败关闭**（`invalid-jsx`、`ambiguous-jsx`、`mismatched-jsx-tag`、`unterminated-jsx`）。
   - 位于文件第 0 字节的 Hashbang（`#!...`）原样保留。
 - **必须保留的指令与语义注释（`isDirectiveComment`）**：
   - 三斜线指令（`/// ...`）与法律声明横幅（`/*! ... */`）。
-  - TypeScript 编译器指令：`@ts-expect-error`、`@ts-ignore`、`@ts-nocheck`、`@ts-check`。
+  - TypeScript 编译器与产物发射指令：`@ts-expect-error`、`@ts-ignore`、`@ts-nocheck`、`@ts-check`、`@internal`（`stripInternal: true` 会影响生成的 `.d.ts` 声明）。
   - 测试与 JSX 编译指示：`@vitest-environment`、`@jest-environment`、`@jsx`、`@jsxFrag`、`@jsxImportSource`、`@jsxRuntime`。
   - Linter、格式化、覆盖率、打包器、SourceMap 与许可证指令：`eslint`、`/* global(s) */`、`/* exported */`、`oxlint`、`biome-ignore`、`prettier-ignore`、`istanbul`、`c8 ignore` / 开头为 `c8`、`v8 ignore` / 开头为 `v8`、`node:coverage`、`webpack*`、`@vite-ignore` / `vite-ignore`、`@__PURE__` / `#__PURE__`、`@__NO_SIDE_EFFECTS__` / `#__NO_SIDE_EFFECTS__`、`sourceMappingURL`、`sourceURL`、`@license`、`@preserve`、`SPDX-License-Identifier`、`Copyright `。
   - JSDoc 类型标注（`@type`、`@param`、`@returns`、`@return`、`@typedef`、`@template`、`@satisfies`、`@import`、`@augments`、`@extends`、`@implements`、`@enum`、`@callback`、`@overload`、`@this`、`@readonly`、`@override`、`@public`、`@private`、`@protected`、`@class`、`@constructor`）**仅在**纯 JavaScript 文件（`.js`、`.jsx`、`.mjs`、`.cjs`）中保留，因为 TypeScript `checkJs` 或 JS 工具链会读取它们；在 `.ts`、`.tsx`、`.mts`、`.cts` 中 TypeScript 直接使用 TS 语法而忽略 JSDoc 类型。
   - 保留的指令注释会作为 `directive_comment` token 输出（且不干扰 `/` 消歧的前驱语法状态），因此对任何指令注释的新增、删除、移动或修改都会使 `before !== after`。
-- **保留 ASI 换行边界的 Token 流比较（`isCommentOnlySourceDiff`）**：
-  - 每个输出 token 记录 `{ type, value, hasLineBreakBefore }`（第 `0` 个 token 的 `hasLineBreakBefore` 恒为 `false`，使文件顶部注释的增删可正常通过）。
+- **保留 ASI 换行边界与指令邻接关系的 Token 流比较（`isCommentOnlySourceDiff`）**：
+  - 每个输出 token 记录 `{ type, value, hasLineBreakBefore, directiveGapLines, directiveGapHadComment }`（第 `0` 个 token 的 `hasLineBreakBefore` 恒为 `false`，使文件顶部注释的增删可正常通过）。
+  - 当紧邻的前一个输出 token 为 `directive_comment` 时，同时记录并比对 `directiveGapLines`（指令之后的精确 `\r\n` / `\n` / `\r` / `\u2028` / `\u2029` 换行数）与 `directiveGapHadComment`（中间是否插入了被剥离的注释）。因此在行级指令（`// eslint-disable-next-line`、`// @ts-expect-error`、`// oxlint-disable-next-line`、`// prettier-ignore`、`/* c8 ignore next */`）与其目标语句之间插入空行或普通注释会失败关闭（`non-comment-diff`），而在指令**上方**修改普通注释仍可正常识别为纯注释改动。
   - 遵循 ECMA-262 §12.4，含任意行终止符（`\n`、`\r`、`\u2028`、`\u2029`）的被剥离多行块注释会将下一个 token 的 `hasLineBreakBefore` 置为 `true`，从而使 `return /*\n*/ x` 对比 `return x` 以及 `return\nx` 对比 `return x` 均判定为 `non-comment-diff`。
   - 按离散 token 比较天然杜绝 token 拼接误报（如 `a + +b` 对比 `a++ b`、`a/* c */b` 对比 `ab`）。
 
@@ -101,7 +102,7 @@ node .github/scripts/ci/comment-only-diff.mjs --base <ref> --head <ref> [--cwd <
 
 使用纯 Node 22 内置能力验证（`node --check` 与 `node --test .github/scripts/ci/comment-only-diff.test.mjs`）：
 
-- **18/18 项测试全部通过，0 失败**：
+- **20/20 项测试全部通过，0 失败**：
   - `.ts` 中的 JSDoc、`//` 与多行 `/* ... */` 注释改动
   - 夹杂真实代码改动时拒绝
   - 字符串字面量、转义引号/反斜杠及含 `//` 与 `/* */` 的多层嵌套模板字符串
@@ -109,9 +110,10 @@ node .github/scripts/ci/comment-only-diff.mjs --base <ref> --head <ref> [--cwd <
   - 歧义 `/` 失败关闭（`} /`、`a++ /`、`yield /`、`await /`、`of /`）
   - ASI 换行边界（`return\nx`、`return /*\n*/ x` 对比 `return /* note */ x`）与 token 分隔（`a + +b` 对比 `a++ b`、`a/* c */b` 对比 `ab`）
   - Hashbang `#!...` 保留
-  - 全部指令注释保留（`///`、`@ts-*`、`@vitest-environment`、`@jest-environment`、`@jsx*`、`eslint`、`global`、`oxlint`、`biome-ignore`、`prettier-ignore`、`istanbul`、`c8`、`v8`、`node:coverage`、`webpack*`、`@vite-ignore`、`@__PURE__`、`@__NO_SIDE_EFFECTS__`、`sourceMappingURL`、`sourceURL`、`@license`、`SPDX-License-Identifier`、`Copyright `、`/*!`）
+  - 全部指令注释保留（`///`、`@ts-*`、`@internal`、`@vitest-environment`、`@jest-environment`、`@jsx*`、`eslint`、`global`、`oxlint`、`biome-ignore`、`prettier-ignore`、`istanbul`、`c8`、`v8`、`node:coverage`、`webpack*`、`@vite-ignore`、`@__PURE__`、`@__NO_SIDE_EFFECTS__`、`sourceMappingURL`、`sourceURL`、`@license`、`SPDX-License-Identifier`、`Copyright `、`/*!`）
+  - 行级指令邻接保护（拒绝在指令与目标语句之间插入空行或普通注释，同时允许在指令上方修改普通注释）
   - JSDoc 类型标注在 `.js`/`.mjs`/`.cjs`/`.jsx` 中保留，在 `.ts`/`.tsx`/`.mts`/`.cts` 中剥离
-  - JSX/TSX 子节点文本（`<div>// text</div>`、`<div>/* text */</div>`）、JSX 注释 `{/* ... */}`、歧义 JSX 边界、泛型 JSX 标签与错配标签
+  - JSX/TSX 子节点文本（`<div>// text</div>`、`<div>/* text */</div>`）、JSX 注释 `{/* ... */}`、空 JSX 表达式（`<div>{}</div>`、`<div a={} />`）、歧义 JSX 边界、泛型 JSX 标签与错配标签
   - 未闭合字面量/注释与二进制 `\0` 失败关闭
   - 文件与 PR 级准入：空列表、截断（`>= 300`）、超 `maxFiles`、超 `maxBytes`、新增/删除/重命名代码文件、惰性文档共存、`TEST_READ_MARKDOWN`、`CI_META_READ_*`、配置文件/fixtures/scripts/`.github/`、缺失或抛错的 `readPair`
 

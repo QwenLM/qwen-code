@@ -263,6 +263,7 @@ describe('stripNonDirectiveComments and isCommentOnlySourceDiff', () => {
       '// @ts-nocheck',
       '// @ts-check',
       '/* @ts-expect-error block form */',
+      '/** @internal */',
       '// @vitest-environment jsdom',
       '/** @jest-environment node */',
       '/** @jsxImportSource react */',
@@ -307,6 +308,68 @@ describe('stripNonDirectiveComments and isCommentOnlySourceDiff', () => {
         `removing directive must return false: ${directive}`,
       );
     }
+  });
+
+  it('rejects inserting a comment or blank line after a line-targeted directive', () => {
+    const directives = [
+      '// eslint-disable-next-line no-console',
+      '// @ts-expect-error intentional mismatch',
+      '// oxlint-disable-next-line no-explicit-any',
+      '// prettier-ignore',
+      '/* c8 ignore next */',
+    ];
+
+    for (const dir of directives) {
+      const base = `${dir}\nconsole.log(1);\n`;
+      const withComment = `${dir}\n// note\nconsole.log(1);\n`;
+      const withBlankLine = `${dir}\n\nconsole.log(1);\n`;
+      const withSameLineComment = `${dir}\n/* note */ console.log(1);\n`;
+
+      assert.equal(
+        isCommentOnlySourceDiff(base, withComment, {
+          filename: 'packages/core/src/dir-gap.ts',
+        }).commentOnly,
+        false,
+        `inserting comment line after ${dir} must fail closed`,
+      );
+      assert.equal(
+        isCommentOnlySourceDiff(base, withBlankLine, {
+          filename: 'packages/core/src/dir-gap.ts',
+        }).commentOnly,
+        false,
+        `inserting blank line after ${dir} must fail closed`,
+      );
+      assert.equal(
+        isCommentOnlySourceDiff(base, withSameLineComment, {
+          filename: 'packages/core/src/dir-gap.ts',
+        }).commentOnly,
+        false,
+        `inserting inline comment between ${dir} and target must fail closed`,
+      );
+    }
+
+    // Editing a normal comment *above* a directive remains comment-only!
+    const aboveBefore =
+      'const a = 1;\n// old summary\n// eslint-disable-next-line no-console\nconsole.log(a);\n';
+    const aboveAfter =
+      'const a = 1;\n// updated summary\n// second line\n// eslint-disable-next-line no-console\nconsole.log(a);\n';
+    assert.equal(
+      isCommentOnlySourceDiff(aboveBefore, aboveAfter, {
+        filename: 'packages/core/src/dir-gap.ts',
+      }).commentOnly,
+      true,
+    );
+  });
+
+  it('preserves /** @internal */ (stripInternal affects emitted .d.ts)', () => {
+    const before = '/** @internal */\nexport const x = 1;\n';
+    const after = '/** public */\nexport const x = 1;\n';
+    assert.equal(
+      isCommentOnlySourceDiff(before, after, {
+        filename: 'packages/web-shell/client/api.ts',
+      }).commentOnly,
+      false,
+    );
   });
 
   it('preserves JSDoc type annotations in .js/.mjs/.cjs/.jsx but strips them in .ts/.tsx', () => {
@@ -439,6 +502,38 @@ describe('stripNonDirectiveComments and isCommentOnlySourceDiff', () => {
       stripNonDirectiveComments('export const x = <List<Item> />;', {
         filename: 'packages/web-shell/client/Generic.tsx',
       }).ok,
+      false,
+    );
+
+    // Removing a comment inside JSX `{/* note */}` leaving empty `{}` MUST
+    // fail closed (empty `{}` in JSX is a syntax/compile error!)
+    assert.equal(
+      isCommentOnlySourceDiff(
+        'export const C = () => <div>{/* note */}</div>;',
+        'export const C = () => <div>{}</div>;',
+        { filename: 'packages/web-shell/client/EmptyExpr.tsx' },
+      ).commentOnly,
+      false,
+    );
+    assert.equal(
+      isCommentOnlySourceDiff(
+        'export const C = () => <div>{// note\n}</div>;',
+        'export const C = () => <div>{\n}</div>;',
+        { filename: 'packages/web-shell/client/EmptyExpr.tsx' },
+      ).commentOnly,
+      false,
+    );
+    assert.equal(
+      stripNonDirectiveComments('export const C = () => <div a={} />;', {
+        filename: 'packages/web-shell/client/EmptyAttr.tsx',
+      }).ok,
+      false,
+    );
+    assert.equal(
+      stripNonDirectiveComments(
+        'export const C = () => <div a={/* note */} />;',
+        { filename: 'packages/web-shell/client/CommentOnlyAttr.tsx' },
+      ).ok,
       false,
     );
   });

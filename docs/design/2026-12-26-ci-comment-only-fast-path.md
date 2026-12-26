@@ -48,17 +48,18 @@ Implemented in `.github/scripts/ci/comment-only-diff.mjs` using only Node 22 bui
   - Single-quoted `'...'` and double-quoted `"..."` strings (handling `\\`, escaped quotes, and `\<newline>` continuations; failing closed on unescaped newlines or EOF).
   - Template literals `` `...${ ... }...` `` with an explicit context stack tracking arbitrarily nested `${...}` expressions and `{}` braces. Template text is emitted verbatim so `//` and `/*` inside templates are never stripped.
   - Regex literals `/.../[flags]` vs division `/` and `/=`: disambiguated using the previous significant (non-comment) token, property-access tracking (`.` / `?.` before keywords such as `obj.return / 2`), paren-header tracking (`if`/`while`/`for`/`for await`/`with (...)` vs expression parens `(a + b) / 2`), and postfix TypeScript non-null assertion `!` (`a! / 2`) vs prefix logical NOT (`!/re/`). Any genuinely ambiguous `/` (after `}`, `++`, `--`, `yield`, `await`, `of`) **fails closed** with `ambiguous-slash`.
-  - JSX/TSX mode (enabled only for `.jsx` and `.tsx`): tracks opening tags (`<Tag ...>`, `<>`), attribute expressions, self-closing tags (`/>`), and matching closing tags (`</Tag>`, `</>`). JSX children text is emitted verbatim as `jsx_text` so `<div>// text</div>` and `<div>/* text */</div>` are never stripped. Ambiguous statement-boundary JSX (e.g. after `}` or `yield`), generic JSX components (`<List<Item> />`), TS generic arrows (`<T,>(...)`), or mismatched/unclosed tags **fail closed** (`ambiguous-jsx`, `mismatched-jsx-tag`, `unterminated-jsx`).
+  - JSX/TSX mode (enabled only for `.jsx` and `.tsx`): tracks opening tags (`<Tag ...>`, `<>`), attribute expressions, self-closing tags (`/>`), and matching closing tags (`</Tag>`, `</>`). JSX children text is emitted verbatim as `jsx_text` so `<div>// text</div>` and `<div>/* text */</div>` are never stripped. Empty JSX expressions (`<div>{}</div>`, `<div a={} />`, `<div a={/* note */} />`), ambiguous statement-boundary JSX (e.g. after `}` or `yield`), generic JSX components (`<List<Item> />`), TS generic arrows (`<T,>(...)`), or mismatched/unclosed tags **fail closed** (`invalid-jsx`, `ambiguous-jsx`, `mismatched-jsx-tag`, `unterminated-jsx`).
   - Hashbang `#!...` at byte 0 is preserved verbatim.
 - **Preserved Directive / Semantic Comments (`isDirectiveComment`)**:
   - Triple-slash directives (`/// ...`) and legal banners (`/*! ... */`).
-  - TypeScript compiler directives: `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck`, `@ts-check`.
+  - TypeScript compiler & emit directives: `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck`, `@ts-check`, `@internal` (`stripInternal: true` affects emitted `.d.ts` files).
   - Test & JSX pragmas: `@vitest-environment`, `@jest-environment`, `@jsx`, `@jsxFrag`, `@jsxImportSource`, `@jsxRuntime`.
   - Linter, formatter, coverage, bundler, source-map, and license directives: `eslint`, `/* global(s) */`, `/* exported */`, `oxlint`, `biome-ignore`, `prettier-ignore`, `istanbul`, `c8 ignore` / leading `c8`, `v8 ignore` / leading `v8`, `node:coverage`, `webpack*`, `@vite-ignore` / `vite-ignore`, `@__PURE__` / `#__PURE__`, `@__NO_SIDE_EFFECTS__` / `#__NO_SIDE_EFFECTS__`, `sourceMappingURL`, `sourceURL`, `@license`, `@preserve`, `SPDX-License-Identifier`, `Copyright `.
   - JSDoc type annotations (`@type`, `@param`, `@returns`, `@return`, `@typedef`, `@template`, `@satisfies`, `@import`, `@augments`, `@extends`, `@implements`, `@enum`, `@callback`, `@overload`, `@this`, `@readonly`, `@override`, `@public`, `@private`, `@protected`, `@class`, `@constructor`) are preserved **only** in plain JavaScript extensions (`.js`, `.jsx`, `.mjs`, `.cjs`), where TypeScript `checkJs` or JS tooling may consume them; in `.ts`, `.tsx`, `.mts`, `.cts`, TypeScript uses TS syntax and ignores JSDoc types.
   - Preserved directive comments are emitted as `directive_comment` tokens (without mutating the grammar lookback used for `/` disambiguation), so adding, deleting, moving, or modifying any directive comment makes `before !== after`.
-- **Token-Stream Comparison with ASI Line-Break Preservation (`isCommentOnlySourceDiff`)**:
-  - Every emitted token records `{ type, value, hasLineBreakBefore }` (`hasLineBreakBefore` is always `false` on token index `0` so leading file-header comments can be added or removed cleanly).
+- **Token-Stream Comparison with ASI Line-Break & Directive-Adjacency Preservation (`isCommentOnlySourceDiff`)**:
+  - Every emitted token records `{ type, value, hasLineBreakBefore, directiveGapLines, directiveGapHadComment }` (`hasLineBreakBefore` is always `false` on token index `0` so leading file-header comments can be added or removed cleanly).
+  - Whenever the immediately preceding emitted token is a `directive_comment`, `directiveGapLines` (exact count of `\r\n` / `\n` / `\r` / `\u2028` / `\u2029` line breaks after the directive) and `directiveGapHadComment` (whether any stripped comment intervened) are recorded and compared. Inserting a blank line or normal comment between a line-targeted directive (`// eslint-disable-next-line`, `// @ts-expect-error`, `// oxlint-disable-next-line`, `// prettier-ignore`, `/* c8 ignore next */`) and its target statement therefore fails closed (`non-comment-diff`), while normal comment edits _above_ a directive still qualify as comment-only.
   - Per ECMA-262 §12.4, a stripped multi-line block comment containing any line terminator (`\n`, `\r`, `\u2028`, `\u2029`) sets `hasLineBreakBefore = true` on the next token, so `return /*\n*/ x` vs `return x` and `return\nx` vs `return x` both fail closed (`non-comment-diff`).
   - Comparing discrete tokens prevents token-merging false positives (`a + +b` vs `a++ b`, `a/* c */b` vs `ab`).
 
@@ -101,7 +102,7 @@ It runs `git diff --name-status -z <base> <head>`, reads each modified eligible 
 
 Verified with pure Node 22 built-ins (`node --check` and `node --test .github/scripts/ci/comment-only-diff.test.mjs`):
 
-- **18/18 tests passed, 0 failed**:
+- **20/20 tests passed, 0 failed**:
   - JSDoc, `//`, and multi-line `/* ... */` edits in `.ts`
   - Real code edits rejected
   - String literals, escaped quotes/backslashes, and nested template literals containing `//` & `/* */`
@@ -109,9 +110,10 @@ Verified with pure Node 22 built-ins (`node --check` and `node --test .github/sc
   - Ambiguous `/` fail-closed (`} /`, `a++ /`, `yield /`, `await /`, `of /`)
   - ASI newline boundaries (`return\nx`, `return /*\n*/ x` vs `return /* note */ x`) and token separation (`a + +b` vs `a++ b`, `a/* c */b` vs `ab`)
   - Hashbang `#!...` preservation
-  - All directive comments (`///`, `@ts-*`, `@vitest-environment`, `@jest-environment`, `@jsx*`, `eslint`, `global`, `oxlint`, `biome-ignore`, `prettier-ignore`, `istanbul`, `c8`, `v8`, `node:coverage`, `webpack*`, `@vite-ignore`, `@__PURE__`, `@__NO_SIDE_EFFECTS__`, `sourceMappingURL`, `sourceURL`, `@license`, `SPDX-License-Identifier`, `Copyright `, `/*!`)
+  - All directive comments (`///`, `@ts-*`, `@internal`, `@vitest-environment`, `@jest-environment`, `@jsx*`, `eslint`, `global`, `oxlint`, `biome-ignore`, `prettier-ignore`, `istanbul`, `c8`, `v8`, `node:coverage`, `webpack*`, `@vite-ignore`, `@__PURE__`, `@__NO_SIDE_EFFECTS__`, `sourceMappingURL`, `sourceURL`, `@license`, `SPDX-License-Identifier`, `Copyright `, `/*!`)
+  - Line-targeted directive adjacency (rejects inserting blank lines or comments between a directive and its target statement, while allowing comment edits above a directive)
   - JSDoc type tags preserved in `.js`/`.mjs`/`.cjs`/`.jsx`, stripped in `.ts`/`.tsx`/`.mts`/`.cts`
-  - JSX/TSX children text (`<div>// text</div>`, `<div>/* text */</div>`), JSX comments `{/* ... */}`, ambiguous JSX boundaries, generic JSX tags, and mismatched tags
+  - JSX/TSX children text (`<div>// text</div>`, `<div>/* text */</div>`), JSX comments `{/* ... */}`, empty JSX expressions (`<div>{}</div>`, `<div a={} />`), ambiguous JSX boundaries, generic JSX tags, and mismatched tags
   - Unterminated literals/comments and binary `\0` fail-closed
   - File/PR eligibility: empty, truncated (`>= 300`), `> maxFiles`, `> maxBytes`, added/removed/renamed code files, inert docs coexistence, `TEST_READ_MARKDOWN`, `CI_META_READ_*`, configs/fixtures/scripts/`.github/`, missing/throwing `readPair`
 

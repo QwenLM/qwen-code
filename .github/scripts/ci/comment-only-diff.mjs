@@ -92,6 +92,7 @@ const EXCLUDED_CODE_PATH_PATTERNS = [
 // linters, test runners, bundlers, formatters, or license scanners read them.
 const UNIVERSAL_DIRECTIVE_PATTERNS = [
   /@ts-(?:expect-error|ignore|nocheck|check)\b/,
+  /@internal\b/,
   /@(?:vitest|jest)-environment\b/,
   /@jsx(?:Frag|ImportSource|Runtime)?\b/,
   /\beslint\b/i,
@@ -264,7 +265,12 @@ const SINGLE_CHAR_PUNCTUATORS = new Set([
 
 const ID_START_RE = /^[$_\p{ID_Start}]/u;
 const ID_CONTINUE_RE = /^[$_\u200C\u200D\p{ID_Continue}]/u;
-const LINE_BREAK_RE = /[\n\r\u2028\u2029]/;
+const LINE_BREAK_GLOBAL_RE = /\r\n|[\n\r\u2028\u2029]/g;
+
+function countLineBreaks(text) {
+  const matches = text.match(LINE_BREAK_GLOBAL_RE);
+  return matches ? matches.length : 0;
+}
 
 function isLineTerminator(ch) {
   return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
@@ -426,6 +432,8 @@ export function stripNonDirectiveComments(source, options = {}) {
   const len = source.length;
   let i = 0;
   let sawLineBreak = false;
+  let lineBreakCount = 0;
+  let hadStrippedComment = false;
 
   // Grammar state for regex-vs-division and JSX opening-tag disambiguation.
   // Comments (both stripped and preserved directives) never mutate these.
@@ -448,14 +456,32 @@ export function stripNonDirectiveComments(source, options = {}) {
     return stack.length ? stack[stack.length - 1].kind : 'js';
   }
 
+  function markJsxExprContent(isComment) {
+    const top = stack[stack.length - 1];
+    if (!top) return;
+    if (top.kind === 'jsx-child-expr') {
+      top.hasContent = true;
+    } else if (top.kind === 'jsx-tag-expr' && !isComment) {
+      top.hasContent = true;
+    }
+  }
+
   function emit(type, value, affectsGrammar = true) {
+    const afterDirective =
+      tokens.length > 0 &&
+      tokens[tokens.length - 1].type === 'directive_comment';
     const token = {
       type,
       value,
       hasLineBreakBefore: tokens.length > 0 && sawLineBreak,
+      directiveGapLines: afterDirective ? lineBreakCount : 0,
+      directiveGapHadComment: afterDirective ? hadStrippedComment : false,
     };
+    markJsxExprContent(type === 'directive_comment');
     tokens.push(token);
     sawLineBreak = false;
+    lineBreakCount = 0;
+    hadStrippedComment = false;
 
     if (affectsGrammar) {
       const wasDot =
@@ -680,6 +706,9 @@ export function stripNonDirectiveComments(source, options = {}) {
       const raw = source.slice(start, i);
       if (isDirectiveComment(raw, { checkJsDocTypes })) {
         emit('directive_comment', raw, false);
+      } else {
+        hadStrippedComment = true;
+        markJsxExprContent(true);
       }
       return { ok: true };
     }
@@ -690,11 +719,20 @@ export function stripNonDirectiveComments(source, options = {}) {
       }
       const raw = source.slice(start, end + 2);
       i = end + 2;
-      const hasBreak = LINE_BREAK_RE.test(raw);
+      const breaks = countLineBreaks(raw);
       if (isDirectiveComment(raw, { checkJsDocTypes })) {
         emit('directive_comment', raw, false);
+        // Preserve ASI LineTerminator effect of a multi-line directive block
+        // comment without inflating post-directive gap line counts.
+        if (breaks > 0) sawLineBreak = true;
+      } else {
+        hadStrippedComment = true;
+        markJsxExprContent(true);
+        if (breaks > 0) {
+          sawLineBreak = true;
+          lineBreakCount += breaks;
+        }
       }
-      if (hasBreak) sawLineBreak = true;
       return { ok: true };
     }
     return null;
@@ -737,7 +775,7 @@ export function stripNonDirectiveComments(source, options = {}) {
       if (ch === '{') {
         emit('punct', '{', true);
         i += 1;
-        stack.push({ kind: 'jsx-child-expr' });
+        stack.push({ kind: 'jsx-child-expr', hasContent: false });
         continue;
       }
       if (ch === '}') {
@@ -797,7 +835,8 @@ export function stripNonDirectiveComments(source, options = {}) {
       const ch = source[i];
       if (isLineTerminator(ch)) {
         sawLineBreak = true;
-        i += 1;
+        lineBreakCount += 1;
+        i += ch === '\r' && source[i + 1] === '\n' ? 2 : 1;
         continue;
       }
       if (isHorizontalWhitespace(ch)) {
@@ -825,7 +864,7 @@ export function stripNonDirectiveComments(source, options = {}) {
       if (ch === '{') {
         emit('punct', '{', true);
         i += 1;
-        stack.push({ kind: 'jsx-tag-expr' });
+        stack.push({ kind: 'jsx-tag-expr', hasContent: false });
         continue;
       }
       if (ch === '"' || ch === "'") {
@@ -855,7 +894,8 @@ export function stripNonDirectiveComments(source, options = {}) {
 
     if (isLineTerminator(ch)) {
       sawLineBreak = true;
-      i += 1;
+      lineBreakCount += 1;
+      i += ch === '\r' && source[i + 1] === '\n' ? 2 : 1;
       continue;
     }
     if (isHorizontalWhitespace(ch)) {
@@ -961,6 +1001,9 @@ export function stripNonDirectiveComments(source, options = {}) {
         continue;
       }
       if (top?.kind === 'jsx-tag-expr' || top?.kind === 'jsx-child-expr') {
+        if (!top.hasContent) {
+          return { ok: false, reason: 'invalid-jsx' };
+        }
         stack.pop();
         emit('punct', '}', true);
         i += 1;
@@ -1197,7 +1240,9 @@ export function isCommentOnlySourceDiff(before, after, options = {}) {
     if (
       a[idx].type !== b[idx].type ||
       a[idx].value !== b[idx].value ||
-      a[idx].hasLineBreakBefore !== b[idx].hasLineBreakBefore
+      a[idx].hasLineBreakBefore !== b[idx].hasLineBreakBefore ||
+      a[idx].directiveGapLines !== b[idx].directiveGapLines ||
+      a[idx].directiveGapHadComment !== b[idx].directiveGapHadComment
     ) {
       return { commentOnly: false, reason: 'non-comment-diff' };
     }
@@ -1375,7 +1420,7 @@ async function runCli(argv) {
     }
   }
 
-  if (!base || !head) {
+  if (!base || !head || base.startsWith('-') || head.startsWith('-')) {
     process.stderr.write(
       'Usage: node comment-only-diff.mjs --base <ref> --head <ref> [--cwd <dir>]\n',
     );
@@ -1385,7 +1430,7 @@ async function runCli(argv) {
 
   const rawStatus = execFileSync(
     'git',
-    ['diff', '--name-status', '-z', base, head],
+    ['diff', '--name-status', '-z', base, head, '--'],
     { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
   );
   const entries = parseGitNameStatusZ(rawStatus);
