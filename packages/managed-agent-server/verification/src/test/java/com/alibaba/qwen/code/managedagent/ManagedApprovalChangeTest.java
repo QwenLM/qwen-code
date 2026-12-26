@@ -455,25 +455,144 @@ class ManagedApprovalChangeTest {
     }
 
     @Test
-    void keepsHookDefinitionsOutsidePublicPlanWhilePreservingApprovalChanges() throws Exception {
+    void supportsPublicPlanWithHooksMcpAndBothWhilePreservingLegacyMcpExclusion() throws Exception {
         when(harness.supportsPlanMode()).thenReturn(true);
-        var definition = define("hosted-workspace-files/1", "default");
-        Map<String, Object> content = json.readValue(definition.definitionJson(),
-                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
-        content.put("hook_catalog", Map.of("catalog_id", "review", "catalog_revision", 1,
-                "definition_digest", "a".repeat(64)));
-        var digest = new RequestDigests().digest(content);
-        definitions.update(tenant, "hook-definition", digest, definition.agentId(), digest.substring(7), json.writeValueAsString(content), 2);
-        session = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "hook-session",
-                definition.agentId(), null, null, null, List.of(), new WorkspaceSelection("ws", "."))).sessionId();
-        assertThat(service.queryWebShellSessionOptions(tenant, "actor", definition.agentId()).planModeSupported()).isFalse();
-        assertThat(service.getWebShellSession(tenant, "actor", session).planModeSupported()).isFalse();
-        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor", session,
-                "hook-plan", "default", 0, true)), "unsupported_feature");
-        assertThat(change("actor", "hook-permission", "auto-edit", 0).approvalRevision()).isEqualTo(1);
-        assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "hook-create-plan",
-                definition.agentId(), null, null, null, List.of(), new WorkspaceSelection("ws", "."), "default", true)),
-                "unsupported_feature");
+        var filesHooksDef = defineWithPolicy("hosted-workspace-files/1", "default", true, false);
+        var shellHooksDef = defineWithPolicy("hosted-workspace-shell/1", "default", true, false);
+        var shellMcpDef = defineWithPolicy("hosted-workspace-shell/1", "default", false, true);
+        var shellBothDef = defineWithPolicy("hosted-workspace-shell/1", "auto-edit", true, true);
+        var legacyMcpDef = defineWithPolicy("hosted-workspace-mcp/1", "default", false, true);
+
+        for (var def : List.of(filesHooksDef, shellHooksDef, shellMcpDef, shellBothDef)) {
+            assertThat(service.queryWebShellSessionOptions(tenant, "actor", def.agentId()).planModeSupported()).isTrue();
+            String createdId = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                    "plan-create-" + def.agentId(), def.agentId(), null, null, null,
+                    List.of(new ApiModels.InputBlock("input_text", "propose changes")),
+                    new WorkspaceSelection("ws", "."), null, true)).sessionId();
+            var createdSummary = service.getWebShellSession(tenant, "actor", createdId);
+            assertThat(createdSummary.planMode()).isTrue();
+            assertThat(createdSummary.planModeSupported()).isTrue();
+            var approval = service.queryWebShellSessionApproval(tenant, "actor", createdId);
+            assertThat(approval.planMode()).isTrue();
+            assertThat(approval.planModeSupported()).isTrue();
+        }
+
+        // Session-settings MCP on built-in shell/1 also stays Plan-capable.
+        String mcpSettingsSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "mcp-settings-plan", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."))).sessionId();
+        var settingsBody = new java.util.LinkedHashMap<String, Object>();
+        settingsBody.put("kind", "hosted-mcp-settings");
+        settingsBody.put("schemaVersion", 1);
+        settingsBody.put("operationId", UUID.randomUUID().toString());
+        settingsBody.put("revision", 1);
+        settingsBody.put("previousRecordRef", null);
+        settingsBody.put("command", Map.of("operationId", UUID.randomUUID().toString(),
+                "actorKey", "a".repeat(64), "action", "add", "serverId", "docs",
+                "expectedRevision", 0,
+                "server", Map.of("serverId", "docs", "serverRevision", 1,
+                        "definitionDigest", "b".repeat(64))));
+        settingsBody.put("servers", List.of(Map.of("serverId", "docs", "serverRevision", 1,
+                "definitionDigest", "b".repeat(64), "state", "enabled")));
+        byte[] settingsBytes = json.writeValueAsBytes(settingsBody);
+        String resId = "mcp-settings-res-" + UUID.randomUUID();
+        jdbc.update("INSERT INTO ma_resource (tenant_id,workspace_id,session_id,resource_id,kind,schema_version,"
+                + "byte_length,sha256,storage_kind,inline_bytes,state,gmt_create)"
+                + " VALUES (?,'ws',?,?,'managed-config_install',1,?,?,'MYSQL_INLINE',?,'REFERENCED',1)",
+                tenant, mcpSettingsSession, resId, settingsBytes.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(settingsBytes), settingsBytes);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,domain,record_id,revision,"
+                + "record_resource_id,gmt_create,settled_at,record_kind,state)"
+                + " VALUES (?,'ws',?,'config_install','hosted-mcp-settings',1,?,1,1,'DOMAIN','active')",
+                tenant, mcpSettingsSession, resId);
+        assertThat(service.getWebShellSession(tenant, "actor", mcpSettingsSession).planModeSupported()).isTrue();
+        var toggled = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                mcpSettingsSession, "mcp-settings-plan-on", "default", 0, true));
+        assertThat(toggled.planMode()).isTrue();
+        assertThat(toggled.approvalRevision()).isEqualTo(1L);
+
+        // Idle READY Hook/MCP runtime owners must not block toggling Plan mode, while
+        // in-flight RELEASING or ordinary Turn runtimes still refuse.
+        for (String ownerId : List.of("mcp-" + "1".repeat(64), "extensions-components-" + "2".repeat(64),
+                "hooks-activation-" + "3".repeat(64))) {
+            jdbc.update("DELETE FROM ma_runtime_session WHERE tenant_id=? AND harness_session_id=?",
+                    tenant, mcpSettingsSession);
+            jdbc.update("INSERT INTO ma_runtime_session (scope_id,runtime_session_id,tenant_id,workspace_id,"
+                    + "workspace_generation,canonical_cwd,capability_digest,isolation_class,harness_session_id,"
+                    + "turn_kind,binding_id,runtime_generation,session_state,record_version,last_active_at)"
+                    + " VALUES (?,?,?,'ws','1','.','cap','standard',?,'shell','binding-1',1,'READY',1,0)",
+                    ("scope-" + ownerId.substring(0, 16)).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    ownerId, tenant, mcpSettingsSession);
+            long rev = service.queryWebShellSessionApproval(tenant, "actor", mcpSettingsSession).approvalRevision();
+            boolean nextPlan = !service.getWebShellSession(tenant, "actor", mcpSettingsSession).planMode();
+            var changed = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                    mcpSettingsSession, "owner-" + ownerId, "default", rev, nextPlan));
+            assertThat(changed.planMode()).isEqualTo(nextPlan);
+        }
+        long currentRev = service.queryWebShellSessionApproval(tenant, "actor", mcpSettingsSession).approvalRevision();
+        jdbc.update("UPDATE ma_runtime_session SET session_state='RELEASING' WHERE tenant_id=? AND harness_session_id=?",
+                tenant, mcpSettingsSession);
+        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                mcpSettingsSession, "releasing-owner", "default", currentRev, true)), "session_context_busy");
+        jdbc.update("UPDATE ma_runtime_session SET runtime_session_id='rt-ordinary-turn', session_state='READY'"
+                + " WHERE tenant_id=? AND harness_session_id=?", tenant, mcpSettingsSession);
+        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                mcpSettingsSession, "ordinary-turn-owner", "default", currentRev, true)), "session_context_busy");
+        jdbc.update("DELETE FROM ma_runtime_session WHERE tenant_id=? AND harness_session_id=?",
+                tenant, mcpSettingsSession);
+
+        // Cleanly idle-suspended (SEALED) Session with a parked READY mcp-* owner allows toggling Plan,
+        // while an unreleased hooks-activation-* row on a SEALED head stays refused.
+        session = mcpSettingsSession;
+        sealCleanIdleSuspension("mcp-seal-writer-token-0123456789012", true);
+        jdbc.update("INSERT INTO ma_runtime_session (scope_id,runtime_session_id,tenant_id,workspace_id,"
+                + "workspace_generation,canonical_cwd,capability_digest,isolation_class,harness_session_id,"
+                + "turn_kind,binding_id,runtime_generation,session_state,record_version,last_active_at)"
+                + " VALUES (?,?,?,'ws','1','.','cap','standard',?,'shell','binding-1',1,'READY',1,0)",
+                ("scope-sealed-mcp").getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "mcp-" + "4".repeat(64), tenant, mcpSettingsSession);
+        var sealedPlan = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                mcpSettingsSession, "sealed-mcp-plan", "default", currentRev, true));
+        assertThat(sealedPlan.planMode()).isTrue();
+        jdbc.update("UPDATE ma_runtime_session SET runtime_session_id=? WHERE tenant_id=? AND harness_session_id=?",
+                "hooks-activation-" + "5".repeat(64), tenant, mcpSettingsSession);
+        assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                mcpSettingsSession, "sealed-activation-hook", "default", sealedPlan.approvalRevision(), false)),
+                "session_context_busy");
+
+        // Legacy hosted-workspace-mcp/1 remains outside approval selection and Plan mode.
+        assertThat(service.queryWebShellSessionOptions(tenant, "actor", legacyMcpDef.agentId()).planModeSupported())
+                .isFalse();
+        assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "legacy-mcp-plan", legacyMcpDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), "default", true)), "unsupported_feature");
+        String legacyMcpSession = transaction().execute(status -> service.createWorkspaceSession(tenant, "actor",
+                "legacy-mcp-session", legacyMcpDef.agentId(), null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."))).sessionId();
+        assertThat(service.getWebShellSession(tenant, "actor", legacyMcpSession).planModeSupported()).isFalse();
+        var legacyApproval = service.queryWebShellSessionApproval(tenant, "actor", legacyMcpSession);
+        assertThat(legacyApproval.planModeSupported()).isFalse();
+    }
+
+    private JdbcManagedAgentDefinitionStore.DefinitionRevision defineWithPolicy(
+            String profile, String mode, boolean hooks, boolean mcp) throws Exception {
+        String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
+        var content = new java.util.LinkedHashMap<String, Object>();
+        content.put("model", Map.of());
+        content.put("instructions", "Review the project");
+        content.put("tools", List.of(Map.of("type", "hosted_profile", "profile", profile)));
+        content.put("permission_policy", Map.of("approval_mode", mode));
+        if (hooks) {
+            content.put("hook_catalog", Map.of("catalog_id", "review", "catalog_revision", 1,
+                    "definition_digest", "a".repeat(64)));
+        }
+        if (mcp) {
+            content.put("mcp_servers", List.of(Map.of("server_id", "docs", "server_revision", 1,
+                    "definition_digest", "b".repeat(64))));
+        }
+        String body = json.writeValueAsString(content);
+        String digest = new RequestDigests().digest(content);
+        return definitions.create(tenant, "definition-" + agent, digest, agent, digest.substring(7), body, 1).revision();
     }
 
     @Test

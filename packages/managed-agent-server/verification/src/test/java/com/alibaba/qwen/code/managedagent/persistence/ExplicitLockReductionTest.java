@@ -181,10 +181,15 @@ class ExplicitLockReductionTest {
 
         jdbc.update("UPDATE ma_session SET is_plan_enabled = 1, selected_approval_mode = 'default',"
                 + " approval_revision = 1 WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        transactions.executeWithoutResult(
+                status -> store.requireMcpSettingsCommit(TENANT, WORKSPACE, session));
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                + " status, gmt_create, gmt_modified) VALUES (?, ?, 'turn-1', 'prompt-1', '[]', 'digest',"
+                + " 'RUNNING', 1, 1)", TENANT, session);
         assertThatThrownBy(() -> transactions.executeWithoutResult(
                 status -> store.requireMcpSettingsCommit(TENANT, WORKSPACE, session)))
                 .isInstanceOf(ManagedAgentException.class)
-                .hasMessageContaining("Plan mode");
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode()).isEqualTo("turn_active"));
     }
 
     @Test

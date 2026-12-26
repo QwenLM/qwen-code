@@ -677,9 +677,79 @@ class ManagedActionStoreTest {
                 Boolean.class, TENANT, SESSION)).isTrue();
     }
 
-    private ObjectNode planExitOptions() {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "turn",
+            "mcp-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "extensions-components-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "hooks-activation-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    })
+    void planExitApprovesAndRestoresExecutionModeAcrossRuntimeOwners(String runtimeOwnerId) {
+        jdbc.update("UPDATE ma_session SET approval_mode='default', selected_approval_mode='auto-edit',"
+                + " approval_revision=2, is_plan_enabled=TRUE WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,"
+                        + "status,approval_mode,approval_revision,is_plan_enabled,gmt_create,gmt_modified)"
+                        + " VALUES (?,?,'turn','turn','[]','digest','RUNNING','auto-edit',2,TRUE,0,0)",
+                TENANT, SESSION);
+        ObjectNode options = planExitOptions(runtimeOwnerId);
+        project("requested", null, 1, options);
+        project("decided", response("allow"), 2, options);
+        assertThat(jdbc.queryForObject("SELECT is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Boolean.class, TENANT, SESSION)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT selected_approval_mode FROM ma_session WHERE tenant_id=? AND session_id=?",
+                String.class, TENANT, SESSION)).isEqualTo("auto-edit");
+        assertThat(jdbc.queryForObject("SELECT approval_revision FROM ma_session WHERE tenant_id=? AND session_id=?",
+                Long.class, TENANT, SESSION)).isEqualTo(3L);
+    }
+
+    @Test
+    void activationHookOwnerRemainsRejectedForNonPlanExitContinuations() {
+        String runtimeOwnerId = "hooks-activation-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         ObjectNode input = JSON.createObjectNode().put("harnessSessionId", SESSION)
-                .put("runtimeSessionId", "turn").put("payloadJson", "{\"toolName\":\"exit_plan_mode\",\"input\":{\"plan\":\"Read then edit\"}}");
+                .put("runtimeSessionId", runtimeOwnerId)
+                .put("payloadJson", "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"a.txt\",\"content\":\"x\"}}");
+        ObjectNode inputRef = storeBody("write-input", "managed-tool-input", input);
+        ObjectNode definitionRef = storeBody("definition", "managed-definition", JSON.createObjectNode());
+        ObjectNode continuation = JSON.createObjectNode().put("v", 1).put("promptId", "turn")
+                .put("batchId", "batch").put("model", "model").put("round", 0)
+                .put("stage", "approval").put("approvalOrdinal", 0).put("actionId", ACTION);
+        continuation.putObject("sessionKey").put("tenantId", TENANT).put("workspaceId", "workspace").put("sessionId", SESSION);
+        continuation.putObject("sourceActivation").put("activationId", "activation").put("epoch", 1);
+        continuation.putObject("runtime").put("runtimeSessionId", runtimeOwnerId).put("bindingId", "binding")
+                .put("generation", "1").put("workspaceGeneration", "1");
+        continuation.set("definitionRef", definitionRef);
+        continuation.set("rootSnapshotRef", storeBody("snapshot", "managed-checkpoint", JSON.createObjectNode()));
+        continuation.set("assistantRef", storeBody("assistant", "managed-message", JSON.createObjectNode()));
+        ObjectNode call = continuation.putArray("calls").addObject().put("runtimeCallId", "runtime-call")
+                .put("requestDigest", "digest").put("argsDigest", "digest")
+                .put("prepareKey", runtimeOwnerId + ":runtime-call")
+                .put("partIndex", 0).put("actionId", ACTION);
+        call.putObject("prepareReference").put("sessionId", runtimeOwnerId).put("promptId", "turn")
+                .put("callId", "runtime-call").put("argsDigest", "digest");
+        call.putNull("refusal");
+        call.putObject("call").put("name", "write_file").put("callId", "call");
+        call.set("inputRef", inputRef);
+        call.set("definitionRef", definitionRef);
+        ObjectNode options = JSON.createObjectNode().put("v", 3).put("requestId", ACTION).put("turnId", "turn")
+                .put("functionCallId", "call").put("toolName", "write_file").put("policyRevision", "hosted-tool-approval/1")
+                .put("inputRevision", 1).put("createdAt", 1).put("expiresAt", 1000);
+        options.putArray("options").addObject().put("id", "allow").put("label", "Allow");
+        options.withArray("options").addObject().put("id", "deny").put("label", "Deny");
+        options.set("inputRef", inputRef);
+        options.set("continuationRef", storeBody("write-continuation", "hosted-approval-continuation", continuation));
+        assertThatThrownBy(() -> project("requested", null, 1, options))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("Native Runtime owner conflicts.");
+    }
+
+    private ObjectNode planExitOptions() {
+        return planExitOptions("turn");
+    }
+
+    private ObjectNode planExitOptions(String runtimeOwnerId) {
+        ObjectNode input = JSON.createObjectNode().put("harnessSessionId", SESSION)
+                .put("runtimeSessionId", runtimeOwnerId)
+                .put("payloadJson", "{\"toolName\":\"exit_plan_mode\",\"input\":{\"plan\":\"Read then edit\"}}");
         ObjectNode inputRef = storeBody("plan-input", "managed-tool-input", input);
         ObjectNode definitionRef = storeBody("definition", "managed-definition", JSON.createObjectNode());
         ObjectNode continuation = JSON.createObjectNode().put("v", 1).put("promptId", "turn")
@@ -687,14 +757,17 @@ class ManagedActionStoreTest {
                 .put("stage", "approval").put("approvalOrdinal", 0).put("actionId", ACTION);
         continuation.putObject("sessionKey").put("tenantId", TENANT).put("workspaceId", "workspace").put("sessionId", SESSION);
         continuation.putObject("sourceActivation").put("activationId", "activation").put("epoch", 1);
-        continuation.putObject("runtime").put("runtimeSessionId", "turn").put("bindingId", "binding")
+        continuation.putObject("runtime").put("runtimeSessionId", runtimeOwnerId).put("bindingId", "binding")
                 .put("generation", "1").put("workspaceGeneration", "1");
         continuation.set("definitionRef", definitionRef);
         continuation.set("rootSnapshotRef", storeBody("snapshot", "managed-checkpoint", JSON.createObjectNode()));
         continuation.set("assistantRef", storeBody("assistant", "managed-message", JSON.createObjectNode()));
         ObjectNode call = continuation.putArray("calls").addObject().put("runtimeCallId", "runtime-call")
-                .put("requestDigest", "digest").put("argsDigest", "digest").put("prepareKey", "prepare")
-                .put("prepareReference", "reference").put("partIndex", 0).put("actionId", ACTION);
+                .put("requestDigest", "digest").put("argsDigest", "digest")
+                .put("prepareKey", runtimeOwnerId + ":runtime-call")
+                .put("partIndex", 0).put("actionId", ACTION);
+        call.putObject("prepareReference").put("sessionId", runtimeOwnerId).put("promptId", "turn")
+                .put("callId", "runtime-call").put("argsDigest", "digest");
         call.putNull("refusal");
         call.putObject("call").put("name", "exit_plan_mode").put("callId", "call");
         call.set("inputRef", inputRef);

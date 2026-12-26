@@ -1631,9 +1631,7 @@ export function registerHostedPromptRoute({
           'hosted-workspace-shell/3',
           'hosted-workspace-shell/4',
         ].includes(session.toolProfile ?? '') ||
-          (session.childDepth ?? 0) !== 0 ||
-          session.mcp ||
-          session.hooks)
+          (session.childDepth ?? 0) !== 0)
       )
         throw new Error('Public Plan mode is unavailable for this Session.');
     } catch {

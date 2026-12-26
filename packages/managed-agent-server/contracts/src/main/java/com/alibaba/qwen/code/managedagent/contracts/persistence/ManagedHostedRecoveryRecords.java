@@ -362,6 +362,7 @@ public final class ManagedHostedRecoveryRecords {
             JsonNode runtime = body.get("runtime");
             boolean memoryOnly = runtime != null && runtime.isNull();
             boolean durableOwner = false;
+            boolean activationHookPlanExit = false;
             String owner = null;
             if (memoryOnly) {
                 require(!body.has("commandStep") && !body.has("publicChildModel") && !hooksPlan,
@@ -381,10 +382,14 @@ public final class ManagedHostedRecoveryRecords {
                 if (body.has("commandStep")) {
                     require(!hooksPlan, "Command continuation cannot carry native Hook results.");
                 } else {
+                    boolean singlePlanExit = calls.size() == 1
+                            && "exit_plan_mode".equals(calls.get(0).path("call").path("name").asText());
                     boolean turnOwner = !hooksPlan && runtimeSessionId(body.get("promptId").asText()).equals(owner);
                     // The Harness verifies the exact reattached owner before replay.
                     durableOwner = !turnOwner && !providerPinned && owner.matches("(?:mcp|extensions-components)-[a-f0-9]{64}");
-                    require(turnOwner || durableOwner, "Native Runtime owner conflicts.");
+                    activationHookPlanExit = !turnOwner && !durableOwner && !providerPinned && singlePlanExit
+                            && owner.matches("hooks-activation-[a-f0-9]{64}");
+                    require(turnOwner || durableOwner || activationHookPlanExit, "Native Runtime owner conflicts.");
                 }
                 ManagedExtensionRecords.id(runtime.get("bindingId"), "bindingId");
                 generation(runtime.get("generation"));
@@ -408,7 +413,7 @@ public final class ManagedHostedRecoveryRecords {
                     callFields.add("hookResults");
                     validateHookResults(call.get("hookResults"));
                 }
-                if (durableOwner) {
+                if (durableOwner || activationHookPlanExit) {
                     JsonNode reference = call.path("prepareReference");
                     String callId = ManagedExtensionRecords.id(call.get("runtimeCallId"), "runtimeCallId");
                     require(owner.equals(reference.path("sessionId").asText())

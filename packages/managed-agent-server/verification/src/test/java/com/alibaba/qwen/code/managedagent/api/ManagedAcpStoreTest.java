@@ -574,6 +574,24 @@ class ManagedAcpStoreTest {
     }
 
     @Test
+    void modeConfigOptionsAdvertisePlanExactlyWhenPlanModeIsSupported() {
+        var supported = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+                "default", 1L, List.of("default", "auto-edit", "yolo"),
+                true, true, true, true, false, null);
+        var unsupported = new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval(
+                "default", 0L, List.of("default", "auto-edit", "yolo"),
+                true, false, false, true, false, null);
+
+        var supportedOptions = ManagedAcpFrames.configOptions(supported, null);
+        assertThat(supportedOptions.get(0).path("currentValue").asText()).isEqualTo("plan");
+        assertThat(supportedOptions.get(0).path("options").findValuesAsText("value")).contains("plan");
+
+        var unsupportedOptions = ManagedAcpFrames.configOptions(unsupported, null);
+        assertThat(unsupportedOptions.get(0).path("currentValue").asText()).isEqualTo("default");
+        assertThat(unsupportedOptions.get(0).path("options").findValuesAsText("value")).doesNotContain("plan");
+    }
+
+    @Test
     void touchControlRequestRenewsGmtModifiedWhilePendingAndFailsOnceSettled() {
         String id = store.createConnection(tenant, false);
         String hash = ManagedAcpStore.hash(id);

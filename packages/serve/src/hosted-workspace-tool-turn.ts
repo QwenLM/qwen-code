@@ -2212,9 +2212,7 @@ export class HostedWorkspaceToolTurn {
     this.planning = this.publicPlanMode;
     if (
       this.publicPlanMode &&
-      (this.hooks ||
-        this.mcp ||
-        this.memberPlanMode ||
+      (this.memberPlanMode ||
         this.childDepth !== 0 ||
         ![
           'hosted-workspace-files/1',
@@ -3636,14 +3634,15 @@ export class HostedWorkspaceToolTurn {
           (this.memory !== undefined && isHostedMemoryTool(call.name)) ||
           HOSTED_TEAM_TOOL_NAMES.includes(call.name) ||
           (call.name === 'exit_plan_mode' &&
-            this.commands?.command(
-              sessionCommandId({
-                senderSessionId:
-                  this.session.authority.sessionHeader.sessionKey.sessionId,
-                promptKey: hostedPromptKey(this.promptId),
-                callId: call.callId,
-              }),
-            )?.kind === 'plan_submit') ||
+            (this.publicPlanMode ||
+              this.commands?.command(
+                sessionCommandId({
+                  senderSessionId:
+                    this.session.authority.sessionHeader.sessionKey.sessionId,
+                  promptKey: hostedPromptKey(this.promptId),
+                  callId: call.callId,
+                }),
+              )?.kind === 'plan_submit')) ||
           (call.name === 'team_plan_approval' &&
             teamPlanAdmissionsEnabled())) &&
           physicalToolStatus(response) === 'success');
@@ -3665,7 +3664,7 @@ export class HostedWorkspaceToolTurn {
           earlierToolInput: earlier.args,
           toolUseId: call.callId,
           promptId: this.promptId,
-          permissionMode: this.approval?.settings.mode ?? 'yolo',
+          permissionMode: this.hookPermissionMode(),
           failed,
           errorText: String(
             response?.['error'] ??
@@ -3735,7 +3734,7 @@ export class HostedWorkspaceToolTurn {
           tool_response: response,
         };
       }),
-      permission_mode: this.approval?.settings.mode ?? 'yolo',
+      permission_mode: this.hookPermissionMode(),
       prompt_id: this.promptId,
     });
     const batchOccurrence = `${this.promptId}:${calls.map((call) => call.callId).join(':')}`;
@@ -3779,12 +3778,16 @@ export class HostedWorkspaceToolTurn {
     return [...responses, ...contextParts];
   }
 
+  private hookPermissionMode(): string {
+    return this.planning ? 'plan' : (this.approval?.settings.mode ?? 'yolo');
+  }
+
   private preToolUseFields(call: ToolCallRequestInfo): Record<string, unknown> {
     return {
       tool_name: call.name,
       tool_input: call.args,
       tool_use_id: call.callId,
-      permission_mode: this.approval?.settings.mode ?? 'yolo',
+      permission_mode: this.hookPermissionMode(),
       prompt_id: this.promptId,
     };
   }
@@ -3833,7 +3836,8 @@ export class HostedWorkspaceToolTurn {
       args:
         permissionRequestDecision(
           permission.output,
-          call.name === 'ask_user_question',
+          call.name === 'ask_user_question' ||
+            (this.publicPlanMode && call.name === 'exit_plan_mode'),
         ).input ?? decided.args,
     };
   }
@@ -3925,7 +3929,10 @@ export class HostedWorkspaceToolTurn {
         occurrence,
       );
       if (
-        permissionRequestDecision(permission?.output, request.question).allowed
+        permissionRequestDecision(
+          permission?.output,
+          request.question || request.planExit,
+        ).allowed
       )
         this.hookAllowed.add(request.call.callId);
     }
@@ -3942,7 +3949,7 @@ export class HostedWorkspaceToolTurn {
       if (this.approval) await this.readApprovalSettings();
       return {
         ...fields,
-        permission_mode: this.approval?.settings.mode ?? 'yolo',
+        permission_mode: this.hookPermissionMode(),
       };
     }
     const matched =
@@ -4437,7 +4444,7 @@ export class HostedWorkspaceToolTurn {
         mcp: this.mcp?.broker.runtimeSessionId,
         hooks: this.hooks?.broker.runtimeSessionId,
       });
-      if (owner) return owner;
+      if (owner && !singlePlanExit) return owner;
     }
     // A memory plan names no Runtime session, so it cannot name the Hook
     // owner its calls ran on.
@@ -10207,8 +10214,10 @@ export class HostedWorkspaceToolTurn {
       )
         continue;
       const policy = await this.permissionDecision(request);
+      const humanOnlyPrompt =
+        request.question || (request.planExit && this.planning);
       if (
-        request.question
+        humanOnlyPrompt
           ? policy === 'deny'
           : policy !== 'default' ||
             !hostedApprovalAsks(
@@ -10228,7 +10237,7 @@ export class HostedWorkspaceToolTurn {
         undefined,
         HOSTED_TOOL_INPUT_ORDER,
       );
-      const decision = permissionRequestDecision(output, request.question);
+      const decision = permissionRequestDecision(output, humanOnlyPrompt);
       const unicodeError =
         hostedShellInputError(request.call.name, decision.input) ??
         hostedShellHookInputError(request.call.name, output);
@@ -10450,7 +10459,7 @@ export class HostedWorkspaceToolTurn {
             toolInput: input,
             toolUseId: id,
             promptId: this.promptId,
-            permissionMode: this.approval?.settings.mode ?? 'yolo',
+            permissionMode: this.hookPermissionMode(),
             failed,
             errorText: String(
               result['error'] ?? 'Command preprocessing failed',
@@ -10881,8 +10890,14 @@ export class HostedWorkspaceToolTurn {
     }
     // Every durable wait registers; one that can never park carries the
     // reason, so a suspension attempt counts why the Session stays resident.
+    const ownerRefusal = hostedNativeOwnerRefusal({
+      mcp: this.mcp?.broker.runtimeSessionId,
+      hooks: this.hooks?.broker.runtimeSessionId,
+    });
     const refusal =
-      typeof captured === 'string' ? captured : this.nativeBatch?.uncaptured;
+      typeof captured === 'string'
+        ? captured
+        : (this.nativeBatch?.uncaptured ?? ownerRefusal);
     const parkRegistration = {
       promptId: this.promptId,
       options,
