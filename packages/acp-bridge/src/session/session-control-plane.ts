@@ -144,7 +144,10 @@ import {
   type EventBus,
   type LiveReplayMode,
 } from '../eventBus.js';
-import { MID_TURN_MESSAGES_REORDERED_EVENT } from '../daemonEventTypes.js';
+import {
+  MID_TURN_MESSAGES_REORDERED_EVENT,
+  SWARM_UPDATED_EVENT,
+} from '../daemonEventTypes.js';
 import { clearSessionRetryStatus } from '../utils/retry-status.js';
 import {
   JOURNAL_GROWTH_HARD_CAP_BYTES,
@@ -178,6 +181,7 @@ import {
   type BridgeModRowAnswer,
   type ServeSessionAgentsStatus,
   type ServeSessionTeamStatus,
+  type ServeSessionSwarmStatus,
   type ServeSessionAgentTrace,
   type ServeSessionStatsStatus,
   type ServeSessionContextStatus,
@@ -1806,6 +1810,7 @@ const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
   'artifact_changed',
   'sub_session_task_changed',
   'source_changed',
+  SWARM_UPDATED_EVENT,
   'settings_changed',
   'extensions_changed',
   'mcp_server_changed',
@@ -15345,6 +15350,29 @@ export function createSessionControlPlane(
                 : {}),
               ...(opts.createdAt !== undefined
                 ? { createdAt: opts.createdAt }
+                : {}),
+            }
+          : undefined,
+      );
+    },
+
+    async getSessionSwarmStatus(sessionId, opts) {
+      return requestSessionStatus<ServeSessionSwarmStatus>(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionSwarm,
+        opts &&
+          (opts.swarmId !== undefined ||
+            opts.sinceSeq !== undefined ||
+            opts.etag !== undefined ||
+            opts.rosterKey !== undefined)
+          ? {
+              ...(opts.swarmId !== undefined ? { swarmId: opts.swarmId } : {}),
+              ...(opts.sinceSeq !== undefined
+                ? { sinceSeq: opts.sinceSeq }
+                : {}),
+              ...(opts.etag !== undefined ? { etag: opts.etag } : {}),
+              ...(opts.rosterKey !== undefined
+                ? { rosterKey: opts.rosterKey }
                 : {}),
             }
           : undefined,

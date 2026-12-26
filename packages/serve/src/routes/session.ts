@@ -45,6 +45,7 @@ import {
   handleGetSessionGoalStages,
 } from './session-goal-stages.js';
 import { handleGetSessionTeam } from './session-team.js';
+import { handleGetSessionSwarm } from './session-swarm.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -6632,6 +6633,11 @@ export function registerSessionRoutes(
   app.get(
     '/session/:id/team',
     withOwnerReadSession('GET /session/:id/team', handleGetSessionTeam),
+  );
+
+  app.get(
+    '/session/:id/swarm',
+    withOwnerReadSession('GET /session/:id/swarm', handleGetSessionSwarm),
   );
 
   app.post(

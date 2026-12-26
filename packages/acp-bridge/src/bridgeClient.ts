@@ -48,7 +48,10 @@ import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
 // so a rename can't silently break the protocol.
-import { MID_TURN_MESSAGE_INJECTED_EVENT } from './daemonEventTypes.js';
+import {
+  MID_TURN_MESSAGE_INJECTED_EVENT,
+  SWARM_UPDATED_EVENT,
+} from './daemonEventTypes.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -3323,6 +3326,33 @@ export class BridgeClient implements Client {
       entry.events.publish({
         type: 'source_changed',
         data: { sessionId, revision },
+      });
+      return;
+    }
+    if (method === CHILD_NOTIFICATIONS.swarmUpdated) {
+      const sessionId = params['sessionId'];
+      const swarmId = params['swarmId'];
+      const head = params['head'];
+      const revision = params['revision'];
+      if (
+        typeof sessionId !== 'string' ||
+        typeof swarmId !== 'string' ||
+        swarmId.trim().length === 0 ||
+        typeof head !== 'number' ||
+        !Number.isSafeInteger(head) ||
+        head < 0 ||
+        typeof revision !== 'number' ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0 ||
+        !this.ownsSession(sessionId)
+      ) {
+        return;
+      }
+      const entry = this.resolveEntry(sessionId);
+      if (!entry) return;
+      entry.events.publish({
+        type: SWARM_UPDATED_EVENT,
+        data: { sessionId, swarmId, head, revision },
       });
       return;
     }

@@ -294,6 +294,7 @@ export interface DaemonSessionGoalStagesResponse {
 }
 
 export type * from './session-team-types.js';
+export type * from './session-swarm-types.js';
 
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';

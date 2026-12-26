@@ -315,6 +315,8 @@ import type {
   DaemonSessionGoalStagesResponse,
   DaemonSessionTeamQuery,
   DaemonSessionTeamResponse,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -5282,6 +5284,32 @@ export class DaemonClient {
     return this.jsonRequest<DaemonSessionTeamResponse>(
       `/session/${urlEncode(sessionId)}/team${qs ? `?${qs}` : ''}`,
       'GET /session/:id/team',
+      { clientId },
+    );
+  }
+
+  sessionSwarm(
+    sessionId: string,
+    query?: DaemonSessionSwarmQuery,
+    clientId?: string,
+  ): Promise<DaemonSessionSwarmResponse> {
+    const params = new URLSearchParams();
+    if (query?.swarmId) {
+      params.set('swarmId', query.swarmId);
+    }
+    if (query?.sinceSeq !== undefined) {
+      params.set('sinceSeq', String(query.sinceSeq));
+    }
+    if (query?.etag) {
+      params.set('etag', query.etag);
+    }
+    if (query?.rosterKey) {
+      params.set('rosterKey', query.rosterKey);
+    }
+    const qs = params.toString();
+    return this.jsonRequest<DaemonSessionSwarmResponse>(
+      `/session/${urlEncode(sessionId)}/swarm${qs ? `?${qs}` : ''}`,
+      'GET /session/:id/swarm',
       { clientId },
     );
   }
