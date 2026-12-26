@@ -427,11 +427,11 @@ function matchesPreflightHeadSha(
   actual: string | undefined,
   expected: string | undefined,
 ): boolean {
-  if (!expected) return true;
+  if (!expected) return false;
   const first = typeof actual === 'string' ? actual.trim() : '';
   const second = expected.trim();
   if (!first || !second) return false;
-  const hexShaRe = /^[0-9a-f]{7,40}$/i;
+  const hexShaRe = /^[0-9a-f]{7,64}$/i;
   if (!hexShaRe.test(first) || !hexShaRe.test(second)) return false;
   const actualLower = first.toLowerCase();
   const expectedLower = second.toLowerCase();

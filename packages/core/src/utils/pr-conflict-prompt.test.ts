@@ -110,6 +110,21 @@ describe('buildPrConflictResolutionPrompt', () => {
     expect(resolved).toContain('upstream/main');
     expect(resolved).not.toContain('origin/upstream/main');
     expect(resolved).not.toContain("Verify the PR's base repository");
+
+    for (const unverifiedRef of [
+      'refs/heads/release/2.0',
+      'origin/release/2.0',
+    ]) {
+      const unverifiedPreflightLabel = buildPrConflictResolutionPrompt({
+        number: 7,
+        baseRefName: unverifiedRef,
+        shallowUnrelatedHistories: true,
+      });
+      expect(unverifiedPreflightLabel).toContain(
+        "Verify the PR's base repository",
+      );
+      expect(unverifiedPreflightLabel).toContain('<remote> <base-branch>');
+    }
   });
 
   it('requires verification before pushing and forbids auto-merge in Japanese', () => {
@@ -118,7 +133,7 @@ describe('buildPrConflictResolutionPrompt', () => {
     expect(prompt).toContain('PR を自動的にマージしないでください');
   });
 
-  it('omits shallow recovery when shallowUnrelatedHistories is false or absent, and omits --no-filter when partialCloneFilter is absent', () => {
+  it('handles shallow recovery recipes across verified, ambiguous, malformed, and injected refs', () => {
     const normal = buildPrConflictResolutionPrompt({
       number: 12,
       headRefName: 'feat/x',
@@ -186,6 +201,29 @@ describe('buildPrConflictResolutionPrompt', () => {
     expect(shellInjection).not.toContain('$(id)');
     expect(shellInjection).toContain('<base-ref>');
     expect(shellInjection).not.toContain('git merge-base origin/main;');
+
+    const metadataInjection = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'main',
+      shallowUnrelatedHistories: true,
+      partialCloneFilter: 'blob:none`$(id)`',
+      conflictedFiles: ['src/ok.ts', '`$(id)`;rm -rf', 'src/safe (1).ts'],
+    });
+    expect(metadataInjection).toContain('src/ok.ts');
+    expect(metadataInjection).toContain('src/safe (1).ts');
+    expect(metadataInjection).not.toContain('$(id)');
+    expect(metadataInjection).not.toContain('`$(id)`');
+    expect(metadataInjection).not.toContain(';rm');
+    expect(metadataInjection).not.toContain('blob:none`');
+
+    const sparseFilter = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'main',
+      shallowUnrelatedHistories: true,
+      partialCloneFilter: 'sparse:oid=master:docs/guide',
+    });
+    expect(sparseFilter).toContain('sparse:oid=master:docs/guide');
+    expect(sparseFilter).toContain('--no-filter');
 
     const shallowSlashedRemote = buildPrConflictResolutionPrompt({
       number: 12,
@@ -266,6 +304,23 @@ describe('buildPrConflictResolutionPrompt', () => {
       expect(malformedPrompt).toContain('<remote> <base-branch>');
       expect(malformedPrompt).toContain('git merge-base <base-ref> HEAD');
     }
+  });
+
+  it('treats refs/remotes refs as resolved even when baseRefResolved is false', () => {
+    const prompt = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'refs/remotes/origin/release/2.0',
+      baseRefResolved: false,
+      headRefName: 'feat/x',
+      shallowUnrelatedHistories: true,
+    });
+    expect(prompt).toContain(
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000 <head-remote> feat/x',
+    );
+    expect(prompt).toContain(
+      'git merge-base refs/remotes/origin/release/2.0 HEAD',
+    );
+    expect(prompt).not.toContain("Verify the PR's base repository");
   });
 
   it.skipIf(process.platform === 'win32')(

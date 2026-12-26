@@ -41,6 +41,17 @@ function sanitizeToken(raw: string | undefined, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+function sanitizeConflictedFileName(raw: string): string {
+  return sanitizeToken(raw, 240).replace(/[`$;&|<>]/g, '_');
+}
+
+function sanitizePartialCloneFilter(
+  raw: string | undefined,
+): string | undefined {
+  const token = sanitizeToken(raw, 80);
+  return /^[A-Za-z0-9._:=,+/-]+$/.test(token) ? token : undefined;
+}
+
 function normalizePrNumbers(
   number: number | undefined,
   numbers: readonly number[] | undefined,
@@ -73,7 +84,7 @@ function normalizeConflictedFiles(
   }
   const seen = new Set<string>();
   for (const raw of files) {
-    const cleaned = sanitizeToken(raw, 240);
+    const cleaned = sanitizeConflictedFileName(raw);
     if (cleaned) seen.add(cleaned);
   }
   const unique = [...seen];
@@ -506,8 +517,9 @@ export function buildPrConflictResolutionPrompt(
     input.behindCount > 0
       ? input.behindCount
       : undefined;
-  const partialCloneFilter =
-    sanitizeToken(input.partialCloneFilter, 80) || undefined;
+  const partialCloneFilter = sanitizePartialCloneFilter(
+    input.partialCloneFilter,
+  );
   const { files, extraCount, truncated } = normalizeConflictedFiles(
     input.conflictedFiles,
     input.conflictedFilesTotal,
@@ -516,9 +528,7 @@ export function buildPrConflictResolutionPrompt(
 
   const prRef = formatPrRef(numbers, url, copy.defaultPrRef);
   const resolvedBaseRef = baseRef
-    ? input.baseRefResolved === true ||
-      baseRef.startsWith('origin/') ||
-      baseRef.startsWith('refs/')
+    ? input.baseRefResolved === true || baseRef.startsWith('refs/remotes/')
       ? baseRef
       : undefined
     : undefined;

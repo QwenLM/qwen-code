@@ -94,6 +94,37 @@ describe('PrSuggestionBar', () => {
     }
   });
 
+  it('shows the blocked message for synchronous fill failures', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const onFill = vi.fn(() => false);
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      const fillButton = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      act(() => fillButton.click());
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(host.textContent).toContain(text.bar.fillBlocked);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it('waits for an async fill result before showing the blocked message', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

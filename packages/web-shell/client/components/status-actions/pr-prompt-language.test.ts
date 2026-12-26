@@ -14,6 +14,7 @@ import { statusMessages } from './messages';
 import {
   normalizePromptLanguageValue,
   resolvePrPromptLanguage,
+  type PromptLanguageSettingsInput,
 } from './pr-prompt-language';
 import { useStatusTail } from './StatusTail';
 
@@ -407,5 +408,35 @@ describe('resolvePrPromptLanguage', () => {
       act(() => root.unmount());
       host.remove();
     }
+  });
+});
+
+describe('resolvePrPromptLanguage malformed settings', () => {
+  it('ignores non-array and null entries instead of throwing', () => {
+    expect(
+      resolvePrPromptLanguage({
+        uiLanguage: 'en',
+        settings: { settings: {} } as unknown as PromptLanguageSettingsInput,
+      }),
+    ).toBe('en');
+    expect(
+      resolvePrPromptLanguage({
+        uiLanguage: 'en',
+        settings: {
+          settings: [null],
+        } as unknown as PromptLanguageSettingsInput,
+      }),
+    ).toBe('en');
+    expect(
+      resolvePrPromptLanguage({
+        uiLanguage: 'zh-CN',
+        settings: {
+          settings: [
+            null,
+            { key: 'general.outputLanguage', values: { effective: 'English' } },
+          ],
+        } as unknown as PromptLanguageSettingsInput,
+      }),
+    ).toBe('en');
   });
 });

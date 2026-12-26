@@ -350,4 +350,51 @@ describe('PR bind metadata routes trigger non-blocking fast refresh', () => {
     await Promise.resolve();
     expect(scheduleBindRefresh).toHaveBeenCalledWith(runtime, sessionId, 77);
   });
+
+  it('drops queued bind refresh and leaves locals unbound when the generation becomes stale before watch deps settle', async () => {
+    let resolveDeps!: () => void;
+    const depsReady = new Promise<void>((resolve) => {
+      resolveDeps = resolve;
+    });
+    const scheduleBindRefresh = vi.fn();
+    const timer = {
+      isRefreshAvailable: () => true,
+      refreshNow: vi.fn(),
+      drainNow: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn(),
+      stopWatch: vi.fn().mockResolvedValue(undefined),
+      whenIdle: vi.fn().mockResolvedValue(undefined),
+      scheduleBindRefresh,
+    } as unknown as NonNullable<ReturnType<typeof startSessionPrRefreshTimer>>;
+    const locals: Record<string, unknown> = {};
+    let current = true;
+    const boot = installSessionPrRefreshLocals(locals, {
+      getTimer: () => timer,
+      handle: timer,
+      depsReady,
+      isCurrentGeneration: () => current,
+    });
+
+    const schedule = locals['scheduleBoundSessionPrBindRefresh'] as
+      | ((r: WorkspaceRuntime, id: string, n: number) => void)
+      | undefined;
+    expect(typeof schedule).toBe('function');
+    const runtime = await makeRuntime('stale-boot', true);
+    schedule?.(runtime, sessionId, 88);
+    expect(scheduleBindRefresh).not.toHaveBeenCalled();
+
+    current = false;
+    resolveDeps();
+    await boot;
+    await Promise.resolve();
+    expect(scheduleBindRefresh).not.toHaveBeenCalled();
+    expect(locals['sessionPrRefreshBoot']).toBeUndefined();
+    expect(locals['sessionPrRefreshBound']).toBeUndefined();
+    (locals['scheduleBoundSessionPrBindRefresh'] as typeof schedule)?.(
+      runtime,
+      sessionId,
+      89,
+    );
+    expect(scheduleBindRefresh).not.toHaveBeenCalled();
+  });
 });

@@ -644,13 +644,13 @@ async function resolveBaseRef(
           remoteName: 'origin',
         },
         {
-          rev: `refs/heads/${requestedBaseRef}`,
-          label: requestedBaseRef,
-        },
-        {
           rev: `refs/remotes/${requestedBaseRef}`,
           label: requestedBaseRef,
           remoteName: inferRemoteName(`refs/remotes/${requestedBaseRef}`),
+        },
+        {
+          rev: `refs/heads/${requestedBaseRef}`,
+          label: requestedBaseRef,
         },
         {
           rev: requestedBaseRef,

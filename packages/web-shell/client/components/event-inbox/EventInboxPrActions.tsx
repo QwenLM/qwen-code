@@ -11,10 +11,12 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   useSession,
+  useSettings,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import { useI18n } from '../../i18n';
+import type { WebShellLanguage } from '../../i18n-language';
 import {
   findWatchForPr,
   normalizePrUrlKey,
@@ -24,6 +26,15 @@ import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
 } from '../autofixPr/AutofixPrContext';
+import {
+  buildConflictPromptDetails,
+  DEFAULT_CONFLICT_PREFLIGHT_TIMEOUT_MS,
+  probePrConflictPreflight,
+  type PrConflictPreflightData,
+  type PrConflictPreflightRequest,
+} from '../status-actions/pr-conflict-preflight';
+import { resolvePrPromptLanguage } from '../status-actions/pr-prompt-language';
+import { createWorkspaceConflictPreflightFetcher } from '../status-actions/pr-suggestion-runtime';
 import { SessionPrHeaderStatusView } from '../SessionPrHeaderStatus';
 import {
   openableSessionPrs,
@@ -130,6 +141,15 @@ export function EventInboxPrActions({
   const recommendedPlaybook = recommendInboxPrPlaybook(summary?.kind);
   const target = inboxPrTarget(card, prOwner);
   const pr = target?.pr;
+  const settingsState = useSettings({
+    workspaceCwd: card.workspaceCwd || undefined,
+    autoLoad: Boolean(pr && card.workspaceCwd),
+    enabled: Boolean(pr && card.workspaceCwd),
+  });
+  const promptLanguage = resolvePrPromptLanguage({
+    uiLanguage: language,
+    settings: settingsState.status,
+  });
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState<string>();
@@ -140,14 +160,43 @@ export function EventInboxPrActions({
   const observedAt = pr?.activity?.observedAt;
   const prUrl = pr?.url;
   const headSha = pr?.activity?.headSha;
-  const targetKey = `${card.sessionId}:${prUrl ?? ''}:${headSha ?? ''}`;
+  const targetKey = JSON.stringify([
+    card.sessionId,
+    card.workspaceCwd,
+    prUrl ?? '',
+    headSha ?? '',
+    observedAt ?? '',
+    pr?.activity?.mergeable ?? '',
+    summary?.kind ?? '',
+    pr?.baseRefName ?? '',
+    pr?.headRefName ?? '',
+  ]);
   const activeTargetRef = useRef(targetKey);
   activeTargetRef.current = targetKey;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     setPlaybookId(recommendedPlaybook);
     setPending(false);
     setError(undefined);
   }, [card.sessionId, prUrl, headSha, recommendedPlaybook]);
+  useEffect(() => {
+    setPending(false);
+    setError(undefined);
+  }, [targetKey]);
+  const directProbeRef = useRef<AbortController | undefined>(undefined);
+  useEffect(
+    () => () => {
+      directProbeRef.current?.abort();
+      directProbeRef.current = undefined;
+    },
+    [targetKey],
+  );
   useEffect(() => {
     setSelectedModel('');
   }, [card.sessionId, prUrl, headSha]);
@@ -256,6 +305,97 @@ export function EventInboxPrActions({
         options,
       );
   }, [available, workspace.client, card.sessionId, connection.clientId]);
+  const watchEntry =
+    pr && watch ? findWatchForPr(watch.watchIndex, pr.url) : undefined;
+  const headRefName = pr?.headRefName ?? watchEntry?.watch.headRefName;
+  const baseRefName = pr?.baseRefName;
+  const preflightKey = pr
+    ? JSON.stringify([
+        card.workspaceCwd,
+        card.sessionId,
+        pr.url,
+        pr.activity?.headSha ?? '',
+        baseRefName ?? '',
+        observedAt ?? '',
+      ])
+    : '';
+  const preflightRequest = pr
+    ? {
+        workspaceCwd: card.workspaceCwd,
+        sessionId: card.sessionId,
+        prNumber: pr.number,
+        prUrl: pr.url,
+        ...(baseRefName ? { baseRef: baseRefName } : {}),
+        ...(headRefName ? { headRefName } : {}),
+        ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      }
+    : undefined;
+  const preflightKeyRef = useRef('');
+  preflightKeyRef.current = preflightKey;
+  const preflightRequestRef = useRef<PrConflictPreflightRequest | undefined>(
+    undefined,
+  );
+  preflightRequestRef.current = preflightRequest;
+  const preflightClientRef = useRef(workspace.client);
+  preflightClientRef.current = workspace.client;
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(preflightClientRef),
+    [],
+  );
+  const conflictProbeActive = Boolean(
+    preflightKey &&
+      (summary?.kind === 'conflict' || playbookId === 'fix_conflicts'),
+  );
+  const [conflictPreflight, setConflictPreflight] = useState<
+    { key: string; data: PrConflictPreflightData } | undefined
+  >();
+  const preflightProbeRef = useRef<
+    | {
+        key: string;
+        promise: Promise<PrConflictPreflightData | null> | null;
+      }
+    | undefined
+  >(undefined);
+  useEffect(() => {
+    if (!conflictProbeActive || !preflightKey) return;
+    if (conflictPreflight?.key === preflightKey) return;
+    if (preflightProbeRef.current?.key === preflightKey) return;
+    const request = preflightRequestRef.current;
+    if (!request) return;
+    const controller = new AbortController();
+    const key = preflightKey;
+    const probeToken: {
+      key: string;
+      promise: Promise<PrConflictPreflightData | null> | null;
+    } = { key, promise: null };
+    const promise = probePrConflictPreflight(conflictPreflightFetcher, {
+      ...request,
+      signal: controller.signal,
+    }).then((data) => {
+      if (preflightProbeRef.current === probeToken) {
+        preflightProbeRef.current = undefined;
+      }
+      if (!controller.signal.aborted && data) {
+        setConflictPreflight((previous) =>
+          previous?.key === key ? previous : { key, data },
+        );
+      }
+      return data;
+    });
+    probeToken.promise = promise;
+    preflightProbeRef.current = probeToken;
+    return () => {
+      controller.abort();
+      if (preflightProbeRef.current === probeToken) {
+        preflightProbeRef.current = undefined;
+      }
+    };
+  }, [
+    conflictProbeActive,
+    conflictPreflight?.key,
+    conflictPreflightFetcher,
+    preflightKey,
+  ]);
   if (!target || !pr || !session) return null;
   const fresh = () =>
     inboxPrFresh(pr, Date.now(), summary?.kind === 'unresolvedThreads');
@@ -289,15 +429,96 @@ export function EventInboxPrActions({
   const signalLabel = summary
     ? formatPrSignalLabel(summary.kind, t, summary.count)
     : '';
-  const conflictPrompt = buildPrConflictResolutionPrompt(
-    {
-      number: pr.number,
-      url: pr.url,
-      headRefName: pr.headRefName,
-      baseRefName: pr.baseRefName,
-    },
-    language,
-  );
+  const resolvePreflightForPrompt = async (
+    expectedTargetKey: string,
+  ): Promise<PrConflictPreflightData | null> => {
+    if (!conflictProbeActive || !preflightKeyRef.current) return null;
+    const currentKey = preflightKeyRef.current;
+    if (conflictPreflight?.key === currentKey) return conflictPreflight.data;
+    const pending = preflightProbeRef.current;
+    if (pending?.key === currentKey && pending.promise) {
+      const data = await pending.promise;
+      if (preflightKeyRef.current !== currentKey) return null;
+      if (data) return data;
+    }
+    if (
+      preflightKeyRef.current !== currentKey ||
+      !mountedRef.current ||
+      activeTargetRef.current !== expectedTargetKey
+    ) {
+      return null;
+    }
+    const request = preflightRequestRef.current;
+    if (!request) return null;
+    const probeKey = currentKey;
+    const controller = new AbortController();
+    directProbeRef.current?.abort();
+    directProbeRef.current = controller;
+    let data: PrConflictPreflightData | null;
+    try {
+      data = await probePrConflictPreflight(conflictPreflightFetcher, {
+        ...request,
+        signal: controller.signal,
+      });
+    } finally {
+      if (directProbeRef.current === controller) {
+        directProbeRef.current = undefined;
+      }
+    }
+    if (preflightKeyRef.current !== probeKey) return null;
+    if (
+      data &&
+      mountedRef.current &&
+      activeTargetRef.current === expectedTargetKey
+    ) {
+      setConflictPreflight((previous) =>
+        previous?.key === probeKey ? previous : { key: probeKey, data },
+      );
+    }
+    return data;
+  };
+  const resolvePromptLanguageForSend = async (): Promise<WebShellLanguage> => {
+    if (settingsState.status !== undefined) return promptLanguage;
+    if (typeof settingsState.reloadWithOutcome === 'function') {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const outcome = await Promise.race([
+          settingsState.reloadWithOutcome().catch(() => undefined),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(
+              () => resolve(undefined),
+              DEFAULT_CONFLICT_PREFLIGHT_TIMEOUT_MS,
+            );
+          }),
+        ]);
+        if (outcome?.data) {
+          return resolvePrPromptLanguage({
+            uiLanguage: language,
+            settings: outcome.data,
+          });
+        }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+    return promptLanguage;
+  };
+  const buildConflictPrompt = (
+    preflight?: PrConflictPreflightData | null,
+    languageOverride: WebShellLanguage = promptLanguage,
+  ) => {
+    const details = buildConflictPromptDetails(
+      { headRefName, baseRefName },
+      preflight,
+    );
+    return buildPrConflictResolutionPrompt(
+      { number: pr.number, url: pr.url, ...details },
+      languageOverride,
+    );
+  };
+  const activeConflictPreflight =
+    conflictPreflight?.key === preflightKey ? conflictPreflight.data : null;
+  const conflictPrompt = buildConflictPrompt(activeConflictPreflight);
   const prompt = canFixAttention
     ? summary?.kind === 'conflict'
       ? conflictPrompt
@@ -314,20 +535,40 @@ export function EventInboxPrActions({
     : undefined;
   const send = async () => {
     if (!prompt || sending.current || !fresh()) return;
+    const expectedKey = activeTargetRef.current;
     sending.current = true;
     setPending(true);
     setError(undefined);
     try {
-      await actions.sendPrompt(prompt);
+      let promptText = prompt;
+      if (summary?.kind === 'conflict') {
+        const [preflight, effectiveLanguage] = await Promise.all([
+          resolvePreflightForPrompt(expectedKey),
+          resolvePromptLanguageForSend(),
+        ]);
+        if (
+          !mountedRef.current ||
+          activeTargetRef.current !== expectedKey ||
+          !fresh()
+        ) {
+          return;
+        }
+        promptText = buildConflictPrompt(preflight, effectiveLanguage);
+      }
+      await actions.sendPrompt(promptText);
     } catch (e) {
-      setError(
-        t('eventInbox.side.actionFailed', {
-          error: e instanceof Error ? e.message : String(e),
-        }),
-      );
+      if (mountedRef.current && activeTargetRef.current === expectedKey) {
+        setError(
+          t('eventInbox.side.actionFailed', {
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        );
+      }
     } finally {
       sending.current = false;
-      setPending(false);
+      if (mountedRef.current && activeTargetRef.current === expectedKey) {
+        setPending(false);
+      }
     }
   };
   const sendPlaybook = async () => {
@@ -337,19 +578,41 @@ export function EventInboxPrActions({
     setPending(true);
     setError(undefined);
     try {
+      let promptText = playbookPrompt;
+      if (playbookId === 'fix_conflicts') {
+        const [preflight, effectiveLanguage] = await Promise.all([
+          resolvePreflightForPrompt(expectedKey),
+          resolvePromptLanguageForSend(),
+        ]);
+        if (
+          !mountedRef.current ||
+          activeTargetRef.current !== expectedKey ||
+          !fresh()
+        ) {
+          return;
+        }
+        promptText = buildConflictPrompt(preflight, effectiveLanguage);
+      }
+      if (activeTargetRef.current !== expectedKey || !mountedRef.current) {
+        return;
+      }
       const result = await dispatchInboxPrPlaybook({
-        prompt: playbookPrompt,
+        prompt: promptText,
         modelServiceId: selectedModel || undefined,
         currentModelId: connection.currentModel,
         setSessionModel,
         sendPrompt: (text) => actions.sendPrompt(text),
       });
-      if (!result.ok && activeTargetRef.current === expectedKey) {
+      if (
+        !result.ok &&
+        mountedRef.current &&
+        activeTargetRef.current === expectedKey
+      ) {
         setError(t('eventInbox.side.actionFailed', { error: result.error }));
       }
     } finally {
       sending.current = false;
-      if (activeTargetRef.current === expectedKey) {
+      if (mountedRef.current && activeTargetRef.current === expectedKey) {
         setPending(false);
       }
     }

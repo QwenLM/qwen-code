@@ -49,10 +49,15 @@ function asExplicitLanguage(raw: unknown): string | undefined {
 function extractConfiguredOutputLanguage(
   settings: PromptLanguageSettingsInput,
 ): string | undefined {
-  return asExplicitLanguage(
-    settings?.settings?.find((entry) => entry.key === OUTPUT_LANGUAGE_KEY)
-      ?.values?.effective,
+  const entries = settings?.settings;
+  if (!Array.isArray(entries)) return undefined;
+  const entry = entries.find(
+    (item) =>
+      item !== null &&
+      typeof item === 'object' &&
+      item.key === OUTPUT_LANGUAGE_KEY,
   );
+  return asExplicitLanguage(entry?.values?.effective);
 }
 
 function normalizeToken(value: string): string {

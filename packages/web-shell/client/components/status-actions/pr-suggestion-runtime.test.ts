@@ -267,6 +267,28 @@ describe('pr-suggestion-runtime', () => {
 
     expect(
       buildConflictBarSummaryFromPreflight({
+        status: 'conflicting',
+        conflictedFiles: ['a.ts'],
+        totalConflictedFiles: 40,
+        truncated: true,
+      }),
+    ).toEqual({
+      conflictingFileCount: 40,
+    });
+
+    expect(
+      buildConflictBarSummaryFromPreflight({
+        status: 'conflicting',
+        conflictedFiles: ['a.ts'],
+        truncated: true,
+      }),
+    ).toEqual({
+      conflictingFileCount: 1,
+      truncated: true,
+    });
+
+    expect(
+      buildConflictBarSummaryFromPreflight({
         status: 'unavailable',
         reason: 'shallow_unrelated_histories',
         isShallow: true,
@@ -348,6 +370,40 @@ describe('pr-suggestion-runtime', () => {
     expect(input?.sessionIdle).toBe(false);
     expect(input?.modelSwitchedSinceLastTurn).toBe(true);
     expect(typeof input?.compactSession).toBe('function');
+  });
+
+  it('fails open to null when preflight returns null or undefined', async () => {
+    const getGitConflictPreflight = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(undefined);
+    const clientRef = {
+      current: {
+        workspaceByCwd: vi.fn(() => ({
+          getGitConflictPreflight,
+          workspaceGitRemotes: vi.fn(async () => ({
+            available: true,
+            remotes: [
+              {
+                name: 'origin',
+                fetchUrl: 'https://github.com/QwenLM/qwen-code.git',
+              },
+            ],
+          })),
+        })),
+      } satisfies WorkspaceConflictPreflightCapableClient,
+    };
+    const fetcher = createWorkspaceConflictPreflightFetcher(clientRef);
+    const request = {
+      workspaceCwd: '/repo/qwen-code',
+      sessionId: 'sess-1',
+      prNumber: 21894,
+      prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
+      baseRef: 'main',
+    };
+
+    await expect(fetcher(request)).resolves.toBeNull();
+    await expect(fetcher(request)).resolves.toBeNull();
   });
 
   it('detects a model switch only when it happened after the last user/assistant turn', () => {

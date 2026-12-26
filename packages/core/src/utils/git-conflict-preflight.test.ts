@@ -1083,4 +1083,28 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     });
     expect(result).not.toHaveProperty('baseRefRemoteName');
   });
+
+  it('prefers a matching refs/remotes branch over a shadowing local branch name', async () => {
+    const repo = initRepo('main');
+    const localSha = writeAndCommit(repo, { 'a.txt': 'base\n' }, 'base');
+    git(repo, 'branch', 'upstream/main', localSha);
+    const remoteSha = writeAndCommit(
+      repo,
+      { 'a.txt': 'upstream\n' },
+      'upstream',
+    );
+    git(repo, 'update-ref', 'refs/remotes/upstream/main', remoteSha);
+    git(repo, 'checkout', '-qb', 'feature', 'refs/heads/upstream/main');
+    writeAndCommit(repo, { 'a.txt': 'feature\n' }, 'feature');
+
+    const result = await preflightMergeConflicts(repo, {
+      baseRef: 'upstream/main',
+    });
+    expect(result).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'upstream/main',
+      baseRefRemoteName: 'upstream',
+      conflictedFiles: ['a.txt'],
+    });
+  });
 });

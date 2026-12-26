@@ -14,7 +14,7 @@ import type { PrConflictBarSummary } from './pr-conflict-bar-state';
 import type {
   PrConflictPreflightData,
   PrConflictPreflightFetcher,
-} from './PrSuggestions';
+} from './pr-conflict-preflight';
 
 export interface TranscriptModelSwitchBlockLike {
   readonly kind?: string;
@@ -229,6 +229,9 @@ export function createWorkspaceConflictPreflightFetcher(
         if (request.signal?.aborted) return null;
         continue;
       }
+      if (!result || typeof result !== 'object') {
+        continue;
+      }
       if (
         result.status !== 'unavailable' ||
         result.reason !== 'base_ref_not_found'
@@ -244,12 +247,20 @@ export function buildConflictBarSummaryFromPreflight(
   preflight: PrConflictPreflightData | undefined,
 ): PrConflictBarSummary | undefined {
   if (!preflight) return undefined;
+  const exactTotal =
+    typeof preflight.totalConflictedFiles === 'number' &&
+    Number.isSafeInteger(preflight.totalConflictedFiles) &&
+    preflight.totalConflictedFiles >= (preflight.conflictedFiles?.length ?? 0)
+      ? preflight.totalConflictedFiles
+      : undefined;
   const conflictingFileCount =
     preflight.status === 'conflicting'
-      ? (preflight.totalConflictedFiles ?? preflight.conflictedFiles?.length)
+      ? (exactTotal ?? preflight.conflictedFiles?.length)
       : undefined;
   const truncated =
-    preflight.status === 'conflicting' && preflight.truncated === true
+    preflight.status === 'conflicting' &&
+    exactTotal === undefined &&
+    preflight.truncated === true
       ? true
       : undefined;
   const behindCount =

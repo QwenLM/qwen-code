@@ -451,6 +451,47 @@ describe('pr-messages i18n catalog', () => {
     expect(minimal).toContain('git diff --name-only --diff-filter=U');
     expect(minimal).not.toContain('--deepen');
     expect(minimal).not.toContain('--allow-unrelated-histories');
+
+    for (const unverifiedRef of [
+      'refs/heads/release/2.0',
+      'origin/release/2.0',
+    ]) {
+      const unverifiedPreflightLabel = prPrompt(
+        prMessages.en,
+        'conflict',
+        'https://github.com/o/r/pull/21894',
+        undefined,
+        undefined,
+        {
+          baseRefName: unverifiedRef,
+          shallowUnrelatedHistories: true,
+        },
+      );
+      expect(unverifiedPreflightLabel).toContain(
+        "Verify the PR's base repository",
+      );
+      expect(unverifiedPreflightLabel).toContain('<remote> <base-branch>');
+    }
+
+    const selfDescribingRemote = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'refs/remotes/origin/release/2.0',
+        baseRefResolved: false,
+        headRefName: 'feat/x',
+        shallowUnrelatedHistories: true,
+      },
+    );
+    expect(selfDescribingRemote).toContain(
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000 <head-remote> feat/x',
+    );
+    expect(selfDescribingRemote).not.toContain(
+      "Verify the PR's base repository",
+    );
   });
 
   it('renders the truncated-only marker in every locale and prefers extra-file counts', () => {
@@ -491,6 +532,70 @@ describe('pr-messages i18n catalog', () => {
       expect(extraPrompt).not.toContain('(truncated)');
       expect(extraPrompt).not.toContain('（已截断）');
     }
+  });
+
+  it('sanitizes shell metacharacter payloads in mirrored conflict prompts', () => {
+    for (const payload of [
+      'origin/main;$(id)',
+      'release/2.0;$(id)',
+      'release/2.0`id`',
+      'release/2.0|cat /etc/passwd',
+    ]) {
+      const prompt = prPrompt(
+        prMessages.en,
+        'conflict',
+        'https://github.com/o/r/pull/21894',
+        undefined,
+        undefined,
+        {
+          baseRefName: payload,
+          baseRefResolved: true,
+          headRefName: 'feat/$(id)',
+          shallowUnrelatedHistories: true,
+        },
+      );
+      expect(prompt).not.toContain('$(id)');
+      expect(prompt).not.toContain('`id`');
+      expect(prompt).not.toContain('|cat');
+      expect(prompt).toContain('<base-ref>');
+      expect(prompt).toContain('<head-ref>');
+      expect(prompt).toContain('<remote> <base-branch>');
+    }
+
+    const metadataInjection = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'main',
+        shallowUnrelatedHistories: true,
+        partialCloneFilter: 'blob:none`$(id)`',
+        conflictedFiles: ['src/ok.ts', '`$(id)`;rm -rf', 'src/safe (1).ts'],
+      },
+    );
+    expect(metadataInjection).toContain('src/ok.ts');
+    expect(metadataInjection).toContain('src/safe (1).ts');
+    expect(metadataInjection).not.toContain('$(id)');
+    expect(metadataInjection).not.toContain('`$(id)`');
+    expect(metadataInjection).not.toContain(';rm');
+    expect(metadataInjection).not.toContain('blob:none`');
+
+    const sparseFilter = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'main',
+        shallowUnrelatedHistories: true,
+        partialCloneFilter: 'sparse:oid=master:docs/guide',
+      },
+    );
+    expect(sparseFilter).toContain('sparse:oid=master:docs/guide');
+    expect(sparseFilter).toContain('--no-filter');
   });
 
   it('keeps every zh-TW message free of Simplified-only glyphs', () => {

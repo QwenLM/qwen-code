@@ -120,6 +120,52 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
     expect(prompt).toContain("Verify the PR's base repository");
   });
 
+  it('does not trust preflight hints without an event head SHA and accepts SHA-256 heads', () => {
+    const eventWithoutHeadSha = makeConflictEvent();
+    delete eventWithoutHeadSha.headSha;
+    const untrusted = formatAutofixCentralPrompt(
+      eventWithoutHeadSha,
+      {
+        status: 'conflicting',
+        baseRef: 'refs/remotes/upstream/main',
+        baseSha: '1'.repeat(40),
+        headRef: 'main',
+        headSha: 'a'.repeat(40),
+        behindCount: 7,
+        aheadCount: 1,
+        conflictedFiles: ['shared.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+        isShallow: false,
+      },
+      'refs/remotes/upstream/main',
+    );
+    expect(untrusted).not.toContain('shared.ts');
+    expect(untrusted).not.toContain('upstream/main');
+    expect(untrusted).toContain("Verify the PR's base repository");
+
+    const sha256 = 'c'.repeat(64);
+    const trusted = formatAutofixCentralPrompt(
+      makeConflictEvent({ headSha: sha256 }),
+      {
+        status: 'conflicting',
+        baseRef: 'refs/remotes/upstream/main',
+        baseSha: '1'.repeat(64),
+        headRef: 'main',
+        headSha: sha256,
+        behindCount: 7,
+        aheadCount: 1,
+        conflictedFiles: ['shared.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+        isShallow: false,
+      },
+      'refs/remotes/upstream/main',
+    );
+    expect(trusted).toContain('shared.ts');
+    expect(trusted).toContain('upstream/main');
+  });
+
   it('delivers structured conflict prompts through AutofixCentralDriver when merge_conflict transitions arrive', async () => {
     const delivered: string[] = [];
     const runtime = {

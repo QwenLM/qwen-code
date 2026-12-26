@@ -19,7 +19,12 @@ import {
   DialogTrigger,
 } from '../ui/dialog';
 import { Textarea } from '../ui/textarea';
+import {
+  createWorkspaceConflictPreflightFetcher,
+  type WorkspaceConflictPreflightCapableClient,
+} from '../status-actions/pr-suggestion-runtime';
 import type { ModelRoute, ModelRow } from './overview-model-switch';
+import { resolveOverviewBatchConflictPrompt } from './overview-pr-batch-conflict';
 import {
   collectOverviewPrBatchModelRoutes,
   getOverviewPrBatchTemplatePrompt,
@@ -58,7 +63,15 @@ export function OverviewPrBatchDispatchDialog({
   isRestrictedCard,
   onModelRowResult,
 }: OverviewPrBatchDispatchDialogProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const preflightClientRef = useRef<
+    WorkspaceConflictPreflightCapableClient | undefined
+  >(undefined);
+  preflightClientRef.current = client;
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(preflightClientRef),
+    [],
+  );
   const promptFieldId = useId();
   const modelFieldId = useId();
   const [open, setOpen] = useState(false);
@@ -160,6 +173,17 @@ export function OverviewPrBatchDispatchDialog({
       await runOverviewPrBatchDispatch({
         candidates: batch,
         prompt: promptText,
+        promptForCandidate:
+          templateId === 'conflict'
+            ? (candidate, signal) =>
+                resolveOverviewBatchConflictPrompt({
+                  candidate,
+                  uiLanguage: language,
+                  client,
+                  preflightFetcher: conflictPreflightFetcher,
+                  signal,
+                })
+            : undefined,
         targetModelKey: targetModelKey || undefined,
         client,
         refreshModelContext,
