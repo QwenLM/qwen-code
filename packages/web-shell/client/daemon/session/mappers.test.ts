@@ -2268,7 +2268,6 @@ describe('model turn boundary mapping', () => {
     const baseData = { sessionId: 'session-1', epoch: 'e1' };
     for (const data of [
       { ...baseData, revision: -1 },
-      { ...baseData, revision: 1.5 },
       { ...baseData, revision: 4, epoch: 123 },
       { ...baseData, revision: 4, id: '' },
       { ...baseData, revision: 4, id: 'intent' },

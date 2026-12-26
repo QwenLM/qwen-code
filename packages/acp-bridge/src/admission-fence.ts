@@ -28,18 +28,20 @@ export function goalTurnIdOf(
     : undefined;
 }
 
-function waitForAbortable(
-  promise: Promise<unknown>,
+const ABORTED = Symbol('wait-aborted');
+
+function waitForAbortable<T>(
+  promise: Promise<T>,
   signal: AbortSignal,
-): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise((resolve, reject) => {
-    const onAbort = () => resolve(false);
+): Promise<T | typeof ABORTED> {
+  if (signal.aborted) return Promise.resolve(ABORTED);
+  return new Promise<T | typeof ABORTED>((resolve, reject) => {
+    const onAbort = () => resolve(ABORTED);
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
-      () => {
+      (value) => {
         signal.removeEventListener('abort', onAbort);
-        resolve(!signal.aborted);
+        resolve(signal.aborted ? ABORTED : value);
       },
       (error: unknown) => {
         signal.removeEventListener('abort', onAbort);
@@ -62,7 +64,8 @@ export async function waitForBoundaryFence(
     const pending = wait
       ? wait(controller.signal)
       : boundary!.waitForApplying(controller.signal);
-    return await waitForAbortable(pending, controller.signal);
+    const result = await waitForAbortable(pending, controller.signal);
+    return result !== ABORTED && !controller.signal.aborted;
   } catch (error) {
     if (controller.signal.aborted) return false;
     throw error;
@@ -112,7 +115,7 @@ export async function waitForAdmissionFence(
       Promise.resolve(admit(controller.signal)),
       controller.signal,
     );
-    return admitted && !controller.signal.aborted;
+    return admitted === true && !controller.signal.aborted;
   } catch (error) {
     if (controller.signal.aborted) return false;
     throw error;

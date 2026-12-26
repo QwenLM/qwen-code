@@ -1548,6 +1548,8 @@ describe('bridge session/set_model turn-boundary races', () => {
         ),
       ).resolves.toBe(false);
       expect(Date.now() - startedAt).toBeLessThan(60);
+      const refusal = waitForAdmissionFence(() => Promise.resolve(false), 100);
+      expect(await refusal).toBe(false);
     });
   });
 });
