@@ -8,7 +8,7 @@ On `fdbef8eb6408`, a synthetic page of 20 local Shell Sessions in distinct creat
 
 ## Design
 
-Only the WebShell list asks the embedded local Broker for page-local hints after authorization. Group storage kinds, creation receipts and binding history by tenant and page keys. Reuse receipt and binding validation, configured mounts and filesystem checks. Compare READY binding IDs in Java before checking drain and terminal digest. A broken record must not promote an older binding. Keep the original path for nonlocal placements and other callers. Do not cache across requests, infer process liveness or change admission, grants, operation state, pagination, projection, provisioning or monitoring.
+Only the WebShell list asks the embedded local Broker for page-local hints after authorization. Group storage kinds, creation receipts and binding history by tenant and page keys. Reuse receipt and binding validation, configured mounts and filesystem checks. Compare READY binding IDs in Java and share the close and terminal capability predicates with the scalar path, so list and detail cannot drift. A broken record must not promote an older binding. Keep the original path for nonlocal placements and other callers. Do not cache across requests, infer process liveness or change admission, grants, operation state, pagination, projection, provisioning or monitoring.
 
 ## Risks and acceptance
 

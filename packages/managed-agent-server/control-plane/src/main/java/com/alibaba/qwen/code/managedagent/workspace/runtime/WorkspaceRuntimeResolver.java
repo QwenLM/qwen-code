@@ -267,9 +267,15 @@ public final class WorkspaceRuntimeResolver {
         if (repository == null) {
             return true;
         }
-        var latest = latestReadyBinding(repository, session);
-        return latest != null && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
-                latest.getRequest().getScope().getCapabilityDigest());
+        return terminalDigestReady(latestReadyBinding(repository, session));
+    }
+
+    /** The newest READY binding must be undrained and at the terminal digest. */
+    public static boolean terminalDigestReady(RuntimeBindingRecord binding) {
+        return binding != null && !binding.isDrainRequested()
+                && binding.getRequest() != null && binding.getRequest().getScope() != null
+                && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
+                        binding.getRequest().getScope().getCapabilityDigest());
     }
 
     /** Both external terminal capability hints from one binding lookup. */

@@ -277,9 +277,18 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private boolean supportsClose(SessionRecord session) {
-        return session.workspace() == null || RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
-                        ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
+        return supportsClose(session, null);
+    }
+
+    private boolean supportsClose(SessionRecord session, LocalHints local) {
+        return session.workspace() == null || lifecycleClose(session,
+                local == null ? RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
+                        : local.close());
+    }
+
+    private boolean lifecycleClose(SessionRecord session, boolean placementClose) {
+        return placementClose && (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
     private boolean hasActions(SessionRecord session) {
@@ -2184,8 +2193,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
         mayChangeContext = mayChangeContext && !publicChild;
-        boolean close = visible && lifecycleOwner && (local == null ? supportsClose(session)
-                : local.close() && harness.supportsLifecycle(session.toolProfile()));
+        boolean close = visible && lifecycleOwner && supportsClose(session, local);
         boolean keep = visible && lifecycleOwner && retention;
         boolean approvalExecutable = approvalSelection == null || approvalSelection.revision() == 0
                 || supportsApprovalSelection(session);
@@ -2252,7 +2260,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 new WebShellSessionCapabilities(visible,
                         hasArtifacts(session),
                         hasActions(session), maySubmit && approvalExecutable, close, keep, keep,
-                        local == null ? visible && lifecycleOwner && supportsDelete(session, retention) : keep || close,
+                        visible && lifecycleOwner && supportsDelete(session, retention, local),
                         false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
                         visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
@@ -2286,10 +2294,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private boolean supportsDelete(SessionRecord session, boolean retention) {
-        return retention || session.workspace() != null
-                && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
-                        ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
+        return supportsDelete(session, retention, null);
+    }
+
+    private boolean supportsDelete(SessionRecord session, boolean retention, LocalHints local) {
+        return retention || session.workspace() != null && supportsClose(session, local);
     }
 
     private Boolean childAgentsCapability(SessionRecord session, SessionWorktreeStore.Descriptor worktree,

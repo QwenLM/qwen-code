@@ -219,9 +219,13 @@ public class WorkspaceStorageGuard {
         verify(binding.getTenantId(), binding.getStorageId(), binding.getCwdRelative(), true);
     }
 
-    public Path createdStorageRoot(String tenantId, String storageId) { return createdRoots.resolve(tenantId, storageId, false); }
+    public Path createdStorageRoot(String tenantId, String storageId) {
+        return createdRoots.resolve(tenantId, storageId, false);
+    }
 
-    Map<String, Path> listCreatedRoots(String tenant, List<String> storages) { return createdRoots.listRoots(tenant, storages); }
+    Map<String, Path> listCreatedRoots(String tenant, List<String> storages) {
+        return createdRoots.listRoots(tenant, storages);
+    }
 
     Path verifiedRoot(ContextBinding binding) {
         if (!enabled) {
@@ -741,7 +745,7 @@ public class WorkspaceStorageGuard {
             recoveryRegistration(source.tenantId(), source.storageId(), source.mountRevision(), source.fenceOperationId());
             if (!source.hostId().equals(target.hostId()) || !target.equals(identity(Path.of(target.root())))
                     || !new String(migrationMarker(source.tenantId(), source.storageId(), target, registration), StandardCharsets.UTF_8)
-                        .equals(markerJson(Path.of(target.root())))) {
+                        .equals(markers.markerJson(Path.of(target.root())))) {
                 throw WorkspaceExecutionStore.unavailable();
             }
             String previous = LocalStorageOwners.lockCovered(jdbc, source.tenantId(), source.storageId());
@@ -759,14 +763,6 @@ public class WorkspaceStorageGuard {
                 throw WorkspaceExecutionStore.unavailable();
             }
         });
-    }
-
-    private String markerJson(Path root) {
-        try {
-            return json.writeValueAsString(markers.read(root));
-        } catch (IOException error) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
     }
 
     private void requireNonOverlapping(Identity identity) {

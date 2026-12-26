@@ -36,7 +36,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
-import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -556,11 +555,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
                 .map(SessionRecord::sessionId).toList();
         var ready = bindings.latestReadyForList(tenant, mounted);
         Map<String, LocalHints> hints = new HashMap<>();
+        boolean close = coordinator.localWorkspaceCloseSupported();
         for (var session : placed) {
-            var binding = ready.get(session.sessionId());
-            hints.put(session.sessionId(), new LocalHints(primaryProvisioner.supportsDrainedStop(),
-                    binding != null && !binding.isDrainRequested() && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST
-                            .equals(binding.getRequest().getScope().getCapabilityDigest())));
+            hints.put(session.sessionId(), new LocalHints(close,
+                    WorkspaceRuntimeResolver.terminalDigestReady(ready.get(session.sessionId()))));
         }
         return hints;
     }
