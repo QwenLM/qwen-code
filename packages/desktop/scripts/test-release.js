@@ -21,6 +21,9 @@ import {
   verifyRpmDependencies,
   verifyExtractedRuntime,
 } from './smoke-linux-installers.js';
+import { testOfflineRuntimePreparation } from './test-release-offline.js';
+import { testOfflinePtyTarballs } from './test-release-offline-pty-tarballs.js';
+import { testOfflineSwitch } from './test-release-offline-switch.js';
 
 const packageDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1730,6 +1733,129 @@ function testRuntimeTargetMappings() {
     path.join(packageDir, 'scripts', 'prepare-runtime.js'),
     'utf8',
   );
+  // indexOf() answers -1 for a marker that is gone, and -1 sorts before
+  // every position: an unguarded comparison passes vacuously once a marker
+  // on its left disappears. Every marker must exist, and must sit where the
+  // behavioural arms below need it.
+  const positionOf = (marker, what) => {
+    const index = prepareRuntime.indexOf(marker);
+    assert.notStrictEqual(
+      index,
+      -1,
+      `${what} must exist in prepare-runtime.js`,
+    );
+    return index;
+  };
+  // The unnamed-cache gate by a marker that exists nowhere else in the file.
+  // The flag's name also appears in comments and in the PTY gate's message,
+  // so a marker made of it resolves to whichever comes first — and lets a
+  // gate moved below the build stage pass.
+  const firstRefusal = positionOf(
+    '!process.env.QWEN_DESKTOP_NODE_CACHE_DIR',
+    'the offline cache precondition',
+  );
+  const buildStage = positionOf('if (!skipBuild)', 'the build stage');
+  const stagingRootCreation = positionOf(
+    "mkdtempSync(path.join(runtimeDir, '.prepare-'))",
+    'the staging root creation',
+  );
+  const recovery = positionOf(
+    'recoverInterruptedRuntime();',
+    'the stranded-runtime recovery',
+  );
+  // Every site that can refuse — the target lookup, each gate, the build
+  // stage, the staging creation — must sit behind the recovery, not only
+  // the first one.
+  for (const [marker, what] of [
+    ['const target = desktopTarget();', 'the target lookup'],
+    // The gate's call, not its definition: the function reads the variable
+    // too, and a marker that matches the definition would stay green when
+    // the call itself moves below the build stage.
+    ['assertOfflinePtyTarballs(target);', 'the PTY-tarball gate'],
+    ['assertNodeMatchesNvmrc();', 'the .nvmrc check'],
+    ['assertOfflineNodeCache(target);', 'the Node-cache gate'],
+    ['npm_execpath is unavailable', 'the npm_execpath refusal'],
+  ]) {
+    assert.ok(
+      recovery < positionOf(marker, what),
+      `a stranded runtime must be repaired before ${what} can refuse`,
+    );
+  }
+  assert.ok(
+    recovery < firstRefusal,
+    'a stranded runtime must be repaired before any refusal',
+  );
+  assert.ok(
+    recovery < buildStage && recovery < stagingRootCreation,
+    'a stranded runtime must be repaired before anything is built or staged',
+  );
+  // The build stage itself, not the line that reads the skip-build switch:
+  // that read may sit anywhere above the gates without moving the stage.
+  assert.ok(
+    firstRefusal < buildStage,
+    'the offline cache precondition must precede the build stage',
+  );
+  assert.ok(
+    positionOf('assertOfflinePtyTarballs(target);', 'the PTY-tarball gate') <
+      buildStage,
+    'the offline PTY-tarball gate must precede the build stage',
+  );
+  assert.ok(
+    positionOf('assertNodeMatchesNvmrc();', 'the .nvmrc check') <
+      positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') &&
+      positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') <
+        buildStage,
+    'the .nvmrc check and the Node-cache precondition must precede the build stage',
+  );
+  assert.ok(
+    positionOf('assertOfflinePtyTarballs(target);', 'the PTY-tarball gate') <
+      stagingRootCreation &&
+      positionOf('assertOfflineNodeCache(target);', 'the Node-cache gate') <
+        stagingRootCreation,
+    'the staging root must be created only after the offline gates refuse',
+  );
+  // A build that fails after the staging root was created would leave an
+  // empty .prepare-* directory behind: the try/finally that removes it only
+  // starts after the creation. So the build stage runs first.
+  assert.ok(
+    buildStage < stagingRootCreation,
+    'the build stage must precede the staging root creation',
+  );
+  // The npm_execpath refusal has to sit above both as well: the build stage
+  // runs npm, and the staging root is created outside the try whose finally
+  // removes it — below either, a run without npm_execpath leaves a permanent
+  // .prepare-* directory behind.
+  const npmRefusal = positionOf(
+    'npm_execpath is unavailable',
+    'the npm_execpath refusal',
+  );
+  assert.ok(
+    npmRefusal < buildStage && npmRefusal < stagingRootCreation,
+    'the npm_execpath refusal must precede the build stage and the staging root creation',
+  );
+  // The target lookup refuses an unsupported QWEN_DESKTOP_TARGET; it has to
+  // stay above the build stage and the staging root as well — below either,
+  // such a run pays for the build and leaves an empty .prepare-* directory.
+  const targetLookup = positionOf(
+    'const target = desktopTarget();',
+    'the target lookup',
+  );
+  assert.ok(
+    targetLookup < buildStage && targetLookup < stagingRootCreation,
+    'the target lookup must precede the build stage and the staging root creation',
+  );
+  // The bundled-asset check reads what the build stage produces, and its
+  // refusal must come before the staging root exists: swapped with the
+  // mkdtemp line, a SKIP_BUILD run with a missing asset leaves an empty
+  // .prepare-* directory behind on every run.
+  const assetCheck = positionOf(
+    'Missing bundled runtime asset',
+    'the bundled-asset check',
+  );
+  assert.ok(
+    buildStage < assetCheck && assetCheck < stagingRootCreation,
+    'the bundled-asset check must run after the build and before staging',
+  );
   const literal =
     /const NODE_PTY_PREBUILD_PACKAGE = new Map\(\[([\s\S]*?)\]\);/.exec(
       prepareRuntime,
@@ -1952,15 +2078,57 @@ function testRuntimePreparation(directory) {
     npmStub,
     `import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.QWEN_TEST_NPM_LOG, JSON.stringify(args) + '\\n');
+// An arm may change the fixture between two stages of the child run. The
+// guard below runs after the hook, so a hook that removes a tarball is
+// caught as well.
+if (process.env.QWEN_TEST_NPM_HOOK) {
+  await import(pathToFileURL(process.env.QWEN_TEST_NPM_HOOK).href);
+}
+// Real npm fails on a tarball operand it cannot read as a file: a missing
+// path, a directory with a tarball name, an unreadable file. A stub that
+// installed anything would hide those paths behind a green run.
+for (const operand of args) {
+  if (!operand.endsWith('.tgz')) continue;
+  let failure = 'ENOENT';
+  try {
+    if (fs.statSync(operand).isFile()) {
+      fs.accessSync(operand, fs.constants.R_OK);
+      failure = '';
+    } else {
+      failure = 'EISDIR';
+    }
+  } catch (error) {
+    failure = error.code;
+  }
+  if (failure) {
+    console.error('npm error Could not read ' + operand + ': ' + failure);
+    process.exit(1);
+  }
+}
 const modules = path.join(args[args.indexOf('--prefix') + 1], 'node_modules');
-for (const spec of args.filter((arg) => arg.startsWith('@lydell/'))) {
-  const at = spec.lastIndexOf('@');
-  const name = spec.slice(0, at);
+for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
+  // Accept registry specs (@lydell/name@version) and the staged tarball
+  // file paths the offline gate passes (@lydell__name-version.tgz).
+  let name;
+  let version;
+  if (spec.endsWith('.tgz')) {
+    const match = path
+      .basename(spec)
+      .match(/^@lydell__(.+?)-(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?)\\.tgz$/);
+    if (!match) continue;
+    name = '@lydell/' + match[1];
+    version = match[2];
+  } else {
+    const at = spec.lastIndexOf('@');
+    name = spec.slice(0, at);
+    version = spec.slice(at + 1);
+  }
   const dir = path.join(modules, name);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name }));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
   fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = {};\\n');
   const prebuild = name.slice('@lydell/node-pty-'.length);
   if (!prebuild) continue;
@@ -1971,6 +2139,85 @@ for (const spec of args.filter((arg) => arg.startsWith('@lydell/'))) {
 }
 `,
   );
+  // The stub itself refuses a tarball operand it cannot read (the guard in
+  // its source above) — witnessed directly, so a missing-tarball path can
+  // never hide behind it.
+  {
+    const guardLog = path.join(directory, 'npm-guard.log');
+    const guardRefused = spawnSync(
+      process.execPath,
+      [npmStub, 'install', path.join(directory, 'missing.tgz')],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_TEST_NPM_LOG: guardLog },
+      },
+    );
+    assert.equal(guardRefused.status, 1, guardRefused.stderr);
+    assert.match(
+      guardRefused.stderr,
+      /npm error Could not read .*missing\.tgz: ENOENT/,
+    );
+    // The guard runs after a test hook, so a hook that removes an existing
+    // tarball is caught as well.
+    const doomedTarball = path.join(directory, 'doomed.tgz');
+    const removesTarballHook = path.join(directory, 'removes-tarball.mjs');
+    fs.writeFileSync(doomedTarball, 'tarball');
+    fs.writeFileSync(
+      removesTarballHook,
+      `import fs from 'node:fs';\nfs.rmSync(${JSON.stringify(doomedTarball)});\n`,
+    );
+    const hookRefused = spawnSync(
+      process.execPath,
+      [npmStub, 'install', doomedTarball],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          QWEN_TEST_NPM_LOG: guardLog,
+          QWEN_TEST_NPM_HOOK: removesTarballHook,
+        },
+      },
+    );
+    assert.equal(hookRefused.status, 1, hookRefused.stderr);
+    assert.match(hookRefused.stderr, /Could not read .*doomed\.tgz: ENOENT/);
+    // A directory with a tarball name is not a readable file either.
+    const tarballDirectory = path.join(directory, 'directory.tgz');
+    fs.mkdirSync(tarballDirectory);
+    const directoryRefused = spawnSync(
+      process.execPath,
+      [npmStub, 'install', tarballDirectory],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_TEST_NPM_LOG: guardLog },
+      },
+    );
+    assert.equal(directoryRefused.status, 1, directoryRefused.stderr);
+    assert.match(
+      directoryRefused.stderr,
+      /npm error Could not read .*directory\.tgz: EISDIR/,
+    );
+    fs.rmdirSync(tarballDirectory);
+    // … and neither is a file nobody can read (where file modes count).
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const unreadableOperand = path.join(directory, 'unreadable.tgz');
+      fs.writeFileSync(unreadableOperand, 'tarball');
+      fs.chmodSync(unreadableOperand, 0o000);
+      const unreadableRefused = spawnSync(
+        process.execPath,
+        [npmStub, 'install', unreadableOperand],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, QWEN_TEST_NPM_LOG: guardLog },
+        },
+      );
+      assert.equal(unreadableRefused.status, 1, unreadableRefused.stderr);
+      assert.match(
+        unreadableRefused.stderr,
+        /npm error Could not read .*unreadable\.tgz: EACCES/,
+      );
+      fs.chmodSync(unreadableOperand, 0o644);
+    }
+  }
   fs.mkdirSync(path.join(extractedRoot, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(extractedRoot, 'bin', 'node'), 'node');
   fs.writeFileSync(path.join(extractedRoot, 'LICENSE'), 'node license');
@@ -1989,19 +2236,95 @@ for (const spec of args.filter((arg) => arg.startsWith('@lydell/'))) {
   fs.writeFileSync(
     fetchMock,
     `import fs from 'node:fs';
+import path from 'node:path';
 globalThis.fetch = async (url) => {
   const value = String(url);
   const source = value.endsWith('/SHASUMS256.txt')
     ? process.env.QWEN_TEST_NODE_CHECKSUMS
     : process.env.QWEN_TEST_NODE_ARCHIVE;
   fs.appendFileSync(process.env.QWEN_TEST_FETCH_LOG, value + '\\n');
-  return new Response(fs.readFileSync(source), { status: 200 });
+  const status = value.endsWith('/SHASUMS256.txt')
+    ? Number(process.env.QWEN_TEST_NODE_CHECKSUMS_STATUS || 200)
+    : 200;
+  return new Response(fs.readFileSync(source), { status });
 };
+// Faults of the Node stage, each named by an environment variable.
+// QWEN_TEST_NODE_STAGED_READ_ERROR names an error code: the first read of
+// the Node stage's staged copy — the copy it makes into its throwaway
+// qwen-desktop-node-* directory — fails with it, once. The cached archive
+// itself stays readable, and so does the copy (only the read fails).
+// QWEN_TEST_NODE_CACHE_RACE names how the cache changes after the Node
+// stage's own re-check and before the stage uses the cache, so that only the
+// stage's fallbacks see it: 'foreign-list' replaces the cached checksum list
+// (its path in QWEN_TEST_NODE_CACHED_LIST) by one naming another archive,
+// 'vanish-archive' removes the cached archive next to it. The moment is the
+// stage's second read of the cached list: the re-check reads the list first,
+// the stage itself reads it again right after.
+const stagedReadError = process.env.QWEN_TEST_NODE_STAGED_READ_ERROR;
+const cacheRace = process.env.QWEN_TEST_NODE_CACHE_RACE;
+if (stagedReadError || cacheRace) {
+  const readFileSync = fs.readFileSync;
+  const mkdtempSync = fs.mkdtempSync;
+  const archiveName = path.basename(process.env.QWEN_TEST_NODE_ARCHIVE);
+  const cachedList = process.env.QWEN_TEST_NODE_CACHED_LIST;
+  let injected = false;
+  let nodeStage = false;
+  let nodeStageListReads = 0;
+  fs.mkdtempSync = (prefix, ...rest) => {
+    const made = mkdtempSync(prefix, ...rest);
+    if (path.basename(String(prefix)) === 'qwen-desktop-node-') {
+      nodeStage = true;
+    }
+    return made;
+  };
+  fs.readFileSync = (target, ...rest) => {
+    const cachedListRead =
+      nodeStage &&
+      typeof target === 'string' &&
+      cachedList &&
+      path.resolve(target) === path.resolve(cachedList);
+    if (cacheRace && cachedListRead) {
+      nodeStageListReads += 1;
+      if (nodeStageListReads === 2) {
+        if (cacheRace === 'foreign-list') {
+          fs.writeFileSync(target, 'deadbeef  node-v99.0.0.tar.gz\\n');
+        } else if (cacheRace === 'vanish-archive') {
+          fs.rmSync(path.join(path.dirname(target), archiveName));
+        }
+      }
+    }
+    const staged =
+      stagedReadError &&
+      !injected &&
+      typeof target === 'string' &&
+      target.endsWith(archiveName) &&
+      target.includes('qwen-desktop-node-');
+    if (!staged) return readFileSync(target, ...rest);
+    injected = true;
+    throw Object.assign(
+      new Error(stagedReadError + ": i/o error, read '" + target + "'"),
+      { code: stagedReadError },
+    );
+  };
+}
 `,
   );
 
-  const env = {
+  // The child resolves its temp directory from these three names (TMPDIR on
+  // POSIX, TEMP/TMP on Windows). Pointing them at a directory of this run
+  // keeps its throwaway directories out of the host-wide os.tmpdir(): an
+  // assertion that snapshots the shared directory flakes whenever another
+  // run creates or removes a directory there at the same time.
+  const privateTmp = path.join(directory, 'tmp');
+  fs.mkdirSync(privateTmp, { recursive: true });
+  const buildEnv = () => ({
     ...process.env,
+    TEMP: privateTmp,
+    TMP: privateTmp,
+    TMPDIR: privateTmp,
+    QWEN_DESKTOP_OFFLINE: '1',
+    qwen_desktop_offline: '1',
+    QWEN_DESKTOP_PTY_TARBALLS: 'one.tgz,two.tgz',
     QWEN_CODE_COMMIT: 'test-commit',
     QWEN_CODE_ROOT: sourceRoot,
     QWEN_DESKTOP_NODE_CACHE_DIR: cacheRoot,
@@ -2018,7 +2341,29 @@ globalThis.fetch = async (url) => {
       .filter(Boolean)
       .join(' '),
     npm_execpath: npmStub,
-  };
+  });
+  // A sandboxed build exports the documented offline setting, so buildEnv()
+  // runs with it exported — in both letter cases, since environment names
+  // are case-insensitive on Windows: the gate is opt-in and must not switch
+  // the networked arms offline. The sanitize loop removes all of it again;
+  // the assertion pins the loop (deleting or narrowing it fails here).
+  const offlineSetting = /^qwen_desktop_(offline|pty_tarballs)$/i;
+  const env = buildEnv();
+  for (const name of Object.keys(env)) {
+    if (offlineSetting.test(name)) delete env[name];
+  }
+  // A literal, not the loop's own regex: narrowing `offlineSetting` would
+  // narrow the witness with it and leave a leaked key unseen — on Windows,
+  // where environment names are case-insensitive, a leaked lowercase
+  // QWEN_DESKTOP_OFFLINE would send every networked arm offline.
+  const leftoverOfflineSettings = Object.keys(env).filter((name) =>
+    /^qwen_desktop_(offline|pty_tarballs)$/i.test(name),
+  );
+  assert.deepEqual(
+    leftoverOfflineSettings,
+    [],
+    'the networked arms must not inherit an exported offline setting',
+  );
   const first = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env,
@@ -2149,6 +2494,11 @@ globalThis.fetch = async (url) => {
     'npm must be allowed to install a prebuild whose os/cpu do not match this host',
   );
   assert.equal(
+    installs[0].includes('--offline'),
+    false,
+    'a networked PTY install must not pass --offline',
+  );
+  assert.equal(
     fs.existsSync(path.join(sourceRoot, 'node_modules')),
     false,
     'staging must not read or need a host node_modules',
@@ -2182,45 +2532,152 @@ globalThis.fetch = async (url) => {
     fetches.filter((url) => url.endsWith('SHASUMS256.txt')).length,
     3,
   );
-  assert.equal(fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')), false);
-
-  // A target the repo pins nothing for must still produce a runtime: the
-  // degrade arm fires on a dropped pin, not on an unknown target, and failing
-  // there would trade a missing Web Terminal for no app at all (#11872).
-  // Emptying optionalDependencies reproduces that for this fixture's target,
-  // which desktopTarget() accepts.
-  fs.writeFileSync(
-    path.join(sourceRoot, 'package.json'),
-    JSON.stringify({ version: '0.0.0-test' }),
-  );
-  const degraded = spawnSync(process.execPath, [testScript], {
-    encoding: 'utf8',
-    env,
-  });
-  assert.equal(degraded.status, 0, degraded.stderr);
-  assert.match(degraded.stderr, /@lydell\/node-pty is not pinned/);
+  // The prepared-cache contract persists the fetched checksum list next to
+  // the archive (the offline path reuses it; released distributions are
+  // immutable), so the poisoned list above ends up replaced by the fresh
+  // one — content, not mere existence.
+  const cachedListPath = path.join(cacheDir, 'SHASUMS256.txt');
+  const freshList = fs.readFileSync(checksumsPath, 'utf8');
+  const cachedList = fs.readFileSync(cachedListPath, 'utf8');
+  assert.equal(cachedList, freshList);
   assert.equal(
-    fs.existsSync(path.join(runtimeDir, 'qwen-code', 'lib', 'node_modules')),
+    cachedList.includes(poisonedHash),
     false,
+    'the poisoned hash must not survive the networked run',
   );
 
-  // A missing target-specific prebuild pin should identify that package
-  // instead of blaming the wrapper package, which remains pinned here.
-  fs.writeFileSync(
-    path.join(sourceRoot, 'package.json'),
-    JSON.stringify({
-      version: '0.0.0-test',
-      optionalDependencies: { '@lydell/node-pty': '1.2.0-beta.10' },
-    }),
-  );
-  const missingPrebuild = spawnSync(process.execPath, [testScript], {
+  // A failed checksum fetch must leave the prepared cache as it was: the
+  // offline build reads that list, and the networked run used to delete it
+  // before the fetch.
+  const failedFetch = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: { ...env, QWEN_TEST_NODE_CHECKSUMS_STATUS: '500' },
+  });
+  assert.equal(failedFetch.status, 1, failedFetch.stderr);
+  assert.match(failedFetch.stderr, /SHASUMS256\.txt: HTTP 500/);
+  assert.equal(fs.readFileSync(cachedListPath, 'utf8'), freshList);
+
+  // A cache hit with the list missing must write it back: the download path
+  // is skipped, so this is the only run that can prepare the cache for the
+  // offline build when the archive is already there. A hit with a STALE list
+  // must replace it — the write-back is not gated on the list being absent.
+  fs.rmSync(cachedListPath, { force: true });
+  const cacheHitWritesList = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env,
   });
-  assert.equal(missingPrebuild.status, 0, missingPrebuild.stderr);
-  assert.match(
-    missingPrebuild.stderr,
-    /@lydell\/node-pty-darwin-x64 is not pinned/,
+  assert.equal(cacheHitWritesList.status, 0, cacheHitWritesList.stderr);
+  assert.match(cacheHitWritesList.stdout, /Using cached Node\.js runtime/);
+  assert.equal(fs.readFileSync(cachedListPath, 'utf8'), freshList);
+  fs.writeFileSync(cachedListPath, `${poisonedHash}  ${archiveName}\n`);
+  // The fetch log starts empty here: the earlier runs downloaded the archive,
+  // and this arm has to show that a stale list does not cost a download.
+  fs.rmSync(fetchLog, { force: true });
+  const cacheHitReplacesList = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(cacheHitReplacesList.status, 0, cacheHitReplacesList.stderr);
+  assert.equal(fs.readFileSync(cachedListPath, 'utf8'), freshList);
+  // …by reusing the cached runtime, not by deleting and re-downloading it:
+  // exit status and final list alone hold after a download as well.
+  assert.match(cacheHitReplacesList.stdout, /Using cached Node\.js runtime/);
+  assert.equal(
+    fs.existsSync(fetchLog) &&
+      fs.readFileSync(fetchLog, 'utf8').includes(archiveName),
+    false,
+    'a stale cached list must not cost a download of the archive',
+  );
+
+  // A foreign list in a NETWORKED run aborts before the download as well,
+  // and costs neither the good cached archive nor the cached list: without
+  // the pre-download guard this run would validate the archive against the
+  // foreign list, delete it as "corrupt" and fetch a new one.
+  fs.writeFileSync(checksumsPath, 'deadbeef  node-v99.0.0.tar.gz\n');
+  fs.rmSync(fetchLog, { force: true });
+  const networkedForeign = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(networkedForeign.status, 1, networkedForeign.stderr);
+  assert.match(networkedForeign.stderr, /does not list/);
+  assert.match(networkedForeign.stderr, /freshly fetched checksum list/);
+  assert.equal(fs.existsSync(cachedArchivePath), true);
+  assert.equal(fs.readFileSync(cachedListPath, 'utf8'), freshList);
+  const foreignFetches = fs.readFileSync(fetchLog, 'utf8').trim().split('\n');
+  assert.deepEqual(
+    foreignFetches.filter((url) => url.endsWith(archiveName)),
+    [],
+    'a foreign checksum list must abort before the archive download',
+  );
+  // The sentence about the cached archive describes this machine: with an
+  // archive cached it was kept — a machine that never cached one must not be
+  // told otherwise.
+  assert.match(networkedForeign.stderr, /the cached archive was kept/);
+  fs.rmSync(cachedArchivePath);
+  fs.rmSync(fetchLog, { force: true });
+  const networkedForeignNoCache = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(
+    networkedForeignNoCache.status,
+    1,
+    networkedForeignNoCache.stderr,
+  );
+  assert.match(networkedForeignNoCache.stderr, /does not list/);
+  assert.match(networkedForeignNoCache.stderr, /no cached archive exists/);
+  assert.doesNotMatch(
+    networkedForeignNoCache.stderr,
+    /was kept/,
+    'a machine without a cached archive must not be told one was kept',
+  );
+  assert.equal(
+    fs.existsSync(fetchLog) &&
+      fs.readFileSync(fetchLog, 'utf8').includes(archiveName),
+    false,
+    'a foreign checksum list must abort before the archive download',
+  );
+  assert.equal(fs.existsSync(cachedArchivePath), false);
+  fs.copyFileSync(archivePath, cachedArchivePath);
+  fs.writeFileSync(checksumsPath, freshList);
+
+  // The sandboxed-build contract lives in its sibling files; they continue on
+  // this fixture, hand each other their helpers, and hand back what the
+  // remaining arms need.
+  const offlineFixture = {
+    env,
+    directory,
+    nodePtyPins,
+    archivePath,
+    cachedArchivePath,
+    checksumsPath,
+    cacheDir,
+    runtimeDir,
+    testScript,
+    fetchLog,
+    npmLog,
+    privateTmp,
+    nodeVersion,
+    archiveName,
+    sourceRoot,
+  };
+  const { offlineNoCacheDir, helpers: offlineHelpers } =
+    testOfflineRuntimePreparation(offlineFixture);
+  testOfflinePtyTarballs(offlineFixture, offlineHelpers);
+  testOfflineSwitch(offlineFixture, offlineHelpers);
+  assert.deepEqual(
+    offlineHelpers.started,
+    ['pty-tarballs', 'switch'],
+    'both halves of the sandboxed-build contract must run',
+  );
+  // The sibling leaves the fixture as it arrived: the remaining arms rely on
+  // the pins they were built with, not on a manifest a missing-pin arm wrote.
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(path.join(sourceRoot, 'package.json'), 'utf8'))
+      .optionalDependencies,
+    nodePtyPins,
+    'the sandboxed-build contract must restore the fixture pins',
   );
 
   // QWEN_DESKTOP_SKIP_BUILD=1 reusing an npm-prepared dist/ (where split tools
@@ -2844,6 +3301,35 @@ globalThis.fetch = async (url) => {
     env,
   });
   assert.notEqual(failed.status, 0);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'preserve me');
+  assert.deepEqual(
+    fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
+    [],
+  );
+
+  // Stranded again, then refused by the very first offline refusal — an
+  // unnamed cache. Recovery needs neither cache nor network, so it must
+  // have run before that refusal; otherwise a misconfigured offline run
+  // would keep the stranded runtime forever.
+  fs.mkdirSync(strandedRoot);
+  fs.renameSync(
+    path.join(runtimeDir, 'qwen-code'),
+    path.join(strandedRoot, 'previous'),
+  );
+  const strandedRefused = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineNoCacheDir,
+  });
+  assert.equal(strandedRefused.status, 1, strandedRefused.stderr);
+  assert.match(
+    strandedRefused.stderr,
+    /set QWEN_DESKTOP_NODE_CACHE_DIR to a prepared cache/,
+  );
+  assert.equal(
+    fs.existsSync(marker),
+    true,
+    'a refused offline run must still repair a stranded runtime',
+  );
   assert.equal(fs.readFileSync(marker, 'utf8'), 'preserve me');
   assert.deepEqual(
     fs.readdirSync(runtimeDir).filter((entry) => entry.startsWith('.prepare-')),
