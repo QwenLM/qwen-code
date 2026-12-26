@@ -51,6 +51,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.returnsLastArg;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -110,7 +112,9 @@ class SessionListPlacementTest {
         when(harness.supportsApprovalSelection()).thenReturn(true);
         when(harness.supportsPlanMode()).thenReturn(true);
         var service = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, new SdkHarnessRules());
-        var controller = new WebShellAgentController(service, null, null, null, null, null);
+        var actions = mock(ManagedActionService.class);
+        when(actions.withAttention(any(), any(), any())).thenAnswer(returnsLastArg());
+        var controller = new WebShellAgentController(service, actions, null, null, null, null, null);
         var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
         var actor = new TenantContext("tenant", "actor");
         try (var ssh = new SshWorkspaceService(properties, new JdbcSshWorkspaceStore(jdbc, manager), null, clock);
