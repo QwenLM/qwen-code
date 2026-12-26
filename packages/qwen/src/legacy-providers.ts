@@ -13,7 +13,9 @@ import {
 } from '@qwen-code/resource';
 import {
   DEFAULT_BASE_URL_BY_PROTOCOL,
+  declaresChatModels,
   hasOwn,
+  isNotChat,
   isNonEmptyString,
   isRecord,
   normalizeProtocol,
@@ -45,14 +47,6 @@ const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
 };
 
 export const ENV_PLACEHOLDER_PATTERN = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
-
-const NOT_CHAT = [
-  'voiceOnly',
-  'imageOnly',
-  'visionOnly',
-  'realtimeOnly',
-  'videoOnly',
-];
 
 export function ensureObject(
   parent: Record<string | symbol, unknown>,
@@ -110,7 +104,7 @@ export function parseLegacyModelEntry(
       ? raw['wireApi'].trim().toLowerCase()
       : undefined,
     fastOnly: raw['fastOnly'] === true,
-    notChat: NOT_CHAT.some((flag) => raw[flag] === true),
+    notChat: isNotChat(raw),
     capabilities: isRecord(raw['capabilities'])
       ? raw['capabilities']
       : undefined,
@@ -233,7 +227,7 @@ export function deriveProviders(
     : undefined;
   const groups: Group[] = [];
   const modelProviders = root['modelProviders'];
-  if (isRecord(modelProviders)) {
+  if (isRecord(modelProviders) && declaresChatModels(modelProviders)) {
     for (const [bucketId, entries] of Object.entries(modelProviders)) {
       if (Array.isArray(entries)) {
         groups.push(...groupBucket(root, bucketId, entries, authApiKey));
@@ -318,12 +312,13 @@ export function findSupplemented(
   const matches = derived.filter(
     ({ setting }) =>
       setting.protocol === supplement['protocol'] &&
-      setting.baseUrl === supplement['baseUrl'],
+      setting.baseUrl === String(supplement['baseUrl']).trim(),
   );
-  const sameKey = matches.filter(
-    ({ setting }) => setting.apiKey === `\${${String(supplement['envKey'])}}`,
-  );
-  const candidates = sameKey.length > 0 ? sameKey : matches;
+  const { envKey } = supplement;
+  // Never on another key: that is a provider which happens to share the route.
+  const candidates = isNonEmptyString(envKey)
+    ? matches.filter(({ setting }) => setting.apiKey === `\${${envKey.trim()}}`)
+    : matches;
   return (
     candidates.find((match) => match.id === id) ??
     (candidates.length === 1 ? candidates[0] : undefined)
@@ -347,7 +342,14 @@ function addSupplement(
   setting: SettingsRoot,
   supplement: SettingsRoot,
 ): SettingsRoot {
-  const { model, models, routing, envKey: _envKey, ...rest } = supplement;
+  const {
+    model,
+    models,
+    routing,
+    baseUrl: _baseUrl,
+    envKey: _envKey,
+    ...rest
+  } = supplement;
   const extras = Array.isArray(models) ? models.filter(isRecord) : [];
   const merged = mergeRecords(setting, rest);
   if (isNonEmptyString(model) && providerHasModel(setting, model)) {
@@ -405,12 +407,13 @@ export function findRoutingProvider(
       (!protocol ||
         (normalizeProtocol(provider['protocol']) ?? 'openai') === protocol),
   );
-  const pinned = endpoint
+  // An endpoint nobody has must not hand the requests to another provider.
+  // Without one, 0.28 takes the first model an `authType:` selector matches.
+  const match = endpoint
     ? declaring.find(([, provider]) => provider['baseUrl'] === endpoint)
-    : undefined;
-  // 0.28 takes the first model an `authType:` selector matches.
-  const match =
-    pinned ?? (protocol || declaring.length === 1 ? declaring[0] : undefined);
+    : protocol || declaring.length === 1
+      ? declaring[0]
+      : undefined;
   return match && { id: match[0], modelId };
 }
 
@@ -471,7 +474,10 @@ export function viewProviders(
 export function addProviders(root: SettingsRoot, ids?: ProviderIds): boolean {
   const view = viewProviders(root, ids);
   if (ids) {
-    for (const { route, id } of deriveProviders(root, ids)) ids.set(route, id);
+    const derived = deriveProviders(root, ids);
+    // A route that is gone must not claim its id back from a new provider.
+    ids.clear();
+    for (const { route, id } of derived) ids.set(route, id);
   }
   if (
     Object.keys(view).length === 0 ||

@@ -146,13 +146,15 @@ it('0.28 resolves a provider and key the new CLI saved', async () => {
   });
 
   // The new CLI still signs in with it, and starting writes nothing.
+  const commented = `// mine\n${text}`;
+  await fs.writeFile(file, commented);
   const run = await runQwen({
     args: ['-p', 'say hi'],
     auth: 'none',
     sandbox,
-    settings: JSON.parse(text),
+    keepSettings: true,
   });
   expect(run.stdout, run.stderr).toBe('hi\n');
   expect(fake.requests[0]?.model).toBe('vendor/chat');
-  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(JSON.parse(text));
+  expect(await fs.readFile(file, 'utf8')).toBe(commented);
 });

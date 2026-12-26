@@ -71,6 +71,34 @@ export function isAccountType(selectedType: unknown): boolean {
   return isNonEmptyString(selectedType) && !normalizeProtocol(selectedType);
 }
 
+const NOT_CHAT = [
+  'voiceOnly',
+  'imageOnly',
+  'visionOnly',
+  'realtimeOnly',
+  'videoOnly',
+];
+
+/** Whether an entry serves another purpose, which the kernel has no models for. */
+export function isNotChat(entry: SettingsRoot): boolean {
+  return NOT_CHAT.some((flag) => entry[flag] === true);
+}
+
+/**
+ * Whether `modelProviders` declares a chat model. Without one, 0.28 uses the
+ * endpoint in `security.auth`; it leaves empty buckets behind when it deletes.
+ */
+export function declaresChatModels(modelProviders: unknown): boolean {
+  return Object.values(record(modelProviders)).some(
+    (entries) =>
+      Array.isArray(entries) &&
+      entries.some(
+        (entry) =>
+          isRecord(entry) && isNonEmptyString(entry['id']) && !isNotChat(entry),
+      ),
+  );
+}
+
 function record(value: unknown): SettingsRoot {
   return isRecord(value) ? value : {};
 }
@@ -175,7 +203,7 @@ export function createModelLookup(
         entry[1]['baseUrl'] === baseUrl,
     );
   const routes: ModelRoute[] = [];
-  if (isRecord(modelProviders)) {
+  if (isRecord(modelProviders) && declaresChatModels(modelProviders)) {
     for (const [bucketId, entries] of Object.entries(modelProviders)) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {

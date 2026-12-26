@@ -13,7 +13,7 @@ QWEN_CONFIG_DIR=$(mktemp -d) node packages/qwen/dist/main.js
 
 A separate `QWEN_CONFIG_DIR` keeps a trial run away from your own settings.
 
-Settings can be shared with 0.28 (`qwen serve`, Web Shell, the VS Code extension). They stay under the 0.28 keys on disk, and `QwenSettingsService` converts them when it reads and writes. A value 0.28 cannot express is stored under the new key, which then takes precedence. API keys go to the `env` block, referenced by `envKey`. Startup copies nothing; it only drops new keys that repeat their 0.28 key. See the [design](../../docs/design/qwen-settings-writeback.md).
+Settings can be shared with 0.28 (`qwen serve`, Web Shell, the VS Code extension). They stay under the 0.28 keys on disk, and `QwenSettingsService` converts them when it reads and writes. A value 0.28 cannot express is stored under the new key, which then takes precedence. New API keys go to the `env` block of the user file and are referenced from there. Startup copies nothing; it only drops new keys that repeat their 0.28 key. See the [design](../../docs/design/qwen-settings-writeback.md).
 
 Invoke `dist/main.js` directly rather than `qwen` from `node_modules/.bin`: both this package and `packages/cli` declare the `qwen` bin.
 

@@ -498,7 +498,8 @@ export class QwenSettingsService extends SettingsService {
       const refreshed = mutateScope(scope, writeBack.refresh);
       // The watcher skips our own write, unless it still has to be read back.
       if (refreshed && writeId) internals.ownWriteIds.add(writeId);
-      return refreshed;
+      // The kernel has reported a failed read-back, but the save is done.
+      return true;
     };
   }
 

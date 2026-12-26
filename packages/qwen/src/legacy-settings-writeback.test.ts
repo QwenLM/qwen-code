@@ -622,6 +622,29 @@ describe('write-back of model.name', () => {
     expect(session.disk()['model']).toEqual(user.model);
   });
 
+  it.each(['project', 'local'] as const)(
+    'keeps the providers of a %s file as they are',
+    (scope) => {
+      const own = {
+        mine: {
+          baseUrl: URL_A,
+          apiKey: 'sk-project',
+          displayName: 'Mine',
+          unknown: [1],
+          models: [{ model: 'm' }],
+        },
+      };
+      const session = open({
+        [scope]: { ...providers, fastModel: 'claude', providers: own },
+      });
+      session.settings.setValue(scope, 'outputStyle', 'Concise');
+      const disk = session.disk(scope);
+      expect(JSON.stringify(disk['providers'])).toBe(JSON.stringify(own));
+      expect(disk['modelProviders']).toEqual(providers.modelProviders);
+      expect(disk).not.toHaveProperty('env');
+    },
+  );
+
   it('uses the user providers for a project file', () => {
     const session = open({
       user: providers,

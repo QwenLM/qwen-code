@@ -346,19 +346,13 @@ function applyRewrite(
   return !isDeepStrictEqual(plainSettings(latest), disk);
 }
 
-/** Lets this process use what was just saved, as 0.28 does after a sign-in. */
+/** Lets the running session keep the ids of the providers it just saved. */
 function commitProviders(
   providers: ProviderWrite | undefined,
   { providerIds }: WriteBackContext,
 ): void {
   if (!providers) return;
   for (const [route, id] of providers.ids) providerIds.set(route, id);
-  for (const [name, { from, to }] of providers.variables) {
-    // Only a value that came from the file; the shell's own one stays.
-    if (from === undefined || process.env[name] !== from) continue;
-    if (to === undefined) delete process.env[name];
-    else process.env[name] = to;
-  }
 }
 
 /** Write-back for `SettingsFileSource.mutate`; call `commit` once saved. */
@@ -444,10 +438,16 @@ export function writeBackEdit(
     commit: () => commitProviders(providers, context),
     refresh: (editor) => {
       refresh(editor);
-      // Storing a provider or a model name can change these along.
+      // Storing a provider can change these along.
       for (const path of [
         ['providers'],
-        ['security', 'auth', 'selectedType'],
+        ['modelProviders'],
+        ['providerProtocol'],
+        ['env'],
+        ['fastModel'],
+        ['compactionModel'],
+        ['model'],
+        ['security', 'auth'],
       ]) {
         editor.update(path, (current) => current);
       }

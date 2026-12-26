@@ -53,11 +53,6 @@ export interface ProviderWrite {
   /** How the arrays of `modelProviders` change, by position. */
   readonly edits: ReadonlyMap<string, BucketEdits>;
   readonly ids: ProviderIds;
-  /** Variables of the `env` block that changed. */
-  readonly variables: ReadonlyMap<
-    string,
-    { readonly from: unknown; readonly to: string | undefined }
-  >;
 }
 
 const CUSTOM_KEY_PREFIX = 'QWEN_CUSTOM_API_KEY_';
@@ -90,7 +85,9 @@ function usesVariable(
 ): boolean {
   if (typeof value === 'string') {
     return (
-      value === name || new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(value)
+      // A reader ignores the spaces around a name.
+      value.trim() === name ||
+      new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(value)
     );
   }
   if (typeof value !== 'object' || value === null || skip.has(value)) {
@@ -153,6 +150,9 @@ export function applyEntryEdits(
     entries.push(...structuredClone(add));
     if (entries.length === 0) {
       deleteCommentJsonProperty(root, ['modelProviders', bucketId]);
+      if (Object.keys(buckets as object).length === 0) {
+        deleteCommentJsonProperty(root, ['modelProviders']);
+      }
     }
   }
 }
@@ -365,10 +365,6 @@ const isAccountProvider = (id: string): boolean =>
 class ProviderStore implements ProviderWrite {
   readonly root: SettingsRoot;
   readonly edits = new Map<string, BucketEdits>();
-  readonly variables = new Map<
-    string,
-    { from: unknown; to: string | undefined }
-  >();
   private readonly own: SettingsRoot;
 
   constructor(
@@ -411,7 +407,12 @@ class ProviderStore implements ProviderWrite {
         ? undefined
         : this.storeEntries(id, provider, prior);
       if (next) written.set(id, next);
-      else this.own[id] = this.keepWhole(id, provider);
+      else {
+        this.own[id] = this.keepWhole(id, provider);
+        if (isRecord(provider) && provider['apiKey'] === '') {
+          this.dropClearedKey(id);
+        }
+      }
       expected.set(id, next ?? this.own[id]);
     }
 
@@ -496,8 +497,10 @@ class ProviderStore implements ProviderWrite {
     if (!isRecord(provider) || isAccountProvider(id)) return undefined;
     const protocol = normalizeProtocol(provider['protocol'] ?? 'openai');
     const models = listModels(provider);
-    const { baseUrl } = provider;
-    if (!protocol || !models || !isNonEmptyString(baseUrl)) return undefined;
+    if (!protocol || !models || !isNonEmptyString(provider['baseUrl'])) {
+      return undefined;
+    }
+    const baseUrl = provider['baseUrl'].trim();
 
     const bucketId = prior?.bucketId ?? id;
     const indices = prior?.indices ?? [];
@@ -562,8 +565,8 @@ class ProviderStore implements ProviderWrite {
       updateModelFields(entry, model);
       edits.add.push(entry);
     }
-    this.ids.set(providerRoute(bucketId, protocol, baseUrl.trim(), apiKey), id);
-    return { ...provider, protocol, apiKey };
+    this.ids.set(providerRoute(bucketId, protocol, baseUrl, apiKey), id);
+    return { ...provider, protocol, baseUrl, apiKey };
   }
 
   /** A provider 0.28 cannot have; only its key moves to `env`. */
@@ -595,7 +598,7 @@ class ProviderStore implements ProviderWrite {
     protocol: Protocol,
     baseUrl: string,
   ): string | undefined {
-    const { before, stored, derived, envs } = this.input;
+    const { before, stored, envs } = this.input;
     let apiKey = provider['apiKey'];
     const old = isRecord(stored[id]) ? stored[id]['apiKey'] : undefined;
     const shown = isRecord(before[id]) ? before[id]['apiKey'] : undefined;
@@ -616,24 +619,14 @@ class ProviderStore implements ProviderWrite {
         hasOwn(variables, name) ? variables[name] : undefined,
         ...envs.map((env) => env[name]),
       ].filter((value) => value !== undefined);
-    const priorEntries = derived.find((d) => d.id === id);
-    const entries = this.entriesOf(priorEntries?.bucketId ?? id);
-    const mine = new Set(
-      Array.isArray(entries)
-        ? priorEntries?.indices.map((index) => entries[index] as unknown)
-        : [],
-    );
     const current = variableIn(old);
+    // The environment wins over the `env` block, so a new value there would
+    // have no effect, after a restart either.
     const canReuse =
       current !== undefined &&
       hasOwn(variables, current) &&
-      values(current).every((value) => value === variables[current]) &&
-      !usesVariable(
-        { ...this.root, env: { ...variables, [current]: undefined } },
-        current,
-        mine,
-      ) &&
-      !isDefaultVariable(this.root, current, mine);
+      envs.every((env) => env[current] === undefined) &&
+      !this.isUsed(current, this.entriesFor(id));
     let name = current;
     if (!canReuse || name === undefined) {
       const generated = customEnvKey(protocol, baseUrl.trim());
@@ -651,9 +644,6 @@ class ProviderStore implements ProviderWrite {
   }
 
   private setVariable(name: string, value: string | undefined): void {
-    const { env: old } = this.input.root;
-    const from = isRecord(old) && hasOwn(old, name) ? old[name] : undefined;
-    this.variables.set(name, { from, to: value });
     if (value === undefined) {
       deleteCommentJsonProperty(this.root, ['env', name]);
     } else {
@@ -661,20 +651,44 @@ class ProviderStore implements ProviderWrite {
     }
   }
 
+  /** The 0.28 entries of a provider, which may be edited but still exist. */
+  private entriesFor(id: string): ReadonlySet<unknown> {
+    const prior = this.input.derived.find((provider) => provider.id === id);
+    const entries = prior?.bucketId && this.entriesOf(prior.bucketId);
+    return new Set(
+      Array.isArray(entries)
+        ? prior!.indices.map((index) => entries[index] as unknown)
+        : [],
+    );
+  }
+
+  /** Whether the file uses a variable of its `env` block outside of `skip`. */
+  private isUsed(name: string, skip: ReadonlySet<unknown>): boolean {
+    const { env } = this.root;
+    const others = isRecord(env) ? { ...env, [name]: undefined } : undefined;
+    return (
+      usesVariable({ ...this.root, env: others }, name, skip) ||
+      isDefaultVariable(this.root, name, skip)
+    );
+  }
+
+  private storedVariable(id: string): string | undefined {
+    const old = this.input.stored[id];
+    return isRecord(old) ? variableIn(old['apiKey']) : undefined;
+  }
+
   /** Only variables of the custom provider flow are ours to remove. */
   private dropUnusedVariable(id: string): void {
-    const old = this.input.stored[id];
-    const name = isRecord(old) ? variableIn(old['apiKey']) : undefined;
-    const variables = this.root['env'];
-    if (
-      name?.startsWith(CUSTOM_KEY_PREFIX) &&
-      isRecord(variables) &&
-      hasOwn(variables, name) &&
-      !usesVariable(
-        { ...this.root, env: { ...variables, [name]: undefined } },
-        name,
-      )
-    ) {
+    const name = this.storedVariable(id);
+    if (name?.startsWith(CUSTOM_KEY_PREFIX) && !this.isUsed(name, new Set())) {
+      this.setVariable(name, undefined);
+    }
+  }
+
+  /** 0.28 keeps the entries of a provider without a key, but not the key. */
+  private dropClearedKey(id: string): void {
+    const name = this.storedVariable(id);
+    if (name !== undefined && !this.isUsed(name, this.entriesFor(id))) {
       this.setVariable(name, undefined);
     }
   }

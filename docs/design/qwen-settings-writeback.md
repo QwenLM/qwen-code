@@ -22,16 +22,20 @@ key always wins, so later 0.28 edits were ignored.
   value is expressible again, the 0.28 key is written and the new key removed.
 - Deleting a new key deletes the 0.28 key too, unless it holds a value the
   kernel never showed, such as a preset status line.
-- An API key is stored in the `env` block and referenced by `envKey`, as 0.28
-  does. A key that was resolved from a variable goes back to that variable.
+- A new API key is stored in the `env` block of the user file. 0.28 entries refer
+  to it by `envKey`; a provider that stays whole under `providers` refers to it as
+  `${VAR}` in `apiKey`. A key that was resolved from a variable goes back to that
+  reference.
 - When a file has both keys with the same value, the new key is dropped at
   startup (user file) or at the next write. When they differ, the new key stays
   until that setting is written.
-- Project and local files follow the same rules, with one exception. Permission
+- Project and local files follow the same rules, with two exceptions. Permission
   mode, HTTP hook URLs and cross-session inbound migrate only from the user
   file, so in the other files they keep the new key: under the 0.28 key the new
-  CLI could not read its own setting back.
-- Values that exist only in memory (`${VAR}`, environment authentication, `-m`)
+  CLI could not read its own setting back. `providers` and routing written there
+  also stay under the new key. Such a file may be committed, so nothing moves a
+  key within it, and its keys are not resolved from the environment.
+- Values that exist only in memory (what `${VAR}` resolves to, environment authentication, `-m`)
   never reach the disk.
 
 ## Mapping
@@ -50,7 +54,7 @@ key always wins, so later 0.28 edits were ignored.
 | `context.fileFiltering.respectBrandIgnore` | `context.fileFiltering.respectQwenIgnore` |                                                                                                            |
 | `model.name` as `provider/model`           | `model.name` with `model.baseUrl`         | Also sets `security.auth.selectedType`, as the 0.28 model picker does                                      |
 | `model.preferences` keyed `provider/model` | keyed `authType/id#sha256(endpoint)`      | `reasoning.thinking` and `reasoning.enabled` are kept in step; unknown fields stay                         |
-| `providers`                                | `modelProviders` with `providerProtocol`  | See [Providers](#providers)                                                                                |
+| `providers`                                | `modelProviders` with `providerProtocol`  | User file only. See [Providers](#providers)                                                                |
 | `providers.<id>.routing`                   | `fastModel`, `compactionModel`            | `utility`, `session_title` and `summary` are `fastModel`, only while equal; `compact` is `compactionModel` |
 
 A model name is matched against the declared providers, never split at its first
@@ -93,9 +97,20 @@ next write. One that differs from its counterpart stays until it is written.
 
 A new key gets a variable named like 0.28's custom providers
 (`QWEN_CUSTOM_API_KEY_...`), numbered if the name is taken. An existing variable
-is overwritten only if it lives in the `env` block, the shell does not override
-it and nothing else in the file uses it. Only variables with that prefix are
-removed, once nothing in the file uses them.
+is overwritten only if all of this holds:
+
+- It is in the `env` block.
+- Neither the shell nor a `.env` sets it. They win over the `env` block, so a new
+  value there would have no effect, after a restart either.
+- Nothing else in the file refers to it. An entry without `envKey` refers to its
+  protocol's default, such as `OPENAI_API_KEY`.
+
+Only variables with that prefix are removed, once nothing in the file uses them.
+Clearing the key of a provider also removes its old variable, whatever the name,
+if nothing else uses it. 0.28 keeps the entry but needs a new key to use it.
+
+`security.auth` declares a provider only while `modelProviders` has no chat model,
+as in 0.28.
 
 Signing in again replaces a provider without naming its routing, so `fastModel`
 and `compactionModel` stay while their model does.
@@ -139,8 +154,9 @@ Startup copies nothing. It only drops new keys that repeat their 0.28 key.
   loaded, the new CLI uses it after a restart.
 - The kernel rebuilds its model catalog on a sign-in, a provider edit or a
   restart, so an open `/model` panel does not follow a 0.28 edit by itself.
-- `providers` in project and local files stay there, because their keys are not
-  resolved from the environment.
+- An entry of `providers` that names a protocol and endpoint but no key is taken
+  for a supplement. If no 0.28 provider matches, the new CLI ignores it without a
+  warning, because 0.28 deleting a provider leaves such an entry behind.
 - A provider that an earlier version of the new CLI deleted, while its
   `modelProviders` entries remained, shows up again.
 - 0.28 does not read `.qwen/settings.local.json`, so it does not see settings
@@ -152,8 +168,8 @@ Startup copies nothing. It only drops new keys that repeat their 0.28 key.
 
 ## Acceptance criteria
 
-- Every mapped setting round-trips in the user, project and local files, and a
-  0.28 edit is picked up on reload.
+- Every mapped setting round-trips in the user, project and local files, except
+  for the user-only ones above, and a 0.28 edit is picked up on reload.
 - The value in memory is right immediately after a write.
 - Comments, unknown keys and unmappable values survive.
 - The 0.28 reader (`@qwen-code/settings`) reads what the new CLI saved, and

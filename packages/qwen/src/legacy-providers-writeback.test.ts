@@ -262,7 +262,7 @@ describe('write-back of providers', () => {
     const session = open({ env: { OTHER: '1' } });
     session.set('mine', provider);
     session.set('mine', undefined);
-    expect(session.disk()).toEqual({ env: { OTHER: '1' }, modelProviders: {} });
+    expect(session.disk()).toEqual({ env: { OTHER: '1' } });
     expect(session.providers()).toBeUndefined();
 
     // Another user of the variable keeps it.
@@ -310,7 +310,6 @@ describe('write-back of providers', () => {
   });
 
   it('replaces a key in place unless something else uses it', () => {
-    vi.stubEnv('KEY_A', 'sk-old');
     const entry = { id: 'm', baseUrl: URL_A, envKey: 'KEY_A' };
     const session = open({
       env: { KEY_A: 'sk-old' },
@@ -320,7 +319,6 @@ describe('write-back of providers', () => {
       session.set('openai', { ...session.providers()['openai'], apiKey });
     change('sk-second');
     expect(session.disk()['env']).toEqual({ KEY_A: 'sk-second' });
-    expect(process.env['KEY_A']).toBe('sk-second');
     expect(session.providers()['openai'].apiKey).toBe('sk-second');
 
     session.write({
@@ -410,6 +408,161 @@ describe('write-back of providers', () => {
     );
   });
 
+  it.each([
+    ['the shell, same value', 'sk-old', {}],
+    ['the shell, another value', 'sk-shell', {}],
+    ['the environment at startup', undefined, { KEY_A: 'sk-old' }],
+  ])('uses a new variable when %s sets the old one', (_name, shell, env) => {
+    if (shell) vi.stubEnv('KEY_A', shell);
+    const session = open(
+      {
+        env: { KEY_A: 'sk-old' },
+        modelProviders: {
+          openai: [{ id: 'm', baseUrl: URL_A, envKey: 'KEY_A' }],
+        },
+      },
+      shell ? {} : { envAuth: true, env },
+    );
+    const change = (apiKey: string) => {
+      session.set('openai', { ...session.providers()['openai'], apiKey });
+      for (const { providers } of [session, session.start()]) {
+        expect(providers()['openai'].apiKey).toBe(apiKey);
+      }
+    };
+    change('sk-new');
+    const envKey = customEnvKey('openai', URL_A);
+    expect(session.disk()['env']).toEqual({
+      KEY_A: 'sk-old',
+      [envKey]: 'sk-new',
+    });
+    change('sk-newer');
+    expect(session.disk()['env'][envKey]).toBe('sk-newer');
+  });
+
+  it('keeps a variable that a padded envKey uses', () => {
+    const envKey = customEnvKey('openai', URL_A);
+    const session = open({
+      env: { [envKey]: 'sk-shared' },
+      modelProviders: {
+        one: [{ id: 'm', baseUrl: URL_A, envKey }],
+        two: [{ id: 'n', baseUrl: URL_A, envKey: ` ${envKey} ` }],
+      },
+      providerProtocol: { one: 'openai', two: 'openai' },
+    });
+    session.set('one', undefined);
+    expect(session.providers()['two'].apiKey).toBe('sk-shared');
+    session.set('two', { ...session.providers()['two'], apiKey: '' });
+    expect(session.disk()).not.toHaveProperty(['env', envKey]);
+  });
+
+  it('removes a cleared key but not the 0.28 entry', () => {
+    const entry = { id: 'm', baseUrl: URL_A, envKey: 'KEY_A' };
+    const seed = (extra: Json = {}) =>
+      open({
+        env: { KEY_A: 'sk-old', OTHER: '1' },
+        modelProviders: { openai: [entry] },
+        ...extra,
+      });
+    const clear = (session: ReturnType<typeof open>) =>
+      session.set('openai', { ...session.providers()['openai'], apiKey: '' });
+    const session = seed();
+    clear(session);
+    expect(session.text()).not.toContain('sk-old');
+    expect(session.disk()).toMatchObject({
+      env: { OTHER: '1' },
+      modelProviders: { openai: [entry] },
+    });
+    expect(session.start().providers()).toMatchObject({
+      openai: { apiKey: '' },
+    });
+
+    const shared = seed({ mcpServers: { s: { env: { K: '$KEY_A' } } } });
+    clear(shared);
+    expect(shared.disk()['env'].KEY_A).toBe('sk-old');
+  });
+
+  it('stores an endpoint without the spaces around it', () => {
+    const session = open({});
+    session.set('mine', {
+      baseUrl: ` ${URL_A} `,
+      apiKey: 'sk-new',
+      displayName: 'Mine',
+      models: [{ model: 'm' }],
+    });
+    expect(session.disk()['modelProviders'].mine[0].baseUrl).toBe(URL_A);
+    expect(session.disk()['providers'].mine).not.toHaveProperty('apiKey');
+    expect(session.start().providers()['mine'].displayName).toBe('Mine');
+  });
+
+  it('does not let a deleted provider take its id back', () => {
+    const entry = (id: string) => ({
+      id,
+      baseUrl: `https://${id}.example/v1`,
+      envKey: 'K',
+    });
+    const session = open({
+      modelProviders: { openai: [entry('a'), entry('b')] },
+    });
+    const reload = (...ids: string[]) => {
+      session.write({ modelProviders: { openai: ids.map(entry) } });
+      session.settings.reload();
+      return Object.fromEntries(
+        Object.entries(session.providers()).map(([id, p]) => [p.model, id]),
+      );
+    };
+    session.set('openai', undefined);
+    expect(reload('b', 'c')).toEqual({ b: 'openai-2', c: 'openai' });
+    expect(reload('a', 'b', 'c')).toEqual({
+      a: 'openai-3',
+      b: 'openai-2',
+      c: 'openai',
+    });
+  });
+
+  it('shows the provider of security.auth once no chat model is declared', () => {
+    const session = open({
+      security: { auth: { apiKey: 'sk-auth', baseUrl: URL_A } },
+      model: { name: 'm' },
+      modelProviders: { mine: [{ id: 'x', baseUrl: URL_B, envKey: 'K' }] },
+      providerProtocol: { mine: 'openai' },
+    });
+    expect(Object.keys(session.providers())).toEqual(['mine']);
+    session.set('mine', undefined);
+    expect(session.disk()).not.toHaveProperty('modelProviders');
+    for (const { providers } of [session, session.start()]) {
+      expect(providers()).toMatchObject({ openai: { apiKey: 'sk-auth' } });
+    }
+    // 0.28 leaves the bucket behind.
+    session.write({ ...session.disk(), modelProviders: { mine: [] } });
+    expect(session.start().providers()).toHaveProperty('openai');
+  });
+
+  it('refreshes every setting it stored', () => {
+    const session = open({
+      modelProviders: {
+        openai: [
+          { id: 'm', baseUrl: URL_A, envKey: 'K' },
+          { id: 'fast', baseUrl: URL_A, envKey: 'K' },
+        ],
+      },
+      fastModel: 'fast',
+    });
+    session.set('mine', {
+      baseUrl: URL_B,
+      apiKey: 'sk-new',
+      models: [{ model: 'fast' }],
+    });
+    const memory = session.settings.user.settings as Json;
+    for (const key of [
+      'env',
+      'fastModel',
+      'modelProviders',
+      'providerProtocol',
+    ]) {
+      expect(memory[key]).toEqual(session.disk()[key]);
+    }
+  });
+
   it('gives a second key for the same endpoint its own variable', () => {
     const provider = { baseUrl: URL_A, models: [{ model: 'm' }] };
     const session = open({});
@@ -482,6 +635,8 @@ describe('write-back of providers', () => {
       });
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(accept).not.toHaveBeenCalled();
+      session.write({ ...session.disk(), language: 'Japanese' });
+      await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1), 5000);
     } finally {
       stop();
     }
@@ -503,7 +658,8 @@ describe('write-back of providers', () => {
       onChange: () => {},
     });
     try {
-      session.settings.setValue('user', ['providers', 'mine'], {
+      // The save itself is done, so it must not count as failed.
+      session.set('mine', {
         baseUrl: URL_A,
         apiKey: 'sk-new',
         models: [{ model: 'm' }],
@@ -730,7 +886,10 @@ describe('write-back of providers', () => {
     expect(session.disk()['providers']).toEqual({ lone, openai: different });
     session.settings.setValue('user', 'ui.language', 'en');
     expect(session.disk()['providers']).toEqual({ openai: different });
-    expect(session.disk()['modelProviders'].lone).toHaveLength(1);
+    const envKey = customEnvKey('openai', URL_A);
+    expect(session.disk()['modelProviders'].lone).toMatchObject([{ envKey }]);
+    expect(session.disk()['env']).toEqual({ [envKey]: 'sk-1' });
+    expect(session.start().providers()['lone'].apiKey).toBe('sk-1');
     // Written, the different one goes to the 0.28 keys too.
     session.set('openai', { ...session.providers()['openai'], apiKey: 'sk-2' });
     expect(session.disk()).not.toHaveProperty('providers');
@@ -803,6 +962,31 @@ describe('write-back of routing', () => {
     expect(session.start().providers()['openai'].routing).toEqual(all('fast'));
   });
 
+  it('drops the selectors of a deleted provider and rewrites its own', () => {
+    const selectors = {
+      fastModel: `openai:m\0${URL_A}`,
+      compactionModel: 'openai:m',
+    };
+    const session = open({ ...file, ...selectors });
+    const provider = session.providers()['openai'];
+    session.set('openai', { ...provider, routing: all('fast') });
+    expect(session.disk()['fastModel']).toBe(`openai:fast\0${URL_A}`);
+    expect(session.disk()).not.toHaveProperty('compactionModel');
+    session.write({ ...file, ...selectors });
+    session.settings.reload();
+    session.set('openai', undefined);
+    expect(session.disk()).toEqual({});
+  });
+
+  it('gives no provider the requests of an endpoint that is gone', () => {
+    const fastModel = `openai:fast\0https://gone.example/v1`;
+    const session = open({ ...file, fastModel });
+    const provider = session.providers()['openai'];
+    expect(provider).not.toHaveProperty('routing');
+    session.set('openai', { ...provider, displayName: 'Mine' });
+    expect(session.disk()['fastModel']).toBe(fastModel);
+  });
+
   it('leaves a fastModel alone that names no provider here', () => {
     const fastModel = 'qwen-subscription:qwen3-flash';
     const session = open({ ...file, fastModel });
@@ -851,6 +1035,12 @@ describe('CustomProviderManager', () => {
       apiKey: 'sk-new',
       models: [{ model: 'n' }],
     });
+    const envKey = customEnvKey('openai', URL_B);
+    expect(session.disk()['modelProviders'].mine).toEqual([
+      { id: 'n', baseUrl: URL_B, envKey },
+    ]);
+    expect(session.disk()['env'][envKey]).toBe('sk-new');
+    expect(session.disk()).not.toHaveProperty('providers.mine');
     expect((await session.manager.list()).map((p) => p.providerId)).toEqual([
       'openai',
       'mine',
@@ -859,7 +1049,6 @@ describe('CustomProviderManager', () => {
     await session.manager.deleteModel('openai/m');
     expect(session.disk()).toEqual({
       env: { QWEN_TEST_FILE_KEY: 'sk-file' },
-      modelProviders: {},
     });
   });
 });
