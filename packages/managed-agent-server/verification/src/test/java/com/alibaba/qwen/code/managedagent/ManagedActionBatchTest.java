@@ -23,6 +23,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,6 +33,7 @@ import java.util.concurrent.CancellationException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -105,14 +108,22 @@ class ManagedActionBatchTest {
         var hidden = send(BATCH, body, "different-tenant", 200);
         assertThat(hidden.at("/results/0")).isEqualTo(json.valueToTree(Map.of("sessionId", id, "error", "session_not_found")));
         post(BATCH, Map.of("targets", List.of()), 400);
-        post(BATCH, Map.of("targets", List.of(target, target)), 400);
+        assertThat(post(BATCH, Map.of("targets", List.of(target, target)), 400)
+                .at("/error/code").asText()).isEqualTo("invalid_request");
         for (Object invalid : List.of(0, 21, 20.9, "20")) {
             post(BATCH, Map.of("targets", List.of(target), "limit", invalid), 400);
         }
         post(BATCH, Map.of("targets", List.of(Map.of("sessionId", id, "includeChildren", 1))), 400);
         post(BATCH, Map.of("targets", List.of(target), "limit", 20), 200);
+        assertThat(post(BATCH, Map.of("targets", List.of(Map.of("sessionId", id, "includeChildren", true))), 200)
+                .at("/results/0")).isEqualTo(json.valueToTree(
+                        Map.of("sessionId", id, "error", "unsupported_feature")));
         post(BATCH, Map.of("targets", List.of(Map.of("sessionId", id, "cursor", "a".repeat(513)))), 400);
         post(BATCH, Map.of("targets", List.of(Map.of("sessionId", id, "actorId", "owner"))), 400);
+        post(BATCH, Map.of("targets", List.of(Map.of("sessionId", "not-a-uuid"))), 400);
+        post(BATCH, Map.of("targets", List.of(Map.of("sessionId", ""))), 400);
+        post(BATCH, Map.of("targets", Collections.singletonList(null)), 400);
+        post(BATCH, Map.of("targets", List.of(target), "unknown", true), 400);
         var targets = new ArrayList<Map<String, String>>();
         for (int i = 0; i < 10; i++) {
             targets.add(Map.of("sessionId", UUID.randomUUID().toString()));
@@ -129,19 +140,56 @@ class ManagedActionBatchTest {
         var actions = mock(ManagedActionService.class);
         var controller = new ManagedActionController(actions, json);
         var tenant = new TenantContext(TENANT, "owner");
-        String id = UUID.randomUUID().toString();
-        var request = new WebShellActionBatchRequest(List.of(new WebShellActionBatchTarget(id, null, false)), null);
-        var page = new WebShellPage<JsonNode>(List.of(json.createObjectNode().put("text", "界".repeat(90000))), null, false);
-        when(actions.listWebShell(TENANT, "owner", id, null, 20, false)).thenReturn(page)
-                .thenThrow(new CancellationException(), new ManagedAgentException(403, "actor_scope_mismatch", "denied"));
-        assertThat(controller.queryBatch(tenant, request).get("results").getFirst())
-                .containsOnlyKeys("sessionId", "error").containsEntry("error", "page_too_large");
-        assertThatThrownBy(() -> controller.queryBatch(tenant, request)).isInstanceOf(CancellationException.class);
-        assertThatThrownBy(() -> controller.queryBatch(tenant, request))
+        String largeId = UUID.randomUUID().toString();
+        String smallId = UUID.randomUUID().toString();
+        String cancelId = UUID.randomUUID().toString();
+        String deniedId = UUID.randomUUID().toString();
+        String interruptingId = UUID.randomUUID().toString();
+        var large = new WebShellPage<JsonNode>(List.of(json.createObjectNode().put("text", "界".repeat(90000))), null, false);
+        var small = new WebShellPage<JsonNode>(List.of(json.createObjectNode().put("text", "ok")), "next", true);
+        when(actions.listWebShell(TENANT, "owner", largeId, null, 20, false)).thenReturn(large);
+        when(actions.listWebShell(TENANT, "owner", smallId, null, 20, false)).thenReturn(small);
+        when(actions.listWebShell(TENANT, "owner", cancelId, null, 20, false)).thenThrow(new CancellationException());
+        when(actions.listWebShell(TENANT, "owner", deniedId, null, 20, false))
+                .thenThrow(new ManagedAgentException(403, "actor_scope_mismatch", "denied"));
+        when(actions.listWebShell(TENANT, "owner", interruptingId, null, 20, false)).thenAnswer(invocation -> {
+            Thread.currentThread().interrupt();
+            return small;
+        });
+        var results = controller.queryBatch(tenant, batch(largeId, smallId)).get("results");
+        assertThat(results).hasSize(2);
+        assertThat(results.get(0)).containsOnlyKeys("sessionId", "error")
+                .containsEntry("sessionId", largeId).containsEntry("error", "page_too_large");
+        assertThat(results.get(1)).containsOnlyKeys("sessionId", "page")
+                .containsEntry("sessionId", smallId).containsEntry("page", small);
+        assertThatThrownBy(() -> controller.queryBatch(tenant, batch(cancelId)))
+                .isInstanceOf(CancellationException.class);
+        assertThatThrownBy(() -> controller.queryBatch(tenant, batch(deniedId)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(403);
                     assertThat(error.getCode()).isEqualTo("actor_scope_mismatch");
                 });
+        try {
+            assertThatThrownBy(() -> controller.queryBatch(tenant, batch(interruptingId)))
+                    .isInstanceOf(CancellationException.class);
+        } finally {
+            Thread.interrupted();
+        }
+        var interruptedActions = mock(ManagedActionService.class);
+        var interruptedController = new ManagedActionController(interruptedActions, json);
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> interruptedController.queryBatch(tenant,
+                    batch(UUID.randomUUID().toString()))).isInstanceOf(CancellationException.class);
+        } finally {
+            Thread.interrupted();
+        }
+        verifyNoInteractions(interruptedActions);
+    }
+
+    private static WebShellActionBatchRequest batch(String... sessionIds) {
+        return new WebShellActionBatchRequest(Arrays.stream(sessionIds)
+                .map(id -> new WebShellActionBatchTarget(id, null, false)).toList(), null);
     }
 
     private String create() throws Exception {
