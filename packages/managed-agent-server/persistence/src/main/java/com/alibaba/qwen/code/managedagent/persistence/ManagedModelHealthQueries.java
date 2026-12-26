@@ -55,7 +55,7 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
                         + " AND r.tenant_id = ?"
                         + " AND s.session_kind = 'PUBLIC'"
                         + " AND s.deleted_at IS NULL"
-                        + " AND s.status <> 'DELETED'");
+                        + " AND s.status NOT IN ('DELETED', 'IMPORTING')");
         arguments.add(ManagedModelDiagnostics.STATS_DOMAIN);
         arguments.add(tenantId);
         if (workspaceId != null) {

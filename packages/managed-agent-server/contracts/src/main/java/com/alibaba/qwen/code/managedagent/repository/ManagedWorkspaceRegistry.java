@@ -18,7 +18,9 @@ public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
             StoreModels.SessionRecord session,
             String actorId, ManagedWorkspaceRegistry workspaces) {
-        if (session.ownerOnly() && !workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId())) {
+        if ("IMPORTING".equals(session.status())
+                || (session.ownerOnly()
+                        && !workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId()))) {
             throw new ManagedAgentException(
                     404, "session_not_found", "The Session was not found.");
         }

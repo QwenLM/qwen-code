@@ -589,7 +589,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         var bindings = jdbc.query(
                 "SELECT " + ManagedSchemaProjection.SESSION.columns()
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                        + " AND status <> 'DELETED' AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
+                        + " AND status NOT IN ('DELETED', 'IMPORTING')"
+                        + " AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
                         + (lock ? " FOR UPDATE" : ""),
                 (result, row) -> ManagedAgentStore.readBinding(result), tenant, sessionId, actor);
         if (bindings.size() != 1 || bindings.getFirst() == null
