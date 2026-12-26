@@ -99,6 +99,7 @@ Under Bun, the kernel runs `@lydell/node-pty` in a system `node`, because it del
 `QWEN_E2E_EXECUTABLE` names an executable to test instead of `dist/main.js`. Without it nothing changes. With it:
 
 - Three cases that need `NODE_V8_COVERAGE` are skipped, because Bun does not write it.
+- Two telemetry cases are skipped. They block the event with a module loaded through `NODE_OPTIONS`, which an executable does not load, so the event would reach the real service.
 - `executable.e2e.test.ts` also runs. It covers what only the executable has to prove, with a `PATH` that leads to no Node, Bun, ripgrep or Poppler.
 
 ## Known limits
