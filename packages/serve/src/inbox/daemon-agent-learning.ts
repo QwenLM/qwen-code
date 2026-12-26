@@ -90,6 +90,9 @@ export interface DaemonInboxLearningDeps {
 }
 
 export interface DaemonInboxLearningHandle {
+  readPreferences?: ReturnType<
+    typeof createInboxKnowledgePreferenceStore
+  >['listForWorkspace'];
   readActiveExperience(workspaceId: string): InboxExperienceEntry[];
   recordDecision(
     beforeCase: InboxCase,
@@ -271,6 +274,10 @@ export function createDaemonInboxLearning(
     );
   };
 
+  const knowledgeStore = createInboxKnowledgePreferenceStore({
+    file: `${auditFilePath}.knowledge.json`,
+    canAccess: (id) => readLearning().enabled && isAuthorized(id),
+  });
   let episodeStore: ReturnType<typeof createInboxEpisodeStore>;
   let experienceStore: ReturnType<typeof createInboxExperienceStore>;
   let proposalService: ReturnType<typeof createInboxPolicyProposalService>;
@@ -350,10 +357,7 @@ export function createDaemonInboxLearning(
       rollback: withReconcile(proposalService.rollback),
     };
     const manageAgent = createInboxManageAgent({
-      knowledgeStore: createInboxKnowledgePreferenceStore({
-        file: `${auditFilePath}.knowledge.json`,
-        canAccess: (id) => readLearning().enabled && isAuthorized(id),
-      }),
+      knowledgeStore,
       isWorkspaceVisible: isAuthorized,
       settingsService: settingsForMutations,
       caseStore: deps.caseStore,
@@ -465,6 +469,7 @@ export function createDaemonInboxLearning(
     );
 
   return {
+    readPreferences: knowledgeStore.listForWorkspace,
     readActiveExperience: (workspaceId) =>
       safe(
         () =>

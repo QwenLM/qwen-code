@@ -154,6 +154,40 @@ function makeLearning(
   return { app, handle, runtime, runtimeB, feedback, service };
 }
 
+it('rechecks live learning, authorization and workspace identity on preference reads', () => {
+  const settings = makeSettings({ workspaceIds: ['ws-a', 'ws-b'] });
+  const { handle, runtime } = makeLearning(settings);
+  const row = {
+    workspaceId: 'ws-a',
+    eventKind: 'pr_attention',
+    routine: 'maintenance',
+    preference: 'flash',
+  };
+  writeFileSync(
+    `${auditFilePath}.knowledge.json`,
+    JSON.stringify({
+      version: 1,
+      revision: '12345678-1234-4123-8123-123456789abc',
+      items: [row],
+    }),
+    { mode: 0o600 },
+  );
+  const read = handle.readPreferences!;
+  expect(read('ws-a')).toEqual([row]);
+  expect(read('ws-b')).toEqual([]);
+  runtime.trusted = false;
+  expect(read('ws-a')).toEqual([]);
+  runtime.trusted = true;
+  replaceUserInboxAgentSettings(
+    {
+      ...settings,
+      learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: false },
+    },
+    () => {},
+  );
+  expect(read('ws-a')).toEqual([]);
+});
+
 function makeCase(overrides: Partial<InboxCase> = {}): InboxCase {
   return {
     id: 'case-1',
