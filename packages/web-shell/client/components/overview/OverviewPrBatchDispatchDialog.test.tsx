@@ -419,6 +419,136 @@ describe('OverviewPrBatchDispatchDialog', () => {
     ).toBe('1 of 2 dispatched, 0 failed, 1 unconfirmed');
     expect(dialog.querySelector('[data-web-shell-pr-batch-retry]')).toBeNull();
   });
+
+  it('tailors the conflict template per PR with preflight details and output language', async () => {
+    const observedAt = new Date().toISOString();
+    const makePr = (id: number) => ({
+      number: id,
+      url: `https://github.com/acme/tools/pull/${id}`,
+      state: 'open' as const,
+      headRefName: `feat/pr-${id}`,
+      baseRefName: 'main',
+      activity: { observedAt, headSha: `${id}`.padEnd(40, 'a') },
+    });
+    const rows = [
+      makeModelRow('101', { prs: [makePr(101)] }),
+      makeModelRow('202', { prs: [makePr(202)] }),
+    ];
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p1',
+      lastEventId: 1,
+    }));
+    const getGitConflictPreflight = vi.fn(
+      async (options?: { sessionId?: string; baseRef?: string }) => {
+        const id = options?.sessionId === '101' ? 101 : 202;
+        return {
+          status: 'conflicting' as const,
+          headSha: `${id}`.padEnd(40, 'a'),
+          headRef: `feat/pr-${id}`,
+          baseRef: options?.baseRef,
+          baseRefRemoteName: 'origin',
+          behindCount: id === 101 ? 404 : 12,
+          conflictedFiles: [`src/${id}.ts`],
+        };
+      },
+    );
+    const workspaceByCwd = vi.fn(() => ({
+      workspaceSettings: async () => ({
+        settings: [
+          { key: 'general.outputLanguage', values: { effective: '中文' } },
+        ],
+      }),
+      workspaceGitRemotes: async () => ({
+        available: true,
+        remotes: [
+          { name: 'origin', fetchUrl: 'https://github.com/acme/tools.git' },
+        ],
+      }),
+      getGitConflictPreflight,
+    }));
+    const client: OverviewPrBatchDispatchClient = {
+      promptNonBlocking:
+        promptNonBlocking as unknown as OverviewPrBatchDispatchClient['promptNonBlocking'],
+      workspaceByCwd,
+    };
+
+    const dialog = renderOpenDialog(client, rows);
+    const conflictBtn = dialog.querySelector<HTMLButtonElement>(
+      '[data-web-shell-pr-batch-template="conflict"]',
+    )!;
+    act(() => conflictBtn.click());
+    const confirmBtn = dialog.querySelector<HTMLButtonElement>(
+      '[data-web-shell-pr-batch-confirm]',
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(promptNonBlocking).toHaveBeenCalledTimes(2);
+    const calls = promptNonBlocking.mock.calls.map(
+      ([id, req]) => [id, req.prompt[0].text] as [string, string],
+    );
+    const prompt101 = calls.find(([id]) => id === '101')![1];
+    const prompt202 = calls.find(([id]) => id === '202')![1];
+    expect(prompt101).toContain('#101');
+    expect(prompt101).toContain('feat/pr-101');
+    expect(prompt101).toContain('src/101.ts');
+    expect(prompt101).toContain('404');
+    expect(prompt101).toContain('本地预检冲突文件清单');
+    expect(prompt202).toContain('#202');
+    expect(prompt202).toContain('feat/pr-202');
+    expect(prompt202).toContain('src/202.ts');
+    expect(prompt202).toContain('落后基线 12 个提交');
+    expect(prompt101).not.toContain('src/202.ts');
+  });
+
+  it('applies the no-owned-PR gate only while the conflict template is selected', () => {
+    const rows = [
+      makeModelRow('101', {
+        prs: [
+          {
+            number: 988,
+            url: 'https://github.com/acme/tools/pull/988',
+            state: 'open',
+            role: 'verify',
+          },
+        ],
+      }),
+    ];
+    const dialog = renderOpenDialog({}, rows);
+    const confirmBtn = dialog.querySelector<HTMLButtonElement>(
+      '[data-web-shell-pr-batch-confirm]',
+    )!;
+    expect(confirmBtn.disabled).toBe(false);
+    expect(confirmBtn.textContent).toContain('1');
+
+    act(() =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-batch-template="conflict"]',
+        )!
+        .click(),
+    );
+    expect(dialog.textContent).toContain(
+      'Skipped: no PR owned by this session',
+    );
+    expect(confirmBtn.disabled).toBe(true);
+    expect(confirmBtn.textContent).toContain('0');
+
+    act(() =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-batch-template="triple_fix"]',
+        )!
+        .click(),
+    );
+    expect(dialog.textContent).not.toContain(
+      'Skipped: no PR owned by this session',
+    );
+    expect(confirmBtn.disabled).toBe(false);
+    expect(confirmBtn.textContent).toContain('1');
+  });
 });
 
 describe('OverviewDesktopFilterBar PR sub-filter integration', () => {

@@ -19,10 +19,16 @@ import {
   DialogTrigger,
 } from '../ui/dialog';
 import { Textarea } from '../ui/textarea';
+import {
+  createWorkspaceConflictPreflightFetcher,
+  type WorkspaceConflictPreflightCapableClient,
+} from '../status-actions/pr-suggestion-runtime';
 import type { ModelRoute, ModelRow } from './overview-model-switch';
+import { resolveOverviewBatchConflictPrompt } from './overview-pr-batch-conflict';
 import {
   collectOverviewPrBatchModelRoutes,
   getOverviewPrBatchTemplatePrompt,
+  getPrBatchSkipReason,
   getRetryablePrBatchCandidates,
   OVERVIEW_PR_BATCH_TEMPLATES,
   prepareOverviewPrBatchCandidates,
@@ -58,7 +64,15 @@ export function OverviewPrBatchDispatchDialog({
   isRestrictedCard,
   onModelRowResult,
 }: OverviewPrBatchDispatchDialogProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const preflightClientRef = useRef<
+    WorkspaceConflictPreflightCapableClient | undefined
+  >(undefined);
+  preflightClientRef.current = client;
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(preflightClientRef),
+    [],
+  );
   const promptFieldId = useId();
   const modelFieldId = useId();
   const [open, setOpen] = useState(false);
@@ -85,17 +99,30 @@ export function OverviewPrBatchDispatchDialog({
     };
   }, []);
 
+  const candidates = useMemo(
+    () =>
+      templateId === 'conflict'
+        ? snapshot.map((item) => {
+            if (!item.eligible) return item;
+            const skipReason = getPrBatchSkipReason(item.card, {
+              requireOwnedPr: true,
+            });
+            return skipReason ? { ...item, eligible: false, skipReason } : item;
+          })
+        : snapshot,
+    [snapshot, templateId],
+  );
   const modelRoutes = useMemo(
-    () => collectOverviewPrBatchModelRoutes(snapshot),
-    [snapshot],
+    () => collectOverviewPrBatchModelRoutes(candidates),
+    [candidates],
   );
   const eligibleCandidates = useMemo(
-    () => snapshot.filter((item) => item.eligible),
-    [snapshot],
+    () => candidates.filter((item) => item.eligible),
+    [candidates],
   );
   const retryableCandidates = useMemo(
-    () => (results ? getRetryablePrBatchCandidates(snapshot, results) : []),
-    [results, snapshot],
+    () => (results ? getRetryablePrBatchCandidates(candidates, results) : []),
+    [results, candidates],
   );
 
   const summaryStats = useMemo(() => {
@@ -160,6 +187,17 @@ export function OverviewPrBatchDispatchDialog({
       await runOverviewPrBatchDispatch({
         candidates: batch,
         prompt: promptText,
+        promptForCandidate:
+          templateId === 'conflict'
+            ? (candidate, signal) =>
+                resolveOverviewBatchConflictPrompt({
+                  candidate,
+                  uiLanguage: language,
+                  client,
+                  preflightFetcher: conflictPreflightFetcher,
+                  signal,
+                })
+            : undefined,
         targetModelKey: targetModelKey || undefined,
         client,
         refreshModelContext,
@@ -182,7 +220,7 @@ export function OverviewPrBatchDispatchDialog({
   };
 
   const handleDispatch = () => {
-    void executeCandidates(snapshot);
+    void executeCandidates(candidates);
   };
 
   const handleRetryFailed = () => {
@@ -318,7 +356,7 @@ export function OverviewPrBatchDispatchDialog({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-foreground">
                 {t('sessionsOverview.prBatch.sessionsLabel', {
-                  count: snapshot.length,
+                  count: candidates.length,
                 })}
               </span>
               {summaryStats && (
@@ -336,7 +374,7 @@ export function OverviewPrBatchDispatchDialog({
               aria-live="polite"
               data-web-shell-pr-batch-list
             >
-              {snapshot.map((item) => {
+              {candidates.map((item) => {
                 const outcome = results?.get(item.identity);
                 const statusLabel = outcome
                   ? outcome.status === 'skipped' && outcome.skipReason

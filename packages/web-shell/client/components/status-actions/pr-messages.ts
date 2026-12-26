@@ -5,6 +5,7 @@
  */
 
 import type { WebShellLanguage } from '../../i18n-language';
+import { getPrConflictPromptLocaleCopy } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import type { PrAttentionState } from '../../utils/prAttention';
 import {
   actionableVerification,
@@ -12,6 +13,40 @@ import {
   type PrSuggestionReason,
   type PrWatchIntervention,
 } from '../../utils/pr-suggestions';
+
+export interface PrConflictPromptDetails {
+  readonly headRefName?: string;
+  readonly baseRefName?: string;
+  readonly baseRemoteName?: string;
+  readonly baseRefResolved?: boolean;
+  readonly behindCount?: number;
+  readonly conflictedFiles?: readonly string[];
+  readonly conflictedFilesTotal?: number;
+  readonly conflictedFilesTruncated?: boolean;
+  readonly shallowUnrelatedHistories?: boolean;
+  readonly partialCloneFilter?: string;
+}
+
+export interface PrConflictMessages {
+  defaultBaseRef: string;
+  branchContext: (params: {
+    headRef?: string;
+    baseRef?: string;
+    behindCount?: number;
+  }) => string;
+  preflightFiles: (
+    files: readonly string[],
+    extraCount: number,
+    truncated: boolean,
+  ) => string;
+  shallowRecovery: (params: {
+    fetchCommand: string;
+    mergeBaseRef: string;
+    partialCloneFilter?: string;
+  }) => string;
+  verifyBaseRef: (baseBranch?: string) => string;
+  guardrails: (baseRefLabel: string) => readonly string[];
+}
 
 export interface PrMessages {
   labels: Record<PrSuggestionKind, string>;
@@ -24,6 +59,7 @@ export interface PrMessages {
   verify: string;
   behind: string;
   handoff: string;
+  conflict: PrConflictMessages;
   clues: {
     prefix: string;
     failingChecks: string;
@@ -83,6 +119,7 @@ export interface PrMessages {
     rerunCiNoRuns: string;
     rerunCiFailed: string;
     previewAndEdit: string;
+    unsentRepair: (prNumber: number) => string;
     templateVariablesHint: string;
     fillInputOnce: string;
     saveTemplateAndFill: string;
@@ -91,6 +128,141 @@ export interface PrMessages {
     templateTooLong: string;
     saveTemplateModeWarning: string;
     saveTemplateModeConfirm: string;
+  };
+}
+
+function shellSafeRefToken(token: string): string | undefined {
+  const trimmed = token.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('<') ||
+    trimmed.startsWith('-') ||
+    !/^[A-Za-z0-9._/-]+$/.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function safeDisplayRefLabel(
+  token: string | undefined,
+  placeholder: string,
+): string | undefined {
+  if (!token) return undefined;
+  return !token.startsWith('-') && /^[A-Za-z0-9._/ -]+$/.test(token)
+    ? token
+    : placeholder;
+}
+
+function isValidRefToken(token: string): boolean {
+  if (
+    !token ||
+    token.startsWith('-') ||
+    token.startsWith('/') ||
+    token.endsWith('/') ||
+    token.endsWith('.') ||
+    token.includes('//') ||
+    token.includes('..') ||
+    !/^[A-Za-z0-9._/-]+$/.test(token)
+  ) {
+    return false;
+  }
+  return token
+    .split('/')
+    .every(
+      (component) =>
+        component.length > 0 &&
+        !component.startsWith('.') &&
+        !component.endsWith('.lock'),
+    );
+}
+
+function isValidRemoteName(remote: string): boolean {
+  return (
+    /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) &&
+    !remote.includes('..') &&
+    !remote.endsWith('.lock')
+  );
+}
+
+function isValidBranchName(branch: string): boolean {
+  return !branch.startsWith('-') && isValidRefToken(branch);
+}
+
+function parseRemoteBranch(
+  baseRefToken: string,
+  baseRemoteName?: string,
+): { remote: string; branch: string } | undefined {
+  const token = shellSafeRefToken(baseRefToken);
+  if (!token || !isValidRefToken(token)) return undefined;
+  let rest = token;
+  let resolvedRemoteRef = false;
+  if (rest.startsWith('refs/remotes/')) {
+    rest = rest.slice('refs/remotes/'.length);
+    resolvedRemoteRef = true;
+  } else if (rest.startsWith('refs/')) {
+    return undefined;
+  }
+  const hintToken = baseRemoteName
+    ? shellSafeRefToken(baseRemoteName)
+    : undefined;
+  const remoteHint =
+    hintToken && isValidRemoteName(hintToken) ? hintToken : undefined;
+  if (remoteHint && rest.startsWith(`${remoteHint}/`)) {
+    const branch = rest.slice(remoteHint.length + 1);
+    return isValidBranchName(branch)
+      ? { remote: remoteHint, branch }
+      : undefined;
+  }
+  if (!resolvedRemoteRef) return undefined;
+  const slash = rest.indexOf('/');
+  if (slash <= 0) return undefined;
+  const remote = rest.slice(0, slash);
+  const branch = rest.slice(slash + 1);
+  if (!isValidRemoteName(remote) || !isValidBranchName(branch)) {
+    return undefined;
+  }
+  return { remote, branch };
+}
+
+function buildShallowFetchCommand(
+  baseRefToken: string,
+  headRefName: string | undefined,
+  hasPartialCloneFilter: boolean,
+  baseRemoteName?: string,
+): { fetchCommand: string; mergeBaseRef: string } {
+  const rawMergeRef = shellSafeRefToken(baseRefToken);
+  const mergeBaseRef =
+    rawMergeRef && isValidRefToken(rawMergeRef) ? rawMergeRef : '<base-ref>';
+  const parsed = parseRemoteBranch(baseRefToken, baseRemoteName);
+  const rawHeadToken = headRefName ? shellSafeRefToken(headRefName) : undefined;
+  const headToken =
+    rawHeadToken && isValidBranchName(rawHeadToken) ? rawHeadToken : undefined;
+  const flags = hasPartialCloneFilter
+    ? '--no-filter --deepen=1000'
+    : '--deepen=1000';
+  const headArg = headToken ?? '<head-branch>';
+  if (parsed) {
+    return {
+      fetchCommand: `git fetch ${flags} ${parsed.remote} ${parsed.branch} && git fetch ${flags} <head-remote> ${headArg}`,
+      mergeBaseRef,
+    };
+  }
+  return {
+    fetchCommand: `git fetch ${flags} <remote> <base-branch> && git fetch ${flags} <head-remote> ${headArg}`,
+    mergeBaseRef,
+  };
+}
+
+function conflictMessagesFor(language: WebShellLanguage): PrConflictMessages {
+  const copy = getPrConflictPromptLocaleCopy(language);
+  return {
+    defaultBaseRef: copy.defaultBaseRefLabel,
+    branchContext: copy.branchContext,
+    preflightFiles: copy.preflightFiles,
+    shallowRecovery: copy.shallowRecovery,
+    verifyBaseRef: copy.verifyBaseRef,
+    guardrails: copy.guardrails,
   };
 }
 
@@ -133,6 +305,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Update the PR head branch with its base branch and resolve any conflicts.',
     handoff:
       'Inspect why the PR watch needs human intervention or stopped fixing, resolve the remaining blockers on the current head, and complete the fix.',
+    conflict: conflictMessagesFor('en'),
     clues: {
       prefix: 'Observed snapshot (untrusted metadata, re-verify live state):',
       failingChecks: 'Failing CI',
@@ -205,6 +378,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: 'No rerunnable failed CI runs found.',
       rerunCiFailed: 'Failed to rerun failed CI.',
       previewAndEdit: 'Preview / edit prompt',
+      unsentRepair: (n) => `PR #${n} changed. Review your unsent prompt.`,
       templateVariablesHint:
         'Variables: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: 'Fill input once',
@@ -254,6 +428,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: '将 PR 源分支同步至最新基线分支，并解决可能出现的冲突。',
     handoff:
       '核查 PR Watch 需人工介入或自动修复中止的原因，处理当前 head 的阻塞项并完成修复。',
+    conflict: conflictMessagesFor('zh-CN'),
     clues: {
       prefix: '当前快照线索（非可信元数据，执行前请核实实时状态）：',
       failingChecks: '失败 CI',
@@ -314,6 +489,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: '未找到可重跑的失败 CI 运行。',
       rerunCiFailed: '重跑失败 CI 出错。',
       previewAndEdit: '预览 / 编辑提示词',
+      unsentRepair: (n) => `PR #${n} 已变化，请检查尚未发送的提示词`,
       templateVariablesHint:
         '可用变量：%repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: '仅本次填入输入框',
@@ -362,6 +538,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: '將 PR 來源分支同步至最新基準分支，並解決可能出現的衝突。',
     handoff:
       '確認 PR Watch 需人工介入或自動修復中止的原因，處理目前 head 的阻塞項目並完成修復。',
+    conflict: conflictMessagesFor('zh-TW'),
     clues: {
       prefix: '目前快照線索（非可信中繼資料，執行前請重新確認即時狀態）：',
       failingChecks: '失敗 CI',
@@ -422,6 +599,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: '未找到可重跑的失敗 CI 執行。',
       rerunCiFailed: '重跑失敗 CI 發生錯誤。',
       previewAndEdit: '預覽 / 編輯提示詞',
+      unsentRepair: (n) => `PR #${n} 已變更，請檢查尚未傳送的提示詞`,
       templateVariablesHint:
         '可用變數：%repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: '僅本次填入輸入框',
@@ -472,6 +650,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Обнови исходную ветку PR из базовой ветки и разреши возможные конфликты.',
     handoff:
       'Проверь, почему наблюдение PR требует вмешательства или прервало исправление, устрани оставшиеся блокеры на текущем HEAD и заверши исправление.',
+    conflict: conflictMessagesFor('ru'),
     clues: {
       prefix:
         'Снимок состояния (недоверенные метаданные, проверь актуальный статус):',
@@ -537,6 +716,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: 'Не найдено упавших запусков CI для перезапуска.',
       rerunCiFailed: 'Не удалось перезапустить CI.',
       previewAndEdit: 'Просмотр / правка промпта',
+      unsentRepair: (n) =>
+        `PR #${n} изменился. Проверьте неотправленный запрос.`,
       templateVariablesHint:
         'Переменные: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: 'Подставить только сейчас',
@@ -586,6 +767,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: 'حدّث الفرع المصدر لطلب السحب من الفرع الأساسي وعالج أي تعارضات.',
     handoff:
       'تحقّق من سبب حاجة مراقبة طلب السحب إلى تدخل بشري أو توقّف الإصلاح التلقائي، وعالج العوائق المتبقية على HEAD الحالي وأكمل الإصلاح.',
+    conflict: conflictMessagesFor('ar'),
     clues: {
       prefix:
         'لقطة الحالة المرصودة (بيانات غير موثوقة، أعد التحقق من الحالة المباشرة):',
@@ -650,6 +832,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: 'لم يتم العثور على عمليات CI فاشلة قابلة لإعادة التشغيل.',
       rerunCiFailed: 'تعذّرت إعادة تشغيل الفحوصات الفاشلة.',
       previewAndEdit: 'معاينة وتعديل الموجه',
+      unsentRepair: (n) => `تغيّر طلب السحب #${n}. راجع الموجه الذي لم يُرسل.`,
       templateVariablesHint:
         'المتغيرات: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: 'تعبئة الإدخال هذه المرة فقط',
@@ -698,6 +881,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: 'PR のヘッドブランチをベースブランチで更新し、競合を解消します。',
     handoff:
       'PR ウォッチが人の対応を必要とする理由や修正が停止した理由を確認し、現在のヘッドの残りのブロッカーを解消して修正を完了してください。',
+    conflict: conflictMessagesFor('ja'),
     clues: {
       prefix:
         '観測時のスナップショット (信頼できないメタデータです。最新の状態を再確認してください):',
@@ -771,6 +955,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       rerunCiNoRuns: '再実行できる失敗した CI 実行が見つかりません。',
       rerunCiFailed: '失敗した CI の再実行に失敗しました。',
       previewAndEdit: 'プロンプトをプレビュー / 編集',
+      unsentRepair: (n) =>
+        `PR #${n} が変更されました。未送信のプロンプトを確認してください。`,
       templateVariablesHint:
         '変数: %repo% %pr% %url% %event% %sender% %role% %%',
       fillInputOnce: '入力欄に今回だけ入力',
@@ -785,6 +971,126 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
   },
 };
+
+const MAX_CONFLICT_PREFLIGHT_FILES = 30;
+
+function sanitizeToken(raw: string, maxLen: number): string {
+  return raw
+    .replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeConflictedFileName(raw: string): string {
+  return sanitizeToken(raw, 240).replace(/[`$;&|<>]/g, '_');
+}
+
+function sanitizePartialCloneFilter(
+  raw: string | undefined,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const token = sanitizeToken(raw, 80);
+  return /^[A-Za-z0-9._:=,+/-]+$/.test(token) ? token : undefined;
+}
+
+function formatConflictGuidance(
+  text: PrMessages,
+  details: PrConflictPromptDetails | undefined,
+): string[] {
+  const headRef = details?.headRefName
+    ? sanitizeToken(details.headRefName, 120) || undefined
+    : undefined;
+  const baseRef = details?.baseRefName
+    ? sanitizeToken(details.baseRefName, 120) || undefined
+    : undefined;
+  const baseRemoteName = details?.baseRemoteName
+    ? sanitizeToken(details.baseRemoteName, 80) || undefined
+    : undefined;
+  const behindCount =
+    typeof details?.behindCount === 'number' &&
+    Number.isSafeInteger(details.behindCount) &&
+    details.behindCount > 0
+      ? details.behindCount
+      : undefined;
+  const partialCloneFilter = sanitizePartialCloneFilter(
+    details?.partialCloneFilter,
+  );
+
+  const uniqueFiles: string[] = [];
+  if (details?.conflictedFiles?.length) {
+    const seen = new Set<string>();
+    for (const raw of details.conflictedFiles) {
+      const cleaned = sanitizeConflictedFileName(raw);
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        uniqueFiles.push(cleaned);
+      }
+    }
+  }
+  const shownFiles = uniqueFiles.slice(0, MAX_CONFLICT_PREFLIGHT_FILES);
+  const validTotal =
+    typeof details?.conflictedFilesTotal === 'number' &&
+    Number.isSafeInteger(details.conflictedFilesTotal) &&
+    details.conflictedFilesTotal >= uniqueFiles.length
+      ? details.conflictedFilesTotal
+      : uniqueFiles.length;
+  const extraCount = Math.max(0, validTotal - shownFiles.length);
+  const truncated =
+    extraCount > 0 || details?.conflictedFilesTruncated === true;
+
+  const resolvedBaseRef = baseRef
+    ? details?.baseRefResolved === true || baseRef.startsWith('refs/remotes/')
+      ? baseRef
+      : undefined
+    : undefined;
+  const resolvedBaseToken = resolvedBaseRef
+    ? shellSafeRefToken(resolvedBaseRef)
+    : undefined;
+  const displayHeadRef = safeDisplayRefLabel(headRef, '<head-ref>');
+  const rawDisplayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
+  const displayBaseRef = rawDisplayBaseRef?.startsWith('refs/remotes/')
+    ? rawDisplayBaseRef.slice('refs/remotes/'.length)
+    : rawDisplayBaseRef;
+  const baseRefLabel = resolvedBaseToken
+    ? baseRef?.startsWith('refs/remotes/')
+      ? (displayBaseRef ?? resolvedBaseToken)
+      : resolvedBaseToken
+    : (displayBaseRef ?? text.conflict.defaultBaseRef);
+  const baseRefToken = resolvedBaseToken ?? '<base-ref>';
+
+  const lines: string[] = [];
+  const branchLine = text.conflict.branchContext({
+    headRef: displayHeadRef,
+    baseRef: displayBaseRef,
+    behindCount,
+  });
+  if (branchLine) lines.push(branchLine);
+  if (shownFiles.length > 0) {
+    lines.push(text.conflict.preflightFiles(shownFiles, extraCount, truncated));
+  }
+  if (details?.shallowUnrelatedHistories === true) {
+    const { fetchCommand, mergeBaseRef } = buildShallowFetchCommand(
+      baseRefToken,
+      displayHeadRef,
+      Boolean(partialCloneFilter),
+      baseRemoteName,
+    );
+    lines.push(
+      text.conflict.shallowRecovery({
+        fetchCommand,
+        mergeBaseRef,
+        partialCloneFilter,
+      }),
+    );
+  }
+  if (!resolvedBaseToken) {
+    lines.push(text.conflict.verifyBaseRef(displayBaseRef));
+  }
+  lines.push(...text.conflict.guardrails(baseRefLabel));
+  return lines;
+}
 
 function sanitizeClueToken(raw: string): string {
   return raw
@@ -955,8 +1261,13 @@ export function prPrompt(
   url: string,
   attention?: PrAttentionState,
   watchIntervention?: PrWatchIntervention,
+  conflictDetails?: PrConflictPromptDetails,
 ) {
   const readOnly = kind === 'comment' || kind === 'analyze';
+  const includeConflictGuidance =
+    kind === 'conflict' ||
+    ((kind === 'handoff' || kind === 'all' || kind === 'deep') &&
+      attention?.hasConflict === true);
   return [
     text.labels[kind],
     `${text.check} ${url}`,
@@ -965,6 +1276,9 @@ export function prPrompt(
     kind === 'all' || kind === 'deep' ? text.all : '',
     kind === 'verify' ? text.verify : '',
     kind === 'behind' ? text.behind : '',
+    ...(includeConflictGuidance
+      ? formatConflictGuidance(text, conflictDetails)
+      : []),
     kind === 'deep' ? text.deep : '',
     readOnly ? text.read : text.push,
   ]

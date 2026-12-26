@@ -126,6 +126,24 @@ describe('renderPlaybookPrompt & computeActionId', () => {
       a === computeActionId({ ...base, eventVersion: 'v2' }),
     ]).toEqual([true, false]);
   });
+
+  it('renders resolve_pr_conflict via the shared structured conflict prompt with guardrails', () => {
+    const single = renderPlaybookPrompt('resolve_pr_conflict', {
+      prNumber: 21894,
+    });
+    expect(single).toContain('PR #21894');
+    expect(single).toContain('git diff --name-only --diff-filter=U');
+    expect(single).toContain('git status');
+    expect(single).toContain('mergeable');
+    expect(single).toContain('mergeStateStatus');
+    expect(single).toContain('Do not auto-merge the PR');
+
+    const multi = renderPlaybookPrompt('resolve_pr_conflict', {
+      prNumbers: [301, 302],
+    });
+    expect(multi).toContain('PR #301, PR #302');
+    expect(multi).toContain('git diff --name-only --diff-filter=U');
+  });
 });
 
 describe('planInboxActions', () => {
