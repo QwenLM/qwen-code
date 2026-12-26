@@ -576,6 +576,20 @@ export function applyLegacySettingsMigration(
 
   // 4. Memory-only sanitization & env expansion (never mutate on disk)
   if (options.mode === 'memory') {
+    // The first settings format kept this switch at the top level.
+    const version = target['$version'];
+    const usageStatistics = target['usageStatisticsEnabled'];
+    if (
+      typeof usageStatistics === 'boolean' &&
+      !(typeof version === 'number' && version >= 2)
+    ) {
+      const privacy = ensureObject(target, 'privacy');
+      if (privacy['usageStatisticsEnabled'] === undefined) {
+        privacy['usageStatisticsEnabled'] = usageStatistics;
+        changed = true;
+      }
+    }
+
     const skills = isRecord(target['skills']) ? target['skills'] : undefined;
     if (skills && Array.isArray(skills['enabled'])) {
       skills['enabled'] = true;
