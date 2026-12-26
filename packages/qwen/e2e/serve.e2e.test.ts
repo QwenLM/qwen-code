@@ -571,12 +571,49 @@ describe('qwen serve', () => {
     );
     const { url, stop } = await startServe(sandbox, []);
     expect((await createSession(url)).status).toBe(200);
-    const preflight = await fetch(`${url}/workspace/preflight`);
-    expect(((await preflight.json()) as { cells: unknown[] }).cells).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'ripgrep', status: 'ok' }),
-      ]),
+    const expectFound = async () => {
+      const preflight = await fetch(`${url}/workspace/preflight`);
+      expect(((await preflight.json()) as { cells: unknown[] }).cells).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'ripgrep', status: 'ok' }),
+        ]),
+      );
+    };
+    await expectFound();
+    // As the system does with files in the temporary directory over time.
+    const tmp = sandbox.env['TMPDIR']!;
+    const rg = (await fs.readdir(tmp, { recursive: true })).find((file) =>
+      file.endsWith('/rg'),
+    )!;
+    await fs.rm(path.join(tmp, rg));
+    await expectFound();
+    expect(existsSync(path.join(tmp, rg))).toBe(true);
+    await stop();
+  });
+
+  it.runIf(EXECUTABLE)('refuses `daemon start --managed` at once', async () => {
+    const sandbox = await newSandbox();
+    const r = await runQwen({
+      args: ['daemon', 'start', '--managed'],
+      sandbox,
+    });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('single-file executable');
+    const home = path.join(sandbox.home, '.qwen');
+    expect(existsSync(path.join(home, 'managed-local'))).toBe(false);
+    expect(existsSync(path.join(home, 'cache'))).toBe(false);
+  });
+
+  it.runIf(EXECUTABLE)('brings the translations of the daemon', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
     );
+    const { url, output, stop } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    const res = await request(`${url}/language`, 'POST', { language: 'zh' });
+    expect(res.status).toBe(200);
+    expect(output()).not.toContain('Failed to load JS translations');
     await stop();
   });
 

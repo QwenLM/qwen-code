@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { unpackWebShell } from './web-shell.js';
 
 const FILES = { 'index.html': '<html>', 'assets/app.js': 'app()' };
@@ -43,7 +43,10 @@ describe.skipIf(process.platform === 'win32')('unpackWebShell', () => {
       writeFileSync(path.join(source, name), text);
     }
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
+  });
 
   const unpack = () => unpackWebShell(embedded, source, cache);
   const mode = (file: string) => statSync(file).mode & 0o777;
@@ -68,20 +71,35 @@ describe.skipIf(process.platform === 'win32')('unpackWebShell', () => {
     const dir = unpack();
     const kept = statSync(path.join(dir, 'index.html')).ino;
     writeFileSync(path.join(dir, 'assets/app.js'), 'ap');
+    const broken = statSync(path.join(dir, 'assets/app.js')).ino;
     expectComplete(unpack());
+    // Replaced, not rewritten: another daemon may be reading the old file.
+    expect(statSync(path.join(dir, 'assets/app.js')).ino).not.toBe(broken);
     rmSync(path.join(dir, 'assets'), { recursive: true });
     expectComplete(unpack());
     expect(statSync(path.join(dir, 'index.html')).ino).toBe(kept);
   });
 
-  it('closes a directory others could write to', () => {
-    chmodSync(unpack(), 0o777);
-    expect(mode(unpack())).toBe(0o700);
+  it.each(['.', 'assets'])('closes %s when others could write to it', (sub) => {
+    const dir = path.join(unpack(), sub);
+    chmodSync(dir, 0o777);
+    unpack();
+    expect(mode(dir)).toBe(0o700);
   });
 
-  it('does not follow a link to another directory', () => {
-    mkdirSync(cache, { recursive: true });
-    symlinkSync(source, path.join(cache, 'web-shell-1.0.0-abc'));
+  it.each(['.', 'assets'])('does not follow a link in place of %s', (sub) => {
+    const dir = path.join(unpack(), sub);
+    rmSync(dir, { recursive: true });
+    const elsewhere = path.join(root, 'elsewhere');
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, dir);
+    expect(unpack).toThrow('is not a directory of this user');
+    expect(readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it('refuses a directory of another user', () => {
+    const { uid } = statSync(unpack());
+    vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
     expect(unpack).toThrow('is not a directory of this user');
   });
 
@@ -89,6 +107,6 @@ describe.skipIf(process.platform === 'win32')('unpackWebShell', () => {
     const dir = path.join(cache, 'web-shell-1.0.0-abc');
     mkdirSync(path.join(dir, 'index.html', 'in-the-way'), { recursive: true });
     expect(unpack).toThrow();
-    expect(readdirSync(dir)).toEqual(['index.html']);
+    expect(readdirSync(dir)).toEqual(['assets', 'index.html']);
   });
 });

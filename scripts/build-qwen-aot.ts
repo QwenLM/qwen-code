@@ -122,6 +122,9 @@ function buildWebShell(version: string): void {
         ...process.env,
         NODE_OPTIONS: '--max-old-space-size=4096',
         QWEN_WEB_SHELL_VERSION: version,
+        // Set in the environment, these leave out or add files.
+        QWEN_CI_TEST_TREE: '0',
+        WEB_SHELL_EMPTY_OUT_DIR: '1',
       },
       stdio: 'inherit',
     },

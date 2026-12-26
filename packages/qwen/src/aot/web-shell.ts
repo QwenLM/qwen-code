@@ -23,6 +23,16 @@ export interface EmbeddedWebShell {
   files: Record<string, number>;
 }
 
+/** Creates `dir`, or closes it to others if it exists. */
+function ensurePrivateDirectory(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid!()) {
+    throw new Error(`${dir} is not a directory of this user`);
+  }
+  if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+}
+
 /**
  * Writes the files that `cacheDir` does not hold yet and returns their
  * directory. Every file is renamed into place complete, so processes can do
@@ -34,18 +44,16 @@ export function unpackWebShell(
   cacheDir: string,
 ): string {
   const dir = path.join(cacheDir, `web-shell-${key}`);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(dir);
-  if (!stat.isDirectory() || stat.uid !== process.getuid!()) {
-    throw new Error(`${dir} is not a directory of this user`);
+  const names = Object.keys(files);
+  // Sorted, so that a directory is checked before the ones inside it.
+  for (const parent of [...new Set(names.map(path.dirname))].sort()) {
+    ensurePrivateDirectory(path.join(dir, parent));
   }
-  if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700);
 
   for (const [name, size] of Object.entries(files)) {
     const file = path.join(dir, name);
     const existing = lstatSync(file, { throwIfNoEntry: false });
     if (existing?.isFile() && existing.size === size) continue;
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, readFileSync(path.join(source, name)), {

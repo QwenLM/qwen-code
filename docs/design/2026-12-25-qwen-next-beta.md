@@ -110,7 +110,7 @@ The daemon serves Web Shell from a directory. The build script first builds that
 
 On its first start, `qwen serve` writes them to `~/.qwen/cache/web-shell-<version>-<digest of the contents>`, or below `QWEN_HOME`. The system's cache directory is not used, because the system may empty it while a daemon runs.
 
-- The directory belongs to the user and is closed to others. A link or a directory of another user in its place is refused.
+- The directory and the ones in it belong to the user and are closed to others. A link or a directory of another user in place of one is refused.
 - Each start compares every file by its size and writes only what is missing or incomplete, under a temporary name that is then renamed. One rule covers the first start, an interrupted one, several processes at once and repair.
 - `qwen daemon start` does this itself before it starts the daemon, because on a slow disk it can take longer than the 30 seconds the daemon is given to come up.
 - When the files cannot be written, `serve` says why and serves the API only.
@@ -145,7 +145,7 @@ Everything that is reached has a role in `worker-roles.ts` or a command already,
 
 ### Managed mode
 
-It is not supported in the executable. `--managed` already refuses Bun. The executable also refuses `--profile hosted-harness` and the `managed-runtime-*` workers, which start further scripts and would fail halfway. They work as before on Node.
+It is not supported in the executable. `--managed` already refuses Bun; `qwen daemon start --managed` now does so before it writes anything, and `qwen daemon restart` before it stops a Managed daemon that Node started. The executable also refuses `--profile hosted-harness` and the `managed-runtime-*` workers, which start further scripts and would fail halfway. They work as before on Node.
 
 ### Terminal and ripgrep
 

@@ -110,7 +110,7 @@ daemon 从一个目录提供 Web Shell。编译脚本先把页面单独构建到
 
 `qwen serve` 第一次启动时，把它们写到 `~/.qwen/cache/web-shell-<版本>-<内容摘要>`，设置了 `QWEN_HOME` 时写到它下面。不使用系统的缓存目录，因为系统可能在 daemon 运行时清空它。
 
-- 目录属于当前用户，不对其他人开放。如果该位置是链接，或是其他用户的目录，就拒绝使用。
+- 目录及其子目录属于当前用户，不对其他人开放。如果其中某个的位置是链接，或是其他用户的目录，就拒绝使用。
 - 每次启动按大小比较所有文件，只写缺失或不完整的，先用临时文件名写入再重命名。首次启动、中途中断、多个进程同时启动和修复都由这一条规则处理。
 - `qwen daemon start` 在启动 daemon 之前自己先做这一步，因为在慢的磁盘上，它可能超过留给 daemon 启动的 30 秒。
 - 文件无法写入时，`serve` 说明原因，并且只提供 API。
@@ -145,7 +145,7 @@ daemon 的翻译已编译进可执行文件，不需要解压。
 
 ### Managed 模式
 
-可执行文件不支持 Managed 模式。`--managed` 原来就拒绝 Bun。可执行文件还拒绝 `--profile hosted-harness` 和 `managed-runtime-*` worker，因为它们会再启动其他脚本，运行到一半才失败。在 Node 上它们照常工作。
+可执行文件不支持 Managed 模式。`--managed` 原来就拒绝 Bun；现在 `qwen daemon start --managed` 在写入任何文件之前就拒绝，`qwen daemon restart` 在停止由 Node 启动的 Managed daemon 之前就拒绝。可执行文件还拒绝 `--profile hosted-harness` 和 `managed-runtime-*` worker，因为它们会再启动其他脚本，运行到一半才失败。在 Node 上它们照常工作。
 
 ### 终端和 ripgrep
 
