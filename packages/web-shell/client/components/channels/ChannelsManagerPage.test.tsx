@@ -383,6 +383,29 @@ describe('ChannelsManagerPage', () => {
     expect(inputByLabel('Client ID (AppKey)')).toBeNull();
   });
 
+  it('returns focus to the platform heading when authority is revoked', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    workspaceState.current.token = '';
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(trigger.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+    workspaceState.current.token = 'secret';
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('removes unavailable methods from an open chooser when the host changes the filter', async () => {
     channelState.current.catalog.push(webhookType);
     await renderPage();

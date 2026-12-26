@@ -18,7 +18,6 @@ import {
   ArrowLeftIcon,
   EllipsisVerticalIcon,
   PencilIcon,
-  PlusIcon,
   RadioTowerIcon,
   RefreshCwIcon,
   RotateCwIcon,
@@ -93,6 +92,10 @@ import {
 import { Switch } from '../ui/switch';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
+import {
+  ChannelPlatformPicker,
+  ChannelMethodDetails,
+} from './ChannelPlatformPicker';
 import type { WeixinLoginApi } from './WeixinLoginPanel';
 import {
   cancelWeixinLoginFlow,
@@ -238,6 +241,8 @@ export function ChannelsManagerPage({
     instance?: DaemonChannelInstanceSnapshot;
   }>();
   const [methodPlatformType, setMethodPlatformType] = useState<string>();
+  const methodTrigger = useRef<HTMLButtonElement | null>(null);
+  const platformHeading = useRef<HTMLHeadingElement>(null);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
@@ -372,9 +377,10 @@ export function ChannelsManagerPage({
     }
     return [...groups.values()];
   }, [manageableTypes, channelSetupTypes]);
-  const methodChoices = platformGroups.find(
-    (platform) => platform.type === methodPlatformType,
-  );
+  const methodChoices =
+    canManage && snapshot
+      ? platformGroups.find((platform) => platform.type === methodPlatformType)
+      : undefined;
   const methodPlatformVariables = methodChoices && {
     platform: getPlatformName(methodChoices),
   };
@@ -917,54 +923,35 @@ export function ChannelsManagerPage({
             aria-labelledby="channel-platforms"
           >
             <div className={styles.sectionHeader}>
-              <h2 id="channel-platforms" className={styles.sectionTitle}>
+              <h2
+                ref={platformHeading}
+                tabIndex={-1}
+                id="channel-platforms"
+                className={styles.sectionTitle}
+              >
                 {t('channels.availablePlatforms')}
               </h2>
               <p className={styles.sectionDescription}>
                 {t('channels.availablePlatforms.description')}
               </p>
             </div>
-            <div className={styles.platformGrid}>
-              {platformGroups.map((platform) => (
-                <button
-                  key={platform.type}
-                  type="button"
-                  className={styles.platformCard}
-                  data-testid={`channel-platform-${platform.type}`}
-                  disabled={!canManage || !snapshot}
-                  aria-label={t('channels.platform.configureNamed', {
-                    platform: getPlatformName(platform),
-                  })}
-                  onClick={() => {
-                    if (platform.methods.length > 1) {
-                      setMethodPlatformType(platform.type);
-                    } else {
-                      setEditor({
-                        workspaceCwd: activeWorkspaceCwd!,
-                        descriptor: platform.methods[0],
-                      });
-                    }
-                  }}
-                >
-                  <span className={styles.platformMark} aria-hidden="true">
-                    {PLATFORM_MARKS[platform.type] ??
-                      platform.displayName[0]?.toUpperCase() ??
-                      '?'}
-                  </span>
-                  <span className={styles.platformCopy}>
-                    <span className={styles.platformName}>
-                      {getPlatformName(platform)}
-                    </span>
-                    <span className={styles.platformHint}>
-                      {t('channels.platform.add')}
-                    </span>
-                  </span>
-                  <span className={styles.platformAction} aria-hidden="true">
-                    <PlusIcon />
-                  </span>
-                </button>
-              ))}
-            </div>
+            <ChannelPlatformPicker
+              key={activeWorkspaceCwd}
+              platforms={platformGroups}
+              disabled={!canManage || !snapshot}
+              getPlatformName={getPlatformName}
+              onSelect={(platform, trigger) => {
+                if (platform.methods.length > 1) {
+                  methodTrigger.current = trigger;
+                  setMethodPlatformType(platform.type);
+                } else {
+                  setEditor({
+                    workspaceCwd: activeWorkspaceCwd!,
+                    descriptor: platform.methods[0],
+                  });
+                }
+              }}
+            />
           </section>
         ) : null}
       </div>
@@ -975,8 +962,19 @@ export function ChannelsManagerPage({
           if (!open) setMethodPlatformType(undefined);
         }}
       >
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (editorRef.current) return;
+            const trigger = methodTrigger.current;
+            if (trigger?.isConnected && !trigger.disabled) {
+              trigger.focus();
+            } else {
+              platformHeading.current?.focus();
+            }
+          }}
+        >
+          <DialogHeader className="pe-6">
             <DialogTitle>
               {t('channels.method.title', methodPlatformVariables)}
             </DialogTitle>
@@ -995,24 +993,7 @@ export function ChannelsManagerPage({
                   setMethodPlatformType(undefined);
                 }}
               >
-                <span>
-                  {t(
-                    descriptor.outboundOnly
-                      ? 'channels.method.webhook'
-                      : descriptor.type === 'wecom'
-                        ? 'channels.method.intelligentBot'
-                        : 'channels.method.applicationBot',
-                  )}
-                </span>
-                <span className="text-xs font-normal text-muted-foreground">
-                  {t(
-                    descriptor.outboundOnly
-                      ? 'channels.method.webhook.description'
-                      : descriptor.type === 'wecom'
-                        ? 'channels.method.intelligentBot.description'
-                        : 'channels.method.applicationBot.description',
-                  )}
-                </span>
+                <ChannelMethodDetails descriptor={descriptor} />
               </Button>
             ))}
           </div>

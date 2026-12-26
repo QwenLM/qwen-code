@@ -1,0 +1,21 @@
+# Finding a channel platform
+
+[English](channel-platform-picker.md) | [简体中文](channel-platform-picker.zh-CN.md)
+
+## Problem and scope
+
+The flat list repeats an add action. Users must open editors to discover what credentials to prepare. Improve only the available platforms section and existing connection dialog in `ChannelsManagerPage.tsx`. Leave instances, forms, QR login, saving, services and protocols unchanged.
+
+## Design and constraints
+
+- `ChannelPlatformPicker.tsx` receives the already grouped, manageable, host-filtered catalog. Use headings for communication, repositories and integrations instead of another navigation step. Hide empty groups. Match trimmed, case-insensitive platform names, method names and identifiers. A match preserves the whole allowed platform so search cannot silently choose a method.
+- Keep the query local to the workspace. Clear returns focus to search. Keep disabled tiles and guard choices if authority or the snapshot disappears. Pass the original descriptor to the existing editor directly for one method; otherwise reuse the dialog. Keep WeCom Callback separate.
+- Pair existing direction and purpose labels with localized prerequisites in `channel-platform-picker-messages.ts`. Use the outbound flag, not a substring match on webhook. This is guidance, not credential validation; check copy against channel documentation when adapters change.
+
+## Acceptance and verification
+
+Component and manager tests cover filtering, empty results, clearing, restrictions and editor routing. In a disposable daemon, check desktop and mobile layouts, keyboard selection, cancellation and focus, bot versus send-only guidance and direct editor entry. No real credentials or sends.
+
+## Open questions
+
+None.

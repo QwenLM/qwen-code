@@ -1,0 +1,135 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import {
+  ChannelMethodDetails,
+  ChannelPlatformPicker,
+} from './ChannelPlatformPicker';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const container = document.createElement('div');
+document.body.append(container);
+const root = createRoot(container);
+afterEach(() => {
+  act(() => root.render(null));
+});
+
+function descriptor(type: string) {
+  return { type, displayName: type, manageable: true, fields: [] };
+}
+
+const ding = {
+  type: 'dingtalk',
+  displayName: 'DingTalk',
+  methods: [descriptor('dingtalk'), descriptor('dingtalk-webhook')],
+};
+const others = ['github', 'generic-webhook'].map((type) => ({
+  type,
+  displayName: type,
+  methods: [descriptor(type)],
+}));
+
+function render(disabled = false, methods = ding.methods) {
+  const select = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ChannelPlatformPicker
+          platforms={[{ ...ding, methods }, ...others]}
+          disabled={disabled}
+          getPlatformName={(p) =>
+            p.type === 'dingtalk' ? '钉钉' : p.displayName
+          }
+          onSelect={select}
+        />
+      </I18nProvider>,
+    ),
+  );
+  return select;
+}
+
+function search(value: string) {
+  const input = container.querySelector('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  return input;
+}
+
+it('shows only matching categories and restores all groups and focus on clear', () => {
+  render();
+  search(' GiT ');
+  expect(
+    Array.from(container.querySelectorAll('h3'), (h) => h.textContent),
+  ).toEqual(['代码仓库']);
+  const input = search('no match');
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    '没有匹配的平台',
+  );
+  expect(container.querySelector('h3')).toBeNull();
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="清除搜索"]')!
+      .click(),
+  );
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('');
+  expect(container.querySelectorAll('h3')).toHaveLength(3);
+});
+
+it.each(['钉钉', 'DINGTALK-webhook', '应用机器人'])(
+  'keeps the full method list for %s',
+  (term) => {
+    const select = render();
+    search(term);
+    const buttons =
+      container.querySelectorAll<HTMLButtonElement>('[data-testid]');
+    expect(buttons).toHaveLength(1);
+    buttons[0].click();
+    expect(select).toHaveBeenCalledWith(ding, buttons[0]);
+  },
+);
+
+it('never adds filtered methods or enables read-only platforms', () => {
+  const select = render(true, [ding.methods[0]]);
+  search('dingtalk-webhook');
+  expect(container.querySelector('[data-testid]')).toBeNull();
+  search('钉钉');
+  const button = container.querySelector<HTMLButtonElement>('[data-testid]')!;
+  expect(button.disabled).toBe(true);
+  button.click();
+  expect(select).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['dingtalk', 'Stream mode'],
+  ['feishu', 'message event subscription'],
+  ['wecom', 'API-mode'],
+  ['feishu-webhook', 'if signing is enabled'],
+  ['dingtalk-webhook', 'signing secret'],
+  ['wecom-webhook', 'internal group'],
+])('explains %s even on older catalogs', (type, expected) => {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ChannelMethodDetails descriptor={descriptor(type)} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain(expected);
+  if (type === 'wecom-webhook')
+    expect(container.textContent).not.toContain('signing');
+});
