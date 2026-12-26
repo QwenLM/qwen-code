@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
@@ -4862,6 +4863,7 @@ export const ZH: Messages = {
   'message.moreActions': '更多操作',
   ...MESSAGE_DELETION_MESSAGES_ZH,
   ...TURN_BOOKMARKS_MESSAGES_ZH,
+  ...REPLY_QUOTE_MESSAGES_ZH,
   'userMessage.editSubmit': '发送',
   'userMessage.editSending': '发送中…',
   'userMessage.editBusy': '请先等待当前轮次结束再编辑。',
