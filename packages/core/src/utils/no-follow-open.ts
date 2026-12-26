@@ -56,7 +56,9 @@ import type { BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 
-import { hasVerifiableInode } from './file-identity.js';
+import { hasVerifiableInode, isSameFileIdentity } from './file-identity.js';
+
+export { hasVerifiableInode, isSameFileIdentity } from './file-identity.js';
 
 /**
  * Error code carried by the refusal raised when the fallback cannot even
@@ -123,27 +125,6 @@ function assertSameIdentity(
         '(possible symlink race)',
     );
   }
-}
-
-/**
- * Identity retained across pathname operations; inode zero never verifies.
- *
- * A zero `dev` is an unavailable device value (notably Windows path-based
- * stats), so it cannot contradict the other side. The verifiable inode must
- * still match exactly, and conflicting non-zero device values never verify.
- */
-export function isSameFileIdentity(
-  before: { dev: number | bigint; ino: number | bigint },
-  after: { dev: number | bigint; ino: number | bigint },
-): boolean {
-  const beforeDev = BigInt(before.dev);
-  const afterDev = BigInt(after.dev);
-  return (
-    hasVerifiableInode(before.ino) &&
-    hasVerifiableInode(after.ino) &&
-    (beforeDev === 0n || afterDev === 0n || beforeDev === afterDev) &&
-    BigInt(before.ino) === BigInt(after.ino)
-  );
 }
 
 /**
