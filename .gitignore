@@ -160,3 +160,6 @@ brand-builds/
 # Dependencies install with pnpm from pnpm-lock.yaml; keep an npm install
 # from bringing the retired root lockfile back.
 /package-lock.json
+
+# Local video generation outputs
+/generated-videos/

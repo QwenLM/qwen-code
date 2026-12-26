@@ -29,8 +29,10 @@ import {
   resolveExecutable,
   resolveBashPath,
   resolveUnixCommandShell,
+  spawnAsync,
   _resetShellResolutionCacheForTests,
 } from './shell-utils.js';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 const mockPlatform = vi.hoisted(() => vi.fn());
@@ -894,5 +896,59 @@ describe('resolveExecutable', () => {
     mockAccess.mockRejectedValue(new Error('ENOENT'));
 
     expect(await resolveExecutable('unknown')).toBeUndefined();
+  });
+});
+
+describe('spawnAsync pipe drain & timeout bounds', () => {
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    vi.mocked(spawn).mockImplementation(actual.spawn);
+  });
+
+  afterEach(() => {
+    vi.mocked(spawn).mockReset();
+  });
+
+  it('rejects at timeout without hanging when a grandchild inherits stdio pipes', async () => {
+    const script = [
+      'const { spawn } = require("node:child_process");',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], {',
+      '  detached: true,',
+      '  stdio: ["ignore", "inherit", "inherit"],',
+      '});',
+      'child.unref();',
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    const startedAt = Date.now();
+
+    await expect(
+      spawnAsync(process.execPath, ['-e', script], { timeout: 60 }),
+    ).rejects.toThrow(/timed out/i);
+    expect(Date.now() - startedAt).toBeLessThan(600);
+  });
+
+  it('settles after direct child exit even when a grandchild keeps stdout open', async () => {
+    const script = [
+      'const { spawn } = require("node:child_process");',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {',
+      '  detached: true,',
+      '  stdio: ["ignore", "inherit", "inherit"],',
+      '});',
+      'child.unref();',
+      'process.stdout.write("parent-done");',
+      'process.exit(0);',
+    ].join('\n');
+    const startedAt = Date.now();
+
+    const result = await spawnAsync(process.execPath, ['-e', script], {
+      timeout: 2_000,
+    });
+    expect(result.stdout).toBe('parent-done');
+    // Includes Node cold start on Windows; the invariant is that it settles
+    // without waiting for the 5000ms grandchild.
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 });

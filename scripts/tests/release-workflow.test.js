@@ -91,7 +91,7 @@ const desktopReleaseWorkflow = readFileSync(
   'utf8',
 );
 const liveHostInstaller = readFileSync(
-  'packages/cli/src/serve/live/live-host-installer.ts',
+  'packages/serve/src/live/live-host-installer.ts',
   'utf8',
 );
 const liveHostCiWorkflow = readFileSync(
@@ -2150,7 +2150,12 @@ describe('release workflow', () => {
       String(step.uses ?? '').includes('actions/upload-artifact'),
     );
     expect(upload.with.name).toBe('release-quality-build');
+    expect(upload.with.path).toBe('${{ runner.temp }}/release-build.tar.xz');
+    expect(upload.with['compression-level']).toBe(0);
     expect(upload.with.overwrite).toBe(true);
+    expect(releaseYaml.jobs.quality_build.outputs?.build_artifact_sha256).toBe(
+      '${{ steps.pack_build.outputs.build_artifact_sha256 }}',
+    );
   });
 
   it('keeps the build artifact alive long enough for re-run failed jobs', () => {
@@ -2175,19 +2180,41 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
     ]) {
-      const steps = releaseYaml.jobs[id].steps;
+      const job = releaseYaml.jobs[id];
+      const steps = job.steps;
       // The download only waits for the upload when the needs edge
       // exists; without it the consumer races the producer.
-      expect([].concat(releaseYaml.jobs[id].needs ?? []), id).toContain(
-        'quality_build',
+      expect([].concat(job.needs ?? []), id).toContain('quality_build');
+      expect(job.permissions, id).toEqual({
+        contents: 'read',
+        actions: 'read',
+      });
+      const cacheIndex = steps.findIndex(
+        (step) => step.name === 'Restore Build Outputs Cache (self-hosted)',
       );
+      expect(
+        cacheIndex,
+        `${id} lost the build cache restore step`,
+      ).toBeGreaterThanOrEqual(0);
+      expect(steps[cacheIndex].id, id).toBe('release_build_cache');
+      expect(steps[cacheIndex].if, id).toBe(
+        "${{ runner.environment == 'self-hosted' }}",
+      );
+      expect(steps[cacheIndex].env, id).toMatchObject({
+        BUILD_ARTIFACT_SHA256:
+          '${{ needs.quality_build.outputs.build_artifact_sha256 }}',
+        GH_TOKEN: '${{ github.token }}',
+      });
       const downloadIndex = steps.findIndex((step) =>
         String(step.uses ?? '').includes('actions/download-artifact'),
       );
       expect(
         downloadIndex,
         `${id} lost the build download step`,
-      ).toBeGreaterThanOrEqual(0);
+      ).toBeGreaterThan(cacheIndex);
+      expect(steps[downloadIndex].if, id).toBe(
+        "${{ steps.release_build_cache.outputs.cache_hit != 'true' }}",
+      );
       expect(steps[downloadIndex].with.name, id).toBe('release-quality-build');
       expect(steps[downloadIndex].with.path, id).toBe(
         '${{ runner.temp }}/release-quality-build',
@@ -2198,9 +2225,10 @@ describe('release workflow', () => {
       // Unpack must stay after download: reversed, tar would read a path
       // that does not exist yet.
       expect(unpackIndex, id).toBeGreaterThan(downloadIndex);
-      expect(steps[unpackIndex].run, id).toBe(
-        'tar -xzf "${RUNNER_TEMP}/release-quality-build/release-build.tgz"',
+      expect(steps[unpackIndex].run, id).toContain(
+        'archive="${RUNNER_TEMP}/release-quality-build/release-build.tar.xz"',
       );
+      expect(steps[unpackIndex].run, id).toContain('tar -xJf "${archive}"');
     }
   });
 
@@ -5388,6 +5416,10 @@ describe('release workflow', () => {
     expect(checkout.with['persist-credentials']).toBe(false);
     expect(
       steps.find((step) => step.id === 'push_release_branch').env.CI_BOT_PAT,
+    ).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(
+      steps.find((step) => step.name === 'Stage Draft GitHub Release').env
+        .GITHUB_TOKEN,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
     expect(
       steps.find((step) => step.name === 'Create GitHub Release and Tag').env

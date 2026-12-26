@@ -327,6 +327,10 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
   });
 
   it('preserves userWait when a safe call is scheduled before an awaiting sibling and when a second approval is cancelled', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     // Case 1: [safe, unsafe] — safe transitions to scheduled before unsafe enters
     // awaiting_approval, yet safe is blocked on unsafe's confirmation.
     const promptMixed = 'scheduler-safe-then-unsafe';
@@ -398,7 +402,7 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
       },
     });
 
-    await mixedScheduler.schedule(
+    const mixedScheduled = mixedScheduler.schedule(
       [
         {
           callId: 'call-safe-first',
@@ -417,7 +421,8 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
       ],
       new AbortController().signal,
     );
-    await mixedDone;
+    await vi.advanceTimersByTimeAsync(1000);
+    await Promise.all([mixedScheduled, mixedDone]);
     expect(mixedSnap?.report.status).toBe('complete');
     if (mixedSnap?.report.status === 'complete') {
       expect(mixedSnap.report.durations.userWaitMs).toBeGreaterThanOrEqual(60);
@@ -492,7 +497,7 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
       },
     });
 
-    await cancelScheduler.schedule(
+    const cancelScheduled = cancelScheduler.schedule(
       [
         {
           callId: 'call-approve-first',
@@ -511,7 +516,8 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
       ],
       new AbortController().signal,
     );
-    await cancelDone;
+    await vi.advanceTimersByTimeAsync(1000);
+    await Promise.all([cancelScheduled, cancelDone]);
     expect(cancelSnap?.report.status).toBe('complete');
     if (cancelSnap?.report.status === 'complete') {
       expect(cancelSnap.report.durations.userWaitMs).toBeGreaterThanOrEqual(95);

@@ -15,11 +15,12 @@ import { useAlternateBuffer } from '../hooks/useAlternateBuffer.js';
 type Props = {
   children: React.ReactNode;
   /**
-   * Terminal width that drove this subtree's layout. A frozen snapshot is
-   * measured at one width; when the width changes the cached geometry is stale,
-   * so a new value forces a re-snapshot even while the row is offscreen.
+   * Key capturing the layout-driving inputs for this subtree (e.g. terminal
+   * width and fold/height constraints). When the key changes the cached
+   * offscreen geometry is stale, so a new value forces a re-snapshot even
+   * while the row is offscreen.
    */
-  layoutKey: number;
+  layoutKey: number | string;
 };
 
 /**

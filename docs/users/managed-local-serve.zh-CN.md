@@ -62,8 +62,8 @@ macOS 的 JAVA_HOME 通常以 `Contents/Home` 结尾。Java 缺失或版本不�
 JAR 前提示安装/配置错误，Qwen 不会下载 Java。带 Java 版始终使用自己的 Java，payload
 损坏时不会回退本机 Java。
 
-也可使用完整 `qwen-code-managed-local-<platform>-<arch>.tar.gz`，解压后运行
-`./qwen-code/bin/qwen serve --managed --open`。
+也可使用完整 `qwen-code-managed-local-<target>.tar.gz` 压缩包（仅原生
+macOS/Linux），解压后运行 `./qwen-code/bin/qwen serve --managed --open`。
 
 前门 daemon 默认监听 `127.0.0.1:4170`。可以用 `--port 0` 选择空闲端口，或指定固定端口。
 保持终端打开；Ctrl+C 会关闭普通 daemon、Java 服务和 Harness。运维部署可以自行使用
@@ -98,8 +98,8 @@ qwen serve --managed \
   无论 loopback 还是非 loopback，融合前门始终强制 `requireAuth: true`（`--no-require-auth`
   会被拒绝）；Java 签名密钥和内部凭据绝不出前门。
 - **多工作区**：`--workspace`（可重复传多个，首个为主工作区，未传默认 `process.cwd()`）
-  仅透传给融合前门的 Local Daemon 侧。Managed 侧不会自动导入 `--workspace`，如需在
-  Managed 中使用本机目录请在界面显式注册。
+  仅透传给融合前门的 Local Daemon 侧。Managed 侧默认不会自动导入 `--workspace`，如需在
+  Managed 中使用本机目录请在界面显式注册，或通过 `--channel` 为所选通道按需绑定目录。
 - **前门 Daemon 调优参数**：`--event-ring-size`、`--event-ring-max-bytes`、
   `--compacted-replay-max-bytes`、`--max-journal-events`、`--max-journal-bytes`、
   `--max-sessions`、`--max-total-sessions`、`--max-sessions-per-child`、
@@ -113,13 +113,18 @@ qwen serve --managed \
   `--mcp-client-budget`、`--mcp-budget-mode`、`--rate-limit*` 以及
   `--token-qr` / `--no-token-qr` 均透传给前门 Daemon。调优参数边界、hostname 语法
   以及 TLS 证书/私钥可读性会在锁定状态目录或启动私有服务前完成校验。
+- **托管通道（`--channel`）**：`--channel <name>`（可重复）与 `--channel all` 在双轨
+  `--managed` 及 `--managed --managed-only` 下均支持托管 `settings.json` 中已配置的通道。
+  每个通道以独立的 `qwen channel managed <name>` 子进程运行并连接私有 loopback 内部端口，
+  按需将规范目录绑定至 Managed Workspace（显式配置通道 `cwd` 或 `--workspace` 不可导入时
+  fail-closed；未显式指定时回退默认 Managed Workspace），且绝不透传给旧 Local Daemon 前门。
 - **Managed 本地审批模式**：`--managed-approval-mode` 配置 Managed Hosted 会话的部署级
   默认审批模式（`default` 或 `auto-edit`，默认 `default`）。由于 Managed 本地模式启用了
   Hosted Workspace Shell，部署级默认值不支持 `yolo`；需要时可在 WebShell 中按会话选择
   Full Access（`yolo`）。
 - **冲突模式拒绝**：`--profile`、`--no-web`、`--no-require-auth`、`--no-http-bridge`、
   `--managed-web-config`、`--oauth-config`、`--experimental-paired-engines`、
-  `--managed-runtime-broker-*`、`--local-control`、`--join`、`--agent-host-*`、`--channel`
+  `--managed-runtime-broker-*`、`--local-control`、`--join`、`--agent-host-*`
   与 `--enable-session-shell` 无法与 `--managed` 组合使用。
 
 ### 纯 Managed 本地模式（`--managed-only`）
@@ -143,7 +148,7 @@ qwen serve --managed --managed-only --open
     并在发现记录中写入 `managedLocal.managedOnly: true`）。
 - **支持的参数范围**：`--managed`、`--managed-only`、`--managed-data-dir`、
   `--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、
-  `--managed-db-password`、`--managed-db-password-file`、`--port`、`--hostname`、
+  `--managed-db-password`、`--managed-db-password-file`、`--channel`、`--port`、`--hostname`、
   `--tls-cert`、`--tls-key`、
   `--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、
   `--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`。
@@ -185,6 +190,25 @@ Managed UI 中等待批准。
 
 重启后继续已有 Session 时，可能需要等待原 SQL writer 租约到期（默认 60 秒）。
 保留原数据目录，等待后重试；重启进程不会清除所有权。
+
+### 在 Web Shell 中一键更新
+
+在受支持的托管 npm 或标准 standalone CLI 安装形态下，双轨（`qwen serve --managed`）
+与纯本地（`qwen serve --managed --managed-only`）均支持直接在 Web Shell 界面检查、
+准备并一键原地重启更新（双轨使用侧栏更新按钮与「服务状态」弹窗中的更新行；`--managed-only`
+使用纯 Managed 侧栏底部的更新按钮与「本地服务状态」弹窗中的更新行）：
+
+- 点击侧栏**更新**按钮后，启动器会依次优雅停止前门、托管通道、Hosted Harness 与 Java
+  控制面，释放数据目录锁，随后通过 `execve` 原地替换为新版本进程（保留 PID、监听端口、
+  Bearer Token、可选的 `--save-token` 持久化令牌文件与 MySQL 凭据，并自动剥离
+  `--open`、`--reset-local-storage` 等一次性启动参数）。
+- 新版本拉起后会自动按 `managed-runtime-manifest.json` 解析/下载匹配的 Java Server JAR
+  （若新版尚未发布或离线则回退复用兼容本地缓存），执行 H2 升级前备份与 Flyway 迁移，
+  前门重新就绪后 Web Shell 自动刷新到新版本。
+- 同置完整发行包（`qwen-code-managed-local-<target>.tar.gz`，仅原生 macOS/Linux，内置 JRE/Runtime）、显式
+  设置了 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 的实例以及依赖预装 JRE 的已安装运行时仍会提示有新版本可用，但仅展示手动更新
+  说明，不会自动覆盖内置 runtime（请先安装 Java 21 或预装匹配的新版运行时再更新，以免服务因缺少系统 Java 21 无法启动）。
+- 外部部署网关 `--managed-web-config` 绝不暴露本地更新接口或按钮。
 
 ### 使用 `qwen daemon` 管理后台生命周期
 
@@ -236,7 +260,8 @@ qwen daemon restart --port 4170
 - **安全守卫**：发现记录仅保存非敏感的 `databaseEngine`、脱敏 `databaseTarget` 与是否设置过密码的非敏感布尔标志，绝不写入
   token、signingKey 或数据库凭据；`daemon start --managed` 在启动子进程前预校验 MySQL 配置，并提前拒绝与已存活实例共用同一规范化数据目录的启动请求；`daemon restart` 在停机前校验
   MySQL 配置、目标一致性、密码保护状态以及只读存储元数据/目录兼容性（缺少配置、目标不匹配、用空密码替换受密码保护的实例、升级前记录仅从磁盘推断出 MySQL 却遗漏密码且未显式选择空密码、记录的数据目录为软链接或非目录、解析出的密码含 NUL 字节、记录元数据损坏或属于 H2 时绝不先停掉健康运行中的实例），同时保持 HTTPS
-  拒绝与 `hostedBy` 防自杀重启守卫；`daemon logs --source server|harness` 严格校验目录归属并拒绝软链接。
+  拒绝与 `hostedBy` 防自杀重启守卫，且不回放 `--allow-origin` 或 `--channel`（`daemon start`
+  暂不支持 `--channel`）；`daemon logs --source server|harness` 严格校验目录归属并拒绝软链接。
 
 ## Workspace 与持久数据
 
@@ -265,8 +290,8 @@ dotfiles 仓库），其下未被 Git 跟踪的数据目录会被放行，并自
 使用已有本机项目时，打开“工作区 → 选择已有目录”，浏览或输入绝对路径后添加
 文件夹。服务自动授予 OWNER 权限，已有文件保留原处，新任务从所选项目启动。新导入是共享外部目录：独立本机实例可以导入同一项目，无需移交父目录，也不替换已有全局存储标记。父目录继续作为各实例内共享的导航及 worktree 布局边界。也可创建空 Workspace。
 
-启动目录（以及命令行传入的 `--workspace` 目录）仅供 Local 会话使用，不会自动导入
-Managed 存储；如需在 Managed 侧使用本机项目，请从界面显式选择目录。新导入的实例私有元数据位于 `runtime/imported-projects/<storage ID>/.qwen-managed-storage.json`，应与整个 Managed 数据目录一起保留。已有导入及应用自有存储保留此前的标记契约，不要编辑、删除、stash 或提交这些标记。导入项目的文件位于私有 Managed 数据目录之外，需要单独备份。
+启动目录（以及命令行传入的 `--workspace` 目录）默认仅供 Local 会话使用，不会自动导入
+Managed 存储（除非通过 `--channel` 为通道按需绑定该目录）；其他情况下如需在 Managed 侧使用本机项目，请从界面显式选择目录。新导入的实例私有元数据位于 `runtime/imported-projects/<storage ID>/.qwen-managed-storage.json`，应与整个 Managed 数据目录一起保留。已有导入及应用自有存储保留此前的标记契约，不要编辑、删除、stash 或提交这些标记。导入项目的文件位于私有 Managed 数据目录之外，需要单独备份。
 
 共享项目会承担与多个独立终端相同的编辑冲突，需要隔离编辑时使用独立 worktree。新共享导入不支持整存储迁移、物理恢复和独占文件历史 rewind；本实例自身 Runtime 进程的恢复仍可用。不自动转换早期导入。参见[共享项目设计](../design/2026-10-28-managed-local-shared-projects.zh-CN.md)。
 
@@ -454,5 +479,5 @@ CLI 从 OSS/GitHub 下载，不从 Maven Central 下载，也不要求用户单�
 可执行服务 JAR 包含其 Java 依赖。精确匹配 CLI release 的 runtime 产物必须已存在，
 首次下载才能成功。本 PR 的本地验证不会发布这些产物，也不会绕过生产发行环境。
 
-所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)与[纯 Managed 本地模式设计文档](../design/2026-12-18-managed-local-managed-only.zh-CN.md)，
+所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)、[纯 Managed 本地模式设计文档](../design/2026-12-18-managed-local-managed-only.zh-CN.md)与[Web Shell 一键更新设计文档](../design/2026-12-22-managed-local-web-update.zh-CN.md)，
 面向运维的 MySQL 部署见 [Java 服务参考](../../packages/managed-agent-server/README.md)。
