@@ -1848,9 +1848,9 @@ for (const theme of THEMES) {
         scenario,
         resolveBaseURL(testInfo),
       );
-      // The shared mock daemon does not serve the journal route yet; fulfill
-      // it with a fixed GitHub-heavy journal registered after the catch-all
-      // so this route wins. `user-gh` is deliberately absent from the channel
+      // Fulfill the journal route with a fixed GitHub-heavy journal registered
+      // after the catch-all so this route wins over the shared mock daemon's
+      // empty default. `user-gh` is deliberately absent from the channel
       // listing: it mirrors a channel inherited from user settings, whose
       // link metadata rides on the journal response instead.
       await page.route('**/channels/events*', async (route) => {

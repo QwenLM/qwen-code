@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -32,6 +33,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
+  useChannelEvents,
   useChannels,
   useConnection,
   useStatusReport,
@@ -63,12 +65,12 @@ import {
   CardAction,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from '../ui/card';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -90,7 +92,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../ui/select';
-import { Switch } from '../ui/switch';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
 import type { WeixinLoginApi } from './WeixinLoginPanel';
@@ -135,6 +136,51 @@ const STATUS_KEYS: Record<DaemonChannelRuntimeState['state'], string> = {
   error: 'channels.status.error',
 };
 
+const ACTIVITY_TYPES = ['inbound', 'outbound', 'poll'] as const;
+type ActivityType = (typeof ACTIVITY_TYPES)[number];
+
+const ACTIVITY_OUTCOMES: Record<ActivityType, readonly string[]> = {
+  inbound: ['accepted'],
+  outbound: ['posted'],
+  poll: ['ok', 'failed'],
+};
+
+function isActivityType(type: string): type is ActivityType {
+  return (ACTIVITY_TYPES as readonly string[]).includes(type);
+}
+
+const ISO_EVENT_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function activityTime(at: string): number | undefined {
+  const match = ISO_EVENT_TIME.exec(at);
+  if (!match) return undefined;
+  const time = Date.parse(at);
+  if (!Number.isFinite(time)) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth =
+    month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  if (
+    !Number.isFinite(year) ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    day < 1 ||
+    day > daysInMonth
+  ) {
+    return undefined;
+  }
+  return time;
+}
+
 const STATUS_DESCRIPTION_KEYS: Record<
   DaemonChannelRuntimeState['state'],
   string
@@ -165,7 +211,9 @@ export function ChannelsManagerPage({
   onWorkspaceCwdChange,
   onInspectLogs,
 }: ChannelsManagerPageProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const startupHintId = useId();
+  const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
   // WeChat login is process-global, so it uses the root client rather than the
@@ -307,6 +355,7 @@ export function ChannelsManagerPage({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setFilter(undefined);
     setMethodPlatformType(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
@@ -388,6 +437,44 @@ export function ChannelsManagerPage({
         .sort((left, right) => left.name.localeCompare(right.name)),
     [channels],
   );
+  const counts = new Map<DaemonChannelRuntimeState['state'], number>();
+  for (const { runtime } of instances) {
+    counts.set(runtime.state, (counts.get(runtime.state) ?? 0) + 1);
+  }
+  const activeFilter = filter && counts.has(filter) ? filter : undefined;
+  if (filter && !activeFilter) setFilter(undefined);
+
+  const showActivity =
+    supportsManagement &&
+    activeWorkspace?.trusted === true &&
+    instances.length > 0;
+  const { data: journal } = useChannelEvents({
+    enabled: showActivity,
+    workspaceCwd: activeWorkspaceCwd,
+    types: ACTIVITY_TYPES,
+    limit: 200,
+  });
+  const activity = useMemo(() => {
+    const byChannel = new Map<string, Map<ActivityType, number>>();
+    for (const { channel, type, at, outcome } of journal?.events ?? []) {
+      if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
+        continue;
+      const time = activityTime(at);
+      if (time === undefined) continue;
+      const latest = byChannel.get(channel) ?? new Map<ActivityType, number>();
+      latest.set(type, Math.max(time, latest.get(type) ?? time));
+      byChannel.set(channel, latest);
+    }
+    return byChannel;
+  }, [journal]);
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(language, {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }),
+    [language],
+  );
   const channelTypeLabel = useCallback(
     (channel: DaemonChannelInstanceSnapshot) => {
       const type = String(channel.config.type);
@@ -397,6 +484,22 @@ export function ChannelsManagerPage({
       return catalog.find((item) => item.type === type)?.displayName ?? type;
     },
     [catalog, t],
+  );
+
+  const clearWorkspaceActionErrors = useCallback(
+    (workspaceCwd: string | undefined) => {
+      const prefix = `${workspaceCwd ?? ''}\0`;
+      setActionErrors((current) =>
+        Object.keys(current).some((key) => key.startsWith(prefix))
+          ? Object.fromEntries(
+              Object.entries(current).filter(
+                ([key]) => !key.startsWith(prefix),
+              ),
+            )
+          : current,
+      );
+    },
+    [],
   );
 
   const descriptorFor = useCallback(
@@ -424,7 +527,8 @@ export function ChannelsManagerPage({
       !deleteTarget ||
       deleteTarget.workspaceCwd !== activeWorkspaceCwd ||
       !snapshot ||
-      deleting
+      deleting ||
+      loading
     ) {
       return;
     }
@@ -447,7 +551,7 @@ export function ChannelsManagerPage({
     } finally {
       setDeleting(false);
     }
-  }, [activeWorkspaceCwd, deleteTarget, deleting, remove, snapshot]);
+  }, [activeWorkspaceCwd, deleteTarget, deleting, loading, remove, snapshot]);
 
   const runAction = useCallback(
     async (
@@ -455,7 +559,7 @@ export function ChannelsManagerPage({
       action: ChannelAction,
       operation: () => Promise<unknown>,
     ) => {
-      if (!canManage || busy || !activeWorkspaceCwd) return;
+      if (!canManage || busy || loading || !activeWorkspaceCwd) return;
       const workspaceCwd = activeWorkspaceCwd;
       const errorKey = actionErrorKey(workspaceCwd, channel.name);
       setBusyByWorkspace((current) => ({
@@ -489,11 +593,11 @@ export function ChannelsManagerPage({
         });
       }
     },
-    [activeWorkspaceCwd, busy, canManage],
+    [loading, activeWorkspaceCwd, busy, canManage],
   );
 
   const renderPrimaryAction = (channel: DaemonChannelInstanceSnapshot) => {
-    const disabled = !canManage || busy !== null;
+    const disabled = !canManage || busy !== null || loading;
     if (channel.runtime.state === 'stopped') {
       return (
         <Button
@@ -628,7 +732,11 @@ export function ChannelsManagerPage({
               busy !== null ||
               deleting
             }
-            onClick={() => void reload()}
+            onClick={() =>
+              void reload().then((result) => {
+                if (result) clearWorkspaceActionErrors(activeWorkspaceCwd);
+              })
+            }
           >
             {loading ? <Spinner /> : <RefreshCwIcon />}
             {t('channels.action.refresh')}
@@ -709,7 +817,45 @@ export function ChannelsManagerPage({
           ) : null}
           {instances.length > 0 ? (
             <div className={styles.channelGrid}>
-              {instances.map((channel) => {
+              <div
+                role="group"
+                aria-label={t('channels.health.filter')}
+                className="flex flex-wrap gap-1 tabular-nums"
+              >
+                <Button
+                  size="sm"
+                  variant={!activeFilter ? 'secondary' : 'ghost'}
+                  aria-pressed={!activeFilter}
+                  onClick={() => setFilter(undefined)}
+                >
+                  {t('channels.health.all')} {instances.length}
+                </Button>
+                {(
+                  [
+                    'connected',
+                    'starting',
+                    'partial',
+                    'error',
+                    'stopped',
+                  ] as const
+                ).map((state) =>
+                  counts.has(state) ? (
+                    <Button
+                      key={state}
+                      size="sm"
+                      variant={activeFilter === state ? 'secondary' : 'ghost'}
+                      aria-pressed={activeFilter === state}
+                      onClick={() => setFilter(state)}
+                    >
+                      {t(STATUS_KEYS[state])} {counts.get(state)}
+                    </Button>
+                  ) : null,
+                )}
+              </div>
+              {instances.map((channel, index) => {
+                if (activeFilter && channel.runtime.state !== activeFilter)
+                  return null;
+                const recent = activity.get(channel.name);
                 const descriptor = descriptorFor(channel);
                 const runtimeError =
                   actionErrors[
@@ -767,6 +913,31 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
+                          {showActivity && journal ? (
+                            <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
+                              {recent
+                                ? ACTIVITY_TYPES.map((type) => {
+                                    const time = recent.get(type);
+                                    return time === undefined ? null : (
+                                      <span key={type}>
+                                        {t(`channels.health.${type}`)}{' '}
+                                        <time
+                                          dateTime={new Date(
+                                            time,
+                                          ).toISOString()}
+                                        >
+                                          {formatter.format(time)}
+                                        </time>
+                                      </span>
+                                    );
+                                  })
+                                : t(
+                                    journal.truncated
+                                      ? 'channels.health.noneTruncated'
+                                      : 'channels.health.none',
+                                  )}
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                       <CardAction className={styles.cardActionGroup}>
@@ -791,7 +962,12 @@ export function ChannelsManagerPage({
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={!canManage || busy !== null || !snapshot}
+                            disabled={
+                              !canManage ||
+                              busy !== null ||
+                              !snapshot ||
+                              loading
+                            }
                             aria-label={t('channels.action.editNamed', {
                               name: channel.name,
                             })}
@@ -812,9 +988,7 @@ export function ChannelsManagerPage({
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              disabled={
-                                !canManage || busy !== null || !snapshot
-                              }
+                              disabled={!snapshot}
                               aria-label={t('channels.action.moreNamed', {
                                 name: channel.name,
                               })}
@@ -828,10 +1002,17 @@ export function ChannelsManagerPage({
                               )}
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="min-w-40">
+                          <DropdownMenuContent
+                            align="end"
+                            className="max-w-72 min-w-56"
+                          >
                             <DropdownMenuGroup>
                               {canRestart ? (
                                 <DropdownMenuItem
+                                  disabled={
+                                    !canManage || busy !== null || loading
+                                  }
+                                  aria-label={`${t('channels.action.restart')}: ${channel.name}`}
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -842,8 +1023,41 @@ export function ChannelsManagerPage({
                                   {t('channels.action.restart')}
                                 </DropdownMenuItem>
                               ) : null}
-                              {canRestart ? <DropdownMenuSeparator /> : null}
+                              <DropdownMenuCheckboxItem
+                                checked={channel.startsWithServe}
+                                disabled={
+                                  !canManage ||
+                                  busy !== null ||
+                                  !snapshot ||
+                                  loading
+                                }
+                                aria-label={`${t('channels.startsWithServe')}: ${channel.name}`}
+                                aria-describedby={`channel-startup-hint-${startupHintId}-${index}`}
+                                onCheckedChange={(enabled) =>
+                                  void runAction(channel, 'startup', () =>
+                                    setStartup(channel.name, {
+                                      expectedRevision:
+                                        snapshot?.revision ?? '',
+                                      enabled,
+                                    }),
+                                  )
+                                }
+                              >
+                                <span className="flex min-w-0 flex-col">
+                                  <span>{t('channels.startsWithServe')}</span>
+                                  <span
+                                    id={`channel-startup-hint-${startupHintId}-${index}`}
+                                    className="text-xs leading-snug font-normal whitespace-normal text-muted-foreground"
+                                  >
+                                    {t('channels.startsWithServe.description')}
+                                  </span>
+                                </span>
+                              </DropdownMenuCheckboxItem>
+                              <DropdownMenuSeparator />
                               <DropdownMenuItem
+                                disabled={
+                                  !canManage || busy !== null || loading
+                                }
                                 variant="destructive"
                                 aria-label={t('channels.action.deleteNamed', {
                                   name: channel.name,
@@ -876,34 +1090,6 @@ export function ChannelsManagerPage({
                         </Alert>
                       </CardContent>
                     ) : null}
-                    <CardFooter className={styles.channelFooter}>
-                      <label className={styles.startupControl}>
-                        <span className={styles.startupCopy}>
-                          <span className={styles.startupLabel}>
-                            {t('channels.startsWithServe')}
-                          </span>
-                          <span className={styles.startupDescription}>
-                            {t('channels.startsWithServe.description')}
-                          </span>
-                        </span>
-                        <Switch
-                          size="sm"
-                          checked={channel.startsWithServe}
-                          disabled={!canManage || busy !== null || !snapshot}
-                          aria-label={t('channels.action.startWithServeNamed', {
-                            name: channel.name,
-                          })}
-                          onCheckedChange={(enabled) =>
-                            void runAction(channel, 'startup', () =>
-                              setStartup(channel.name, {
-                                expectedRevision: snapshot?.revision ?? '',
-                                enabled,
-                              }),
-                            )
-                          }
-                        />
-                      </label>
-                    </CardFooter>
                   </Card>
                 );
               })}
@@ -931,7 +1117,7 @@ export function ChannelsManagerPage({
                   type="button"
                   className={styles.platformCard}
                   data-testid={`channel-platform-${platform.type}`}
-                  disabled={!canManage || !snapshot}
+                  disabled={!canManage || !snapshot || loading || busy !== null}
                   aria-label={t('channels.platform.configureNamed', {
                     platform: getPlatformName(platform),
                   })}
@@ -989,6 +1175,7 @@ export function ChannelsManagerPage({
               <Button
                 key={descriptor.type}
                 variant="outline"
+                disabled={!canManage || !snapshot || loading || busy !== null}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
@@ -1031,6 +1218,7 @@ export function ChannelsManagerPage({
           workspaces={registeredWorkspaces}
           workspaceCwd={editor.workspaceCwd}
           workspaceLoading={loading}
+          workspaceBusy={busy !== null}
           onWorkspaceChange={(workspaceCwd) =>
             setEditor((current) =>
               current ? { ...current, workspaceCwd } : current,
@@ -1098,12 +1286,12 @@ export function ChannelsManagerPage({
             </Alert>
           ) : null}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>
+            <AlertDialogCancel disabled={deleting || loading}>
               {t('channels.editor.cancel')}
             </AlertDialogCancel>
             <Button
               variant="destructive"
-              disabled={deleting}
+              disabled={deleting || loading}
               onClick={() => void deleteChannel()}
             >
               {deleting ? <Spinner /> : null}

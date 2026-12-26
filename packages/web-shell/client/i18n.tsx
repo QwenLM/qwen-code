@@ -5714,6 +5714,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Configure ${v?.platform ?? 'Channel'}`,
   'channels.status.stopped': 'Stopped',
   'channels.status.starting': 'Starting',
+  'channels.health.all': 'All',
+  'channels.health.filter': 'Filter by runtime status',
+  'channels.health.inbound': 'Last received',
+  'channels.health.outbound': 'Last sent',
+  'channels.health.poll': 'Last polled',
+  'channels.health.none': 'No matching send/receive or poll records',
+  'channels.health.noneTruncated':
+    'No matching send/receive or poll records in recent log window',
   'channels.status.connected': 'Connected',
   'channels.status.partial': 'Partially connected',
   'channels.status.error': 'Error',
@@ -5750,8 +5758,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `More actions for ${v?.name ?? 'Channel'}`,
   'channels.action.delete': 'Delete',
   'channels.action.deleteNamed': (v) => `Delete ${v?.name ?? 'Channel'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Start ${v?.['name'] ?? ''} with serve`,
   'channels.delete.title': (v) => `Delete ${v?.name ?? 'Channel'}?`,
   'channels.delete.description':
     'The Channel will be stopped and removed from this workspace. This action cannot be undone.',

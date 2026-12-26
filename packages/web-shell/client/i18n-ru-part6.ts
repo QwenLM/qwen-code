@@ -443,6 +443,15 @@ export const RU_PART6: Record<
     `Настроить ${v?.platform ?? 'канал'}`,
   'channels.status.stopped': 'Остановлен',
   'channels.status.starting': 'Запуск',
+  'channels.health.all': 'Все',
+  'channels.health.filter': 'Фильтр по состоянию',
+  'channels.health.inbound': 'Последнее получение',
+  'channels.health.outbound': 'Последняя отправка',
+  'channels.health.poll': 'Последний опрос',
+  'channels.health.none':
+    'Нет подходящих записей получения, отправки или опроса',
+  'channels.health.noneTruncated':
+    'В последнем окне журнала нет подходящих записей получения, отправки или опроса',
   'channels.status.connected': 'Подключён',
   'channels.status.partial': 'Частично подключён',
   'channels.status.error': 'Ошибка',
@@ -479,8 +488,6 @@ export const RU_PART6: Record<
     `Другие действия для ${v?.name ?? 'канала'}`,
   'channels.action.delete': 'Удалить',
   'channels.action.deleteNamed': (v) => `Удалить ${v?.name ?? 'канал'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Запускать ${v?.name ?? ''} вместе с serve`,
   'channels.delete.title': (v) => `Удалить ${v?.name ?? 'канал'}?`,
   'channels.delete.description':
     'Канал будет остановлен и удалён из этой рабочей области. Это действие нельзя отменить.',

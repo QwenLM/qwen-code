@@ -80,6 +80,51 @@ describe('useDaemonChannelEvents', () => {
     container.remove();
   });
 
+  it('forwards bounded activity filters and does not refetch equal query values', async () => {
+    actions.listChannelEvents.mockResolvedValue(journal('alpha-bot'));
+    let result: ReturnType<typeof useDaemonChannelEvents> | undefined;
+
+    function TestComponent({
+      types,
+      limit,
+    }: {
+      types: readonly ('inbound' | 'outbound' | 'poll')[];
+      limit: number;
+    }) {
+      result = useDaemonChannelEvents({
+        workspaceCwd: '/workspace-a',
+        types,
+        limit,
+      });
+      return null;
+    }
+
+    await act(async () =>
+      root.render(
+        <TestComponent types={['inbound', 'outbound', 'poll']} limit={200} />,
+      ),
+    );
+    expect(result?.data?.events).toHaveLength(1);
+    expect(actions.listChannelEvents).toHaveBeenLastCalledWith({
+      limit: 200,
+      types: ['inbound', 'outbound', 'poll'],
+    });
+    const calls = actions.listChannelEvents.mock.calls.length;
+    await act(async () =>
+      root.render(
+        <TestComponent types={['inbound', 'outbound', 'poll']} limit={200} />,
+      ),
+    );
+    expect(actions.listChannelEvents).toHaveBeenCalledTimes(calls);
+    await act(async () =>
+      root.render(<TestComponent types={['poll']} limit={50} />),
+    );
+    expect(actions.listChannelEvents).toHaveBeenLastCalledWith({
+      limit: 50,
+      types: ['poll'],
+    });
+  });
+
   it('hides the previous workspace events while the next request is pending', async () => {
     actions.listChannelEvents.mockResolvedValue(journal('alpha-bot'));
     const pending = deferred<DaemonChannelEventList>();
