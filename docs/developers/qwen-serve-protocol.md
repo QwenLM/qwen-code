@@ -5250,6 +5250,7 @@ Optional `_meta` fields:
 - `qwen.session.modelPersistDefault: false` keeps the user/workspace `settings.json` model unchanged (session-only switch).
 - `modelAtTurnBoundary: true` asks the daemon to apply the switch at the next turn boundary. While a prompt, Goal turn, or background turn is active the request returns 200 with `_meta.modelBoundary` (`{ revision, epoch, id, modelId }`) and publishes `model_pending_changed`; a newer request replaces the single pending intent. When idle the switch applies immediately. At the turn boundary the daemon drains the pending intent through the model-change queue before dispatching the next prompt.
 - `modelId: ""` with `_meta.cancelPendingModel: "<id>"` cancels only the matching pending intent; it never cancels the active prompt. Any other combination of `modelId` and `cancelPendingModel` returns 400.
+- `_meta.qwenModelSwitchGuard` cannot be combined with `modelAtTurnBoundary` or `cancelPendingModel` (400); a guarded switch supersedes a pending intent only once it is accepted, and restores it if the guard refuses.
 
 Requests that omit `_meta` keep the immediate, persisted-default behavior. `GET /session/:id/context` also exposes the live snapshot at `state.modelBoundary`; `id` and `modelId` are absent when nothing is pending, and `revision` increases per session.
 

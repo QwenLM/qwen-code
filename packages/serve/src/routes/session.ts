@@ -105,6 +105,7 @@ import { registerSessionExternalRecordsRoute } from './session-external-records.
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
+  MODEL_SWITCH_GUARD_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
@@ -10044,6 +10045,17 @@ export function registerSessionRoutes(
         const cancelValid =
           typeof cancelPendingModel === 'string' &&
           cancelPendingModel.length > 0;
+        if (
+          metaRecord !== undefined &&
+          MODEL_SWITCH_GUARD_META_KEY in metaRecord &&
+          (metaRecord['modelAtTurnBoundary'] === true || hasCancelPendingModel)
+        ) {
+          res.status(400).json({
+            error:
+              '`qwenModelSwitchGuard` cannot be combined with a turn-boundary switch or pending cancellation',
+          });
+          return;
+        }
         const valid =
           typeof modelId === 'string' &&
           (hasCancelPendingModel

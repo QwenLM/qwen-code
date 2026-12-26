@@ -16,12 +16,14 @@ export interface ModelTurnBoundaryOwner {
 
 type Apply = () => Promise<SetSessionModelResponse>;
 
+export interface ModelTurnBoundaryPending {
+  id: string;
+  modelId: string;
+  apply: () => Promise<SetSessionModelResponse>;
+}
+
 export class ModelTurnBoundary {
-  private pending?: {
-    id: string;
-    modelId: string;
-    apply: Apply;
-  };
+  private pending?: ModelTurnBoundaryPending;
   private readonly epoch = randomUUID();
   private revision = 0;
   private readonly applying = new Set<Promise<void>>();
@@ -151,8 +153,23 @@ export class ModelTurnBoundary {
   }
 
   clearPending(owner: ModelTurnBoundaryOwner) {
-    if (!this.pending) return;
+    this.takePending(owner);
+  }
+
+  takePending(owner: ModelTurnBoundaryOwner) {
+    const pending = this.pending;
+    if (!pending) return undefined;
     this.pending = undefined;
+    this.publish(owner);
+    return pending;
+  }
+
+  restorePending(
+    owner: ModelTurnBoundaryOwner,
+    pending: ModelTurnBoundaryPending | undefined,
+  ) {
+    if (!pending || this.pending) return;
+    this.pending = pending;
     this.publish(owner);
   }
 

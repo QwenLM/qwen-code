@@ -75,6 +75,17 @@ describe('createServeApp', () => {
         { modelId: 'qwen3-coder', _meta: { cancelPendingModel: 0 } },
         { modelId: 'qwen3-coder', _meta: { cancelPendingModel: 'intent' } },
         { modelId: '', _meta: { cancelPendingModel: false } },
+        {
+          modelId: 'qwen3-coder',
+          _meta: { qwenModelSwitchGuard: 'token', modelAtTurnBoundary: true },
+        },
+        {
+          modelId: '',
+          _meta: {
+            qwenModelSwitchGuard: 'token',
+            cancelPendingModel: 'intent',
+          },
+        },
       ]) {
         const res = await request(app)
           .post('/session/session-A/model')

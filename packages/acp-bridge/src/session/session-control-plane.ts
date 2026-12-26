@@ -15945,7 +15945,39 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
-      if (ModelTurnBoundary.requested(req)) {
+      const guardedSwitch = modelSwitch.hasModelSwitchGuard(req);
+      const boundaryRequested = ModelTurnBoundary.requested(req);
+      const cancelValue = req._meta?.['cancelPendingModel'];
+      const cancelling =
+        typeof cancelValue === 'string' && cancelValue.length > 0;
+      if (boundaryRequested && guardedSwitch) {
+        throw RequestError.invalidParams(
+          undefined,
+          'modelAtTurnBoundary and cancelPendingModel cannot be combined with a model switch guard',
+        );
+      }
+      if (
+        boundaryRequested &&
+        !cancelling &&
+        (typeof req.modelId !== 'string' || req.modelId.length === 0)
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          '`modelId` is required and must be a non-empty string',
+        );
+      }
+      if (
+        boundaryRequested &&
+        cancelling &&
+        typeof req.modelId === 'string' &&
+        req.modelId.length > 0
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          '`cancelPendingModel` requires an empty `modelId`',
+        );
+      }
+      if (boundaryRequested) {
         return entry.modelBoundary.run(
           entry,
           req,
@@ -16064,10 +16096,14 @@ export function createSessionControlPlane(
           }
         }
       };
-      if (!modelSwitch.hasModelSwitchGuard(req)) {
-        // An explicit immediate switch supersedes a queued turn-boundary
-        // intent now, before the turn boundary can drain the stale intent
-        // ahead of this request in the model FIFO.
+      // An explicit immediate switch supersedes a queued turn-boundary
+      // intent now, before the turn boundary can drain the stale intent
+      // ahead of this request in the model FIFO. A guarded switch restores
+      // the intent when the guard refuses before applying.
+      const supersededPending = guardedSwitch
+        ? entry.modelBoundary.takePending(entry)
+        : undefined;
+      if (!guardedSwitch) {
         entry.modelBoundary.clearPending(entry);
       }
       const work = modelSwitch.queueModelChange(entry, normalized, apply, {
@@ -16099,7 +16135,11 @@ export function createSessionControlPlane(
         // their UI / retry. Without this the only signal is the HTTP
         // 5xx, which doesn't reach passive viewers. `publish()` never
         // throws (see `publishModelSwitched`), so no wrapper.
-        if (!modelSwitch.isModelSwitchGuardRefusal(err)) {
+        if (modelSwitch.isModelSwitchGuardRefusal(err)) {
+          if (supersededPending) {
+            entry.modelBoundary.restorePending(entry, supersededPending);
+          }
+        } else {
           entry.events.publish({
             type: 'model_switch_failed',
             data: {
