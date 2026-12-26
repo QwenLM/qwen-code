@@ -407,6 +407,15 @@ export class QwenAcpServer extends AcpServer {
     };
     const active = this.activePromptsFor(sessionId);
     active.add(record);
+    const renameToken = isExplicitRenamePrompt(record.promptText)
+      ? Symbol()
+      : undefined;
+    if (renameToken) {
+      this.titleSources.set(sessionId, {
+        source: 'manual',
+        token: renameToken,
+      });
+    }
 
     try {
       const response = await super.prompt(forwardedParams);
@@ -482,6 +491,12 @@ export class QwenAcpServer extends AcpServer {
       }
       throw error;
     } finally {
+      if (
+        renameToken &&
+        this.titleSources.get(sessionId)?.token === renameToken
+      ) {
+        this.titleSources.delete(sessionId);
+      }
       active.delete(record);
       if (active.size === 0) this.activePrompts.delete(sessionId);
       resolveSettled();
@@ -645,7 +660,7 @@ export class QwenAcpServer extends AcpServer {
   private emitTitleUpdate(sessionId: string, title: string): void {
     if (!title) return;
     const key = normalizeSessionId(sessionId);
-    const titleSource = this.titleSources.get(key)?.source ?? 'manual';
+    const titleSource = this.titleSources.get(key)?.source ?? 'auto';
     const dedupeKey = `${titleSource}:${title}`;
     if (this.reportedTitles.get(key) === dedupeKey) return;
     this.reportedTitles.set(key, dedupeKey);
@@ -805,6 +820,12 @@ function extractPromptText(
     if (block.type === 'text' && block.text) texts.push(block.text);
   }
   return texts.length > 0 ? texts.join('\n') : undefined;
+}
+
+function isExplicitRenamePrompt(promptText: string | undefined): boolean {
+  return (
+    promptText !== undefined && /^\/rename\s+\S/.test(promptText.trimStart())
+  );
 }
 
 function requestedSessionId(params: NewSessionRequest): string | undefined {

@@ -714,25 +714,74 @@ describe('W1 child notifications', () => {
       { v: 1, sessionId: ID, currentModelId: 'model-b' },
     );
 
-    // Title change emits both title-update notification and session_info_update.
+    // Kernel-originated title changes (topic tool, plan auto-naming, resume
+    // hydration) default to titleSource: 'auto' so they never overwrite manual
+    // renames in BridgeClient.
     extNotification.mockClear();
     sessionUpdate.mockClear();
     coreEvents.emit(CoreEvent.SessionTitleChanged, {
       sessionId: ID,
-      title: 'Updated Title',
+      title: 'Auto Topic Title',
     });
     expect(extNotification).toHaveBeenCalledWith(
       CHILD_NOTIFICATIONS.titleUpdate,
       {
         v: 1,
         sessionId: ID,
-        title: 'Updated Title',
-        titleSource: 'manual',
+        title: 'Auto Topic Title',
+        titleSource: 'auto',
       },
     );
     expect(sessionUpdate).toHaveBeenCalledWith({
       sessionId: ID,
-      update: { sessionUpdate: 'session_info_update', title: 'Updated Title' },
+      update: {
+        sessionUpdate: 'session_info_update',
+        title: 'Auto Topic Title',
+      },
     });
+  });
+
+  it('labels explicit /rename prompts as manual while keeping subsequent kernel titles auto', async () => {
+    const { server, live, extNotification } = setup({
+      parentCapability: 'secret',
+    });
+    live.add(ID);
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(async () => {
+      coreEvents.emit(CoreEvent.SessionTitleChanged, {
+        sessionId: ID,
+        title: 'Explicit User Title',
+      });
+      return { stopReason: 'end_turn', userMessageId: 'u-rename' };
+    });
+
+    await server.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: '/rename Explicit User Title' }],
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.titleUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        title: 'Explicit User Title',
+        titleSource: 'manual',
+      },
+    );
+
+    // After /rename finishes, kernel-originated titles revert to 'auto'.
+    extNotification.mockClear();
+    coreEvents.emit(CoreEvent.SessionTitleChanged, {
+      sessionId: ID,
+      title: 'Background Topic Title',
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.titleUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        title: 'Background Topic Title',
+        titleSource: 'auto',
+      },
+    );
   });
 });
