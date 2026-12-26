@@ -1633,6 +1633,18 @@ describe('package scripts', () => {
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
+              // The lane script scopes workspaces from the CI job's selection
+              // and test-cache variables; this suite pins the full-lane
+              // behavior, so never inherit them.
+              GITHUB_EVENT_NAME: '',
+              QWEN_CI_WORKSPACE: '',
+              QWEN_CI_AFFECTED_WORKSPACES: '',
+              QWEN_CI_EXTRA_TESTS: '',
+              QWEN_CI_SKIP_UNIT_TESTS: '',
+              QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+              QWEN_CI_UNIT_TEST_ONLY: '',
+              QWEN_CI_TEST_CACHE_FILE: '',
+              QWEN_CI_AFFECTED_TESTS_FILE: '',
               LANES: lanes,
               STUB_CALLS: calls,
               STUB_WORKSPACES: pkgGet,
