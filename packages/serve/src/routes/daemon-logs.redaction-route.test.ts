@@ -613,4 +613,68 @@ describe('daemon log route redaction matrix', () => {
       expect(combined).toContain(benign);
     }
   });
+
+  it('redacts review round-4 credential entrances before search', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'review-round4.log');
+    const ts = '2026-12-18T00:00:01.000Z [WARN] [DAEMON] ';
+    const messages = [
+      String.raw`{"message":"{\"password\": 'routeEscapedJsonPlainQuoteSecret'} in a JSON field"}`,
+      String.raw`args="{\"api_key\":\"has \\\"quote\\\"\",\"password\":\"routeEscapedInnerPairSecret\"}"`,
+      String.raw`detail="line1\nCookie: sid=routeEscapedNewlineCookieSecret"`,
+      String.raw`headers="Cookie: sid=abc'routeApostropheSuffixSecret"`,
+      String.raw`headers="Cookie: sid=abc' routeApostropheSpaceSecret"`,
+      'headers="Cookie: sid=abc\trouteTabCookieSecret"',
+      '{"token":674829135,"api key":routeSpacedJsonKeySecret}',
+      '{"authorization":routeJsonAuthValueSecret}',
+      "'authorization':routeSingleQuotedAuthSecret",
+      '{"authorization": routeSpacedJsonAuthSecret}',
+      '"x_authorization": Token routePrefixedAuthSchemeSecret',
+      String.raw`a\"b password=\" routeOddParityEscapedQuoteSecret\" tail`,
+      String.raw`body="{\"authorization\":\"\"routeEmptyEscapedQuoteSecret\"}"`,
+      'Cookie: a=1 session=routeDenseSecondCookiePairSecret',
+      'Cookie: a=1 status=200 session=routeAfterStatusSessionSecret',
+      String.raw`headers=\"Cookie: a=1 session=routeEscapedWrapperDenseSecret\" status=200`,
+    ];
+    await fs.writeFile(
+      logPath,
+      `${messages.map((message) => `${ts}${message}`).join('\n')}\n`,
+    );
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(`${url}/daemon/logs?tailLines=100`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    for (const secret of [
+      'routeEscapedJsonPlainQuoteSecret',
+      'routeEscapedInnerPairSecret',
+      'routeEscapedNewlineCookieSecret',
+      'routeApostropheSuffixSecret',
+      'routeApostropheSpaceSecret',
+      'routeTabCookieSecret',
+      'routeSpacedJsonKeySecret',
+      'routeJsonAuthValueSecret',
+      'routeSingleQuotedAuthSecret',
+      'routeSpacedJsonAuthSecret',
+      'routePrefixedAuthSchemeSecret',
+      'routeOddParityEscapedQuoteSecret',
+      'routeEmptyEscapedQuoteSecret',
+      'routeDenseSecondCookiePairSecret',
+      'routeAfterStatusSessionSecret',
+      'routeEscapedWrapperDenseSecret',
+    ]) {
+      expect(combined).not.toContain(secret);
+      const probe = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+    expect(combined).toContain('in a JSON field');
+    expect(combined).toContain('status=200');
+    expect(combined).toContain('tail');
+  });
 });

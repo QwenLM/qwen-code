@@ -8,6 +8,7 @@ import type { Application, NextFunction, Request, Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DISK_SPACE_SAMPLE_MS } from './disk-space-monitor.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
+import type { DaemonLogger } from './daemon-logger.js';
 import type { RegisterDaemonControlRoutesOptions } from './daemon-maintenance.js';
 
 const mocks = vi.hoisted(() => {
@@ -119,18 +120,24 @@ describe('registerDaemonControlRoutes', () => {
     vi.useRealTimers();
   });
 
-  it('forwards the runtime token to daemon logs routes', () => {
+  it('forwards the runtime token and logger to daemon logs routes', () => {
     const app = {} as Application;
+    const daemonLog = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    } as unknown as DaemonLogger;
     registerDaemonControlRoutes(
       app,
       makeOptions({
+        daemonLog,
         opts: {
           token: 'logs-runtime-token',
         } as unknown as RegisterDaemonControlRoutesOptions['opts'],
       }),
     );
     expect(mocks.registerDaemonLogsRoutes).toHaveBeenCalledWith(app, {
-      daemonLog: undefined,
+      daemonLog,
       runtimeToken: 'logs-runtime-token',
     });
   });

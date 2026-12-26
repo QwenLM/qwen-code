@@ -148,7 +148,7 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
 const AUTH_HEADER_PREFIX_SRC =
-  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization\\s*(?:[:=]|\\\\+u003a)\\s*)';
+  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization["\']?\\s*(?:[:=]|\\\\+u003a)\\s*)';
 const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
   'gi',
@@ -170,11 +170,11 @@ const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
 // fail-closed by the Cookie pre-pass before this pattern runs.
 const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27]))(?:set-)?cookie\\s*(?::|\\\\+u003a)\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie\\s*(?::|\\\\+u003a)\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|session|sid|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
 // Keys separate their words with spaces as well as `_` or `-` (`api key`,
 // `x api key`), so both passes accept the same spellings.
 const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
@@ -450,7 +450,11 @@ function findEscapedValueEnd(
       continue;
     }
     if (token.run === open.run) {
-      if (isGluedToDeeperToken(tokens, closing, open)) {
+      if (
+        isGluedToDeeperToken(tokens, closing, open) &&
+        line[token.end] !== undefined &&
+        !/[,;}\])]/.test(line[token.end]!)
+      ) {
         closing += 1;
         continue;
       }
@@ -579,10 +583,17 @@ function redactEscapedJsonPairs(line: string): string {
       bareKeyOpeners.add(opener);
       continue;
     }
-    const token = tokens[firstEscapedTokenAtOrAfter(tokens, opener)];
-    const after = token && token.start === opener ? line[token.end] : undefined;
-    if (after !== undefined && !/[\s,;}\])]/.test(after)) {
-      bareKeyOpeners.add(opener);
+    const tokenIndex = firstEscapedTokenAtOrAfter(tokens, opener);
+    const token = tokens[tokenIndex];
+    if (token && token.start === opener) {
+      const nextToken = tokens[tokenIndex + 1];
+      const between = line.slice(
+        token.end,
+        nextToken ? nextToken.start : line.length,
+      );
+      if (between.trim().length > 0 && !/[,;{}()[\]]/.test(between)) {
+        bareKeyOpeners.add(opener);
+      }
     }
   }
 
@@ -636,11 +647,17 @@ function redactEscapedJsonPairs(line: string): string {
     const valueOpen = tokens[index + 2];
     let valueEnd: number;
     let next: number;
+    let openedWithEscapedQuote = false;
     if (valueOpen && valueOpen.start === valueStart) {
+      openedWithEscapedQuote = true;
       valueStart = valueOpen.end;
       const found = findEscapedValueEnd(line, tokens, index + 2, valueOpen);
       valueEnd = found.valueEnd;
       next = found.next;
+    } else if (line[valueStart] === '"' || line[valueStart] === "'") {
+      const quotedEnd = escapedQuotedValueEnd(line, valueStart);
+      valueEnd = quotedEnd > valueStart ? quotedEnd : line.length;
+      next = firstEscapedTokenAtOrAfter(tokens, valueEnd);
     } else if (line[valueStart] === '{' || line[valueStart] === '[') {
       const containerEnd = findEscapedContainerEnd(line, tokens, valueStart);
       if (containerEnd < 0) {
@@ -660,6 +677,21 @@ function redactEscapedJsonPairs(line: string): string {
       next = index + 2;
     }
     if (valueEnd <= valueStart) {
+      if (openedWithEscapedQuote && valueOpen) {
+        const closingToken = tokens[next - 1];
+        if (closingToken && closingToken.run === valueOpen.run) {
+          let scan = closingToken.end;
+          while (scan < line.length && /\s/.test(line[scan]!)) scan += 1;
+          if (scan < line.length && !/[,;}\])[\]]/.test(line[scan]!)) {
+            const nextToken = tokens[next];
+            const endLimit = nextToken ? nextToken.start : line.length;
+            out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+            cursor = Math.max(endLimit, valueStart);
+            index = nextToken ? next : tokens.length;
+            continue;
+          }
+        }
+      }
       index += 1;
       continue;
     }
@@ -791,9 +823,45 @@ function firstEscapedTokenAtOrAfter(
 }
 
 // For a direct (non-field) Cookie header, find where its `;`-separated pairs
-// stop before a following space-separated `key=` log field. Escaped quote
-// token spans and plain-quoted values stay inside the header value. Also
-// reports whether any pair name before `=` contains inner whitespace.
+// stop before a following space-separated known diagnostic `key=` log field;
+// other space-separated `key=value` tokens stay inside the header and fail
+// closed. Escaped quote token spans and plain-quoted values stay inside the
+// header value. Also reports whether any pair name before `=` contains inner
+// whitespace.
+const COOKIE_TRAILING_LOG_FIELDS = new Set([
+  'status',
+  'note',
+  'noteKept',
+  'message',
+  'marker',
+  'host',
+  'route',
+  'path',
+  'state',
+  'error',
+  'code',
+  'reason',
+  'level',
+  'runId',
+  'pid',
+  'port',
+  'durationMs',
+  'method',
+  'url',
+  'query',
+  'requestId',
+  'sessionId',
+  'workspace',
+  'ts',
+  'timestamp',
+]);
+
+function escapedWhitespacePrefixLenBefore(line: string, index: number): number {
+  if (index < 2 || line[index - 2] !== '\\') return 0;
+  const ch = line[index - 1];
+  return ch === 'n' || ch === 'r' || ch === 't' ? 2 : 0;
+}
+
 function findUnquotedCookieHeaderEnd(
   line: string,
   start: number,
@@ -809,7 +877,7 @@ function findUnquotedCookieHeaderEnd(
   let keyChars = 0;
   let keyPendingSpace = false;
   let spacedKey = false;
-  const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  const fieldAfter = /[ \t]+([A-Za-z_][A-Za-z0-9_.-]*)=/y;
   const spacedPairAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/y;
   const nextCookieHeader = /(?:set-)?cookie\s*(?::|\\+u003a)/iy;
   let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
@@ -823,7 +891,9 @@ function findUnquotedCookieHeaderEnd(
           token.run === enclosingEscaped.run &&
           token.unicode === enclosingEscaped.unicode &&
           token.char === enclosingEscaped.char &&
-          (line[token.end] === undefined || ',}])'.includes(line[token.end]!))
+          (line[token.end] === undefined ||
+            ',}])'.includes(line[token.end]!) ||
+            /\s/.test(line[token.end]!))
         ) {
           return { end: token.start, spacedKey: true };
         }
@@ -858,14 +928,24 @@ function findUnquotedCookieHeaderEnd(
       i += 1;
       continue;
     }
+    const escapedHeaderBoundary =
+      i > start ? escapedWhitespacePrefixLenBefore(line, i) : 0;
     if (
       i > start &&
       (ch === 'c' || ch === 'C' || ch === 's' || ch === 'S') &&
-      !/[A-Za-z0-9]/.test(line[i - 1]!)
+      (!/[A-Za-z0-9]/.test(line[i - 1]!) || escapedHeaderBoundary > 0)
     ) {
       nextCookieHeader.lastIndex = i;
       if (nextCookieHeader.test(line)) {
-        return { end: line[i - 1] === ',' ? i : i - 1, spacedKey: true };
+        return {
+          end:
+            escapedHeaderBoundary > 0
+              ? i - escapedHeaderBoundary
+              : line[i - 1] === ','
+                ? i
+                : i - 1,
+          spacedKey: true,
+        };
       }
     }
     if (ch === '=') {
@@ -890,16 +970,15 @@ function findUnquotedCookieHeaderEnd(
     if (ch === ' ' || ch === '\t') {
       if (segmentHasEquals) {
         fieldAfter.lastIndex = i;
-        if (fieldAfter.test(line)) {
-          if (i < lastSemicolon) {
+        const fieldMatch = fieldAfter.exec(line);
+        if (fieldMatch) {
+          const fieldName = fieldMatch[1]!;
+          if (i < lastSemicolon || !COOKIE_TRAILING_LOG_FIELDS.has(fieldName)) {
             spacedKey = true;
-            while (
-              i + 1 < line.length &&
-              (line[i + 1] === ' ' || line[i + 1] === '\t')
-            ) {
-              i += 1;
-            }
-            i += 1;
+            i = fieldAfter.lastIndex;
+            afterEquals = true;
+            segmentHasEquals = true;
+            inKey = false;
             continue;
           }
           const afterFieldEquals = line[fieldAfter.lastIndex];
@@ -963,39 +1042,18 @@ function hasSpacedCookieHeaderPair(
 ): boolean {
   if (end <= start) return false;
   let sawSpace = false;
-  let keySpace = false;
-  let inKey = false;
   let keyStartedAfterSpace = false;
   for (let i = start; i < end; i += 1) {
     const ch = line[i]!;
-    if (
-      ch === ';' ||
-      ch === ',' ||
-      ch === '"' ||
-      ch === "'" ||
-      ch === '&' ||
-      ch === '}' ||
-      ch === ']'
-    ) {
-      sawSpace = false;
-      keySpace = false;
-      inKey = false;
-      keyStartedAfterSpace = false;
-      continue;
-    }
     if (ch === ' ' || ch === '\t') {
-      if (inKey) keySpace = true;
       sawSpace = true;
-      inKey = false;
       continue;
     }
     if (ch === '=') {
-      if (keySpace || sawSpace || keyStartedAfterSpace) return true;
+      if (sawSpace || keyStartedAfterSpace) return true;
       const after = i + 1 < end ? line[i + 1]! : undefined;
       if (after === ' ' || after === '\t') return true;
       sawSpace = false;
-      keySpace = false;
-      inKey = false;
       keyStartedAfterSpace = false;
       continue;
     }
@@ -1003,7 +1061,29 @@ function hasSpacedCookieHeaderPair(
       keyStartedAfterSpace = true;
       sawSpace = false;
     }
-    inKey = true;
+  }
+  return false;
+}
+
+function hasSuspiciousQuotedCookieChars(
+  line: string,
+  start: number,
+  end: number,
+): boolean {
+  if (end <= start) return false;
+  let sawSeparator = false;
+  for (let i = start; i < end; i += 1) {
+    const ch = line[i]!;
+    if (ch === '\t') return true;
+    if (ch === ' ' || ch === ';' || ch === ',') {
+      sawSeparator = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (i === start) return true;
+      if (/[\s;=,]/.test(line[i - 1]!)) return true;
+      if (!sawSeparator) return true;
+    }
   }
   return false;
 }
@@ -1065,7 +1145,7 @@ function findLastCookieContinuationSemicolon(
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
 const COOKIE_HEADER_PREFIX_RE =
-  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27]))(?:set-)?cookie\s*(?::|\\+u003a)\s*)/gi;
+  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27])|(?<=\\n)|(?<=\\r)|(?<=\\t))(?:set-)?cookie\s*(?::|\\+u003a)\s*)/gi;
 
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
@@ -1095,9 +1175,15 @@ function redactEscapedCookieHeaders(line: string): string {
     let spacedKey: boolean;
     let hasRawQuote = false;
     let secondHeaderInSpan = false;
+    let suspiciousQuotedChars = false;
     if (quotedEnd >= 0) {
       headerEnd = quotedEnd;
       spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
+      suspiciousQuotedChars = hasSuspiciousQuotedCookieChars(
+        line,
+        end,
+        headerEnd,
+      );
       secondHeaderInSpan = /(?:set-)?cookie\s*(?::|\\+u003a)/i.test(
         line.slice(end, headerEnd),
       );
@@ -1132,6 +1218,7 @@ function redactEscapedCookieHeaders(line: string): string {
     const shouldRedact =
       secondHeaderInSpan ||
       spacedKey ||
+      suspiciousQuotedChars ||
       hasRawQuote ||
       endsWithEquals ||
       (hasBackslash && hasCookieEscapedQuote(line, end, headerEnd));
@@ -1922,7 +2009,7 @@ function parseStructuredField(
     }
     if (j >= line.length) return -1;
     const key = line.slice(i + 1, j);
-    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) return -1;
+    if (!/^[A-Za-z_][A-Za-z0-9_. -]*$/.test(key)) return -1;
     i = j + 1;
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
     if (line[i] !== ':' && line[i] !== '=') return -1;
@@ -2628,20 +2715,20 @@ function trimToFirstLogRecord(text: string): string {
         return text.slice(start);
       }
       let skippedUnanchoredEnd = false;
+      let sawBegin = false;
       let scanStart = nextStart;
       while (scanStart < text.length) {
         const scanEnd = text.indexOf('\n', scanStart);
         const scanLineEnd = scanEnd === -1 ? text.length : scanEnd;
         const scanLine = text.slice(scanStart, scanLineEnd).replace(/\r$/, '');
-        if (
-          scanStart === nextStart &&
-          findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null
-        ) {
-          break;
+        if (findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null) {
+          sawBegin = true;
         }
         if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, scanLine, 0) !== null) {
-          skippedUnanchoredEnd = true;
-          start = scanEnd === -1 ? text.length : scanEnd + 1;
+          if (!sawBegin) {
+            skippedUnanchoredEnd = true;
+            start = scanEnd === -1 ? text.length : scanEnd + 1;
+          }
           break;
         }
         if (DAEMON_LOG_HEADER_RE.test(scanLine)) break;

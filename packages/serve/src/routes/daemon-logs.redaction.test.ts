@@ -1374,6 +1374,111 @@ describe('daemon log redaction escape boundaries', () => {
     ).toBe('headers="Cookie: [REDACTED]" status=200');
   });
 
+  it('redacts review round-4 JSON, cookie, and escaped-key entrances', () => {
+    const cases: Array<[string, string]> = [
+      [
+        String.raw`{"message":"{\"password\": 'escapedJsonPlainQuoteSecret'} in a JSON field"}`,
+        'escapedJsonPlainQuoteSecret',
+      ],
+      [
+        String.raw`args="{\"api_key\":\"has \\\"quote\\\"\",\"password\":\"escapedInnerPairSecret\"}"`,
+        'escapedInnerPairSecret',
+      ],
+      [
+        String.raw`detail="line1\nCookie: sid=escapedNewlineCookieSecret"`,
+        'escapedNewlineCookieSecret',
+      ],
+      [
+        String.raw`headers="Cookie: sid=abc'apostropheSuffixSecret"`,
+        'apostropheSuffixSecret',
+      ],
+      [
+        String.raw`headers="Cookie: sid=abc' apostropheSpaceSecret"`,
+        'apostropheSpaceSecret',
+      ],
+      [
+        String.raw`headers="Cookie: sid=abc';semicolonQuoteSecret"`,
+        'semicolonQuoteSecret',
+      ],
+      [
+        String.raw`headers="Cookie: sid=abc' ;spacedSemicolonQuoteSecret"`,
+        'spacedSemicolonQuoteSecret',
+      ],
+      [
+        String.raw`Cookie: sid=abc\nCookie: session=directEscapedNewlineCookieSecret`,
+        'directEscapedNewlineCookieSecret',
+      ],
+      ['headers="Cookie: sid=abc\trouteTabSecret"', 'routeTabSecret'],
+      [
+        '{"token":674829135,"api key":spacedJsonKeySecret}',
+        'spacedJsonKeySecret',
+      ],
+      ['{"authorization":jsonAuthValueSecret}', 'jsonAuthValueSecret'],
+      ["'authorization':singleQuotedAuthSecret", 'singleQuotedAuthSecret'],
+      ['{"authorization": spacedJsonAuthSecret}', 'spacedJsonAuthSecret'],
+      [
+        '"x_authorization": Token prefixedAuthSchemeSecret',
+        'prefixedAuthSchemeSecret',
+      ],
+      [
+        String.raw`a\"b password=\" oddParityEscapedQuoteSecret\" tail`,
+        'oddParityEscapedQuoteSecret',
+      ],
+      [
+        String.raw`body="{\"authorization\":\"\"emptyEscapedQuoteSecret\"}"`,
+        'emptyEscapedQuoteSecret',
+      ],
+      [
+        'Cookie: a=1 session=denseSecondCookiePairSecret',
+        'denseSecondCookiePairSecret',
+      ],
+      [
+        String.raw`headers=\"Cookie: a=1 session=escapedWrapperDenseSecret\" status=200`,
+        'escapedWrapperDenseSecret',
+      ],
+    ];
+    for (const [line, secret] of cases) {
+      const output = redactDaemonLogText(line);
+      expect(output).not.toContain(secret);
+      expect(output).toContain('[REDACTED]');
+    }
+    expect(
+      redactDaemonLogText(
+        String.raw`args="{\"api_key\":\"has \\\"quote\\\"\",\"password\":\"escapedInnerPairSecret\"}"`,
+      ),
+    ).toBe(
+      String.raw`args="{\"api_key\":\"[REDACTED]\",\"password\":\"[REDACTED]\"}"`,
+    );
+    expect(
+      redactDaemonLogText(
+        String.raw`a\"b password=\" oddParityEscapedQuoteSecret\" tail`,
+      ),
+    ).toBe(String.raw`a\"b password=\"[REDACTED]\" tail`);
+    expect(
+      redactDaemonLogText(
+        String.raw`body="{\"authorization\":\"\"emptyEscapedQuoteSecret\"}"`,
+      ),
+    ).toBe(String.raw`body="{\"authorization\":\"[REDACTED]\"}"`);
+    expect(
+      redactDaemonLogText(
+        'headers="Cookie: session= afterEqualsCookieSecret" status=200',
+      ),
+    ).toBe('headers="Cookie: [REDACTED]" status=200');
+    expect(
+      redactDaemonLogText(
+        'headers="Cookie: a=1 session=denseKeyStartCookieSecret" status=200',
+      ),
+    ).toBe('headers="Cookie: [REDACTED]" status=200');
+    expect(
+      redactDaemonLogText(
+        'headers="Cookie: sid =spacedEqualsKeySecret" status=200',
+      ),
+    ).toBe('headers="Cookie: [REDACTED]" status=200');
+    expect(
+      redactDaemonLogText('Cookie: a=1 session=denseSecondCookiePairSecret'),
+    ).toBe('Cookie: [REDACTED]');
+  });
+
   it('preserves diagnostic values in util.inspect object dumps', () => {
     const output = redactDaemonLogText(
       `aborted { authorization: 'Bearer abc123', reason: 'timeout' }`,

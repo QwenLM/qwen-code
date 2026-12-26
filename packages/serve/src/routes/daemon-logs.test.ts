@@ -633,7 +633,7 @@ describe('registerDaemonLogsRoutes', () => {
     ).toBe(0);
   });
 
-  it('skips a forged anchor when a second BEGIN precedes its unanchored block END', async () => {
+  it('keeps a record whose continuation precedes a nested PEM block', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'pem-nested-begin-daemon.log');
     const betweenMarker = 'PEMNESTEDBEGINBETWEEN';
@@ -664,24 +664,30 @@ describe('registerDaemonLogsRoutes', () => {
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
-    expect(body.entries[0]?.raw).toContain('AFTERNESTEDBEGINBLOCK');
+    expect(body.entries[0]?.raw).toContain('FORGEDANCHORNESTEDBEGIN');
+    expect(body.entries[0]?.raw).toContain(betweenMarker);
     const combined = body.entries.map((e) => e.raw).join('\n');
-    expect(combined).not.toContain('FORGEDANCHORNESTEDBEGIN');
-    expect(combined).not.toContain(betweenMarker);
+    expect(combined).toContain('AFTERNESTEDBEGINBLOCK');
     expect(combined).not.toContain(nestedBodyMarker);
-    for (const marker of [betweenMarker, nestedBodyMarker]) {
-      const probe = await fetch(`${url}/daemon/logs?search=${marker}`);
-      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
-        0,
-      );
-    }
+    const betweenProbe = await fetch(
+      `${url}/daemon/logs?search=${betweenMarker}`,
+    );
+    expect(
+      ((await betweenProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+    const bodyProbe = await fetch(
+      `${url}/daemon/logs?search=${nestedBodyMarker}`,
+    );
+    expect(((await bodyProbe.json()) as DaemonLogsResponse).returnedCount).toBe(
+      0,
+    );
   });
 
-  it('drops a pre-block record whose continuation precedes BEGIN', async () => {
+  it('keeps an ERROR record whose continuation precedes BEGIN', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'pem-pre-continuation-daemon.log');
     const scenarioPrefix =
-      '2026-12-18T00:00:01.000Z [INFO] [DAEMON] runId=trim pid=1 PRERECORDCONTINUATION\n' +
+      '2026-12-18T00:00:01.000Z [ERROR] [DAEMON] runId=trim pid=1 PRERECORDCONTINUATION\n' +
       'PRECONTINUATIONLINE\n' +
       '-----BEGIN PRIVATE KEY-----\n' +
       'PRECONTINUATIONBODY\n' +
@@ -706,11 +712,24 @@ describe('registerDaemonLogsRoutes', () => {
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
-    expect(body.entries[0]?.raw).toContain('AFTERPRECONTINUATION');
+    expect(body.entries[0]?.level).toBe('ERROR');
+    expect(body.entries[0]?.raw).toContain('PRERECORDCONTINUATION');
+    expect(body.entries[0]?.raw).toContain('PRECONTINUATIONLINE');
     const combined = body.entries.map((e) => e.raw).join('\n');
-    expect(combined).not.toContain('PRERECORDCONTINUATION');
-    expect(combined).not.toContain('PRECONTINUATIONLINE');
+    expect(combined).toContain('AFTERPRECONTINUATION');
     expect(combined).not.toContain('PRECONTINUATIONBODY');
+    const errorProbe = await fetch(
+      `${url}/daemon/logs?search=PRERECORDCONTINUATION`,
+    );
+    expect(
+      ((await errorProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+    const bodyProbe = await fetch(
+      `${url}/daemon/logs?search=PRECONTINUATIONBODY`,
+    );
+    expect(((await bodyProbe.json()) as DaemonLogsResponse).returnedCount).toBe(
+      0,
+    );
   });
 
   it('returns no partial fragment when a truncated window has no newline', async () => {
