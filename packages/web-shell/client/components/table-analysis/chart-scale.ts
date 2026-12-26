@@ -27,11 +27,12 @@ export function histogram(values: number[]) {
     if (edge > edges[edges.length - 1]! && edge < max) edges.push(edge);
   }
   edges.push(max);
+  const formatEdge = (n: number) => String(Number(n.toPrecision(6)));
   return edges.slice(1).map((end, i) => {
     const start = edges[i]!;
     const last = end === max;
     return {
-      label: `[${start}, ${end}${last ? ']' : ')'}`,
+      label: `[${formatEdge(start)}, ${formatEdge(end)}${last ? ']' : ')'}`,
       count: values.filter((n) => n >= start && (last || n < end)).length,
     };
   });

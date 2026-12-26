@@ -28,6 +28,16 @@ import { ColumnProfile } from './ColumnProfile';
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT')
+  );
+}
+
 export function TableAnalysisPanel({
   destination,
   preview,
@@ -75,6 +85,7 @@ export function TableAnalysisPanel({
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
+        isEditableTarget(event.target) ||
         !event.composedPath().includes(section)
       )
         return;
@@ -127,6 +138,7 @@ export function TableAnalysisPanel({
       onKeyDown={(event) => {
         if (event.key === 'Tab' && (insideDrawer || drawer)) return;
         event.stopPropagation();
+        if (isEditableTarget(event.target)) return;
         if (
           event.key === 'Escape' &&
           !event.defaultPrevented &&

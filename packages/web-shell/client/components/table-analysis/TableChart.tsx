@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { chartImage, downloadChart, exportScope } from './chart-image';
 import { useI18n } from '../../i18n';
 import { dataResultMessages } from '../messages/data-result-messages';
@@ -148,10 +155,28 @@ function InteractiveChart({
   const [secondId, setSecondId] = useState<number>();
   const [measureId, setMeasureId] = useState<number>();
   const [dimensionId, setDimensionId] = useState<number>();
+  const [xId, setXId] = useState<number>();
   const [cursor, setCursor] = useState(0);
   const plot = useRef<SVGSVGElement>(null);
+  const previousSample = useRef(sample);
+  useEffect(() => {
+    if (
+      previousSample.current !== sample &&
+      !sameSample(previousSample.current, sample)
+    ) {
+      setPoint(undefined);
+      setMode('bar');
+      setFormat('raw');
+      setSecondId(undefined);
+      setMeasureId(undefined);
+      setDimensionId(undefined);
+      setXId(undefined);
+      setCursor(0);
+    }
+    previousSample.current = sample;
+  }, [sample]);
   const select = (index: number, series: number) => {
-    setCursor(index + rows.length * series);
+    setCursor(index * Math.max(1, groups.length) + series);
     setPoint({ index, series, sample });
   };
   if (point && !sameSample(point.sample, sample)) {
@@ -168,8 +193,9 @@ function InteractiveChart({
   const dimensions = (scatter ? others : columns).filter(
     (c) => c !== measure && c !== second,
   );
-  const dimension =
-    dimensions.find((c) => c.index === dimensionId) ?? dimensions[0];
+  const dimension = scatter
+    ? (others.find((c) => c.index === xId) ?? others[0])
+    : (dimensions.find((c) => c.index === dimensionId) ?? dimensions[0]);
   const formatter =
     format === 'raw'
       ? undefined
@@ -200,7 +226,9 @@ function InteractiveChart({
     : [];
   const all = groups.flatMap((g) => g.numbers);
   const first = all.findIndex((n) => n !== null);
-  const tabStop = all[cursor] != null ? cursor : first;
+  const tabStops = rows.flatMap((_, i) => groups.map((g) => g.numbers[i]));
+  const tabStop =
+    tabStops[cursor] != null ? cursor : tabStops.findIndex((n) => n != null);
   const values = all.filter((n) => n !== null);
   const min = Math.min(0, ...values);
   const max = Math.max(0, ...values);
@@ -218,6 +246,31 @@ function InteractiveChart({
   const y = (n: number) => `${5 + ((max - n) / span) * 90}%`;
   const across = (n: number) => `${5 + ((n - min) / span) * 90}%`;
   const zero = y(0);
+  const selectNearest = (
+    index: number,
+    fallbackSeries: number,
+    event?: { clientX: number; clientY: number },
+  ) => {
+    let series = fallbackSeries;
+    const candidates = groups.flatMap(({ numbers }, s) => {
+      const n = numbers[index];
+      return n === null ? [] : [{ s, n }];
+    });
+    const rect = plot.current?.getBoundingClientRect();
+    if (candidates.length > 1 && event && rect && rect.width && rect.height) {
+      const pointer = horizontal
+        ? ((event.clientX - rect.left) / rect.width) * 100
+        : ((event.clientY - rect.top) / rect.height) * 100;
+      const position = (n: number) => parseFloat(horizontal ? across(n) : y(n));
+      series = candidates.reduce((best, candidate) =>
+        Math.abs(position(candidate.n) - pointer) <
+        Math.abs(position(best.n) - pointer)
+          ? candidate
+          : best,
+      ).s;
+    }
+    select(index, series);
+  };
   const selectClass =
     'h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm text-foreground';
 
@@ -327,7 +380,8 @@ function InteractiveChart({
                     disabled={!dimension}
                     onChange={(e) => {
                       setPoint(undefined);
-                      setDimensionId(Number(e.target.value));
+                      if (scatter) setXId(Number(e.target.value));
+                      else setDimensionId(Number(e.target.value));
                     }}
                   >
                     {!dimension && <option value="">{rowLabel}</option>}
@@ -346,7 +400,11 @@ function InteractiveChart({
                   value={measure.index}
                   onChange={(e) => {
                     setPoint(undefined);
-                    setMeasureId(Number(e.target.value));
+                    const next = Number(e.target.value);
+                    if (scatter && next === dimension?.index) {
+                      setXId(measure.index);
+                    }
+                    setMeasureId(next);
                   }}
                 >
                   {measures.map((c) => (
@@ -364,11 +422,14 @@ function InteractiveChart({
                     value={second?.index ?? ''}
                     onChange={(e) => {
                       setPoint(undefined);
-                      setSecondId(
+                      const next =
                         e.target.value === ''
                           ? undefined
-                          : Number(e.target.value),
-                      );
+                          : Number(e.target.value);
+                      if (next !== undefined && next === dimension?.index) {
+                        setDimensionId(second?.index);
+                      }
+                      setSecondId(next);
                     }}
                   >
                     <option value="">—</option>
@@ -405,6 +466,7 @@ function InteractiveChart({
               variant="outline"
               className="h-9 justify-self-start"
               title={labels.download}
+              aria-label={labels.download}
               onClick={() => {
                 const image = snapshot();
                 if (image) downloadChart(image);
@@ -420,7 +482,7 @@ function InteractiveChart({
             </div>
           )}
           {first < 0 ? (
-            <p role="status">{m.empty}</p>
+            <p role="status">{scatter ? labels.noPairs : m.empty}</p>
           ) : (
             <div
               className="overflow-x-auto rounded-lg bg-muted/50 p-2"
@@ -465,7 +527,9 @@ function InteractiveChart({
                     <g
                       key={column.index}
                       className={
-                        s ? 'text-blue-700 dark:text-blue-300' : undefined
+                        s
+                          ? 'text-[var(--agent-purple-600,var(--primary))]'
+                          : undefined
                       }
                     >
                       {numbers.map((n, index) => {
@@ -506,7 +570,9 @@ function InteractiveChart({
                                 selected ? 'var(--foreground)' : 'currentColor'
                               }
                               onClick={
-                                aggregate ? undefined : () => select(index, s)
+                                aggregate
+                                  ? undefined
+                                  : (event) => selectNearest(index, s, event)
                               }
                             >
                               {!aggregate && (
@@ -581,19 +647,36 @@ function InteractiveChart({
                       );
                       const i = buttons.findIndex((b) => b === event.target);
                       if (i < 0) return;
+                      const count = Math.max(1, groups.length);
+                      const series = i % count;
                       const next =
-                        event.key === 'ArrowRight' ||
-                        (horizontal && event.key === 'ArrowDown')
-                          ? i + 1
-                          : event.key === 'ArrowLeft' ||
-                              (horizontal && event.key === 'ArrowUp')
-                            ? i - 1
-                            : event.key === 'Home'
-                              ? 0
-                              : event.key === 'End'
-                                ? buttons.length - 1
-                                : undefined;
-                      if (next === undefined) return;
+                        event.key === 'Home'
+                          ? 0
+                          : event.key === 'End'
+                            ? buttons.length - 1
+                            : event.key ===
+                                (horizontal ? 'ArrowDown' : 'ArrowRight')
+                              ? i + count
+                              : event.key ===
+                                  (horizontal ? 'ArrowUp' : 'ArrowLeft')
+                                ? i - count
+                                : event.key ===
+                                    (horizontal ? 'ArrowRight' : 'ArrowDown')
+                                  ? series + 1 < count
+                                    ? i + 1
+                                    : undefined
+                                  : event.key ===
+                                      (horizontal ? 'ArrowLeft' : 'ArrowUp')
+                                    ? series > 0
+                                      ? i - 1
+                                      : undefined
+                                    : undefined;
+                      if (
+                        next === undefined ||
+                        next < 0 ||
+                        next >= buttons.length
+                      )
+                        return;
                       event.preventDefault();
                       buttons[next]?.focus();
                     }}
@@ -619,8 +702,10 @@ function InteractiveChart({
                             aria-pressed={
                               point?.index === i && point.series === s
                             }
-                            tabIndex={i + s * length === tabStop ? 0 : -1}
-                            onFocus={() => setCursor(i + s * length)}
+                            tabIndex={
+                              i * groups.length + s === tabStop ? 0 : -1
+                            }
+                            onFocus={() => setCursor(i * groups.length + s)}
                             onClick={() => select(i, s)}
                             className="data-[table-highlighted]:ring-2 data-[table-highlighted]:ring-inset data-[table-highlighted]:ring-primary flex w-full min-w-0 flex-col items-center gap-0.5 rounded px-0.5 py-1 text-xs enabled:cursor-pointer enabled:aria-[pressed=false]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground"
                           >

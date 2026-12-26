@@ -12,6 +12,7 @@ export const plotMessages = {
     percent: 'Percent',
     frequency: 'Count',
     download: 'Save chart as SVG',
+    noPairs: 'No valid numeric X/Y pairs to plot',
   },
   'zh-CN': {
     horizontal: '横向条形图',
@@ -24,6 +25,7 @@ export const plotMessages = {
     percent: '百分比',
     frequency: '频数',
     download: '保存图表为 SVG',
+    noPairs: '没有可绘制的有效数值 X/Y 配对',
   },
   'zh-TW': {
     horizontal: '橫條圖',
@@ -36,6 +38,7 @@ export const plotMessages = {
     percent: '百分比',
     frequency: '次數',
     download: '將圖表儲存為 SVG',
+    noPairs: '沒有可繪製的有效數值 X/Y 配對',
   },
   ja: {
     horizontal: '横棒',
@@ -48,6 +51,7 @@ export const plotMessages = {
     percent: 'パーセント',
     frequency: '度数',
     download: 'グラフを SVG で保存',
+    noPairs: '描画できる有効な数値 X/Y の組がありません',
   },
   ru: {
     horizontal: 'Горизонтальная',
@@ -60,6 +64,7 @@ export const plotMessages = {
     percent: 'Проценты',
     frequency: 'Частота',
     download: 'Сохранить график в SVG',
+    noPairs: 'Нет допустимых числовых пар X/Y для построения',
   },
   ar: {
     horizontal: 'أشرطة أفقية',
@@ -72,5 +77,6 @@ export const plotMessages = {
     percent: 'نسبة مئوية',
     frequency: 'التكرار',
     download: 'حفظ المخطط بصيغة SVG',
+    noPairs: 'لا توجد أزواج X/Y رقمية صالحة للرسم',
   },
 } satisfies Record<WebShellLanguage, Record<string, string>>;

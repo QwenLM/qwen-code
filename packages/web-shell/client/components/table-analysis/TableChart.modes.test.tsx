@@ -92,6 +92,50 @@ it('has no scatter points for disjoint typed pairs', async () => {
   expect(h.host.querySelector('svg')).toBeNull();
   expect(h.host.textContent).toContain('Missing or invalid: 4 / 4');
 });
+it('selects the series nearest the pointer when two line hit areas overlap', async () => {
+  const locate = vi.fn();
+  const selection = {
+    ...h.selection,
+    columns: [0, 2],
+    heading: (c: number) => (c === 0 ? 'First' : 'Second'),
+    sourceRow: (i: number) => i + 1,
+    value: (i: number, c: number) =>
+      c === 0
+        ? String([100, 0, 10, -5][i])
+        : c === 2
+          ? String([104, 0, 12, -3][i])
+          : 'x',
+  };
+  await h.render(<TableChart selection={selection} onLocate={locate} />);
+  mode('Line');
+  choose(1, '0');
+  choose(2, '2');
+  const svg = h.host.querySelector('svg')!;
+  vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+    left: 0,
+    top: 0,
+    right: 100,
+    bottom: 100,
+    width: 100,
+    height: 100,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect);
+  const series1 = h.host.querySelectorAll('svg [data-selection-index="0"]')[1]!;
+  act(() =>
+    series1.querySelector('ellipse')!.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        clientX: 12.5,
+        clientY: 8.3,
+      }),
+    ),
+  );
+  click('[data-web-shell-chart-locate]');
+  expect(locate).toHaveBeenCalledWith(1, 0);
+});
+
 it('includes all chart labels in each language', () => {
   for (const labels of Object.values(plotMessages))
     expect(Object.keys(labels).sort()).toEqual(

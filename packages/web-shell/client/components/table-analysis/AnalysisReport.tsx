@@ -9,6 +9,8 @@ import { Button } from '../ui/button';
 import type { ChartSample } from './chart-data';
 import { exportScope } from './chart-image';
 
+type ReportLabels = readonly [string, string, string, string, string, string];
+
 const labels = {
   en: [
     'Analysis report',
@@ -58,11 +60,11 @@ const labels = {
     'معاينة محلية',
     'تنزيل HTML',
   ],
-} as const satisfies Record<WebShellLanguage, readonly string[]>;
+} as const satisfies Record<WebShellLanguage, ReportLabels>;
 
 function cell(column: ChartSample['columns'][number], index: number) {
   return column.values[index] === null
-    ? '<i>NULL</i>'
+    ? '<i>∅ NULL</i>'
     : escape(column.cells[index]!);
 }
 

@@ -142,7 +142,7 @@ it('distinguishes missing result values from literal NULL in the table and plott
   await click('button', 1);
   const doc = preview();
   const cells = doc.querySelectorAll('tbody tr td:first-child');
-  expect(cells[0]!.querySelector('i')?.textContent).toBe('NULL');
+  expect(cells[0]!.querySelector('i')?.textContent).toBe('∅ NULL');
   expect(cells[1]!.querySelector('i')).toBeNull();
   expect(cells[1]!.textContent).toContain('NULL');
   const labels = doc.querySelector('svg')!.textContent;
