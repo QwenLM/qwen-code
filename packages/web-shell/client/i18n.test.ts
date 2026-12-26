@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AUTO_MODE_MESSAGES } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   WEB_SHELL_LANGUAGES,
@@ -649,6 +650,24 @@ describe('web-shell i18n catalog', () => {
       expect(zh(key, vars)).not.toBe(en(key, vars));
     }
   });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'translates every AUTO reason and preserves diagnostics in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      const vars = { detail: ' (timeout)' };
+      for (const [reason, template] of Object.entries(AUTO_MODE_MESSAGES)) {
+        const key = `approval.autoMode.${reason}`;
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key, vars));
+        if (template.includes('{{detail}}')) {
+          expect(value).toContain('(timeout)');
+        }
+      }
+    },
+  );
 
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');

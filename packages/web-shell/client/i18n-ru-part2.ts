@@ -203,6 +203,24 @@ export const RU_PART2: Record<
   'approval.explanationThinking': 'Размышление…',
   'approval.explanationFailed': 'Не удалось объяснить',
   'approval.reExplain': 'Объяснить снова',
+  'approval.autoMode.external_read':
+    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.external_write':
+    'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.external_directory':
+    'В автоматическом режиме выполнение команд за пределами рабочей области требует ручного подтверждения.',
+  'approval.autoMode.safety_check':
+    'В автоматическом режиме изменение коммита требует ручного подтверждения.',
+  'approval.autoMode.classifier_blocked_retry':
+    'Автоматический режим уже блокировал это действие. Проверьте его вручную.',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `В автоматическом режиме достигнут лимит отказов подряд для этого действия${vars?.['detail'] ?? ''}. Проверьте его вручную.`,
+  'approval.autoMode.total_denial': (vars) =>
+    `В автоматическом режиме достигнут лимит отказов за сеанс${vars?.['detail'] ?? ''}. Проверьте действие вручную.`,
+  'approval.autoMode.consecutive_unavailable':
+    'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `В автоматическом режиме не удалось классифицировать действие${vars?.['detail'] ?? ''}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.`,
   'approval.option.allowOnce': 'Да, разрешить один раз',
   'approval.option.allowOnceAndSwitchToDefault':
     'Разрешить один раз и перейти в режим по умолчанию',

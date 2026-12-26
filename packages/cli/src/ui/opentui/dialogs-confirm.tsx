@@ -97,6 +97,7 @@ import {
 } from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../i18n/auto-mode.js';
 
 /** Structural mirror of live-session's `WaitingCallInfo` (no import cycle). */
 export interface PendingToolConfirmation {
@@ -650,6 +651,13 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
         paddingLeft={1}
         marginBottom={1}
       >
+        {details.autoModeFallback && (
+          <text fg={C.yellow}>
+            {sanitizeTerminalText(
+              `⚠ ${localizeAutoModeMessage(details.autoModeFallback)}`,
+            )}
+          </text>
+        )}
         <ConfirmationBody details={details} />
       </box>
       <box marginBottom={1}>

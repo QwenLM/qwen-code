@@ -7,6 +7,24 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '自動モードでワークスペース外のファイルを読み取るには手動承認が必要です。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '自動モードでワークスペース外に書き込むには手動承認が必要です。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '自動モードでワークスペース外でコマンドを実行するには手動承認が必要です。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '自動モードでコミットを書き換えるには手動承認が必要です。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自動モードで以前に同じ操作がブロックされました。手動で確認してください。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自動モードでこの操作の連続拒否回数が上限に達しました{{detail}}。手動で確認してください。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自動モードでこのセッションの拒否回数が上限に達しました{{detail}}。手動で確認してください。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自動モードでこの操作を分類できませんでした{{detail}}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。',
   'Media upload failed. No video generation request was sent.':
     'メディアのアップロードに失敗しました。動画生成リクエストは送信されていません。',
   'Video submission timed out.': '動画の送信がタイムアウトしました。',

@@ -18,6 +18,24 @@ function counted(one, few, many) {
 }
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме выполнение команд за пределами рабочей области требует ручного подтверждения.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'В автоматическом режиме изменение коммита требует ручного подтверждения.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Автоматический режим уже блокировал это действие. Проверьте его вручную.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'В автоматическом режиме достигнут лимит отказов подряд для этого действия{{detail}}. Проверьте его вручную.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'В автоматическом режиме достигнут лимит отказов за сеанс{{detail}}. Проверьте действие вручную.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.',
   'Media upload failed. No video generation request was sent.':
     'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
   'Video submission timed out.':
