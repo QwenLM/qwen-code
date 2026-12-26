@@ -347,6 +347,41 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
+  it('previews only active local experience as a skill without installing it', async () => {
+    const { client, inboxLearning } = createMockClient({
+      listInboxExperience: vi.fn().mockResolvedValue({
+        items: [
+          sampleExperience,
+          { ...sampleExperience, id: 'disabled', status: 'disabled' },
+          { ...sampleExperience, id: 'stale', status: 'stale' },
+        ],
+      }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    fireEvent.click(await screen.findByText('Preview SKILL.md draft'));
+    const link = screen.getByRole('link', {
+      name: 'Download draft (not installed)',
+    });
+    expect(link.getAttribute('download')).toBe('SKILL.md');
+    const draft = decodeURIComponent(link.getAttribute('href')!.split(',')[1]!);
+    expect(draft).toMatch(
+      /^---\nname: inbox-pr-attention\ndescription: .*failingCi.*\n---\n/,
+    );
+    expect(draft).toContain(sampleExperience.guidance);
+    expect(draft).toContain('"alpha"');
+    expect(draft).not.toContain('ep-1');
+    expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
+  });
   it('supports Experience CRUD, Backfill history bounds, and two-step Clear samples', async () => {
     const { client, inboxLearning } = createMockClient();
     render(

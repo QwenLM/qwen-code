@@ -409,6 +409,22 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'إضافة خبرة',
       '経験を追加',
     ],
+    skillDraft: [
+      'Preview SKILL.md draft',
+      '预览 SKILL.md 草稿',
+      '預覽 SKILL.md 草稿',
+      'Черновик SKILL.md',
+      'معاينة مسودة SKILL.md',
+      'SKILL.md の下書きを確認',
+    ],
+    downloadSkill: [
+      'Download draft (not installed)',
+      '下载草稿（不安装）',
+      '下載草稿（不安裝）',
+      'Скачать без установки',
+      'تنزيل دون تثبيت',
+      'インストールせずにダウンロード',
+    ],
     editExperience: ['Edit', '编辑', '編輯', 'Изменить', 'تعديل', '編集'],
     saveExperience: [
       'Save experience',
