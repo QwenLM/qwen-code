@@ -8,6 +8,7 @@ import { useState } from 'react';
 import type {
   DaemonInboxAgentSettings as Settings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -18,6 +19,7 @@ import { Textarea } from '../ui/textarea';
 type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
+  models?: DaemonInboxAgentState['models'];
   busy: boolean;
   refs: Ref[];
   onSave: (settings: Settings) => void;
@@ -70,6 +72,7 @@ export function InboxSchedulerSettings(props: Props) {
 
 function Editor({
   view,
+  models,
   busy,
   refs,
   onEdit,
@@ -196,6 +199,11 @@ function Editor({
       </label>
     );
   }
+  const httpLabels = new Map(
+    models
+      ?.filter(({ id }) => id.startsWith('inbox-http:'))
+      .map(({ id, label }) => [id, label]),
+  );
   const sessionModels = view.modelServiceIds.filter(
     (id) => !id.trim().startsWith('inbox-http:'),
   );
@@ -206,7 +214,10 @@ function Editor({
       draft[key] ?? '',
       ['', ...ids],
       (id) => edit({ [key]: id || undefined }),
-      (id) => id || label(key === 'modelServiceId' ? 'choose' : 'inherit'),
+      (id) =>
+        httpLabels.get(id) ||
+        id ||
+        label(key === 'modelServiceId' ? 'choose' : 'inherit'),
     );
   }
   const available = (id: string) => workspaceIds.includes(id);

@@ -77,14 +77,43 @@ function click(name: string) {
 }
 
 describe('InboxSchedulerSettings', () => {
-  it('offers explicitly authorized HTTP routes only for decisions', () => {
-    const id = 'inbox-http:synthetic';
-    setup({ view: { ...view, modelServiceIds: ['model1', id] } });
-    const decision = within(screen.getByLabelText('Decision model'));
+  it('keeps HTTP decision labels bound to their authorized IDs across reordering', () => {
+    const north = { id: 'inbox-http:a', label: 'Test (HTTP · north)' };
+    const south = { id: 'inbox-http:b', label: 'Test (HTTP · south)' };
+    const { onSave, update } = setup({
+      view: { ...view, modelServiceIds: [south.id, 'model1', north.id] },
+      models: [
+        north,
+        south,
+        { id: 'inbox-http:c', label: 'Revoked' },
+        { id: 'model1', label: 'Regular' },
+      ],
+    });
+    const options = within(screen.getByLabelText('Decision model'));
+    expect(options.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Not selected',
+      south.label,
+      'model1',
+      north.label,
+    ]);
+    const choice = options.getByRole<HTMLOptionElement>('option', {
+      name: south.label,
+    });
+    change('Decision model', choice.value);
+    update({ models: [south, north] });
+    expect(options.getByRole('option', { selected: true }).textContent).toBe(
+      south.label,
+    );
     const session = within(screen.getByLabelText('New session model'));
-    expect(decision.getByRole('option', { name: id })).toBeTruthy();
-    expect(session.queryByRole('option', { name: id })).toBeNull();
-    expect(session.getByRole('option', { name: 'model1' })).toBeTruthy();
+    expect(session.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Inherit',
+      'model1',
+    ]);
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith({
+      ...view.settings,
+      modelServiceId: south.id,
+    });
   });
 
   it.each([{ modelServiceIds: [] }, { modelServiceIds: ['synthetic-model'] }])(

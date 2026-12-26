@@ -12,6 +12,8 @@ Place one collapsed native disclosure below both selectors in `InboxSchedulerSet
 
 The backend owns enforcement. Keep `inbox-http:` routes available for decisions but exclude them from new session choices and reject stale session selections. The hint never interpolates endpoints or secrets, changes settings, enables HTTP or extends the SDK.
 
+The decision selector uses the IDs from scheduler settings. For HTTP routes, it looks up the Inbox discovery label by exact ID so users can distinguish channels. It saves the original ID even when the discovery order changes.
+
 ## Acceptance
 
 With synthetic empty and populated lists, verify keyboard toggling, wrapping on narrow screens and no edit, preview or save callbacks. Check all six translations and ensure no URL or model-specific diagnosis appears.
