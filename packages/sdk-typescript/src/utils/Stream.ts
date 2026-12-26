@@ -11,6 +11,11 @@ export class Stream<T> implements AsyncIterable<T> {
     this.returned = returned;
   }
 
+  // Snapshot only. Calling error() after done() can still make next() reject.
+  get settled(): boolean {
+    return this.isDone || this.hasError !== undefined;
+  }
+
   [Symbol.asyncIterator](): AsyncIterator<T> {
     if (this.started) {
       throw new Error('Stream can only be iterated once');
