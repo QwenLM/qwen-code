@@ -2,7 +2,7 @@
 
 [English](2026-12-24-hosted-hook-turn-recovery.md) | [简体中文](2026-12-24-hosted-hook-turn-recovery.zh-CN.md)
 
-Status: 2026-12-24. Step 1 (#22362, #22367), §4.4 (#22426) and step 4 (§4.5) are implemented. Steps 2 and 3 are proposed, and their results below marked "prototype" come from a scratch build. Extends [2026-10-09-hosted-g3-step3-recovery](2026-10-09-hosted-g3-step3-recovery.md) and [2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md), which both leave these Sessions out.
+Status: 2026-12-26. Step 1 (#22362, #22367), step 2 (#22546), §4.4 (#22426) and step 4 (§4.5, #22445) are implemented. Step 3 is proposed, and its results below marked "prototype" come from a scratch build. Extends [2026-10-09-hosted-g3-step3-recovery](2026-10-09-hosted-g3-step3-recovery.md) and [2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md), which both leave these Sessions out.
 
 ## 1. Problem and current state
 
@@ -107,7 +107,7 @@ The event push no longer stops when the control plane refuses `recovery_blocked`
 
 - Sessions with Hooks save the model request like all others. It is part of the existing `model.attempt` transaction.
 - The takeover load looks for the saved request and for a committed answer in Sessions with Hooks or MCP servers too. If it finds one, the existing resume code takes over: it removes the old text, marks the old attempt `abandoned` and sends the request again.
-- One new condition for Hooks: **no Hook record was created after the attempt started, and none is pending.** Otherwise the reply may already have reached a `Stop` or `MessageDisplay` Hook, and the Turn stays blocked.
+- One new condition for Hooks: **no Hook record was created after the attempt started, and none is pending.** Otherwise the reply may already have reached a `Stop` or `MessageDisplay` Hook, the load skips both model-request recovery and fallback to saved tool results (logging the reason), and the Turn stays blocked.
 
 The condition needs only the journal. The event that creates a Hook record carries the record id alone, while later revisions append `:<revision>`.
 
@@ -180,7 +180,7 @@ A Shell result taken over this way gets the receipt from §4.4 before the Turn c
 Acceptance for each step, in unit tests and in one integration test with real processes:
 
 - **Step 1.** For each blocked row in §1, a cancel ends the Turn as `cancelled`, and the next message completes. Measured with the Hook still running at the time of the cancel, this took 0.5 s or less; with a Shell command still running, about 2 s or less, and the command was gone afterwards. A tool that cannot be interrupted keeps the cancel open until it ends; the next repeat then finishes it, at most about a minute later (§4.1). No Hook and no tool runs again. A repeated cancel gets the same answer. The refused report is sent once.
-- **Step 2.** Both reply rows for Hooks, the Stop continuation and the first reply with MCP complete with one reply and no old text. A Turn whose `Stop` or `MessageDisplay` Hook had started is not requested again.
+- **Step 2.** Both reply rows for Hooks, the Stop continuation, and both reply rows with MCP complete with one reply and no old text. A Turn whose `Stop` or `MessageDisplay` Hook had started (including a reply after a tool) is not requested again.
 - **Step 3.** A Turn with a running `UserPromptSubmit` Hook completes, each Hook runs once, and the request contains the context of `SessionStart` and `UserPromptSubmit`.
 - **§4.4.** For a Shell command that ended after the crash and before the takeover, a cancel ends the Turn, the next message completes, and the Session closes. Without Hooks the Turn ends as `cancelled` by itself. A command whose leftover child holds the output stays "unknown".
 - **Step 4.** The rows with a running tool complete, with Hooks alone and with Hooks and MCP servers. Each tool runs once, and so do `PreToolUse`, `PostToolUse` and `Stop`. Measured with real processes, times from the crash:
