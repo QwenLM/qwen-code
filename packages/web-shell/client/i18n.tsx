@@ -5719,8 +5719,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.health.inbound': 'Last received',
   'channels.health.outbound': 'Last sent',
   'channels.health.poll': 'Last polled',
-  'channels.health.none': 'No recent records',
-  'channels.health.noneTruncated': 'Not in recent log window',
+  'channels.health.none': 'No matching send/receive or poll records',
+  'channels.health.noneTruncated':
+    'No matching send/receive or poll records in recent log window',
   'channels.status.connected': 'Connected',
   'channels.status.partial': 'Partially connected',
   'channels.status.error': 'Error',

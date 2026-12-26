@@ -988,7 +988,7 @@ export function ChannelsManagerPage({
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              disabled={busy !== null || !snapshot || loading}
+                              disabled={!snapshot}
                               aria-label={t('channels.action.moreNamed', {
                                 name: channel.name,
                               })}
@@ -1117,7 +1117,7 @@ export function ChannelsManagerPage({
                   type="button"
                   className={styles.platformCard}
                   data-testid={`channel-platform-${platform.type}`}
-                  disabled={!canManage || !snapshot || loading}
+                  disabled={!canManage || !snapshot || loading || busy !== null}
                   aria-label={t('channels.platform.configureNamed', {
                     platform: getPlatformName(platform),
                   })}
@@ -1175,7 +1175,7 @@ export function ChannelsManagerPage({
               <Button
                 key={descriptor.type}
                 variant="outline"
-                disabled={!canManage || !snapshot || loading}
+                disabled={!canManage || !snapshot || loading || busy !== null}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
@@ -1218,6 +1218,7 @@ export function ChannelsManagerPage({
           workspaces={registeredWorkspaces}
           workspaceCwd={editor.workspaceCwd}
           workspaceLoading={loading}
+          workspaceBusy={busy !== null}
           onWorkspaceChange={(workspaceCwd) =>
             setEditor((current) =>
               current ? { ...current, workspaceCwd } : current,

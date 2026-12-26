@@ -17,14 +17,51 @@ const CHANNELS_SCENARIO_FEATURES = [
   'workspace_settings',
 ];
 
+interface ChannelsMockOptions {
+  startupGate?: Promise<void>;
+  onStartupRequest?: (name: string, enabled: boolean) => void;
+}
+
 async function installChannelsMock(
   page: Parameters<typeof installMockDaemon>[0],
   baseURL: string,
+  options: ChannelsMockOptions = {},
 ) {
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: CHANNELS_SCENARIO_FEATURES },
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
+  const snapshot: {
+    revision: string;
+    instances: Record<
+      string,
+      {
+        name: string;
+        config: Record<string, unknown>;
+        secrets: Record<string, unknown>;
+        startsWithServe: boolean;
+        runtime: { state: string };
+      }
+    >;
+  } = {
+    revision: 'rev-1',
+    instances: {
+      'gh-bot': {
+        name: 'gh-bot',
+        config: { type: 'github', repository: 'QwenLM/qwen-code' },
+        secrets: {},
+        startsWithServe: true,
+        runtime: { state: 'connected' },
+      },
+      'dingtalk-ops': {
+        name: 'dingtalk-ops',
+        config: { type: 'dingtalk' },
+        secrets: {},
+        startsWithServe: false,
+        runtime: { state: 'stopped' },
+      },
+    },
+  };
   const eventRequests: Array<{
     channel: string | null;
     at: number;
@@ -101,27 +138,23 @@ async function installChannelsMock(
       await route.continue();
       return;
     }
-    await route.fulfill({
-      json: {
-        revision: 'rev-1',
-        instances: {
-          'gh-bot': {
-            name: 'gh-bot',
-            config: { type: 'github', repository: 'QwenLM/qwen-code' },
-            secrets: {},
-            startsWithServe: true,
-            runtime: { state: 'connected' },
-          },
-          'dingtalk-ops': {
-            name: 'dingtalk-ops',
-            config: { type: 'dingtalk' },
-            secrets: {},
-            startsWithServe: false,
-            runtime: { state: 'stopped' },
-          },
-        },
-      },
-    });
+    await route.fulfill({ json: snapshot });
+  });
+
+  await page.route('**/channels/*/startup', async (route) => {
+    const url = new URL(route.request().url());
+    const name = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
+    const body = route.request().postDataJSON() as { enabled?: boolean };
+    options.onStartupRequest?.(name, Boolean(body.enabled));
+    if (options.startupGate) await options.startupGate;
+    const instance = snapshot.instances[name];
+    if (!instance) {
+      await route.fulfill({ status: 404, json: { error: 'Not found' } });
+      return;
+    }
+    instance.startsWithServe = Boolean(body.enabled);
+    snapshot.revision = `rev-${Number(snapshot.revision.split('-')[1]) + 1}`;
+    await route.fulfill({ json: { snapshot, instance } });
   });
 
   return { daemon, eventRequests };
@@ -201,6 +234,57 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     ).toHaveCount(2);
     await expect(deepLinkPage.locator('h1')).toHaveCount(1);
     await deepLinkPage.close();
+  });
+
+  test('keeps keyboard focus on More while startup update is pending', async ({
+    page,
+    baseURL,
+  }) => {
+    let releaseStartup!: () => void;
+    const startupGate = new Promise<void>((resolve) => {
+      releaseStartup = resolve;
+    });
+    let startupSeen = false;
+    await installChannelsMock(page, baseURL!, {
+      startupGate,
+      onStartupRequest: () => {
+        startupSeen = true;
+      },
+    });
+    await page.goto('/channels?language=en-US');
+    const more = page.getByRole('button', {
+      name: 'More actions for gh-bot',
+      exact: true,
+    });
+    await expect(more).toBeVisible();
+    await more.focus();
+    await page.keyboard.press('Enter');
+    const checkbox = page.getByRole('menuitemcheckbox', {
+      name: 'Connect when Qwen Code starts: gh-bot',
+      exact: true,
+    });
+    await expect(checkbox).toBeVisible();
+    await checkbox.focus();
+    await page.keyboard.press('Space');
+    await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
+    await expect.poll(() => startupSeen).toBe(true);
+    const activeLabel = () =>
+      page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    await expect.poll(activeLabel).toBe('More actions for gh-bot');
+    await expect(more).toBeEnabled();
+    releaseStartup();
+    await expect.poll(activeLabel).toBe('More actions for gh-bot');
+    await page.keyboard.press('Tab');
+    const next = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      label: document.activeElement?.getAttribute('aria-label'),
+      inNav: Boolean(
+        document.activeElement?.closest('[data-web-shell-navigation-rail]'),
+      ),
+    }));
+    expect(next.tag).not.toBe('BODY');
+    expect(next.label).not.toBe('More actions for gh-bot');
+    expect(next.inNav).toBe(false);
   });
 
   test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({

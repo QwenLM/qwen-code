@@ -4651,8 +4651,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.health.inbound': 'آخر استلام',
   'channels.health.outbound': 'آخر إرسال',
   'channels.health.poll': 'آخر استطلاع',
-  'channels.health.none': 'لا توجد سجلات حديثة',
-  'channels.health.noneTruncated': 'لا توجد سجلات في نافذة السجل الأخيرة',
+  'channels.health.none':
+    'لا توجد سجلات مطابقة للاستلام أو الإرسال أو الاستطلاع',
+  'channels.health.noneTruncated':
+    'لا توجد سجلات مطابقة للاستلام أو الإرسال أو الاستطلاع في نافذة السجل الأخيرة',
   'channels.status.connected': 'متصلة',
   'channels.status.partial': 'متصلة جزئيًا',
   'channels.status.error': 'خطأ',

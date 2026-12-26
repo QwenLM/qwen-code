@@ -121,6 +121,16 @@ it('filters all five runtime states independently without changing counts or ret
   expect(badges()).toEqual(['stopped']);
   expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
   expect(filters().map((el) => el.textContent)).toEqual(['All 1', 'Stopped 1']);
+  channels.mockReturnValue({
+    channels: instances,
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+  });
+  render('/b');
+  expect(badges()).toHaveLength(5);
+  expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
+  expect(filters()[1].getAttribute('aria-pressed')).toBe('false');
 });
 
 it('shares one bounded journal and displays only the newest qualifying times per instance', () => {
@@ -184,10 +194,14 @@ it('shares one bounded journal and displays only the newest qualifying times per
   expect(card('error').querySelector('time')?.dateTime).toBe(
     '2026-10-01T12:05:00.000Z',
   );
-  expect(card('partial').textContent).toContain('Not in recent log window');
+  expect(card('partial').textContent).toContain(
+    'No matching send/receive or poll records in recent log window',
+  );
   events.mockReturnValue({ data: { truncated: false, events: [] } });
   render();
-  expect(card('partial').textContent).toContain('No recent records');
+  expect(card('partial').textContent).toContain(
+    'No matching send/receive or poll records',
+  );
   events.mockReturnValue({
     data: {
       truncated: false,
@@ -207,6 +221,7 @@ it('shares one bounded journal and displays only the newest qualifying times per
 it('keeps startup preference visible without enabling read-only writes', async () => {
   render('/untrusted');
   const more = host.querySelector('[aria-label="More actions for connected"]');
+  expect(more?.hasAttribute('disabled')).toBe(false);
   await act(async () => {
     more?.dispatchEvent(
       new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
@@ -220,13 +235,19 @@ it('keeps startup preference visible without enabling read-only writes', async (
     '[role="menuitemcheckbox"]',
   );
   expect(checkbox?.getAttribute('aria-checked')).toBe('false');
+  expect(checkbox?.getAttribute('aria-label')).toContain('connected');
+  const hintId = checkbox?.getAttribute('aria-describedby');
+  expect(hintId).toBeTruthy();
+  expect(document.getElementById(hintId!)?.textContent).toContain(
+    'Automatically bring this Channel online after Qwen Code starts.',
+  );
   await act(async () => {
     checkbox?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   expect(startup).not.toHaveBeenCalled();
 });
 
-it('disables card writes while a refresh is loading', () => {
+it('disables card writes while a refresh is loading while keeping More focusable', async () => {
   channels.mockReturnValue({
     channels: instances,
     catalog: [],
@@ -235,15 +256,21 @@ it('disables card writes while a refresh is loading', () => {
     loading: true,
   });
   render();
-  expect(
-    host
-      .querySelector('[aria-label="More actions for connected"]')
-      ?.hasAttribute('disabled'),
-  ).toBe(true);
+  const more = host.querySelector('[aria-label="More actions for connected"]');
+  expect(more?.hasAttribute('disabled')).toBe(false);
   const start = Array.from(host.querySelectorAll('button')).find(
     (button) => button.textContent === 'Start',
   );
   expect(start?.hasAttribute('disabled')).toBe(true);
+  await act(async () => {
+    more?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const items = document.querySelectorAll('[role^="menuitem"]');
+  expect(items).toHaveLength(3);
+  for (const item of items)
+    expect(item.getAttribute('aria-disabled')).toBe('true');
 });
 
 it('disables menu writes while another channel action is in flight', async () => {
@@ -282,10 +309,219 @@ it('disables menu writes while another channel action is in flight', async () =>
     startButton?.click();
   });
   expect(start).toHaveBeenCalledWith('stopped');
+  expect(more?.hasAttribute('disabled')).toBe(false);
   const busyItems = document.querySelectorAll('[role^="menuitem"]');
   expect(busyItems).toHaveLength(3);
   for (const item of busyItems)
     expect(item.getAttribute('aria-disabled')).toBe('true');
+  await act(async () => {
+    resolveStart();
+  });
+});
+
+it('disables platform and method entries while busy, leaving another workspace operable', async () => {
+  let resolveStart!: () => void;
+  const start = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveStart = resolve;
+      }),
+  );
+  const catalog = [
+    { type: 'dingtalk', displayName: 'DingTalk', manageable: true, fields: [] },
+    {
+      type: 'dingtalk-webhook',
+      displayName: 'DingTalk Webhook',
+      manageable: true,
+      outboundOnly: true,
+      fields: [],
+    },
+  ];
+  const wsA = {
+    'bot-a': {
+      name: 'bot-a',
+      runtime: { state: 'stopped' },
+      config: { type: 'dingtalk' },
+      startsWithServe: false,
+    },
+    'bot-b': {
+      name: 'bot-b',
+      runtime: { state: 'connected' },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+  };
+  const wsB = {
+    'other-bot': {
+      name: 'other-bot',
+      runtime: { state: 'stopped' },
+      config: { type: 'dingtalk' },
+      startsWithServe: false,
+    },
+  };
+  channels.mockReturnValue({
+    channels: wsA,
+    catalog,
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    start,
+  });
+  render('/a');
+  const platformButton = () =>
+    host.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    );
+  const methodButtons = () =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).filter(
+      (button) =>
+        button.textContent?.includes('Application bot') ||
+        button.textContent?.includes('Webhook (send only)'),
+    );
+  expect(platformButton()?.hasAttribute('disabled')).toBe(false);
+  await act(async () => {
+    platformButton()?.click();
+  });
+  expect(methodButtons()).toHaveLength(2);
+  for (const button of methodButtons())
+    expect(button.hasAttribute('disabled')).toBe(false);
+  const startButton = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Start',
+  );
+  await act(async () => {
+    startButton?.click();
+  });
+  expect(start).toHaveBeenCalledWith('bot-a');
+  expect(platformButton()?.hasAttribute('disabled')).toBe(true);
+  for (const button of methodButtons())
+    expect(button.hasAttribute('disabled')).toBe(true);
+
+  channels.mockReturnValue({
+    channels: wsB,
+    catalog,
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    start,
+  });
+  render('/b');
+  expect(platformButton()?.hasAttribute('disabled')).toBe(false);
+  await act(async () => {
+    resolveStart();
+  });
+});
+
+it('disables editor save on a busy workspace and re-enables it for another workspace', async () => {
+  let resolveStart!: () => void;
+  const start = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveStart = resolve;
+      }),
+  );
+  const catalog = [
+    { type: 'dingtalk', displayName: 'DingTalk', manageable: true, fields: [] },
+    {
+      type: 'dingtalk-webhook',
+      displayName: 'DingTalk Webhook',
+      manageable: true,
+      outboundOnly: true,
+      fields: [],
+    },
+  ];
+  const pairing = {
+    list: vi.fn().mockResolvedValue({ requests: [] }),
+    approve: vi.fn(),
+    approvals: vi.fn().mockResolvedValue({ senderIds: [] }),
+    revoke: vi.fn(),
+  };
+  const qrLogin = {
+    start: vi.fn(),
+    state: vi.fn(),
+    cancel: vi.fn(),
+    release: vi.fn(),
+  };
+  const wsA = {
+    'bot-a': {
+      name: 'bot-a',
+      runtime: { state: 'stopped' },
+      config: { type: 'dingtalk' },
+      startsWithServe: false,
+    },
+  };
+  const wsB = {
+    'other-bot': {
+      name: 'other-bot',
+      runtime: { state: 'stopped' },
+      config: { type: 'dingtalk' },
+      startsWithServe: false,
+    },
+  };
+  const mockChannels = (channelsValue: typeof wsA | typeof wsB) => ({
+    channels: channelsValue,
+    catalog,
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    start,
+    pairing,
+    qrLogin,
+    reload: vi.fn().mockResolvedValue(undefined),
+  });
+  channels.mockReturnValue(mockChannels(wsA));
+  render('/a');
+  const startButton = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Start',
+  );
+  await act(async () => {
+    startButton?.click();
+  });
+  channels.mockReturnValue(mockChannels(wsB));
+  render('/b');
+  const platformButton = host.querySelector<HTMLButtonElement>(
+    '[data-testid="channel-platform-dingtalk"]',
+  );
+  expect(platformButton?.hasAttribute('disabled')).toBe(false);
+  await act(async () => {
+    platformButton?.click();
+  });
+  const methodButton = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+  ).find((button) => button.textContent?.includes('Application bot'));
+  expect(methodButton).toBeDefined();
+  expect(methodButton?.hasAttribute('disabled')).toBe(false);
+  await act(async () => {
+    methodButton?.click();
+  });
+  const saveButton = () =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent === 'Save',
+    );
+  expect(saveButton()).toBeDefined();
+  expect(saveButton()?.hasAttribute('disabled')).toBe(false);
+  const selectEditorWorkspace = async (optionText: string) => {
+    const dialog = document.querySelector('[role="dialog"]');
+    const label = Array.from(dialog?.querySelectorAll('label') ?? []).find(
+      (item) => item.textContent?.includes('Workspace'),
+    );
+    const trigger = label?.htmlFor
+      ? document.getElementById(label.htmlFor)
+      : null;
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const option = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((item) => item.textContent?.trim() === optionText);
+    expect(option).toBeDefined();
+    await act(async () => {
+      option!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+  };
+  await selectEditorWorkspace('a');
+  expect(saveButton()?.hasAttribute('disabled')).toBe(true);
+  await selectEditorWorkspace('b');
+  expect(saveButton()?.hasAttribute('disabled')).toBe(false);
   await act(async () => {
     resolveStart();
   });

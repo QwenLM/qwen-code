@@ -448,8 +448,10 @@ export const RU_PART6: Record<
   'channels.health.inbound': 'Последнее получение',
   'channels.health.outbound': 'Последняя отправка',
   'channels.health.poll': 'Последний опрос',
-  'channels.health.none': 'Нет недавних записей',
-  'channels.health.noneTruncated': 'Нет записей в последнем окне журнала',
+  'channels.health.none':
+    'Нет подходящих записей получения, отправки или опроса',
+  'channels.health.noneTruncated':
+    'В последнем окне журнала нет подходящих записей получения, отправки или опроса',
   'channels.status.connected': 'Подключён',
   'channels.status.partial': 'Частично подключён',
   'channels.status.error': 'Ошибка',
