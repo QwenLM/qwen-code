@@ -6360,7 +6360,7 @@ async function runQwenServeImpl(
     const persistSettingsFn = (
       workspace: string,
       requestedWrites: WorkspaceSettingsWrites,
-      assertGenerationOpen?: () => void,
+      assertGenerationOpen?: (scope?: SettingScope) => void,
       snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
     ): Promise<void> =>
       withSettingsLock(workspace, async () => {
