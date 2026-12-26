@@ -136,6 +136,9 @@ export class ModelTurnBoundary {
       return Promise.resolve({ _meta: { modelBoundary: this.snapshot() } });
     }
     if (meta?.['modelAtTurnBoundary'] !== true) return apply();
+    // A newer boundary request supersedes any intent held by an in-flight
+    // guarded/config/attach switch so a later refusal cannot restore it.
+    this.takenPending = undefined;
     if (owner.promptActive || owner.goalTurnActive || owner.backgroundTurn) {
       this.pending = {
         id: randomUUID(),

@@ -6454,8 +6454,12 @@ export function createSessionControlPlane(
         entry.modelBoundary.settleSwitch(entry, held, false);
         succeeded = true;
       } catch (err) {
-        entry.modelBoundary.settleSwitch(entry, held, true);
-        entry.modelBoundary.drain(entry);
+        if (err instanceof BridgeTimeoutError) {
+          entry.modelBoundary.settleSwitch(entry, held, false);
+        } else {
+          entry.modelBoundary.settleSwitch(entry, held, true);
+          entry.modelBoundary.drain(entry);
+        }
         // Surface the failure to ALL attached clients, not just the
         // caller — a shared session swallowing a denied model change
         // silently would surprise the others. `publish()` never throws
@@ -16115,8 +16119,12 @@ export function createSessionControlPlane(
           }
         } catch (err) {
           if (isModelChange) {
-            entry.modelBoundary.settleSwitch(entry, held, true);
-            entry.modelBoundary.drain(entry);
+            if (err instanceof BridgeTimeoutError) {
+              entry.modelBoundary.settleSwitch(entry, held, false);
+            } else {
+              entry.modelBoundary.settleSwitch(entry, held, true);
+              entry.modelBoundary.drain(entry);
+            }
           }
           throw err;
         }

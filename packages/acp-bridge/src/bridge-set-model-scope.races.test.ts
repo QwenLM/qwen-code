@@ -600,6 +600,67 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
+  it('drops a held intent when a config-driven model change times out', async () => {
+    let finishTurn!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finishTurn = resolve;
+    });
+    const order: string[] = [];
+    const handle = makeChannel({
+      promptImpl: async () => {
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (_method, params) => statusPayload(params),
+    });
+    vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementation(
+      () => new Promise(() => {}),
+    );
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        order.push(req.modelId);
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      initializeTimeoutMs: 60,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const prompt = bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'test' }],
+      });
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
+      await bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'beta',
+        _meta: boundaryMeta(),
+      });
+      await expect(
+        bridge.setSessionConfigOption(
+          session.sessionId,
+          {
+            sessionId: session.sessionId,
+            configId: 'model',
+            value: 'model-a',
+          } as never,
+          { clientId: session.clientId },
+        ),
+      ).rejects.toMatchObject({ name: 'BridgeTimeoutError' });
+      const after = await bridge.getSessionContextStatus(session.sessionId);
+      expect(after.state['modelBoundary']).not.toHaveProperty('id');
+      finishTurn();
+      await prompt;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(order).toEqual([]);
+    } finally {
+      finishTurn();
+      await bridge.shutdown();
+    }
+  });
+
   it('rejects boundary requests with an empty modelId, mixed cancel/modelId, or a switch guard', async () => {
     const handle = makeChannel({
       extMethodImpl: async (_method, params) => statusPayload(params),
@@ -1108,6 +1169,44 @@ describe('bridge session/set_model turn-boundary races', () => {
       owner.promptActive = false;
       boundary.drain(owner);
       expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it('lets a newer boundary switch supersede an intent held by a guarded switch', () => {
+      const dispatch = vi.fn(async (_change: Record<string, unknown>) => ({}));
+      const boundary = new ModelTurnBoundary();
+      const owner = {
+        sessionId: 'session-1',
+        events: { publish: vi.fn() },
+        promptActive: true,
+      } as unknown as ModelTurnBoundaryOwner;
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        dispatch,
+      );
+      const held = boundary.prepareSwitch(owner, true);
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'gamma',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        dispatch,
+      );
+      const gammaId = boundary.snapshot().id;
+      expect(boundary.snapshot().modelId).toBe('gamma');
+      boundary.settleSwitch(owner, held, true);
+      expect(boundary.snapshot().id).toBe(gammaId);
+      expect(boundary.snapshot().modelId).toBe('gamma');
+      owner.promptActive = false;
+      boundary.drain(owner);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ modelId: 'gamma' });
     });
 
     it('commits a failed explicit switch so its held intent cannot be restored', () => {
