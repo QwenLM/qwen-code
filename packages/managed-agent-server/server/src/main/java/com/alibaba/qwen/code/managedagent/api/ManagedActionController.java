@@ -124,6 +124,9 @@ public class ManagedActionController {
                 }
             }
         }
+        if (Thread.currentThread().isInterrupted()) {
+            throw new CancellationException();
+        }
         return Map.of("results", results);
     }
 
