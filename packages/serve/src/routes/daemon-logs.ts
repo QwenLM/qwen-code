@@ -2131,7 +2131,7 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
       const escapedEnd = Number.isFinite(enclosingEscaped.end)
         ? enclosingEscaped.end
         : line.length;
-      if (enclosingSpan === null || escapedEnd > end) end = escapedEnd;
+      if (escapedEnd > end) end = escapedEnd;
     }
     if (end <= prefixEnd) end = prefixEnd;
     out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
@@ -2458,7 +2458,10 @@ function trimToFirstLogRecord(text: string): string {
         const scanEnd = text.indexOf('\n', scanStart);
         const scanLineEnd = scanEnd === -1 ? text.length : scanEnd;
         const scanLine = text.slice(scanStart, scanLineEnd).replace(/\r$/, '');
-        if (findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null) {
+        if (
+          scanStart === nextStart &&
+          findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null
+        ) {
           break;
         }
         if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, scanLine, 0) !== null) {

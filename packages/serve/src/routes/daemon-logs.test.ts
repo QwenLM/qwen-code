@@ -611,6 +611,82 @@ describe('registerDaemonLogsRoutes', () => {
     ).toBe(0);
   });
 
+  it('skips a forged anchor when a second BEGIN precedes its unanchored block END', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-nested-begin-daemon.log');
+    const betweenMarker = 'PEMNESTEDBEGINBETWEEN';
+    const nestedBodyMarker = 'PEMNESTEDSECONDBODY';
+    const scenarioPrefix =
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] runId=trim pid=1 FORGEDANCHORNESTEDBEGIN\n' +
+      `${betweenMarker}Line\n` +
+      '-----BEGIN PRIVATE KEY-----\n' +
+      `${nestedBodyMarker}Line\n` +
+      '-----END PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:04.000Z [INFO] [DAEMON] runId=trim pid=1 AFTERNESTEDBEGINBLOCK\n';
+    const fillerPrefix =
+      '2026-12-18T00:00:05.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
+    const remain = MAX_DAEMON_LOG_READ_BYTES - 10 - scenarioPrefix.length;
+    const scenario =
+      scenarioPrefix +
+      `${fillerPrefix}${'z'.repeat(remain - fillerPrefix.length - 1)}\n`;
+    expect(Buffer.byteLength(scenario, 'utf8')).toBe(
+      MAX_DAEMON_LOG_READ_BYTES - 10,
+    );
+    const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
+    await fs.writeFile(logPath, padding + scenario, 'utf8');
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(
+      `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries[0]?.raw).toContain('AFTERNESTEDBEGINBLOCK');
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    expect(combined).not.toContain('FORGEDANCHORNESTEDBEGIN');
+    expect(combined).not.toContain(betweenMarker);
+    expect(combined).not.toContain(nestedBodyMarker);
+    for (const marker of [betweenMarker, nestedBodyMarker]) {
+      const probe = await fetch(`${url}/daemon/logs?search=${marker}`);
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+  });
+
+  it('drops a pre-block record whose continuation precedes BEGIN', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-pre-continuation-daemon.log');
+    const scenarioPrefix =
+      '2026-12-18T00:00:01.000Z [INFO] [DAEMON] runId=trim pid=1 PRERECORDCONTINUATION\n' +
+      'PRECONTINUATIONLINE\n' +
+      '-----BEGIN PRIVATE KEY-----\n' +
+      'PRECONTINUATIONBODY\n' +
+      '-----END PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:02.000Z [INFO] [DAEMON] runId=trim pid=1 AFTERPRECONTINUATION\n';
+    const fillerPrefix =
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
+    const remain = MAX_DAEMON_LOG_READ_BYTES - 10 - scenarioPrefix.length;
+    const scenario =
+      scenarioPrefix +
+      `${fillerPrefix}${'z'.repeat(remain - fillerPrefix.length - 1)}\n`;
+    expect(Buffer.byteLength(scenario, 'utf8')).toBe(
+      MAX_DAEMON_LOG_READ_BYTES - 10,
+    );
+    const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
+    await fs.writeFile(logPath, padding + scenario, 'utf8');
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(
+      `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries[0]?.raw).toContain('AFTERPRECONTINUATION');
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    expect(combined).not.toContain('PRERECORDCONTINUATION');
+    expect(combined).not.toContain('PRECONTINUATIONLINE');
+    expect(combined).not.toContain('PRECONTINUATIONBODY');
+  });
+
   it('returns no partial fragment when a truncated window has no newline', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'single-line-daemon.log');
