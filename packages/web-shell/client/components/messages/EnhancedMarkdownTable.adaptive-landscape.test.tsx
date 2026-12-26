@@ -1331,6 +1331,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
       />,
     );
 
+    clickButton(container, 'Collapse text');
     const openFullscreen = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Fullscreen"]',
     )!;
@@ -1460,6 +1461,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
       const { container, portalRoot } = renderInShell(
         <Markdown content={SUMMARY_TABLE_MARKDOWN} tableMode="advanced" />,
       );
+      clickButton(container, 'Collapse text');
       act(() => {
         container
           .querySelector('button[aria-label="Fullscreen"]')!
@@ -1519,6 +1521,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
           isStreaming={false}
         />,
       );
+      clickButton(container, 'Collapse text');
 
       const openFullscreen = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Fullscreen"]',

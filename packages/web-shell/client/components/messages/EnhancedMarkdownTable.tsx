@@ -2094,7 +2094,7 @@ export function EnhancedTable({
     useState<ColumnResizeState | null>(null);
   const [detailRowKey, setDetailRowKey] = useState<string | null>(null);
   const [cellDialog, setCellDialog] = useState<CellDialogState | null>(null);
-  const [longTextExpanded, setLongTextExpanded] = useState(false);
+  const [longTextExpanded, setLongTextExpanded] = useState(true);
   const [hasMeasuredOverflow, setHasMeasuredOverflow] = useState(false);
   const [hasLayoutAvailable, setHasLayoutAvailable] = useState(false);
   const [density, setDensity] = useState<TableDensity>('standard');
@@ -2512,7 +2512,7 @@ export function EnhancedTable({
     setResizingColumn(null);
     setDetailRowKey(null);
     setCellDialog(null);
-    setLongTextExpanded(false);
+    setLongTextExpanded(true);
     setHasMeasuredOverflow(false);
     setHasLayoutAvailable(false);
     setDensity('standard');
@@ -3240,12 +3240,6 @@ export function EnhancedTable({
   const resizingColumnRef = useRef(resizingColumn);
   resizingColumnRef.current = resizingColumn;
   const measureCellOverflow = useCallback(() => {
-    if (longTextExpandedRef.current) {
-      // Expanded cells are not clamped; drop any stale overflow flag so an
-      // empty filtered table does not keep offering "Collapse text".
-      setHasMeasuredOverflow(false);
-      return;
-    }
     // Column widths commit once per animation frame during a resize drag;
     // measuring every frame would rescan every cell for a non-final width.
     if (resizingColumnRef.current !== null) return;
@@ -3255,14 +3249,36 @@ export function EnhancedTable({
       return;
     }
     const nodes = scroller.querySelectorAll<HTMLElement>(
-      '[data-overflow-tooltip="cell"], [data-overflow-tooltip="detail-value"]',
+      `.${styles.cellText}, .${styles.detailValueContent}:not(.${styles.emptyValue}) > .${styles.detailValueText}`,
     );
     let overflowing = false;
     let layoutAvailable = false;
-    for (const node of nodes) {
-      if (node.clientHeight > 0) layoutAvailable = true;
-      if (isElementOverflowing(node)) {
-        overflowing = true;
+    // Measure the same clamp in both modes before the browser paints.
+    const probeClamp = longTextExpandedRef.current;
+    const scrollTop = probeClamp ? scroller.scrollTop : 0;
+    const scrollLeft = probeClamp ? scroller.scrollLeft : 0;
+    if (probeClamp) scroller.classList.add(styles.measureClampedCells);
+    try {
+      for (const node of nodes) {
+        if (node.clientHeight > 0) layoutAvailable = true;
+        if (isElementOverflowing(node)) {
+          overflowing = true;
+          break;
+        }
+      }
+    } finally {
+      if (probeClamp) {
+        scroller.classList.remove(styles.measureClampedCells);
+        // The temporary shorter table can clamp the scroller's position.
+        if (
+          scroller.scrollTop !== scrollTop ||
+          scroller.scrollLeft !== scrollLeft
+        )
+          scroller.scrollTo({
+            top: scrollTop,
+            left: scrollLeft,
+            behavior: 'instant',
+          });
       }
     }
     setHasLayoutAvailable((current) =>
@@ -3754,6 +3770,7 @@ export function EnhancedTable({
     density,
     detailColumns,
     detailRowKey,
+    filteredRows,
     fullscreen,
     isLandscapeRotated,
     longTextExpanded,
@@ -3761,14 +3778,9 @@ export function EnhancedTable({
     orderedVisibleColumnIndexes,
     resizingColumn,
     shell,
-    visibleRows,
   ]);
   const hasLongText =
-    (hasStaticLongText && !hasLayoutAvailable) ||
-    hasMeasuredOverflow ||
-    (longTextExpanded &&
-      visibleRows.length > 0 &&
-      orderedVisibleColumnIndexes.length > 0);
+    hasMeasuredOverflow || (hasStaticLongText && !hasLayoutAvailable);
   const rowSummary =
     visibleRows.length === table.rows.length
       ? t('markdownTable.rows', { count: table.rows.length })

@@ -85,6 +85,18 @@ function click(element: Element) {
   });
 }
 
+function openDensityMenu(container: HTMLElement) {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Table density"]',
+  )!;
+  act(() => {
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+    trigger.click();
+  });
+}
+
 function doubleClick(element: Element) {
   act(() => {
     element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -147,7 +159,7 @@ describe('CSS contracts for soft line clamping, tabular-nums, and numeric alignm
       /\.densityComfortable\s*\{[^}]*--table-cell-max-lines:\s*3;/,
     );
     expect(cssSource).toMatch(
-      /\.cellContentCollapsed \.cellText,\s*\.detailValueCollapsed \.detailValueText\s*\{[^}]*-webkit-line-clamp:\s*var\(--table-cell-max-lines,\s*3\);/,
+      /\.measureClampedCells \.cellText,\s*\.measureClampedCells \.detailValueText,\s*\.cellContentCollapsed \.cellText,\s*\.detailValueCollapsed \.detailValueText\s*\{[^}]*-webkit-line-clamp:\s*var\(--table-cell-max-lines,\s*3\);/,
     );
   });
 
@@ -191,6 +203,7 @@ describe('soft line clamping without the 60-character cliff', () => {
       </tbody>,
     ]);
 
+    click(textButton(container, 'Collapse text'));
     const cell55 = dataCell(container, 0, 0);
     const cell65 = dataCell(container, 1, 0);
     expect(
@@ -228,7 +241,7 @@ describe('soft line clamping without the 60-character cliff', () => {
     expect(textButton(container, 'Collapse text')).toBeDefined();
   });
 
-  it('shows the Expand text toolbar button when a <=60-char cell overflows visually and keeps Collapse text while expanded', () => {
+  it('keeps the focused text toggle mounted when a <=60-char cell overflows visually', () => {
     const shortOverflowText =
       'Compact narrow-column summary that wraps past 3 lines.';
     expect(shortOverflowText.length).toBeLessThanOrEqual(60);
@@ -259,14 +272,20 @@ describe('soft line clamping without the 60-character cliff', () => {
       </tbody>,
     ]);
 
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
 
     const cellText = dataCell(container, 0, 0).querySelector<HTMLElement>(
-      '[data-overflow-tooltip="cell"]',
+      '[class*="cellText"]',
     )!;
+    const readHeight = vi.fn(() =>
+      cellText.closest('[class*="measureClampedCells"]') ||
+      cellText.dataset.overflowTooltip === 'cell'
+        ? 44
+        : 96,
+    );
     Object.defineProperty(cellText, 'clientHeight', {
       configurable: true,
-      value: 44,
+      get: readHeight,
     });
     Object.defineProperty(cellText, 'scrollHeight', {
       configurable: true,
@@ -279,12 +298,80 @@ describe('soft line clamping without the 60-character cliff', () => {
       }
     });
 
-    expect(textButton(container, 'Expand text')).toBeDefined();
-    click(textButton(container, 'Expand text'));
-    expect(textButton(container, 'Collapse text')).toBeDefined();
+    const toggle = textButton(container, 'Collapse text');
+    expect(
+      container.querySelector('[class*="measureClampedCells"]'),
+    ).toBeNull();
+
+    toggle.focus();
+    click(toggle);
+    expect(textButton(container, 'Expand text')).toBe(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(cellText.dataset.overflowTooltip).toBe('cell');
+    click(toggle);
+    expect(textButton(container, 'Collapse text')).toBe(toggle);
     expect(
       dataCell(container, 0, 0).querySelector('[data-overflow-tooltip]'),
     ).toBeNull();
+
+    readHeight.mockClear();
+    click(container.querySelector('button[aria-label="Sort by Note"]')!);
+    openDensityMenu(container);
+    expect(readHeight).not.toHaveBeenCalled();
+  });
+
+  it('restores both scroll offsets if the probe clamp moves the scroller', () => {
+    const { container, portalRoot } = renderTable([
+      <thead key="h">
+        <tr>
+          <th>Note</th>
+        </tr>
+      </thead>,
+      <tbody key="b">
+        <tr>
+          <td>{'A long note. '.repeat(20)}</td>
+        </tr>
+      </tbody>,
+    ]);
+    const cellText = dataCell(container, 0, 0).querySelector<HTMLElement>(
+      '[class*="cellText"]',
+    )!;
+    const scroller = container.querySelector('table')!.parentElement!;
+    scroller.scrollTop = 600;
+    scroller.scrollLeft = 200;
+
+    // jsdom does not apply browser scroll bounds when the clamp changes layout.
+    Object.defineProperty(cellText, 'clientHeight', {
+      get: () => {
+        if (scroller.className.includes('measureClampedCells')) {
+          scroller.scrollTop = 20;
+          scroller.scrollLeft = 10;
+        }
+        return 44;
+      },
+    });
+    Object.defineProperty(cellText, 'scrollHeight', { value: 120 });
+    const scrollTo = vi.fn((options: ScrollToOptions) => {
+      expect(scroller.className).not.toContain('measureClampedCells');
+      scroller.scrollTop = options.top!;
+      scroller.scrollLeft = options.left!;
+    });
+    Object.defineProperty(scroller, 'scrollTo', { value: scrollTo });
+
+    openDensityMenu(container);
+    const compact = portalRoot.querySelector(
+      '[role="menuitemradio"][data-value="compact"]',
+    );
+    expect(compact).not.toBeNull();
+    click(compact!);
+
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+      top: 600,
+      left: 200,
+      behavior: 'instant',
+    });
+    expect(scroller.scrollTop).toBe(600);
+    expect(scroller.scrollLeft).toBe(200);
   });
 
   it('tracks the 2-line compact threshold for 3-line notes without a 60-char trigger', () => {
@@ -303,24 +390,16 @@ describe('soft line clamping without the 60-character cliff', () => {
       </tbody>,
     ]);
 
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
 
-    const densityButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Table density"]',
-    )!;
-    act(() => {
-      densityButton.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-      densityButton.click();
-    });
+    openDensityMenu(container);
     const compactItem = portalRoot.querySelector<HTMLElement>(
       '[role="menuitemradio"][data-value="compact"]',
     )!;
     expect(compactItem).not.toBeNull();
     click(compactItem);
 
-    expect(textButton(container, 'Expand text')).toBeDefined();
+    expect(textButton(container, 'Collapse text')).toBeDefined();
   });
 });
 
@@ -842,7 +921,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     expect(dialogOpen()).toBe(true);
   });
 
-  it('offers no Expand affordance for long single-line text that fits when layout is available', () => {
+  it('offers no text toggle for long single-line text that fits when layout is available', () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     vi.stubGlobal(
       'ResizeObserver',
@@ -869,7 +948,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
       </tbody>,
     ]);
     const cellText = dataCell(container, 0, 0).querySelector<HTMLElement>(
-      '[data-overflow-tooltip="cell"]',
+      '[class*="cellText"]',
     )!;
     Object.defineProperty(cellText, 'clientHeight', {
       configurable: true,
@@ -882,7 +961,7 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     act(() => {
       for (const cb of resizeCallbacks) cb([], {} as ResizeObserver);
     });
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
   });
 
   it('drops the Collapse affordance when filtering every row away while expanded', () => {
@@ -898,7 +977,6 @@ describe('double-tap window cancel points and overflow affordance root cause', (
         </tr>
       </tbody>,
     ]);
-    click(textButton(container, 'Expand text'));
     expect(textButton(container, 'Collapse text')).toBeDefined();
     click(container.querySelector('button[aria-label="Filter Note"]')!);
     const textInput = portalRoot.querySelector<HTMLInputElement>(
