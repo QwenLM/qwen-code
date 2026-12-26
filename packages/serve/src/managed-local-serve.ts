@@ -9,12 +9,15 @@ import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
+  lstatSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { translateWindowsWorkspaceForPosixSandbox } from '@qwen-code/acp-bridge/workspacePaths';
 import {
   writeStderrLine,
   writeStdoutLine,
@@ -480,21 +483,37 @@ export async function runManagedLocalServe(
     parseAllowOriginPatterns(options.allowOrigins);
   }
   const tlsFiles = loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
-  // Fail fast on relative, nonexistent, duplicate, or nested workspaces before
-  // paying a full private stack boot (runtime resolution, state open,
-  // Java+Harness spawn, readiness). Skipped in --managed-only mode because no
-  // legacy Local Daemon is started.
-  let channelConfigCwd = fallbackCwd;
-  if (!options.managedOnly) {
-    const workspaceEntries = Array.isArray(validated.workspace)
-      ? validated.workspace
-      : [validated.workspace];
-    const canonicalWorkspaces = workspaceEntries.map((entry) =>
-      validateAndCanonicalizeWorkspaceInput(entry),
-    );
-    validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
-    channelConfigCwd = canonicalWorkspaces[0] ?? fallbackCwd;
-  }
+  const workspaceEntries = Array.isArray(validated.workspace)
+    ? validated.workspace
+    : [validated.workspace];
+  const validateWorkspace = (entry: string) => {
+    const canonical = validateAndCanonicalizeWorkspaceInput(entry);
+    if (!options.managedOnly) return canonical;
+    const requested = translateWindowsWorkspaceForPosixSandbox(entry);
+    const resolved = path.resolve(requested);
+    // The legacy canonicalizer collapses '..' before following symlinks.
+    if (
+      requested !== resolved &&
+      realpathSync.native(requested) !== canonical
+    ) {
+      throw new Error(
+        `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
+      );
+    }
+    // Java rejects a final symlink, which realpath would otherwise hide.
+    if (lstatSync(resolved).isSymbolicLink()) {
+      throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
+    }
+    return canonical;
+  };
+  const canonicalWorkspaces = workspaceEntries.map(validateWorkspace);
+  const imports = options.managedOnly ? [...new Set(canonicalWorkspaces)] : [];
+  validateDistinctNonNestedWorkspaces(
+    options.managedOnly ? imports : canonicalWorkspaces,
+  );
+  const channelConfigCwd = options.managedOnly
+    ? fallbackCwd
+    : (canonicalWorkspaces[0] ?? fallbackCwd);
   const channelsRequested = options.channelSelection !== undefined;
   let managedChannelsModule:
     | typeof import('./managed-local-channels.js')
@@ -1368,6 +1387,21 @@ export async function runManagedLocalServe(
     ]);
     if (failure) throw failure;
     if (closing) throw new Error('Managed startup interrupted.');
+    if (imports.length > 0) {
+      const { admitManagedLocalWorkspace } = await import(
+        './managed-local-channels.js'
+      );
+      if (failure) throw failure;
+      if (closing) throw new Error('Managed startup interrupted.');
+      for (const cwd of imports) {
+        await admitManagedLocalWorkspace(
+          { javaUrl, signingKey: state.signingKey, tenantId, actorId },
+          cwd,
+        );
+        if (failure) throw failure;
+        if (closing) throw new Error('Managed startup interrupted.');
+      }
+    }
     if (channelsRequested && managedChannelsModule) {
       if (!defaultWorkspaceBinding) {
         throw new Error(
@@ -1383,7 +1417,8 @@ export async function runManagedLocalServe(
           defaultWorkspace: defaultWorkspaceBinding,
           channels: resolvedChannels,
           managedOnly: options.managedOnly === true,
-          explicitServeWorkspace: options.workspace !== undefined,
+          explicitServeWorkspace:
+            !options.managedOnly && options.workspace !== undefined,
         });
       const channelStartupPromise =
         managedChannelsModule.startManagedLocalChannelChildren({
@@ -1581,6 +1616,16 @@ export async function runManagedLocalServe(
         close: async () => {
           if (closing) {
             throw new Error('Managed server is already shutting down');
+          }
+          // Compare before deduplication: a parent symlink can switch between two registered projects.
+          if (options.managedOnly) {
+            for (const [index, entry] of workspaceEntries.entries()) {
+              if (validateWorkspace(entry) !== canonicalWorkspaces[index]) {
+                throw new Error(
+                  `Invalid --workspace "${entry}": directory target changed since startup.`,
+                );
+              }
+            }
           }
           await shutdown(0, {
             finishProcess: false,

@@ -4,6 +4,7 @@ import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_EN } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
@@ -3395,6 +3396,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.deleteUnavailable': 'Cannot delete',
+  'sidebar.deleteSkipped': 'Skipped',
+  'sidebar.deleteNotDirect': 'Not selected for direct deletion',
+  'sidebar.deleteCascadeNote':
+    'Sub-sessions in this group may still be deleted with their parent if idle at confirmation.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '1 selected session is running or cannot be deleted and will be skipped.'
@@ -3404,6 +3410,33 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.moveToWorkspace': 'Move to workspace…',
   'sidebar.moveToWorkspaceHint':
     "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          'Worktree sessions move their branch and local changes when both workspaces share the same Git repository; across different repositories, only the conversation moves and any dirty source worktree is kept intact.',
+        'sidebar.moveToWorkspaceSearchPlaceholder': 'Filter workspaces…',
+        'sidebar.moveToWorkspaceNoMatches': 'No matching workspaces',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          v?.count === 1
+            ? 'Move 1 session to workspace…'
+            : `Move ${v?.count ?? 0} sessions to workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          v?.count === 1
+            ? '1 selected session is running or cannot be moved and will be skipped.'
+            : `${v?.count ?? 0} selected sessions are running or cannot be moved and will be skipped.`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `Moved ${v?.moved ?? 0} session(s); ${v?.failed ?? 0} could not be moved.`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `Source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `Moved branch and local changes into the new worktree; source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.bulkMove': 'Move',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          v?.count === 1
+            ? 'Move 1 selected session to another workspace'
+            : `Move ${v?.count ?? 0} selected sessions to another workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': 'Could not move the session',
   'sidebar.moveRunningDisabled':
     'Wait for the session to finish before moving it',
@@ -5153,6 +5186,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
   ...TURN_BOOKMARKS_MESSAGES_EN,
+  ...REPLY_QUOTE_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',

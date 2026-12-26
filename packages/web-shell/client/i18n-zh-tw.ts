@@ -25,6 +25,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/ma
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH_TW } from './utils/reply-quote-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { SHELL_MODE_MESSAGES_ZH_TW } from './components/composer/shell-mode-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
@@ -3163,8 +3164,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
   'sidebar.sessionPrConflict': '存在衝突',
-  'sidebar.sessionPrCiFailed': 'CI 失敗',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
+  'sidebar.sessionPrCiFailed': '檢查失敗',
+  'sidebar.sessionPrCiFailedCount': (v) => `檢查失敗（${v?.count ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
   'sidebar.sessionPrCiPending': '檢查待完成',
   'sidebar.sessionPrRefresh': '重新整理',
@@ -3341,6 +3342,11 @@ export const ZH_TW: Record<string, MessageValue> = {
     `已選擇的 ${v?.count ?? 0} 個對話及其聊天記錄將被永久刪除，此操作無法復原。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含目前開啟的對話，刪除後將關閉該對話。',
+  'sidebar.deleteUnavailable': '無法刪除',
+  'sidebar.deleteSkipped': '將略過',
+  'sidebar.deleteNotDirect': '不直接刪除',
+  'sidebar.deleteCascadeNote':
+    '本組中的子對話若在確認時處於閒置狀態，仍可能隨父對話一同刪除。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 個已選對話正在執行或無法刪除，將自動略過。`,
   'sidebar.unpin': '取消置頂',
@@ -3348,8 +3354,25 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.moveToWorkspace': '移動到 workspace…',
   'sidebar.moveToWorkspaceHint':
     '對話會在所選 workspace 中繼續，工具也在那裡執行；會話會離開目前 workspace 的分組。',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    '同 Git 倉庫間移動會連帶遷移分支與本機改動到新 worktree；跨不同倉庫時僅搬遷對話到目標根目錄，有本機改動的源 worktree 會保留在原地。',
+  'sidebar.moveToWorkspaceSearchPlaceholder': '搜尋 workspace…',
+  'sidebar.moveToWorkspaceNoMatches': '沒有符合的 workspace',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `移動 ${v?.count ?? 0} 個會話到 workspace…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `另有 ${v?.count ?? 0} 個已選會話正在執行或無法移動，將自動略過。`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `已移動 ${v?.moved ?? 0} 個會話，另有 ${v?.failed ?? 0} 個移動失敗。`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `源 worktree 已保留在 ${v?.path ?? ''}。`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `已將分支與本機改動遷移到新 worktree；源 worktree 已保留在 ${v?.path ?? ''}。`,
+  'sidebar.bulkMove': '移動',
   'sidebar.moveToWorkspaceFailed': '無法移動會話',
   'sidebar.moveRunningDisabled': '請等會話執行結束後再移動',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `將已選的 ${v?.count ?? 0} 個會話移動到其他 workspace`,
   'sidebar.groupFilter': '會話分組',
   'sidebar.groupAll': '全部',
   'sidebar.groupPinned': '已置頂',
@@ -5211,6 +5234,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'message.renderError': '此訊息無法顯示。',
   'tasks.title': '後臺任務',
   'tasks.empty': '當前沒有執行中的任務',
+  'tasks.waitingForInput': '等你回答',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -7024,6 +7048,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.providerConfiguration': '供應商設定',
   'settings.models.providerWarningsTitle': '供應商設定警告',
   'settings.models.editConfiguration': '編輯設定',
+  'settings.models.modelId': '模型 ID',
+  'settings.models.modelIdRequired': '模型 ID 不能為空。',
+  'settings.models.modelIdTooLong': '模型 ID 不能超過 256 個字元。',
+  'settings.models.invalidModelId': '模型 ID 不能包含控制字元。',
+  'settings.models.modelIdNotBare':
+    '模型 ID 須為普通識別符（不能含逗號、保留字或供應方前綴）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen 訂閱模型的模型 ID 不可修改。',
   'settings.models.displayName': '顯示名稱',
   'settings.models.wireApi': '介面協定',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -7882,6 +7914,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKING_FOLD_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
+  ...REPLY_QUOTE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': 'CLI 明暗模式',

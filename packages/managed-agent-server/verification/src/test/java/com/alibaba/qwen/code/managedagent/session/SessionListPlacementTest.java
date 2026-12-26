@@ -13,12 +13,14 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellListRequest;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
@@ -110,7 +112,10 @@ class SessionListPlacementTest {
         when(harness.supportsApprovalSelection()).thenReturn(true);
         when(harness.supportsPlanMode()).thenReturn(true);
         var service = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, new SdkHarnessRules());
-        var controller = new WebShellAgentController(service, null, null, null, null, null);
+        var actions = new ManagedActionService(service, new JdbcManagedActionStore(jdbc, store),
+                mock(ManagedExtensionRecordStore.class), mock(ActionResponseCoordinator.class),
+                new RequestDigests(), clock, json);
+        var controller = new WebShellAgentController(service, actions, null, null, null, null, null);
         var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
         var actor = new TenantContext("tenant", "actor");
         try (var ssh = new SshWorkspaceService(properties, new JdbcSshWorkspaceStore(jdbc, manager), null, clock);
@@ -123,6 +128,7 @@ class SessionListPlacementTest {
             service.configureTerminalPlacement(new StaticListableBeanFactory(Map.of("resolver", resolver))
                     .getBeanProvider(WorkspaceRuntimeResolver.class));
             String ready = null;
+            String questionSession = null;
             for (int i = 0; i < 21; i++) {
                 String key = "item-" + i;
                 String workspace = creation.create("tenant", "actor", key, key).workspaceId();
@@ -130,6 +136,13 @@ class SessionListPlacementTest {
                         .tenantId("tenant").actorId("actor").idempotencyKey(key).requestDigest("digest").agentId("qwen-code")
                         .selection(new WorkspaceSelection(workspace, ".")).build()).sessionId());
                 jdbc.update("UPDATE ma_session SET tool_profile = ?, gmt_create = ? WHERE session_id = ?", WorkspaceToolProfiles.SHELL, i + 1, id);
+                if (i == 19) {
+                    questionSession = id;
+                    jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,record_kind,domain,record_id,"
+                            + " action_id,revision,action_version,state,options_json,gmt_create)"
+                            + " VALUES ('tenant',?,?,'ACTION','action','q1','q1',1,1,'requested',?,1)",
+                            workspace, id, "{\"v\":4,\"expiresAt\":9007199254740991,\"questions\":[\"private\"]}");
+                }
                 if (i == 20) {
                     ready = id;
                     var scope = new RuntimeScope("tenant", "workspace", "1", config.getWorkspaceCwd(),
@@ -141,9 +154,15 @@ class SessionListPlacementTest {
             ledger.reset();
             var small = controller.list(actor, new WebShellListRequest(null, 2, null));
             long count = ledger.total();
+            assertThat(ledger.count("left join ma_session_record", "action_decision")).isOne();
+            assertThat(ledger.rows("left join ma_session_record", "action_decision")).isEqualTo(2);
+            assertThat(small.data()).hasSize(2);
+            assertThat(small.data().getLast().sessionId()).isEqualTo(questionSession);
             ledger.reset();
             var page = controller.list(actor, new WebShellListRequest(null, null, null));
             long total = ledger.total();
+            assertThat(ledger.count("left join ma_session_record", "action_decision")).isOne();
+            assertThat(ledger.rows("left join ma_session_record", "action_decision")).isEqualTo(20);
             assertThat(ledger.count("from ma_runtime_binding", "isolation_key in")).isOne();
             assertThat(ledger.count("from ma_request_receipt", "receipt_key in")).isOne();
             assertThat(page.data()).hasSize(20).startsWith(small.data().getFirst(), small.data().getLast());
@@ -155,7 +174,11 @@ class SessionListPlacementTest {
                 assertThat(row.capabilities().sessionClose()).isTrue();
                 assertThat(row.capabilities().sessionDelete()).isTrue();
                 assertThat(row.capabilities().userShell()).isEqualTo(row.sessionId().equals(ready));
-                assertThat(row).isEqualTo(service.getWebShellSessionMetadata("tenant", "actor", row.sessionId()));
+                assertThat(row.pendingApproval()).isFalse();
+                boolean hasQuestion = row.sessionId().equals(questionSession);
+                assertThat(row.pendingQuestion()).isEqualTo(hasQuestion);
+                assertThat(row).isEqualTo(service.getWebShellSessionMetadata("tenant", "actor", row.sessionId())
+                        .withAttention(false, hasQuestion));
             }
             assertThat(total).isEqualTo(count).isLessThanOrEqualTo(40);
             var request = new WebShellListRequest(null, null, null);
@@ -194,7 +217,10 @@ class SessionListPlacementTest {
             assertThat(ledger.count("from ma_request_receipt", "receipt_key in")).isZero();
             assertThat(reader.data().getFirst().capabilities().terminal()).isFalse();
             assertThat(reader.data().getFirst().capabilities().workspaceTurns()).isFalse();
-            assertThat(reader.data().getFirst()).isEqualTo(service.getWebShellSessionMetadata("tenant", "actor", ready));
+            assertThat(reader.data().getFirst().pendingApproval()).isFalse();
+            assertThat(reader.data().getFirst().pendingQuestion()).isFalse();
+            assertThat(reader.data().getFirst()).isEqualTo(
+                    service.getWebShellSessionMetadata("tenant", "actor", ready).withAttention(false, false));
         }
     }
 }

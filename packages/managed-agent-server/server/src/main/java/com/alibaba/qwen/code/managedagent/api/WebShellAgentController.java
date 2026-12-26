@@ -47,6 +47,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ContextCompressionService;
 import com.alibaba.qwen.code.managedagent.session.ExternalOwnerRecoveryService;
+import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedEventStreamService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
@@ -73,6 +74,7 @@ import java.util.List;
 @RequestMapping("/api/agent/web-shell/v1")
 public class WebShellAgentController {
     private final ManagedAgentService service;
+    private final ManagedActionService actions;
     private final ManagedEventStreamService streams;
     private final SessionLifecycleService lifecycle;
     private final ManagedTaskService tasks;
@@ -85,11 +87,12 @@ public class WebShellAgentController {
         this.compressions = compressions;
     }
 
-    public WebShellAgentController(ManagedAgentService service,
+    public WebShellAgentController(ManagedAgentService service, ManagedActionService actions,
             ManagedEventStreamService streams,
             SessionLifecycleService lifecycle, ManagedTaskService tasks,
             ManagedTaskCancelService taskCancels, SessionRecoveryService recovery) {
         this.service = service;
+        this.actions = actions;
         this.streams = streams;
         this.lifecycle = lifecycle;
         this.tasks = tasks;
@@ -136,9 +139,10 @@ public class WebShellAgentController {
     @PostMapping("/sessions/query")
     public WebShellPage<WebShellSession> list(TenantContext tenant,
             @RequestBody WebShellListRequest request) {
-        return service.listWebShellSessions(tenant.tenantId(),
+        var page = service.listWebShellSessions(tenant.tenantId(),
                 tenant.actorId(), request.cursor(), request.limit() == null ? 20
                         : request.limit(), request.archiveState(), request.titleQuery());
+        return actions.withAttention(tenant.tenantId(), tenant.actorId(), page);
     }
 
     @PostMapping("/sessions/search")

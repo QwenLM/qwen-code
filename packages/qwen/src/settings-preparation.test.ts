@@ -128,10 +128,17 @@ describe('QwenSettingsService', () => {
     }
   });
 
-  it('still copies providers and model routing to the new keys on disk', () => {
+  it('drops equal copies of providers at startup and writes nothing else', () => {
     const root = mkdtempSync(join(tmpdir(), 'qwen-settings-providers-'));
     try {
       const file = join(root, 'settings.json');
+      const start = (settings: object) => {
+        writeFileSync(file, `// mine\n${JSON.stringify(settings)}`);
+        new QwenSettingsService().initialize({ userConfigDir: root });
+        const text = readFileSync(file, 'utf8');
+        expect(text).toContain('// mine');
+        return JSON.parse(text.replace('// mine', ''));
+      };
       const legacy = {
         modelProviders: {
           openai: [{ id: 'm', baseUrl: 'http://127.0.0.1:1', envKey: 'KEY' }],
@@ -139,24 +146,18 @@ describe('QwenSettingsService', () => {
         fastModel: 'm',
         tools: { approvalMode: 'yolo' },
       };
-      writeFileSync(file, `// mine\n${JSON.stringify(legacy)}`);
-      new QwenSettingsService().initialize({ userConfigDir: root });
-
-      const text = readFileSync(file, 'utf8');
-      expect(text).toContain('// mine');
-      expect(JSON.parse(text.replace('// mine', ''))).toEqual({
-        ...legacy,
-        providers: {
-          openai: {
-            protocol: 'openai',
-            baseUrl: 'http://127.0.0.1:1',
-            apiKey: '${KEY}',
-            model: 'm',
-            models: [{ model: 'm' }],
-            routing: { utility: 'm', session_title: 'm', summary: 'm' },
-          },
-        },
-      });
+      const copy = {
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:1',
+        apiKey: '${KEY}',
+        model: 'm',
+        models: [{ model: 'm' }],
+        routing: { utility: 'm', session_title: 'm', summary: 'm' },
+      };
+      expect(start(legacy)).toEqual(legacy);
+      expect(start({ ...legacy, providers: { openai: copy } })).toEqual(legacy);
+      const providers = { openai: { ...copy, model: 'other' } };
+      expect(start({ ...legacy, providers })).toEqual({ ...legacy, providers });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

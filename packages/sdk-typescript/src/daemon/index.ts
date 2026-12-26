@@ -855,6 +855,7 @@ export type {
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
   DaemonSessionMoveResult,
+  DaemonSessionMoveWorktreeOutcome,
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,

@@ -92,6 +92,7 @@ import {
   EllipsisVerticalIcon,
   ArchiveIcon,
   DownloadIcon,
+  FolderSymlinkIcon,
   GitBranchIcon,
   PencilIcon,
   PinIcon,
@@ -134,6 +135,7 @@ import {
   appendLegacyBulkDeleteChildren,
   executeSidebarBulkDeleteBatches,
   executeSidebarSingleDelete,
+  mergeKnownDeleteSessions,
   useSidebarDeleteChildren,
 } from './session-delete-descendants';
 import { worktreesFeature, worktreesMenu } from './workspace-worktrees';
@@ -180,6 +182,11 @@ import {
   useSessionPrBindController,
 } from '../dialogs/BindSessionPrDialog';
 import { MoveSessionDialog } from '../dialogs/MoveSessionDialog';
+import { getMoveTargetsForSession } from '../../utils/session-move-targets';
+import {
+  executeSidebarSingleMove,
+  useSidebarBulkMove,
+} from './use-sidebar-bulk-move';
 import { usePortableSessions } from './usePortableSessions';
 import { DialogShell } from '../dialogs/DialogShell';
 import {
@@ -289,10 +296,16 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import {
+  BulkDeleteReview,
+  snapshotBulkDelete,
+  type BulkDeleteCandidate,
+} from './bulk-delete/BulkDeleteReview';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import {
   SelectableSessionRow,
+  SelectionContext,
   treeRowFocusHandlers,
 } from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
@@ -2007,10 +2020,8 @@ export function WebShellSidebar({
     useState<DaemonSessionSummary | null>(null);
   const [moveSubmitting, setMoveSubmitting] = useState(false);
   const [moveError, setMoveError] = useState<string | undefined>();
-  const [bulkDeleteCandidate, setBulkDeleteCandidate] = useState<{
-    sessions: readonly DaemonSessionSummary[];
-    skippedCount: number;
-  } | null>(null);
+  const [bulkDeleteCandidate, setBulkDeleteCandidate] =
+    useState<BulkDeleteCandidate | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedSessions, setSelectedSessions] = useState(
     () => new Map<string, DaemonSessionSummary>(),
@@ -2083,7 +2094,7 @@ export function WebShellSidebar({
   useEffect(() => {
     if (!selectionMode || bulkWorking || bulkDeleteCandidate) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') exitSelection();
+      if (event.key === 'Escape' && !event.defaultPrevented) exitSelection();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -3304,34 +3315,29 @@ export function WebShellSidebar({
       workspaceQualifiedRestCoreEnabled,
     ],
   );
-  // Archived, worktree-bound and Live sessions stay where they are; the daemon refuses
-  // the rest of its unsupported cases with a reason the dialog shows.
+  // Archived and Live sessions stay where they are; worktree sessions require
+  // `session_move_worktree_v1`. The daemon refuses the rest of its unsupported
+  // cases with a reason the dialog shows.
   const getMoveTargets = useCallback(
     (session: DaemonSessionSummary) => {
       if (
         lockedWorkspaceCwd ||
         !sessionMoveEnabled ||
-        !sessionActionItems.has('move') ||
-        session.isArchived === true ||
-        session.worktree ||
-        session.sourceType === 'qwen-live'
+        !sessionActionItems.has('move')
       ) {
         return [];
       }
       const scope = resolveSessionWorkspaceScope(session);
       if (scope.kind === 'unknown' || scope.kind === 'untrusted') return [];
-      if (workspaces.some((entry) => entry.cwd === scope.cwd && entry.ssh)) {
-        return [];
-      }
-      return workspaces.filter(
-        (entry) =>
-          entry.trusted &&
-          !entry.ssh &&
-          entry.kind !== 'live' &&
-          entry.cwd !== scope.cwd,
-      );
+      return getMoveTargetsForSession(session, {
+        features: connection.capabilities?.features,
+        workspaces,
+        lockedWorkspaceCwd,
+        fallbackWorkspaceCwd: scope.cwd,
+      });
     },
     [
+      connection.capabilities?.features,
       lockedWorkspaceCwd,
       resolveSessionWorkspaceScope,
       sessionActionItems,
@@ -3400,8 +3406,14 @@ export function WebShellSidebar({
     (session: DaemonSessionSummary) =>
       canArchiveSession(session) ||
       canOrganizeSession(session, 'pin') ||
-      canBulkDeleteSession(session),
-    [canArchiveSession, canBulkDeleteSession, canOrganizeSession],
+      canBulkDeleteSession(session) ||
+      (!hasLiveWork(session) && getMoveTargets(session).length > 0),
+    [
+      canArchiveSession,
+      canBulkDeleteSession,
+      canOrganizeSession,
+      getMoveTargets,
+    ],
   );
   const canUnarchiveSession = useCallback(
     (session: DaemonSessionSummary) =>
@@ -4425,81 +4437,24 @@ export function WebShellSidebar({
   moveFollowStateRef.current = moveFollowState;
 
   const submitMove = useCallback(
-    async (session: DaemonSessionSummary, targetCwd: string) => {
-      const sessionId = session.sessionId;
-      const sourceCwd = getSessionWorkspaceCwd(session);
-      const {
-        client,
-        navigation,
-        currentSessionId: startingId,
-        currentSessionIdentity: startingIdentity,
-      } = moveFollowStateRef.current;
-      const daemon = getDaemonBaseUrl();
-      // The daemon can close an open descendant before reporting which IDs moved.
-      const openInSource =
-        startingId &&
-        startingIdentity === getSessionIdentity(startingId, sourceCwd);
-      const releaseSource = openInSource
-        ? navigation?.holdSessionForMove(startingId)
-        : undefined;
-      setMoveSubmitting(true);
-      setMoveError(undefined);
-      try {
-        const result = await client.moveSession(sessionId, {
-          targetCwd,
-          ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
-        });
-        setMoveCandidate(null);
-        const current = moveFollowStateRef.current;
-        if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
-        const movedIds = result.movedSessionIds ?? [sessionId];
-        const source = workspaces.find((entry) => entry.cwd === sourceCwd);
-        const target = workspaces.find(
-          (entry) => entry.cwd === result.workspaceCwd,
-        );
-        if (navigation && source && target) {
-          const from = source.primary ? undefined : source.id;
-          const to = target.primary ? undefined : target.id;
-          for (const id of movedIds) {
-            navigation.trackSessionMove(id, from)(to);
-          }
-        }
-        if (
-          openInSource &&
-          movedIds.includes(startingId) &&
-          sidebarMountedRef.current &&
-          !current.lockedWorkspaceCwd &&
-          current.navigation?.historyRevision === navigation?.historyRevision &&
-          (current.currentSessionIdentity === startingIdentity ||
-            !current.currentSessionId) &&
-          (releaseSource === undefined || releaseSource(true))
-        ) {
-          current.handleLoadSession(
-            startingId,
-            result.workspaceCwd,
-            undefined,
-            releaseSource ? 'replace' : undefined,
-          );
-        }
-      } catch (err) {
-        const body = (err as { body?: { code?: unknown } } | null)?.body;
-        setMoveCandidate(session);
-        setMoveError(
-          body?.code === 'session_busy'
-            ? t('sidebar.moveRunningDisabled')
-            : err instanceof Error && err.message
-              ? err.message
-              : t('sidebar.moveToWorkspaceFailed'),
-        );
-      } finally {
-        releaseSource?.(false);
-        setMoveSubmitting(false);
-        bumpWorkspaceReload();
-        for (const cwd of [sourceCwd, targetCwd]) {
-          if (cwd) sessionCatalogController.refreshWorkspace(cwd);
-        }
-      }
-    },
+    (session: DaemonSessionSummary, targetCwd: string) =>
+      executeSidebarSingleMove({
+        session,
+        targetCwd,
+        workspaces,
+        moveFollowStateRef,
+        sidebarMountedRef,
+        sidebarRef,
+        getSessionWorkspaceCwd,
+        getSessionIdentity,
+        getDaemonBaseUrl,
+        setMoveSubmitting,
+        setMoveError,
+        setMoveCandidate,
+        bumpWorkspaceReload,
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+        t,
+      }),
     [
       bumpWorkspaceReload,
       getSessionWorkspaceCwd,
@@ -5561,20 +5516,66 @@ export function WebShellSidebar({
       selectedSessions,
     ],
   );
-  const deletableSelected = useMemo(
-    () =>
-      [...selectedSessions.values()].filter(
-        (session) =>
-          canBulkDeleteSession(session) &&
-          !busySessionIds.has(getIdentityForSession(session)),
-      ),
-    [
-      busySessionIds,
-      canBulkDeleteSession,
-      getIdentityForSession,
-      selectedSessions,
-    ],
+  const latestCatalogByIdentity = useMemo(() => {
+    const catalog = new Map<string, DaemonSessionSummary>();
+    if (!selectedSessions.size) return catalog;
+    for (const session of mergeKnownDeleteSessions({
+      primarySessions: [],
+      archivedSessions: [],
+      secondaryQueries: secondaryActiveQueries,
+      secondarySnapshots: secondaryActiveSnapshots,
+      extraPages: [pinnedSessions, sessions],
+    })) {
+      catalog.set(getIdentityForSession(session), session);
+    }
+    return catalog;
+  }, [
+    getIdentityForSession,
+    pinnedSessions,
+    secondaryActiveQueries,
+    secondaryActiveSnapshots,
+    selectedSessions.size,
+    sessions,
+  ]);
+  const deletePreview = snapshotBulkDelete(
+    selectedSessions,
+    latestCatalogByIdentity,
+    (session, identity) =>
+      canBulkDeleteSession(session) && !busySessionIds.has(identity),
   );
+  const bulkMove = useSidebarBulkMove({
+    features: connection.capabilities?.features,
+    getKnownSessions: () => [
+      ...sessions,
+      ...secondaryActiveSessions,
+      ...pinnedSessions,
+    ],
+    workspaces,
+    lockedWorkspaceCwd,
+    primaryWorkspaceCwd,
+    sessionMoveEnabled,
+    moveActionAllowed: sessionActionItems.has('move'),
+    selectionMode,
+    selectedSessions,
+    selectedSessionsRef,
+    setSelectedSessions,
+    busySessionIds,
+    bulkWorking,
+    setBulkWorking,
+    selectionGeneration,
+    sidebarMountedRef,
+    sidebarRef,
+    moveFollowStateRef,
+    getIdentityForSession,
+    getSessionWorkspaceCwd,
+    getSessionIdentity,
+    getDaemonBaseUrl,
+    getMoveTargets,
+    bumpWorkspaceReload,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    exitSelection,
+    t,
+  });
   const toggleWorkspaceSessions = useCallback(
     (sessions: DaemonSessionSummary[], select: boolean) => {
       if (bulkWorking) return;
@@ -5631,30 +5632,16 @@ export function WebShellSidebar({
     setSelectedSessions(remaining);
     if (remaining.size === 0) exitSelection();
   };
-  const requestBulkDelete = useCallback(() => {
-    if (bulkWorking || deletableSelected.length === 0) return;
-    const snapshot = deletableSelected.map((session) =>
-      Object.freeze({ ...session }),
-    );
-    setBulkDeleteCandidate({
-      sessions: snapshot,
-      skippedCount: Math.max(0, selectedSessions.size - snapshot.length),
-    });
-  }, [bulkWorking, deletableSelected, selectedSessions.size]);
+  const requestBulkDelete = () => {
+    if (bulkWorking || deletePreview.sessions.length === 0) return;
+    setBulkDeleteCandidate(deletePreview);
+  };
   const confirmBulkDelete = useCallback(async () => {
     if (!bulkDeleteCandidate || bulkWorking) return;
     const generation = selectionGeneration.current;
     const candidate = bulkDeleteCandidate;
     setBulkDeleteCandidate(null);
     setBulkWorking(true);
-
-    const latestCatalogByIdentity = new Map<string, DaemonSessionSummary>();
-    for (const item of pinnedSessions) {
-      latestCatalogByIdentity.set(getIdentityForSession(item), item);
-    }
-    for (const item of sessions) {
-      latestCatalogByIdentity.set(getIdentityForSession(item), item);
-    }
 
     const groups = new Map<
       string,
@@ -5770,12 +5757,11 @@ export function WebShellSidebar({
     isCurrentSession,
     onError,
     onSessionsDeleted,
-    pinnedSessions,
+    latestCatalogByIdentity,
     reloadArchived,
     removeArchivedExtraSessions,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
-    sessions,
     setSessionBusy,
     t,
     workspace.client,
@@ -7272,6 +7258,19 @@ export function WebShellSidebar({
             key={sessionIdentity}
             session={session}
             identity={sessionIdentity}
+            prBadge={hasPrBadge ? prBadge : null}
+            context={
+              <SelectionContext
+                session={session}
+                current={isCurrentSession(session)}
+                workspace={
+                  workspaces && workspaces.length > 1 && resolvedCwd
+                    ? workspaceLabelForCwd(resolvedCwd, workspaces)
+                    : undefined
+                }
+                blocked={busy || !canBulkDeleteSession(session)}
+              />
+            }
             checked={checked}
             disabled={disabled}
             tree={tree}
@@ -7781,6 +7780,8 @@ export function WebShellSidebar({
       sessionDragProps,
       editingRecent,
       selectionMode,
+      workspaces,
+      canBulkDeleteSession,
       refreshSelectedSession,
       selectedSessions,
       bulkWorking,
@@ -9742,9 +9743,31 @@ export function WebShellSidebar({
             targets={getMoveTargets(moveCandidate)}
             busy={moveSubmitting}
             error={moveError}
+            hasWorktreeSession={
+              moveCandidate.worktree !== undefined &&
+              moveCandidate.worktree.worktreeRemoved === undefined
+            }
             onSubmit={(targetCwd) => void submitMove(moveCandidate, targetCwd)}
             onClose={() => {
               if (!moveSubmitting) setMoveCandidate(null);
+            }}
+          />
+        )}
+        {bulkMove.candidate && (
+          <MoveSessionDialog
+            targets={bulkMove.candidate.targets}
+            busy={bulkWorking}
+            error={bulkMove.error}
+            sessionCount={bulkMove.candidate.sessions.length}
+            skippedCount={bulkMove.candidate.skippedCount}
+            hasWorktreeSession={bulkMove.candidate.sessions.some(
+              (session) =>
+                session.worktree !== undefined &&
+                session.worktree.worktreeRemoved === undefined,
+            )}
+            onSubmit={(targetCwd) => void bulkMove.confirmBulkMove(targetCwd)}
+            onClose={() => {
+              if (!bulkWorking) bulkMove.reset();
             }}
           />
         )}
@@ -9783,13 +9806,15 @@ export function WebShellSidebar({
                   {t('sidebar.bulkDeleteIncludesCurrent')}
                 </p>
               )}
-              {bulkDeleteCandidate.skippedCount > 0 && (
-                <p className={styles.confirmDescription}>
-                  {t('sidebar.bulkDeleteSkippedNote', {
-                    count: bulkDeleteCandidate.skippedCount,
-                  })}
-                </p>
-              )}
+              <BulkDeleteReview
+                candidate={bulkDeleteCandidate}
+                catalog={latestCatalogByIdentity}
+                includeChildren={deleteChildren.bulk.includeChildren}
+                identity={getIdentityForSession}
+                label={getSessionLabel}
+                isCurrent={isCurrentSession}
+                workspace={getSessionWorkspaceCwd}
+              />
               <div className={styles.confirmActions}>
                 <button
                   className={styles.secondaryButton}
@@ -11468,6 +11493,12 @@ export function WebShellSidebar({
             </SidebarSessionSurface>
           </div>
 
+          {selectionMode && selectedSessions.size > 0 && (
+            <div className={styles.selectionCounts} aria-live="polite">
+              {t('sidebar.delete')} {deletePreview.sessions.length} ·{' '}
+              {t('sidebar.deleteSkipped')} {deletePreview.skipped.length}
+            </div>
+          )}
           {selectionMode && (
             <div className={styles.selectionActions}>
               <button
@@ -11488,11 +11519,29 @@ export function WebShellSidebar({
                 <ArchiveIcon size={16} />
                 <span>{t('sidebar.archive')}</span>
               </button>
+              {sessionMoveEnabled &&
+                sessionActionItems.has('move') &&
+                !lockedWorkspaceCwd && (
+                  <button
+                    type="button"
+                    title={t('sidebar.moveToWorkspace')}
+                    disabled={
+                      bulkWorking ||
+                      bulkMove.selection.movableSessions.length === 0 ||
+                      bulkMove.selection.targets.length === 0
+                    }
+                    onClick={bulkMove.requestBulkMove}
+                    data-web-shell-sidebar-bulk-move=""
+                  >
+                    <FolderSymlinkIcon size={16} />
+                    <span>{t('sidebar.bulkMove')}</span>
+                  </button>
+                )}
               <button
                 type="button"
                 title={t('sidebar.delete')}
                 className={styles.selectionDeleteAction}
-                disabled={bulkWorking || deletableSelected.length === 0}
+                disabled={bulkWorking || deletePreview.sessions.length === 0}
                 onClick={requestBulkDelete}
               >
                 <Trash2Icon size={16} />

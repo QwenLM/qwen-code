@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
@@ -454,8 +455,23 @@ for (const vp of viewports) {
     // Experience CRUD + Backfill + Clear
     const expCard = agent.getByTestId('inbox-experience-card-exp-1');
     await expect(expCard).toContainText('ep-1');
+    await expCard.getByText('Preview SKILL.md draft').press('Enter');
+    const download = expCard.getByRole('link', {
+      name: 'Download draft (not installed)',
+    });
+    await expect(download).toBeVisible();
+    await assertZeroOverflow();
+    const downloaded = page.waitForEvent('download');
+    await download.click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toBe('SKILL.md');
+    const draft = await readFile(await file.path(), 'utf8');
+    expect(draft).toBe(await expCard.locator('pre').textContent());
+    expect(draft).toContain(experiences[0]!.guidance);
+    expect(draft).not.toContain('ep-1');
     await expCard.getByRole('button', { name: 'Stale', exact: true }).click();
     await expect(expCard).toContainText('Stale');
+    await expect(download).toHaveCount(0);
 
     const backfill = agent.getByTestId('inbox-backfill-panel');
     await backfill

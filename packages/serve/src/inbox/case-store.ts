@@ -148,6 +148,7 @@ export const caseChoice = z
       'retry',
     ]),
     sessionId: id.optional(),
+    expectedHead: z.string().min(1).max(512).optional(),
   })
   .refine((v) => (v.choice === 'redirect') === (v.sessionId !== undefined))
   .refine(
@@ -183,6 +184,7 @@ export class CaseError extends Error {
   constructor(
     readonly status: 400 | 403 | 404 | 409,
     detail?: string,
+    readonly code?: string,
   ) {
     super(
       detail
@@ -222,6 +224,16 @@ function manualNotice(row: Entry) {
     reason === 'human_review' ||
     reason === 'pr_ready_to_merge' ||
     reason === 'pr_merged_cleanup'
+  );
+}
+function autoCancelHold(row: Entry) {
+  return (
+    !['pending', 'analyzing', 'awaiting_user', 'deferred', 'ready'].includes(
+      row.case.state,
+    ) ||
+    unresolved(row) ||
+    manualNotice(row) ||
+    row.review
   );
 }
 function correlation(input: z.infer<typeof signal>) {
@@ -563,6 +575,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     list({
       state,
       workspaceId,
+      correlationKey,
       decisionId,
       cursor,
       limit = 25,
@@ -570,6 +583,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     }: {
       state?: State;
       workspaceId?: string;
+      correlationKey?: string;
       decisionId?: string;
       cursor?: string;
       limit?: number;
@@ -579,6 +593,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         (r) =>
           (!state || r.case.state === state) &&
           (workspaceId === undefined || r.case.workspaceId === workspaceId) &&
+          (!correlationKey || r.case.correlationKey === correlationKey) &&
           (decisionId === undefined || r.case.decision?.id === decisionId) &&
           deps.visible(r.case.workspaceId),
       );
@@ -606,6 +621,12 @@ export function createInboxCaseStore(deps: Dependencies) {
     get(caseId: string) {
       const { case: c, history } = lookup(caseId);
       return structuredClone({ case: c, history });
+    },
+    canAutoCancel(caseId: string): boolean {
+      const row = rows.get(caseId);
+      return (
+        !!row && deps.visible(row.case.workspaceId) && !autoCancelHold(row)
+      );
     },
     journal(caseId: string) {
       const {
@@ -683,6 +704,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       row.evidence = snapshot;
       row.case.decision = d;
       row.case.policyIds = policyIds;
+      row.review = false;
       row.proposedMode = mode;
       if (d.action === 'defer') return save(row, 'deferred', 'defer');
       if (mode === 'assist' || d.action === 'escalate_human')
@@ -693,7 +715,8 @@ export function createInboxCaseStore(deps: Dependencies) {
     decide(caseId: string, input: z.input<typeof caseChoice>) {
       const parsed = caseChoice.safeParse(input);
       check(parsed.success, 400);
-      const { revision, choice, decisionId, sessionId } = parsed.data;
+      const { revision, choice, decisionId, sessionId, expectedHead } =
+        parsed.data;
       const row = edit(
         caseId,
         revision,
@@ -720,7 +743,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const d = row.case.decision;
       if (choice === 'cancel') {
         check(!decisionId || d?.id === decisionId);
-        record(row, choice, 'cancelled');
+        if (expectedHead === undefined) record(row, choice, 'cancelled');
         return save(row, 'cancelled', choice, d?.id);
       }
       if (choice === 'retry') {
@@ -730,6 +753,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         check(!unresolved(row));
         record(row, 'retry', 'pending');
         clearPlan(row);
+        row.review = false;
         return save(row, 'pending', 'retry', d?.id);
       }
       check(d && d.id === decisionId);
@@ -776,6 +800,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const decisionId = row.case.decision?.id;
       record(row, 'result', reason);
       delete row.failureReviewHead;
+      row.review = false;
       if (manual) {
         row.manual = true;
         clearPlan(row);
@@ -1020,6 +1045,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         );
       } else if (row.case.state === 'analyzing') check(outcome !== 'completed');
       record(row, 'result', outcome);
+      if (outcome !== 'completed') row.review = false;
       return save(row, outcome, outcome);
     },
     recordUndo(caseId: string, expected: number, decisionId: string) {
@@ -1061,7 +1087,49 @@ export function createInboxCaseStore(deps: Dependencies) {
       check(!unresolved(row));
       record(row, 'retry', 'pending');
       clearPlan(row);
+      row.review = false;
       return save(row, 'pending', 'retry');
+    },
+    openEventIds() {
+      const ids = new Set<string>();
+      for (const row of rows.values()) {
+        if (!terminal(row.case.state)) {
+          for (const ref of row.case.eventRefs) ids.add(ref.id);
+        }
+      }
+      return ids;
+    },
+    resolveByEventRefs(
+      resolved: ReadonlyMap<string, string>,
+      reason: string,
+      livePrKeys?: ReadonlySet<string>,
+    ) {
+      if (resolved.size === 0) return [] as InboxCase[];
+      let next: Map<string, Entry> | undefined;
+      const settled: InboxCase[] = [];
+      for (const original of rows.values()) {
+        const c = original.case;
+        if (livePrKeys?.has(c.correlationKey) || autoCancelHold(original))
+          continue;
+        if (
+          c.eventRefs.length === 0 ||
+          !c.eventRefs.every((ref) => resolved.has(ref.id)) ||
+          !deps.visible(c.workspaceId)
+        )
+          continue;
+        const validated = transition(
+          structuredClone(original),
+          'completed',
+          reason,
+          c.decision?.id,
+        );
+        (next ??= new Map(rows)).set(validated.case.id, validated);
+        settled.push(structuredClone(validated.case));
+      }
+      if (!next) return settled;
+      writeRows(next);
+      for (const [id, row] of next) rows.set(id, row);
+      return settled;
     },
   };
 }

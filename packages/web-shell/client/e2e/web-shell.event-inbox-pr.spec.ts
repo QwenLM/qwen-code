@@ -127,5 +127,9 @@ for (const width of [1360, 390]) {
     expect(request.path).toMatch(/\/session\/worker\/prompt$/);
     expect(JSON.stringify(request.body)).toContain(pr.url);
     expect(JSON.stringify(request.body)).toContain('CI');
+    // The daemon has admitted the prompt but has not finished the turn.
+    await expect(page.locator('[data-event-kind="pr_attention"]')).toHaveCount(
+      0,
+    );
   });
 }

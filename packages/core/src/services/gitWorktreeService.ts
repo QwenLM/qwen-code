@@ -26,6 +26,7 @@ import { runGit, runGitCapture } from '../utils/git-branches.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
+import * as safeGit from './git-worktree-safe-git.js';
 import { GitRepoLayout } from './git-repo-layout.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
@@ -822,7 +823,7 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
-  options?: { worktreeRoot?: string },
+  options?: safeGit.WorktreeHasWorkOptions,
 ): Promise<boolean> {
   const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
@@ -853,14 +854,17 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runGitCapture(worktreePath, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '--untracked-files=normal',
-      '--ignored=matching',
-    ]);
+    const { stdout, stderr } = await safeGit.runWorktreeStatusNoExec(
+      worktreePath,
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--ignored=matching',
+        '-z',
+      ],
+    );
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -871,10 +875,18 @@ export async function worktreeHasWork(
       );
       return true;
     }
-    for (const line of stdout.split('\n')) {
-      if (line.trim().length === 0) continue;
-      const entry = line.slice(3);
-      const status = line.slice(0, 2);
+    const waiveSymlinks =
+      options?.waiveSymlinks !== false && options?.uncarriedOnly !== true;
+    for (let i = 0, records = stdout.split('\0'); i < records.length; i++) {
+      const record = records[i]!;
+      if (!record) continue;
+      const status = record.slice(0, 2);
+      const entry = record.slice(3);
+      if (status[0] === 'R' || status[0] === 'C') i++;
+      // Callers that carry tracked/untracked changes forward only need to
+      // know about work they cannot carry: ignored entries, hidden index
+      // bits, pending operations and populated gitlinks (checked above).
+      if (options?.uncarriedOnly === true && status !== '!!') continue;
       let waived: string | null = null;
       if (
         (status === '!!' || status === '??') &&
@@ -884,17 +896,24 @@ export async function worktreeHasWork(
         waived = 'session-marker';
       } else if (
         status === '!!' &&
+        !(
+          options?.waiveSymlinks === false &&
+          (await isSymlinkEntry(worktreePath, entry))
+        ) &&
         (isDisposableIgnoredEntry(entry, worktreeRoot) ||
           (await isCollapsedIgnoredDirOnlyDisposable(
             worktreePath,
             entry,
             (rel) => isSymlinkEntry(worktreePath, rel),
             worktreeRoot,
+            { waiveSymlinks },
           )))
       ) {
         waived = 'disposable-output';
       } else if (
+        waiveSymlinks &&
         (status === '!!' || status === '??') &&
+        !(status === '!!' && options?.uncarriedOnly === true) &&
         (await isSymlinkEntry(worktreePath, entry))
       ) {
         waived = 'symlink';
@@ -1005,10 +1024,9 @@ async function hasNonCarriedWork(
     // predicate's ignored geometry, so nested ignored disposable output
     // (`packages/app/node_modules/`) is waived here exactly as capture
     // excludes it.
-    const { stdout, stderr } = await runGitCapture(
+    const { stdout, stderr } = await safeGit.runWorktreeStatusNoExec(
       worktreePath,
       [
-        ...NO_EXEC_CONFIG,
         '--no-optional-locks',
         'status',
         '--porcelain',
@@ -1016,7 +1034,6 @@ async function hasNonCarriedWork(
         '--ignored=matching',
         '-z',
       ],
-      undefined,
       64 * 1024 * 1024,
     );
     if (stderr.trim().length > 0) {
@@ -3103,6 +3120,7 @@ export class GitWorktreeService {
   async removeWorktree(
     worktreePath: string,
     signal?: AbortSignal,
+    options?: { allowFilesystemFallback?: boolean; force?: boolean },
   ): Promise<{ success: boolean; error?: string }> {
     let git: SimpleGit;
     try {
@@ -3117,11 +3135,20 @@ export class GitWorktreeService {
 
     // Keep cancellation outside the catch that falls back to fs.rm.
     signal?.throwIfAborted();
+    const allowFilesystemFallback =
+      options?.allowFilesystemFallback !== false && options?.force !== false;
     try {
       // Remove the worktree from git
-      await git.raw(['worktree', 'remove', worktreePath, '--force']);
+      await safeGit.removeWorktreeNoExec(
+        this.sourceRepoPath,
+        worktreePath,
+        options?.force !== false,
+      );
       return { success: true };
     } catch (error) {
+      if (!allowFilesystemFallback) {
+        return { success: false, error: String(error) };
+      }
       // Try to remove the directory manually if git worktree remove fails
       try {
         await fs.rm(worktreePath, { recursive: true, force: true });
@@ -4014,6 +4041,7 @@ export class GitWorktreeService {
        * already-existing branch is still refused below.
        */
       branchName?: string;
+      safeGitExecution?: boolean;
     },
   ): Promise<CreateWorktreeResult> {
     const signal = options?.signal;
@@ -4116,11 +4144,14 @@ export class GitWorktreeService {
       signal?.throwIfAborted();
 
       gitAddStarted = true;
-      await git.raw(
-        detached
-          ? ['worktree', 'add', '--detach', worktreePath, base]
-          : ['worktree', 'add', '-b', branchName, worktreePath, base],
-      );
+      const addArgs = detached
+        ? ['worktree', 'add', '--detach', worktreePath, base]
+        : ['worktree', 'add', '-b', branchName, worktreePath, base];
+      if (options?.safeGitExecution === true) {
+        await safeGit.addWorktreeNoExec(this.sourceRepoPath, addArgs);
+      } else {
+        await git.raw(addArgs);
+      }
       checkoutCreatedByThisCall = true;
 
       // Configure core.hooksPath so commits inside the worktree run the
@@ -4217,8 +4248,7 @@ export class GitWorktreeService {
    * branch in two worktrees). Uncommitted changes survive the detach.
    */
   async detachCheckout(checkoutPath: string): Promise<void> {
-    const { simpleGit } = await loadSimpleGit();
-    await simpleGit(checkoutPath).env(gitEnv()).raw(['checkout', '--detach']);
+    await safeGit.runWorktreeGitNoExec(checkoutPath, ['checkout', '--detach']);
   }
 
   /**

@@ -2748,8 +2748,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
-  'sidebar.sessionPrCiFailed': 'فشل CI',
-  'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailed': 'الفحوصات فاشلة',
+  'sidebar.sessionPrCiFailedCount': (v) =>
+    `الفحوصات فاشلة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
   'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
   'sidebar.sessionPrRefresh': 'تحديث',
@@ -2943,10 +2944,37 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteUnavailable': 'لا يمكن الحذف',
+  'sidebar.deleteSkipped': 'سيتم التخطي',
+  'sidebar.deleteNotDirect': 'غير محددة للحذف المباشر',
+  'sidebar.deleteCascadeNote':
+    'قد تُحذف الجلسات الفرعية في هذه المجموعة مع الجلسة الأصلية إذا كانت خاملة عند التأكيد.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
+  'sidebar.moveToWorkspace': 'نقل إلى مساحة عمل…',
+  'sidebar.moveToWorkspaceHint':
+    'تستمر المحادثة في مساحة العمل المختارة وتعمل أدواتها هناك، وتغادر مجموعات مساحة العمل الحالية.',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'تنقل جلسات worktree الفرع والتغييرات المحلية عند مشاركة نفس مستودع Git؛ وبين المستودعات المختلفة تنتقل المحادثة فقط ويُحتفظ بـ worktree المصدر إذا احتوى على تغييرات.',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'تصفية مساحات العمل…',
+  'sidebar.moveToWorkspaceNoMatches': 'لا توجد مساحات عمل مطابقة',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `نقل ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)} إلى مساحة عمل…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} لأنها قيد التشغيل أو لا يمكن نقلها.`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `تم نقل ${v?.['moved'] ?? 0}؛ تعذّر نقل ${v?.['failed'] ?? 0}.`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `تم نقل الفرع والتغييرات المحلية إلى worktree الجديد؛ تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
+  'sidebar.bulkMove': 'نقل',
+  'sidebar.moveToWorkspaceFailed': 'تعذّر نقل الجلسة',
+  'sidebar.moveRunningDisabled': 'انتظر حتى تنتهي الجلسة قبل نقلها',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `نقل ${arPlural(v?.['count'], '0 جلسات محددة', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} إلى مساحة عمل أخرى`,
   'sidebar.groupFilter': 'مجموعة الجلسات',
   'sidebar.groupAll': 'الكل',
   'sidebar.groupPinned': 'المثبتة',
@@ -4357,6 +4385,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} خطوة`,
       `${v?.['count']} خطوة`,
     ),
+  'tasks.waitingForInput': 'بانتظار إجابتك',
   'tasks.pill.agent': (v) => `${v?.['count'] ?? 0} وكيل محلي`,
   'tasks.pill.agents': (v) => `${v?.['count'] ?? 0} وكلاء محليين`,
   'tasks.pill.monitor': (v) => `${v?.['count'] ?? 0} مراقب`,

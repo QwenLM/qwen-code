@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
-import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import {
+  getJsInterpreterCommand,
+  isCompiledBun,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import type { DaemonStatusResponse } from '../../daemon-status.js';
+import { getServeHost } from '../../host.js';
+import { resolveWebShellDir } from '../../web-shell-resolver.js';
 import { serveCommandMetadata } from './serve-command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
@@ -674,10 +678,10 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return !isProcessAlive(pid);
 }
 
-function resolveCliEntry(): string | undefined {
+export function resolveCliEntry(): string | undefined {
   const configured = process.env['QWEN_CLI_ENTRY'];
   if (configured) return path.resolve(configured);
-  if (aotBundleDir()) return process.execPath;
+  if (isCompiledBun()) return process.execPath;
   const entry = process.argv[1];
   return entry ? path.resolve(entry) : undefined;
 }
@@ -1035,6 +1039,11 @@ async function handleStart(argv: StartArgs): Promise<void> {
       process.exitCode = 1;
       return;
     }
+  }
+
+  if (argv.web && getServeHost().unpackWebShell) {
+    // On a slow disk this can take longer than the child is given to start.
+    resolveWebShellDir();
   }
 
   const logDir = resolveDaemonDiscoveryDir();

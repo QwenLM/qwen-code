@@ -757,6 +757,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_move_v1: NO_MANAGED_EQUIVALENT(
     'Managed has no operation that moves a Session into another Workspace',
   ),
+  session_move_worktree_v1: NO_MANAGED_EQUIVALENT(
+    'Managed has no operation that moves a worktree-bound Session into another Workspace',
+  ),
   workspace_qualified_acp: LEGACY_ONLY('Managed ACP uses a single /acp route'),
   client_mcp_over_ws: NO_MANAGED_EQUIVALENT(
     'no client-hosted MCP over the Managed transport',

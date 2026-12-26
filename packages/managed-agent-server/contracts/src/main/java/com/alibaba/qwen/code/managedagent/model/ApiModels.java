@@ -778,7 +778,15 @@ public final class ApiModels {
             Long compactionRevision, String contextCompressionOperationId,
             WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
             SessionWorktreeStore.Descriptor worktree,
-            List<WebShellSessionPr> prs) {
+            List<WebShellSessionPr> prs, Boolean pendingApproval, Boolean pendingQuestion) {
+        public WebShellSession withAttention(boolean approval, boolean question) {
+            return new WebShellSession(sessionId, title, agentId, status, createdAt, updatedAt,
+                    activeTurn, environment, lastSequence, workspace, capabilities, approvalMode,
+                    modelContext, modelSelection, approvalRevision, initialApprovalMode, planMode,
+                    planModeSupported, compactionRevision, contextCompressionOperationId,
+                    lifecycleOperation, recovery, worktree, prs, approval, question);
+        }
+
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
                 long lastSequence, WebShellWorkspace workspace, WebShellSessionCapabilities capabilities,
@@ -790,7 +798,7 @@ public final class ApiModels {
             this(sessionId, title, agentId, status, createdAt, updatedAt, activeTurn, environment, lastSequence,
                     workspace, capabilities, approvalMode, modelContext, modelSelection, approvalRevision,
                     initialApprovalMode, planMode, planModeSupported, compactionRevision,
-                    contextCompressionOperationId, lifecycleOperation, recovery, worktree, null);
+                    contextCompressionOperationId, lifecycleOperation, recovery, worktree, null, null, null);
         }
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
@@ -802,7 +810,7 @@ public final class ApiModels {
             this(sessionId, title, agentId, status, createdAt, updatedAt, activeTurn, environment, lastSequence,
                     workspace, capabilities, approvalMode, modelContext, modelSelection, approvalRevision,
                     initialApprovalMode, planMode, planModeSupported, compactionRevision,
-                    contextCompressionOperationId, lifecycleOperation, recovery, null, null);
+                    contextCompressionOperationId, lifecycleOperation, recovery, null);
         }
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
@@ -851,7 +859,7 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, value, worktree, prs);
+                    lifecycleOperation, value, worktree, prs, pendingApproval, pendingQuestion);
         }
 
         public WebShellSession withWorktree(SessionWorktreeStore.Descriptor value) {
@@ -860,7 +868,7 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, recovery, value, prs);
+                    lifecycleOperation, recovery, value, prs, pendingApproval, pendingQuestion);
         }
 
         public WebShellSession withPrs(List<WebShellSessionPr> value) {
@@ -870,7 +878,7 @@ public final class ApiModels {
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
                     lifecycleOperation, recovery, worktree,
-                    value == null || value.isEmpty() ? null : List.copyOf(value));
+                    value == null || value.isEmpty() ? null : List.copyOf(value), pendingApproval, pendingQuestion);
         }
     }
 

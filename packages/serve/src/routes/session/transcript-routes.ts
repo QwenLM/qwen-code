@@ -101,6 +101,16 @@ import {
 
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
 
+function isIgnorableTranscriptFlushError(error: unknown): boolean {
+  if (error instanceof SessionNotFoundError) return true;
+  const check = (err: unknown): boolean => {
+    if (typeof err !== 'object' || err === null) return false;
+    const rec = err as { code?: unknown; cause?: unknown };
+    return rec.code === -32601 || (rec.cause !== undefined && check(rec.cause));
+  };
+  return check(error);
+}
+
 interface TranscriptLiveSummaryState {
   readonly live: boolean;
   readonly activePrompt: boolean;
@@ -740,7 +750,7 @@ export function registerSessionTranscriptRoutes(
             },
           );
         } catch (error) {
-          if (!(error instanceof SessionNotFoundError)) throw error;
+          if (!isIgnorableTranscriptFlushError(error)) throw error;
         }
         signal?.throwIfAborted();
       }
@@ -902,7 +912,7 @@ export function registerSessionTranscriptRoutes(
                     },
                   );
                 } catch (error) {
-                  if (!(error instanceof SessionNotFoundError)) throw error;
+                  if (!isIgnorableTranscriptFlushError(error)) throw error;
                 }
                 signal.throwIfAborted();
                 liveStateAfterFlush = readLiveSummaryState(runtime, id);
@@ -1131,7 +1141,7 @@ export function registerSessionTranscriptRoutes(
                       },
                     );
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (!isIgnorableTranscriptFlushError(error)) throw error;
                   }
                   signal.throwIfAborted();
                 }
@@ -1716,7 +1726,7 @@ export function registerSessionTranscriptRoutes(
                   });
                 }
               } catch (error) {
-                if (!(error instanceof SessionNotFoundError)) throw error;
+                if (!isIgnorableTranscriptFlushError(error)) throw error;
               }
               signal.throwIfAborted();
               const codec = await getTranscriptCursorCodec(runtime);
@@ -1887,7 +1897,7 @@ export function registerSessionTranscriptRoutes(
                         limit: 1,
                       });
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (!isIgnorableTranscriptFlushError(error)) throw error;
                   }
                   signal.throwIfAborted();
                   assertOpen?.();
@@ -2127,7 +2137,7 @@ export function registerSessionTranscriptRoutes(
                   try {
                     await runtime.bridge.flushSessionTranscript?.(sessionId);
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (!isIgnorableTranscriptFlushError(error)) throw error;
                   }
                 }
                 signal.throwIfAborted();

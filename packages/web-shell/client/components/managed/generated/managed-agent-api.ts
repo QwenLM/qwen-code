@@ -2459,6 +2459,10 @@ export interface components {
             lifecycleOperation?: components["schemas"]["WebShellLifecycleOperation"];
             recovery?: components["schemas"]["SessionRecovery"];
             worktree?: components["schemas"]["WebShellSessionWorktree"] | null;
+            /** @description Owner-only sessions/query snapshot of unexpired permission requests without an admitted decision on this root session. Absent means unknown, not authorization. */
+            pendingApproval?: boolean;
+            /** @description Owner-only sessions/query snapshot of unexpired questions without an admitted answer on this root session. Absent means unknown, not authorization. */
+            pendingQuestion?: boolean;
             /** @description GitHub pull requests bound to the Session, projected from durable Session records. */
             prs?: components["schemas"]["WebShellSessionPr"][];
         };

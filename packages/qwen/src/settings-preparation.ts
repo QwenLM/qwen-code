@@ -29,21 +29,21 @@ import {
 } from './cli-model-overlay.js';
 import { PRIVATE_PARENT_CAPABILITY_ENV } from './acp/daemon-protocol.js';
 import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
+import { type ProviderIds } from './legacy-providers.js';
 import {
   isRecord,
   type LegacyMigrationScope,
-  type ModelLookup,
   type SettingsRoot,
 } from './legacy-settings-keys.js';
 import {
   adaptLegacySettingsText,
-  applyLegacySettingsMigration,
-  createFileModelLookup,
+  dropRepeatedSettings,
   stripJsonc,
 } from './legacy-settings-migration.js';
 import {
   writeBackEdit,
   writeBackMutation,
+  type WriteBackContext,
 } from './legacy-settings-writeback.js';
 import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
 import {
@@ -108,6 +108,7 @@ const hostOwners = new WeakMap<LoadedSettingsHost, LoadedSettings>();
 type SettingsInternals = {
   host: LoadedSettingsHost;
   _projectFile: LoadedSettingsFile;
+  ownWriteIds: Set<string>;
 };
 
 function describeProjectLegacyToolNames(
@@ -235,8 +236,8 @@ export interface QwenSettingsOptions {
  *   `privacy.usageStatisticsEnabled` (default true) in memory, as in 0.x.
  * - Files keep the 0.28 keys. Every settings source accessor adapts them in
  *   memory on read, and writes go back under them (legacy-settings-writeback).
- * - Providers and model routing are still copied to the new keys in the user
- *   settings.json on initialize (in memory only on a read-only FS).
+ * - On initialize, new keys that only repeat their 0.28 key are dropped from
+ *   the user settings.json (skipped on a read-only FS).
  * - With `envAuth`, user settings without providers declare an `openai`
  *   provider from OPENAI_* variables in memory, as 0.28 authenticated.
  * - With `cliModel`, user settings declare that `-m` id on the current
@@ -253,6 +254,8 @@ export class QwenSettingsService extends SettingsService {
     SettingsFileSource,
     SettingsFileSource
   >();
+
+  private readonly providerIds: ProviderIds = new Map();
 
   private createFatalError?: (message: string) => Error;
   private userConfigDir?: string;
@@ -273,10 +276,7 @@ export class QwenSettingsService extends SettingsService {
       if (existsSync(settingsPath)) {
         try {
           mutateSettingsFile(settingsPath, (latest) =>
-            applyLegacySettingsMigration(latest, {
-              mode: 'persist',
-              scope: 'user',
-            }),
+            dropRepeatedSettings(latest),
           );
         } catch {
           // Read-only filesystem, lock timeout, or malformed JSON: degrade
@@ -420,12 +420,14 @@ export class QwenSettingsService extends SettingsService {
     }
   }
 
-  /** What names the models of a file, besides the file itself. */
-  private lookupOptions(scope: LegacyMigrationScope) {
+  /** What reads and writes of a file depend on, besides the file itself. */
+  private contextFor(scope: LegacyMigrationScope): WriteBackContext {
     const { envAuth, env } = this.options;
     const userPath = super.peekUserSettingsSource()?.path;
     return {
+      scope,
       user: this.userSettingsFor(scope),
+      providerIds: this.providerIds,
       envAuth,
       ...(envAuth
         ? {
@@ -440,12 +442,6 @@ export class QwenSettingsService extends SettingsService {
     };
   }
 
-  private createLookup(
-    scope: LegacyMigrationScope,
-  ): (disk: SettingsRoot) => ModelLookup {
-    return (disk) => createFileModelLookup(disk, this.lookupOptions(scope));
-  }
-
   /** What the kernel reads for the text of a settings file. */
   private adaptText(
     text: string | undefined,
@@ -453,8 +449,7 @@ export class QwenSettingsService extends SettingsService {
   ): string | undefined {
     const { cliModel } = this.options;
     const adapted = adaptLegacySettingsText(text, {
-      scope,
-      ...this.lookupOptions(scope),
+      ...this.contextFor(scope),
     });
     return scope === 'user' && cliModel
       ? addCliModelToSettingsText(adapted, cliModel)
@@ -486,12 +481,30 @@ export class QwenSettingsService extends SettingsService {
       const file =
         layer === 'project' ? internals._projectFile : settings.forScope(scope);
       // Without a file the edit only changes the values in memory.
-      return file.readOnly || !file.path
-        ? mutateScope(scope, mutation)
-        : mutateScope(
-            scope,
-            writeBackEdit(mutation, layer, this.createLookup(layer)),
-          );
+      if (file.readOnly || !file.path) return mutateScope(scope, mutation);
+      const writeBack = writeBackEdit(mutation, this.contextFor(layer));
+      const saved = mutateScope(scope, writeBack.edit);
+      if (!saved || !writeBack.needsFile()) return saved;
+      let writeId: string | undefined;
+      try {
+        // Only the user file stores providers this way; another scope would
+        // need its write root and protected paths here.
+        const written = mutateSettingsFile(file.path, writeBack.file, {
+          newFileMode: 0o600,
+          onInfrastructureError: internals.host.onInfrastructureError,
+        });
+        writeId = written.writeId;
+        if (written.changed) internals.host.onPersisted?.();
+      } catch (error) {
+        internals.host.onWriteError?.('save', error);
+        return false;
+      }
+      writeBack.commit();
+      const refreshed = mutateScope(scope, writeBack.refresh);
+      // The watcher skips our own write, unless it still has to be read back.
+      if (refreshed && writeId) internals.ownWriteIds.add(writeId);
+      // The kernel has reported a failed read-back, but the save is done.
+      return true;
     };
   }
 
@@ -504,7 +517,7 @@ export class QwenSettingsService extends SettingsService {
       return existing as T;
     }
     const adaptText = this.adaptText.bind(this);
-    const createLookup = this.createLookup(scope);
+    const contextFor = this.contextFor.bind(this);
     const proxy = new Proxy(source, {
       get(target, prop) {
         if (prop === 'read') {
@@ -514,11 +527,12 @@ export class QwenSettingsService extends SettingsService {
           return (
             mutation: SettingsFileMutation,
             options?: SettingsMutationOptions,
-          ) =>
-            target.mutate(
-              writeBackMutation(mutation, scope, createLookup),
-              options,
-            );
+          ) => {
+            const writeBack = writeBackMutation(mutation, contextFor(scope));
+            const result = target.mutate(writeBack.mutation, options);
+            writeBack.commit();
+            return result;
+          };
         }
         const value = Reflect.get(target, prop, target);
         return typeof value === 'function' ? value.bind(target) : value;
