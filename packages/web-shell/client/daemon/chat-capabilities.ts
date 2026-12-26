@@ -271,6 +271,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
   session_external_records: [],
+  scheduled_task_webhooks: [],
 };
 
 /**
