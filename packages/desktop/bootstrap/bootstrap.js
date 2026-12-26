@@ -42,7 +42,7 @@ function setStatus(
   error.style.display = failure ? 'block' : 'none';
   error.textContent = failure;
   download.hidden = !showDownload;
-  retry.hidden = kind !== 'error';
+  retry.hidden = kind !== 'error' && kind !== 'stopped';
   choose.hidden = kind === 'starting';
   choose.disabled = kind === 'starting';
   choose.classList?.toggle('primary', !showDownload);
@@ -237,6 +237,12 @@ async function initialize() {
       'starting',
       'Loading Qwen Code',
       'Connecting to the local Web Shell…',
+    );
+  } else if (state.status === 'stopped') {
+    setStatus(
+      'stopped',
+      'Local daemon stopped',
+      'Start the local daemon again from the system tray or click Retry below.',
     );
   } else if (state.error) {
     showFailure(state.error, state.errorKind || 'generic');
