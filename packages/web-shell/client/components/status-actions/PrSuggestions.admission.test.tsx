@@ -23,6 +23,7 @@ import {
   readInboxAckMap,
   writeInboxAckMap,
 } from '../event-inbox/event-inbox-model';
+import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
 import {
   createPrSuggestionFillTracker,
@@ -603,6 +604,60 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       expect(decideInboxCase).not.toHaveBeenCalled();
     } finally {
       stage.cleanup();
+    }
+  });
+
+  it('neither acks nor cancels a displaced target outside the aligned window', async () => {
+    const p1 = `Resolve conflicts\nRun tests\nPush changes\n${PR_A_URL}`;
+    const p2 = `Resolve conflicts\nCheck the current state and head branch of ${PR_A_URL}\nPush changes`;
+    const bodyA = 'Resolve conflicts\nRun tests\nPush changes';
+    const bodyB = p2.replace(PR_A_URL, '');
+    const pairs: Array<[string, string]> = [
+      [p1, `#999\n${bodyA}`],
+      [p1, `Target #999\n${bodyA}`],
+      [p2, `${bodyB}\n#999`],
+      [p2, `${bodyB}\nTarget #999`],
+    ];
+    const cases = [inboxCase('case-123', 123)];
+    const { client, decideInboxCase } = createInboxClient(cases);
+    const scope = { sessionId: 's1', workspaceCwd: '/repo' };
+    const runSubmit = async (prompt: string, text: string) => {
+      const tracker = createPrSuggestionFillTracker();
+      tracker.subscribeHandled((target) => {
+        void syncSessionPrHandledInEventInbox({
+          session: makeSession('s1', makePr(123, PR_A_URL, HEAD_A)),
+          prUrl: target.prUrl!,
+          expectedHeadSha: target.prHeadSha,
+          client,
+          workspaces: TRUSTED_WS,
+        });
+      });
+      const record = {
+        owner: JSON.stringify(['/repo', 's1', PR_A_URL]),
+        key: 'ci:edge',
+        kind: 'ci',
+        prompt,
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+        prUrl: PR_A_URL,
+        prHeadSha: HEAD_A,
+      } as Parameters<PrSuggestionFillTracker['fill']>[1];
+      tracker.fill(makeDraftEditor().editor, record);
+      const commit = tracker.prepareSubmit(text, scope);
+      await act(async () => {
+        commit?.();
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+    };
+    await runSubmit(pairs[0]![0], pairs[0]![0]);
+    expect(decideInboxCase).toHaveBeenCalledTimes(1);
+    expect(Object.keys(readInboxAckMap())).toHaveLength(1);
+    decideInboxCase.mockClear();
+    writeInboxAckMap({});
+    for (const [prompt, text] of pairs) {
+      await runSubmit(prompt, text);
+      expect(decideInboxCase).not.toHaveBeenCalled();
+      expect(readInboxAckMap()).toEqual({});
     }
   });
 

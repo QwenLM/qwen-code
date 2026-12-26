@@ -420,7 +420,9 @@ export function isDerivedFromPrSuggestionFill(
       if (candidateMismatch) mentionsOther = true;
       if (candidateMatch && !mentionsOther) mentionsRecord = true;
       if (!mentionsRecord && !mentionsOther) {
-        for (let w = windowStart; w < windowEnd; w++) {
+        const scanStart = Math.max(0, windowStart - 1);
+        const scanEnd = Math.min(subLines.length, windowEnd + 1);
+        for (let w = scanStart; w < scanEnd; w++) {
           const line = subLines[w]!;
           if ((line.match(/#\s*\d+/g) ?? []).length !== 1) continue;
           const hm = /#\s*(\d+)/.exec(line)!;

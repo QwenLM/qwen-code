@@ -192,73 +192,53 @@ describe('planPrSuggestionFill', () => {
 });
 
 describe('isDerivedFromPrSuggestionFill', () => {
+  const derived = isDerivedFromPrSuggestionFill;
   it('accepts exact, extended, and partially edited prompts while rejecting unrelated or command text', () => {
+    expect(derived(analyzeRecord.prompt, analyzeRecord)).toBe(true);
     expect(
-      isDerivedFromPrSuggestionFill(analyzeRecord.prompt, analyzeRecord),
-    ).toBe(true);
-    expect(
-      isDerivedFromPrSuggestionFill(
-        `Focus on auth\n${analyzeRecord.prompt}\nThanks!`,
-        analyzeRecord,
-      ),
+      derived(`Focus on auth\n${analyzeRecord.prompt}\nThanks!`, analyzeRecord),
     ).toBe(true);
     // User trimmed the trailing instruction but kept the PR URL and one prompt line.
     expect(
-      isDerivedFromPrSuggestionFill(
-        `Summarize issues\nCheck only lint on ${PR_URL}`,
-        analyzeRecord,
-      ),
+      derived(`Summarize issues\nCheck only lint on ${PR_URL}`, analyzeRecord),
     ).toBe(true);
     // A fully rewritten unrelated prompt that only mentions the URL must not match.
-    expect(
-      isDerivedFromPrSuggestionFill(
-        `Deploy a release tomorrow ${PR_URL}`,
-        analyzeRecord,
-      ),
-    ).toBe(false);
+    expect(derived(`Deploy a release tomorrow ${PR_URL}`, analyzeRecord)).toBe(
+      false,
+    );
     // A single generic line alone must not suppress the bar; two kept lines still match.
+    expect(derived('Summarize issues please', analyzeRecord)).toBe(false);
     expect(
-      isDerivedFromPrSuggestionFill('Summarize issues please', analyzeRecord),
-    ).toBe(false);
-    expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         'Summarize issues\nRead only: make no local or remote changes.',
         analyzeRecord,
       ),
     ).toBe(true);
     const emptyPromptRecord = { ...analyzeRecord, prompt: '' };
-    expect(isDerivedFromPrSuggestionFill('x', emptyPromptRecord)).toBe(false);
+    expect(derived('x', emptyPromptRecord)).toBe(false);
     // Unrelated message replacing the whole draft must not match.
-    expect(
-      isDerivedFromPrSuggestionFill(
-        'Explain how vitest setup works here',
-        analyzeRecord,
-      ),
-    ).toBe(false);
-    // Empty and slash/shell commands never match.
-    expect(isDerivedFromPrSuggestionFill('   ', analyzeRecord)).toBe(false);
-    expect(isDerivedFromPrSuggestionFill('/clear', analyzeRecord)).toBe(false);
-    expect(isDerivedFromPrSuggestionFill('!git diff', analyzeRecord)).toBe(
+    expect(derived('Explain how vitest setup works here', analyzeRecord)).toBe(
       false,
     );
+    // Empty and slash/shell commands never match.
+    expect(derived('   ', analyzeRecord)).toBe(false);
+    expect(derived('/clear', analyzeRecord)).toBe(false);
+    expect(derived('!git diff', analyzeRecord)).toBe(false);
     // A prompt for a different PR sharing boilerplate lines must not match.
     const otherPr = 'https://github.com/org/repo/pull/99';
     expect(
-      isDerivedFromPrSuggestionFill(
-        fixCiRecord.prompt.replaceAll(PR_URL, otherPr),
-        fixCiRecord,
-      ),
+      derived(fixCiRecord.prompt.replaceAll(PR_URL, otherPr), fixCiRecord),
     ).toBe(false);
     // A scheme-less reference to a different PR must not match either.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(PR_URL, 'github.com/org/repo/pull/99'),
         fixCiRecord,
       ),
     ).toBe(false);
     // A different host with the same repo path and PR number must not match.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(
           PR_URL,
           'https://github.company.test/org/repo/pull/42',
@@ -268,20 +248,20 @@ describe('isDerivedFromPrSuggestionFill', () => {
     ).toBe(false);
     // Explicit cross-repo link with the same PR number must not match.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(PR_URL, 'https://github.com/x/y/pull/42'),
         fixCiRecord,
       ),
     ).toBe(false);
     // The same PR referenced without scheme or with www still matches.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(PR_URL, 'github.com/org/repo/pull/42'),
         fixCiRecord,
       ),
     ).toBe(true);
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(
           PR_URL,
           'https://www.github.com/org/repo/pull/42',
@@ -291,7 +271,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
     ).toBe(true);
     // Same-PR scheme-less URL inside parentheses still matches.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(PR_URL, '(github.com/org/repo/pull/42)'),
         fixCiRecord,
       ),
@@ -309,15 +289,12 @@ describe('isDerivedFromPrSuggestionFill', () => {
       'x/y#42',
     ]) {
       expect(
-        isDerivedFromPrSuggestionFill(
-          fixCiRecord.prompt.replaceAll(PR_URL, shorthand),
-          fixCiRecord,
-        ),
+        derived(fixCiRecord.prompt.replaceAll(PR_URL, shorthand), fixCiRecord),
       ).toBe(false);
     }
     // A PR number that extends the filled number as a prefix must not match.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(
           PR_URL,
           'https://github.com/org/repo/pull/424',
@@ -328,17 +305,14 @@ describe('isDerivedFromPrSuggestionFill', () => {
     // Host-less /pull/N paths to a different number still match number shorthand.
     for (const hostless of ['org/repo/pull/99', '/pull/99']) {
       expect(
-        isDerivedFromPrSuggestionFill(
-          fixCiRecord.prompt.replaceAll(PR_URL, hostless),
-          fixCiRecord,
-        ),
+        derived(fixCiRecord.prompt.replaceAll(PR_URL, hostless), fixCiRecord),
       ).toBe(false);
     }
     // Replacing the PR target line itself with a different PR reference (#999
     // or repo/pull/999) must not match the original PR.
     for (const targetRetarget of ['#99', 'repo/pull/999', '/pull/99']) {
       expect(
-        isDerivedFromPrSuggestionFill(
+        derived(
           fixCiRecord.prompt.replaceAll(PR_URL, targetRetarget),
           fixCiRecord,
         ),
@@ -346,26 +320,20 @@ describe('isDerivedFromPrSuggestionFill', () => {
     }
     // Same-number target and incidental issue / job-name mentions do not veto.
     expect(
-      isDerivedFromPrSuggestionFill(
-        fixCiRecord.prompt.replaceAll(PR_URL, '#42'),
-        fixCiRecord,
-      ),
+      derived(fixCiRecord.prompt.replaceAll(PR_URL, '#42'), fixCiRecord),
     ).toBe(true);
     expect(
-      isDerivedFromPrSuggestionFill(
-        `${fixCiRecord.prompt}\nFixes issue #45 (job #2)`,
-        fixCiRecord,
-      ),
+      derived(`${fixCiRecord.prompt}\nFixes issue #45 (job #2)`, fixCiRecord),
     ).toBe(true);
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         `Fix CI & push\nCheck CI status\nbuild (#2) + Fixes issue #45\nCommit and push necessary changes to that branch only after verification passes.`,
         fixCiRecord,
       ),
     ).toBe(true);
     // Replacing the entire target line with #99 (dropping the prefix) must not match.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt
           .split('\n')
           .map((line) => (line.includes(PR_URL) ? '#99' : line))
@@ -379,7 +347,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
       prompt: `Fix CI for repo\n${PR_URL}\nInvestigate failing checks and fix root cause\nPush changes after local verification passes`,
     };
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         urlOnlyRecord.prompt
           .split('\n')
           .map((line) => (line.includes(PR_URL) ? '#999' : line))
@@ -392,35 +360,29 @@ describe('isDerivedFromPrSuggestionFill', () => {
       prompt: `Fix #42\nCheck current state and branch of the PR carefully\nInvestigate failing checks and fix root causes\nCommit and push after local verification passes`,
     };
     expect(
-      isDerivedFromPrSuggestionFill(
-        prTokenRecord.prompt.replace('#42', '#999'),
-        prTokenRecord,
-      ),
+      derived(prTokenRecord.prompt.replace('#42', '#999'), prTokenRecord),
     ).toBe(false);
     // Bare number after the target prefix is also a target replacement.
     expect(
-      isDerivedFromPrSuggestionFill(
-        fixCiRecord.prompt.replaceAll(PR_URL, '99'),
-        fixCiRecord,
-      ),
+      derived(fixCiRecord.prompt.replaceAll(PR_URL, '99'), fixCiRecord),
     ).toBe(false);
     // Same PR number with trailing issue mention on the target line still matches.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         fixCiRecord.prompt.replaceAll(PR_URL, '#42 (fixes #99)'),
         fixCiRecord,
       ),
     ).toBe(true);
     // A second line sharing the target prefix never overrides a kept PR URL.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         `${fixCiRecord.prompt}\nCheck the current state and head branch of #999`,
         fixCiRecord,
       ),
     ).toBe(true);
     // Appending another PR to an intact prompt still handles the filled PR.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         `${fixCiRecord.prompt}\nAlso look at https://github.com/org/repo/pull/99`,
         fixCiRecord,
       ),
@@ -435,12 +397,11 @@ describe('isDerivedFromPrSuggestionFill', () => {
     'other/repo/merge_requests/42',
     'other/repo #42',
     'other/repo# 42',
+    'other/repo #42',
+    'other/repo# 42',
   ])('rejects cross-repo pull variants targeting %s', (url) => {
     expect(
-      isDerivedFromPrSuggestionFill(
-        fixCiRecord.prompt.replaceAll(PR_URL, url),
-        fixCiRecord,
-      ),
+      derived(fixCiRecord.prompt.replaceAll(PR_URL, url), fixCiRecord),
     ).toBe(false);
   });
 
@@ -453,12 +414,8 @@ describe('isDerivedFromPrSuggestionFill', () => {
       .split('\n')
       .filter((l) => !l.includes(PR_URL))
       .join('\n');
-    expect(isDerivedFromPrSuggestionFill(`#999\n${displaced}`, fourLine)).toBe(
-      false,
-    );
-    expect(isDerivedFromPrSuggestionFill(`${displaced}\n#999`, fourLine)).toBe(
-      false,
-    );
+    expect(derived(`#999\n${displaced}`, fourLine)).toBe(false);
+    expect(derived(`${displaced}\n#999`, fourLine)).toBe(false);
     for (const first of [
       '#999 please',
       '#999 (target)',
@@ -466,9 +423,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
       'Fix #999',
       '# 999',
     ]) {
-      expect(
-        isDerivedFromPrSuggestionFill(`${first}\n${displaced}`, fourLine),
-      ).toBe(false);
+      expect(derived(`${first}\n${displaced}`, fourLine)).toBe(false);
     }
   });
 
@@ -480,13 +435,13 @@ describe('isDerivedFromPrSuggestionFill', () => {
         .map((line) => (line.includes(url) ? '#999' : line))
         .join('\n');
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         `Please keep the patch minimal.\n${replaceTarget(fixCiRecord.prompt)}`,
         fixCiRecord,
       ),
     ).toBe(false);
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         `Please keep the patch minimal.\n${fixCiRecord.prompt}`,
         fixCiRecord,
       ),
@@ -496,7 +451,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
       prompt: `Fix conflicts\n${url}\nResolve and push after verification`,
     };
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         `Please keep the patch minimal.\n${replaceTarget(urlAlone.prompt)}`,
         urlAlone,
       ),
@@ -512,14 +467,14 @@ describe('isDerivedFromPrSuggestionFill', () => {
         'Run gh pr checkout 200\nResolve all conflicts\nPush after verification',
     };
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         'Run gh pr checkout 999\nResolve all conflicts\nPush after verification',
         record,
       ),
     ).toBe(false);
-    expect(isDerivedFromPrSuggestionFill(record.prompt, record)).toBe(true);
+    expect(derived(record.prompt, record)).toBe(true);
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         'Run gh pr checkout 200\nResolve conflicts in 3 modules\nPush after verification',
         record,
       ),
@@ -534,14 +489,14 @@ describe('isDerivedFromPrSuggestionFill', () => {
     };
     // Duplicate line equal to prompt line 0 must not skew the suggestion offset.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         'Fix CI & push\n#999\nPush changes after verification passes.',
         ciRecord,
       ),
     ).toBe(false);
     // Whole target line replaced by bare number or prose ending in a number.
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         ciRecord.prompt
           .split('\n')
           .map((l) => (l.includes(url) ? '999' : l))
@@ -550,7 +505,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
       ),
     ).toBe(false);
     expect(
-      isDerivedFromPrSuggestionFill(
+      derived(
         ciRecord.prompt
           .split('\n')
           .map((l) => (l.includes(url) ? 'Run gh pr checkout 999' : l))
@@ -566,18 +521,13 @@ describe('isDerivedFromPrSuggestionFill', () => {
         'Run gh pr checkout 200\nResolve all conflicts\nPush after verification',
     };
     expect(
-      isDerivedFromPrSuggestionFill(
-        `See issue #123 for background.\n${barePr.prompt}`,
-        barePr,
-      ),
+      derived(`See issue #123 for background.\n${barePr.prompt}`, barePr),
     ).toBe(true);
   });
 
   it('does not freeze on a large slash-free paste', () => {
     const started = performance.now();
-    expect(
-      isDerivedFromPrSuggestionFill('a'.repeat(100_000), fixCiRecord),
-    ).toBe(false);
+    expect(derived('a'.repeat(100_000), fixCiRecord)).toBe(false);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });
