@@ -110,10 +110,10 @@ export function SelectionBar({
 
 function CopyStatistics({ summary }: { summary: string }) {
   const { language, t } = useI18n();
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<{ text: string; nonce: number }>();
   useEffect(() => {
     if (!status) return;
-    const timer = setTimeout(() => setStatus(''), 1800);
+    const timer = setTimeout(() => setStatus(undefined), 1800);
     return () => clearTimeout(timer);
   }, [status]);
   const label = selectionMessages[language].copyStats;
@@ -125,17 +125,19 @@ function CopyStatistics({ summary }: { summary: string }) {
       className="h-7 max-w-[50%] shrink-0 gap-1 px-2 text-xs text-foreground [@media(any-pointer:coarse)]:h-9"
       aria-label={label}
       onClick={async () => {
+        let text: string;
         try {
           await writeClipboardText(summary);
-          setStatus(t('code.copied'));
+          text = t('code.copied');
         } catch {
-          setStatus(t('trajectory.inspector.copyFailed'));
+          text = t('trajectory.inspector.copyFailed');
         }
+        setStatus((current) => ({ text, nonce: (current?.nonce ?? 0) + 1 }));
       }}
     >
       <CopyIcon aria-hidden="true" className="size-3.5" />
       <span aria-live="polite" className="truncate">
-        {status || label}
+        {status?.text || label}
       </span>
     </Button>
   );

@@ -4355,18 +4355,20 @@ export function useComposerCore(
           submissionIdentity.promptHistoryStorageKey;
       if (sourceChanged) {
         if (isShellMode) {
-          shellHistoryActionsRef.current.push(text);
-        } else if (
-          currentIdentity.promptHistoryStorageKey ===
-          submissionIdentity.promptHistoryStorageKey
-        ) {
-          historyActionsRef.current.push(historyText);
-        } else {
-          pushInputHistoryEntry(
-            submissionIdentity.promptHistoryStorageKey,
-            historyText,
-            submissionIdentity.promptHistoryFallbackStorageKey,
-          );
+          if (text) shellHistoryActionsRef.current.push(text);
+        } else if (historyText) {
+          if (
+            currentIdentity.promptHistoryStorageKey ===
+            submissionIdentity.promptHistoryStorageKey
+          ) {
+            historyActionsRef.current.push(historyText);
+          } else {
+            pushInputHistoryEntry(
+              submissionIdentity.promptHistoryStorageKey,
+              historyText,
+              submissionIdentity.promptHistoryFallbackStorageKey,
+            );
+          }
         }
         const key = draftAssignment.storageKey;
         if (
@@ -4402,10 +4404,10 @@ export function useComposerCore(
         return;
       }
       if (isShellMode) {
-        shellHistoryActionsRef.current.push(text);
+        if (text) shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
       } else {
-        historyActionsRef.current.push(historyText);
+        if (historyText) historyActionsRef.current.push(historyText);
         historyActionsRef.current.reset();
         recordSlashHistory();
       }

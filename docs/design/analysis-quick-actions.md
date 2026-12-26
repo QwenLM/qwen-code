@@ -4,7 +4,7 @@
 
 ## Gap and boundary
 
-ChartPoint can attach a point, but its callback cannot append a question. Do not overload selection metadata or change shared chart, selection or composer code. Deliver an independent component under `client/components/table-analysis`; it is not mounted until host integration.
+ChartPoint can attach a point, but its callback cannot append a question. Do not overload selection metadata or change shared chart, selection or composer code. Deliver an independent component under `client/components/table-analysis`; it is mounted conditionally by `TableChart` when an `onDraft` callback is supplied (wired by W9 in `TableChartAction` and `TableSelectionAction`).
 
 ## Rules and draft
 
@@ -14,6 +14,6 @@ ChartPoint can attach a point, but its callback cannot append a question. Do not
 
 ## W9 handoff and acceptance
 
-Mount once near the analysis summary with a current `selection: TableSelection` and `onDraft({ text, tag }): boolean`. Supply only in interactive mode. Recheck session, revision, editor availability and shell/command mode at click time. Return false without mutation on rejection; otherwise add the tag at the top, append text at the end preserving the draft, reveal and focus the editor. Never bind to send. W9 mounts the actions below the chart summary and supplies its existing typed sample. For result cards, keep the original result metadata, never a point address: omit at least one row and attach only schema for single-row results. Never infer a location for a result card.
+Mount near the analysis summary with a current `selection: TableSelection` and `onDraft({ text, tag }): boolean`. Supply only in interactive mode. Recheck session, revision, editor availability and shell/command mode at click time. Return false without mutation on rejection; otherwise add the tag at the top, append text at the end preserving the draft, reveal and focus the editor. Never bind to send. W9 already mounts the actions below the chart summary and supplies its existing typed sample. For result cards, keep the original result metadata, never a point address: omit at least one row and attach only schema for single-row results. Never infer a location for a result card.
 
 Test rule boundaries, bounded tags, refusal and changed selections. Check keyboard and touch in light and dark browser fixtures, no writes on render and one visible draft per activation. Verify the real editor again after integration.
