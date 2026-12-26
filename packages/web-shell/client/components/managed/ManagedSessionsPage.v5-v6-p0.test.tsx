@@ -33,6 +33,10 @@ const hoisted = vi.hoisted(() => ({
         onCancel?: () => void;
         onInputTextChange?: (text: string) => void;
         onAttachmentsChange?: (hasAttachments: boolean) => void;
+        onImageIngestionNotice?: (
+          tone: 'warning' | 'error',
+          message: string,
+        ) => void;
       }
     | undefined,
 }));
@@ -196,6 +200,21 @@ async function flush(ticks = 4) {
   }
 }
 
+async function renderManaged(root: Root, provider: ManagedAgentProvider) {
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <ManagedSessionsPage
+          managedAgentProvider={provider}
+          sessionId="s1"
+          onSelectSession={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await flush();
+  });
+}
+
 function makeRunningSummary(
   sessionId = 's1',
   overrides: Partial<ManagedAgentSessionSummary> = {},
@@ -285,18 +304,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const summary = makeRunningSummary('s1');
     const provider = makeProvider(summary);
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     // Standalone (!home) exposes the standard composer stop button.
     const composerStop = container.querySelector<HTMLButtonElement>(
@@ -346,18 +354,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const summary = makeRunningSummary('s1', { activeTurnId: 't-click' });
     const provider = makeProvider(summary, { storageKey: 'test-v5-v6-click' });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const composerStop = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-composer-stop"]',
@@ -449,18 +446,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const errRows = [
       ...container.querySelectorAll('[data-msg-source="turn_error"]'),
@@ -499,18 +485,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     });
     const provider = makeProvider(summary);
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     expect(
       container.querySelector('[data-msg-source="turn_error"]'),
@@ -558,18 +533,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const firstRetry = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
@@ -637,18 +601,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
@@ -702,18 +655,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const approval = container.querySelector(
       '[data-testid="managed-approval"]',
@@ -816,7 +758,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     ).toBe('406.5px');
     expect(shellRoot?.hasAttribute('data-visual-viewport-occluded')).toBe(true);
   });
-  it('R1-1: retrying a failed turn preserves an unrelated composer draft', async () => {
+  it('R1-1: retrying a failed turn preserves an identical composer draft', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
       capabilities: { canSend: true, canCancel: false },
@@ -850,18 +792,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
@@ -871,7 +802,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         HTMLTextAreaElement.prototype,
         'value',
       )?.set;
-      setter?.call(input, 'keep my draft');
+      setter?.call(input, 'Turn one prompt');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       await flush(2);
     });
@@ -889,7 +820,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       { text: 'Turn one prompt' },
       expect.any(Object),
     );
-    expect(input.value).toBe('keep my draft');
+    expect(input.value).toBe('Turn one prompt');
   });
 
   it('R1-4: failed-send retry keeps mutually exclusive affordance and submits the composer draft', async () => {
@@ -933,18 +864,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
@@ -1044,18 +964,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     );
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     expect(
       container.querySelector('[data-testid="mock-retry-btn"]'),
@@ -1094,18 +1003,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const stopButtons = [...container.querySelectorAll('button')].filter(
       (button) => button.textContent === 'Cancel turn',
@@ -1125,18 +1023,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       storageKey: 'test-v5-v6-attach-stop',
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     await act(async () => {
       container
@@ -1162,18 +1049,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       storageKey: 'test-v5-v6-typed-stop',
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
@@ -1347,18 +1223,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       storageKey: 'test-v5-v6-rightpanel',
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     // getTranscript-only provider => default kind is trajectory ("Trajectory").
     const rightPanelButtons = [...container.querySelectorAll('button')].filter(
@@ -1406,18 +1271,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const cancelButtons = [...container.querySelectorAll('button')].filter(
       (button) => button.textContent === 'Cancel turn',
@@ -1425,7 +1279,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(cancelButtons.length).toBe(1);
   });
 
-  it('R1-1b: rejected retry preserves an unrelated draft and the next retry submits that draft', async () => {
+  it('R1-1b: rejected retry preserves an unrelated draft and retries the historical prompt', async () => {
     const summary = makeManagedSessionSummary('s1', {
       phase: 'failed',
       capabilities: { canSend: true, canCancel: false },
@@ -1466,18 +1320,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       }),
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedSessionsPage
-            managedAgentProvider={provider}
-            sessionId="s1"
-            onSelectSession={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-      await flush();
-    });
+    await renderManaged(root, provider);
 
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
@@ -1520,9 +1363,10 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     expect(submitPrompt).toHaveBeenCalledTimes(2);
     expect(submitPrompt).toHaveBeenLastCalledWith(
       's1',
-      { text: 'keep my draft' },
+      { text: 'Turn one prompt' },
       expect.any(Object),
     );
+    expect(input.value).toBe('keep my draft');
   });
 
   it('R1-3a: a standing stoppedReason is never restamped as a retryable turn error', async () => {
@@ -1698,5 +1542,50 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       'Thinking / responding · Archived · read only',
     );
     expect(badge?.getAttribute('title')).toBe(textNode?.textContent);
+  });
+
+  it('surfaces managed composer notices as visible status text', async () => {
+    const provider = makeProvider(makeManagedSessionSummary('s1'));
+    await renderManaged(root, provider);
+    act(() =>
+      hoisted.lastChatEditorProps?.onImageIngestionNotice?.(
+        'warning',
+        'Up to 10 quotes',
+      ),
+    );
+    expect(container.textContent).toContain('Up to 10 quotes');
+  });
+
+  it('restores the pending draft snapshot on mount and clears it after retry', async () => {
+    const provider = makeProvider(makeManagedSessionSummary('s1'), {
+      storageKey: 'test-v5-v6-pending-snapshot',
+    });
+    const pendingKey = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+    sessionStorage.setItem(
+      pendingKey,
+      JSON.stringify({
+        idempotencyKey: 'p',
+        text: 'Pending body',
+        draftText: 'Pending body',
+        draftQuotes: [],
+        sessionId: 's1',
+      }),
+    );
+    await renderManaged(root, provider);
+    const input = () =>
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="mock-composer-input"]',
+      )?.value;
+    expect(input()).toBe('Pending body');
+    await act(async () => {
+      hoisted.lastMessageListProps?.onRetryClick?.();
+      await flush();
+    });
+    expect(provider.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      { text: 'Pending body' },
+      expect.any(Object),
+    );
+    expect(input()).toBe('');
   });
 });

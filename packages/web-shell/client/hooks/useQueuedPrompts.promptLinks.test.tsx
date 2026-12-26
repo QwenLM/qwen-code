@@ -216,6 +216,7 @@ async function renderIdleWithQueuedPrompt(
   rawPrompt: string,
   images?: EnqueueArgs[1],
   files?: EnqueueArgs[2],
+  inputAnnotations?: EnqueueArgs[4],
 ) {
   await harness.render({
     streamingState: 'idle',
@@ -223,7 +224,9 @@ async function renderIdleWithQueuedPrompt(
     holdQueuedPromptsLocally: true,
   });
   await act(async () => {
-    harness.result().enqueuePrompt(rawPrompt, images, files);
+    harness
+      .result()
+      .enqueuePrompt(rawPrompt, images, files, undefined, inputAnnotations);
     await Promise.resolve();
   });
 }
@@ -599,6 +602,46 @@ describe('useQueuedPrompts prompt-link attribution', () => {
           promptLinkEdited: true,
         }),
       );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('prepends restored queued text and maps annotations without replacing the draft', async () => {
+    const harness = createHarness();
+    const quote = replyQuote('q-prepend', 'Queued prepend');
+    const body = '@queue.txt explain';
+    const rawPrompt = expandPromptWithReplyQuotes([quote], body);
+    const prefix = rawPrompt.length - body.length;
+    harness.editor.getText.mockReturnValue('Existing draft');
+    try {
+      await renderIdleWithQueuedPrompt(
+        harness,
+        rawPrompt,
+        undefined,
+        undefined,
+        [
+          {
+            type: 'reference',
+            start: prefix,
+            end: prefix + '@queue.txt'.length,
+            text: '@queue.txt',
+            reference: { id: 'file:@queue.txt' },
+          },
+        ],
+      );
+      await editQueued(harness, harness.result().queuedPrompts[0]!);
+      expect(harness.editor.setText).toHaveBeenCalledWith(
+        '@queue.txt explain\n',
+        { prepend: true },
+      );
+      expect(harness.editor.restoreInputAnnotations).toHaveBeenCalledWith([
+        expect.objectContaining({
+          start: 0,
+          end: '@queue.txt'.length,
+          text: '@queue.txt',
+        }),
+      ]);
     } finally {
       await harness.dispose();
     }

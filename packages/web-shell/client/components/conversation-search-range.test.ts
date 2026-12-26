@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { expect, it } from 'vitest';
+import katex from 'katex';
 import {
   buildReplyQuoteSearchMatch,
   createReplyQuote,
@@ -49,11 +50,7 @@ it('uses the snippet context to distinguish the original match from a rendered d
 it('locates a match inside a copyable table header button but still skips other buttons', () => {
   const root = document.createElement('div');
   root.innerHTML =
-    '<table><thead><tr>' +
-    '<th><button data-selection-copy-include><span>Service</span></button></th>' +
-    '<th><button data-selection-copy-include><span>Latency</span></button></th>' +
-    '<th><button aria-label="Filter Latency">Filter</button></th>' +
-    '</tr></thead><tbody><tr><td>Gateway</td><td>14ms</td><td>x</td></tr></tbody></table>';
+    '<table><thead><tr><th><button data-selection-copy-include><span>Service</span></button></th><th><button data-selection-copy-include><span>Latency</span></button></th><th><button aria-label="Filter Latency">Filter</button></th></tr></thead><tbody><tr><td>Gateway</td><td>14ms</td><td>x</td></tr></tbody></table>';
 
   // The header row is the first occurrence, so the walker must not drop it.
   const range = findConversationSearchRange(root, {
@@ -91,10 +88,11 @@ it('returns no range when the raw Markdown syntax is absent from the rendering',
   ).toBeUndefined();
 });
 
-it('locates cross-paragraph quoted selections via whitespace-normalized fallback and disambiguates duplicates', () => {
+it('locates cross-paragraph quotes via normalized fallback and disambiguates', () => {
   const root = document.createElement('div');
   root.innerHTML =
     '<p>Intro block.</p><p>First line</p><p>Second line</p><p>Later block.</p><p>First line</p><p>Second line</p><p>Tail.</p>';
+  // Keep paragraphs separate so the duplicate disambiguation uses the suffix.
   const prefix = 'Later block.';
   const quote = 'First line\n\nSecond line';
   const suffix = 'Tail.';
@@ -248,4 +246,18 @@ it('extends compact cross-block matches using the full selection length and suff
   });
   expect(range?.toString()).toBe(base);
   expect(range?.startContainer.parentElement).toBe(duplicate.children[1]);
+});
+
+it('matches visible KaTeX glyph text and ignores hidden MathML duplicates', () => {
+  const root = document.createElement('div');
+  root.innerHTML = `<p>Before ${katex.renderToString('x^2 + 1')} After</p>`;
+  const range = findConversationSearchRange(root, {
+    snippet: 'x2+1',
+    matchStart: 0,
+    matchEnd: 4,
+  });
+  expect(range?.toString()).toBe('x2+1');
+  expect(
+    range?.startContainer.parentElement?.closest('.katex-html'),
+  ).not.toBeNull();
 });

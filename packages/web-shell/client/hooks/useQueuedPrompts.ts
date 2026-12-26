@@ -1843,16 +1843,30 @@ export function useQueuedPrompts({
         .reverse()
         .find((prompt) => prompt.promptLink && prompt.text);
       const fillToken = linkPrompt ? createPromptLinkFillToken() : undefined;
+      let textAdded = false;
       if (restoredText) {
         const nextText = mergeRestoredPromptText(currentText, restoredText);
         if (nextText !== currentText) {
-          if (fillToken) {
-            editor.setText(nextText, { fillToken });
+          if (!currentText.trim()) {
+            if (fillToken) {
+              editor.setText(nextText, { fillToken });
+            } else {
+              editor.setText(nextText);
+            }
           } else {
-            editor.setText(nextText);
+            const addedText = nextText.slice(
+              0,
+              nextText.length - currentText.length,
+            );
+            editor.setText(addedText, {
+              prepend: true,
+              ...(fillToken ? { fillToken } : {}),
+            });
           }
+          textAdded = true;
         }
       }
+      if (!textAdded) editor.restoreInputAnnotations?.([]);
       applyRestoredPromptQuotes(editor, planned);
       const attachmentPrompts = planned.map(({ prompt }) => prompt);
       const currentAttachments =

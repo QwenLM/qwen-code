@@ -364,10 +364,22 @@ describe('mobile pending draft handoff across workspace switches', () => {
     })!;
     const oldKey = getComposerDraftStorageKey(undefined, '/work')!;
     const newKey = getComposerDraftStorageKey('session-first', '/work')!;
-    const mounted = await mount({ atWorkspaceCwd: '/work' });
-    act(() => latest!.handle.addReplyQuote?.(quote));
-
-    await latest!.handle.retainDraftDuringSessionCreation(
+    const onSubmit = vi.fn();
+    const mounted = await mount({ atWorkspaceCwd: '/work', onSubmit });
+    act(() => {
+      latest!.handle.addReplyQuote?.(quote);
+      latest!.handle.setText('why?');
+    });
+    act(() => latest!.handle.submit({ preserveDraft: true }));
+    const metadata = onSubmit.mock.calls[0]![4] as {
+      isCurrentDraft?: (options?: {
+        allowSessionAssignment?: boolean;
+      }) => boolean;
+      retainDraftDuringSessionCreation: (
+        operation: (onAllocated: (id: string) => void) => Promise<unknown>,
+      ) => Promise<unknown>;
+    };
+    await metadata.retainDraftDuringSessionCreation(
       async (onSessionAllocated) => {
         onSessionAllocated('session-first');
         mounted.switchSession('session-first', '/work');
@@ -378,6 +390,9 @@ describe('mobile pending draft handoff across workspace switches', () => {
       JSON.parse(localStorage.getItem(`${newKey}:reply-quotes`) ?? 'null'),
     ).toEqual([quote]);
     expect(localStorage.getItem(`${oldKey}:reply-quotes`)).toBeNull();
+    expect(metadata.isCurrentDraft?.({ allowSessionAssignment: true })).toBe(
+      true,
+    );
 
     mounted.switchSession(undefined, '/work');
     expect(latest!.handle.getReplyQuotes?.()).toEqual([]);

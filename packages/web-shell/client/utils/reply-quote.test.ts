@@ -28,6 +28,7 @@ import {
   parseReplyQuotesFromMessage,
   stripReplyQuotesForPreview,
 } from './reply-quote';
+import { replyQuote } from '../test/replyQuoteHelper';
 
 describe('reply-quote codec and expansion', () => {
   it('round-trips single and multi-paragraph quotes with blank lines and nested blockquotes', () => {
@@ -66,8 +67,8 @@ describe('reply-quote codec and expansion', () => {
   });
 
   it('round-trips multiple quotes and quote-only messages without trailing body', () => {
-    const q1 = createReplyQuote({ messageId: 'm-1', text: 'First snippet' })!;
-    const q2 = createReplyQuote({ messageId: 'm-2', text: 'Second snippet' })!;
+    const q1 = replyQuote('m-1', 'First snippet');
+    const q2 = replyQuote('m-2', 'Second snippet');
 
     const withBody = expandPromptWithReplyQuotes(
       [q1, q2],
@@ -163,22 +164,16 @@ describe('reply-quote codec and expansion', () => {
   it('checks quote capacity using deduplicated quote identity', () => {
     const existing = Array.from(
       { length: MAX_REPLY_QUOTES_PER_MESSAGE },
-      (_, index) =>
-        createReplyQuote({ messageId: `m-${index}`, text: `Quote ${index}` })!,
+      (_, index) => replyQuote(`m-${index}`, `Quote ${index}`),
     );
     expect(canAdoptReplyQuotes(existing, [existing[0]!])).toBe(true);
     expect(
-      canAdoptReplyQuotes(existing, [
-        createReplyQuote({ messageId: 'm-new', text: 'New quote' })!,
-      ]),
+      canAdoptReplyQuotes(existing, [replyQuote('m-new', 'New quote')]),
     ).toBe(false);
     expect(
       canAdoptReplyQuotes(existing.slice(0, -1), [
         existing[0]!,
-        createReplyQuote({
-          messageId: 'm-new',
-          text: 'New quote',
-        })!,
+        replyQuote('m-new', 'New quote'),
       ]),
     ).toBe(true);
   });
@@ -281,15 +276,9 @@ describe('reply-quote codec and expansion', () => {
   });
 
   it('formats plain-text copy, previews, title stripping, deduplication, and expanded length checks', () => {
-    const q1 = createReplyQuote({
-      messageId: 'm-1',
-      text: 'Line 1\n\nLine 2',
-    })!;
-    const q1Dup = createReplyQuote({
-      messageId: 'm-1',
-      text: 'Line 1\n\nLine 2',
-    })!;
-    const q2 = createReplyQuote({ messageId: 'm-2', text: 'Different' })!;
+    const q1 = replyQuote('m-1', 'Line 1\n\nLine 2');
+    const q1Dup = replyQuote('m-1', 'Line 1\n\nLine 2');
+    const q2 = replyQuote('m-2', 'Different');
     expect(isSameReplyQuote(q1, q1Dup)).toBe(true);
     expect(isSameReplyQuote(q1, q2)).toBe(false);
 
@@ -347,19 +336,12 @@ describe('reply-quote codec and expansion', () => {
   });
 
   it('rejects message IDs whose shortest encoded quote link exceeds the href bound', () => {
-    const boundary = createReplyQuote({
-      messageId: '中'.repeat(225),
-      text: 'quoted body',
-    })!;
-    expect(boundary).not.toBeNull();
+    const boundary = replyQuote('中'.repeat(225), 'quoted body');
     const href = encodeReplyQuoteHref(boundary);
     expect(href).toHaveLength(2041);
     expect(parseReplyQuoteHref(href)?.messageId).toBe(boundary.messageId);
-
-    const tooLong = createReplyQuote({
-      messageId: '中'.repeat(226),
-      text: 'quoted body',
-    });
-    expect(tooLong).toBeNull();
+    expect(
+      createReplyQuote({ messageId: '中'.repeat(226), text: 'body' }),
+    ).toBeNull();
   });
 });

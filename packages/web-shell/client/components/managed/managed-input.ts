@@ -8,6 +8,7 @@ import {
   type ReplyQuote,
 } from '../../utils/reply-quote';
 import type { InlineTagPlacement } from '../../utils/composerTag';
+import type { PendingPrompt } from './managed-pending-prompt';
 
 const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const TEXT_EXTENSIONS = new Set([
@@ -318,4 +319,38 @@ export function restoreManagedAttachments(
     : editor.hasAttachments();
   if (images.length > 0 && !hasExistingImages) editor.restoreImages(images);
   if (files.length > 0 && !hasExistingFiles) editor.restoreFiles(files);
+}
+
+export function restoreManagedPendingDraft(
+  editor: EditorHandle | null,
+  current: PendingPrompt,
+): string {
+  const parsed = parseReplyQuotesFromMessage(current.text);
+  const draftText = current.draftText ?? parsed.body;
+  if (editor) {
+    editor.clear({ text: true, tags: false });
+    editor.clearAttachments?.();
+    for (const tag of editor.getTags?.() ?? []) {
+      if (
+        tag.removable !== false &&
+        !current.draftTags?.some((desired) => desired.id === tag.id)
+      ) {
+        editor.removeTag(tag.id);
+      }
+    }
+  }
+  restoreManagedDraftText(editor, current.text, draftText);
+  restoreManagedDraftQuotes(editor, current.draftQuotes ?? parsed.quotes);
+  restoreManagedDraftTags(
+    editor,
+    current.draftTags,
+    current.draftInlineTags,
+    current.draftInlineTagPlacements,
+  );
+  restoreManagedAttachments(
+    editor,
+    current.input,
+    current.draftDirectFileCount,
+  );
+  return draftText;
 }

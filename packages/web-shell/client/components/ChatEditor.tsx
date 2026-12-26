@@ -4142,7 +4142,8 @@ export const ChatEditor = memo(
               ? {
                   onSelect: handleAddMenuBtw,
                   disabledReason:
-                    core.hasAttachments || core.pendingImageBatchCount > 0
+                    core.handle.hasAttachments() ||
+                    core.pendingImageBatchCount > 0
                       ? t('composerAdd.btw.textOnly')
                       : isPreparing
                         ? t('common.loading')

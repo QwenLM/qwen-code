@@ -218,5 +218,26 @@ describe('ChatSurface reply-quote wiring', () => {
       buildReplyQuoteSearchMatch(quote),
       undefined,
     );
+
+    const outerScroll = vi.fn(() => true);
+    cleanupReact();
+    mountReact(
+      <ChatSurface
+        controller={fakeController()}
+        transcriptRef={
+          {
+            current: { scrollToMessage: outerScroll, scrollToBottom: vi.fn() },
+          } as never
+        }
+        transcriptContent={<CustomMessageListConsumer />}
+      />,
+    );
+    editorLocate()!(quote);
+    expect(outerScroll).toHaveBeenCalledWith(
+      'assistant-custom',
+      undefined,
+      buildReplyQuoteSearchMatch(quote),
+      undefined,
+    );
   });
 });

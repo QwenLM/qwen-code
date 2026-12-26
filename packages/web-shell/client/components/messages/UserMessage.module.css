@@ -662,11 +662,16 @@
   cursor: pointer;
 }
 
-.replyQuoteChip:hover,
+.replyQuoteChip:hover {
+  color: var(--foreground, inherit);
+  border-color: var(--ring, var(--border));
+}
+
 .replyQuoteChip:focus-visible {
   color: var(--foreground, inherit);
   border-color: var(--ring, var(--border));
-  outline: none;
+  outline: 2px solid var(--ring, var(--chat-editor-accent-color, currentColor));
+  outline-offset: 1px;
 }
 
 .replyQuoteIcon {

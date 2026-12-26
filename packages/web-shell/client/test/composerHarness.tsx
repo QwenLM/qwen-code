@@ -323,6 +323,7 @@ export async function mountReplyQuoteHarness(
     composerInput?: WebShellComposerInput;
     composerInputVersion?: number;
     arrowKeyHistoryEnabled?: boolean;
+    commands?: CommandInfo[];
     onSubmit?: UseComposerCoreOptions['onSubmit'];
     onNotice?: UseComposerCoreOptions['onImageIngestionNotice'];
   } = {},
@@ -344,6 +345,7 @@ export async function mountReplyQuoteHarness(
     coarse: Boolean(options.touch),
     sessionId: options.sessionId,
     disabled: options.disabled,
+    commands: options.commands,
     onSubmit,
     onImageIngestionNotice: onNotice,
     composerInput:

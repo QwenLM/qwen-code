@@ -24,6 +24,8 @@ import {
   type EditorHandle,
 } from '../../hooks/useComposerCore';
 import { ChatEditor } from '../ChatEditor';
+import { PromptLinkDialog } from '../PromptLinkDialog';
+import { PromptLinkContext } from '../../config/standalone';
 import {
   mockComposerPointerDevice,
   mountReplyQuoteHarness,
@@ -34,6 +36,9 @@ import { cleanupReact, mountReact } from '../../test/reactHarness';
 import { replyQuote } from '../../test/replyQuoteHelper';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const clearStorage = (...keys: string[]) =>
+  keys.forEach((key) => localStorage.removeItem(key));
 
 describe('useComposerCore & ChatEditor reply quotes', () => {
   afterEach(() => {
@@ -57,49 +62,36 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       value: 'src/foo.ts',
       serialized: '@src/foo.ts',
     };
-
     act(() => {
       h.getLatest().handle.addReplyQuote?.(quote);
       h.getLatest().addTags([fileTag]);
       h.getLatest().handle.setText('Please update it');
     });
-
     expect(h.getLatest().replyQuotes).toEqual([quote]);
     expect(document.activeElement).toBe(h.container.querySelector('textarea'));
-
-    act(() => {
-      h.getLatest().handle.submit();
-    });
-
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    act(() => h.getLatest().handle.submit());
     const [submittedText, , , , metadata] = h.onSubmit.mock.calls[0]!;
     const expectedText = expandPromptWithReplyQuotes(
       [quote],
       '@src/foo.ts\n\nPlease update it',
     );
     expect(submittedText).toBe(expectedText);
-
-    // Annotation must point to the top tag AFTER the quote prefix, not the identical text inside the quote body.
     expect(metadata?.inputAnnotations).toHaveLength(1);
     const ann = metadata!.inputAnnotations![0]!;
     expect(submittedText.slice(ann.start, ann.end)).toBe('@src/foo.ts');
     expect(ann.start).toBeGreaterThan(
       submittedText.indexOf('Check @src/foo.ts'),
     );
+    expect(metadata?.draftReplyQuotes).toEqual([quote]);
     expect(h.getLatest().replyQuotes).toEqual([]);
   });
 
   it('restores queued quotes while disabled but still blocks manual quote addition', async () => {
-    const quote = replyQuote('assistant-disabled', 'Restored while disabled');
+    const quote = replyQuote('q-disabled', 'Restored while disabled');
     const h = await mountReplyQuoteHarness({ touch: true, disabled: true });
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-    });
+    act(() => h.getLatest().handle.addReplyQuote?.(quote));
     expect(h.getLatest().replyQuotes).toEqual([]);
-
-    act(() => {
-      h.getLatest().handle.restoreReplyQuotes?.([quote]);
-    });
+    act(() => h.getLatest().handle.restoreReplyQuotes?.([quote]));
     expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
 
@@ -111,8 +103,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       h.getLatest().handle.setText(
         'u'.repeat(MAX_QUOTED_PROMPT_LENGTH - 4_000),
       );
-    });
-    act(() => {
       h.getLatest().handle.submit();
     });
     expect(h.onSubmit).not.toHaveBeenCalled();
@@ -122,36 +112,32 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     );
   });
 
-  it('deduplicates identical quotes, enforces max quote count, and isolates quotes per session draft', async () => {
+  it('deduplicates quotes, enforces the max count, and isolates session drafts', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId: 'sess-quote-1',
     });
     const q1 = replyQuote('m-1', 'Same snippet');
-
     act(() => {
       h.getLatest().handle.addReplyQuote?.(q1);
       h.getLatest().handle.addReplyQuote?.({ ...q1 });
     });
     expect(h.getLatest().replyQuotes).toHaveLength(1);
-
     for (let i = 1; i < MAX_REPLY_QUOTES_PER_MESSAGE; i++) {
-      act(() => {
-        h.getLatest().handle.addReplyQuote?.(
-          replyQuote(`m-${i + 1}`, `Snippet ${i}`),
-        );
-      });
+      act(() =>
+        h
+          .getLatest()
+          .handle.addReplyQuote?.(replyQuote(`m-${i + 1}`, `Snippet ${i}`)),
+      );
     }
     expect(h.getLatest().replyQuotes).toHaveLength(
       MAX_REPLY_QUOTES_PER_MESSAGE,
     );
-
-    // 11th quote triggers warning and keeps existing quotes intact.
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(
-        replyQuote('m-overflow', 'Overflow'),
-      );
-    });
+    act(() =>
+      h
+        .getLatest()
+        .handle.addReplyQuote?.(replyQuote('m-overflow', 'Overflow')),
+    );
     expect(h.getLatest().replyQuotes).toHaveLength(
       MAX_REPLY_QUOTES_PER_MESSAGE,
     );
@@ -159,12 +145,8 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       'warning',
       expect.stringContaining(String(MAX_REPLY_QUOTES_PER_MESSAGE)),
     );
-
-    // Switching to a fresh session must not leak quotes from sess-quote-1.
     act(() => h.render('sess-quote-2'));
     expect(h.getLatest().replyQuotes).toEqual([]);
-
-    // Switching back restores sess-quote-1 quotes.
     act(() => h.render('sess-quote-1'));
     expect(h.getLatest().replyQuotes).toHaveLength(
       MAX_REPLY_QUOTES_PER_MESSAGE,
@@ -175,11 +157,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     mockComposerPointerDevice(true);
     const onLocateReplyQuote = vi.fn();
     let editorHandle: EditorHandle | null = null;
-    const quote = replyQuote(
-      'assistant-99',
-      'Selected reply snippet to inspect',
-    );
-
+    const quote = replyQuote('a-99', 'Selected reply snippet to inspect');
     function EditorHost() {
       const ref = useRef<EditorHandle | null>(null);
       return (
@@ -195,115 +173,66 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         />
       );
     }
-
     const el = mountReact(
       <I18nProvider language="en">
         <EditorHost />
       </I18nProvider>,
     );
-
-    // No quote chip row is rendered when no quotes are attached.
     expect(el.querySelector('[data-web-shell-composer-quotes]')).toBeNull();
-
-    act(() => {
-      editorHandle?.addReplyQuote?.(quote);
-    });
-
+    act(() => editorHandle?.addReplyQuote?.(quote));
     const chipRow = el.querySelector('[data-web-shell-composer-quotes]');
     expect(chipRow).not.toBeNull();
-    const jumpButton = chipRow!.querySelector<HTMLButtonElement>(
+    const jump = chipRow!.querySelector<HTMLButtonElement>(
       'button[aria-label^="Jump to quoted reply"]',
     )!;
-    expect(jumpButton).not.toBeNull();
-    expect(jumpButton.textContent).toContain(
-      'Selected reply snippet to inspect',
-    );
-
-    act(() => jumpButton.click());
+    expect(jump.textContent).toContain('Selected reply snippet to inspect');
+    act(() => jump.click());
     expect(onLocateReplyQuote).toHaveBeenCalledWith(quote);
-
-    const removeButton = chipRow!.querySelector<HTMLButtonElement>(
+    const remove = chipRow!.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove quote"]',
     )!;
-    act(() => removeButton.click());
+    act(() => remove.click());
     expect(el.querySelector('[data-web-shell-composer-quotes]')).toBeNull();
   });
 
-  it('adds quotes and exits shell mode on desktop CodeMirror composer', async () => {
+  it('adds quotes with desktop focus, exits shell mode, and restores queued shell quotes', async () => {
     const h = await mountReplyQuoteHarness({
       touch: false,
       sessionId: 'sess-desktop-quote',
     });
-    const quote = replyQuote('assistant-cm', 'Desktop quoted span');
-
-    act(() => {
-      h.getLatest().setShellMode(true);
-    });
-    expect(h.getLatest().shellMode).toBe(true);
-
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-    });
+    const quote = replyQuote('a-cm', 'Desktop quoted span');
+    act(() => h.getLatest().setShellMode(true));
+    act(() => h.getLatest().handle.addReplyQuote?.(quote));
     expect(h.getLatest().shellMode).toBe(false);
     expect(h.getLatest().replyQuotes).toEqual([quote]);
     expect(h.container.contains(document.activeElement)).toBe(true);
-
     act(() => {
       h.getLatest().handle.setText('Explain this');
-    });
-
-    act(() => {
       h.getLatest().handle.submit();
     });
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
-    const [submittedText] = h.onSubmit.mock.calls[0]!;
-    expect(submittedText).toBe(
+    expect(h.onSubmit.mock.calls[0]![0]).toBe(
       expandPromptWithReplyQuotes([quote], 'Explain this'),
     );
-  });
-
-  it('restores queued quotes while exiting shell mode through the restore path', async () => {
-    const h = await mountReplyQuoteHarness({
-      touch: false,
-      sessionId: 'sess-restore-shell',
-    });
-    const quote = replyQuote('assistant-restore-shell', 'Restored shell quote');
-
-    act(() => {
-      h.getLatest().setShellMode(true);
-    });
-    expect(h.getLatest().shellMode).toBe(true);
-
-    act(() => {
-      h.getLatest().handle.restoreReplyQuotes?.([quote]);
-    });
+    act(() => h.getLatest().setShellMode(true));
+    act(() => h.getLatest().handle.restoreReplyQuotes?.([quote]));
     expect(h.getLatest().shellMode).toBe(false);
     expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
 
-  it('submits a quote-only prompt when the composer text is empty and ignores a truly empty submit', async () => {
+  it('submits quote-only prompts and ignores a truly empty submit', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId: 'sess-quote-only',
     });
-    const quote = replyQuote('assistant-only', 'Quote-only excerpt');
-
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-    });
+    const quote = replyQuote('a-only', 'Quote-only excerpt');
+    act(() => h.getLatest().handle.addReplyQuote?.(quote));
     expect(h.getLatest().mobileComposer?.value).toBe('');
-
-    act(() => {
-      h.getLatest().handle.submit();
-    });
+    act(() => h.getLatest().handle.submit());
     expect(h.onSubmit).toHaveBeenCalledTimes(1);
-    const [submittedText] = h.onSubmit.mock.calls[0]!;
-    expect(submittedText).toBe(expandPromptWithReplyQuotes([quote], ''));
-
-    // After submission clears the only quote, an empty draft is still ignored.
-    act(() => {
-      h.getLatest().handle.submit();
-    });
+    expect(h.onSubmit.mock.calls[0]![0]).toBe(
+      expandPromptWithReplyQuotes([quote], ''),
+    );
+    act(() => h.getLatest().handle.submit());
     expect(h.onSubmit).toHaveBeenCalledTimes(1);
   });
 
@@ -319,7 +248,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       text: 'hello',
       size: 5,
     };
-
     act(() => {
       h.getLatest().handle.restoreImages([image]);
       h.getLatest().handle.restoreFiles([file]);
@@ -333,7 +261,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       touch: true,
       sessionId: 'sess-restore-quote',
     });
-    const quote = replyQuote('assistant-restore', 'Restored quoted reply');
+    const quote = replyQuote('a-restore', 'Restored quoted reply');
     const body = 'Inspect @src/restore.ts now';
     const expanded = expandPromptWithReplyQuotes([quote], body);
     const start = expanded.indexOf('@src/restore.ts');
@@ -348,68 +276,47 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         value: 'src/restore.ts',
       },
     };
-
     act(() => {
       h.getLatest().handle.setText(expanded);
       h.getLatest().handle.restoreInputAnnotations?.([annotation]);
     });
     expect(h.getLatest().mobileComposer?.value).toBe(body);
     expect(h.getLatest().replyQuotes).toEqual([quote]);
-
-    act(() => {
-      h.getLatest().handle.submit();
-    });
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    act(() => h.getLatest().handle.submit());
     const [submittedText, , , , metadata] = h.onSubmit.mock.calls[0]!;
     expect(submittedText).toBe(expanded);
-    expect(metadata?.inputAnnotations).toHaveLength(1);
     const restoredAnnotation = metadata!.inputAnnotations![0]!;
     expect(
       submittedText.slice(restoredAnnotation.start, restoredAnnotation.end),
     ).toBe('@src/restore.ts');
   });
 
-  it('sends slash commands without expanding draft quotes', async () => {
+  it('sends handled slash commands unexpanded and preserves quotes for shell commands', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId: 'sess-command-quote',
+      commands: [{ name: 'context', description: '' }],
     });
-    const quote = replyQuote('assistant-command', 'Unrelated excerpt');
+    const quote = replyQuote('a-command', 'Unrelated excerpt');
     act(() => {
       h.getLatest().handle.addReplyQuote?.(quote);
       h.getLatest().handle.setText('/context detail');
       h.getLatest().handle.submit();
     });
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
     expect(h.onSubmit.mock.calls[0]![0]).toBe('/context detail');
-    expect(h.onSubmit.mock.calls[0]![0]).not.toContain('qwen-quote://');
-  });
-
-  it('preserves draft quotes when a shell command is submitted', async () => {
-    const h = await mountReplyQuoteHarness({
-      touch: true,
-      sessionId: 'sess-shell-quote',
-    });
-    const quote = replyQuote('assistant-shell', 'Keep for later');
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-    });
-    act(() => {
-      h.getLatest().setShellMode(true);
-    });
+    act(() => h.getLatest().setShellMode(true));
     act(() => {
       h.getLatest().handle.setText('pwd');
       h.getLatest().handle.submit();
     });
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
-    expect(h.onSubmit.mock.calls[0]![0]).toBe('!pwd');
+    expect(h.onSubmit.mock.calls[1]![0]).toBe('!pwd');
     expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
 
   it('persists quotes with the draft across remount and dedupes pending protocol text', async () => {
     const sessionId = 'sess-persist-quote';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const quote = replyQuote('assistant-persist', 'Persisted quote');
+    const quote = replyQuote('a-persist', 'Persisted quote');
     const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
     const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     try {
@@ -419,7 +326,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       });
       localStorage.setItem(draftKey, 'Why?');
       unmountComposerMount();
-
       const remounted = await mountReplyQuoteHarness({
         touch: true,
         sessionId,
@@ -429,17 +335,16 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect(remounted.getLatest().mobileComposer?.value).toBe('Why?');
       unmountComposerMount();
     } finally {
-      localStorage.removeItem(draftKey);
-      localStorage.removeItem(`${draftKey}:reply-quotes`);
+      clearStorage(draftKey, `${draftKey}:reply-quotes`);
     }
   });
 
-  it('records expanded quote prompts in local input history', async () => {
+  it('records expanded quote prompts and recalls quote chips from local history', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId: 'sess-history-quote',
     });
-    const quote = replyQuote('assistant-history', 'History excerpt');
+    const quote = replyQuote('a-history', 'History excerpt');
     const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
     act(() => {
       h.getLatest().handle.addReplyQuote?.(quote);
@@ -469,50 +374,35 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         localStorage.removeItem(key);
       }
     }
-  });
-
-  it('preserves unsent quotes when touch shell history recall runs', async () => {
-    const shellKey = getShellHistoryStorageKey();
-    localStorage.setItem(shellKey, JSON.stringify(['echo hi']));
-    const sessionId = 'sess-touch-shell-history-quote';
-    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
-    const quote = replyQuote('assistant-shell-history', 'Unsent shell quote');
-    try {
-      act(() => {
-        h.getLatest().handle.addReplyQuote?.(quote);
-      });
-      act(() => {
-        h.getLatest().setShellMode(true);
-      });
-      act(() => h.getLatest().pressEditingKey('up'));
-      expect(h.getLatest().mobileComposer?.value).toBe('echo hi');
-      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
-    } finally {
-      localStorage.removeItem(shellKey);
-      localStorage.removeItem(
-        `${getComposerDraftStorageKey(sessionId, undefined)}:reply-quotes`,
-      );
-    }
-  });
-
-  it('decodes quote chips for touch prompt-history recall', async () => {
     const promptKey = getPromptHistoryStorageKey();
-    const quote = replyQuote(
-      'assistant-touch-history',
-      'Touch history excerpt',
-    );
-    const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
+    const shellKey = getShellHistoryStorageKey();
+    const historyQuote = replyQuote('a-touch-history', 'Touch history excerpt');
     localStorage.setItem(promptKey, JSON.stringify([expanded]));
+    localStorage.setItem(shellKey, JSON.stringify(['echo hi']));
     try {
-      const h = await mountReplyQuoteHarness({
+      const recalled = await mountReplyQuoteHarness({
         touch: true,
-        sessionId: 'sess-touch-prompt-history-quote',
+        sessionId: 'sess-touch-history',
       });
-      act(() => h.getLatest().pressEditingKey('up'));
-      expect(h.getLatest().mobileComposer?.value).toBe('Why?');
-      expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+      act(() => recalled.getLatest().pressEditingKey('up'));
+      expect(recalled.getLatest().mobileComposer?.value).toBe('Why?');
+      expect(recalled.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+      unmountComposerMount();
+
+      const shell = await mountReplyQuoteHarness({
+        touch: true,
+        sessionId: 'sess-touch-shell-history',
+      });
+      act(() => shell.getLatest().handle.addReplyQuote?.(historyQuote));
+      act(() => shell.getLatest().setShellMode(true));
+      act(() => shell.getLatest().pressEditingKey('up'));
+      expect(shell.getLatest().mobileComposer?.value).toBe('echo hi');
+      expect(shell.getLatest().handle.getReplyQuotes?.()).toEqual([
+        historyQuote,
+      ]);
+      unmountComposerMount();
     } finally {
-      localStorage.removeItem(promptKey);
+      clearStorage(promptKey, shellKey);
     }
   });
 
@@ -537,13 +427,9 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       sessionId: 'sess-async-shell-draft',
       onSubmit,
     });
-    const quote = replyQuote('assistant-async-shell', 'Async shell quote');
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-    });
-    act(() => {
-      h.getLatest().setShellMode(true);
-    });
+    const quote = replyQuote('a-async-shell', 'Async shell quote');
+    act(() => h.getLatest().handle.addReplyQuote?.(quote));
+    act(() => h.getLatest().setShellMode(true));
     act(() => {
       h.getLatest().handle.setText('echo hi');
       h.getLatest().handle.submit();
@@ -552,5 +438,68 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     act(() => commit!());
     expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
     expect(metadata?.isCurrentDraft?.()).toBe(true);
+  });
+});
+
+describe('reply quote editor interoperability', () => {
+  afterEach(() => {
+    cleanupReact();
+    unmountComposerMount();
+    restoreComposerPointerDevice();
+  });
+
+  it('keeps a visible focus ring on quote chips for dark themes', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = [
+      './ComposerReplyQuotes.module.css',
+      '../messages/UserMessage.module.css',
+    ]
+      .map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'))
+      .join('\n');
+    expect(css).toMatch(
+      /\.replyQuoteChipMain:focus-visible\s*\{[^}]*outline: 2px solid/,
+    );
+    expect(css).toMatch(
+      /\.replyQuoteChip:focus-visible\s*\{[^}]*outline: 2px solid/,
+    );
+  });
+
+  it('lets Prompt Link apply while only quote chips are attached', async () => {
+    const h = await mountReplyQuoteHarness({
+      touch: false,
+      sessionId: 'sess-prompt-link-quote',
+    });
+    act(() =>
+      h
+        .getLatest()
+        .handle.addReplyQuote?.(replyQuote('a-link', 'Prompt link quote')),
+    );
+    const dismiss = vi.fn();
+    mountReact(
+      <I18nProvider language="en">
+        <PromptLinkContext.Provider
+          value={{
+            link: { sessionId: 's', text: 'hello', removed: 1 },
+            dismiss,
+          }}
+        >
+          <PromptLinkDialog
+            editor={{ current: h.getLatest().handle }}
+            sessionId="s"
+            cwd="/one"
+            workspaceId="ws-1"
+            version={1}
+            getCurrentSourceVersion={() => 1}
+            ready
+          />
+        </PromptLinkContext.Provider>
+      </I18nProvider>,
+    );
+    const apply = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Use as draft',
+    )!;
+    await act(async () => apply.click());
+    expect(h.getLatest().handle.getText()).toBe('hello');
+    expect(dismiss).toHaveBeenCalled();
   });
 });

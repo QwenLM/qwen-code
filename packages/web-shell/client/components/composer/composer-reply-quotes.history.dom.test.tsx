@@ -8,7 +8,6 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expandPromptWithReplyQuotes } from '../../utils/reply-quote';
-import { replyQuote } from '../../test/replyQuoteHelper';
 import type { WebShellComposerTag } from '../../customization';
 import { getPromptHistoryStorageKey } from '../../hooks/useInputHistory';
 import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
@@ -17,8 +16,50 @@ import {
   restoreComposerPointerDevice,
   unmountComposerMount,
 } from '../../test/composerHarness';
+import { replyQuote } from '../../test/replyQuoteHelper';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+type QuoteHarness = Awaited<ReturnType<typeof mountReplyQuoteHarness>>;
+
+const storedQuotes = (key: string) =>
+  JSON.parse(localStorage.getItem(`${key}:reply-quotes`) ?? 'null');
+const clearStorage = (...keys: string[]) =>
+  keys.forEach((key) => localStorage.removeItem(key));
+const settle = () => act(() => new Promise((r) => setTimeout(r, 10)));
+const tagOf = (name: string): WebShellComposerTag => ({
+  id: `file:@${name}`,
+  kind: 'file',
+  value: name,
+  serialized: `@${name}`,
+});
+
+function pressHistory(
+  h: QuoteHarness,
+  touch: boolean,
+  direction: 'up' | 'down',
+) {
+  if (touch) return act(() => h.getLatest().pressEditingKey(direction));
+  const key = direction === 'up' ? 'ArrowUp' : 'ArrowDown';
+  act(() =>
+    h.container
+      .querySelector('.cm-content')
+      ?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, code: key, bubbles: true }),
+      ),
+  );
+}
+
+function editTouch(h: QuoteHarness, text: string) {
+  const textarea = h.container.querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(textarea, text);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 
 describe('useComposerCore & ChatEditor reply quotes', () => {
   afterEach(() => {
@@ -27,19 +68,16 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps the saved draft quotes while browsing prompt history and persists them after an edit', async () => {
+  it('keeps saved draft quotes while browsing prompt history and persists an edit', async () => {
     const promptKey = getPromptHistoryStorageKey();
-    const sessionId = 'sess-browse-draft-quotes';
+    const sessionId = 'sess-history-edit';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const draftQuote = replyQuote('assistant-draft-kept', 'Draft kept quote');
-    const historyQuote = replyQuote(
-      'assistant-history-recalled',
-      'History recalled quote',
-    );
-    localStorage.removeItem(promptKey);
+    const draftQuote = replyQuote('q-draft', 'Draft kept quote');
+    const historyQuote = replyQuote('q-history', 'History recalled quote');
     localStorage.setItem(
       promptKey,
       JSON.stringify([
+        'Plain prompt',
         expandPromptWithReplyQuotes([historyQuote], 'History body'),
       ]),
     );
@@ -48,123 +86,67 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       act(() => {
         h.getLatest().handle.addReplyQuote?.(draftQuote);
         h.getLatest().handle.setText('Draft body');
-      });
-      act(() => {
         window.dispatchEvent(new Event('pagehide'));
       });
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([draftQuote]);
-
+      expect(storedQuotes(draftKey)).toEqual([draftQuote]);
       act(() => h.getLatest().pressEditingKey('up'));
       expect(h.getLatest().mobileComposer?.value).toBe('History body');
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([historyQuote]);
       expect(localStorage.getItem(draftKey)).toBe('Draft body');
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([draftQuote]);
-
-      const textarea = h.container.querySelector('textarea')!;
-      act(() => {
-        const setter = Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          'value',
-        )?.set;
-        setter?.call(textarea, 'Edited history body');
-        textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      act(() => {
-        window.dispatchEvent(new Event('pagehide'));
-      });
-      expect(localStorage.getItem(draftKey)).toBe('Edited history body');
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([historyQuote]);
-    } finally {
-      localStorage.removeItem(promptKey);
-      localStorage.removeItem(draftKey);
-      localStorage.removeItem(`${draftKey}:reply-quotes`);
-    }
-  });
-
-  it('keeps saved draft quotes when recalling a prompt-history entry without quotes', async () => {
-    const promptKey = getPromptHistoryStorageKey();
-    const sessionId = 'sess-browse-no-quote';
-    const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const draftQuote = replyQuote(
-      'assistant-draft-no-quote',
-      'Draft quote stays stored',
-    );
-    localStorage.removeItem(promptKey);
-    localStorage.setItem(promptKey, JSON.stringify(['Plain prompt']));
-    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
-    try {
-      act(() => {
-        h.getLatest().handle.addReplyQuote?.(draftQuote);
-        h.getLatest().handle.setText('Draft body');
-      });
-      act(() => {
-        window.dispatchEvent(new Event('pagehide'));
-      });
+      expect(storedQuotes(draftKey)).toEqual([draftQuote]);
       act(() => h.getLatest().pressEditingKey('up'));
       expect(h.getLatest().mobileComposer?.value).toBe('Plain prompt');
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([draftQuote]);
+      expect(storedQuotes(draftKey)).toEqual([draftQuote]);
+      act(() => h.getLatest().pressEditingKey('down'));
+      editTouch(h, 'Edited history body');
+      act(() => window.dispatchEvent(new Event('pagehide')));
+      expect(localStorage.getItem(draftKey)).toBe('Edited history body');
+      expect(storedQuotes(draftKey)).toEqual([historyQuote]);
     } finally {
-      localStorage.removeItem(promptKey);
-      localStorage.removeItem(draftKey);
-      localStorage.removeItem(`${draftKey}:reply-quotes`);
+      clearStorage(promptKey, draftKey, `${draftKey}:reply-quotes`);
     }
   });
 
-  it('expands quotes for prompts that start with an absolute path', async () => {
+  it('expands quote prompts without hijacking handled slash commands or absolute paths', async () => {
+    const quote = replyQuote('q-cmd', 'Unrelated excerpt');
     const h = await mountReplyQuoteHarness({
       touch: true,
-      sessionId: 'sess-absolute-path',
+      sessionId: 'sess-command-quote',
+      commands: [
+        { name: 'help', description: '' },
+        { name: 'context', description: '' },
+      ],
     });
-    const quote = replyQuote('assistant-abs-path', 'Path prompt excerpt');
-    act(() => {
-      h.getLatest().handle.addReplyQuote?.(quote);
-      h.getLatest().handle.setText('/tmp/demo.txt please explain');
-      h.getLatest().handle.submit();
-    });
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
-    expect(h.onSubmit.mock.calls[0]![0]).toBe(
-      expandPromptWithReplyQuotes([quote], '/tmp/demo.txt please explain'),
-    );
-  });
-
-  it('preserves draft quotes after a slash command is accepted', async () => {
-    const sessionId = 'sess-slash-preserve-quote';
-    const quote = replyQuote(
-      'assistant-slash-keep',
-      'Slash command keeps quote',
-    );
-    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     act(() => {
       h.getLatest().handle.addReplyQuote?.(quote);
       h.getLatest().handle.setText('/help');
       h.getLatest().handle.submit();
     });
-    expect(h.onSubmit).toHaveBeenCalledTimes(1);
     expect(h.onSubmit.mock.calls[0]![0]).toBe('/help');
     expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    act(() => {
+      h.getLatest().handle.setText('/tmp/demo.txt please explain');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit.mock.calls[1]![0]).toBe(
+      expandPromptWithReplyQuotes([quote], '/tmp/demo.txt please explain'),
+    );
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().handle.setText('/tmp 下有什么文件？');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit.mock.calls[2]![0]).toContain(
+      '> [Quoted reply](qwen-quote://v1/q-cmd',
+    );
+    expect(h.onSubmit.mock.calls[2]![0]).toContain('/tmp 下有什么文件？');
   });
 
-  it('restores the parked draft quotes when arrow history is disabled while browsing', async () => {
+  it('restores parked draft quotes when arrow history is disabled while browsing', async () => {
     const promptKey = getPromptHistoryStorageKey();
-    const sessionId = 'sess-disable-arrow-browse';
-    const draftQuote = replyQuote(
-      'assistant-parked-draft',
-      'Parked draft quote',
-    );
-    const historyQuote = replyQuote(
-      'assistant-browsed-history',
-      'Browsed history quote',
-    );
-    localStorage.removeItem(promptKey);
+    const draftQuote = replyQuote('q-parked', 'Parked draft quote');
+    const historyQuote = replyQuote('q-browsed', 'Browsed history quote');
     localStorage.setItem(
       promptKey,
       JSON.stringify([
@@ -173,7 +155,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     );
     const h = await mountReplyQuoteHarness({
       touch: true,
-      sessionId,
+      sessionId: 'sess-disable-arrow-browse',
       arrowKeyHistoryEnabled: true,
     });
     try {
@@ -184,11 +166,9 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       act(() => h.getLatest().pressEditingKey('up'));
       expect(h.getLatest().mobileComposer?.value).toBe('History body');
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([historyQuote]);
-
       act(() => h.setArrowKeyHistoryEnabled(false));
       expect(h.getLatest().mobileComposer?.value).toBe('Draft body');
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([draftQuote]);
-
       act(() => h.getLatest().handle.submit());
       expect(h.onSubmit.mock.calls[0]![0]).toBe(
         expandPromptWithReplyQuotes([draftQuote], 'Draft body'),
@@ -198,69 +178,51 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('preserves original session quotes when an async shell submit is accepted after switching sessions', async () => {
+  it('preserves original session quotes when an async shell submit commits after a session switch', async () => {
     let commit: (() => void) | undefined;
     const onSubmit = vi.fn(
-      (
-        _text: string,
-        _images?: unknown,
-        _files?: unknown,
-        commitAccepted?: () => void,
-      ) => {
-        commit = commitAccepted;
+      (_t: string, _i?: unknown, _f?: unknown, accepted?: () => void) => {
+        commit = accepted;
         return false;
       },
     );
-    const sessionId = 'sess-async-cross-shell';
+    const sessionId = 'sess-async-shell';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const quote = replyQuote(
-      'assistant-cross-shell',
-      'Cross-session shell quote',
-    );
+    const quote = replyQuote('q-shell', 'Cross-session shell quote');
     const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId,
       onSubmit,
     });
     try {
-      act(() => {
-        h.getLatest().handle.addReplyQuote?.(quote);
-      });
+      act(() => h.getLatest().handle.addReplyQuote?.(quote));
       act(() => h.getLatest().setShellMode(true));
       act(() => h.getLatest().handle.setText('echo hi'));
-      act(() => {
-        window.dispatchEvent(new Event('pagehide'));
-      });
+      act(() => window.dispatchEvent(new Event('pagehide')));
       act(() => h.getLatest().handle.submit());
       expect(commit).toEqual(expect.any(Function));
       expect(onSubmit.mock.calls[0]![0]).toBe('!echo hi');
-
-      act(() => h.render('sess-cross-shell-other'));
+      act(() => h.render('sess-shell-other'));
       act(() => commit!());
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([quote]);
-
+      expect(storedQuotes(draftKey)).toEqual([quote]);
       act(() => h.render(sessionId));
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
     } finally {
-      localStorage.removeItem(draftKey);
-      localStorage.removeItem(`${draftKey}:reply-quotes`);
-      localStorage.removeItem(
-        `${getComposerDraftStorageKey('sess-cross-shell-other', undefined)}:reply-quotes`,
+      clearStorage(
+        draftKey,
+        `${draftKey}:reply-quotes`,
+        `${getComposerDraftStorageKey('sess-shell-other', undefined)}:reply-quotes`,
       );
     }
   });
 
   it('saves a quote-only draft to prompt history before editing a shell command', async () => {
     const promptKey = getPromptHistoryStorageKey();
-    const sessionId = 'sess-quote-only-history';
-    const quote = replyQuote(
-      'assistant-quote-only-history',
-      'Quote-only draft excerpt',
-    );
-    localStorage.removeItem(promptKey);
-    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
+    const quote = replyQuote('q-only', 'Quote-only draft excerpt');
+    const h = await mountReplyQuoteHarness({
+      touch: true,
+      sessionId: 'sess-quote-only-history',
+    });
     try {
       act(() => h.getLatest().handle.addReplyQuote?.(quote));
       act(() => h.getLatest().handle.editShellCommand('echo hi'));
@@ -276,61 +238,77 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('restores inline draft tag decorations from captured tags', async () => {
+  it('restores inline draft tag decorations and preserves them on prepend', async () => {
     const h = await mountReplyQuoteHarness({
       touch: false,
       sessionId: 'sess-restore-inline-tags',
     });
-    const tag: WebShellComposerTag = {
-      id: 'file:@notes.txt',
-      kind: 'file',
-      value: 'notes.txt',
-      serialized: '@notes.txt',
-    };
-    act(() =>
-      h.getLatest().handle.addTags?.([tag], {
-        placement: 'inline',
-      }),
-    );
+    const tag = tagOf('notes.txt');
+    act(() => h.getLatest().handle.addTags?.([tag], { placement: 'inline' }));
     const captured = [...(h.getLatest().handle.getInlineTags?.() ?? [])];
     expect(captured.some((item) => item.id === tag.id)).toBe(true);
     act(() => h.getLatest().handle.setText('Mention @notes.txt now'));
     expect(h.getLatest().handle.getInlineTags?.()).toEqual([]);
     act(() => h.getLatest().handle.restoreInlineTags?.(captured));
-    expect(
-      h
-        .getLatest()
-        .handle.getInlineTags?.()
-        .some((item) => item.id === tag.id),
-    ).toBe(true);
     act(() => h.getLatest().handle.restoreInlineTags?.(captured));
+    expect(h.getLatest().handle.getInlineTags?.()).toHaveLength(1);
+    act(() =>
+      h.getLatest().handle.setText('Prepended line\n', { prepend: true }),
+    );
     expect(h.getLatest().handle.getInlineTags?.()).toHaveLength(1);
   });
 
-  it('clears old draft quotes when composerInput clears attachments before decoding the new input', async () => {
-    const sessionId = 'sess-clear-attachments-quotes';
+  it('shifts restored input annotations past top tags on submit', async () => {
+    const onSubmit = vi.fn(() => true);
+    const h = await mountReplyQuoteHarness({
+      touch: false,
+      sessionId: 'sess-restored-top-tag',
+      onSubmit,
+    });
+    act(() => {
+      h.getLatest().handle.addTags?.([tagOf('draft.txt')]);
+      h.getLatest().handle.setText('@queue.txt explain');
+      h.getLatest().handle.restoreInputAnnotations?.([
+        {
+          type: 'reference',
+          start: 0,
+          end: '@queue.txt'.length,
+          text: '@queue.txt',
+          reference: { id: 'file:@queue.txt' },
+        },
+      ]);
+      h.getLatest().handle.submit();
+    });
+    const metadata = onSubmit.mock.calls[0]![4] as {
+      inputAnnotations?: Array<{ start: number; text: string }>;
+      draftInputAnnotations?: Array<{ start: number; text: string }>;
+    };
+    expect(metadata.inputAnnotations?.map((item) => item.text).sort()).toEqual([
+      '@draft.txt',
+      '@queue.txt',
+    ]);
+    expect(
+      metadata.inputAnnotations?.find((item) => item.text === '@queue.txt')
+        ?.start,
+    ).toBe('@draft.txt\n\n'.length);
+    expect(metadata.draftInputAnnotations).toMatchObject([
+      { start: 0, text: '@queue.txt' },
+    ]);
+  });
+
+  it('clears old draft quotes when composerInput clears attachments before decoding', async () => {
+    const sessionId = 'sess-clear-attachments';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const oldQuote = replyQuote(
-      'assistant-old-attach-quote',
-      'Old attachment quote',
-    );
-    const newQuote = replyQuote(
-      'assistant-new-attach-quote',
-      'New attachment quote',
-    );
+    const oldQuote = replyQuote('q-old', 'Old attachment quote');
+    const newQuote = replyQuote('q-new', 'New attachment quote');
     const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     try {
       act(() => {
         h.getLatest().handle.addReplyQuote?.(oldQuote);
         h.getLatest().handle.setText('Old draft');
-      });
-      act(() => {
         window.dispatchEvent(new Event('pagehide'));
       });
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([oldQuote]);
-
+      expect(storedQuotes(draftKey)).toEqual([oldQuote]);
       act(() =>
         h.setComposerInput({
           clearAttachments: true,
@@ -339,73 +317,161 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       );
       expect(h.getLatest().mobileComposer?.value).toBe('Fresh body');
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([newQuote]);
-      expect(
-        JSON.parse(localStorage.getItem(`${draftKey}:reply-quotes`) ?? 'null'),
-      ).toEqual([newQuote]);
-
+      expect(storedQuotes(draftKey)).toEqual([newQuote]);
       act(() =>
-        h.setComposerInput({
-          clearAttachments: true,
-          text: 'Plain body',
-        }),
+        h.setComposerInput({ clearAttachments: true, text: 'Plain body' }),
       );
       expect(h.getLatest().mobileComposer?.value).toBe('Plain body');
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
       expect(localStorage.getItem(`${draftKey}:reply-quotes`)).toBeNull();
     } finally {
-      localStorage.removeItem(draftKey);
-      localStorage.removeItem(`${draftKey}:reply-quotes`);
+      clearStorage(draftKey, `${draftKey}:reply-quotes`);
     }
   });
+
+  it.each([false, true])(
+    'honors host tags, quote capacity, and quote edits in composerInput auto-submit (touch=%s)',
+    async (touch) => {
+      const tag = tagOf('wanted.txt');
+      const onSubmit = vi.fn(() => true);
+      const onNotice = vi.fn();
+      const h = await mountReplyQuoteHarness({
+        touch,
+        sessionId: `sess-host-input-${touch}`,
+        onSubmit,
+        onNotice,
+      });
+      act(() => h.getLatest().handle.addTags?.([tag]));
+      act(() =>
+        h.setComposerInput({ clearAttachments: true, text: 'host body' }),
+      );
+      expect(h.getLatest().handle.getTags?.()).toEqual([]);
+      act(() =>
+        h.setComposerInput({
+          clearAttachments: true,
+          text: 'host body',
+          tags: [tag],
+          preserveDraft: true,
+          submit: true,
+        }),
+      );
+      await settle();
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(onSubmit.mock.calls[0]![0]).toBe('@wanted.txt\n\nhost body');
+      expect(h.getLatest().handle.hasInput()).toBe(true);
+
+      const quotes = Array.from({ length: 11 }, (_, i) =>
+        replyQuote(`q${i}`, `Host quote ${i}`),
+      );
+      act(() => {
+        h.getLatest().handle.setText('draft');
+        for (const quote of quotes.slice(0, 10)) {
+          h.getLatest().handle.addReplyQuote?.(quote);
+        }
+      });
+      act(() =>
+        h.setComposerInput({
+          text: expandPromptWithReplyQuotes([quotes[10]!], 'overflow body'),
+          submit: true,
+        }),
+      );
+      await settle();
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(onNotice.mock.calls[0]?.[0]).toBe('warning');
+      expect(h.getLatest().handle.getReplyQuotes?.()).toHaveLength(10);
+
+      act(() => {
+        h.getLatest().handle.setText('');
+        h.setComposerInput({
+          text: expandPromptWithReplyQuotes(
+            [replyQuote('q-wait', 'Wait quote')],
+            'wait body',
+          ),
+          clearAttachments: true,
+          submit: true,
+        });
+      });
+      act(() => h.getLatest().removeReplyQuote?.(0));
+      await settle();
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])(
+    'keeps draft quotes paired after editing a recalled history entry (touch=%s)',
+    async (touch) => {
+      const promptKey = getPromptHistoryStorageKey();
+      const historyQuote = replyQuote('q-hist', 'History quote');
+      const draftQuote = replyQuote('q-draft', 'Draft quote');
+      localStorage.setItem(
+        promptKey,
+        JSON.stringify([
+          'Older history',
+          expandPromptWithReplyQuotes([historyQuote], 'Newer history'),
+        ]),
+      );
+      const h = await mountReplyQuoteHarness({
+        touch,
+        sessionId: `sess-edit-nav-${touch}`,
+        arrowKeyHistoryEnabled: true,
+      });
+      try {
+        act(() => {
+          h.getLatest().handle.addReplyQuote?.(draftQuote);
+          h.getLatest().handle.setText('Original draft');
+        });
+        pressHistory(h, touch, 'up');
+        expect(h.getLatest().handle.getText()).toBe('Newer history');
+        expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([historyQuote]);
+        if (touch) {
+          editTouch(h, 'Newer history!');
+        } else {
+          act(() =>
+            h.getLatest().viewRef.current?.dispatch({
+              changes: { from: 13, insert: '!' },
+            }),
+          );
+        }
+        pressHistory(h, touch, 'up');
+        pressHistory(h, touch, 'down');
+        pressHistory(h, touch, 'down');
+        expect(h.getLatest().handle.getText()).toBe('Original draft');
+        expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([draftQuote]);
+      } finally {
+        localStorage.removeItem(promptKey);
+      }
+    },
+  );
 
   it.each([false, true])(
     'preserves leading blank lines and parked quotes across history navigation (touch=%s)',
     async (touch) => {
       const promptKey = getPromptHistoryStorageKey();
-      localStorage.removeItem(promptKey);
       localStorage.setItem(promptKey, JSON.stringify(['History entry']));
-      const sessionId = `sess-leading-blank-${touch ? 'touch' : 'desktop'}`;
-      const quote = replyQuote(
-        'assistant-leading-blank',
-        'Leading blank quote',
-      );
+      const quote = replyQuote('q-blank', 'Leading blank quote');
       const h = await mountReplyQuoteHarness({
         touch,
-        sessionId,
+        sessionId: `sess-leading-blank-${touch}`,
         arrowKeyHistoryEnabled: true,
       });
-      const press = (direction: 'up' | 'down') => {
-        if (touch) {
-          act(() => h.getLatest().pressEditingKey(direction));
-          return;
-        }
-        const key = direction === 'up' ? 'ArrowUp' : 'ArrowDown';
-        act(() => {
-          h.container
-            .querySelector('.cm-content')
-            ?.dispatchEvent(
-              new KeyboardEvent('keydown', { key, code: key, bubbles: true }),
-            );
-        });
-      };
       try {
         act(() => {
           h.getLatest().handle.addReplyQuote?.(quote);
           h.getLatest().handle.setText('\n  \nfoo');
         });
-        if (!touch) {
+        if (touch) {
+          h.container.querySelector('textarea')?.setSelectionRange(0, 0);
+        } else {
           act(() =>
             h.getLatest().viewRef.current?.dispatch({
               selection: { anchor: 0 },
             }),
           );
-        } else {
-          h.container.querySelector('textarea')?.setSelectionRange(0, 0);
         }
-        press('up');
+        pressHistory(h, touch, 'up');
         expect(h.getLatest().handle.getText()).toBe('History entry');
         expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
-        press('down');
+        pressHistory(h, touch, 'down');
         expect(h.getLatest().handle.getText()).toBe('\n  \nfoo');
         expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
       } finally {
@@ -415,11 +481,11 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
   );
 
   it.each([false, true])(
-    'auto-submits decoded quote drafts and clears the consumed quotes (touch=%s)',
+    'auto-submits decoded quote drafts and clears consumed quotes (touch=%s)',
     async (touch) => {
-      const sessionId = `sess-auto-quote-${touch ? 'touch' : 'desktop'}`;
+      const sessionId = `sess-auto-quote-${touch}`;
       const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-      const quote = replyQuote('assistant-auto-submit', 'Auto-submit quote');
+      const quote = replyQuote('q-auto', 'Auto-submit quote');
       const expanded = expandPromptWithReplyQuotes([quote], 'First body');
       const onSubmit = vi.fn(() => true);
       const h = await mountReplyQuoteHarness({
@@ -433,36 +499,31 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         },
       });
       try {
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        });
+        await settle();
         expect(onSubmit).toHaveBeenCalledTimes(1);
         expect(onSubmit.mock.calls[0]![0]).toBe(expanded);
         expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
-
         act(() => h.getLatest().handle.setText('second request'));
         act(() => h.getLatest().handle.submit());
         expect(onSubmit).toHaveBeenCalledTimes(2);
         expect(onSubmit.mock.calls[1]![0]).toBe('second request');
       } finally {
-        localStorage.removeItem(draftKey);
-        localStorage.removeItem(`${draftKey}:reply-quotes`);
+        clearStorage(draftKey, `${draftKey}:reply-quotes`);
       }
     },
   );
 
   it.each([false, true])(
-    'rejects oversized auto-submitted quote prompts through the shared bound (touch=%s)',
+    'rejects oversized auto-submitted quote prompts (touch=%s)',
     async (touch) => {
-      const sessionId = `sess-auto-long-${touch ? 'touch' : 'desktop'}`;
+      const sessionId = `sess-auto-long-${touch}`;
       const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-      const quote = replyQuote('assistant-auto-long', 'q'.repeat(8000));
+      const quote = replyQuote('q-long', 'q'.repeat(8000));
       const base = expandPromptWithReplyQuotes([quote], '');
       const full = expandPromptWithReplyQuotes(
         [quote],
         'x'.repeat(Math.max(1, 60001 - base.length + 5)),
       );
-      expect(full.length).toBeGreaterThan(60000);
       const onSubmit = vi.fn(() => true);
       const onNotice = vi.fn();
       const h = await mountReplyQuoteHarness({
@@ -477,16 +538,13 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         },
       });
       try {
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        });
+        await settle();
         expect(onSubmit).not.toHaveBeenCalled();
         expect(onNotice.mock.calls[0]?.[0]).toBe('error');
         act(() => h.getLatest().handle.submit());
         expect(onSubmit).not.toHaveBeenCalled();
       } finally {
-        localStorage.removeItem(draftKey);
-        localStorage.removeItem(`${draftKey}:reply-quotes`);
+        clearStorage(draftKey, `${draftKey}:reply-quotes`);
       }
     },
   );
@@ -496,25 +554,23 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     async (touch) => {
       const h = await mountReplyQuoteHarness({
         touch,
-        sessionId: `sess-continuation-${touch ? 'touch' : 'desktop'}`,
+        sessionId: `sess-continuation-${touch}`,
       });
-      const quote = replyQuote('assistant-continuation', 'Continuation quote');
+      const quote = replyQuote('q-cont', 'Continuation quote');
       act(() => {
         h.getLatest().handle.addReplyQuote?.(quote);
         h.getLatest().handle.setText('Continue this work');
       });
-      expect(h.getLatest().handle.hasAttachments()).toBe(true);
+      expect(h.getLatest().handle.hasAttachments()).toBe(false);
+      expect(h.getLatest().handle.hasInput()).toBe(true);
       expect(h.getLatest().handle.getContinuationInput?.()).toBeUndefined();
     },
   );
 
   it('ignores quote removal while the composer is disabled', async () => {
-    const sessionId = 'sess-disabled-remove-quote';
+    const sessionId = 'sess-disabled-remove';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const quote = replyQuote(
-      'assistant-disabled-remove',
-      'Locked pending quote',
-    );
+    const quote = replyQuote('q-locked', 'Locked pending quote');
     localStorage.setItem(`${draftKey}:reply-quotes`, JSON.stringify([quote]));
     const h = await mountReplyQuoteHarness({
       touch: true,
@@ -523,11 +579,10 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     });
     try {
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
-      act(() => h.getLatest().handle.removeReplyQuote?.(0));
+      act(() => h.getLatest().removeReplyQuote?.(0));
       expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
     } finally {
-      localStorage.removeItem(draftKey);
-      localStorage.removeItem(`${draftKey}:reply-quotes`);
+      clearStorage(draftKey, `${draftKey}:reply-quotes`);
     }
   });
 });

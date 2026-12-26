@@ -188,22 +188,26 @@ import type {
 } from './managed-agent-provider';
 import { ManagedLocalFilesControl } from '../ManagedLocalFilesControl';
 import type { PromptImage, PromptFile } from '../../adapters/promptTypes';
-import {
-  encodeManagedInput,
-  restoreManagedAttachments,
-  restoreManagedDraftQuotes,
-  restoreManagedDraftTags,
-  restoreManagedDraftText,
-} from './managed-input';
+import { encodeManagedInput } from './managed-input';
 import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
 import {
+  pendingDraftSnapshot,
   readPending,
   type PendingElsewhereAction,
   type PendingPrompt,
 } from './managed-pending-prompt';
+import {
+  ManagedComposerStatus,
+  useManagedComposerStatus,
+} from './managed-composer-status';
+import {
+  submitRetriedTurn,
+  useRestorePendingDraft,
+  type ManagedComposerSubmit,
+} from './managed-pending-restore';
 import {
   appendOptimisticManagedMessage,
   createOptimisticManagedMessage,
@@ -936,6 +940,9 @@ function ManagedSessionsContent({
   const pageError = raisedError?.pageLevel ? raisedError.message : undefined;
   const [discarded, setDiscarded] = useState(false);
   const [text, setText] = useState('');
+  const composerStatus = useManagedComposerStatus(
+    `${provider.storageKey}:${sessionId ?? ''}`,
+  );
   const [hasComposerAttachments, setHasComposerAttachments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(true);
@@ -1178,6 +1185,7 @@ function ManagedSessionsContent({
   const pendingHere = pending?.sessionId === sessionId ? pending : undefined;
   const pendingElsewhere = pending !== undefined && pendingHere === undefined;
   const pendingRef = useRef(pending);
+  const failedRetryTurnRef = useRef<string | undefined>(undefined);
   // 跨会话只拦提交：Retry / Discard 先回到归属会话，再复用该会话原有的
   // 重试与草稿恢复逻辑，避免在异会话里直接操作另一条会话的输入。
   const pendingElsewhereIntent = useRef<
@@ -1629,6 +1637,7 @@ function ManagedSessionsContent({
   const [retriedTurnErrorId, setRetriedTurnErrorId] = useState<string>();
   useEffect(() => {
     setRetriedTurnErrorId(undefined);
+    failedRetryTurnRef.current = undefined;
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !pendingHere &&
@@ -1781,7 +1790,7 @@ function ManagedSessionsContent({
   // effect below reads them through refs: depending on them directly would
   // re-run a guard that can only early-return, and wrapping either in
   // useCallback would change when their large closures are captured.
-  const submitRef = useRef<(overrideText?: string) => void>(() => {});
+  const submitRef = useRef<ManagedComposerSubmit>(() => {});
   const discardPendingRef = useRef<() => Promise<boolean>>(async () => false);
   const pendingHereRef = useRef(pendingHere);
   pendingHereRef.current = pendingHere;
@@ -1796,7 +1805,12 @@ function ManagedSessionsContent({
       void submitRef.current();
       return;
     }
+    const failedTurnRetry = failedRetryTurnRef.current;
     if (requestFailureRef.current) {
+      if (failedTurnRetry !== undefined) {
+        submitRetriedTurn(submitRef.current, failedTurnRetry);
+        return;
+      }
       const composer = composerRef.current;
       if (
         typeof composer?.submit === 'function' &&
@@ -1810,8 +1824,9 @@ function ManagedSessionsContent({
     }
     const target = retryTargetRef.current;
     if (!target) return;
+    failedRetryTurnRef.current = target.promptText;
     setRetriedTurnErrorId(target.errorMessageId);
-    void submitRef.current(target.promptText);
+    submitRetriedTurn(submitRef.current, target.promptText);
   }, []);
   // An unconfirmed send disables the composer, so retry alone would strand the
   // only copy of the draft. Discard sits with the failure it resolves. The ref
@@ -2326,36 +2341,16 @@ function ManagedSessionsContent({
     }
   }
 
-  function restorePendingDraft(current: PendingPrompt) {
-    const draftText =
-      current.draftText ?? parseReplyQuotesFromMessage(current.text).body;
-    setText(draftText);
-    const editor = composerRef.current;
-    restoreManagedDraftText(editor, current.text, draftText);
-    restoreManagedDraftQuotes(
-      editor,
-      current.draftQuotes ?? parseReplyQuotesFromMessage(current.text).quotes,
-    );
-    restoreManagedDraftTags(
-      editor,
-      current.draftTags,
-      current.draftInlineTags,
-      current.draftInlineTagPlacements,
-    );
-    restoreManagedAttachments(
-      editor,
-      current.input,
-      current.draftDirectFileCount,
-    );
-  }
-
   async function submit(
     submittedText = text,
     commit?: ComposerSubmitCommit,
     images?: PromptImage[],
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
+    options?: { retryTurn?: boolean },
   ) {
+    const retryTurn = options?.retryTurn === true;
+    composerStatus.clear();
     if (
       startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
@@ -2470,6 +2465,7 @@ function ManagedSessionsContent({
     }
     setDiscarded(false);
     let attempt = pendingRef.current;
+    if (!retryTurn && !attempt) failedRetryTurnRef.current = undefined;
     const ownerSession = attempt ? attempt.sessionId : sessionId;
     const draftKey = getComposerDraftStorageKey(
       undefined,
@@ -2478,11 +2474,12 @@ function ManagedSessionsContent({
     const isDraftUnchanged = captureComposerDraftGuard(draftKey);
     const currentComposerText = composerRef.current?.getText();
     const submittedFromComposer =
-      submittedText === text ||
-      submittedText === currentComposerText ||
-      (metadata?.draftText !== undefined &&
-        (metadata.draftText === text ||
-          metadata.draftText === currentComposerText));
+      !retryTurn &&
+      (submittedText === text ||
+        submittedText === currentComposerText ||
+        (metadata?.draftText !== undefined &&
+          (metadata.draftText === text ||
+            metadata.draftText === currentComposerText)));
     const draftInlineTagPlacements = [
       ...(composerRef.current?.getInlineTagPlacements?.() ?? []),
     ];
@@ -2541,18 +2538,20 @@ function ManagedSessionsContent({
             !!userMessages.snapshot?.messages.length ||
             !!userMessages.snapshot?.paused),
         text: submittedText,
-        draftText: currentComposerText,
-        draftQuotes,
-        draftDirectFileCount,
-        ...(metadata?.draftTags?.length
-          ? { draftTags: [...metadata.draftTags] }
-          : {}),
-        ...(draftInlineTags.length > 0
-          ? { draftInlineTags: [...draftInlineTags] }
-          : {}),
-        ...(draftInlineTagPlacements.length > 0
-          ? { draftInlineTagPlacements }
-          : {}),
+        ...pendingDraftSnapshot(
+          retryTurn,
+          submittedText,
+          {
+            draftText: currentComposerText,
+            draftQuotes,
+            draftDirectFileCount,
+            ...(draftInlineTags.length > 0 ? { draftInlineTags } : {}),
+            ...(draftInlineTagPlacements.length > 0
+              ? { draftInlineTagPlacements }
+              : {}),
+          },
+          metadata?.draftTags,
+        ),
         sessionId,
         workspaceId: summary?.workspace?.workspaceId,
         ...(input.some(
@@ -2677,14 +2676,19 @@ function ManagedSessionsContent({
       if (attempt.queued) void userMessages.refresh();
       pendingRef.current = undefined;
       setPending(undefined);
+      failedRetryTurnRef.current = undefined;
       await persistPending(pendingKey, undefined);
       if (abort.signal.aborted) return;
       setListRevision((current) => current + 1);
       const clearDraft = submittedFromComposer && isDraftUnchanged();
       composerCommit.current?.();
       composerCommit.current = undefined;
+      const submittedDrafts = [
+        attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body,
+        attempt.text,
+      ];
       if (clearDraft)
-        for (const draft of [attempt.draftText, attempt.text]) {
+        for (const draft of submittedDrafts) {
           if (draft !== undefined) clearComposerDraftIfMatches(draftKey, draft);
         }
       const editor = composerRef.current;
@@ -2692,9 +2696,10 @@ function ManagedSessionsContent({
         clearDraft &&
         selection.current === attempt.sessionId &&
         editor &&
-        [attempt.draftText, attempt.text].includes(editor.getText())
+        submittedDrafts.includes(editor.getText())
       ) {
         editor.clear();
+        editor.clearAttachments?.();
         setText('');
       }
       if (selection.current === selectedAtSubmit) {
@@ -2978,6 +2983,7 @@ function ManagedSessionsContent({
     if (abort?.signal.aborted) return false;
     pendingRef.current = undefined;
     setPending(undefined);
+    failedRetryTurnRef.current = undefined;
     setOptimisticMessage(undefined);
     restorePendingDraft(current);
     composerCommit.current = undefined;
@@ -3356,6 +3362,12 @@ function ManagedSessionsContent({
         !summary?.workspace ||
         summary.capabilities.workspaceTurns) &&
       (!provider.workspaceBinding || (sessionId && summary)),
+  );
+  const restorePendingDraft = useRestorePendingDraft(
+    pendingHere,
+    !restoreBusy && !pendingRestoreFailed && composerVisible,
+    composerRef,
+    setText,
   );
   const runUserShellCommandRef = useRef(runUserShellCommand);
   runUserShellCommandRef.current = runUserShellCommand;
@@ -4271,6 +4283,7 @@ function ManagedSessionsContent({
                     {fileReferences.error && (
                       <p role="alert">{fileReferences.error}</p>
                     )}
+                    <ManagedComposerStatus notice={composerStatus.notice} />
                   </>
                 }
                 commands={[
@@ -4362,11 +4375,7 @@ function ManagedSessionsContent({
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,
                   onShellModeChange: setComposerShellMode,
-                  composerInput:
-                    pending && pending.sessionId === sessionId
-                      ? { text: pending.text }
-                      : undefined,
-                  composerInputVersion: 0,
+                  onImageIngestionNotice: composerStatus.notify,
                   onInputTextChange: setText,
                   onAttachmentsChange: setHasComposerAttachments,
                   btwEnabled: sideQueries.available('btw'),

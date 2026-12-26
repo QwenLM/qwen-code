@@ -113,6 +113,7 @@ export interface BuildSubmittedPromptOptions {
   normalizedInlineTags: readonly InlineTagPlacement[];
   isShellMode: boolean;
   forceSlash: boolean;
+  slashCommandNames?: ReadonlySet<string>;
   activeReplyQuotes: readonly ReplyQuote[];
   restoredInputAnnotations: readonly DaemonInputAnnotation[];
   buildBasePrompt: (
@@ -128,6 +129,8 @@ export type BuildSubmittedPromptResult =
       exceeded: false;
       promptText: string;
       inputAnnotations: DaemonInputAnnotation[];
+      draftInputAnnotations: DaemonInputAnnotation[];
+      draftReplyQuotes: readonly ReplyQuote[];
       quotesExpanded: boolean;
     };
 
@@ -137,6 +140,7 @@ export function buildSubmittedPromptAndAnnotations({
   normalizedInlineTags,
   isShellMode,
   forceSlash,
+  slashCommandNames,
   activeReplyQuotes,
   restoredInputAnnotations,
   buildBasePrompt,
@@ -145,8 +149,12 @@ export function buildSubmittedPromptAndAnnotations({
   const basePrompt = buildBasePrompt(text, tags);
   const basePromptText =
     isShellMode && basePrompt ? `!${basePrompt}` : basePrompt;
+  const slashCommandName = !isShellMode
+    ? SLASH_COMMAND_PATTERN.exec(basePromptText.trimStart())?.[1]
+    : undefined;
   const isSlashCommand =
-    !isShellMode && SLASH_COMMAND_PATTERN.test(basePromptText.trimStart());
+    slashCommandName !== undefined &&
+    (slashCommandNames?.has(slashCommandName.toLowerCase()) ?? false);
   const usesQuotes = activeReplyQuotes.length > 0 && !isSlashCommand;
   const promptText = usesQuotes
     ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
@@ -179,19 +187,31 @@ export function buildSubmittedPromptAndAnnotations({
   );
   for (const annotation of restoredInputAnnotations) {
     if (forceSlash) break;
+    const adjusted = {
+      ...annotation,
+      start: annotation.start + basePromptPrefixLength,
+      end: annotation.end + basePromptPrefixLength,
+    };
     if (
       annotation.start < 0 ||
-      annotation.end > basePromptText.length ||
-      basePromptText.slice(annotation.start, annotation.end) !== annotation.text
+      adjusted.end > basePromptText.length ||
+      basePromptText.slice(adjusted.start, adjusted.end) !== annotation.text
     ) {
       continue;
     }
-    const key = `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`;
+    const key = `${adjusted.start}:${adjusted.end}:${adjusted.text}:${adjusted.reference.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    baseAnnotations.push(annotation);
+    baseAnnotations.push(adjusted);
   }
 
+  const draftInputAnnotations = baseAnnotations
+    .filter((annotation) => annotation.start >= basePromptPrefixLength)
+    .map((annotation) => ({
+      ...annotation,
+      start: annotation.start - basePromptPrefixLength,
+      end: annotation.end - basePromptPrefixLength,
+    }));
   const inputAnnotations =
     quotePrefixLength > 0
       ? baseAnnotations.map((annotation) => ({
@@ -206,6 +226,8 @@ export function buildSubmittedPromptAndAnnotations({
     exceeded: false,
     promptText,
     inputAnnotations,
+    draftInputAnnotations,
+    draftReplyQuotes: activeReplyQuotes,
     quotesExpanded: usesQuotes,
   };
 }
@@ -405,6 +427,29 @@ export function useComposerReplyQuotes({
     [restoreReplyQuotes],
   );
 
+  const canAcceptInputQuotes = useCallback(
+    (text: string, clearExisting: boolean): boolean => {
+      if (!text.startsWith('> [')) return true;
+      const parsed = parseReplyQuotesFromMessage(text);
+      if (parsed.quotes.length === 0) return true;
+      const next = clearExisting ? [] : [...replyQuotesRef.current];
+      for (const quote of parsed.quotes) {
+        if (!next.some((existing) => isSameReplyQuote(existing, quote))) {
+          next.push(quote);
+        }
+      }
+      if (next.length <= MAX_REPLY_QUOTES_PER_MESSAGE) return true;
+      emitNoticeRef.current(
+        'warning',
+        tRef.current('replyQuote.limitReached', {
+          max: MAX_REPLY_QUOTES_PER_MESSAGE,
+        }),
+      );
+      return false;
+    },
+    [],
+  );
+
   const restoredPromptQuoteOffsetRef = useRef(0);
   const prepareRestore = useCallback(
     (text: string, allowQuotes: boolean): string => {
@@ -484,6 +529,7 @@ export function useComposerReplyQuotes({
       normalizedInlineTags: readonly InlineTagPlacement[],
       isShellMode: boolean,
       forceSlash: boolean,
+      slashCommandNames: ReadonlySet<string>,
       useDraftQuotes: boolean,
       restoredInputAnnotations: readonly DaemonInputAnnotation[],
       buildBasePrompt: (
@@ -497,6 +543,7 @@ export function useComposerReplyQuotes({
         normalizedInlineTags,
         isShellMode,
         forceSlash,
+        slashCommandNames,
         activeReplyQuotes:
           useDraftQuotes && !isShellMode && !forceSlash
             ? replyQuotesRef.current
@@ -540,11 +587,13 @@ export function useComposerReplyQuotes({
       decodeHistory,
       encodeHistory,
       decodeInput,
+      canAcceptInputQuotes,
       publicApi: { replyQuotes, addReplyQuote, removeReplyQuote },
     }),
     [
       addReplyQuote,
       buildSubmission,
+      canAcceptInputQuotes,
       clearReplyQuotes,
       consumeRestoredAnnotations,
       decodeInput,

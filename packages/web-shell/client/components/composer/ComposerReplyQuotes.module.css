@@ -46,10 +46,14 @@
   border-radius: 5px 0 0 5px;
 }
 
-.replyQuoteChipMain:hover,
+.replyQuoteChipMain:hover {
+  background: var(--accent, rgba(128, 128, 128, 0.14));
+}
+
 .replyQuoteChipMain:focus-visible {
   background: var(--accent, rgba(128, 128, 128, 0.14));
-  outline: none;
+  outline: 2px solid var(--chat-editor-accent-color, var(--ring, currentColor));
+  outline-offset: -2px;
 }
 
 .replyQuoteIcon {
@@ -82,9 +86,14 @@
   border-radius: 0 5px 5px 0;
 }
 
-.replyQuoteRemove:hover,
+.replyQuoteRemove:hover {
+  color: var(--chat-editor-text-primary, inherit);
+  background: var(--accent, rgba(128, 128, 128, 0.14));
+}
+
 .replyQuoteRemove:focus-visible {
   color: var(--chat-editor-text-primary, inherit);
   background: var(--accent, rgba(128, 128, 128, 0.14));
-  outline: none;
+  outline: 2px solid var(--chat-editor-accent-color, var(--ring, currentColor));
+  outline-offset: -2px;
 }

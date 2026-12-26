@@ -1,6 +1,9 @@
 import type { WebShellComposerTag } from '../../customization';
 import type { InlineTagPlacement } from '../../utils/composerTag';
-import type { ReplyQuote } from '../../utils/reply-quote';
+import {
+  parseReplyQuotesFromMessage,
+  type ReplyQuote,
+} from '../../utils/reply-quote';
 import type { ManagedInputBlock } from './managed-agent-provider';
 import { isManagedInput } from './managed-input';
 
@@ -22,6 +25,51 @@ export interface PendingPrompt {
 }
 
 export type PendingElsewhereAction = 'retry' | 'discard';
+
+export interface PendingDraftSnapshotSource {
+  draftText?: string;
+  draftQuotes: readonly ReplyQuote[];
+  draftTags?: readonly WebShellComposerTag[];
+  draftInlineTags?: readonly WebShellComposerTag[];
+  draftInlineTagPlacements?: readonly InlineTagPlacement[];
+  draftDirectFileCount: number;
+}
+
+export function pendingDraftSnapshot(
+  retrySource: boolean,
+  submittedText: string,
+  current: PendingDraftSnapshotSource,
+  metadataTags?: readonly WebShellComposerTag[],
+): Pick<
+  PendingPrompt,
+  | 'draftText'
+  | 'draftQuotes'
+  | 'draftTags'
+  | 'draftInlineTags'
+  | 'draftInlineTagPlacements'
+  | 'draftDirectFileCount'
+> {
+  if (retrySource) {
+    const parsed = parseReplyQuotesFromMessage(submittedText);
+    return {
+      draftText: parsed.body,
+      draftQuotes: [...parsed.quotes],
+      draftDirectFileCount: 0,
+    };
+  }
+  return {
+    draftText: current.draftText,
+    draftQuotes: [...current.draftQuotes],
+    draftDirectFileCount: current.draftDirectFileCount,
+    ...(metadataTags?.length ? { draftTags: [...metadataTags] } : {}),
+    ...(current.draftInlineTags?.length
+      ? { draftInlineTags: [...current.draftInlineTags] }
+      : {}),
+    ...(current.draftInlineTagPlacements?.length
+      ? { draftInlineTagPlacements: current.draftInlineTagPlacements }
+      : {}),
+  };
+}
 
 export function readPending(
   key: string,

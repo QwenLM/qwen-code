@@ -6,7 +6,6 @@
  */
 
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
@@ -16,6 +15,7 @@ import {
 } from '../../utils/reply-quote';
 import { titleFromPrompt } from '../../utils/sessionTitleFromPrompt';
 import { replyQuote } from '../../test/replyQuoteHelper';
+import { cleanupReact, mountReact } from '../../test/reactHarness';
 import { MessageItem } from '../MessageItem';
 import { SystemMessage } from './SystemMessage';
 import { UserMessage } from './UserMessage';
@@ -23,26 +23,13 @@ import { UserMessage } from './UserMessage';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe('UserMessage reply quote chips', () => {
-  let root: Root | null = null;
-  let container: HTMLDivElement | null = null;
-
   afterEach(() => {
-    if (root) {
-      act(() => root!.unmount());
-      root = null;
-    }
-    container?.remove();
-    container = null;
+    cleanupReact();
     vi.restoreAllMocks();
   });
 
-  function mount(node: React.ReactElement) {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => root!.render(<I18nProvider language="en">{node}</I18nProvider>));
-    return container;
-  }
+  const mount = (node: React.ReactElement) =>
+    mountReact(<I18nProvider language="en">{node}</I18nProvider>);
 
   function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
     act(() => {
@@ -221,14 +208,7 @@ describe('UserMessage reply quote chips', () => {
     expect(titleFromPrompt(content)).toBe('Follow up title');
 
     const el = mount(
-      <MessageItem
-        message={{
-          id: 'u-1',
-          role: 'user',
-          content,
-          timestamp: Date.now(),
-        }}
-      />,
+      <MessageItem message={{ id: 'u-1', role: 'user', content }} />,
     );
 
     const copyBtn = el.querySelector<HTMLButtonElement>('button[title="Copy"]');

@@ -23156,6 +23156,8 @@ export function App({
           text: promptText,
           draftText: metadata?.draftText,
           draftTags: metadata?.draftTags,
+          draftReplyQuotes: metadata?.draftReplyQuotes,
+          draftInputAnnotations: metadata?.draftInputAnnotations,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
@@ -30946,6 +30948,7 @@ export function App({
                       <ChatSurface
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
+                        transcriptRef={messageListRef}
                         className={styles.chatSurface}
                         onError={handleSurfaceError}
                         decisionClassName={styles.approvalOverlay}

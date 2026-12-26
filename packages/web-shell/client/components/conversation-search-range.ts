@@ -3,7 +3,7 @@ import type { ConversationSearchMatch } from '../daemon/session/turn-navigation-
 const highlightName = 'qwen-conversation-search';
 
 export const CONVERSATION_VISIBLE_TEXT_SKIP_SELECTOR =
-  '[hidden], [aria-hidden="true"], [data-selection-copy-ignore], button:not([data-selection-copy-include])';
+  '[data-selection-copy-ignore], [hidden], .markdown-chart-data-notice, [data-footnote-backref], [data-markdown-chart-loading], .markdown-chart-error, [aria-hidden="true"]:not(.katex-html), .katex-mathml, button:not([data-selection-copy-include]), select, input, textarea, svg, style, script';
 
 export interface VisibleTextNodeEntry {
   node: Text;

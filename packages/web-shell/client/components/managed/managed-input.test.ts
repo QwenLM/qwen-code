@@ -6,10 +6,12 @@ import {
   restoreManagedDraftQuotes,
   restoreManagedDraftTags,
   restoreManagedDraftText,
+  restoreManagedPendingDraft,
 } from './managed-input';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { expandPromptWithReplyQuotes } from '../../utils/reply-quote';
 import { replyQuote } from '../../test/replyQuoteHelper';
+import { pendingDraftSnapshot } from './managed-pending-prompt';
 
 function createEditor(overrides: Partial<EditorHandle> = {}): EditorHandle {
   return {
@@ -362,5 +364,81 @@ describe('Managed composer input snapshots', () => {
         [{ name: 'a.txt', media_type: 'text/plain', text: 'x'.repeat(1000) }],
       ),
     ).rejects.toThrow('8 MiB');
+  });
+
+  it('snapshots a retried failed turn as its own draft source', () => {
+    const quote = replyQuote('q-retry', 'Retry excerpt');
+    const draft = replyQuote('q-draft', 'Draft excerpt');
+    const snapshot = pendingDraftSnapshot(
+      true,
+      expandPromptWithReplyQuotes([quote], 'Earlier prompt'),
+      {
+        draftText: 'draft',
+        draftQuotes: [draft],
+        draftDirectFileCount: 2,
+        draftTags: [
+          {
+            id: 'file:@draft.txt',
+            kind: 'file',
+            value: 'draft.txt',
+            serialized: '@draft.txt',
+          },
+        ],
+      },
+    );
+    expect(snapshot).toEqual({
+      draftText: 'Earlier prompt',
+      draftQuotes: [quote],
+      draftDirectFileCount: 0,
+    });
+  });
+
+  it('restores pending prompt snapshots exactly', () => {
+    const editor = createEditor({
+      replaceReplyQuotes: vi.fn(),
+      getTags: vi.fn(() => [
+        {
+          id: 'file:@stale.txt',
+          kind: 'file',
+          value: 'stale.txt',
+          serialized: '@stale.txt',
+        },
+      ]),
+      addTags: vi.fn(),
+      clearAttachments: vi.fn(),
+      getInlineTagPlacements: vi.fn(() => []),
+      restoreInlineTagPlacements: vi.fn(),
+    });
+    const quote = replyQuote('q-pending', 'Pending quote');
+    const tag = {
+      id: 'file:@notes.md',
+      kind: 'file',
+      value: 'notes.md',
+      serialized: '@notes.md',
+    } as const;
+    const placement = { start: 8, end: 17, tag };
+    const body = 'Explain @notes.md';
+    const draft = restoreManagedPendingDraft(editor, {
+      idempotencyKey: 'p',
+      text: expandPromptWithReplyQuotes([quote], body),
+      draftText: body,
+      draftQuotes: [quote],
+      draftTags: [tag],
+      draftInlineTags: [tag],
+      draftInlineTagPlacements: [placement],
+      draftDirectFileCount: 0,
+      input: [{ type: 'input_image', mime_type: 'image/png', data: 'cG5n' }],
+    });
+    expect(draft).toBe(body);
+    expect(editor.clear).toHaveBeenCalledWith({ text: true, tags: false });
+    expect(editor.clearAttachments).toHaveBeenCalled();
+    expect(editor.removeTag).toHaveBeenCalledWith('file:@stale.txt');
+    expect(editor.setText).toHaveBeenCalledWith(body);
+    expect(editor.replaceReplyQuotes).toHaveBeenCalledWith([quote]);
+    expect(editor.addTags).toHaveBeenCalledWith([tag]);
+    expect(editor.restoreInlineTagPlacements).toHaveBeenCalledWith([placement]);
+    expect(editor.restoreImages).toHaveBeenCalledWith([
+      { data: 'cG5n', media_type: 'image/png' },
+    ]);
   });
 });

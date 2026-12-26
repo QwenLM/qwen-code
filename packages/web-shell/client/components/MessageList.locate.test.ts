@@ -298,6 +298,35 @@ describe('split assistant segments sharing one persisted record', () => {
       }),
     ).toBe(true);
   });
+
+  it('does not fall back to index 0 or flash both same-record rows', () => {
+    const row = (id: string, key: string): DisplayItem => ({
+      type: 'message',
+      key,
+      message: makeAssistantMessage(id, ['rec-two']),
+    });
+    const items = [
+      row('history-page-2:assistant-4', 'msg-thought'),
+      row('history-page-2:assistant-5', 'msg-answer'),
+    ];
+    const target = {
+      messageId: 'history-page-1:assistant-5',
+      records: ['rec-two'],
+    };
+    const indexOf = (list: DisplayItem[], id: string) =>
+      findDisplayItemIndex(list, id, undefined, target.records);
+    expect(indexOf(items, target.messageId)).toBe(1);
+    expect(indexOf(items, 'history-page-1:assistant-9')).toBe(-1);
+    expect(displayItemMatchesLocateTarget(items[0]!, target, items)).toBe(
+      false,
+    );
+    expect(displayItemMatchesLocateTarget(items[1]!, target, items)).toBe(true);
+    const single = [items[0]!];
+    expect(indexOf(single, 'history-page-1:assistant-9')).toBe(0);
+    expect(displayItemMatchesLocateTarget(single[0]!, target, single)).toBe(
+      true,
+    );
+  });
 });
 
 describe('nested call identity inside parallel agents', () => {

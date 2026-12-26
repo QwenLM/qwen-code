@@ -290,6 +290,15 @@ export function ChatSurface({
     },
     [composerRef],
   );
+  useLayoutEffect(() => {
+    if (
+      transcriptContent !== undefined &&
+      transcriptRef &&
+      typeof transcriptRef === 'object'
+    ) {
+      internalTranscriptRef.current = transcriptRef.current;
+    }
+  });
   const composerNoticeRef = useRef(composerProps?.onImageIngestionNotice);
   composerNoticeRef.current = composerProps?.onImageIngestionNotice;
   const onErrorRef = useRef(onError);
