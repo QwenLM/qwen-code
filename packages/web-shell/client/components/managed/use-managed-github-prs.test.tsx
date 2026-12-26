@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
+import { ManagedSessionActions } from './ManagedSessionActions';
+import { I18nProvider } from '../../i18n';
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
+import { useManagedGitHubPrs } from './use-managed-github-prs';
+
+const session = (sessionId: string): ManagedAgentSessionSummary =>
+  ({
+    sessionId,
+    title: sessionId,
+    workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+    phase: 'completed',
+    createdAt: 1,
+    admittedAt: 1,
+    updatedAt: 1,
+    runtimeReady: true,
+    runtimeState: 'ready',
+    capabilities: { canSend: true, canCancel: false },
+  }) as ManagedAgentSessionSummary;
+
+function makeProvider(
+  githubPrs: NonNullable<ManagedAgentProvider['githubPrs']>,
+): ManagedAgentProvider {
+  return {
+    storageKey: 'storage',
+    githubPrs,
+  } as unknown as ManagedAgentProvider;
+}
+
+function makeGitHubPrs(
+  overrides: Partial<NonNullable<ManagedAgentProvider['githubPrs']>> = {},
+): NonNullable<ManagedAgentProvider['githubPrs']> {
+  return {
+    bindSessionPr: vi.fn(),
+    unbindSessionPr: vi.fn(),
+    refreshSessionPrs: vi.fn(),
+    listWorkspacePrs: vi.fn(),
+    listWorkspacePrFiles: vi.fn(),
+    getCredentialStatus: vi.fn(),
+    setCredential: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('useManagedGitHubPrs', () => {
+  it('returns keyboard focus to the menu that opened Bind PR', async () => {
+    const provider = makeProvider(makeGitHubPrs());
+    const sessions = [session('alpha'), session('beta')];
+    function Host() {
+      const controller = useManagedGitHubPrs({
+        provider,
+        interactive: true,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions: vi.fn(),
+        setListRevision: vi.fn(),
+        applyOpenSessionPrs: vi.fn(),
+      });
+      return (
+        <>
+          {sessions.map((s) => (
+            <ManagedSessionActions
+              key={s.sessionId}
+              session={s}
+              lifecycle={false}
+              onConfirm={vi.fn()}
+              onAction={vi.fn()}
+              {...controller.sessionActions(s)}
+            />
+          ))}
+          <ManagedGitHubPrsDialogs
+            controller={controller}
+            sessions={sessions}
+          />
+        </>
+      );
+    }
+    const view = render(
+      <I18nProvider language="en">
+        <Host />
+      </I18nProvider>,
+    );
+    const trigger = screen.getByRole('button', {
+      name: 'Session actions: alpha',
+    });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const item = await screen.findByRole('menuitem', { name: 'Bind PR' });
+    item.focus();
+    fireEvent.keyDown(item, { key: 'Enter' });
+    const input = await screen.findByRole('textbox');
+    await waitFor(() => expect(document.activeElement === input).toBe(true));
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement === trigger).toBe(true);
+    view.unmount();
+  });
+
+  it('ignores late bind outcomes after close or switching sessions', async () => {
+    let resolveFirst!: (value: { sessionId: string; prs: [] }) => void;
+    let rejectThird!: (error: Error) => void;
+    const bindSessionPr = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectThird = reject;
+        }),
+      );
+    const applyOpenSessionPrs = vi.fn();
+    const provider = makeProvider(makeGitHubPrs({ bindSessionPr }));
+    const { result } = renderHook(() =>
+      useManagedGitHubPrs({
+        provider,
+        interactive: true,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions: vi.fn(),
+        setListRevision: vi.fn(),
+        applyOpenSessionPrs,
+      }),
+    );
+
+    const alpha = session('sess-a');
+    act(() => {
+      result.current.sessionActions(alpha).onBindPr?.();
+    });
+    let first!: Promise<void>;
+    act(() => {
+      first = result.current.bind({ ref: '42' });
+    });
+    act(() => {
+      result.current.closeBind();
+    });
+    await act(async () => {
+      resolveFirst({ sessionId: 'sess-a', prs: [] });
+      await first;
+    });
+    expect(applyOpenSessionPrs).toHaveBeenCalledWith('sess-a', []);
+    expect(result.current.bindPrTarget).toBeUndefined();
+    expect(result.current.bindPrBusy).toBe(false);
+    expect(result.current.bindPrError).toBeUndefined();
+
+    act(() => {
+      result.current.sessionActions(alpha).onBindPr?.();
+    });
+    let third!: Promise<void>;
+    act(() => {
+      third = result.current.bind({ ref: '43' });
+    });
+    const beta = session('sess-b');
+    act(() => {
+      result.current.sessionActions(beta).onBindPr?.();
+    });
+    await act(async () => {
+      rejectThird(new Error('stale failure'));
+      await third;
+    });
+    expect(result.current.bindPrTarget?.sessionId).toBe('sess-b');
+    expect(result.current.bindPrError).toBeUndefined();
+    expect(result.current.bindPrBusy).toBe(false);
+  });
+
+  it('ignores stale unbind failures after the dialog closes', async () => {
+    let rejectUnbind!: (error: Error) => void;
+    const unbindSessionPr = vi.fn().mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectUnbind = reject;
+      }),
+    );
+    const provider = makeProvider(makeGitHubPrs({ unbindSessionPr }));
+    const { result } = renderHook(() =>
+      useManagedGitHubPrs({
+        provider,
+        interactive: true,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions: vi.fn(),
+        setListRevision: vi.fn(),
+      }),
+    );
+    act(() => {
+      result.current.sessionActions(session('sess-a')).onBindPr?.();
+    });
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.unbind({ number: 42, url: 'https://x/pull/42' });
+    });
+    act(() => {
+      result.current.closeBind();
+    });
+    await act(async () => {
+      rejectUnbind(new Error('stale unbind failure'));
+      await pending;
+    });
+    expect(result.current.bindPrError).toBeUndefined();
+    expect(result.current.unbindingPrNumber).toBeNull();
+  });
+});

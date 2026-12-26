@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { resolveInboxAgentLearningSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { InboxAgentWork, InboxRunnerOptions } from './agent-runner.js';
@@ -23,10 +24,12 @@ import {
   type InboxPrSnapshot,
 } from './case-result.js';
 import type { InboxCase, InboxCaseStore } from './case-store.js';
+import type { InboxCaseOutcomeCapture } from './daemon-agent-learning.js';
 import type {
   InboxAgentExecutor,
   InboxArchiveAdmissionPhase,
 } from './executor.js';
+import type { InboxExperienceEntry } from './experience-store.js';
 import { renderPlaybookPrompt } from './plan.js';
 import { matchInboxPolicies } from './policy.js';
 import { isRestrictedNotDeliveredError } from './restricted-delivery.js';
@@ -133,6 +136,11 @@ export interface InboxExecutionDeps
       sessionId: string,
     ): string;
   };
+  readPreferences?: InboxCasePlanInput['readPreferences'];
+  readActiveExperience?: (
+    workspaceId: string,
+  ) => readonly InboxExperienceEntry[];
+  onCaseOutcome?: (event: InboxCaseOutcomeCapture) => void;
 }
 
 function prompt(
@@ -255,6 +263,13 @@ async function readWorkspaceCheckout(rt: WorkspaceRuntime) {
 export function createInboxCaseExecution(deps: InboxExecutionDeps) {
   const { store, service, executor, registry, restricted } = deps;
   const lifecycle = { registry, collectPrWatches: deps.collectPrWatches };
+  function emitOutcome(event: InboxCaseOutcomeCapture) {
+    try {
+      deps.onCaseOutcome?.(event);
+    } catch {
+      // Outcome capture failures must never interrupt execution or reconciliation.
+    }
+  }
   function runtime(id: string) {
     const rt = registry.getByWorkspaceId(id);
     return rt?.trusted === true &&
@@ -458,6 +473,16 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               eligible.push({ action: 'dispatch_playbook', playbookId });
           }
       }
+      const learningEnabled =
+        resolveInboxAgentLearningSettings(settings).enabled;
+      let experienceEntries: readonly InboxExperienceEntry[] | undefined;
+      if (learningEnabled && deps.readActiveExperience) {
+        try {
+          experienceEntries = deps.readActiveExperience(c.workspaceId);
+        } catch {
+          experienceEntries = undefined;
+        }
+      }
       const decision = await planInboxCase({
         settings,
         settingsRevision: revision,
@@ -468,6 +493,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         archiveReview: !!journal.verified,
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
+        learningEnabled,
+        readPreferences: result.actionable ? deps.readPreferences : undefined,
+        experienceEntries,
         target:
           'sessionId' in selected
             ? {
@@ -631,9 +659,27 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       d.id,
       async (archiveSession) => {
         try {
-          const { request, result, archive, allowed } = guard();
+          const {
+            request,
+            result,
+            archive,
+            allowed,
+            snapshot,
+            policy,
+            journal,
+          } = guard();
           if (action === 'complete_case') {
-            store.finish(id, c.revision, 'completed');
+            const finished = store.finish(id, c.revision, 'completed');
+            emitOutcome({
+              inboxCase: finished,
+              outcome: 'completed',
+              eventKind: snapshot.facts[0]?.event.kind,
+              prSignals: result.evidence.signals,
+              proposedAction: d.action,
+              proposedMode: journal.proposedMode ?? policy.mode,
+              policyIds: finished.policyIds,
+              decisionId: d.id,
+            });
             return;
           }
           if (action === 'archive_session' && archive && target) {
@@ -890,12 +936,21 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           sessionId: target,
         });
       if (c.state === 'running') c = store.verify(id, c.revision);
-      if (c.state === 'verifying')
-        c = store.finish(
-          id,
-          c.revision,
-          journal.review ? 'awaiting_user' : 'completed',
-        );
+      if (c.state === 'verifying') {
+        const outcome = journal.review ? 'awaiting_user' : 'completed';
+        c = store.finish(id, c.revision, outcome);
+        if (outcome === 'completed' && audit?.status !== 'undone') {
+          emitOutcome({
+            inboxCase: c,
+            outcome,
+            prSignals: journal.evidence?.signals,
+            proposedAction: intent.action,
+            proposedMode: journal.proposedMode,
+            policyIds: c.policyIds,
+            decisionId: intent.decisionId,
+          });
+        }
+      }
       if (
         audit?.status === 'undone' &&
         !journal.feedback.some(
@@ -1134,12 +1189,24 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         const summary = rt
           ? readVerifiedReadOnlyDiagnosisSummary(rt, readOnlyProof)
           : READONLY_DIAGNOSIS_FALLBACK_SUMMARY;
-        store.recordReadOnlyDiagnosis(
+        const updated = store.recordReadOnlyDiagnosis(
           id,
           c.revision,
           readOnlyHead ?? intent.head ?? snapshot.head,
           summary,
         );
+        emitOutcome({
+          inboxCase: updated,
+          outcome: 'readonly_diagnosis_ready',
+          eventKind: snapshot.facts[0]?.event.kind,
+          prSignals: intent.signals ?? result.evidence.signals,
+          proposedAction: intent.action,
+          proposedPlaybook: intent.playbookId,
+          proposedMode: journal.proposedMode,
+          policyIds: intent.policyIds ?? c.policyIds,
+          summary: intent.title ?? c.title,
+          decisionId: intent.decisionId,
+        });
         return;
       }
       if (
@@ -1169,7 +1236,20 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         settings.session.archiveDelayMinutes * 60000
       )
         store.replan(id, c.revision);
-    } else store.finish(id, c.revision, 'completed');
+    } else {
+      const finished = store.finish(id, c.revision, 'completed');
+      emitOutcome({
+        inboxCase: finished,
+        outcome: 'completed',
+        eventKind: snapshot.facts[0]?.event.kind,
+        prSignals: result.evidence.signals,
+        proposedAction: intent.action,
+        proposedPlaybook: intent.playbookId,
+        proposedMode: journal.proposedMode,
+        policyIds: finished.policyIds,
+        decisionId: intent.decisionId,
+      });
+    }
   }
   return {
     work,

@@ -1493,7 +1493,7 @@ describe('tool name carried only by the lifecycle metadata', () => {
     expect(completed.blocks[0]).toMatchObject({
       kind: 'tool',
       toolName: 'read_file',
-      title: 'read_file',
+      title: 'Tool',
       status: 'completed',
     });
   });
@@ -1533,8 +1533,12 @@ describe('tool name carried only by the lifecycle metadata', () => {
     const parked = Object.keys(state.pendingToolNameByCallId);
     expect(parked).toHaveLength(256);
     // Oldest first: `call-0` is evicted, the newest entry survives.
-    expect(state.pendingToolNameByCallId['call-0']).toBeUndefined();
-    expect(state.pendingToolNameByCallId['call-256']).toBe('read_file');
+    expect(
+      state.pendingToolNameByCallId[JSON.stringify([null, 'call-0'])],
+    ).toBeUndefined();
+    expect(
+      state.pendingToolNameByCallId[JSON.stringify([null, 'call-256'])],
+    ).toBe('read_file');
     // Parking a name must never create a card on its own.
     expect(state.blocks).toHaveLength(0);
   });

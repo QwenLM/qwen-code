@@ -258,4 +258,24 @@ describe('RewindDialog keyboard', () => {
     expect(document.activeElement).toBe(listbox);
     panel.remove();
   });
+
+  it('strips reply quote protocol headers from the rewind prompt preview', async () => {
+    const quotedBlocks = [
+      {
+        id: 'user-quoted',
+        kind: 'user',
+        promptId: 'daemon-A',
+        text: '> [Quoted reply](qwen-quote://v1/assistant-1)\n> Old reply excerpt\n\nFollow up question',
+      },
+    ] as unknown as DaemonTranscriptBlock[];
+    await mount(
+      vi.fn().mockResolvedValue(undefined),
+      [snapshots[0]!],
+      quotedBlocks,
+    );
+    const label = container!.textContent ?? '';
+    expect(label).toContain('Follow up question');
+    expect(label).not.toContain('qwen-quote://');
+    expect(label).not.toContain('[Quoted reply]');
+  });
 });

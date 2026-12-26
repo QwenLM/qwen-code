@@ -7,10 +7,9 @@
 import type * as fs from 'node:fs';
 import type { BridgePromptRequest } from '@qwen-code/acp-bridge/bridgeTypes';
 import { promises as fsp } from 'node:fs';
-import { once } from 'node:events';
 import { execFile } from 'node:child_process';
-import { Agent, createServer, type Server } from 'node:http';
-import { connect, type Socket } from 'node:net';
+import { createServer } from 'node:http';
+import { listenOnLoopback, requestOnLoopback } from './loopback-request.js';
 import * as os from 'node:os';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 import * as path from 'node:path';
@@ -325,40 +324,15 @@ const nonTrustedEmbedOpts: ServeOptions = {
   hostname: '0.0.0.0',
 };
 
-// Supertest connects to 127.0.0.1 even when its default listener binds `::`.
-// On macOS a different IPv4 listener can own the same port and answer instead.
 const createdApps = new Map<
   express.Application,
-  { server: Server; agent: Agent } | undefined
+  ReturnType<typeof listenOnLoopback> | undefined
 >();
 
 function listenForRequests(app: express.Application) {
   const server = createServer(app);
   getServeAppLifecycle(app).bindServer(server);
-  const listening = once(server, 'listening');
-  // A bind failure before the first request must not surface as an
-  // unattributed unhandled rejection; createConnection still handles it.
-  void listening.catch(() => undefined);
-  server.listen(0, '127.0.0.1');
-  server.unref();
-  // An explicit host binds asynchronously. Preserve Supertest's synchronous
-  // request builder while delaying the first connection until its port exists.
-  const agent = Object.assign(new Agent(), {
-    createConnection(
-      _options: unknown,
-      done: (error: Error | null, socket?: Socket) => void,
-    ) {
-      void listening.then(() => {
-        const address = server.address();
-        if (!address || typeof address === 'string') {
-          done(new Error('Fixture listener closed before the request'));
-          return;
-        }
-        done(null, connect(address.port, address.address));
-      }, done);
-    },
-  });
-  const fixture = { server, agent };
+  const fixture = listenOnLoopback(server);
   createdApps.set(app, fixture);
   return fixture;
 }
@@ -366,11 +340,7 @@ function listenForRequests(app: express.Application) {
 function request(target: Parameters<typeof supertest>[0]) {
   const app = target as express.Application;
   if (!createdApps.has(app)) return supertest(target);
-  const { server, agent } = createdApps.get(app) ?? listenForRequests(app);
-  if (server.listening) return supertest(server);
-  return supertest
-    .agent('http://127.0.0.1')
-    .use((req: supertest.Test) => req.agent(agent));
+  return requestOnLoopback(createdApps.get(app) ?? listenForRequests(app));
 }
 
 function createServeApp(...args: Parameters<typeof createServeAppImpl>) {
@@ -818,12 +788,14 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
   'session_move_v1',
+  'session_move_worktree_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
   'session_search_stream',
   'session_automatic_memory_opt_out',
   'session_external_records',
+  'scheduled_task_webhooks',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -913,6 +885,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_discussion_actions' &&
       f !== 'workspace_github_pr_file_diff' &&
       f !== 'workspace_github_pr_viewed_files' &&
+      f !== 'workspace_github_pr_review_guide' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -975,12 +948,14 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
       f !== 'session_move_v1' &&
+      f !== 'session_move_worktree_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
       f !== 'session_search_stream' &&
       f !== 'session_automatic_memory_opt_out' &&
-      f !== 'session_external_records',
+      f !== 'session_external_records' &&
+      f !== 'scheduled_task_webhooks',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1002,6 +977,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_discussion_actions',
   'workspace_github_pr_file_diff',
   'workspace_github_pr_viewed_files',
+  'workspace_github_pr_review_guide',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1095,6 +1071,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
   'session_move_v1',
+  'session_move_worktree_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',
@@ -1106,6 +1083,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_search_stream',
   'session_automatic_memory_opt_out',
   'session_external_records',
+  'scheduled_task_webhooks',
 ] as const;
 
 interface FakeBridgeOpts {

@@ -136,6 +136,9 @@ qwen serve --managed \
 qwen serve --managed --managed-only --open
 ```
 
+- **路径选择**：`--workspace` 拒绝首尾含空白的路径，也拒绝跨符号链接折叠 `..` 后会指向其他目录的路径。路径中间可以有空格，例如 `--workspace "/projects/my repo"`。
+- **原地更新**：启动器会在停止当前服务前重新检查所有显式目录。若目录已移动，可恢复原路径后重试更新，或用新路径手动启动。
+- **复用范围**：使用同一本地数据目录时，重复传入规范路径相同的 `--workspace` 会复用 CLI 注册的工作区。Web Shell 单独创建的工作区即使指向同一目录，也可以有独立的 ID。
 - **适用场景**：适合希望获得单轨纯 Managed WebShell、降低内存占用，且不需要启动旧
   `WorkspaceRegistry`、旧 ACP bridge 或扫描 `~/.qwen/projects` JSONL 历史的用户。
 - **与双轨 `--managed` 的差异**：
@@ -146,17 +149,18 @@ qwen serve --managed --managed-only --open
     （外部独立网关 `--managed-web-config` 仍绝不暴露本地诊断路由或按钮）。
   - 保持与 `qwen daemon` 发现记录及健康/状态探活的兼容（`/health`、`/daemon/status`，
     并在发现记录中写入 `managedLocal.managedOnly: true`）。
-- **支持的参数范围**：`--managed`、`--managed-only`、`--managed-data-dir`、
+- **已有项目**：`qwen serve --managed --managed-only --workspace /repo/a --workspace /repo/b` 在保留默认工作区的同时，逐个注册或复用已有目录（绝对路径）。可重复指定同一路径，不可嵌套或指定符号链接。准入失败会中止启动，此前注册的目录可能保留。省略 `--workspace` 不会导入启动目录，也不迁移会话历史。未配置 `cwd` 的通道仍使用默认工作区。后台可用 `qwen daemon start --managed --managed-only --workspace /repo/a --workspace /repo/b`，进程保留调用者的工作目录。`qwen daemon restart` 只回放记录中的显式目录，不导入旧记录中的内部存储根。停服前的最后一次预检若发现目录缺失或路径重定向，旧服务会继续运行。预检不会锁定目录，请在重启完成前保持目录不变。
+- **支持的参数范围**：`--managed`、`--managed-only`、`--workspace`、`--managed-data-dir`、
   `--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、
   `--managed-db-password`、`--managed-db-password-file`、`--channel`、`--port`、`--hostname`、
   `--tls-cert`、`--tls-key`、
   `--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、
   `--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`。
   单独传 `--managed-only`（不带 `--managed`）会立即报错；所有仅属于旧 Local Daemon 的
-  参数（`--workspace`、`--conversations-dir`、`--openai-logging-dir`、`--max-sessions`、
+  参数（`--conversations-dir`、`--openai-logging-dir`、`--max-sessions`、
   `--event-ring-*`、`--memory-budget-mb`、`--rate-limit*` 等）均 fail-closed 拒绝。
 
-这一条命令同时启动普通 daemon 与 Managed Agent。同一个 WebShell 使用已有的
+相比之下，`qwen serve --managed` 同时启动普通 daemon 与 Managed Agent。同一个 WebShell 使用已有的
 统一的工作区导航同时显示普通与托管工作区及其会话，托管工作区带有标识，不再提供执行方式 tab。“新建会话”跟随所选工作区或当前会话。Local 会话使用配置的 `--workspace` 目录（未传时使用命令启动目录），Managed 会话使用应用创建的
 Workspace 或显式导入的本机项目。两者共享一个需要认证的浏览器 origin，无需再启动 daemon 命令或打开
 第二个页面。
@@ -290,7 +294,7 @@ dotfiles 仓库），其下未被 Git 跟踪的数据目录会被放行，并自
 使用已有本机项目时，打开“工作区 → 选择已有目录”，浏览或输入绝对路径后添加
 文件夹。服务自动授予 OWNER 权限，已有文件保留原处，新任务从所选项目启动。新导入是共享外部目录：独立本机实例可以导入同一项目，无需移交父目录，也不替换已有全局存储标记。父目录继续作为各实例内共享的导航及 worktree 布局边界。也可创建空 Workspace。
 
-启动目录（以及命令行传入的 `--workspace` 目录）默认仅供 Local 会话使用，不会自动导入
+双轨模式下，启动目录（以及命令行传入的 `--workspace` 目录）默认仅供 Local 会话使用，不会自动导入
 Managed 存储（除非通过 `--channel` 为通道按需绑定该目录）；其他情况下如需在 Managed 侧使用本机项目，请从界面显式选择目录。新导入的实例私有元数据位于 `runtime/imported-projects/<storage ID>/.qwen-managed-storage.json`，应与整个 Managed 数据目录一起保留。已有导入及应用自有存储保留此前的标记契约，不要编辑、删除、stash 或提交这些标记。导入项目的文件位于私有 Managed 数据目录之外，需要单独备份。
 
 共享项目会承担与多个独立终端相同的编辑冲突，需要隔离编辑时使用独立 worktree。新共享导入不支持整存储迁移、物理恢复和独占文件历史 rewind；本实例自身 Runtime 进程的恢复仍可用。不自动转换早期导入。参见[共享项目设计](../design/2026-10-28-managed-local-shared-projects.zh-CN.md)。

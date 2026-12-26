@@ -36,6 +36,7 @@ public class ManagedLocalConfiguration {
     static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
 
     private static final List<String> MYSQL_URL_PREFIXES = List.of("jdbc:mysql://", "jdbc:mysql+srv://");
+    private static final String H2_DATABASE = "database/managed";
     private static final Set<String> SYSTEM_CATALOGS =
             Set.of("mysql", "sys", "information_schema", "performance_schema");
     static final Set<String> DISALLOWED_MYSQL_QUERY_PARAMS = Set.of(
@@ -176,13 +177,20 @@ public class ManagedLocalConfiguration {
             dataSource.setInitialSize(1);
             dataSource.setMinIdle(1);
             dataSource.setKeepAlive(true);
+            if (properties.getTelemetry().isMetricsExportEnabled()) {
+                dataSource.getProxyFilters().add(new ManagedLocalDbDiagnostics(h2File(directory)));
+            }
         }
         return dataSource;
     }
 
     static String jdbcUrl(Path directory) {
-        return "jdbc:h2:file:" + directory.resolve("database/managed")
+        return "jdbc:h2:file:" + directory.resolve(H2_DATABASE)
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0";
+    }
+
+    private static Path h2File(Path directory) {
+        return directory.resolve(H2_DATABASE + ".mv.db");
     }
 
     static boolean isMySqlUrlPrefix(String url) {

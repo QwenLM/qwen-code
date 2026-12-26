@@ -1745,6 +1745,7 @@ export function mountAcpHttp(
           authority === undefined ||
           (host !== authority && host !== browserHost)
         ) {
+          upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject(`host-not-allowed ${host || '(missing)'}`);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
@@ -1775,6 +1776,7 @@ export function mountAcpHttp(
           }
         }
         if (!allowed.has(host)) {
+          upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject(`host-not-allowed ${host || '(missing)'}`);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
@@ -1828,12 +1830,14 @@ export function mountAcpHttp(
                 isPrimaryOrigin ||
                 isOAuthPublicOrigin;
           if (!allowed) {
+            upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
             logReject(`origin-not-allowed ${origin}`);
             socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
             socket.destroy();
             return;
           }
         } catch {
+          upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject('invalid-origin');
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
@@ -1901,6 +1905,7 @@ export function mountAcpHttp(
           authenticated = Boolean(browserSession);
         }
         if (!authenticated) {
+          upgradeCredentials.recordAuthRejection?.(upgradeListenerIdentity);
           logReject('auth-mismatch');
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
