@@ -203,8 +203,11 @@ export function useManagedCreationModel(
       )) ??
     models.find((item) => item.agentId === fallback.agentId) ??
     models[0]!;
+  const availableModels = models.includes(selectedPreset)
+    ? models
+    : [...models, selectedPreset];
   return {
-    availableModels: models,
+    availableModels,
     selectedPreset,
     selectedModel: selectedPreset.key,
     setSelectedModel: (key: string) => {

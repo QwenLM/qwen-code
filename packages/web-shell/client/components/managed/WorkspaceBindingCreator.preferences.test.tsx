@@ -965,6 +965,9 @@ describe('Managed creation defaults', () => {
     });
     await flush();
     expect(editor.currentModel).toBe(fallbackKey);
+    expect(
+      editor.availableModels?.find((item) => item.id === fallbackKey),
+    ).toMatchObject({ hostModelId: 'qwen-code' });
     await send();
     expect(create.mock.calls[0][0]).toMatchObject({
       workspaceId: 'one',
