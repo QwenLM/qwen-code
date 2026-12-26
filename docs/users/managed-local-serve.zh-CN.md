@@ -149,7 +149,7 @@ qwen serve --managed --managed-only --open
     （外部独立网关 `--managed-web-config` 仍绝不暴露本地诊断路由或按钮）。
   - 保持与 `qwen daemon` 发现记录及健康/状态探活的兼容（`/health`、`/daemon/status`，
     并在发现记录中写入 `managedLocal.managedOnly: true`）。
-- **已有项目**：`qwen serve --managed --managed-only --workspace /repo/a --workspace /repo/b` 在保留默认工作区的同时，逐个注册或复用已有目录（绝对路径）。可重复指定同一路径，不可嵌套或指定符号链接。准入失败会中止启动，此前注册的目录可能保留。省略 `--workspace` 不会导入启动目录，也不迁移会话历史。未配置 `cwd` 的通道仍使用默认工作区。该组合仅适用于前台 `serve`，不适用于 `qwen daemon start/restart`。
+- **已有项目**：`qwen serve --managed --managed-only --workspace /repo/a --workspace /repo/b` 在保留默认工作区的同时，逐个注册或复用已有目录（绝对路径）。可重复指定同一路径，不可嵌套或指定符号链接。准入失败会中止启动，此前注册的目录可能保留。省略 `--workspace` 不会导入启动目录，也不迁移会话历史。未配置 `cwd` 的通道仍使用默认工作区。后台可用 `qwen daemon start --managed --managed-only --workspace /repo/a --workspace /repo/b`，进程保留调用者的工作目录。`qwen daemon restart` 只回放记录中的显式目录，不导入旧记录中的内部存储根。停服前的最后一次预检若发现目录缺失或路径重定向，旧服务会继续运行。预检不会锁定目录，请在重启完成前保持目录不变。
 - **支持的参数范围**：`--managed`、`--managed-only`、`--workspace`、`--managed-data-dir`、
   `--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、
   `--managed-db-password`、`--managed-db-password-file`、`--channel`、`--port`、`--hostname`、
