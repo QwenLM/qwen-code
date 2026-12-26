@@ -198,10 +198,19 @@ it.each([true, false])(
         isWaitingForPermission: true,
       });
       if (collapsed) expect(select('Session child')).toBeNull();
-      else expect(select('Session child').textContent).toContain('Approval');
+      else {
+        const childCheckbox = select('Session child');
+        expect(childCheckbox.textContent).toContain('Approval');
+        expect(
+          document.getElementById(
+            childCheckbox.getAttribute('aria-describedby') ?? '',
+          )?.textContent,
+        ).toContain('Approval');
+      }
       expect.soft(container.textContent).toContain('Delete 1 · Skipped 1');
       act(() => click(deleteButton(container)));
       const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.querySelector('[role="region"]')?.tabIndex).toBe(0);
       expect
         .soft(dialog.querySelector('ul[aria-label="Delete"]')?.textContent)
         .not.toContain('Session child');

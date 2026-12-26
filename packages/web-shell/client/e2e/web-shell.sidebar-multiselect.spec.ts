@@ -61,10 +61,21 @@ test('sidebar selection preserves layout and archives without confirmation', asy
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   expect(await toggle.boundingBox()).toEqual(before);
-  await page
+  const first = page
     .getByRole('checkbox', { name: 'Select Selection first', exact: true })
-    .first()
-    .click();
+    .first();
+  for (
+    let i = 0;
+    i < 25 &&
+    !(await first.evaluate((element) => element === document.activeElement));
+    i++
+  ) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(first).toBeFocused();
+  await expect(first).toHaveCSS('outline-style', 'solid');
+  await expect(first).toHaveCSS('outline-width', '2px');
+  await first.click();
   await page
     .getByRole('checkbox', { name: 'Select Selection second', exact: true })
     .first()

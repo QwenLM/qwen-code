@@ -75,6 +75,7 @@
 .selectionContext,
 .selectionCounts {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: var(--web-shell-text-xs, 12px);
@@ -3498,7 +3499,7 @@ button.livePendingSession:hover {
 }
 
 .selectionTreeParentToggle:focus-visible {
-  outline: 2px solid var(--ws-focus-ring, var(--ws-accent));
+  outline: 2px solid var(--sidebar-ring, currentColor);
   outline-offset: -2px;
   border-radius: 6px;
 }
