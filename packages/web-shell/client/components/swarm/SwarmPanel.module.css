@@ -685,7 +685,10 @@
   height: 24px;
   border-radius: 7px;
   color: #fff;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   letter-spacing: -0.02em;
   flex: none;
@@ -1084,7 +1087,10 @@
 
 .postArrow {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .postTarget {
