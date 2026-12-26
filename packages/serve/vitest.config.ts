@@ -70,7 +70,6 @@ const CORE_NAMED_SUBPATH_ALIASES: Record<string, string> = {
   '@qwen-code/qwen-code-core/conversationsRuntimeMarker':
     'utils/conversations-runtime-marker.ts',
   '@qwen-code/qwen-code-core/subagentRuntime': 'subagent-runtime.ts',
-  '@qwen-code/qwen-code-core/swarm': 'agents/swarm/index.ts',
 };
 
 const ACP_BRIDGE_NAMED_SUBPATH_ALIASES: Record<string, string> = {
