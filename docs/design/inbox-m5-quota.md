@@ -6,7 +6,7 @@
 
 Keep `packages/serve/src/inbox/model-pool.ts` unchanged. Like Autofix, Inbox distinguishes quota exhaustion (`quota`) from temporary throttling (`rate-limit`). Both permit ordered fallback only when authorized. The missing coverage concerns repeated efforts on one route and recovery across snapshots.
 
-Inbox exposes the health key (auth type, model and endpoint) as `registryRouteKey`. The resolver instead expects `modelStates` keyed by the full authorized Inbox service ID (the `id` of each route returned by `inboxRoutes()`), not a bare model name or a model-effort pair. A caller must map health to the current routes before selection. M5 adds no mapping service, clock, network calls, executor or M1 schema changes.
+Disabled members are skipped before evaluation and are not listed in `skipped`; only enabled candidates that fail authorization, compatibility or availability are reported there. Inbox exposes the health key (auth type, model and endpoint) as `registryRouteKey`. The resolver instead expects `modelStates` keyed by the full authorized Inbox service ID (the `id` of each route returned by `inboxRoutes()`), not a bare model name or a model-effort pair. A caller must map health to the current routes before selection. M5 adds no mapping service, clock, network calls, executor or M1 schema changes.
 
 ## Acceptance
 

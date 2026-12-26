@@ -204,8 +204,10 @@ export function recommendInboxMaintenanceModel(input: {
   const authorized = pools.filter((pool) => pool.id === grant.authorizedPoolId);
   if (authorized.length !== 1 || authorized[0].costTier !== tier) return;
   const result = resolveInboxModelPoolCandidate(authorized, grant);
-  if (result.outcome !== 'selected' || !result.reasoningEffort) return;
+  if (result.outcome !== 'selected') return;
   const { poolId, modelServiceId, reasoningEffort } = result;
+  // The compatibility.reasoningEfforts guard rejects omitted efforts, so a selected member always carries one.
+  if (reasoningEffort === undefined) return;
   return { poolId, modelServiceId, reasoningEffort };
 }
 

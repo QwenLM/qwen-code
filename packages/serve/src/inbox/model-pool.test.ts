@@ -251,6 +251,12 @@ describe('resolveInboxModelPoolCandidate', () => {
     expect(
       resolve({
         authorizedModelServiceIds: ['kimi-k3.2-flash'],
+        modelStates: new Map([
+          [
+            'deepseek-v4.1-flash-1214',
+            { failure: 'quota', health: 'unhealthy' },
+          ],
+        ]),
       }),
     ).toMatchObject({
       outcome: 'pause',
@@ -262,6 +268,106 @@ describe('resolveInboxModelPoolCandidate', () => {
         },
       ],
     });
+  });
+
+  it('skips disabled members without reporting them and selects the next enabled member', () => {
+    const pool: InboxAgentModelPool = {
+      ...flashPool,
+      members: [
+        { modelServiceId: 'm1', reasoningEffort: 'high', enabled: false },
+        { modelServiceId: 'm2', reasoningEffort: 'low', enabled: true },
+      ],
+    };
+    expect(
+      resolveInboxModelPoolCandidate([pool], {
+        taskCategory: 'pr-review',
+        authorizedPoolId: 'flash',
+        authorizedModelServiceIds: ['m1', 'm2'],
+        allowFallback: true,
+      }),
+    ).toMatchObject({
+      outcome: 'selected',
+      modelServiceId: 'm2',
+      reasoningEffort: 'low',
+      candidateIndex: 1,
+      skipped: [],
+    });
+  });
+
+  it('treats an omitted effort as incompatible without adding an effort key', () => {
+    const pool: InboxAgentModelPool = {
+      ...flashPool,
+      members: [
+        { modelServiceId: 'm1', enabled: true },
+        { modelServiceId: 'm2', reasoningEffort: 'high', enabled: true },
+      ],
+    };
+    const result = resolveInboxModelPoolCandidate([pool], {
+      taskCategory: 'pr-review',
+      authorizedPoolId: 'flash',
+      authorizedModelServiceIds: ['m1', 'm2'],
+      compatibility: {
+        modelServiceIds: ['m1', 'm2'],
+        reasoningEfforts: ['high'],
+      },
+      allowFallback: true,
+    });
+    expect(result).toStrictEqual({
+      outcome: 'selected',
+      poolId: 'flash',
+      poolName: 'Flash maintenance',
+      costTier: 'flash',
+      modelServiceId: 'm2',
+      reasoningEffort: 'high',
+      candidateIndex: 1,
+      fallbackReason: 'context-incompatible',
+      skipped: [{ modelServiceId: 'm1', reason: 'context-incompatible' }],
+    });
+    if (result.outcome === 'selected') {
+      expect(result.skipped[0]).not.toHaveProperty('reasoningEffort');
+    }
+  });
+
+  it('selects the pool named by authorizedPoolId rather than the first pool', () => {
+    const highPool: InboxAgentModelPool = {
+      id: 'high',
+      name: 'High capability',
+      purpose: 'pr-review',
+      costTier: 'high',
+      members: [
+        {
+          modelServiceId: 'gpt-6.3-astra',
+          reasoningEffort: 'high',
+          enabled: true,
+        },
+      ],
+    };
+    const authorizedModelServiceIds = [
+      'deepseek-v4.1-flash-1214',
+      'kimi-k3.2-flash',
+      'gpt-6.3-astra',
+    ];
+    expect(
+      resolveInboxModelPoolCandidate([flashPool, highPool], {
+        taskCategory: 'pr-review',
+        authorizedPoolId: 'high',
+        authorizedModelServiceIds,
+        allowFallback: true,
+      }),
+    ).toMatchObject({
+      outcome: 'selected',
+      poolId: 'high',
+      costTier: 'high',
+      modelServiceId: 'gpt-6.3-astra',
+    });
+    expect(
+      resolveInboxModelPoolCandidate([flashPool], {
+        taskCategory: 'pr-review',
+        authorizedPoolId: 'high',
+        authorizedModelServiceIds,
+        allowFallback: true,
+      }),
+    ).toEqual({ outcome: 'pause', reason: 'config-invalid', skipped: [] });
   });
 
   it('pauses for missing pool, category mismatch and malformed pool', () => {

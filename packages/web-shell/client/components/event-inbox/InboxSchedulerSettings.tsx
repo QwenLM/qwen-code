@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/utils/reasoning-effort-tiers.js';
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettings as Settings,
@@ -93,6 +97,20 @@ function Editor({
         }
       : view.settings,
   );
+  const nextRowKey = useRef(0);
+  const rowKeysRef = useRef<{ pools: string[]; members: string[][] } | null>(
+    null,
+  );
+  if (!rowKeysRef.current) {
+    const makeKey = () => `row-${++nextRowKey.current}`;
+    const initialPools = draft.modelPools ?? [];
+    rowKeysRef.current = {
+      pools: initialPools.map(() => makeKey()),
+      members: initialPools.map((pool) => pool.members.map(() => makeKey())),
+    };
+  }
+  const keys = rowKeysRef.current;
+  const newRowKey = () => `row-${++nextRowKey.current}`;
   const { workspaceIds, session, limits, knowledge, policies, learning } =
     draft;
   const previewRefs = refs.filter(
@@ -223,6 +241,10 @@ function Editor({
   }
   const available = (id: string) => workspaceIds.includes(id);
   const pools = draft.modelPools ?? [];
+  const effortChoices: readonly ('' | ReasoningEffort)[] = [
+    '',
+    ...REASONING_EFFORT_TIERS,
+  ];
   const validPoolsShape =
     new Set(pools.map((pool) => pool.id)).size === pools.length &&
     pools.every(
@@ -237,8 +259,8 @@ function Editor({
             m.modelServiceId.trim().length > 0 &&
             !/\p{Cc}/u.test(m.modelServiceId) &&
             (m.reasoningEffort === undefined ||
-              ['low', 'medium', 'high', 'xhigh', 'max'].includes(
-                m.reasoningEffort,
+              REASONING_EFFORT_TIERS.includes(
+                m.reasoningEffort as ReasoningEffort,
               )),
         ) &&
         new Set(
@@ -344,10 +366,11 @@ function Editor({
           <p className="text-muted-foreground">{label('poolHint')}</p>
           {pools.map((pool, i) => {
             const { members } = pool;
+            const memberKeys = keys.members[i] ?? [];
             const change = (patch: Partial<typeof pool>) =>
               edit({ modelPools: replace(pools, i, { ...pool, ...patch }) });
             return (
-              <fieldset className={panel} key={i}>
+              <fieldset className={panel} key={keys.pools[i] ?? i}>
                 <legend>
                   {label('pool')} {i + 1}
                 </legend>
@@ -379,10 +402,14 @@ function Editor({
                     const next = [...members];
                     next.splice(j, 1);
                     next.splice(to, 0, member);
+                    const nextKeys = [...memberKeys];
+                    const [movedKey] = nextKeys.splice(j, 1);
+                    if (movedKey) nextKeys.splice(to, 0, movedKey);
+                    keys.members[i] = nextKeys;
                     change({ members: next });
                   }
                   return (
-                    <fieldset key={j} className={panel}>
+                    <fieldset key={memberKeys[j] ?? j} className={panel}>
                       <legend>
                         {label('member')} {j + 1}
                       </legend>
@@ -398,14 +425,7 @@ function Editor({
                         {select(
                           'effort',
                           member.reasoningEffort ?? '',
-                          [
-                            '',
-                            'low',
-                            'medium',
-                            'high',
-                            'xhigh',
-                            'max',
-                          ] as const,
+                          effortChoices,
                           (reasoningEffort) =>
                             update(
                               reasoningEffort
@@ -444,11 +464,14 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
-                          onClick={() =>
+                          onClick={() => {
+                            const nextKeys = [...memberKeys];
+                            nextKeys.splice(j, 1);
+                            keys.members[i] = nextKeys;
                             change({
                               members: members.filter((_, k) => k !== j),
-                            })
-                          }
+                            });
+                          }}
                         >
                           {label('remove')}
                         </Button>
@@ -462,14 +485,15 @@ function Editor({
                     size="sm"
                     variant="outline"
                     disabled={!sessionModels.length}
-                    onClick={() =>
+                    onClick={() => {
+                      keys.members[i] = [...memberKeys, newRowKey()];
                       change({
                         members: [
                           ...members,
                           { modelServiceId: '', enabled: true },
                         ],
-                      })
-                    }
+                      });
+                    }}
                   >
                     {label('addMember')}
                   </Button>
@@ -477,9 +501,11 @@ function Editor({
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() =>
-                      edit({ modelPools: pools.filter((_, k) => k !== i) })
-                    }
+                    onClick={() => {
+                      keys.pools.splice(i, 1);
+                      keys.members.splice(i, 1);
+                      edit({ modelPools: pools.filter((_, k) => k !== i) });
+                    }}
                   >
                     {label('removePool')}
                   </Button>
@@ -492,7 +518,9 @@ function Editor({
             size="sm"
             variant="outline"
             disabled={!sessionModels.length}
-            onClick={() =>
+            onClick={() => {
+              keys.pools.push(newRowKey());
+              keys.members.push([newRowKey()]);
               edit({
                 modelPools: [
                   ...pools,
@@ -504,8 +532,8 @@ function Editor({
                     members: [{ modelServiceId: '', enabled: true }],
                   },
                 ],
-              })
-            }
+              });
+            }}
           >
             {label('addPool')}
           </Button>

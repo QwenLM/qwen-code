@@ -218,12 +218,83 @@ describe('InboxSchedulerSettings', () => {
     };
     expect(onPreview.mock.calls[0][0]).toStrictEqual(expected);
     expect(onSave.mock.calls[1][0]).toStrictEqual(expected);
-    fireEvent.click(second.getByText('Remove'));
+    const moved = within(screen.getByRole('group', { name: 'Member 1' }));
+    fireEvent.click(moved.getByText('Remove'));
     click('Save settings');
-    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onSave).toHaveBeenCalledTimes(3);
+    expect(onSave.mock.calls[2][0].modelPools[0].members).toStrictEqual([
+      { modelServiceId: 'model1', enabled: true, reasoningEffort: 'max' },
+    ]);
     click('Remove pool');
     click('Save settings');
-    expect(onSave.mock.calls[2][0]).not.toHaveProperty('modelPools');
+    expect(onSave.mock.calls[3][0]).not.toHaveProperty('modelPools');
+  });
+
+  it('keeps member row identity and focus during keyboard reordering', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    const { onSave } = setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const first = within(screen.getByRole('group', { name: 'Member 1' }));
+    const last = within(screen.getByRole('group', { name: 'Member 3' }));
+    expect(
+      (first.getByRole('button', { name: 'Move up' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (last.getByRole('button', { name: 'Move down' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    const moveDown = first.getByRole('button', { name: 'Move down' });
+    moveDown.focus();
+    fireEvent.click(moveDown);
+    expect(document.activeElement).toBe(moveDown);
+    expect(
+      screen.getByRole('group', { name: 'Member 2' }).contains(moveDown),
+    ).toBe(true);
+    expect(
+      (
+        within(screen.getByRole('group', { name: 'Member 1' })).getByLabelText(
+          'Requested effort',
+        ) as HTMLSelectElement
+      ).value,
+    ).toBe('medium');
+    expect(
+      (
+        within(screen.getByRole('group', { name: 'Member 2' })).getByLabelText(
+          'Requested effort',
+        ) as HTMLSelectElement
+      ).value,
+    ).toBe('low');
+    click('Save settings');
+    expect(
+      onSave.mock.calls[0][0].modelPools[0].members.map(
+        (member: { reasoningEffort?: string }) => member.reasoningEffort,
+      ),
+    ).toStrictEqual(['medium', 'low', 'high']);
   });
 
   it('preserves custom purposes and blocks duplicate IDs and stale models even when disabled', () => {
@@ -278,7 +349,17 @@ describe('InboxSchedulerSettings', () => {
     for (const invalid of [
       { ...pool, purpose: ' ' },
       { ...pool, purpose: 'bad\u0007' },
+      { ...pool, name: ' ' },
+      { ...pool, name: 'bad\u0007' },
       { ...pool, costTier: 'medium' as unknown as 'flash' },
+      {
+        ...pool,
+        members: [{ ...pool.members[0], modelServiceId: '' }],
+      },
+      {
+        ...pool,
+        members: [{ ...pool.members[0], modelServiceId: 'bad\u0007' }],
+      },
       {
         ...pool,
         members: [{ ...pool.members[0], reasoningEffort: 'ultra' as never }],
@@ -296,6 +377,7 @@ describe('InboxSchedulerSettings', () => {
       });
       click('Save settings');
       expect(onSave).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert').textContent).toContain('unique ID');
       cleanup();
     }
   });

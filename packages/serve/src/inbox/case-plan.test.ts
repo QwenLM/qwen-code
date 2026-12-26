@@ -437,6 +437,9 @@ it('withholds advice outside observe scope, after revocation or on conflicting s
   expect(recommend({ ...replay, mode: 'automatic' })).toBeUndefined();
   expect(recommend({ ...replay, workspaceId: 'other' })).toBeUndefined();
   expect(recommend({ ...replay, prSignals: ['unknown'] })).toBeUndefined();
+  expect(
+    recommend({ ...replay, prSignals: ['failingCi', 'unknown'] }),
+  ).toBeUndefined();
   expect(recommend({ ...replay, confirmed: [] })).toBeUndefined();
   expect(
     recommend({

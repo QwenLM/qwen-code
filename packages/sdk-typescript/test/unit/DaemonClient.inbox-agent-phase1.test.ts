@@ -589,3 +589,129 @@ it('accepts a GET repair view after the primary decision model is revoked', asyn
     client.dispose();
   }
 });
+
+it('accepts an inbox-http primary decision route in the settings view', async () => {
+  const httpView = {
+    ...view,
+    modelServiceIds: ['inbox-http:a', 'm', 'm2'],
+    settings: { ...settings, modelServiceId: 'inbox-http:a' },
+  };
+  const fetch = vi
+    .fn<
+      Parameters<typeof globalThis.fetch>,
+      ReturnType<typeof globalThis.fetch>
+    >()
+    .mockResolvedValueOnce(Response.json(httpView));
+  const client = new DaemonClient({ baseUrl, fetch });
+  try {
+    await expect(client.getInboxAgentSettings()).resolves.toEqual(httpView);
+  } finally {
+    client.dispose();
+  }
+});
+
+it('rejects inbox-http execution models and pool members even when listed in modelServiceIds', async () => {
+  const badViews = [
+    {
+      ...view,
+      modelServiceIds: ['inbox-http:demo', 'm', 'm2'],
+      settings: { ...settings, executionModelServiceId: 'inbox-http:demo' },
+    },
+    {
+      ...view,
+      modelServiceIds: ['inbox-http:demo', 'm', 'm2'],
+      settings: {
+        ...settings,
+        modelPools: [
+          {
+            ...modelPools[0],
+            members: [{ modelServiceId: 'inbox-http:demo', enabled: true }],
+          },
+        ],
+      },
+    },
+  ];
+  for (const bad of badViews) {
+    const fetch = vi
+      .fn<
+        Parameters<typeof globalThis.fetch>,
+        ReturnType<typeof globalThis.fetch>
+      >()
+      .mockResolvedValueOnce(Response.json(bad));
+    const client = new DaemonClient({ baseUrl, fetch });
+    try {
+      await expect(client.getInboxAgentSettings()).rejects.toThrow(
+        'Invalid Inbox Agent response',
+      );
+    } finally {
+      client.dispose();
+    }
+  }
+});
+
+it('accepts omitted and explicit effort members on the same model as distinct pairs', async () => {
+  const distinctView = {
+    ...view,
+    settings: {
+      ...settings,
+      modelPools: [
+        {
+          ...modelPools[0],
+          members: [
+            { modelServiceId: 'm', enabled: true },
+            {
+              modelServiceId: 'm',
+              reasoningEffort: 'medium' as const,
+              enabled: true,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const fetch = vi
+    .fn<
+      Parameters<typeof globalThis.fetch>,
+      ReturnType<typeof globalThis.fetch>
+    >()
+    .mockResolvedValueOnce(Response.json(distinctView));
+  const client = new DaemonClient({ baseUrl, fetch });
+  try {
+    await expect(client.getInboxAgentSettings()).resolves.toEqual(distinctView);
+  } finally {
+    client.dispose();
+  }
+});
+
+it('rejects a non-off PATCH view with an unauthorized disabled pool member', async () => {
+  const badPatch = {
+    ...view,
+    revision: 2,
+    settings: {
+      ...settings,
+      modelPools: [
+        {
+          ...modelPools[0],
+          members: [
+            { modelServiceId: 'removed', enabled: false },
+            { modelServiceId: 'm', enabled: true },
+          ],
+        },
+      ],
+    },
+  };
+  const fetch = vi
+    .fn<
+      Parameters<typeof globalThis.fetch>,
+      ReturnType<typeof globalThis.fetch>
+    >()
+    .mockResolvedValueOnce(Response.json(badPatch));
+  const client = new DaemonClient({ baseUrl, fetch });
+  try {
+    await expect(client.updateInboxAgentSettings(update)).rejects.toThrow(
+      'Invalid Inbox Agent response',
+    );
+  } finally {
+    client.dispose();
+  }
+});
