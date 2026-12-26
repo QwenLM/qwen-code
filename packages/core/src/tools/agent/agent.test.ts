@@ -3721,14 +3721,17 @@ describe('AgentTool', () => {
       ]);
       const denyAll = buildChildMessage('reason without tools', []);
 
-      expect(unrestricted).toContain(
-        '4. USE your tools directly: Bash, Read, Write',
-      );
+      const examples = [
+        ToolNames.SHELL,
+        ToolNames.READ_FILE,
+        ToolNames.WRITE_FILE,
+      ].join(', ');
+      expect(unrestricted).toContain(`4. USE your tools directly: ${examples}`);
       expect(unrestricted).not.toContain('TOOL EXECUTION RESTRICTION');
       expect(restricted).toContain('4. Use only the tools allowed');
       expect(denyAll).toContain('4. Do not call tools.');
       for (const message of [restricted, denyAll]) {
-        expect(message).not.toContain('Bash, Read, Write');
+        expect(message).not.toContain(examples);
       }
       expectText(restricted, [
         'TOOL EXECUTION RESTRICTION',

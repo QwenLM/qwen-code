@@ -415,7 +415,7 @@ export function buildChildMessage(
   let toolUseRule: string;
   let executionRestriction: string;
   if (executionAllowedTools === undefined) {
-    toolUseRule = 'USE your tools directly: Bash, Read, Write, etc.';
+    toolUseRule = `USE your tools directly: ${ToolNames.SHELL}, ${ToolNames.READ_FILE}, ${ToolNames.WRITE_FILE}, etc.`;
     executionRestriction = '';
   } else if (executionAllowedTools.length === 0) {
     toolUseRule = 'Do not call tools. Use the conversation and the directive.';
