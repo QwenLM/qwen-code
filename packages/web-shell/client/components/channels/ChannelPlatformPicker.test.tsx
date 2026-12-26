@@ -33,7 +33,10 @@ function descriptor(type: string) {
 const ding = {
   type: 'dingtalk',
   displayName: 'DingTalk',
-  methods: [descriptor('dingtalk'), descriptor('dingtalk-webhook')],
+  methods: [
+    descriptor('dingtalk'),
+    { ...descriptor('dingtalk-webhook'), displayName: 'Outgoing Hook' },
+  ],
 };
 const others = ['github', 'generic-webhook'].map((type) => ({
   type,
@@ -84,6 +87,16 @@ function search(value: string) {
   return input;
 }
 
+function categoryPlatforms() {
+  return Array.from(container.querySelectorAll('h3'), (heading) => [
+    heading.textContent,
+    Array.from(
+      heading.nextElementSibling?.querySelectorAll('[data-testid]') ?? [],
+      (button) => button.getAttribute('data-testid'),
+    ),
+  ]);
+}
+
 it('shows only matching categories and restores all groups and focus on clear', () => {
   render();
   search(' GiT ');
@@ -102,10 +115,19 @@ it('shows only matching categories and restores all groups and focus on clear', 
   );
   expect(document.activeElement).toBe(input);
   expect(input.value).toBe('');
-  expect(container.querySelectorAll('h3')).toHaveLength(3);
+  expect(categoryPlatforms()).toEqual([
+    ['通信与邮件', ['channel-platform-dingtalk']],
+    ['代码仓库', ['channel-platform-github']],
+    ['Webhook 集成', ['channel-platform-generic-webhook']],
+  ]);
+  search('webhook');
+  expect(categoryPlatforms()).toEqual([
+    ['通信与邮件', ['channel-platform-dingtalk']],
+    ['Webhook 集成', ['channel-platform-generic-webhook']],
+  ]);
 });
 
-it.each(['钉钉', 'DINGTALK-webhook', '应用机器人'])(
+it.each(['钉钉', 'DINGTALK-webhook', '应用机器人', 'Outgoing Hook'])(
   'keeps the full method list for %s',
   (term) => {
     const select = render();

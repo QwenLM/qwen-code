@@ -499,6 +499,17 @@ describe('ChannelsManagerPage', () => {
       )!;
       input.focus();
       expect(shadow.activeElement).toBe(input);
+      await act(async () => setInputValue(input, 'di'));
+      expect(input.value).toBe('di');
+      expect(shadow.activeElement).toBe(input);
+      expect(
+        shadowContainer.querySelectorAll('[data-testid^="channel-platform-"]'),
+      ).toHaveLength(1);
+      expect(
+        shadowContainer.querySelector(
+          '[data-testid="channel-platform-dingtalk"]',
+        ),
+      ).not.toBeNull();
       await act(async () => {
         shadowRoot.render(
           <I18nProvider language="en">
@@ -579,6 +590,32 @@ describe('ChannelsManagerPage', () => {
     await vi.waitFor(() => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('falls back to the configured heading if the returning platform card disappears', async () => {
+    await renderPage('en');
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
     });
   });
 
