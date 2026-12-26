@@ -193,7 +193,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                             .thenCompose(activated -> verifyExternalAcquisition.apply(context.runtime()))
                             .thenAccept(verified -> {
                                 context(lease, session, true);
-                                assertHeld(context);
+                                ownership.assertHeld(context.binding(), context.session(), context.runtime(), bindings, true);
                             }).exceptionally(error -> { throw acquireUncertain(error); });
                 } catch (RuntimeException error) {
                     throw acquireUncertain(error);
@@ -874,7 +874,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 context(lease, session, true);
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
                 return installAndActivate(context);
-            }).thenRun(() -> assertHeld(context));
+            }).thenRun(() -> ownership.assertHeld(context.binding(), context.session(), context.runtime(), bindings, true));
         }
         return reclaimLocalMount(context);
     }

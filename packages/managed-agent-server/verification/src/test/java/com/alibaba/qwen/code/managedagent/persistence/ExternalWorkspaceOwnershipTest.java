@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
@@ -28,6 +29,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
@@ -49,6 +51,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.net.URI;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
+import java.sql.SQLTransactionRollbackException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -57,6 +63,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -163,6 +173,117 @@ class ExternalWorkspaceOwnershipTest {
                 "bootstrap", binding.getRequest().getScope()), binding.getBindingId(), binding.getGeneration(),
                 RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
         return sessions.compareAndSet(member, member.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+    }
+
+    @Test
+    void onlyBoundedPlacementContentionBecomesRetryable() throws Exception {
+        for (var failure : List.of(new SQLException("lock wait", "HY000", 1205),
+                new SQLException("deadlock", "40001", 1213), new SQLTransactionRollbackException("deadlock"),
+                new SQLTimeoutException("timeout"), new SQLException("permission", "42000", 1142))) {
+            var connection = mock(Connection.class);
+            when(connection.prepareStatement(org.mockito.ArgumentMatchers.anyString())).thenThrow(failure);
+            assertThatThrownBy(() -> JdbcExternalWorkspaceOwnership.lockOwner(connection, binding)).isSameAs(failure);
+            var bounded = assertThatThrownBy(() -> JdbcExternalWorkspaceOwnership.lockOwner(connection, binding,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+            if (failure.getErrorCode() == 1142) {
+                bounded.isSameAs(failure);
+            } else {
+                bounded.isInstanceOfSatisfying(RuntimeBrokerException.class, refusal -> {
+                    assertThat(refusal.getCode()).isEqualTo("tenant_guard_contended");
+                    assertThat(refusal.getStatusCode()).isEqualTo(503);
+                    assertThat(refusal.isRetryable()).isTrue();
+                    assertThat(refusal).hasCause(failure);
+                });
+            }
+        }
+    }
+
+    void verifyPlacementPredicateTimeouts() throws Exception {
+        var schema = jdbc.queryForObject("SELECT DATABASE()", String.class);
+        assertThat(jdbc.queryForObject("SELECT @@session.innodb_lock_wait_timeout", Integer.class))
+                .isGreaterThan(30);
+        ownership.claim(context, session, binding, bindings);
+        var ownerBefore = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        var sessionBefore = jdbc.queryForMap("SELECT * FROM ma_runtime_session");
+        var threads = Thread.ofPlatform().name("placement-check-", 0).factory();
+        try (var executor = Executors.newFixedThreadPool(5, threads); var holder = jdbc.getDataSource().getConnection()) {
+            holder.setAutoCommit(false);
+            JdbcRuntimeBindingRepository.lockPlacementDomain(holder, context.getTenantId());
+            Future<?> claim;
+            Future<?> afterClaim;
+            try {
+                claim = executor.submit(() -> ownership.claim(context, session, binding, bindings));
+                afterClaim = executor.submit(() -> ownership.assertHeld(context, session, binding, bindings, true));
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, 2, "claim and post-claim confirmation");
+                var isHeldWait = executor.submit(() -> measurePlacementTimeout(
+                        () -> ownership.isHeld(context, session, binding, bindings)));
+                var assertHeldWait = executor.submit(() -> measurePlacementTimeout(
+                        () -> ownership.assertHeld(context, session, binding, bindings)));
+                var originalWait = executor.submit(() -> measurePlacementTimeout(
+                        () -> ownership.assertOriginalExternal(context, session, binding, bindings)));
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, 5, "external ownership predicates");
+                var waiting = jdbc.queryForList("SELECT t.trx_query FROM information_schema.INNODB_TRX t"
+                        + " JOIN information_schema.PROCESSLIST p ON p.ID = t.trx_mysql_thread_id"
+                        + " WHERE t.trx_state = 'LOCK WAIT' AND p.DB = ?", String.class, schema);
+                assertThat(waiting).hasSize(5).allSatisfy(sql -> assertThat(sql)
+                        .contains("SELECT tenant_id FROM ma_tenant_guard", "guard_domain = 'placement' FOR UPDATE"));
+                long bound = TimeUnit.SECONDS.toMillis(JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS);
+                long held = isHeldWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
+                long asserted = assertHeldWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
+                long original = originalWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
+                System.out.printf("Placement waits (ms): isHeld=%d, assertHeld=%d, assertOriginalExternal=%d%n",
+                        held, asserted, original);
+                for (long elapsed : List.of(held, asserted, original)) {
+                    assertThat(elapsed).isBetween(bound - 500L, bound + 1_500L);
+                }
+                assertThatThrownBy(() -> claim.get(1, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+                assertThat(afterClaim.isDone()).isFalse();
+                assertThat(jdbc.queryForMap("SELECT * FROM ma_storage_owner")).isEqualTo(ownerBefore);
+                assertThat(jdbc.queryForMap("SELECT * FROM ma_runtime_session")).isEqualTo(sessionBefore);
+            } finally {
+                holder.rollback();
+            }
+
+            claim.get(5, TimeUnit.SECONDS);
+            afterClaim.get(5, TimeUnit.SECONDS);
+
+            JdbcRuntimeBindingRepository.lockPlacementDomain(holder, "other-tenant");
+            try {
+                var unaffected = executor.submit(() -> {
+                    ownership.assertHeld(context, session, binding, bindings);
+                    ownership.assertOriginalExternal(context, session, binding, bindings);
+                    return ownership.isHeld(context, session, binding, bindings);
+                });
+                assertThat(unaffected.get(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                holder.rollback();
+            }
+
+            retireWithNonHolder();
+            JdbcRuntimeBindingRepository.lockPlacementDomain(holder, context.getTenantId());
+            Future<?> releaseStopped;
+            try {
+                releaseStopped = executor.submit(() -> ownership.releaseStopped(context, session, binding, bindings));
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, 1, "stopped session release");
+                assertThatThrownBy(() -> releaseStopped.get(JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS + 1L,
+                        TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+            } finally {
+                holder.rollback();
+            }
+            releaseStopped.get(5, TimeUnit.SECONDS);
+            assertThat(jdbc.queryForMap("SELECT holder_id FROM ma_storage_owner")).containsEntry("holder_id", null);
+        }
+    }
+
+    private static long measurePlacementTimeout(Runnable check) {
+        long start = System.nanoTime();
+        assertThatThrownBy(check::run).isInstanceOfSatisfying(RuntimeBrokerException.class, refusal -> {
+            assertThat(refusal.getStatusCode()).isEqualTo(503);
+            assertThat(refusal.getCode()).isEqualTo("tenant_guard_contended");
+            assertThat(refusal.isRetryable()).isTrue();
+            assertThat(refusal).hasRootCauseInstanceOf(SQLTimeoutException.class);
+        });
+        return Duration.ofNanos(System.nanoTime() - start).toMillis();
     }
 
     @Test

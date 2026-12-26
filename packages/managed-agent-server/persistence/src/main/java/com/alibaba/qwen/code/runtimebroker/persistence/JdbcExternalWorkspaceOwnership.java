@@ -57,13 +57,26 @@ public final class JdbcExternalWorkspaceOwnership {
     }
 
     public static Owner lockOwner(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+        return lockOwner(connection, binding, 0);
+    }
+
+    public static Owner lockOwner(Connection connection, RuntimeBindingRecord binding, int placementTimeoutSeconds)
+            throws SQLException {
         if (connection.getAutoCommit() || !isExternalWorkspaceRequest(binding.getRequest())) {
             throw unavailable();
         }
         var request = binding.getRequest();
         String tenant = request.getScope().getTenantId();
         String storage = request.getStorageId();
-        JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant);
+        try {
+            JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant, placementTimeoutSeconds);
+        } catch (SQLException contention) {
+            if (placementTimeoutSeconds == 0 || !TenantGuards.isContention(contention)) {
+                throw contention;
+            }
+            throw new RuntimeBrokerException(503, "tenant_guard_contended",
+                    "Tenant placement guard is contended; retry.", true, contention);
+        }
         RegisteredExternalStorage registration;
         boolean fenced;
         try (var statement = connection.prepareStatement(

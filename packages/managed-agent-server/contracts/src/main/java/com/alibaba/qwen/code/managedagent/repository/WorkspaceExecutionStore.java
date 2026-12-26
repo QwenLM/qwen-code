@@ -44,8 +44,14 @@ public interface WorkspaceExecutionStore {
     public boolean isHeld(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord saved,
             RuntimeBindingRepository repository);
 
-    public void assertHeld(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord saved,
-            RuntimeBindingRepository repository);
+    default void assertHeld(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord saved,
+            RuntimeBindingRepository repository) {
+        assertHeld(binding, session, saved, repository, false);
+    }
+
+    /** After a claim, a timeout cannot prove the worker did not activate the Workspace. */
+    void assertHeld(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord saved,
+            RuntimeBindingRepository repository, boolean afterClaim);
 
     public void release(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord saved,
             RuntimeBindingRepository repository);

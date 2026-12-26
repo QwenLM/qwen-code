@@ -364,7 +364,7 @@ class WorkspaceRuntimeTransportTest {
         org.mockito.Mockito.doAnswer(invocation -> {
             events.add("assertHeld");
             return null;
-        }).when(fixture.ownership()).assertHeld(any(), any(), any(), any());
+        }).when(fixture.ownership()).assertHeld(any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(true));
         when(fixture.http().installContext(any(), any(), any(), any())).thenAnswer(invocation -> {
             events.add("install");
             return CompletableFuture.completedFuture(Map.of());
@@ -478,6 +478,7 @@ class WorkspaceRuntimeTransportTest {
         verify(fixture.ownership(), never()).requireExternalExecution(any());
         verify(fixture.ownership(), never()).claim(any(), any(), any(), any());
         verify(fixture.ownership(), never()).assertHeld(any(), any(), any(), any());
+        verify(fixture.ownership(), never()).assertHeld(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
 
         when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(false);
         fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
@@ -495,6 +496,22 @@ class WorkspaceRuntimeTransportTest {
         assertThat(verified.get()).isEqualTo(3);
         verify(fixture.http(), org.mockito.Mockito.times(2)).activateWorkspace(any(), any(), any(),
                 org.mockito.ArgumentMatchers.eq(true));
+    }
+
+    @Test
+    void placementContentionRetainsItsCodeBeforeWorkerDispatch() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null));
+        var contention = new RuntimeBrokerException(503, "tenant_guard_contended", "retry", true);
+        doThrow(contention).when(fixture.ownership()).assertHeld(any(), any(), any(), any());
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenThrow(contention);
+
+        var result = fixture.transport().execute(fixture.lease(), fixture.session(), Map.of("toolName", "read_file"))
+                .toCompletableFuture().join();
+        assertThat(result).containsEntry("executionStatus", "not_started");
+        assertThat(((Map<?, ?>) result.get("error")).get("type")).isEqualTo("tenant_guard_contended");
+        assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(),
+                Map.of("kind", "raw-file-history", "action", "snapshot"))).isSameAs(contention);
+        verifyNoInteractions(fixture.http());
     }
 
     @Test
