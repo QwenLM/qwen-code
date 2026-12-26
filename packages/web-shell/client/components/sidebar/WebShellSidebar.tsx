@@ -7699,7 +7699,7 @@ export function WebShellSidebar({
               event.target === event.currentTarget &&
               !recent &&
               showRename &&
-              !busy
+              !archivedActionsBusy
             ) {
               event.preventDefault();
               if (standalone) standalone.onRename();
