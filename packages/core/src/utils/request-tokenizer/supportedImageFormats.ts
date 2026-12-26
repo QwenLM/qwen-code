@@ -7,10 +7,13 @@
 /**
  * Image MIME types accepted for vision input (attachment/thumbnail paths).
  * This is an acceptance list for inputs, not a decode-capability list:
- * token accounting uses the flat DEFAULT_IMAGE_TOKEN_ESTIMATE in
- * compactionInputSlimming.ts — the former request-tokenizer estimator
- * cluster, including ImageTokenizer and its dimension parsing, was removed
- * as orphaned in PR #9676. The file-read path forwards only the narrower
+ * token accounting lives in `services/compactionInputSlimming.ts`
+ * (`estimatePartChars`), which prices a parseable static image header by
+ * resolution (`utils/image-dimensions.ts`) and everything else at the flat
+ * `DEFAULT_IMAGE_TOKEN_ESTIMATE`. The request-tokenizer estimator cluster
+ * was removed as orphaned in PR #9676; it had no callers, whereas the
+ * header-only dimension parser is called by the compression estimators.
+ * The file-read path forwards only the narrower
  * PIPELINE_IMAGE_MIME_TYPES subset to model endpoints (see
  * PROVIDER_SAFE_IMAGE_MIME_TYPES in fileUtils.ts and #9291); anything else
  * is omitted from requests with an in-band notice.
