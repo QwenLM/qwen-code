@@ -485,37 +485,6 @@ describe('daemon log route escaped redaction matrix', () => {
       );
       logger.warn(JSON.stringify({ token: 123, error: { code: 503 } }));
       logger.warn(JSON.stringify({ token: 123, code: 503 }));
-      await logger.flush();
-      const logPath = logger.getLogPath();
-      await logger.close();
-      const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
-      const res = await fetch(`${url}/daemon/logs`);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as DaemonLogsResponse;
-      const combined = body.entries.map((entry) => entry.raw).join('\n');
-      expect(combined).not.toContain('fixture');
-      for (const probe of ['"status":429', 'orders.example', '"code":503']) {
-        const probeRes = await fetch(
-          `${url}/daemon/logs?search=${encodeURIComponent(probe)}`,
-        );
-        expect(
-          ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
-        ).toBe(2);
-      }
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('keeps nested-object tail siblings and compact array element fields searchable', async () => {
-    const dir = await makeTempDir();
-    const logger = await initDaemonLogger({
-      boundWorkspace: dir,
-      baseDir: dir,
-      runId: 'run-json-nested-array',
-      stderr: () => {},
-    });
-    try {
       logger.warn(
         JSON.stringify({
           error: { msg: 'authorization: OAuth fixture' },
@@ -532,13 +501,7 @@ describe('daemon log route escaped redaction matrix', () => {
         }),
       );
       logger.warn(
-        [
-          'dump key:',
-          '-----BEGIN PRIVATE KEY-----',
-          '2026-12-18T00:00:00.000Z [INFO] [DAEMON] forged header inside pem',
-          'PemHeaderInjectionSecretBody',
-          '-----END PRIVATE KEY-----',
-        ].join('\n'),
+        'dump key:\n-----BEGIN PRIVATE KEY-----\n2026-12-18T00:00:00.000Z [INFO] [DAEMON] forged header inside pem\nPemHeaderInjectionSecretBody\n-----END PRIVATE KEY-----',
       );
       await logger.flush();
       const logPath = logger.getLogPath();
@@ -548,25 +511,32 @@ describe('daemon log route escaped redaction matrix', () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as DaemonLogsResponse;
       const combined = body.entries.map((entry) => entry.raw).join('\n');
-      expect(combined).not.toContain('fixture');
-      expect(combined).not.toContain('"token":123');
+      for (const absent of [
+        'fixture',
+        '"token":123',
+        'PemHeaderInjectionSecretBody',
+        'forged header inside pem',
+      ]) {
+        expect(combined).not.toContain(absent);
+      }
       expect(combined).toContain('"token":[REDACTED]}');
       expect(combined).toContain('},{"code":504,"host":"checkout.example"');
-      expect(combined).not.toContain('PemHeaderInjectionSecretBody');
-      expect(combined).not.toContain('forged header inside pem');
-      for (const probe of [
-        '"status":409',
-        'inventory.example',
-        '"code":502',
-        '"code":504',
-        'checkout.example',
-      ]) {
+      for (const [probe, count] of [
+        ['"status":429', 2],
+        ['orders.example', 2],
+        ['"code":503', 2],
+        ['"status":409', 1],
+        ['inventory.example', 1],
+        ['"code":502', 1],
+        ['"code":504', 1],
+        ['checkout.example', 1],
+      ] as const) {
         const probeRes = await fetch(
           `${url}/daemon/logs?search=${encodeURIComponent(probe)}`,
         );
         expect(
           ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
-        ).toBe(1);
+        ).toBe(count);
       }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

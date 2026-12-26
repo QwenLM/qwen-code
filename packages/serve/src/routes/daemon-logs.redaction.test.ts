@@ -49,6 +49,17 @@ describe('daemon log redaction escape boundaries', () => {
   const bs = (n: number) => '\\'.repeat(n);
   const rq = (run = 1, ch = '"') => `${bs(run)}${ch}`;
   const uq = (run = 1) => `${bs(run)}u0022`;
+  const expectRedaction = (
+    input: unknown,
+    contains: string[],
+    absent: string[],
+  ): void => {
+    const output = redactDaemonLogText(
+      typeof input === 'string' ? input : JSON.stringify(input),
+    );
+    for (const value of contains) expect(output).toContain(value);
+    for (const value of absent) expect(output).not.toContain(value);
+  };
   it('redacts deeper-run inner quotes before structural tails and escaped header values', async () => {
     const boundaryShapes = [
       String.raw`{\"password\":\"prefix${rq(5)}}newBoundaryBraceSecret\",\"user\":\"BENIGN\"}`,
@@ -1267,82 +1278,68 @@ describe('daemon log redaction escape boundaries', () => {
     expect(nestedSensitive).toContain('"code":503');
     expect(nestedSensitive).toContain('"secret":[REDACTED]');
 
-    const nestedAuthAtEnd = redactDaemonLogText(
-      JSON.stringify({
+    expectRedaction(
+      {
         error: { msg: 'authorization: OAuth fixture' },
         status: 409,
         host: 'inventory.example',
-      }),
+      },
+      ['"status":409', '"host":"inventory.example"'],
+      ['fixture'],
     );
-    expect(nestedAuthAtEnd).not.toContain('fixture');
-    expect(nestedAuthAtEnd).toContain('"status":409');
-    expect(nestedAuthAtEnd).toContain('"host":"inventory.example"');
-
-    const arrayElements = redactDaemonLogText(
-      JSON.stringify({
+    expectRedaction(
+      {
         errors: [
           { code: 502, token: 123 },
           { code: 504, host: 'checkout.example' },
         ],
-      }),
+      },
+      [
+        '"token":[REDACTED]}',
+        '},{"code":504,"host":"checkout.example"',
+        '"code":502',
+      ],
+      ['"token":123'],
     );
-    expect(arrayElements).toContain('"token":[REDACTED]}');
-    expect(arrayElements).toContain('},{"code":504,"host":"checkout.example"');
-    expect(arrayElements).toContain('"code":502');
-    expect(arrayElements).not.toContain('"token":123');
-
-    const scalarArrayElements = redactDaemonLogText(
-      JSON.stringify({
-        errors: [{ code: 502, token: 123 }, 456, 'label', true],
-      }),
+    expectRedaction(
+      { errors: [{ code: 502, token: 123 }, 456, 'label', true] },
+      ['"token":[REDACTED]}', '},456,"label",true]'],
+      [],
     );
-    expect(scalarArrayElements).toContain('"token":[REDACTED]}');
-    expect(scalarArrayElements).toContain('},456,"label",true]');
-
-    const nestedArrayElements = redactDaemonLogText(
-      JSON.stringify({
-        errors: [[{ token: 123 }], [{ code: 504, host: 'checkout.example' }]],
-      }),
+    expectRedaction(
+      { errors: [[{ token: 123 }], [{ code: 504, host: 'checkout.example' }]] },
+      ['"token":[REDACTED]}', '],[{"code":504,"host":"checkout.example"}]'],
+      [],
     );
-    expect(nestedArrayElements).toContain('"token":[REDACTED]}');
-    expect(nestedArrayElements).toContain(
-      '],[{"code":504,"host":"checkout.example"}]',
-    );
-
-    const containerValues = redactDaemonLogText(
-      JSON.stringify({
+    expectRedaction(
+      {
         token: { a: 1, b: [2, 3], secret: 456 },
         status: 200,
         host: 'orders.example',
-      }),
+      },
+      ['"token":[REDACTED]', '"status":200', '"host":"orders.example"'],
+      ['456', '"a":1'],
     );
-    expect(containerValues).toContain('"token":[REDACTED]');
-    expect(containerValues).toContain('"status":200');
-    expect(containerValues).toContain('"host":"orders.example"');
-    expect(containerValues).not.toContain('456');
-    expect(containerValues).not.toContain('"a":1');
-
-    const arrayValue = redactDaemonLogText(
-      JSON.stringify({ token: [111, 222], host: 'orders.example' }),
-    );
-    expect(arrayValue).toBe('{"token":[REDACTED],"host":"orders.example"}');
-
-    const unclosedContainer = redactDaemonLogText(
+    expect(
+      redactDaemonLogText(
+        JSON.stringify({ token: [111, 222], host: 'orders.example' }),
+      ),
+    ).toBe('{"token":[REDACTED],"host":"orders.example"}');
+    expectRedaction(
       '{"token":[unclosed status=200',
+      [],
+      ['unclosed', 'status=200'],
     );
-    expect(unclosedContainer).not.toContain('unclosed');
-    expect(unclosedContainer).not.toContain('status=200');
-
     const escapedInner = JSON.stringify({
       token: { a: 1, b: 2 },
       status: 200,
       host: 'x.example',
     }).replaceAll('"', '\\"');
-    const escapedContainer = redactDaemonLogText(`error="${escapedInner}"`);
-    expect(escapedContainer).toContain('\\"token\\":[REDACTED]');
-    expect(escapedContainer).toContain('\\"status\\":200');
-    expect(escapedContainer).toContain('x.example');
-    expect(escapedContainer).not.toContain('\\"a\\":1');
+    expectRedaction(
+      `error="${escapedInner}"`,
+      ['\\"token\\":[REDACTED]', '\\"status\\":200', 'x.example'],
+      ['\\"a\\":1'],
+    );
   });
 
   it('keeps closed PEM blocks redacted across header-looking lines', () => {
@@ -1359,7 +1356,6 @@ describe('daemon log redaction escape boundaries', () => {
     expect(output).not.toContain('PemHeaderInjectionSecretBody');
     expect(output).not.toContain('forged header inside pem');
     expect(output).toContain('after pem ok');
-
     const unterminated = redactDaemonLogText(
       [
         '2026-12-18T00:00:01.000Z [ERROR] [DAEMON] truncated key:',
