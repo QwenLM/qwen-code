@@ -10,6 +10,7 @@ import {
   hasFilterAttributes,
   runGitWithFilterNeutralization,
 } from '../utils/git-safe-exec.js';
+import * as safeGit from './git-worktree-safe-git.js';
 import { isLazyWorktree } from './lazy-worktree.js';
 
 export async function runWorktreeStatusProbe(
@@ -35,10 +36,5 @@ export async function runWorktreeStatusProbe(
     }
     return runGitWithFilterNeutralization(worktreePath, args, { maxBuffer });
   }
-  return runGitCapture(
-    worktreePath,
-    [...NO_EXEC_CONFIG, ...args],
-    undefined,
-    maxBuffer,
-  );
+  return safeGit.runWorktreeStatusNoExec(worktreePath, args, maxBuffer);
 }
