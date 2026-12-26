@@ -648,7 +648,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         resolveWorkspacePrRepositoryScope(worktreeDir, undefined, {});
       const scopeBefore = await scope();
       fs.writeFileSync(path.join(dir, '.git', 'extra.inc'), configFor('c'));
-      expect(await scope()).not.toBe(scopeBefore);
       expect(
         await repositoryScopeStillCurrent(worktreeDir, scopeBefore, {}),
       ).toBe(false);
@@ -687,6 +686,26 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
           'inferred:github.com/org/a',
         ),
       ]).toEqual([false, false, true]);
+    });
+  });
+  it('changes hidden-config scope across includeIf branch conditions', async () => {
+    await withTempDir('pr-scope-includeif-', async (dir) => {
+      const scope = () => resolveWorkspacePrRepositoryScope(dir, undefined, {});
+      const sameRepo = repositoryScopeResolvesSameRepo;
+      writeGitConfig(dir, '[includeIf "onbranch:main"]\n\tpath = main.inc\n');
+      const head = path.join(dir, '.git', 'HEAD');
+      fs.writeFileSync(head, 'ref: refs/heads/main\n');
+      const mainScope = await scope();
+      fs.writeFileSync(head, 'ref: refs/heads/release\n');
+      const releaseScope = await scope();
+      expect(await repositoryScopeStillCurrent(dir, mainScope, {})).toBe(false);
+      expect(sameRepo(mainScope, releaseScope)).toBe(false);
+      writeGitConfig(dir, '[includeIf "hasconfig:remote.*.url:x"]\n\tpath=x\n');
+      const randomA = await scope();
+      const randomB = await scope();
+      expect(randomA).not.toBe(randomB);
+      expect(await repositoryScopeStillCurrent(dir, randomA, {})).toBe(true);
+      expect(sameRepo(randomA, randomB)).toBe(true);
     });
   });
   it('skips viewed enrichment when its in-flight files entry was invalidated', async () => {

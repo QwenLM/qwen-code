@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWorkspaceGitHubPullRequestDecision } from './github-pr-decision.js';
 import {
+  getLocalGitHubRepoConfigStamp,
   resetLocalGitHubRepoConfigCacheForTesting,
   resolveLocalGitHubRepoFromConfig,
 } from './github-pr-local-repo.js';
@@ -221,12 +222,14 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
   it('defers to gh when a main worktree carries config.worktree overrides', async () => {
     writeGitConfig(tmpDir, rcfg('https://github.com/QwenLM/qwen-code.git'));
     await expectLocal(localRepo('QwenLM', 'qwen-code'));
+    const before = await getLocalGitHubRepoConfigStamp(tmpDir, {});
     fs.writeFileSync(
       path.join(tmpDir, '.git', 'config.worktree'),
       `[remote "origin"]\n\turl = https://github.com/Other/repo.git\n`,
       'utf8',
     );
     await expectLocal();
+    expect(await getLocalGitHubRepoConfigStamp(tmpDir, {})).not.toBe(before);
   });
   it('falls back to gh pr view when config has include/url rewrite or direct GraphQL returns not_found or ambiguous fork', async () => {
     writeGitConfig(

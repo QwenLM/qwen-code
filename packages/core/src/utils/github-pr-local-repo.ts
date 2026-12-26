@@ -232,6 +232,7 @@ export function normalizeGhHostEnv(
 }
 
 interface GitConfigLayout {
+  gitDir: string;
   commonConfigPath: string;
   worktreeConfigPath?: string;
 }
@@ -288,6 +289,7 @@ async function resolveGitConfigLayout(
   }
 
   return {
+    gitDir,
     commonConfigPath: path.join(commonDir, 'config'),
     ...(hasWorktreeConfig ? { worktreeConfigPath } : {}),
   };
@@ -307,9 +309,19 @@ async function resolveGitConfigPath(
 const MAX_GIT_CONFIG_INCLUDE_DEPTH = 8;
 const MAX_GIT_CONFIG_INCLUDE_FILES = 32;
 
-function parseGitConfigIncludePaths(content: string): string[] | undefined {
-  const includes: string[] = [];
+interface ParsedGitConfigIncludes {
+  paths: string[];
+  conditional: boolean;
+  unsupportedConditional: boolean;
+}
+
+function parseGitConfigIncludes(
+  content: string,
+): ParsedGitConfigIncludes | undefined {
+  const paths: string[] = [];
   let section = '';
+  let conditional = false;
+  let unsupportedConditional = false;
   for (const rawLine of content.split(/\r?\n/)) {
     if (/\\\s*$/.test(rawLine)) return undefined;
     const trimmed = rawLine.trim();
@@ -323,6 +335,16 @@ function parseGitConfigIncludePaths(content: string): string[] | undefined {
         );
       if (!headerMatch) return undefined;
       section = headerMatch[1]!.toLowerCase();
+      if (section === 'includeif') {
+        conditional = true;
+        const condition = headerMatch[2];
+        if (
+          condition === undefined ||
+          !/^(?:onbranch:|gitdir:|gitdir\/i:)/i.test(condition)
+        ) {
+          unsupportedConditional = true;
+        }
+      }
       continue;
     }
     if (section !== 'include' && section !== 'includeif') continue;
@@ -331,9 +353,9 @@ function parseGitConfigIncludePaths(content: string): string[] | undefined {
     if (rawLine.slice(0, eq).trim().toLowerCase() !== 'path') continue;
     const value = parseGitConfigValue(rawLine.slice(eq + 1));
     if (value === undefined) return undefined;
-    if (value.length > 0) includes.push(value);
+    if (value.length > 0) paths.push(value);
   }
-  return includes;
+  return { paths, conditional, unsupportedConditional };
 }
 
 function expandConfigIncludePath(
@@ -413,6 +435,7 @@ export async function getLocalGitHubRepoConfigStamp(
   const home = env?.['HOME'] ?? process.env['HOME'] ?? homedir();
   const hash = createHash('sha256');
   const visited = new Set<string>();
+  let hasConditionalInclude = false;
   const pending: Array<{ filePath: string; depth: number }> = [
     { filePath: layout.commonConfigPath, depth: 0 },
   ];
@@ -438,9 +461,12 @@ export async function getLocalGitHubRepoConfigStamp(
       continue;
     }
     hash.update(read.content).update('\n');
-    const includes = parseGitConfigIncludePaths(read.content);
-    if (includes === undefined) return undefined;
-    for (const rawInclude of includes) {
+    const includes = parseGitConfigIncludes(read.content);
+    if (includes === undefined || includes.unsupportedConditional) {
+      return undefined;
+    }
+    if (includes.conditional) hasConditionalInclude = true;
+    for (const rawInclude of includes.paths) {
       const expanded = expandConfigIncludePath(
         rawInclude,
         path.dirname(resolvedPath),
@@ -449,6 +475,13 @@ export async function getLocalGitHubRepoConfigStamp(
       if (expanded === undefined) return undefined;
       pending.push({ filePath: expanded, depth: current.depth + 1 });
     }
+  }
+  if (hasConditionalInclude) {
+    const head = await readGitConfigFileContent(
+      path.join(layout.gitDir, 'HEAD'),
+    );
+    if (head.kind !== 'ok') return undefined;
+    hash.update('HEAD\0').update(head.content).update('\n');
   }
   return hash.digest('hex').slice(0, 24);
 }

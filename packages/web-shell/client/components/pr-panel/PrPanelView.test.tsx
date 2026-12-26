@@ -138,11 +138,8 @@ const unmount = () => {
   act(() => root.unmount());
   container.remove();
 };
-const expectHidden = (...ids: string[]) => {
-  for (const id of ids) expect(byId(id)).toBeNull();
-};
-const expectVisible = (...ids: string[]) => {
-  for (const id of ids) expect(byId(id)).not.toBeNull();
+const expectIds = (hidden: boolean, ...ids: string[]) => {
+  for (const id of ids) expect(Boolean(byId(id))).toBe(!hidden);
 };
 const flush = () =>
   act(async () => {
@@ -500,6 +497,7 @@ describe('PrPanelView', () => {
     const replyToReviewThread = vi.fn(() => promise);
     const draftStore = createPrPanelDraftStore();
     const props = {
+      repo: undefined,
       discussionSupported: true,
       fetchDiscussion,
       discussionActionsSupported: true,
@@ -515,7 +513,7 @@ describe('PrPanelView', () => {
     act(() => setControlValue(input, 'reply across layout'));
     await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
     expect(replyToReviewThread).toHaveBeenCalledTimes(1);
-    expect(replyToReviewThread.mock.calls[0]?.[2]).toBe('org/repo');
+    expect(replyToReviewThread.mock.calls[0]?.[2]).toBe('github.com/org/repo');
     expect(
       byId<HTMLTextAreaElement>('pr-review-thread-reply-input-rt-1')?.disabled,
     ).toBe(true);
@@ -1105,7 +1103,7 @@ describe('PrPanelView', () => {
     const filesText = byId('pr-panel-files-list')?.textContent;
     expect(filesText).toContain('new-B.ts');
     expect(filesText).not.toContain('old-A.ts');
-    expectVisible('pr-panel-review-btn', 'pr-panel-merge-btn');
+    expectIds(false, 'pr-panel-review-btn', 'pr-panel-merge-btn');
   });
   it('blocks Review and Merge and discards files while the files snapshot head keeps mismatching', async () => {
     const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1128,7 +1126,7 @@ describe('PrPanelView', () => {
     );
     mount();
     await flush();
-    expectVisible('pr-panel-review-btn', 'pr-panel-merge-btn');
+    expectIds(false, 'pr-panel-review-btn', 'pr-panel-merge-btn');
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(byId('pr-panel-files-list')).toBeNull();
@@ -1137,7 +1135,7 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-merge-btn')).toBeNull();
     await clickId('pr-panel-files-retry');
     expect(byId('pr-panel-files-list')?.textContent).toContain('mismatched.ts');
-    expectVisible('pr-panel-review-btn', 'pr-panel-merge-btn');
+    expectIds(false, 'pr-panel-review-btn', 'pr-panel-merge-btn');
   });
   it('keeps a posted comment when an earlier refresh snapshot settles late', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
@@ -1267,7 +1265,8 @@ describe('PrPanelView', () => {
       createComment: vi.fn(),
     });
     await flush();
-    expectHidden(
+    expectIds(
+      true,
       'pr-panel-review-btn',
       'pr-panel-mark-ready-btn',
       'pr-panel-overflow-trigger',
@@ -1491,12 +1490,13 @@ describe('PrPanelView', () => {
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
-    expectVisible('pr-panel-merge-btn', 'pr-discussion-composer-submit');
+    expectIds(false, 'pr-panel-merge-btn', 'pr-discussion-composer-submit');
     setDraft('Draft on A.');
     await clickId('pr-discussion-composer-submit');
     expect(createComment).toHaveBeenCalledWith('Draft on A.', 'org/repo');
     await clickId('pr-panel-refresh');
-    expectHidden(
+    expectIds(
+      true,
       'pr-panel-labels',
       'pr-panel-merge-btn',
       'pr-panel-overflow-trigger',
@@ -1509,7 +1509,7 @@ describe('PrPanelView', () => {
     );
     expect(workspaceJsonRequest).toHaveBeenCalledTimes(2);
     await clickId('pr-panel-decision-retry');
-    expectVisible('pr-panel-merge-btn', 'pr-discussion-composer-submit');
+    expectIds(false, 'pr-panel-merge-btn', 'pr-discussion-composer-submit');
     expect(container.textContent).toContain('Other PR body.');
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
@@ -1527,7 +1527,7 @@ describe('PrPanelView', () => {
     const refresh = Promise.withResolvers();
     workspaceJsonRequest.mockReturnValueOnce(refresh.promise);
     await clickId('pr-panel-refresh');
-    expectHidden('pr-panel-merge-btn', 'pr-discussion-composer-submit');
+    expectIds(true, 'pr-panel-merge-btn', 'pr-discussion-composer-submit');
     expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
     await act(async () => {
       refresh.reject({
@@ -1539,7 +1539,7 @@ describe('PrPanelView', () => {
     await flush();
     expect(byId('pr-panel-labels')).not.toBeNull();
     expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
-    expectHidden('pr-panel-merge-btn', 'pr-discussion-composer-submit');
+    expectIds(true, 'pr-panel-merge-btn', 'pr-discussion-composer-submit');
   });
   it('resets the discussion draft and ignores stale decision/comments when a successful refresh changes target', async () => {
     workspaceGitHubPullRequestFiles
