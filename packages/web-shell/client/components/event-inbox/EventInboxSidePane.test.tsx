@@ -47,6 +47,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     },
   }),
   useSession: () => ({ connection: mocks.innerConnection }),
+  useSettings: () => ({ status: undefined, settings: [] }),
   DaemonSessionProvider: ({
     children,
     ...props

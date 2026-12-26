@@ -665,6 +665,13 @@
           "additionalProperties": false,
           "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
         },
+        "inboxHttpModelBaseUrls": {
+          "description": "User-only exact HTTP base URLs for explicitly selected Inbox models. Plaintext exposes prompts and API keys; prefer HTTPS.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "restartRecovery": {
           "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
           "type": "object",

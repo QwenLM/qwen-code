@@ -2870,6 +2870,15 @@ button.livePendingSession:hover {
   top: 20px;
 }
 
+/* Managed attention rows stack both lines inside the title column, so the
+   running status stays centred on the shorter first title line. */
+.sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot,
+.sidebar[data-action-sheet][data-ultra-narrow]
+  .sessionRow.sessionRowTwoLine[data-managed-session-id]
+  .sessionStatusSlot {
+  top: calc(2px + var(--web-shell-text-sm, 13px) * 1.53847 / 2);
+}
+
 /* Narrow touch/mobile drawers hide trailing git decoration and keep ultra-narrow
    hosts (<=280px) on compact 26px controls while preserving in-flow alignment. */
 @media (pointer: coarse) {

@@ -100,7 +100,7 @@ vi.mock('./run-qwen-serve.js', async () => {
           `Invalid --workspace "${raw}": directory does not exist.`,
         );
       }
-      return realpathSync.native(raw);
+      return realpathSync.native(path.resolve(raw));
     },
   };
 });
@@ -829,6 +829,28 @@ describe('runManagedLocalServe front-door parity', () => {
         runManagedLocalServe({ port: 4170, workspace: [wsChild, wsAlpha] }),
       ).rejects.toThrow(expectedNested);
 
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(
+        runManagedLocalServe({ port: 0, managedOnly: true, workspace: wsLink }),
+      ).rejects.toThrow(/symbolic link/u);
+      if (process.platform !== 'win32') {
+        const link = path.join(scratch, 'child-link');
+        await symlink(wsChild, link);
+        const ambiguous = `${link}/../ws-alpha-sibling`;
+        await mkdir(path.join(wsAlpha, 'ws-alpha-sibling'));
+        expect(await realpath(ambiguous)).toBe(
+          path.join(wsAlpha, 'ws-alpha-sibling'),
+        );
+        await expect(
+          runManagedLocalServe({
+            port: 0,
+            managedOnly: true,
+            workspace: ambiguous,
+          }),
+        ).rejects.toThrow(/ambiguous/u);
+      }
       expect(mocks.resolveRuntime).not.toHaveBeenCalled();
       expect(mocks.openState).not.toHaveBeenCalled();
       expect(mocks.spawn).not.toHaveBeenCalled();

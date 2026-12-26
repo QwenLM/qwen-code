@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import {
   compileManagedExtensionPackage,
@@ -21,6 +21,7 @@ import type { ManagedContextBoot } from './managed-context-envelope.js';
 import type { ManagedExtensionRuntimeConfiguration } from './managed-extension-profile.js';
 import {
   authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
@@ -458,7 +459,7 @@ export function setupManagedExtensionContext(
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
     managedRuntimeJsonBody(4096),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       try {
         const body = req.body as Record<string, unknown>;
         if (
@@ -488,6 +489,7 @@ export function setupManagedExtensionContext(
         res.status(409).json({ code: 'managed_extension_stop_unverified' });
       }
     },
+    handleManagedRuntimeJsonError,
   );
 
   const extensionToolSet: ManagedExtensionToolSetBuilder = async (
@@ -519,10 +521,11 @@ export function setupManagedExtensionContext(
     )
       throw new Error('Extension tool Session binding conflicts.');
     const runtime = extensionRuntime!;
+    const pin = parseManagedExtensionPin(context['pin']);
     const selected = await runtime.getToolContext(
       logicalId,
       Number(context['configRevision']),
-      parseManagedExtensionPin(context['pin']),
+      pin,
     );
     const active = () => baseActive() && !runtime.isChanging(logicalId);
     const refused = (): ManagedToolSet => ({
@@ -537,7 +540,7 @@ export function setupManagedExtensionContext(
     if (invocation.toolName === 'read_file' || invocation.toolName === 'glob') {
       const assetKey = runtimeSessionKey(
         boot.runtimeInstanceId,
-        logicalId + '/' + parseManagedExtensionPin(context['pin']).extensionId,
+        logicalId + '/' + pin.extensionId,
       );
       const cache = await acquireToolSetCache();
       if (!cache || !active()) {
@@ -550,14 +553,25 @@ export function setupManagedExtensionContext(
         resident: false,
       });
       trackExtensionAssetKey(reference.sessionId, assetKey);
-      const { pickManagedToolMap } = await import(
+      const { pickManagedToolSet } = await import(
         './managed-tool-set-cache.js'
       );
       return {
-        ...assetTools,
+        ...pickManagedToolSet(assetTools, invocation.toolName),
         extensionAssets: true,
-        tools: pickManagedToolMap(assetTools.tools, invocation.toolName),
         isActive: active,
+        revalidate: async () => {
+          if (!active()) return false;
+          try {
+            await runtime.cache.verifyMaterialized(
+              pin.packageDigest,
+              selected.assetRoot,
+            );
+            return active();
+          } catch {
+            return false;
+          }
+        },
       };
     }
     if (invocation.toolName !== 'run_shell_command')

@@ -34,6 +34,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compres
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_ZH } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
@@ -735,7 +736,7 @@ export const ZH: Messages = {
         'gitMode.worktreeBaseRefLabel': '基准引用',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+          '基准留空自动选择，输入 HEAD 使用当前提交；分支留空保持分离检出',
         'gitMode.confirmWorktree': '创建工作树',
       }),
   'gitMode.resetToCurrent': '恢复当前分支',
@@ -3255,6 +3256,27 @@ export const ZH: Messages = {
   'sidebar.moveToWorkspace': '移动到 workspace…',
   'sidebar.moveToWorkspaceHint':
     '对话会在所选 workspace 中继续，工具也在那里运行；会话会离开当前 workspace 的分组。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          '同 Git 仓库间移动会连带迁移分支与本地改动到新 worktree；跨不同仓库时仅搬迁对话到目标根目录，有本地改动的源 worktree 会保留在原地。',
+        'sidebar.moveToWorkspaceSearchPlaceholder': '搜索 workspace…',
+        'sidebar.moveToWorkspaceNoMatches': '没有匹配的 workspace',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          `移动 ${v?.count ?? 0} 个会话到 workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          `另有 ${v?.count ?? 0} 个已选会话正在运行或无法移动，将自动跳过。`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `已移动 ${v?.moved ?? 0} 个会话，另有 ${v?.failed ?? 0} 个移动失败。`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `已将分支与本地改动迁移到新 worktree；源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.bulkMove': '移动',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          `将已选的 ${v?.count ?? 0} 个会话移动到其他 workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': '无法移动会话',
   'sidebar.moveRunningDisabled': '请等会话运行结束后再移动',
   'sidebar.groupFilter': '会话分组',
@@ -5952,6 +5974,7 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...PR_DISCUSSION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

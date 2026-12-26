@@ -419,6 +419,7 @@ import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
 } from './routes/workspace-git.js';
+import { registerWorkspaceQualifiedGitConflictPreflightRoutes } from './routes/workspace-git-conflict-preflight.js';
 import {
   registerWorkspaceGitDiffRoutes,
   registerWorkspaceQualifiedGitDiffRoutes,
@@ -1970,23 +1971,20 @@ export function createServeApp(
   const primaryRouteFileSystemFactory = createLiveWorkspaceDelegate(
     () => workspaceRegistry.primary.routeFileSystemFactory,
   );
-  const loadLiveSettings = () =>
+  const loadDaemonSettings = () =>
     loadSettings(primaryBoundWorkspace, {
       skipLoadEnvironment: true,
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
-    }).merged;
+    });
+  const loadLiveSettings = () => loadDaemonSettings().merged;
   const readRestrictedModelSettings = createRestrictedModelSettingsReader(
     primaryBoundWorkspace,
     deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
   );
   const loadedSettingsAtBoot = (() => {
     try {
-      return loadSettings(primaryBoundWorkspace, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: true,
-        workspaceTrusted: false,
-      });
+      return loadDaemonSettings();
     } catch {
       return undefined;
     }
@@ -3318,7 +3316,7 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const live = loadLiveSettings();
+        const { merged: live, user } = loadDaemonSettings();
         const { modelProviders, providerProtocol, fastModel } = live;
         const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
@@ -3326,6 +3324,7 @@ export function createServeApp(
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
           env,
+          inboxHttpModelBaseUrls: user?.settings?.serve?.inboxHttpModelBaseUrls,
           restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
@@ -3637,6 +3636,10 @@ export function createServeApp(
     gitState: workspaceGitState,
     sendBridgeError,
     daemonEnv: daemonEnvAtBoot,
+  });
+  registerWorkspaceQualifiedGitConflictPreflightRoutes(app, {
+    workspaceRegistry,
+    sendBridgeError,
   });
   registerWorkspaceLocalOpenRoutes(app, {
     localFileOpenAvailable,

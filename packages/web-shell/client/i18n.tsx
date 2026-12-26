@@ -29,6 +29,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compres
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_EN } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
@@ -778,7 +779,7 @@ const EN: Messages = {
         'gitMode.worktreeBaseRefLabel': 'Base ref',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          'Optional — empty base uses current HEAD; empty branch stays detached',
+          'Leave the base blank to select it automatically, or enter HEAD for the current commit. Leave the branch blank for a detached checkout.',
         'gitMode.confirmWorktree': 'Create worktree',
       }),
   'gitMode.resetToCurrent': 'Reset to current branch',
@@ -3410,6 +3411,33 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.moveToWorkspace': 'Move to workspace…',
   'sidebar.moveToWorkspaceHint':
     "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          'Worktree sessions move their branch and local changes when both workspaces share the same Git repository; across different repositories, only the conversation moves and any dirty source worktree is kept intact.',
+        'sidebar.moveToWorkspaceSearchPlaceholder': 'Filter workspaces…',
+        'sidebar.moveToWorkspaceNoMatches': 'No matching workspaces',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          v?.count === 1
+            ? 'Move 1 session to workspace…'
+            : `Move ${v?.count ?? 0} sessions to workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          v?.count === 1
+            ? '1 selected session is running or cannot be moved and will be skipped.'
+            : `${v?.count ?? 0} selected sessions are running or cannot be moved and will be skipped.`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `Moved ${v?.moved ?? 0} session(s); ${v?.failed ?? 0} could not be moved.`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `Source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `Moved branch and local changes into the new worktree; source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.bulkMove': 'Move',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          v?.count === 1
+            ? 'Move 1 selected session to another workspace'
+            : `Move ${v?.count ?? 0} selected sessions to another workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': 'Could not move the session',
   'sidebar.moveRunningDisabled':
     'Wait for the session to finish before moving it',
@@ -6302,6 +6330,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...PR_DISCUSSION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

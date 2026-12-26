@@ -22,7 +22,7 @@ The Inbox Agent Phase 2 contract defines 13 daemon HTTP endpoints under `/daemon
 
 ### All 13 SDK methods
 
-Every method accepts a trailing optional `AbortSignal`, sends REST requests with daemon auth headers, strips query strings from error labels, rejects invalid path IDs (`''`, `'.'`, `'..'`, or control characters) asynchronously before calling `fetch`, and strictly validates responses (rejecting unknown keys, out-of-range metrics, invalid enums, and mismatched proposal IDs):
+The original Phase 2 surface comprises these 13 methods. Later Inbox knowledge-preference methods live in `inbox-knowledge-client.ts` and are documented in [Inbox knowledge client](inbox-knowledge-client.md). Every method accepts a trailing optional `AbortSignal`, sends REST requests with daemon auth headers, strips query strings from error labels, rejects invalid path IDs (`''`, `'.'`, `'..'`, or control characters) asynchronously before calling `fetch`, and strictly validates responses (rejecting unknown keys, out-of-range metrics, invalid enums, and mismatched proposal IDs):
 
 | HTTP Route                                                 | SDK Method (`client.inboxLearning.*` / `createInboxLearningClient(client).*`) | Notes                                                      |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------- |

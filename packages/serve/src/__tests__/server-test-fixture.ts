@@ -713,6 +713,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_prs',
   'workspace_github_prs_refresh',
   'workspace_github_pr_files',
+  'workspace_github_pr_discussion_summary',
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
@@ -789,6 +790,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
   'session_move_v1',
+  'session_move_worktree_v1',
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
@@ -878,6 +880,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_prs' &&
       f !== 'workspace_github_prs_refresh' &&
       f !== 'workspace_github_pr_files' &&
+      f !== 'workspace_github_pr_discussion_summary' &&
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
@@ -948,6 +951,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_worktree_branch_v1' &&
       f !== 'session_worktree_handoff_v1' &&
       f !== 'session_move_v1' &&
+      f !== 'session_move_worktree_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
@@ -969,6 +973,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_prs',
   'workspace_github_prs_refresh',
   'workspace_github_pr_files',
+  'workspace_github_pr_discussion_summary',
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
@@ -1070,6 +1075,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_worktree_branch_v1',
   'session_worktree_handoff_v1',
   'session_move_v1',
+  'session_move_worktree_v1',
   'workspace_qualified_acp',
   'client_mcp_over_ws',
   'cdp_tunnel_over_ws',

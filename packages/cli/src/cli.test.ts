@@ -70,10 +70,15 @@ const mocks = vi.hoisted(() => ({
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
   runManagedRuntimeBootstrap: vi.fn(),
+  runManagedRuntimeBootstrapWorker: vi.fn(),
 }));
 
 vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
+}));
+
+vi.mock('@qwen-code/serve/managed-runtime-ssh-worker.js', () => ({
+  runManagedRuntimeBootstrapWorker: mocks.runManagedRuntimeBootstrapWorker,
 }));
 
 vi.mock(
@@ -1355,6 +1360,33 @@ describe('runCliEntry', () => {
         expect(enableSpy).toHaveBeenCalledTimes(1);
         expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBe(
           '/tmp/test-compile-cache',
+        );
+
+        const checkWorkerCached = async (args: string[]) => {
+          enableSpy.mockClear();
+          process.env['NODE_COMPILE_CACHE'] = '/tmp/inherited-cache';
+          delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+          const worker =
+            args[0] === 'managed-runtime-worker'
+              ? mocks.runManagedRuntimeAttestationWorker
+              : mocks.runManagedRuntimeBootstrapWorker;
+          worker.mockImplementationOnce(() => {
+            expect(enableSpy).toHaveBeenCalledTimes(1);
+          });
+          await runCliEntry(args);
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+          expect(process.env['NODE_COMPILE_CACHE']).toBeUndefined();
+          expect(
+            process.env['QWEN_CODE_PENDING_COMPILE_CACHE'],
+          ).toBeUndefined();
+        };
+        await checkWorkerCached(['managed-runtime-worker']);
+        await checkWorkerCached([
+          'managed-runtime-bootstrap-worker',
+          '/tmp/runtime',
+        ]);
+        expect(mocks.runManagedRuntimeBootstrapWorker).toHaveBeenCalledWith(
+          '/tmp/runtime',
         );
 
         // An explicit cache directory always wins over the generated one.
