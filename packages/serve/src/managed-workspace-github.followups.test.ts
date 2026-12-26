@@ -132,12 +132,12 @@ describe('managed-workspace-github follow-up fixes', () => {
 
   it('matches an explicit :80 configured host against an http remote', async () => {
     await writeGitRepo(rootDir, {
-      origin: { url: 'http://ghe.internal/org/repo.git' },
+      origin: { url: 'http://ghe.example.com/org/repo.git' },
     });
     mocks.fetchPullRequestByReference.mockResolvedValue({
       status: 'pr',
       number: 5,
-      url: 'https://ghe.internal/org/repo/pull/5',
+      url: 'https://ghe.example.com/org/repo/pull/5',
       state: 'open',
     });
     const result = await runManagedWorkspaceGitHub(
@@ -147,19 +147,19 @@ describe('managed-workspace-github follow-up fixes', () => {
         protocolVersion: 1,
         operation: 'resolve',
         ref: '#5',
-        auth: { mode: 'token', token: 'ghp_tok', host: 'ghe.internal:80' },
+        auth: { mode: 'token', token: 'ghp_tok', host: 'ghe.example.com:80' },
       },
       rootIdentity,
     );
     expect(result).toMatchObject({
       protocolVersion: 1,
       kind: 'ok',
-      pr: { number: 5, url: 'https://ghe.internal/org/repo/pull/5' },
+      pr: { number: 5, url: 'https://ghe.example.com/org/repo/pull/5' },
     });
     expect(mocks.fetchPullRequestByReference.mock.calls[0]?.[0]).toBe(rootDir);
     expect(mocks.fetchPullRequestByReference.mock.calls[0]?.[1]).toBe('5');
     expect(mocks.fetchPullRequestByReference.mock.calls[0]?.[3]).toMatchObject({
-      repo: 'ghe.internal/org/repo',
+      repo: 'ghe.example.com:80/org/repo',
     });
   });
 

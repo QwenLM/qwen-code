@@ -184,6 +184,12 @@ function endpointMatchesBoundHost(
   return endpoint.defaultPort;
 }
 
+function endpointRepositoryHost(endpoint: EndpointHost): string {
+  if (splitHostPort(endpoint.host).port) return endpoint.host;
+  if (endpoint.effectivePort === '443') return endpoint.host;
+  return `${endpoint.host}:${endpoint.effectivePort}`;
+}
+
 function parseAuth(raw: unknown): ManagedGitHubAuth {
   const auth = asObject(raw);
   if (auth['mode'] === 'local_gh') {
@@ -475,9 +481,10 @@ function parseRemoteTargetFromUrl(
   }
   // Always host-qualify the slug: gh resolves a hostless OWNER/REPO against
   // its default host (GH_HOST), which can point somewhere else entirely.
-  const repo = `${endpoint.host}/${owner}/${name}`;
+  const ghHost = endpointRepositoryHost(endpoint);
+  const repo = `${ghHost}/${owner}/${name}`;
   if (!isSafeGhRepoArg(repo)) return undefined;
-  return { host: endpoint.host, repo, endpoint };
+  return { host: ghHost, repo, endpoint };
 }
 
 function parseGhResolvedTarget(
