@@ -2123,11 +2123,15 @@ export async function runDaemonRestart(
           deps.validateManagedWorkspaces ??
           defaultRestartDeps.validateManagedWorkspaces!
         )(plan.workspaces);
+        if (paths.length !== plan.workspaces.length) {
+          throw new Error(
+            'Managed workspace paths changed since startup: redirected directories collapsed to another recorded workspace.',
+          );
+        }
         for (const [index, cwd] of plan.workspaces.entries()) {
-          const current = paths[index] ?? cwd;
-          if (cwd !== current) {
+          if (cwd !== paths[index]) {
             throw new Error(
-              `Managed workspace "${cwd}" now resolves to "${current}"; stop and restart with the current paths.`,
+              `Managed workspace "${cwd}" now resolves to "${paths[index]}"; stop and restart with the current paths.`,
             );
           }
         }

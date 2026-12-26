@@ -37,13 +37,13 @@ While [Slice P3-1](2026-12-15-managed-local-discovery-ops.md) published a `manag
 
 ### Non-Goals (Scope Boundaries)
 
-- **No front-door redesign:** the lifecycle commands orchestrate the existing front doors and never change their route contracts. `packages/cli/src/commands/serve.ts`, `packages/cli/src/serve/managed-local-frontdoor-options.ts`, `packages/cli/src/serve/managed-local-diagnostics.ts`, and `packages/web-shell/**` are changed by the companion [`--managed-only` design](2026-12-18-managed-local-managed-only.md), which ships in the same change; `--managed-only` in `daemon start`/`restart`/`status` pairs with its `serve --managed --managed-only`.
+- **No front-door redesign:** the lifecycle commands orchestrate the existing front doors and never change their route contracts. `packages/serve/src/support/commands/serve.ts`, `packages/serve/src/managed-local-frontdoor-options.ts`, `packages/serve/src/managed-local-diagnostics.ts`, and `packages/web-shell/**` are changed by the companion [`--managed-only` design](2026-12-18-managed-local-managed-only.md), which ships in the same change; `--managed-only` in `daemon start`/`restart`/`status` pairs with its `serve --managed --managed-only`.
 - **No TLS restart automation:** Restarting an `https:` daemon remains refused because TLS certificate/key paths are intentionally not stored in discovery records.
 - **No secret persistence in discovery:** Tokens, signing keys, database passwords, and environment variables are never written to `daemon-<port>.json`.
 
 ## 3. Discovery Record Schema and Passthrough
 
-### 3.1 Non-Secret Extension (`packages/cli/src/serve/daemon-discovery.ts`)
+### 3.1 Non-Secret Extension (`packages/serve/src/daemon-discovery.ts`)
 
 ```ts
 export type DaemonDiscoveryManagedLocalApprovalMode = 'default' | 'auto-edit';
@@ -75,9 +75,9 @@ Old v1 discovery records containing only `{ enabled: true }` or `{ enabled: true
 
 ### 3.2 Passthrough Path
 
-- `ManagedLocalWebOptions` (`packages/cli/src/serve/managed-local-web.ts`) carries `approvalMode`, `dataDirectory`, `managedOnly`, and `localOps.{databaseEngine, databaseTarget, databasePasswordProtected}`.
-- `runManagedLocalServe` (`packages/cli/src/serve/managed-local-serve.ts`) passes the already-validated `approvalMode`, `databaseEngine`, sanitized `databaseTarget`, and non-secret password-presence flag into `managedLocalWeb`.
-- Both `runQwenServe` (`packages/cli/src/serve/run-qwen-serve.ts`) and `startManagedLocalGateway` (`packages/cli/src/serve/managed-local-gateway.ts`) publish discovery metadata through the shared `buildDaemonDiscoveryManagedLocal` helper.
+- `ManagedLocalWebOptions` (`packages/serve/src/managed-local-web.ts`) carries `approvalMode`, `dataDirectory`, `managedOnly`, and `localOps.{databaseEngine, databaseTarget, databasePasswordProtected}`.
+- `runManagedLocalServe` (`packages/serve/src/managed-local-serve.ts`) passes the already-validated `approvalMode`, `databaseEngine`, sanitized `databaseTarget`, and non-secret password-presence flag into `managedLocalWeb`.
+- Both `runQwenServe` (`packages/serve/src/run-qwen-serve.ts`) and `startManagedLocalGateway` (`packages/serve/src/managed-local-gateway.ts`) publish discovery metadata through the shared `buildDaemonDiscoveryManagedLocal` helper.
 
 ## 4. CLI Options and Validation Rules
 
@@ -141,7 +141,7 @@ Additional pre-spawn guards:
 
 ### 6.1 Verified `managed-local-serve.ts` Startup Ordering
 
-In `packages/cli/src/serve/managed-local-serve.ts`, startup executes strictly in this order:
+In `packages/serve/src/managed-local-serve.ts`, startup executes strictly in this order:
 
 1. Validate front-door config, TLS files, workspaces, and runtime assets; open and lock `managed-local` state (`openManagedLocalState`).
 2. Spawn Hosted Harness and Java Control Plane.
@@ -180,10 +180,10 @@ When `qwen daemon start --managed --wait` runs on loopback without `--token` / `
 
 ### Automated Tests
 
-1. `packages/cli/src/serve/daemon-discovery.test.ts`: round-trip and strict validation of `managedLocal.approvalMode`, `managedLocal.managedOnly`, and `managedOnlyWorkspaces`, rejecting `'yolo'`, non-boolean `managedOnly`, invalid paths, and secret keys.
-2. `packages/cli/src/serve/managed-local-serve.test.ts`: verify `approvalMode` is passed through `managedLocalWeb` to `runQwenServe`.
-3. `packages/cli/src/serve/managed-local-discovery-lifecycle.test.ts`: verify `runQwenServe` publishes `approvalMode` and `managedOnly` to `daemon-<port>.json` with zero secrets and cleans up on close.
-4. `packages/cli/src/commands/daemon.test.ts`, `packages/cli/src/commands/daemon-managed.test.ts`, and `packages/cli/src/commands/daemon.managed.test.ts`:
+1. `packages/serve/src/daemon-discovery.test.ts`: round-trip and strict validation of `managedLocal.approvalMode`, `managedLocal.managedOnly`, and `managedOnlyWorkspaces`, rejecting `'yolo'`, non-boolean `managedOnly`, invalid paths, and secret keys.
+2. `packages/serve/src/managed-local-serve.test.ts`: verify `approvalMode` is passed through `managedLocalWeb` to `runQwenServe`.
+3. `packages/serve/src/managed-local-discovery-lifecycle.test.ts`: verify `runQwenServe` publishes `approvalMode` and `managedOnly` to `daemon-<port>.json` with zero secrets and cleans up on close.
+4. `packages/serve/src/support/commands/daemon.test.ts`, `packages/serve/src/support/commands/daemon-managed.test.ts`, and `packages/serve/src/support/commands/daemon.managed.test.ts`:
    - Flag validation matrix (`--managed-data-dir`, `--managed-approval-mode`, `--managed-only`, `--no-web`, duplicates, invalid values).
    - Auth matrix (loopback no-token, loopback `--require-auth`, `--save-token`, non-loopback).
    - Canonical `dataDirectory` conflict detection (default and explicit, even with `--port`, symlinked parents).

@@ -113,6 +113,67 @@ it('replays explicit Managed paths on a successful restart without legacy valida
   }
 });
 
+it('refuses restart when a redirected workspace resolves to another recorded workspace', async () => {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'replay-collision-')),
+  );
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    const a = path.join(root, 'a');
+    const parent = path.join(root, 'parent');
+    const b = path.join(parent, 'a');
+    fs.mkdirSync(a);
+    fs.mkdirSync(b, { recursive: true });
+    const internal = path.join(root, 'workspaces');
+    const record: DaemonDiscoveryRecord = {
+      v: 1,
+      pid: 6170,
+      port: 4170,
+      hostname: '127.0.0.1',
+      url: 'http://127.0.0.1:4170',
+      auth: 'bearer',
+      startedAt: new Date().toISOString(),
+      web: true,
+      requireAuth: true,
+      managedLocal: { enabled: true, dataDirectory: root, managedOnly: true },
+      workspaces: [internal],
+      primaryWorkspace: internal,
+      startupWorkspaces: [internal],
+      managedOnlyWorkspaces: [a, b],
+    };
+    const plan = buildDaemonRestartPlan(
+      record,
+      {},
+      '/opt/qwen/index.js',
+      [],
+      {},
+    );
+    const run = vi.fn(() => ({ status: 0 }));
+    fs.renameSync(parent, path.join(root, 'moved'));
+    fs.symlinkSync(
+      root,
+      parent,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await expect(
+      runDaemonRestart(record, plan, {
+        run,
+        entries: () => [],
+        hostedBy: () => false,
+        validateWorkspaces: vi.fn(),
+        rejectsToken: async () => false,
+      }),
+    ).resolves.toBe(1);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Managed workspace paths changed since startup'),
+    );
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    stderr.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('replays only explicit Managed paths and refuses missing or redirected directories before stop', async () => {
   const root = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'replay-')),

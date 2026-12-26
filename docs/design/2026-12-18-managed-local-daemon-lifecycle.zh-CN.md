@@ -37,13 +37,13 @@
 
 ### 非目标（范围边界）
 
-- **不重做前门：** 生命周期命令只编排既有前门，不改动其路由契约。`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/managed-local-frontdoor-options.ts`、`packages/cli/src/serve/managed-local-diagnostics.ts` 与 `packages/web-shell/**` 由同批提交的 [`--managed-only` 设计](2026-12-18-managed-local-managed-only.zh-CN.md)改动；`daemon start`/`restart`/`status` 中的 `--managed-only` 与其 `serve --managed --managed-only` 配对。
+- **不重做前门：** 生命周期命令只编排既有前门，不改动其路由契约。`packages/serve/src/support/commands/serve.ts`、`packages/serve/src/managed-local-frontdoor-options.ts`、`packages/serve/src/managed-local-diagnostics.ts` 与 `packages/web-shell/**` 由同批提交的 [`--managed-only` 设计](2026-12-18-managed-local-managed-only.zh-CN.md)改动；`daemon start`/`restart`/`status` 中的 `--managed-only` 与其 `serve --managed --managed-only` 配对。
 - **不做 HTTPS 自动重启：** 因发现记录故意不保存 TLS 证书/私钥路径，重启 `https:` 守护进程仍保持拒绝。
 - **不在发现记录写入任何凭据：** token、signingKey、数据库密码或环境变量绝不落盘到 `daemon-<port>.json`。
 
 ## 3. 发现记录结构与透传链路
 
-### 3.1 非敏感字段扩展（`packages/cli/src/serve/daemon-discovery.ts`）
+### 3.1 非敏感字段扩展（`packages/serve/src/daemon-discovery.ts`）
 
 ```ts
 export type DaemonDiscoveryManagedLocalApprovalMode = 'default' | 'auto-edit';
@@ -75,9 +75,9 @@ export interface DaemonDiscoveryManagedLocal {
 
 ### 3.2 透传路径
 
-- `ManagedLocalWebOptions`（`packages/cli/src/serve/managed-local-web.ts`）承载 `approvalMode`、`dataDirectory`、`managedOnly` 与 `localOps.{databaseEngine, databaseTarget, databasePasswordProtected}`。
-- `runManagedLocalServe`（`packages/cli/src/serve/managed-local-serve.ts`）将已校验的 `approvalMode`、`databaseEngine`、脱敏 `databaseTarget` 与非敏感“是否设密码”标志透传进 `managedLocalWeb`。
-- `runQwenServe`（`packages/cli/src/serve/run-qwen-serve.ts`）与 `startManagedLocalGateway`（`packages/cli/src/serve/managed-local-gateway.ts`）共用 `buildDaemonDiscoveryManagedLocal` 发布发现记录元数据。
+- `ManagedLocalWebOptions`（`packages/serve/src/managed-local-web.ts`）承载 `approvalMode`、`dataDirectory`、`managedOnly` 与 `localOps.{databaseEngine, databaseTarget, databasePasswordProtected}`。
+- `runManagedLocalServe`（`packages/serve/src/managed-local-serve.ts`）将已校验的 `approvalMode`、`databaseEngine`、脱敏 `databaseTarget` 与非敏感“是否设密码”标志透传进 `managedLocalWeb`。
+- `runQwenServe`（`packages/serve/src/run-qwen-serve.ts`）与 `startManagedLocalGateway`（`packages/serve/src/managed-local-gateway.ts`）共用 `buildDaemonDiscoveryManagedLocal` 发布发现记录元数据。
 
 ## 4. CLI 选项与校验规则
 
@@ -141,7 +141,7 @@ export interface DaemonDiscoveryManagedLocal {
 
 ### 6.1 已核实的 `managed-local-serve.ts` 启动顺序
 
-`packages/cli/src/serve/managed-local-serve.ts` 严格按以下顺序启动：
+`packages/serve/src/managed-local-serve.ts` 严格按以下顺序启动：
 
 1. 校验前门配置、TLS 文件、工作区与 runtime 产物；打开并锁定 `managed-local` 状态目录（`openManagedLocalState`）。
 2. 启动 Hosted Harness 与 Java 控制面。
@@ -180,10 +180,10 @@ export interface DaemonDiscoveryManagedLocal {
 
 ### 自动化测试
 
-1. `packages/cli/src/serve/daemon-discovery.test.ts`：覆盖 `managedLocal.approvalMode`、`managedLocal.managedOnly` 与 `managedOnlyWorkspaces` 的读写与严格校验，拒绝 `'yolo'`、非布尔 `managedOnly`、非法路径及凭据字段。
-2. `packages/cli/src/serve/managed-local-serve.test.ts`：验证 `approvalMode` 经 `managedLocalWeb` 透传给 `runQwenServe`。
-3. `packages/cli/src/serve/managed-local-discovery-lifecycle.test.ts`：验证 `runQwenServe` 将 `approvalMode` 与 `managedOnly` 无凭据泄露地发布到 `daemon-<port>.json` 并在关闭时清理。
-4. `packages/cli/src/commands/daemon.test.ts`、`packages/cli/src/commands/daemon-managed.test.ts` 与 `packages/cli/src/commands/daemon.managed.test.ts`：
+1. `packages/serve/src/daemon-discovery.test.ts`：覆盖 `managedLocal.approvalMode`、`managedLocal.managedOnly` 与 `managedOnlyWorkspaces` 的读写与严格校验，拒绝 `'yolo'`、非布尔 `managedOnly`、非法路径及凭据字段。
+2. `packages/serve/src/managed-local-serve.test.ts`：验证 `approvalMode` 经 `managedLocalWeb` 透传给 `runQwenServe`。
+3. `packages/serve/src/managed-local-discovery-lifecycle.test.ts`：验证 `runQwenServe` 将 `approvalMode` 与 `managedOnly` 无凭据泄露地发布到 `daemon-<port>.json` 并在关闭时清理。
+4. `packages/serve/src/support/commands/daemon.test.ts`、`packages/serve/src/support/commands/daemon-managed.test.ts` 与 `packages/serve/src/support/commands/daemon.managed.test.ts`：
    - 参数校验矩阵（`--managed-data-dir`、`--managed-approval-mode`、`--managed-only`、`--no-web`、重复参数、非法取值）。
    - 鉴权矩阵（loopback 无 token、loopback `--require-auth`、`--save-token`、非 loopback）。
    - 规范化 `dataDirectory` 冲突检测（默认与显式路径、指定 `--port` 时仍拒绝、父目录软链规范化）。
