@@ -1352,6 +1352,9 @@ export class AgentCore {
           break;
         }
         if (sharedRound.timedOut) {
+          // The round answered after the limit: the answer is still the
+          // run's result, returned with the stop.
+          finalText = roundText.trim();
           terminateMode = AgentTerminateMode.TIMEOUT;
           break;
         }

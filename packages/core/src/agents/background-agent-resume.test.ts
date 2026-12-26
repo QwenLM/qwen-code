@@ -1681,7 +1681,27 @@ describe('BackgroundAgentResumeService', () => {
     await waitForStatus(agentId, 'failed');
     expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
     expect(subagent.execute).toHaveBeenCalledTimes(1);
-    expect(registry.get(agentId)?.error).toBe(reason);
+    expect(registry.get(agentId)?.error).toBe(
+      `Agent terminated with mode: HOOK_STOPPED\n\n${reason}`,
+    );
+  });
+
+  it('keeps the answer of a timed-out subagent, after the stop notice', async () => {
+    const agentId = 'agent-timeout-answer';
+    seedPaused('session-timeout-answer', agentId, 'Resume work');
+    const subagent = stubSubagent({
+      getTerminateMode: () => AgentTerminateMode.TIMEOUT,
+      getFinalText: () => 'The answer.',
+    });
+    const { service } = createService({ subagent });
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'failed');
+    expect(registry.get(agentId)?.error).toBe(
+      'Agent terminated with mode: TIMEOUT\n\nThe answer.',
+    );
   });
 
   it('appends a warning when resumed SubagentStop hooks reach the blocking cap', async () => {

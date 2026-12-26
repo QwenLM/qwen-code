@@ -1411,6 +1411,28 @@ describe('subagent.ts', () => {
         }
       });
 
+      it('returns the answer of a round that ended after the time limit', async () => {
+        const { config } = await createMockConfig();
+        vi.useFakeTimers();
+        try {
+          mockSendMessageStream.mockImplementation(async () => {
+            // The model answers after the agent's time limit has passed.
+            await new Promise((resolve) => setTimeout(resolve, 2 * 60_000));
+            return streamOf(partsChunk([{ text: 'Done.' }]));
+          });
+          const scope = await createAgent(config, {
+            run: { max_turns: 5, max_time_minutes: 1 },
+          });
+          const run = scope.execute(new ContextState());
+          await vi.advanceTimersByTimeAsync(2 * 60_000);
+          await run;
+          expect(scope.getTerminateMode()).toBe(AgentTerminateMode.TIMEOUT);
+          expect(scope.getFinalText()).toBe('Done.');
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
       it('keeps declarations unchanged while enforcing the execution allowlist', async () => {
         const readFileToolDef = decl(ToolNames.READ_FILE, 'Reads a file');
         const editFileToolDef = decl(ToolNames.EDIT, 'Edits a file');

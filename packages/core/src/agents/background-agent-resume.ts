@@ -47,7 +47,10 @@ import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../hooks/stopHookCap.js';
-import { toModelVisibleSubagentResult } from './subagent-result.js';
+import {
+  terminatedAgentNotice,
+  toModelVisibleSubagentResult,
+} from './subagent-result.js';
 import {
   runWithAgentContext,
   runWithAgentLaunchPromptId,
@@ -1430,8 +1433,10 @@ export class BackgroundAgentResumeService {
                 registry.get(meta.agentId)?.recentActivities,
               );
             } else {
-              const failureText =
-                finalText || `Agent terminated with mode: ${terminateMode}`;
+              const failureText = terminatedAgentNotice(
+                terminateMode,
+                finalText,
+              );
               registry.fail(meta.agentId, failureText, stats);
               patchAgentMeta(metaPath, {
                 status: 'failed',

@@ -5524,6 +5524,19 @@ describe('AgentTool', () => {
       ]);
     });
 
+    it('keeps the answer of a timed-out background external agent, after the stop notice', async () => {
+      loadAs({ executor: { kind: 'acp', command: 'claude' } });
+      vi.mocked(mockAgent.getTerminateMode).mockReturnValue(
+        AgentTerminateMode.TIMEOUT,
+      );
+      vi.mocked(mockAgent.getFinalText).mockReturnValue('The answer.');
+      await externalTask();
+      await vi.waitFor(() => expect(mockRegistry.fail).toHaveBeenCalled());
+      expect(mockRegistry.fail.mock.calls[0]?.[1]).toMatch(
+        /^Agent terminated with mode: TIMEOUT\n\nThe answer\./,
+      );
+    });
+
     it('surfaces that mid-turn input is unavailable for a background external agent (R3-6)', async () => {
       loadAs({ executor: { kind: 'acp', command: 'claude' } });
       await externalTask();
