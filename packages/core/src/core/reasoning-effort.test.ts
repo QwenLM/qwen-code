@@ -14,6 +14,7 @@ import {
   clampReasoningEffort,
   getGptReasoningCapabilities,
   isReasoningEffortPlaceholder,
+  isSessionReasoningEffort,
   normalizeReasoningEffort,
   parseModelReasoningCapabilities,
   type ReasoningEffort,
@@ -347,5 +348,18 @@ describe('parseModelReasoningCapabilities', () => {
     ['a defaultEffort outside efforts', { ...valid, defaultEffort: 'low' }],
   ])('rejects %s', (_label, value) => {
     expect(parseModelReasoningCapabilities(value)).toBeUndefined();
+  });
+});
+
+describe('isSessionReasoningEffort', () => {
+  it.each(['none', 'default', ...REASONING_EFFORT_TIERS] as const)(
+    'accepts %s',
+    (value) => {
+      expect(isSessionReasoningEffort(value)).toBe(true);
+    },
+  );
+
+  it.each(['highest', 'LOW', '', 1, null, undefined])('rejects %s', (value) => {
+    expect(isSessionReasoningEffort(value)).toBe(false);
   });
 });

@@ -101,7 +101,6 @@ import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConsta
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
-  parseSessionStartupConfig,
   type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
@@ -132,6 +131,12 @@ import {
 } from './support/config/session-id.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import { createSessionSourceRegistrar } from './create-sub-session-source.js';
+import {
+  confirmRequestedReasoningEffortApplied,
+  readCallerSelection,
+  requireLinkedRequestedReasoningEffort,
+  withRequestedSubSessionSelection,
+} from './create-sub-session-selection.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
@@ -726,34 +731,6 @@ function delegatedApprovalMode(
     return ApprovalMode.PLAN;
   }
   return ApprovalMode.DEFAULT;
-}
-
-async function readCallerSelection(
-  bridge: AcpSessionBridge,
-  sessionId: string,
-) {
-  const { state } = await bridge.getSessionContextStatus(sessionId);
-  const selected = (id: string) => {
-    const option = state.configOptions?.find(
-      (item) =>
-        item && typeof item === 'object' && 'id' in item && item.id === id,
-    );
-    return option && typeof option === 'object' && 'currentValue' in option
-      ? option.currentValue
-      : undefined;
-  };
-  const modelServiceId = selected('model');
-  if (
-    modelServiceId === undefined ||
-    modelServiceId === null ||
-    (typeof modelServiceId === 'string' && !modelServiceId.trim())
-  ) {
-    return undefined;
-  }
-  return parseSessionStartupConfig({
-    modelServiceId,
-    reasoningEffort: selected('reasoning_effort'),
-  });
 }
 
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
@@ -2582,11 +2559,11 @@ export function createSubSessionLauncher(
         }
       } else if (standalone) {
         const callerStartupConfig = await readLocalCallerSelection();
-        const selection = info.model
-          ? { modelServiceId: info.model }
-          : callerStartupConfig
-            ? { startupConfig: callerStartupConfig }
-            : {};
+        const selection = withRequestedSubSessionSelection(
+          callerStartupConfig,
+          info.model,
+          info.reasoningEffort,
+        );
         const created = await standaloneService!.createChildWithInitialPrompt(
           {
             sessionId: randomUUID(),
@@ -2833,11 +2810,14 @@ export function createSubSessionLauncher(
             throw new Error('Target workspace is no longer available.');
         }
         const callerStartupConfig = await readLocalCallerSelection();
-        const startupConfig = policyResolution
+        const resolvedStartupConfig = policyResolution
           ? await policyResolution.finalize({
               callerStartupConfig,
               readCallerEffort:
-                !reusing && !info.model && !isScheduledTaskRunSource(info)
+                !reusing &&
+                !info.model &&
+                info.reasoningEffort === undefined &&
+                !isScheduledTaskRunSource(info)
                   ? remote
                     ? remote.resolveParentReasoningEffort
                     : () =>
@@ -2845,9 +2825,18 @@ export function createSubSessionLauncher(
                   : undefined,
             })
           : callerStartupConfig;
+        const selection = withRequestedSubSessionSelection(
+          resolvedStartupConfig,
+          info.model,
+          info.reasoningEffort,
+        );
+        const startupConfig = selection.startupConfig;
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),
+          ...(selection.modelServiceId
+            ? { modelServiceId: selection.modelServiceId }
+            : {}),
           ...wtInit.buildWorktreeSpawnFields(
             worktree,
             worktreeAllowedRoots,
@@ -2861,9 +2850,6 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...(info.model && !startupConfig
-            ? { modelServiceId: info.model }
-            : {}),
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
@@ -2890,9 +2876,16 @@ export function createSubSessionLauncher(
             startupConfig.modelServiceId
         ) {
           throw new Error(
-            'The sub-session did not confirm the inherited model.',
+            info.model
+              ? 'The sub-session did not confirm the requested model.'
+              : 'The sub-session did not confirm the inherited model.',
           );
         }
+        confirmRequestedReasoningEffortApplied(
+          info.reasoningEffort,
+          startupConfig,
+          sub.startupConfigApplied?.reasoningEffort,
+        );
         if (attachWorktree) {
           assertTargetReady = await attachWorktree(sub);
         }
@@ -4615,7 +4608,10 @@ export function createSubSessionLauncher(
         'A sub-session on another daemon reports back only to a session that records its chat. Use first-turn to wait for the result.',
       );
     }
-    const remoteCapabilities: { callerReasoningEffort?: boolean } = {};
+    const remoteCapabilities: {
+      callerReasoningEffort?: boolean;
+      requestedReasoningEffort?: boolean;
+    } = {};
     const binding = await resolveLinkedWorkspace(
       link,
       target.workspace,
@@ -4674,8 +4670,15 @@ export function createSubSessionLauncher(
     const name = local.name ? subSessionName(local.name) : '';
     const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
+    requireLinkedRequestedReasoningEffort(
+      target.daemon,
+      local.reasoningEffort,
+      remoteCapabilities.requestedReasoningEffort,
+    );
     const callerReasoningEffort =
-      local.model?.trim() || !remoteCapabilities.callerReasoningEffort
+      local.model?.trim() ||
+      local.reasoningEffort !== undefined ||
+      !remoteCapabilities.callerReasoningEffort
         ? undefined
         : await readCallerReasoningEffort(bridge, callerSessionId);
     // A person on this daemon has no extra privileges on the linked daemon.
@@ -4690,6 +4693,9 @@ export function createSubSessionLauncher(
       ...(title ? { callerTitle: title } : {}),
       ...(name ? { name } : {}),
       ...(local.model ? { model: local.model } : {}),
+      ...(local.reasoningEffort
+        ? { reasoningEffort: local.reasoningEffort }
+        : {}),
       ...(callerReasoningEffort !== undefined ? { callerReasoningEffort } : {}),
     };
 

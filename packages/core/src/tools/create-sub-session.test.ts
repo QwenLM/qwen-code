@@ -42,7 +42,11 @@ describe('CreateSubSessionTool on a linked daemon', () => {
     expect(() => tool.build({ prompt: 'p', daemon: 'devbox' })).toThrow(
       'requires "workspace"',
     );
-    for (const extra of [{ name: 'new' }, { model: 'new' }]) {
+    for (const extra of [
+      { name: 'new' },
+      { model: 'new' },
+      { reasoningEffort: 'low' as const },
+    ]) {
       expect(() =>
         tool.build({
           prompt: 'p',
@@ -208,6 +212,16 @@ describe('CreateSubSessionTool', () => {
     expect(() => tool.build({ prompt: 'do X', model: 'bad\nmodel' })).toThrow(
       /control characters/,
     );
+  });
+
+  it('rejects an unknown reasoningEffort at validation', () => {
+    const tool = new CreateSubSessionTool(makeConfig());
+    expect(() =>
+      tool.build({
+        prompt: 'do X',
+        reasoningEffort: 'highest',
+      } as never),
+    ).toThrow(/reasoningEffort/);
   });
 
   it('passes a target workspace to the spawner and names it for the approver', async () => {
@@ -973,6 +987,13 @@ describe('CreateSubSessionTool', () => {
     expect(() =>
       tool.build({ prompt: 'p', sessionId: 'kid', name: 'n' }),
     ).toThrow(/cannot be combined/);
+    expect(() =>
+      tool.build({
+        prompt: 'p',
+        sessionId: 'kid',
+        reasoningEffort: 'high',
+      }),
+    ).toThrow(/cannot be combined/);
     spawner.mockRejectedValueOnce(new Error('not yours'));
     const refused = await tool
       .build({ prompt: 'p', sessionId: 'kid' })
@@ -1046,13 +1067,19 @@ describe('CreateSubSessionTool', () => {
     }));
     const tool = new CreateSubSessionTool(makeConfig(spawner));
     const res = await tool
-      .build({ prompt: '  summarize  ', model: 'm1', name: 'digest' })
+      .build({
+        prompt: '  summarize  ',
+        model: 'm1',
+        reasoningEffort: 'low',
+        name: 'digest',
+      })
       .execute(new AbortController().signal);
 
     expect(spawner).toHaveBeenCalledWith({
       prompt: 'summarize',
       completion: 'first-turn',
       model: 'm1',
+      reasoningEffort: 'low',
       name: 'digest',
     });
     expect(res.error).toBeUndefined();

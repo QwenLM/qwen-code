@@ -21,6 +21,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { isSessionReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
   isValidCronTaskRoutingId,
@@ -2757,19 +2758,30 @@ export class BridgeClient implements Client {
       (!isValidCronTaskRoutingId(sessionId) ||
         isScheduledTaskRunSource(source) ||
         params['model'] !== undefined ||
-        params['name'] !== undefined)
+        params['name'] !== undefined ||
+        params['reasoningEffort'] !== undefined)
     ) {
       throw RequestError.invalidParams(
         undefined,
-        `\`sessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters, and cannot be combined with \`model\`, \`name\` or a scheduled-task run`,
+        `\`sessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters, and cannot be combined with \`model\`, \`name\`, \`reasoningEffort\` or a scheduled-task run`,
       );
     }
     const model = params['model'];
+    const reasoningEffort = params['reasoningEffort'];
     const groupId = params['groupId'];
     if (model !== undefined && !isValidCronTaskRoutingId(model)) {
       throw RequestError.invalidParams(
         undefined,
         `\`model\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+      );
+    }
+    if (
+      reasoningEffort !== undefined &&
+      !isSessionReasoningEffort(reasoningEffort)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`reasoningEffort` must be "none", "default", "low", "medium", "high", "xhigh" or "max"',
       );
     }
     if (
@@ -2871,6 +2883,7 @@ export class BridgeClient implements Client {
       ...(dependencies ? { dependsOnSessionIds: dependencies } : {}),
       completion,
       ...(typeof model === 'string' ? { model } : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
       ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
       ...(typeof workspace === 'string' &&

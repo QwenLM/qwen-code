@@ -157,6 +157,7 @@ describe('POST /daemon-link/sub-sessions/resolve', () => {
       protocolVersion: 1,
       supportsSessionFollowUp: true,
       supportsCallerReasoningEffort: true,
+      supportsRequestedReasoningEffort: true,
       workspaceId: 'id-b',
       workspaceCwd: '/srv/b',
       workspaceGeneration: 'gen-id-b',
@@ -297,6 +298,11 @@ describe('POST /daemon-link/sub-sessions', () => {
     ['an unknown approval mode', { approvalMode: 'anything' }],
     ['an unknown completion', { completion: 'later' }],
     ['an invalid caller effort', { callerReasoningEffort: 'bogus' }],
+    ['an invalid requested effort', { reasoningEffort: 'bogus' }],
+    [
+      'a follow-up with a reasoning effort',
+      { sessionId: randomUUID(), reasoningEffort: 'low' },
+    ],
   ])('refuses %s before launching', async (_, overrides) => {
     const { launch, launchForRemoteCaller } = setup();
     const res = await launch(launchBody(overrides));
@@ -361,6 +367,33 @@ describe('POST /daemon-link/sub-sessions', () => {
       event: 'accepted',
       data: expect.objectContaining({ sessionId, taskId }),
     });
+  });
+
+  it('forwards an explicit reasoningEffort onto the target launch', async () => {
+    const { launch, launchForRemoteCaller } = setup({
+      launch: async (_info, caller) => {
+        caller.report!.started({
+          id: 'child-1',
+          sessionId: 'child-1',
+          workspaceCwd: '/srv/a',
+          label: 'Run',
+          byPerson: false,
+        });
+        caller.report!.settled('completed');
+        return { sessionId: 'child-1' };
+      },
+    });
+    const res = await launch(
+      launchBody({ model: 'model-x', reasoningEffort: 'low' }),
+    );
+    expect(res.status).toBe(200);
+    expect(launchForRemoteCaller).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'model-x',
+        reasoningEffort: 'low',
+      }),
+      expect.anything(),
+    );
   });
 
   it('streams a first-turn launch and settles only after its result', async () => {
