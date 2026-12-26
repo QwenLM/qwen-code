@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OpenAIContentConverter } from '../core/openaiContentGenerator/converter.js';
 import { buildAnthropicUsageMetadata } from '../core/anthropicContentGenerator/usage.js';
 import {
+  getCurrentModelObservationSource,
   startModelInvocationObservation,
   withModelObservationScope,
   withModelObservationSource,
@@ -212,5 +213,27 @@ describe('model invocation observer', () => {
     )!;
     expect(() => tracker.finish('success')).not.toThrow();
     expect(failed).toHaveBeenCalledOnce();
+  });
+
+  it('returns the active observation source only for the owning session', () => {
+    expect(getCurrentModelObservationSource('session-1')).toBeUndefined();
+    withModelObservationScope(
+      {
+        sessionId: 'session-1',
+        source: 'main',
+        observe: vi.fn(),
+        observationFailed: vi.fn(),
+      },
+      () => {
+        expect(getCurrentModelObservationSource('session-1')).toBe('main');
+        expect(getCurrentModelObservationSource('other')).toBeUndefined();
+        withModelObservationSource('compression', () => {
+          expect(getCurrentModelObservationSource('session-1')).toBe(
+            'compression',
+          );
+          expect(getCurrentModelObservationSource('other')).toBeUndefined();
+        });
+      },
+    );
   });
 });

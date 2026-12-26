@@ -258,12 +258,21 @@ export async function forceFlushTraces(
   const flush = activeLocalSpanProcessor.forceFlush();
   flush.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   const timeout = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, timeoutMs);
     timer.unref?.();
   });
   try {
     await Promise.race([flush, timeout]);
+    if (timedOut) {
+      createDebugLogger('OTEL').warn(
+        `Timed out flushing local traces after ${timeoutMs}ms`,
+      );
+    }
   } catch (error) {
     createDebugLogger('OTEL').warn('Failed to flush local traces:', error);
   } finally {

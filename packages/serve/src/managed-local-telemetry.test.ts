@@ -64,7 +64,7 @@ describe('mountManagedLocalTelemetry', () => {
     }
   });
 
-  it('validates sessionId, returns empty aggregate for missing files, refuses symlinks, and aggregates persisted spans', async () => {
+  it('validates sessionId, returns empty aggregate for missing files, and aggregates persisted spans', async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'qwen-local-tel-route-'));
     dirs.push(dataDir);
     const telemetryDir = resolveManagedLocalTelemetryDir(dataDir);
@@ -155,22 +155,49 @@ describe('mountManagedLocalTelemetry', () => {
     expect(populated.body.usageHistory.minutes).toHaveLength(1);
     expect(populated.body.usageHistory.turns).toHaveLength(2);
     expect(populated.body.usageHistory.turns[0]).not.toHaveProperty('tools');
-
-    const outside = path.join(dataDir, 'outside.jsonl');
-    const symlinkLines = lines.replaceAll(
-      '"sessionId":"sess-1"',
-      '"sessionId":"sess-sym"',
-    );
-    await writeFile(outside, `${symlinkLines}\n`);
-    const symlinkPath = path.join(telemetryDir, 'sess-sym.jsonl');
-    await symlink(outside, symlinkPath);
-    expect((await lstat(symlinkPath)).isSymbolicLink()).toBe(true);
-    const symRes = await request(app).get(
-      '/managed/local/telemetry/sessions/sess-sym',
-    );
-    expect(symRes.status).toBe(200);
-    expect(symRes.body.recordCount).toBe(0);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlinked session telemetry files',
+    async () => {
+      const dataDir = await mkdtemp(path.join(tmpdir(), 'qwen-local-tel-sym-'));
+      dirs.push(dataDir);
+      const telemetryDir = resolveManagedLocalTelemetryDir(dataDir);
+      await mkdir(telemetryDir, { recursive: true });
+      const outside = path.join(dataDir, 'outside.jsonl');
+      await writeFile(
+        outside,
+        `${JSON.stringify({
+          v: 1,
+          executionId: 'exec-sym',
+          sessionId: 'sess-sym',
+          source: 'main',
+          model: 'qwen3-coder-plus',
+          startedAt: 1_700_000_041_000,
+          at: 1_700_000_041_500,
+          durationMs: 500,
+          outcome: 'success',
+        })}\n`,
+      );
+      const symlinkPath = path.join(telemetryDir, 'sess-sym.jsonl');
+      await symlink(outside, symlinkPath);
+      expect((await lstat(symlinkPath)).isSymbolicLink()).toBe(true);
+
+      const app = express();
+      mountManagedLocalTelemetry(
+        app,
+        createBaseOptions({
+          dataDirectory: dataDir,
+          localOps: { startedAt: new Date().toISOString() },
+        }),
+      );
+      const symRes = await request(app).get(
+        '/managed/local/telemetry/sessions/sess-sym',
+      );
+      expect(symRes.status).toBe(200);
+      expect(symRes.body.recordCount).toBe(0);
+    },
+  );
 
   it('reports truncated telemetry when the session file exceeds the read record cap', async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'qwen-local-tel-cap-'));

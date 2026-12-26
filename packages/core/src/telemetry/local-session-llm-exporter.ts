@@ -27,6 +27,7 @@ import {
   type OtelLlmRequestSource,
 } from './request-telemetry-aggregation.js';
 import {
+  countLocalSessionLlmRecordLines,
   isSafeSessionTelemetryId,
   MAX_SESSION_RECORDS_ON_DISK,
   readLocalSessionLlmRecords,
@@ -46,6 +47,7 @@ const MAX_PERSISTED_MODEL_LENGTH = 1024;
 const COMPACTION_TEMP_MARKER = '.jsonl.tmp.';
 const COMPACTION_TEMP_SUFFIX_PATTERN = /^\d+\.\d+\.\d+$/;
 const ORPHAN_TEMP_MIN_AGE_MS = 60 * 60 * 1_000;
+const MAX_TRACKED_SESSIONS = 256;
 
 function buildCompactionTempFileName(
   sessionId: string,
@@ -507,6 +509,17 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     }
   }
 
+  private rememberWriteCount(sessionId: string, count: number): void {
+    this.writesSinceCompaction.delete(sessionId);
+    this.writesSinceCompaction.set(sessionId, count);
+    if (this.writesSinceCompaction.size > MAX_TRACKED_SESSIONS) {
+      const oldest = this.writesSinceCompaction.keys().next().value;
+      if (oldest !== undefined) {
+        this.writesSinceCompaction.delete(oldest);
+      }
+    }
+  }
+
   private async appendRecord(
     sessionId: string,
     filePath: string,
@@ -515,13 +528,23 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     await this.ensureDir();
     let lineCount = this.writesSinceCompaction.get(sessionId);
     if (lineCount === undefined) {
-      const existing = await readLocalSessionLlmRecords(this.dir, sessionId, {
+      lineCount = await countLocalSessionLlmRecordLines(this.dir, sessionId, {
+        maxBytes: this.compactionTriggerBytes,
         maxRecords: this.compactionTriggerRecords,
       });
-      lineCount = existing.records.length;
     }
     let fileSize = 0;
-    const handle = await this.openAppendHandle(filePath);
+    let handle: FileHandle;
+    try {
+      handle = await this.openAppendHandle(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      this.dirReady = undefined;
+      this.writesSinceCompaction.clear();
+      lineCount = 0;
+      await this.ensureDir();
+      handle = await this.openAppendHandle(filePath);
+    }
     try {
       if (!(await handle.stat()).isFile()) {
         throw Object.assign(
@@ -541,9 +564,9 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
       fileSize > this.compactionTriggerBytes
     ) {
       const keptCount = await this.compactSessionFile(sessionId, filePath);
-      this.writesSinceCompaction.set(sessionId, keptCount);
+      this.rememberWriteCount(sessionId, keptCount);
     } else {
-      this.writesSinceCompaction.set(sessionId, nextLineCount);
+      this.rememberWriteCount(sessionId, nextLineCount);
     }
   }
 

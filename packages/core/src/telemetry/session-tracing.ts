@@ -136,8 +136,6 @@ export interface LLMRequestMetadata {
   ttftMs?: number;
   generationMs?: number;
   firstVisibleOffsetMs?: number;
-  executionId?: string;
-  source?: string;
   /**
    * Time from the streaming wrapper's wall-clock start to the request
    * dispatch that `ttftMs` starts from. `durationMs` covers it, so sampling
@@ -954,9 +952,7 @@ export function endLLMRequestSpan(
     mergeLocalLlmSpanIdentity(spanCtx.span, {
       responseModel: metadata.responseModel,
       interrupted,
-      ...(metadata.executionId ? { executionId: metadata.executionId } : {}),
       ...(metadata.subagentName ? { subagentName: metadata.subagentName } : {}),
-      ...(metadata.source ? { source: metadata.source } : {}),
       cancelled: metadata.cancelled === true,
       ...(failureReason ? { failureReason } : {}),
       ...(errorType ? { errorType } : {}),
@@ -1061,12 +1057,6 @@ export function endLLMRequestSpan(
             Math.round((metadata.outputTokens / (samplingMs / 1000)) * 100) /
             100;
         }
-      }
-      if (metadata.executionId) {
-        endAttributes['execution_id'] = metadata.executionId;
-      }
-      if (metadata.source) {
-        endAttributes['llm_request.source'] = metadata.source;
       }
       if (
         metadata.generationMs !== undefined &&

@@ -284,7 +284,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(ok?.recordCount).toBe(2);
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:41999/managed/local/telemetry/sessions/sess-1',
-      expect.objectContaining({ method: 'GET' }),
+      expect.objectContaining({ method: 'GET', credentials: 'include' }),
     );
     const requestInit = fetchMock.mock.calls.at(-1)?.[1] as
       | { headers?: HeadersInit }
@@ -292,6 +292,20 @@ describe('managed local OTel per-request telemetry integration', () => {
     const headers = new Headers(requestInit?.headers);
     expect(headers.get('authorization')).toBe('Bearer secret-token');
     expect(headers.get('accept')).toBe('application/json');
+
+    const sameOriginProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://127.0.0.1:41999',
+      enableLocalTelemetry: true,
+      credentials: 'same-origin',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    await sameOriginProvider.diagnostics!.getModelTelemetry!('sess-1', {
+      clientId: 'c1',
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:41999/managed/local/telemetry/sessions/sess-1',
+      expect.objectContaining({ credentials: 'same-origin' }),
+    );
 
     const foreign = await localProvider.diagnostics!.getModelTelemetry!(
       'sess-other',
@@ -331,6 +345,11 @@ describe('managed local OTel per-request telemetry integration', () => {
       { ...base, usageHistory: { ...base.usageHistory, minutes: [badMin] } },
       { ...base, usageHistory: { ...base.usageHistory, turns: [badTurn] } },
       { ...base, attempts: [{ ...va, promptId: 123 }] },
+      { ...base, attempts: [{ ...va, subagentName: 42 }] },
+      { ...base, attempts: [{ ...va, modelKey: 7 }] },
+      { ...base, attempts: [{ ...va, errorType: 1 }] },
+      { ...base, attempts: [{ ...va, failureReason: 1 }] },
+      { ...base, attempts: [{ ...va, candidatesTokens: '30' }] },
       { ...base, attempts: [{ ...va, timingExcluded: 'true' }] },
       { ...base, attempts: [{ ...va, v: 2 }] },
       { ...base, timingSamplesTruncated: 'false' },
