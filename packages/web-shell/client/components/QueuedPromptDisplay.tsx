@@ -32,6 +32,10 @@ import {
   splitComposerTagContentByAnnotations,
 } from '../utils/composerTag';
 import { cssUrlVar } from '../utils/cssUrlVar';
+import {
+  formatReplyQuotePreview,
+  parseReplyQuotesFromMessage,
+} from '../utils/reply-quote';
 import { ReadonlyComposerTag } from './messages/UserMessage';
 import { FileTypeIcon } from './FileTypeIcon';
 import { isSafeImageSrc } from './messages/Markdown';
@@ -55,33 +59,72 @@ function getQueuedPromptParts(
   prompt: QueuedPrompt,
   parser: UserMessageContentParser | undefined,
 ): QueuedPromptPreviewPart[] {
-  if (prompt.inputAnnotations && prompt.inputAnnotations.length > 0) {
-    return splitComposerTagContentByAnnotations(
-      prompt.text,
-      prompt.inputAnnotations,
-    ).map((segment) =>
-      segment.type === 'text'
-        ? segment
-        : {
-            type: 'tag',
-            tag: segment.tag,
-            preserveCustomKindLabel: true,
+  const parsedQuotes = parseReplyQuotesFromMessage(prompt.text);
+  const effectiveText =
+    parsedQuotes.quotes.length > 0
+      ? parsedQuotes.body ||
+        formatReplyQuotePreview(parsedQuotes.quotes[0]!.text, 64)
+      : prompt.text;
+  const effectiveAnnotations =
+    parsedQuotes.quotes.length > 0 && prompt.inputAnnotations?.length
+      ? prompt.inputAnnotations
+          .map((annotation) => ({
+            ...annotation,
+            start: annotation.start - parsedQuotes.bodyStartOffset,
+            end: annotation.end - parsedQuotes.bodyStartOffset,
+          }))
+          .filter(
+            (annotation) =>
+              annotation.start >= 0 &&
+              annotation.end <= parsedQuotes.body.length,
+          )
+      : prompt.inputAnnotations;
+  const quotePrefixPart: QueuedPromptPreviewPart[] =
+    parsedQuotes.quotes.length > 0 && parsedQuotes.body
+      ? [
+          {
+            type: 'text',
+            text: `“${formatReplyQuotePreview(parsedQuotes.quotes[0]!.text, 28)}” `,
           },
-    );
+        ]
+      : [];
+
+  if (effectiveAnnotations && effectiveAnnotations.length > 0) {
+    return [
+      ...quotePrefixPart,
+      ...splitComposerTagContentByAnnotations(
+        effectiveText,
+        effectiveAnnotations,
+      ).map(
+        (segment): QueuedPromptPreviewPart =>
+          segment.type === 'text'
+            ? segment
+            : {
+                type: 'tag',
+                tag: segment.tag,
+                preserveCustomKindLabel: true,
+              },
+      ),
+    ];
   }
 
   const parsed = parseUserMessageContentSafely(
-    prompt.text,
+    effectiveText,
     parser,
     '[WebShell] failed to parse queued prompt content',
     { requireSourcePreservation: true },
   );
-  if (!parsed) return [{ type: 'text', text: prompt.text }];
-  return parsed.map((part) =>
-    part.type === 'text'
-      ? part
-      : { type: 'tag', tag: part.tag, preserveCustomKindLabel: false },
-  );
+  if (!parsed)
+    return [...quotePrefixPart, { type: 'text', text: effectiveText }];
+  return [
+    ...quotePrefixPart,
+    ...parsed.map(
+      (part): QueuedPromptPreviewPart =>
+        part.type === 'text'
+          ? part
+          : { type: 'tag', tag: part.tag, preserveCustomKindLabel: false },
+    ),
+  ];
 }
 
 function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
