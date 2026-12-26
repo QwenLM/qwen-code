@@ -57,6 +57,42 @@ export function pathBasename(rawPath: string): string {
   return parts[parts.length - 1] ?? trimmed;
 }
 
+function buildInitialTrail(
+  rawPath: string,
+  roots: readonly string[],
+): BreadcrumbEntry[] {
+  const norm = (value: string) =>
+    value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const normPath = norm(rawPath);
+  const match = roots
+    .filter((root) => Boolean(root?.trim()))
+    .map((root) => ({ root, norm: norm(root) }))
+    .sort((a, b) => b.norm.length - a.norm.length)
+    .find(
+      ({ norm: rootNorm }) =>
+        normPath === rootNorm ||
+        normPath.startsWith(rootNorm === '/' ? '/' : `${rootNorm}/`),
+    );
+  if (!match) return [{ label: rawPath, path: rawPath }];
+  const sep =
+    match.root.includes('\\') && !match.root.includes('/') ? '\\' : '/';
+  const baseRoot =
+    match.root === '/' || /^[A-Za-z]:[\\/]$/.test(match.root)
+      ? match.root
+      : match.root.replace(/[\\/]+$/, '');
+  const rel = normPath === match.norm ? '' : normPath.slice(match.norm.length);
+  const trail: BreadcrumbEntry[] = [{ label: match.root, path: match.root }];
+  let current = baseRoot;
+  for (const seg of rel.split('/').filter(Boolean)) {
+    current =
+      current.endsWith('/') || current.endsWith('\\')
+        ? `${current}${seg}`
+        : `${current}${sep}${seg}`;
+    trail.push({ label: seg, path: current });
+  }
+  return trail;
+}
+
 export function nodeSupportsDirectoryListing(node: WorkerGatewayNode): boolean {
   return (
     node.capabilities.length === 0 ||
@@ -112,6 +148,8 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   activeNodeIdRef.current = node.nodeId;
   const activePathRef = useRef(path.trim());
   activePathRef.current = path.trim();
+  const allowedRootsRef = useRef(node.allowedRoots);
+  allowedRootsRef.current = node.allowedRoots;
   const onPathChangeRef = useRef(onPathChange);
   onPathChangeRef.current = onPathChange;
 
@@ -254,7 +292,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     const initialPath = activePathRef.current || defaultRoot;
     void loadDirectory(
       initialPath,
-      [{ label: initialPath, path: initialPath }],
+      buildInitialTrail(initialPath, allowedRootsRef.current),
       false,
     );
   }, [
