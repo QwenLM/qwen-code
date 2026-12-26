@@ -1,8 +1,10 @@
-import { useState, useEffect, type ReactNode } from 'react';
+import { useState, useEffect, type MouseEvent, type ReactNode } from 'react';
 import { DownloadIcon } from 'lucide-react';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { Button } from '../ui/button';
 import { useI18n } from '../../i18n';
+import { extractErrorDetail } from '../../utils/errorDetail';
+import { handleNativeDownload } from '../../utils/saveBlob.js';
 import { LocalFileActions } from './LocalFileActions';
 import {
   normalizePath,
@@ -42,14 +44,21 @@ export function MediaArtifactPreview({
   videoArtifact?: DaemonSessionArtifact;
   onLoadError?: (error: string) => void;
 }) {
-  const [src, setSrc] = useState<string | null>(null);
+  const [media, setMedia] = useState<{
+    src: string;
+    blob: Blob;
+    isCancelled: () => boolean;
+  }>();
+  const [downloadError, setDownloadError] = useState<string>();
+  const src = media?.src;
   const [error, setError] = useState<string | null>(null);
   const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | undefined;
-    setSrc(null);
+    setMedia(undefined);
+    setDownloadError(undefined);
     setError(null);
     readWorkspaceFileAsBlob(
       (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
@@ -63,7 +72,7 @@ export function MediaArtifactPreview({
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
-        setSrc(objectUrl);
+        setMedia({ src: objectUrl, blob, isCancelled: () => cancelled });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -77,6 +86,17 @@ export function MediaArtifactPreview({
     };
   }, [artifactVersion, mimeType, onLoadError, workspaceActions, workspacePath]);
 
+  const onDownload = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!media) return;
+    setDownloadError(undefined);
+    handleNativeDownload(
+      event,
+      (reason) => setDownloadError(extractErrorDetail(reason)),
+      media.isCancelled,
+      media.blob,
+    );
+  };
+
   if (videoArtifact) {
     return (
       <>
@@ -88,7 +108,11 @@ export function MediaArtifactPreview({
               className="mb-2 text-foreground no-underline"
               asChild
             >
-              <a download={fileName(workspacePath)} href={src}>
+              <a
+                download={fileName(workspacePath)}
+                href={src}
+                onClick={onDownload}
+              >
                 <DownloadIcon />
                 {t('common.download')}
               </a>
@@ -100,6 +124,7 @@ export function MediaArtifactPreview({
             actions={workspaceActions}
           />
         </div>
+        {downloadError && <p role="alert">{downloadError}</p>}
         {error ? (
           <>
             <p role="alert" className="mb-2 text-sm text-muted-foreground">
@@ -141,6 +166,7 @@ export function MediaArtifactPreview({
           <a
             className={styles.imageDownloadButton}
             href={src}
+            onClick={onDownload}
             download={fileName(workspacePath)}
             aria-label={t('artifact.downloadFile', {
               name: fileName(workspacePath),
@@ -153,6 +179,7 @@ export function MediaArtifactPreview({
       ) : !error ? (
         <div className={styles.empty}>{t('artifact.loadingImage')}</div>
       ) : null}
+      {downloadError && <div role="alert">{downloadError}</div>}
       {error && <div className={styles.previewError}>{error}</div>}
     </div>
   );

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installBridge } from '../../test/download-bridge';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
@@ -253,6 +254,27 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
       }),
     );
     anchorClick.mockRestore();
+  });
+
+  it('sends the verified workspace bytes to Android without opening a browser download', async () => {
+    const html = '<!doctype html><h1>Source</h1>';
+    mockWorkspaceHtmlDownload(html);
+    const { bridge, frames } = installBridge();
+    const container = renderOutputs([
+      makeLinkedCard('current', sourceHtmlArtifact),
+    ]);
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Download',
+    )!;
+    await act(async () => button.click());
+    expect(bridge.postMessage).toHaveBeenCalledTimes(3);
+    expect(
+      JSON.parse(String(bridge.postMessage.mock.calls[0]![0])),
+    ).toMatchObject({ op: 'begin', name: 'report.html', mime: 'text/html' });
+    expect(new TextDecoder().decode(frames[0]!.slice(36))).toBe(html);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(readFileBytes).toHaveBeenCalledOnce();
+    expect(readSessionArtifactContent).not.toHaveBeenCalled();
   });
 
   it('requires an explicit current-source download for a same-size edit after listing', async () => {

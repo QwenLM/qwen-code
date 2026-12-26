@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { Blob as NodeBlob } from 'node:buffer';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installBridge } from '../../test/download-bridge';
 import { I18nProvider } from '../../i18n';
 
 const { readFileBytes, stat, workspaceByCwd, readSessionArtifactContent } =
@@ -92,6 +94,7 @@ afterEach(() => {
     Reflect.deleteProperty(URL, 'revokeObjectURL');
   }
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const snapshotArtifact: DaemonSessionArtifact = {
@@ -121,6 +124,59 @@ const remotePublished: DaemonSessionArtifact = {
 };
 
 describe('TurnOutputs saved webpage snapshot downloads', () => {
+  it('sends the original snapshot to Android and reports a failed write', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const { bridge, frames, reply } = installBridge(false);
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => undefined,
+    );
+    const html = '<h1>Revenue £</h1>';
+    readSessionArtifactContent.mockResolvedValueOnce(html);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const onError = vi.fn();
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-snap"
+            sourceSessionId="sess-snap"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[snapshotArtifact]}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+            onError={onError}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[title="Download Revenue / Chart"]',
+    )!;
+    await act(async () => button.click());
+    expect(bridge.postMessage).toHaveBeenCalledTimes(3);
+    expect(
+      JSON.parse(String(bridge.postMessage.mock.calls[0]![0])),
+    ).toMatchObject({
+      op: 'begin',
+      name: 'Revenue - Chart.html',
+      size: new TextEncoder().encode(html).length,
+    });
+    expect(new TextDecoder().decode(frames[0]!.slice(36))).toBe(html);
+    expect(createdBlobs).toHaveLength(0);
+    expect(onError).not.toHaveBeenCalled();
+    await act(async () => reply('error', { error: 'Write failed' }));
+    expect(onError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.stringContaining('Write failed'),
+    );
+  });
+
   it('downloads authorized snapshot cards, reports unavailable errors, and aborts cleanly on unmount', async () => {
     const rawHtml = '<!doctype html><h1>Saved Snapshot</h1>';
     readSessionArtifactContent.mockResolvedValueOnce(rawHtml);
