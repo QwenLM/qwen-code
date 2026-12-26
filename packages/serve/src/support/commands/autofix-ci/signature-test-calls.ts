@@ -350,6 +350,76 @@ function flattenTypeBraces(text: string): string {
   return out;
 }
 
+function typePartHasBodyBrace(typePart: string): boolean {
+  // A return type may hold brace groups only where a type starts
+  // (`: { a: 1 }`, `: Array<{ a: 1 }>`); a brace after a completed type
+  // (`: void { ... }`) belongs to an earlier function body.
+  let expectType = true;
+  let i = 0;
+  while (i < typePart.length) {
+    const c = typePart[i]!;
+    if (/\s/.test(c)) {
+      i++;
+      continue;
+    }
+    if (c === '{') {
+      if (!expectType) return true;
+      let depth = 0;
+      let j = i;
+      for (; j < typePart.length; j++) {
+        const d = typePart[j]!;
+        if (d === '{') depth++;
+        else if (d === '}') {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      if (j >= typePart.length) return true;
+      i = j + 1;
+      expectType = false;
+      continue;
+    }
+    if (c === '(' || c === '[') {
+      const close = c === '(' ? ')' : ']';
+      let depth = 0;
+      let j = i;
+      for (; j < typePart.length; j++) {
+        if (typePart[j] === c) depth++;
+        else if (typePart[j] === close) {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      if (j >= typePart.length) return true;
+      i = j + 1;
+      expectType = false;
+      continue;
+    }
+    if (/[|&<,>?:=]/.test(c)) {
+      expectType = true;
+      i++;
+      continue;
+    }
+    const word = /^[\p{L}\p{N}_$.'"-]+/u.exec(typePart.slice(i));
+    if (word) {
+      i += word[0].length;
+      expectType = /^(?:keyof|readonly|typeof|infer|new|asserts)$/.test(
+        word[0],
+      );
+      continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+function returnTypeTail(tail: string): string | null {
+  if (!/^\s*:/.test(tail)) return tail;
+  const typePart = tail.replace(/^\s*:/, '');
+  if (typePartHasBodyBrace(typePart)) return null;
+  return ':' + flattenTypeBraces(typePart);
+}
+
 function isFunctionHeadWithTypedParams(before: string): boolean {
   // A parameter or return type can carry brace groups (`a: { b: number }`)
   // that the plain `[^{};]*` function-head pattern cannot cross; match the
@@ -359,8 +429,10 @@ function isFunctionHeadWithTypedParams(before: string): boolean {
     const fnIdx = before.indexOf('function', from);
     if (fnIdx < 0) return false;
     from = fnIdx + 8;
-    if (fnIdx > 0 && /[\w$.#]/.test(before[fnIdx - 1]!)) continue;
-    if (from < before.length && /[\w$]/.test(before[from]!)) continue;
+    if (fnIdx > 0 && /[\p{L}\p{N}_$.#]/u.test(before[fnIdx - 1]!)) continue;
+    if (from < before.length && /[\p{L}\p{N}_$]/u.test(before[from]!)) {
+      continue;
+    }
     const open = before.indexOf('(', from);
     if (open < 0 || /[{};]/.test(before.slice(from, open))) continue;
     let depth = 0;
@@ -377,10 +449,8 @@ function isFunctionHeadWithTypedParams(before: string): boolean {
       }
     }
     if (close < 0) continue;
-    let tail = before.slice(close + 1);
-    if (/^\s*:/.test(tail)) {
-      tail = ':' + flattenTypeBraces(tail.replace(/^\s*:/, ''));
-    }
+    const tail = returnTypeTail(before.slice(close + 1));
+    if (tail === null) continue;
     if (/^\s*(?::[^{};]*)?\s*$/.test(tail)) return true;
   }
 }
@@ -401,11 +471,8 @@ function isMethodHeadWithParenParams(before: string): boolean {
     close >= 0;
     close = before.lastIndexOf(')', close - 1)
   ) {
-    let tail = before.slice(close + 1);
-    if (/^\s*:/.test(tail)) {
-      tail = ':' + flattenTypeBraces(tail.replace(/^\s*:/, ''));
-    }
-    if (!/^\s*(?::[^{};]*)?\s*$/.test(tail)) continue;
+    const tail = returnTypeTail(before.slice(close + 1));
+    if (tail === null || !/^\s*(?::[^{};]*)?\s*$/.test(tail)) continue;
     let depth = 0;
     let open = -1;
     for (let i = close; i >= 0; i--) {
@@ -443,7 +510,11 @@ function looksLikeFunctionBrace(
   ) {
     fnBefore = masked.slice(lastFunctionPos, braceIndex);
   }
-  if (/(?:^|[^\w$.#])function\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(fnBefore)) {
+  if (
+    /(?:^|[^\p{L}\p{N}_$.#])function\b[^{};]*\)\s*(?::[^{};]*)?\s*$/u.test(
+      fnBefore,
+    )
+  ) {
     return true;
   }
   if (
@@ -560,23 +631,25 @@ export function prepareSourceLines(
     if (
       ch === 'c' &&
       masked.startsWith('class', i) &&
-      !/[\w$]/.test(masked[i - 1] ?? ' ') &&
-      !/[\w$]/.test(masked[i + 5] ?? ' ')
+      !/[\p{L}\p{N}_$]/u.test(masked[i - 1] ?? ' ') &&
+      !/[\p{L}\p{N}_$]/u.test(masked[i + 5] ?? ' ')
     ) {
       let j = i + 5;
       while (j < masked.length && /\s/.test(masked[j]!)) j++;
       // A `class:` property name inside a type constraint is not a keyword.
-      if (j < masked.length && /[\w$<{]/.test(masked[j]!)) lastClassPos = i;
+      if (j < masked.length && /[\p{L}\p{N}_$<{]/u.test(masked[j]!)) {
+        lastClassPos = i;
+      }
     }
     if (
       ch === 'f' &&
       masked.startsWith('function', i) &&
-      !/[\w$.#]/.test(masked[i - 1] ?? ' ') &&
-      !/[\w$]/.test(masked[i + 8] ?? ' ')
+      !/[\p{L}\p{N}_$.#]/u.test(masked[i - 1] ?? ' ') &&
+      !/[\p{L}\p{N}_$]/u.test(masked[i + 8] ?? ' ')
     ) {
       let j = i + 8;
       while (j < masked.length && /\s/.test(masked[j]!)) j++;
-      if (j < masked.length && /[\w$(*]/.test(masked[j]!)) {
+      if (j < masked.length && /[\p{L}\p{N}_$(*]/u.test(masked[j]!)) {
         lastFunctionPos = i;
       }
     }
