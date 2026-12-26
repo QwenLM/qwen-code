@@ -988,7 +988,7 @@ export class LoadedSettings {
       value: unknown;
     }>,
     onScopeCommitted?: (scope: SettingScope) => void,
-    assertCanCommit?: () => void,
+    assertCanCommit?: (scope?: SettingScope) => void,
   ): void {
     const dirtyScopes = new Set<SettingScope>();
     const prunedWrites = new Set<string>();
@@ -1037,7 +1037,7 @@ export class LoadedSettings {
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {
-        assertCanCommit?.();
+        assertCanCommit?.(scope);
         // These keys are whole maps/arrays whose entries can change or be
         // removed by a model rename (model preferences, per-model concurrency
         // caps, per-model pricing, prompt-hook definitions); replace the

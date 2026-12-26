@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -50,11 +50,25 @@ describe('parseModelConfigurationPatch modelId validation', () => {
       'm'.repeat(257),
       'bad\0id',
       'bad\nid',
+      '__proto__',
+      'constructor',
+      'prototype',
     ]) {
       expect(
         parseModelConfigurationPatch({ key: SAMPLE_KEY, modelId: bad }),
       ).toMatchObject({ ok: false, code: 'invalid_model_id' });
     }
+  });
+
+  it('accepts a modelId exactly at the 256-character limit', () => {
+    const id = 'm'.repeat(256);
+    expect(
+      parseModelConfigurationPatch({ key: SAMPLE_KEY, modelId: id }),
+    ).toEqual({
+      ok: true,
+      key: SAMPLE_KEY,
+      patch: { modelId: id },
+    });
   });
 });
 
@@ -1590,5 +1604,59 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     expect(plan.writes.some((w) => w.key === 'modelFallbacks')).toBe(false);
+  });
+
+  const ambiguousSelectorCases: Array<[string, Record<string, unknown>]> = [
+    ['webSearch', { tools: { webSearch: { model: 'src' } } }],
+    ['explore', { agents: { builtin: { exploreModel: 'openai:src' } } }],
+    ['modelGrades', { agents: { modelGrades: { fast: 'src' } } }],
+  ];
+  it.each(ambiguousSelectorCases)(
+    'rejects ambiguous %s migration when a sibling already holds the new id',
+    (_name, refs) => {
+      writeUser({
+        ...refs,
+        modelProviders: {
+          openai: [
+            { id: 'target', baseUrl: 'https://b.example/v1', envKey: 'K' },
+            { id: 'src', baseUrl: 'https://a.example/v1', envKey: 'K' },
+          ],
+        },
+      });
+      const loaded = load();
+      const key = listModelConfigurations(loaded).find(
+        (c) => c.modelId === 'src',
+      )!.key;
+      const plan = planModelConfigurationPatch(loaded, key, {
+        modelId: 'target',
+      });
+      expect(plan).toMatchObject({
+        ok: false,
+        status: 409,
+        code: 'ambiguous_model_route',
+      });
+    },
+  );
+
+  it('rejects a rename whose undeclared endpoint equals a sibling default URL', () => {
+    writeUser({
+      modelProviders: {
+        openai: [
+          { id: 'target', baseUrl: DEFAULT_OPENAI_BASE_URL },
+          { id: 'src' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'src' && !c.baseUrl,
+    )!.key;
+    expect(
+      planModelConfigurationPatch(loaded, key, { modelId: 'target' }),
+    ).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'duplicate_model_route',
+    });
   });
 });

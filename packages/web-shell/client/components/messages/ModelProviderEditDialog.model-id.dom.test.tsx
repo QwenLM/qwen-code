@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
@@ -210,6 +210,10 @@ describe('ModelProviderEditDialog modelId editing', () => {
     );
     expect(submitDisabled(dialog)).toBe(true);
 
+    setInputValue(input, 'a'.repeat(256));
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(submitDisabled(dialog)).toBe(false);
+
     setInputValue(input, 'bad\0id');
     expect(dialog.textContent).toContain(
       'Model ID cannot contain control characters.',
@@ -307,7 +311,15 @@ describe('ModelProviderEditDialog modelId editing', () => {
     const dialog = openProviderConfiguration('GPT-4o');
     act(() => buttonByText(dialog, 'Edit configuration').click());
     const input = modelIdInput(dialog);
-    for (const bad of ['fast', 'inherit', 'openai:gpt-4', 'gpt-4,mini']) {
+    for (const bad of [
+      'fast',
+      'inherit',
+      'openai:gpt-4',
+      'gpt-4,mini',
+      '__proto__',
+      'constructor',
+      'prototype',
+    ]) {
       setInputValue(input, bad);
       expect(input.getAttribute('aria-invalid')).toBe('true');
       expect(submitDisabled(dialog)).toBe(true);

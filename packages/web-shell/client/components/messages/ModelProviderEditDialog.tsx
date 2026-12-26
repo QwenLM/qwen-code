@@ -15,7 +15,7 @@ import type {
   DaemonModelEditablePurpose,
   DaemonModelWireApi,
 } from '@qwen-code/sdk/daemon';
-import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import { validateBareModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import {
@@ -30,44 +30,17 @@ import { Input } from '../ui/input';
 import { VideoEndpointHint } from './VideoEndpointHint';
 import styles from './ModelProviderEditDialog.module.css';
 
-const MAX_MODEL_ID_LENGTH = 256;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_ENV_KEY_LENGTH = 128;
 const MAX_CONTEXT_WINDOW = 10_000_000;
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
 function getModelIdErrorKey(value: string): string | undefined {
-  const trimmed = value.trim();
-  if (!trimmed) return 'settings.models.modelIdRequired';
-  if (trimmed.length > MAX_MODEL_ID_LENGTH) {
-    return 'settings.models.modelIdTooLong';
-  }
-  if (hasControlChar(trimmed)) return 'settings.models.invalidModelId';
-  // Mirror the server: the id must round-trip as a bare selector, so commas,
-  // reserved keywords (`fast`/`inherit`) and `<AuthType>:`-qualified strings are
-  // rejected.
-  let parsed: ReturnType<typeof resolveModelId>;
-  try {
-    parsed = resolveModelId(trimmed);
-  } catch {
-    parsed = undefined;
-  }
-  if (
-    trimmed.includes(',') ||
-    !parsed ||
-    parsed.authType !== undefined ||
-    parsed.modelId !== trimmed
-  ) {
-    return 'settings.models.modelIdNotBare';
-  }
-  return undefined;
+  const error = validateBareModelId(value);
+  if (!error) return undefined;
+  if (error === 'required') return 'settings.models.modelIdRequired';
+  if (error === 'too_long') return 'settings.models.modelIdTooLong';
+  if (error === 'control_char') return 'settings.models.invalidModelId';
+  return 'settings.models.modelIdNotBare';
 }
 
 const EDITABLE_PURPOSES: readonly DaemonModelEditablePurpose[] = [

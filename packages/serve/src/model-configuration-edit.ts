@@ -14,7 +14,10 @@ import { isVideoModelConfiguration } from '@qwen-code/qwen-code-core/models/vide
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import type { ModelWireApi } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import {
+  isBareModelIdSelector,
+  validateBareModelId,
+} from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   SettingScope,
   type LoadedSettings,
@@ -72,7 +75,6 @@ export type PlanModelConfigurationPatchResult =
       error: string;
     };
 
-const MAX_MODEL_ID_LENGTH = 256;
 const MAX_MODEL_NAME_LENGTH = 256;
 const MAX_BASE_URL_LENGTH = 1024;
 const MAX_ENV_KEY_LENGTH = 128;
@@ -85,29 +87,6 @@ function hasControlChar(value: string): boolean {
     if (code <= 0x1f || code === 0x7f) return true;
   }
   return false;
-}
-
-/**
- * A renamed model id is written back into bare-id consumers (`model.name`,
- * `modelFallbacks`, bare aux selectors), so it must round-trip through
- * `resolveModelId` as a bare id: the reserved `fast`/`inherit` keywords and any
- * `<AuthType>:`-qualified string would be reinterpreted as a different selector.
- * Comma is the `modelFallbacks` delimiter and would split the id on load. Colons
- * and slashes with a non-AuthType prefix (e.g. `gpt-4o:online`,
- * `openrouter/qwen3-coder:free`) stay legal.
- */
-function isBareRoundTripModelId(value: string): boolean {
-  if (value.includes(',')) return false;
-  try {
-    const parsed = resolveModelId(value);
-    return (
-      parsed !== undefined &&
-      parsed.authType === undefined &&
-      parsed.modelId === value
-    );
-  } catch {
-    return false;
-  }
 }
 
 const EDITABLE_PURPOSES = new Set<string>([
@@ -218,20 +197,14 @@ export function parseModelConfigurationPatch(
         error: 'Invalid model ID',
       };
     }
-    const trimmed = value.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.length > MAX_MODEL_ID_LENGTH ||
-      hasControlChar(trimmed) ||
-      !isBareRoundTripModelId(trimmed)
-    ) {
+    if (validateBareModelId(value) !== undefined) {
       return {
         ok: false,
         code: 'invalid_model_id',
         error: 'Invalid model ID',
       };
     }
-    patch.modelId = trimmed;
+    patch.modelId = value.trim();
   }
 
   if (body['name'] !== undefined) {
@@ -496,15 +469,19 @@ function resolvePreferenceEndpoint(
   return effectiveModelEndpoint(authType, explicitBaseUrl, loaded, env);
 }
 
+type SelectorMigrationResult =
+  | { ok: true; selector: string }
+  | { ok: false; reason: 'ambiguous' | 'private' };
+
 function renamePromptHookModels(
   hooks: unknown,
-  rename: (value: string) => string | undefined,
-): { value: unknown; changed: boolean; conflicted: boolean } {
+  rename: (value: string) => SelectorMigrationResult,
+): { value: unknown; changed: boolean; error?: 'ambiguous' | 'private' } {
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
-    return { value: hooks, changed: false, conflicted: false };
+    return { value: hooks, changed: false };
   }
   let changed = false;
-  let conflicted = false;
+  let error: 'ambiguous' | 'private' | undefined;
   const nextEvents: Record<string, unknown> = {};
   for (const [eventName, groups] of Object.entries(
     hooks as Record<string, unknown>,
@@ -531,13 +508,13 @@ function renamePromptHookModels(
           return hook;
         }
         const mapped = rename(entry['model']);
-        if (mapped === undefined) {
-          conflicted = true;
+        if (!mapped.ok) {
+          error ??= mapped.reason;
           return hook;
         }
-        if (mapped === entry['model']) return hook;
+        if (mapped.selector === entry['model']) return hook;
         listChanged = true;
-        return { ...entry, model: mapped };
+        return { ...entry, model: mapped.selector };
       });
       if (!listChanged) return group;
       eventChanged = true;
@@ -551,8 +528,8 @@ function renamePromptHookModels(
     }
   }
   return changed
-    ? { value: nextEvents, changed: true, conflicted }
-    : { value: hooks, changed: false, conflicted };
+    ? { value: nextEvents, changed: true, ...(error ? { error } : {}) }
+    : { value: hooks, changed: false, ...(error ? { error } : {}) };
 }
 
 export function planModelConfigurationPatch(
@@ -722,10 +699,14 @@ export function planModelConfigurationPatch(
   );
   const destinationsForScope = (targetScope: SettingScope) =>
     targetScope === SettingScope.User ? userDestinations : destinations;
+  const nextRegistryBaseUrl =
+    newBaseUrl || modelRegistryDefaultBaseUrl(nextAuthType) || '';
   const hasDuplicate = destinationsForScope(scope).some(
     (entry) =>
       entry.authType === nextAuthType &&
-      (entry.model.baseUrl ?? '') === (newBaseUrl ?? ''),
+      (entry.model.baseUrl ||
+        modelRegistryDefaultBaseUrl(entry.authType) ||
+        '') === nextRegistryBaseUrl,
   );
   if (hasDuplicate) {
     return {
@@ -841,12 +822,14 @@ export function planModelConfigurationPatch(
         );
         const migrateSelector = (
           value: string,
-          advisor = false,
-        ): string | undefined => {
+          options: { advisor?: boolean; honorsPin?: boolean } = {},
+        ): SelectorMigrationResult => {
+          const { advisor = false, honorsPin = true } = options;
           const [selector, pin] = value.trim().split('\0');
           const bare =
-            selector === oldModelId && isBareRoundTripModelId(oldModelId);
-          if (!bare && selector !== oldQualifiedSelector) return value;
+            selector === oldModelId && isBareModelIdSelector(oldModelId);
+          if (!bare && selector !== oldQualifiedSelector)
+            return { ok: true, selector: value };
           // Daemon pickers encode an undeclared URL as an empty suffix.
           // CLI pickers can instead persist the registry's default URL.
           if (
@@ -855,7 +838,7 @@ export function planModelConfigurationPatch(
             pin !== oldEffectiveBaseUrl &&
             pin !== rawModel.baseUrl
           )
-            return value;
+            return { ok: true, selector: value };
           if (
             scopeRemaining.some(
               (e) =>
@@ -868,16 +851,25 @@ export function planModelConfigurationPatch(
                       modelRegistryDefaultBaseUrl(e.authType)) === pin)),
             )
           )
-            return value;
+            return { ok: true, selector: value };
           if (pin === undefined && !modelIdChanged && !authTypeChanged)
-            return value;
+            return { ok: true, selector: value };
+          // Consumers that strip the endpoint pin resolve by protocol and id,
+          // so a same-protocol sibling already holding the new id would
+          // silently capture the migrated reference.
+          if (!honorsPin && siblingHasNewId)
+            return { ok: false, reason: 'ambiguous' };
           if (pin === undefined && !siblingHasNewId) {
-            return bare && targets.length === 0
-              ? newModelId
-              : newQualifiedSelector;
+            return {
+              ok: true,
+              selector:
+                bare && targets.length === 0
+                  ? newModelId
+                  : newQualifiedSelector,
+            };
           }
           if (sharedWorkspace && pin === undefined && newBaseUrl)
-            return undefined;
+            return { ok: false, reason: 'private' };
           const suffix =
             !baseUrlChanged && pin && oldBaseUrl
               ? pin
@@ -888,9 +880,10 @@ export function planModelConfigurationPatch(
                     ? ''
                     : modelRegistryDefaultBaseUrl(nextAuthType));
           if (sharedWorkspace && pin === '' && newBaseUrl && siblingHasNewId)
-            return undefined;
-          if (sharedWorkspace && newBaseUrl && suffix !== pin) return undefined;
-          return `${newQualifiedSelector}\0${suffix}`;
+            return { ok: false, reason: 'private' };
+          if (sharedWorkspace && newBaseUrl && suffix !== pin)
+            return { ok: false, reason: 'private' };
+          return { ok: true, selector: `${newQualifiedSelector}\0${suffix}` };
         };
 
         const raw = prefFile.originalSettings;
@@ -906,10 +899,19 @@ export function planModelConfigurationPatch(
           ] as const) {
             const value = raw[auxKey];
             if (typeof value !== 'string') continue;
-            const next = migrateSelector(value, auxKey === 'advisorModel');
-            if (next === undefined) return privateEndpoint;
-            if (next !== value)
-              writes.push({ scope: prefScope, key: auxKey, value: next });
+            const next = migrateSelector(value, {
+              advisor: auxKey === 'advisorModel',
+            });
+            if (!next.ok)
+              return next.reason === 'ambiguous'
+                ? ambiguousRoute
+                : privateEndpoint;
+            if (next.selector !== value)
+              writes.push({
+                scope: prefScope,
+                key: auxKey,
+                value: next.selector,
+              });
           }
 
           const rawRecord = raw as Record<string, unknown>;
@@ -920,13 +922,18 @@ export function planModelConfigurationPatch(
             | Record<string, unknown>
             | undefined;
           if (typeof webSearch?.['model'] === 'string') {
-            const next = migrateSelector(webSearch['model']);
-            if (next === undefined) return privateEndpoint;
-            if (next !== webSearch['model'])
+            const next = migrateSelector(webSearch['model'], {
+              honorsPin: false,
+            });
+            if (!next.ok)
+              return next.reason === 'ambiguous'
+                ? ambiguousRoute
+                : privateEndpoint;
+            if (next.selector !== webSearch['model'])
               writes.push({
                 scope: prefScope,
                 key: 'tools.webSearch.model',
-                value: next,
+                value: next.selector,
               });
           }
           const agents = rawRecord['agents'] as
@@ -936,13 +943,18 @@ export function planModelConfigurationPatch(
             | Record<string, unknown>
             | undefined;
           if (typeof builtin?.['exploreModel'] === 'string') {
-            const next = migrateSelector(builtin['exploreModel']);
-            if (next === undefined) return privateEndpoint;
-            if (next !== builtin['exploreModel'])
+            const next = migrateSelector(builtin['exploreModel'], {
+              honorsPin: false,
+            });
+            if (!next.ok)
+              return next.reason === 'ambiguous'
+                ? ambiguousRoute
+                : privateEndpoint;
+            if (next.selector !== builtin['exploreModel'])
               writes.push({
                 scope: prefScope,
                 key: 'agents.builtin.exploreModel',
-                value: next,
+                value: next.selector,
               });
           }
           const grades = agents?.['modelGrades'];
@@ -952,11 +964,16 @@ export function planModelConfigurationPatch(
               grades as Record<string, unknown>,
             )) {
               if (typeof gradeSelector !== 'string') continue;
-              const next = migrateSelector(gradeSelector);
-              if (next === undefined) return privateEndpoint;
-              if (next !== gradeSelector) {
+              const next = migrateSelector(gradeSelector, {
+                honorsPin: false,
+              });
+              if (!next.ok)
+                return next.reason === 'ambiguous'
+                  ? ambiguousRoute
+                  : privateEndpoint;
+              if (next.selector !== gradeSelector) {
                 nextGrades ??= { ...(grades as Record<string, unknown>) };
-                nextGrades[grade] = next;
+                nextGrades[grade] = next.selector;
               }
             }
             if (nextGrades) {
@@ -979,19 +996,25 @@ export function planModelConfigurationPatch(
             | undefined;
           if (typeof omniSideQuery?.['model'] === 'string') {
             const next = migrateSelector(omniSideQuery['model']);
-            if (next === undefined) return privateEndpoint;
-            if (next !== omniSideQuery['model'])
+            if (!next.ok)
+              return next.reason === 'ambiguous'
+                ? ambiguousRoute
+                : privateEndpoint;
+            if (next.selector !== omniSideQuery['model'])
               writes.push({
                 scope: prefScope,
                 key: 'omni.memory.recall.sideQuery.model',
-                value: next,
+                value: next.selector,
               });
           }
           const hooksRewrite = renamePromptHookModels(
             rawRecord['hooks'],
-            migrateSelector,
+            (value) => migrateSelector(value),
           );
-          if (hooksRewrite.conflicted) return privateEndpoint;
+          if (hooksRewrite.error)
+            return hooksRewrite.error === 'ambiguous'
+              ? ambiguousRoute
+              : privateEndpoint;
           if (hooksRewrite.changed) {
             writes.push({
               scope: prefScope,
@@ -1013,12 +1036,15 @@ export function planModelConfigurationPatch(
           let changed = false;
           for (const item of items) {
             const mapped = migrateSelector(item);
-            if (mapped === undefined) return privateEndpoint;
-            if (mapped !== item) {
-              if (mapped.includes(',')) return ambiguousRoute;
+            if (!mapped.ok)
+              return mapped.reason === 'ambiguous'
+                ? ambiguousRoute
+                : privateEndpoint;
+            if (mapped.selector !== item) {
+              if (mapped.selector.includes(',')) return ambiguousRoute;
               changed = true;
             }
-            next.add(mapped);
+            next.add(mapped.selector);
           }
           if (changed)
             writes.push({
