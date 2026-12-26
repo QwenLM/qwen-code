@@ -152,20 +152,36 @@ export function validateImagePath(
     );
   }
 
+  // A directory that can't be resolved must not block the others: on Windows
+  // `/tmp` means `\tmp` on the current drive and is usually missing.
+  const skippedDirs: string[] = [];
+  const realDir = (dir: string): string[] => {
+    try {
+      return [realpathSync(dir) + '/'];
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
+      skippedDirs.push(`${trimDisplayDir(dir)} (${code})`);
+      return [];
+    }
+  };
   // Build the allowlist: /tmp/ (and macOS real /private/tmp/), os.tmpdir(),
   // plus workspace directories passed by the caller. Use realpathSync to
   // resolve symlinks (e.g. /tmp → /private/tmp on macOS).
   const ALLOWED_DIRS = [
     '/tmp/',
-    realpathSync('/tmp/') + '/',
+    ...realDir('/tmp/'),
     tmpdir() + '/',
-    realpathSync(tmpdir()) + '/',
-    ...workspaceDirs.map((d) => realpathSync(resolve(d)) + '/'),
+    ...realDir(tmpdir()),
+    ...workspaceDirs.flatMap((d) => realDir(resolve(d))),
   ];
 
   if (!ALLOWED_DIRS.some((dir) => isInsideAllowedDir(real, dir))) {
+    const skipped =
+      skippedDirs.length > 0
+        ? `. Skipped directories: ${skippedDirs.join(', ')}`
+        : '';
     throw new Error(
-      `Image path outside allowed directories: ${real}. Allowed directories: ${formatAllowedImageDirs(ALLOWED_DIRS)}`,
+      `Image path outside allowed directories: ${real}. Allowed directories: ${formatAllowedImageDirs(ALLOWED_DIRS)}${skipped}`,
     );
   }
 
