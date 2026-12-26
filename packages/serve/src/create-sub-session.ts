@@ -101,7 +101,6 @@ import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConsta
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
-  parseSessionStartupConfig,
   type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
@@ -132,6 +131,12 @@ import {
 } from './support/config/session-id.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import { createSessionSourceRegistrar } from './create-sub-session-source.js';
+import {
+  confirmRequestedReasoningEffortApplied,
+  readCallerSelection,
+  requireLinkedRequestedReasoningEffort,
+  withRequestedSubSessionSelection,
+} from './create-sub-session-selection.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
@@ -726,63 +731,6 @@ function delegatedApprovalMode(
     return ApprovalMode.PLAN;
   }
   return ApprovalMode.DEFAULT;
-}
-
-async function readCallerSelection(
-  bridge: AcpSessionBridge,
-  sessionId: string,
-) {
-  const { state } = await bridge.getSessionContextStatus(sessionId);
-  const selected = (id: string) => {
-    const option = state.configOptions?.find(
-      (item) =>
-        item && typeof item === 'object' && 'id' in item && item.id === id,
-    );
-    return option && typeof option === 'object' && 'currentValue' in option
-      ? option.currentValue
-      : undefined;
-  };
-  const modelServiceId = selected('model');
-  if (
-    modelServiceId === undefined ||
-    modelServiceId === null ||
-    (typeof modelServiceId === 'string' && !modelServiceId.trim())
-  ) {
-    return undefined;
-  }
-  return parseSessionStartupConfig({
-    modelServiceId,
-    reasoningEffort: selected('reasoning_effort'),
-  });
-}
-
-/** Merge an explicit tool `model` / `reasoningEffort` onto inherited or policy
- * selection. Explicit effort requires a model id (`startupConfig` always does). */
-function withRequestedSubSessionSelection(
-  resolved: SessionStartupConfig | undefined,
-  model: string | undefined,
-  reasoningEffort: SessionStartupConfig['reasoningEffort'] | undefined,
-): {
-  startupConfig?: SessionStartupConfig;
-  modelServiceId?: string;
-} {
-  const requestedModel = model?.trim() || undefined;
-  if (reasoningEffort === undefined) {
-    if (requestedModel) return { modelServiceId: requestedModel };
-    return resolved ? { startupConfig: resolved } : {};
-  }
-  const modelServiceId = requestedModel ?? resolved?.modelServiceId;
-  if (!modelServiceId) {
-    throw new Error(
-      'reasoningEffort requires a model. Specify model, or launch from a session that has one.',
-    );
-  }
-  return {
-    startupConfig: parseSessionStartupConfig({
-      modelServiceId,
-      reasoningEffort,
-    }),
-  };
 }
 
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
@@ -2933,16 +2881,11 @@ export function createSubSessionLauncher(
               : 'The sub-session did not confirm the inherited model.',
           );
         }
-        if (
-          info.reasoningEffort !== undefined &&
-          startupConfig?.reasoningEffort !== undefined &&
-          sub.startupConfigApplied?.reasoningEffort !==
-            startupConfig.reasoningEffort
-        ) {
-          throw new Error(
-            'The sub-session did not confirm the requested reasoning effort.',
-          );
-        }
+        confirmRequestedReasoningEffortApplied(
+          info.reasoningEffort,
+          startupConfig,
+          sub.startupConfigApplied?.reasoningEffort,
+        );
         if (attachWorktree) {
           assertTargetReady = await attachWorktree(sub);
         }
@@ -4727,14 +4670,11 @@ export function createSubSessionLauncher(
     const name = local.name ? subSessionName(local.name) : '';
     const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
-    if (
-      local.reasoningEffort !== undefined &&
-      !remoteCapabilities.requestedReasoningEffort
-    ) {
-      throw new Error(
-        `Daemon "${local.daemon}" does not support per-launch reasoning effort. Upgrade the target daemon, or omit reasoningEffort.`,
-      );
-    }
+    requireLinkedRequestedReasoningEffort(
+      target.daemon,
+      local.reasoningEffort,
+      remoteCapabilities.requestedReasoningEffort,
+    );
     const callerReasoningEffort =
       local.model?.trim() ||
       local.reasoningEffort !== undefined ||
