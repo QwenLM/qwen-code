@@ -55,6 +55,7 @@ import { WORKSPACE_PRS_S2_MESSAGES_JA } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S3_MESSAGES_JA } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_JA } from './components/dialogs/workspace-prs-s4-messages.js';
 import { PR_PANEL_MESSAGES_JA } from './components/pr-panel/pr-panel-messages.js';
+import { PR_DISCUSSION_MESSAGES_JA } from './components/pr/pr-discussion-messages.js';
 import { WATCH_FLEET_MESSAGES_JA } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_JA } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_JA } from './components/managed/managed-local-ops-messages.js';
@@ -775,7 +776,7 @@ ${v.url}`
         'gitMode.worktreeBaseRefLabel': 'ベース参照',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          '任意 — base が空の場合は現在の HEAD を使用し、branch が空の場合は detached のままになります',
+          'ベースが空の場合は自動選択されます。現在のコミットを使うには HEAD を入力してください。ブランチが空の場合は分離状態になります。',
         'gitMode.confirmWorktree': 'ワークツリーを作成',
       }),
   'gitMode.resetToCurrent': '現在のブランチにリセット',
@@ -6346,6 +6347,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_PRS_S3_MESSAGES_JA,
   ...WORKSPACE_PRS_S4_MESSAGES_JA,
   ...PR_PANEL_MESSAGES_JA,
+  ...PR_DISCUSSION_MESSAGES_JA,
   ...WATCH_FLEET_MESSAGES_JA,
   ...WATCH_FIX_CHECK_MESSAGES_JA,
   ...MANAGED_LOCAL_OPS_MESSAGES_JA,
