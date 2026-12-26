@@ -38,8 +38,15 @@ import {
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
 import { useI18n } from '../i18n';
 import { TurnCallsProvider, useOpenTurnCalls } from '../turnCallsContext';
+import {
+  createToolRevealStore,
+  ToolRevealProvider,
+  useToolRevealStore,
+} from '../toolRevealContext';
 import { SESSION_TIMELINE_MIN_VISIBLE_ENTRIES } from '../constants/sessions';
 import { ModRowsProvider } from './messages/ModAssistantMessage';
+import { AcpResultShelf } from './messages/AcpResultShelf';
+import { SqlDraftSession } from './messages/DataResultCard';
 import { findLatestHookStatisticsPrompt } from './messages/hook-statistics-turns';
 import {
   followRangeFromRows,
@@ -69,10 +76,16 @@ export const DaemonTranscriptViewport = forwardRef<
   TranscriptViewportProps
 >(function DaemonTranscriptViewport(props, ref) {
   const historyStore = useOptionalDaemonHistoryNavigationStore();
+  const parent = useToolRevealStore();
+  const reveal = useMemo(() => parent ?? createToolRevealStore(), [parent]);
   if (!historyStore) {
     return <LiveTranscriptViewport ref={ref} {...props} />;
   }
-  return <DaemonSessionTranscriptViewport ref={ref} {...props} />;
+  return (
+    <ToolRevealProvider store={reveal}>
+      <DaemonSessionTranscriptViewport ref={ref} {...props} />
+    </ToolRevealProvider>
+  );
 });
 
 const DaemonSessionTranscriptViewport = forwardRef<
@@ -651,6 +664,18 @@ const DaemonSessionTranscriptViewport = forwardRef<
     <div className={styles.headerAction}>{props.timelineAction}</div>
   ) : undefined;
 
+  const liveSession =
+    !historical &&
+    !loading &&
+    !props.loadingTranscript &&
+    !props.catchingUp &&
+    sessionId &&
+    (!props.mcpAppSessionId || props.mcpAppSessionId === sessionId) &&
+    sessionId === props.sourceSessionId &&
+    sessionId === viewport.navigation.sessionId
+      ? sessionId
+      : undefined;
+
   // Approval centers global navigation against the outer chat wrap instead.
   return (
     <div
@@ -744,76 +769,88 @@ const DaemonSessionTranscriptViewport = forwardRef<
               )}
             </div>
           )}
-          <TurnCallsProvider
-            onOpen={openTurnCalls ? openViewportTurnCalls : undefined}
-          >
-            <ModRowsProvider messages={viewport.messages}>
-              <TurnBookmarksProvider value={turnBookmarks}>
-                <MessageList
-                  {...props}
-                  key={viewport.viewKey}
-                  ref={list}
-                  messages={viewport.messages}
-                  hookStatisticsSessionId={props.sourceSessionId}
-                  activeHookPromptBlockId={activeHookPromptBlockId}
-                  deletion={historical ? undefined : deletion}
-                  mcpAppSessionId={
-                    props.mcpAppSessionId ?? props.sourceSessionId
-                  }
-                  timelineAction={
-                    globalNavigation || !navigationVisible
-                      ? undefined
-                      : props.timelineAction
-                  }
-                  hideSessionTimeline={
-                    historical || globalNavigation || props.hideSessionTimeline
-                  }
-                  {...(viewport.historical
-                    ? {
-                        frozenViewport: true,
-                        historicalAnchor: anchor,
-                        hasOlderHistory: false,
-                        onLoadOlderHistory: undefined,
-                        historyCapacityReached: false,
-                        historyPaginationError: false,
-                        loadingOlderHistory: false,
-                        onCanScrollToBottomChange: undefined,
-                        firstTurnMetrics: undefined,
-                        sessionKey: viewport.viewKey,
-                        pendingApproval: null,
-                        loadingTranscript: false,
-                        catchingUp: false,
-                        isResponding: false,
-                        transcriptActivity: undefined,
-                        onReloadTranscript: undefined,
-                        transcriptReloadPaused: true,
-                        onEditUserMessage: undefined,
-                        onSubmitUserMessageEdit: undefined,
-                        onShowContextDetail: undefined,
-                        onOpenMemoryFile: undefined,
-                        onBranchSession: undefined,
-                        onRetryClick: undefined,
-                        onRetryFailedPrompt: undefined,
-                        showRetryHint: false,
-                        failedPromptMessageId: undefined,
-                        failedPromptStatus: undefined,
-                        tailContent: undefined,
-                        welcomeHeader: undefined,
-                        activeTurnStartedAt: undefined,
-                        turnFileChanges: undefined,
-                        sourceEntries: undefined,
-                        sourceSessionId: undefined,
-                        onSourceOpen: undefined,
-                        userShellActions: undefined,
-                        turnArtifacts: undefined,
-                        turnScheduledTasks: undefined,
-                        generateContent: undefined,
-                      }
-                    : {})}
-                />
-              </TurnBookmarksProvider>
-            </ModRowsProvider>
-          </TurnCallsProvider>
+          <SqlDraftSession.Provider value={liveSession}>
+            <TurnCallsProvider
+              onOpen={openTurnCalls ? openViewportTurnCalls : undefined}
+            >
+              <ModRowsProvider messages={viewport.messages}>
+                <TurnBookmarksProvider value={turnBookmarks}>
+                  <MessageList
+                    {...props}
+                    key={viewport.viewKey}
+                    ref={list}
+                    messages={viewport.messages}
+                    hookStatisticsSessionId={props.sourceSessionId}
+                    activeHookPromptBlockId={activeHookPromptBlockId}
+                    deletion={historical ? undefined : deletion}
+                    mcpAppSessionId={
+                      props.mcpAppSessionId ?? props.sourceSessionId
+                    }
+                    timelineAction={
+                      globalNavigation || !navigationVisible
+                        ? undefined
+                        : props.timelineAction
+                    }
+                    hideSessionTimeline={
+                      historical ||
+                      globalNavigation ||
+                      props.hideSessionTimeline
+                    }
+                    {...(viewport.historical
+                      ? {
+                          frozenViewport: true,
+                          historicalAnchor: anchor,
+                          hasOlderHistory: false,
+                          onLoadOlderHistory: undefined,
+                          historyCapacityReached: false,
+                          historyPaginationError: false,
+                          loadingOlderHistory: false,
+                          onCanScrollToBottomChange: undefined,
+                          firstTurnMetrics: undefined,
+                          sessionKey: viewport.viewKey,
+                          pendingApproval: null,
+                          loadingTranscript: false,
+                          catchingUp: false,
+                          isResponding: false,
+                          transcriptActivity: undefined,
+                          onReloadTranscript: undefined,
+                          transcriptReloadPaused: true,
+                          onEditUserMessage: undefined,
+                          onSubmitUserMessageEdit: undefined,
+                          onShowContextDetail: undefined,
+                          onOpenMemoryFile: undefined,
+                          onBranchSession: undefined,
+                          onRetryClick: undefined,
+                          onRetryFailedPrompt: undefined,
+                          showRetryHint: false,
+                          failedPromptMessageId: undefined,
+                          failedPromptStatus: undefined,
+                          tailContent: undefined,
+                          welcomeHeader: undefined,
+                          activeTurnStartedAt: undefined,
+                          turnFileChanges: undefined,
+                          sourceEntries: undefined,
+                          sourceSessionId: undefined,
+                          onSourceOpen: undefined,
+                          userShellActions: undefined,
+                          turnArtifacts: undefined,
+                          turnScheduledTasks: undefined,
+                          generateContent: undefined,
+                        }
+                      : {})}
+                  />
+                </TurnBookmarksProvider>
+              </ModRowsProvider>
+            </TurnCallsProvider>
+          </SqlDraftSession.Provider>
+          {liveSession && !props.hasOlderHistory && (
+            <AcpResultShelf
+              key={JSON.stringify([props.workspaceCwd, liveSession])}
+              sessionId={liveSession}
+              messages={messages}
+              list={list}
+            />
+          )}
           {deletion && !historical && (
             <MessageDeletionToolbar controls={deletion} />
           )}

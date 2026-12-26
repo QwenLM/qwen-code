@@ -1,0 +1,125 @@
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { useToolRevealStore } from '../../toolRevealContext';
+import type { ACPToolCall, Message } from '../../adapters/types';
+import { useI18n } from '../../i18n';
+import { useTranscriptRenderMode } from '../../transcriptRenderMode';
+import type { MessageListHandle } from '../MessageList';
+import { requestToast } from '../ToastHost';
+import { acpDataResult, resultValue } from './data-result';
+import { ResultShelf } from './ResultShelf';
+import { shelfMessages } from './result-shelf-messages';
+import { ToolDetailsContext } from './tools/ToolDetailsContext';
+
+export function AcpResultShelf({
+  sessionId,
+  messages,
+  list,
+}: {
+  sessionId: string;
+  messages: readonly Message[];
+  list: { readonly current: MessageListHandle | null };
+}) {
+  const { language } = useI18n();
+  const mode = useTranscriptRenderMode();
+  const loader = useContext(ToolDetailsContext);
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const reveal = useToolRevealStore();
+  const [jump, setJump] = useState<{
+    sessionId: string;
+    id: string;
+    value: string;
+  }>();
+  const loaded =
+    import.meta.env.MODE !== 'transcript' &&
+    mode === 'interactive' &&
+    !loader &&
+    sessionId.trim()
+      ? messages
+      : [];
+
+  // MessageList searches by call ID first, including nested tools.
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  function visit(tool: ACPToolCall) {
+    if (seen.has(tool.callId)) ambiguous.add(tool.callId);
+    seen.add(tool.callId);
+    tool.subTools?.forEach(visit);
+  }
+  for (const message of loaded) {
+    if (message.role === 'tool_group') message.tools.forEach(visit);
+  }
+  const entries = loaded.flatMap((message) => {
+    if (message.role !== 'tool_group' || !message.id?.trim()) return [];
+    return message.tools.flatMap((tool) => {
+      const { callId, toolName } = tool;
+      if (!callId?.trim() || ambiguous.has(callId) || tool.parentToolCallId)
+        return [];
+      const result = acpDataResult(tool);
+      return result
+        ? [
+            {
+              id: JSON.stringify([message.id, callId]),
+              sessionId,
+              messageId: message.id,
+              callId,
+              toolName,
+              result,
+            },
+          ]
+        : [];
+    });
+  });
+  const callId =
+    jump?.sessionId === sessionId
+      ? entries.find(
+          (entry) =>
+            entry.id === jump.id && resultValue(entry.result) === jump.value,
+        )?.callId
+      : undefined;
+  if (jump && !callId) setJump(undefined);
+  useLayoutEffect(() => {
+    if (!callId || !reveal) return;
+    reveal.request(callId);
+    const version = reveal.getVersion();
+    return () => {
+      if (reveal.getVersion() === version) reveal.cancel(callId);
+    };
+  }, [callId, reveal, jump]);
+  if (!entries.length) return null;
+  const m = shelfMessages[language];
+  return (
+    <details
+      ref={disclosure}
+      key={sessionId}
+      className="shrink-0 border-t border-border bg-background text-foreground"
+    >
+      <summary className="cursor-pointer px-4 py-2 text-sm font-medium">
+        {m.history} · {entries.length}
+      </summary>
+      <div className="max-h-[40dvh] overflow-auto px-4 pb-2">
+        <ResultShelf
+          initialHistory
+          sessionId={sessionId}
+          entries={entries}
+          onJump={(id) => {
+            const target = entries.find((entry) => entry.id === id);
+            if (
+              !target ||
+              !list.current?.scrollToMessage(target.messageId, target.callId)
+            ) {
+              requestToast('error', m.unavailable, disclosure.current);
+              return;
+            }
+            setJump({ sessionId, id, value: resultValue(target.result) });
+            if (disclosure.current) {
+              disclosure.current.open = false;
+              disclosure.current
+                .querySelector('summary')
+                ?.focus({ preventScroll: true });
+            }
+          }}
+        />
+      </div>
+    </details>
+  );
+}

@@ -1,9 +1,16 @@
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
+import { McpAppSessionContext } from '../../mcpAppHostContext';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { serializeRowsAsTsv } from '../artifacts/delimited-table-parser';
 import { resultSelection } from '../table-selection/result';
-import { TableSelectionAction } from '../table-selection/TableSelectionAction';
+import {
+  TableSelectionAction,
+  useTableComposer,
+} from '../table-selection/TableSelectionAction';
+import { isCommandPrefix } from '../composer/shell-mode-input';
+import { SqlResultPreview } from './SqlResultPreview';
+import { selectionMessages } from '../table-selection/messages';
 import { Button } from '../ui/button';
 import { type DataResult, resultTsv, spreadsheetCell } from './data-result';
 import { dataResultMessages } from './data-result-messages';
@@ -137,6 +144,62 @@ function CopyResult({ label, text }: { label: string; text: () => string }) {
   );
 }
 
+export const SqlDraftSession = createContext<string | undefined>(undefined);
+
+function CardSql({ result }: { result: DataResult }) {
+  const session = useContext(SqlDraftSession);
+  const source = useContext(McpAppSessionContext);
+  const target = useTableComposer();
+  const scope = target?.scope;
+  const editor = target?.editor.current;
+  const { language } = useI18n();
+  const [blocked, setBlocked] = useState(false);
+  const draft =
+    session &&
+    session === source &&
+    target &&
+    editor?.insertText &&
+    target.isCurrent()
+      ? (text: string) => {
+          if (
+            !target.enabled ||
+            target.scope !== scope ||
+            !target.isCurrent() ||
+            target.editor.current !== editor ||
+            !editor.insertText ||
+            editor.isShellMode()
+          ) {
+            setBlocked(true);
+            return;
+          }
+          const original = editor.getText();
+          if (isCommandPrefix(original)) {
+            setBlocked(true);
+            return;
+          }
+          setBlocked(false);
+          editor.insertText(
+            (original && !original.endsWith('\n') ? '\n' : '') + text,
+            { position: 'end', suppressSessionSuggestion: true },
+          );
+          const focus = () => {
+            if (target.isCurrent() && target.editor.current === editor)
+              editor.focus();
+          };
+          if (target.reveal) target.reveal(focus);
+          else focus();
+        }
+      : undefined;
+  return (
+    <>
+      <SqlResultPreview result={result} onDraft={draft} />
+      {blocked && draft && (
+        <p role="status">{selectionMessages[language].blocked}</p>
+      )}
+    </>
+  );
+}
+
 export function DataResultCard({
   result,
   original,
@@ -166,23 +229,25 @@ export function DataResultCard({
   const fields = view === 'fields';
   const headers = fields ? [m.name, m.type] : columns.map(({ name }) => name);
   const values = fields ? columns.map(({ name, type }) => [name, type]) : rows;
-  const sql = displaySql && sanitizeControlChars(displaySql);
+  const sql = view === 'sql' && !!displaySql;
   return (
     <div className="min-w-0 space-y-2 text-xs text-foreground [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 tabular-nums">
-        {(truncated || totalRows !== undefined) && (
-          <strong>{truncated ? m.preview : m.complete}</strong>
-        )}
-        <span>
-          {m.shown}:{' '}
-          <bdi dir="ltr">
-            {rows.length}
-            {totalRows !== undefined && ` / ${totalRows}`}
-          </bdi>
-        </span>
-        {totalRows === undefined && <span>{m.unknown}</span>}
-      </div>
-      {(source || resultId || revision) && (
+      {!sql && (
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 tabular-nums">
+          {(truncated || totalRows !== undefined) && (
+            <strong>{truncated ? m.preview : m.complete}</strong>
+          )}
+          <span>
+            {m.shown}:{' '}
+            <bdi dir="ltr">
+              {rows.length}
+              {totalRows !== undefined && ` / ${totalRows}`}
+            </bdi>
+          </span>
+          {totalRows === undefined && <span>{m.unknown}</span>}
+        </div>
+      )}
+      {!sql && (source || resultId || revision) && (
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
           {source && (
             <span>
@@ -204,7 +269,7 @@ export function DataResultCard({
       <div className="flex flex-wrap items-center gap-1">
         {(['rows', 'fields', 'sql', 'original'] as const).map(
           (key) =>
-            (key !== 'sql' || sql) && (
+            (key !== 'sql' || displaySql) && (
               <Button
                 type="button"
                 key={key}
@@ -224,101 +289,98 @@ export function DataResultCard({
             selection={resultSelection(result)}
           />
         )}
-        {view !== 'original' && (
+        {(view === 'rows' || fields) && (
           <CopyResult
             key={view}
-            label={
-              view === 'sql' ? m.copySql : fields ? m.copyFields : m.copyRows
-            }
-            text={() =>
-              // SQL copy stays verbatim; producer redaction owns its content.
-              view === 'sql' && sql
-                ? sql
-                : resultTsv(result, fields, [m.name, m.type])
-            }
+            label={fields ? m.copyFields : m.copyRows}
+            text={() => resultTsv(result, fields, [m.name, m.type])}
           />
         )}
       </div>
-      <div
-        key={view}
-        tabIndex={0}
-        role="region"
-        aria-label={labels[view]}
-        onCopy={(event) => {
-          if (view !== 'rows' && !fields) return;
-          const region = event.currentTarget;
-          const range = selectedRange(region);
-          if (
-            !range ||
-            !region.contains(range.startContainer) ||
-            !region.contains(range.endContainer)
-          )
-            return;
-          const tsv = selectedTableTsv(region, range);
-          if (tsv === undefined) return;
-          event.preventDefault();
-          event.clipboardData.setData('text/plain', tsv);
-        }}
-        className="max-h-72 overflow-auto rounded-md border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {view === 'original' || view === 'sql' ? (
-          <pre dir="ltr" className="m-0 whitespace-pre-wrap p-2 font-mono">
-            {view === 'original' ? sanitizeControlChars(original) : sql}
-          </pre>
-        ) : (
-          <table
-            className="w-full border-collapse text-start tabular-nums"
-            aria-label={labels[view]}
-          >
-            <thead className="sticky top-0 bg-muted">
-              <tr>
-                {headers.map((header, i) => (
-                  <th
-                    key={i}
-                    scope="col"
-                    className="min-w-16 px-2 py-1.5 text-start font-medium"
-                  >
-                    <bdi className="block max-w-60 truncate">
-                      {sanitizeControlChars(header)}
-                    </bdi>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {values.length === 0 && (
-                <tr data-result-empty>
-                  <td
-                    colSpan={headers.length}
-                    className="p-3 text-center text-muted-foreground"
-                  >
-                    {m.empty}
-                  </td>
-                </tr>
-              )}
-              {values.map((row, i) => (
-                <tr
-                  className="border-t border-border hover:bg-muted/50"
-                  key={i}
-                >
-                  {row.map((value, j) => (
-                    <td
-                      className="max-w-80 whitespace-pre-wrap px-2 py-1.5 align-top"
-                      key={j}
+      {view === 'sql' ? (
+        <CardSql key={original} result={result} />
+      ) : (
+        <div
+          key={view}
+          tabIndex={0}
+          role="region"
+          aria-label={labels[view]}
+          onCopy={(event) => {
+            if (view !== 'rows' && !fields) return;
+            const region = event.currentTarget;
+            const range = selectedRange(region);
+            if (
+              !range ||
+              !region.contains(range.startContainer) ||
+              !region.contains(range.endContainer)
+            )
+              return;
+            const tsv = selectedTableTsv(region, range);
+            if (tsv === undefined) return;
+            event.preventDefault();
+            event.clipboardData.setData('text/plain', tsv);
+          }}
+          className="max-h-72 overflow-auto rounded-md border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {view === 'original' ? (
+            <pre dir="ltr" className="m-0 whitespace-pre-wrap p-2 font-mono">
+              {sanitizeControlChars(original)}
+            </pre>
+          ) : (
+            <table
+              className="w-full border-collapse text-start tabular-nums"
+              aria-label={labels[view]}
+            >
+              <thead className="sticky top-0 bg-muted">
+                <tr>
+                  {headers.map((header, i) => (
+                    <th
+                      key={i}
+                      scope="col"
+                      className="min-w-16 px-2 py-1.5 text-start font-medium"
                     >
-                      {value === null ? (
-                        <i className="text-muted-foreground">NULL</i>
-                      ) : (
-                        <bdi>{sanitizeControlChars(String(value))}</bdi>
-                      )}
-                    </td>
+                      <bdi className="block max-w-60 truncate">
+                        {sanitizeControlChars(header)}
+                      </bdi>
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+              </thead>
+              <tbody>
+                {values.length === 0 && (
+                  <tr data-result-empty>
+                    <td
+                      colSpan={headers.length}
+                      className="p-3 text-center text-muted-foreground"
+                    >
+                      {m.empty}
+                    </td>
+                  </tr>
+                )}
+                {values.map((row, i) => (
+                  <tr
+                    className="border-t border-border hover:bg-muted/50"
+                    key={i}
+                  >
+                    {row.map((value, j) => (
+                      <td
+                        className="max-w-80 whitespace-pre-wrap px-2 py-1.5 align-top"
+                        key={j}
+                      >
+                        {value === null ? (
+                          <i className="text-muted-foreground">NULL</i>
+                        ) : (
+                          <bdi>{sanitizeControlChars(String(value))}</bdi>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }
