@@ -550,7 +550,7 @@ export function SkillsManagerPage({
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selectedSkill || (!editorDirty && !editorBusy)) return;
     return registerUnsavedNavigationGuard((proceed) => {
       if (editorBusy) return;
