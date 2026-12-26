@@ -248,6 +248,13 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     ).rejects.toThrow('admission failed');
   });
 
+  it('uses an explicitly configured publication port', async () => {
+    const { worker } = await startWorker(4097);
+    expect(worker.ready.publication?.paths).toContain(
+      '/internal/managed-runtime/v2/publication:begin',
+    );
+  });
+
   it('rejects the reserved publication port before opening the external control listener', async () => {
     await descriptor();
     const parsed = await readManagedExternalBoot(
@@ -274,7 +281,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     );
   });
 
-  async function startWorker() {
+  async function startWorker(publicationPort = 43191) {
     const original = Server.prototype.listen;
     const listen = vi
       .spyOn(Server.prototype, 'listen')
@@ -290,12 +297,14 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       undefined,
       undefined,
       4096,
+      undefined,
+      publicationPort === 43191 ? undefined : { publicationPort },
     );
     closers.push(worker.close);
     expect(listen).toHaveBeenNthCalledWith(1, 4096, '0.0.0.0');
     expect(listen).toHaveBeenNthCalledWith(
       2,
-      43191,
+      publicationPort,
       '0.0.0.0',
       expect.any(Function),
     );

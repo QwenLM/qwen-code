@@ -20,6 +20,7 @@ import {
   createServeAcpStandbyPool,
   isServeAcpStandbyEnabled,
   isStandbyRuntimeDirCwdRelative,
+  isStandbyWholeCliSandboxConfigured,
   SERVE_ACP_STANDBY_ENV,
 } from './acp-standby-controller.js';
 
@@ -170,6 +171,85 @@ describe('createServeAcpStandbyPool', () => {
     });
     expect(absolute).toBeDefined();
     if (absolute) pools.push(absolute);
+  });
+
+  it('skips pre-warming when whole-CLI sandboxing is configured unless already inside SANDBOX', () => {
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const diagnostics: Array<{ line: string; level?: string }> = [];
+    const onDiagnosticLine = (
+      line: string,
+      level?: 'info' | 'warn' | 'error',
+    ): void => {
+      diagnostics.push({ line, level });
+    };
+
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: 'sandbox-exec',
+        env: {},
+      }),
+    ).toBe(true);
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: true,
+        env: {},
+      }),
+    ).toBe(true);
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: false,
+        env: { QWEN_SANDBOX: 'sandbox-exec' },
+      }),
+    ).toBe(true);
+    // Explicit QWEN_SANDBOX=false overrides settings tools.sandbox.
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: 'sandbox-exec',
+        env: { QWEN_SANDBOX: 'false' },
+      }),
+    ).toBe(false);
+    // Already inside a sandbox: child will not hop again.
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: 'sandbox-exec',
+        env: { SANDBOX: 'sandbox-exec' },
+      }),
+    ).toBe(false);
+
+    expect(
+      createServeAcpStandbyPool({
+        enabled: true,
+        env: {},
+        configuredSandbox: 'sandbox-exec',
+        processRegistry: registry,
+        onDiagnosticLine,
+      }),
+    ).toBeUndefined();
+    expect(diagnostics).toContainEqual({
+      line: 'ACP standby pre-warming disabled: whole-CLI sandbox is configured, so a pre-warmed child would re-exec into the sandbox',
+      level: 'info',
+    });
+
+    diagnostics.length = 0;
+    expect(
+      createServeAcpStandbyPool({
+        enabled: true,
+        env: { QWEN_SANDBOX: 'docker' },
+        processRegistry: registry,
+        onDiagnosticLine,
+      }),
+    ).toBeUndefined();
+    expect(diagnostics).toHaveLength(1);
+
+    const insideSandbox = createServeAcpStandbyPool({
+      enabled: true,
+      env: { SANDBOX: 'sandbox-exec' },
+      configuredSandbox: 'sandbox-exec',
+      processRegistry: registry,
+    });
+    expect(insideSandbox).toBeDefined();
+    if (insideSandbox) pools.push(insideSandbox);
   });
 
   it.skipIf(process.platform === 'win32')(
