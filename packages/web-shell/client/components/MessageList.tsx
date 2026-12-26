@@ -102,6 +102,11 @@ import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
 import { sessionUsesAutofixPr } from './messages/autofix-pr-answer-json';
+import {
+  isStreamingSettled,
+  settleStaleStreamingMessageCached,
+  staleStreamingContentSignature,
+} from './messages/streaming-settlement';
 import { MessageTimestamp } from './MessageTimestamp';
 import * as watchFixUi from './WatchFixCheckCollapseRow';
 import { useChatNoiseModeFilter } from '../chat-noise-mode/use-chat-noise-mode-filter';
@@ -221,6 +226,18 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  /**
+   * True when this transcript renders a child/subagent session rather than the
+   * main user session. Subagent handoffs (such as `autofix-pr`'s internal
+   * Answer JSON) stay visible here because they belong to the parent session.
+   */
+  isChildSession?: boolean;
+  /**
+   * Session-level `autofix-pr` gate when the caller passes a paged/windowed
+   * transcript slice (e.g. historical viewport pages). When omitted,
+   * `MessageList` derives it from `messages`.
+   */
+  sessionHasAutofixPr?: boolean;
   sessionReading?: SessionReading;
   transcriptBlockCount?: number;
   transcriptActivity?: {
@@ -437,50 +454,6 @@ function updateCompactStreamingThinkingTail(
       : {}),
   };
   return result;
-}
-
-function settleStaleStreamingMessage(message: Message): Message {
-  if (message.role === 'assistant' || message.role === 'thinking') {
-    return message.isStreaming ? { ...message, isStreaming: false } : message;
-  }
-  if (message.role !== 'tool_group' || !message.thoughts?.length)
-    return message;
-  let changed = false;
-  const thoughts = message.thoughts.map((thought) => {
-    if (!thought.isStreaming) return thought;
-    changed = true;
-    return { ...thought, isStreaming: false };
-  });
-  return changed ? { ...message, thoughts } : message;
-}
-
-/**
- * The content a settleable message carries, ignoring streaming flags. The
- * idle-settle latch records it so a responding render can tell a stale replay
- * row (content never changes) from a genuinely live row that reused the id
- * (content grows every tick).
- */
-function staleStreamingContentSignature(message: Message): string | undefined {
-  if (message.role === 'assistant' || message.role === 'thinking') {
-    return message.content;
-  }
-  if (message.role === 'tool_group' && message.thoughts?.length) {
-    return JSON.stringify(message.thoughts.map((thought) => thought.content));
-  }
-  return undefined;
-}
-
-/** Settled copies are pure in the source message; reuse them per source
- * object instead of recloning the same latched rows every streaming frame. */
-function settleStaleStreamingMessageCached(
-  cache: WeakMap<Message, Message>,
-  message: Message,
-): Message {
-  const cached = cache.get(message);
-  if (cached !== undefined) return cached;
-  const next = settleStaleStreamingMessage(message);
-  cache.set(message, next);
-  return next;
 }
 
 /**
@@ -2972,6 +2945,12 @@ export interface MessageListHandle {
   getCurrentTurnOrdinal?: () => number | undefined;
   /** Resume bottom-follow mode and scroll to the latest output. */
   scrollToBottom: (behavior?: ScrollBehavior) => void;
+  /**
+   * Whether the rendered transcript currently treats `messageId` as settled
+   * (not actively streaming). Undefined when the id is outside the mounted
+   * transcript window.
+   */
+  isMessageSettled?: (messageId: string) => boolean | undefined;
 }
 
 const HEADER_INDEX = 0;
@@ -3701,6 +3680,8 @@ export const MessageList = memo(
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      isChildSession = false,
+      sessionHasAutofixPr,
       sessionReading,
       terminalBackgroundShellTaskIds,
       pendingApproval,
@@ -3969,12 +3950,23 @@ export const MessageList = memo(
       sessionKey,
       streamingTailPosition,
     ]);
+    const settledMessageStatusRef = useRef<
+      | {
+          messages: readonly Message[];
+          isResponding: boolean;
+        }
+      | undefined
+    >(undefined);
     useLayoutEffect(() => {
+      settledMessageStatusRef.current = {
+        messages: mergedMessages,
+        isResponding,
+      };
       const pending = pendingSettledMessagesRef.current;
       if (!pending) return;
       settledStaleMessagesRef.current = pending;
       pendingSettledMessagesRef.current = undefined;
-    }, [mergedMessages]);
+    }, [mergedMessages, isResponding]);
     const displayItemsCache = useRef<
       | {
           sourceMessages: readonly Message[];
@@ -4474,8 +4466,10 @@ export const MessageList = memo(
       );
     }, [messages, hookSession, transcriptRenderMode, activeHookPrompt]);
     const stripAutofixAnswerJson = useMemo(
-      () => sessionUsesAutofixPr(messages),
-      [messages],
+      () =>
+        !isChildSession &&
+        (sessionHasAutofixPr ?? sessionUsesAutofixPr(messages)),
+      [isChildSession, sessionHasAutofixPr, messages],
     );
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,
@@ -6077,7 +6071,21 @@ export const MessageList = memo(
 
     useImperativeHandle(
       ref,
-      () => ({ scrollToMessage, scrollToBottom: resumeBottomFollow }),
+      () => ({
+        scrollToMessage,
+        scrollToBottom: resumeBottomFollow,
+        isMessageSettled: (messageId: string) => {
+          const snapshot = settledMessageStatusRef.current;
+          if (!snapshot) return undefined;
+          const message = snapshot.messages.find(
+            (candidate) =>
+              candidate.role === 'assistant' && candidate.id === messageId,
+          );
+          return message && message.role === 'assistant'
+            ? isStreamingSettled(message, snapshot.isResponding)
+            : undefined;
+        },
+      }),
       [scrollToMessage, resumeBottomFollow],
     );
 

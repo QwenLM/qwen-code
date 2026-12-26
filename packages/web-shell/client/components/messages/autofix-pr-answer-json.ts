@@ -175,26 +175,173 @@ function tokenizeCommandHead(segment: string, maxTokens = 12): string[] {
   return tokens;
 }
 
-function splitShellSegments(command: string): string[] {
-  const segments: string[] = [];
-  let start = 0;
+interface PendingShellHeredoc {
+  delimiter: string;
+  stripTabs: boolean;
+}
+
+function parseHeredocDelimiter(
+  command: string,
+  start: number,
+): { delimiter: string; end: number } | null {
+  let delimiter = '';
+  let i = start;
   let quote: '"' | "'" | null = null;
-  for (let i = 0; i < command.length; i++) {
+  while (i < command.length) {
     const ch = command[i]!;
     if (quote) {
       if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        delimiter += command[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
         i++;
         continue;
       }
-      if (ch === quote) quote = null;
+      delimiter += ch;
+      i++;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
-    } else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n') {
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      delimiter += command[i + 1];
+      i += 2;
+      continue;
+    }
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\n' ||
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '<' ||
+      ch === '>' ||
+      ch === '(' ||
+      ch === ')'
+    ) {
+      break;
+    }
+    delimiter += ch;
+    i++;
+  }
+  return delimiter ? { delimiter, end: i } : null;
+}
+
+function skipHeredocBody(
+  command: string,
+  start: number,
+  heredoc: PendingShellHeredoc,
+): number | null {
+  let lineStart = start;
+  while (lineStart <= command.length) {
+    const newlineIndex = command.indexOf('\n', lineStart);
+    const lineEnd = newlineIndex === -1 ? command.length : newlineIndex;
+    let line = command.slice(lineStart, lineEnd);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (heredoc.stripTabs) line = line.replace(/^\t+/, '');
+    if (line === heredoc.delimiter) {
+      return newlineIndex === -1 ? command.length : newlineIndex + 1;
+    }
+    if (newlineIndex === -1) return null;
+    lineStart = newlineIndex + 1;
+  }
+  return null;
+}
+
+function isShellCommentStart(command: string, index: number): boolean {
+  if (index === 0) return true;
+  const prev = command[index - 1];
+  return (
+    prev === ' ' ||
+    prev === '\t' ||
+    prev === '\n' ||
+    prev === ';' ||
+    prev === '&' ||
+    prev === '|' ||
+    prev === '(' ||
+    prev === ')'
+  );
+}
+
+function splitShellSegments(command: string): string[] | null {
+  const segments: string[] = [];
+  let start = 0;
+  let quote: '"' | "'" | null = null;
+  let pendingHeredocs: PendingShellHeredoc[] = [];
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '#' && isShellCommentStart(command, i)) {
+      while (i < command.length && command[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '<' && command[i + 1] === '<') {
+      if (command[i + 2] === '<') {
+        i += 3;
+        continue;
+      }
+      let j = i + 2;
+      let stripTabs = false;
+      if (command[j] === '-') {
+        stripTabs = true;
+        j++;
+      }
+      while (command[j] === ' ' || command[j] === '\t') j++;
+      const parsed = parseHeredocDelimiter(command, j);
+      if (!parsed) return null;
+      pendingHeredocs.push({ delimiter: parsed.delimiter, stripTabs });
+      i = parsed.end;
+      continue;
+    }
+    if (ch === '\n') {
       if (i > start) segments.push(command.slice(start, i));
       start = i + 1;
+      i++;
+      if (pendingHeredocs.length > 0) {
+        let cursor = start;
+        for (const heredoc of pendingHeredocs) {
+          const nextCursor = skipHeredocBody(command, cursor, heredoc);
+          if (nextCursor === null) return segments;
+          cursor = nextCursor;
+        }
+        pendingHeredocs = [];
+        start = cursor;
+        i = cursor;
+      }
+      continue;
     }
+    if (ch === ';' || ch === '&' || ch === '|') {
+      if (i > start) segments.push(command.slice(start, i));
+      start = i + 1;
+      i++;
+      continue;
+    }
+    i++;
   }
   if (start < command.length) segments.push(command.slice(start));
   return segments;
@@ -202,7 +349,9 @@ function splitShellSegments(command: string): string[] {
 
 function isAutofixPrCliCommand(command: string): boolean {
   if (!command.includes('autofix-pr')) return false;
-  for (const rawSegment of splitShellSegments(command)) {
+  const segments = splitShellSegments(command);
+  if (segments === null) return false;
+  for (const rawSegment of segments) {
     const trimmed = rawSegment.trim().replace(/^\(+\s*/, '');
     if (!trimmed || !trimmed.includes('autofix-pr')) continue;
     const tokens = tokenizeCommandHead(trimmed);

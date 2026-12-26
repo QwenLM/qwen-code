@@ -31,6 +31,7 @@ import { createPortal } from 'react-dom';
 import { TurnOutlineSlot } from './TurnOutline';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
+import { sessionUsesAutofixPr } from './messages/autofix-pr-answer-json';
 import {
   useDaemonConnection,
   useOptionalDaemonHistoryNavigationStore,
@@ -91,6 +92,13 @@ const DaemonSessionTranscriptViewport = forwardRef<
   const { t } = useI18n();
   const { sessionId, localPrompt, backgroundTurn } = useDaemonConnection();
   const viewport = useTranscriptViewport(props.messages, t);
+  const sessionHasAutofixPr = useMemo(() => {
+    if (sessionUsesAutofixPr(props.messages)) return true;
+    return (
+      viewport.messages !== props.messages &&
+      sessionUsesAutofixPr(viewport.messages)
+    );
+  }, [props.messages, viewport.messages]);
   const sendingPrompt =
     localPrompt?.sessionId === sessionId ? localPrompt : undefined;
   const latestPrompt =
@@ -409,6 +417,8 @@ const DaemonSessionTranscriptViewport = forwardRef<
         if (historical || loading) returnToLive();
         if (!historical) list.current?.scrollToBottom(behavior);
       },
+      isMessageSettled: (messageId) =>
+        list.current?.isMessageSettled?.(messageId),
     }),
     [
       historical,
@@ -754,6 +764,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                   key={viewport.viewKey}
                   ref={list}
                   messages={viewport.messages}
+                  sessionHasAutofixPr={sessionHasAutofixPr}
                   hookStatisticsSessionId={props.sourceSessionId}
                   activeHookPromptBlockId={activeHookPromptBlockId}
                   deletion={historical ? undefined : deletion}

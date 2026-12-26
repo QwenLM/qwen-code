@@ -322,4 +322,78 @@ describe('sessionUsesAutofixPr', () => {
     ];
     expect(sessionUsesAutofixPr(messages)).toBe(false);
   });
+
+  it('ignores heredoc bodies that only print an example autofix-pr command', () => {
+    const heredocCommands = [
+      "cat <<'DOC'\nqwen autofix-pr status 42\nDOC",
+      'cat <<DOC\nqwen autofix-pr status 42\nDOC',
+      'cat <<-"DOC"\n\tqwen autofix-pr status 42\n\tDOC',
+      'cat <<\\DOC\nqwen autofix-pr status 42\nDOC',
+      'cat <<A <<B\nqwen autofix-pr status 42\nA\nB',
+      'cat <<< "qwen autofix-pr status 42"',
+    ];
+    for (const command of heredocCommands) {
+      const messages: Message[] = [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command },
+            },
+          ],
+        },
+      ];
+      expect(sessionUsesAutofixPr(messages)).toBe(false);
+    }
+  });
+
+  it('keeps detecting real autofix-pr commands after heredocs and with here-strings', () => {
+    const commands = [
+      "cat <<'DOC'\nexample\nDOC\nqwen autofix-pr round-begin 42",
+      "cat <<'DOC'\nqwen autofix-pr status 42\nDOC\nqwen autofix-pr status 42",
+      'qwen autofix-pr status 42 <<< input',
+    ];
+    for (const command of commands) {
+      const messages: Message[] = [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command },
+            },
+          ],
+        },
+      ];
+      expect(sessionUsesAutofixPr(messages)).toBe(true);
+    }
+  });
+
+  it('stays conservative on malformed heredoc syntax', () => {
+    const messages: Message[] = [
+      {
+        id: '1',
+        role: 'tool_group',
+        timestamp: 0,
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: { command: 'echo <<\nqwen autofix-pr status 42' },
+          },
+        ],
+      },
+    ];
+    expect(sessionUsesAutofixPr(messages)).toBe(false);
+  });
 });
