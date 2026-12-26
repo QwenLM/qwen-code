@@ -4,9 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  CHILD_NOTIFICATIONS,
+  SERVE_CONTROL_EXT_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import type { AcpServerParams } from '@qwen-code/cli/acp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CLIENT_MCP_OVER_WS_CONFIG_FLAG,
+  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
+} from './ext/runtime-mcp-control.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
@@ -188,5 +195,137 @@ describe('QwenAcpServer MCP control ext methods wiring', () => {
       CHILD_NOTIFICATIONS.mcpChanged,
       { sessionId: ID },
     );
+  });
+
+  it('threads sessionId into client_mcp/message and preserves runtime MCP state across stale sessionClosed', async () => {
+    const live = new Set<string>([ID]);
+    let observer:
+      | ((event: { type: string; sessionId: string }) => void)
+      | undefined;
+    const extNotification = vi.fn(async () => {});
+    const extMethod = vi.fn(async () => ({
+      payload: { jsonrpc: '2.0', id: 1, result: { ok: true } },
+    }));
+    const sessionMcpManager = {
+      onServerEvent: () => vi.fn(),
+      getMcpServers: () => ({}),
+      isServerEnabled: () => true,
+      getServerStatus: () => 'connected',
+      getMcpServerDenyMessage: () => undefined,
+      registerSdkMcpClients: vi.fn(
+        async (
+          names: readonly string[],
+          sendSdk: (server: string, msg: unknown) => Promise<unknown>,
+        ) => {
+          await sendSdk(names[0]!, {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+          });
+          return {
+            connectedServers: [...names],
+            failedServers: [],
+            blockedServers: [],
+          };
+        },
+      ),
+      unregisterSdkMcpClient: vi.fn(async () => {}),
+      getClientByName: () => ({ getDiscoveredTools: () => [] }),
+    };
+    const config = {
+      getTargetDir: () => '/work',
+      getWorkingDir: () => '/work',
+      getBlockedMcpServers: () => [],
+      getDiskMcpServers: () => ({}),
+      getSessionMcpManager: () => sessionMcpManager,
+    };
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn((cb) => {
+        observer = cb;
+        return vi.fn();
+      }),
+      isLive: (id: string) => live.has(id),
+      getActiveSessionIds: () => [...live],
+      get: (id: string) =>
+        live.has(id)
+          ? {
+              requireConfig: () => config,
+              getSessionMcpManager: () => sessionMcpManager,
+            }
+          : undefined,
+      requireSession: () => ({ requireConfig: () => config }),
+      addDynamicMcpServer: vi.fn(async (_ctx, _sid, name) => ({
+        ok: true,
+        response: {
+          name,
+          replaced: false,
+          shadowedSettings: false,
+          status: 'connected',
+          toolCount: 0,
+        },
+      })),
+      removeDynamicMcpServer: vi.fn(async () => ({
+        ok: true,
+        response: { removed: true },
+      })),
+      reconnectMcp: vi.fn(async () => ({ ok: true })),
+      toggleMcp: vi.fn(async () => ({ ok: true })),
+      reloadMcp: vi.fn(async () => ({ ok: true })),
+      close: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+
+    const server = new QwenAcpServer(
+      {
+        argv: {},
+        connection: { extNotification, extMethod },
+        manager,
+        managerReady: Promise.resolve(),
+      } as unknown as AcpServerParams,
+      { parentCapability: 'secret', toolGuardInstalled: false },
+    );
+    vi.spyOn(
+      server as unknown as {
+        getCallContext(id: string): Record<string, unknown>;
+      },
+      'getCallContext',
+    ).mockImplementation((sessionId: string) => ({ sessionId }));
+    createdServers.push(server);
+
+    // R1-1: SDK message includes sessionId so session-scoped senders resolve
+    await server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
+      sessionId: ID,
+      name: 'channel_loop',
+      originatorClientId: 'c1',
+      config: { [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true },
+    });
+    expect(extMethod).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
+      {
+        sessionId: ID,
+        server: 'channel_loop',
+        payload: { jsonrpc: '2.0', id: 1, method: 'initialize' },
+      },
+    );
+
+    // R1-21: late sessionClosed while same sessionId is live must not wipe runtime state
+    observer?.({ type: 'sessionClosed', sessionId: ID });
+    expect(
+      await server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
+        sessionId: ID,
+        name: 'channel_loop',
+        originatorClientId: 'c2',
+        config: {
+          command: 'node',
+          args: ['other.js'],
+          [RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG]: true,
+        },
+      }),
+    ).toEqual({
+      name: 'channel_loop',
+      skipped: true,
+      reason: 'runtime_name_conflict',
+    });
   });
 });

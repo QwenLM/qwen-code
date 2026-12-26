@@ -11,6 +11,7 @@ import {
   CLIENT_MCP_OVER_WS_CONFIG_FLAG,
   createRuntimeMcpControl,
   isValidRuntimeMcpServerName,
+  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
   type RuntimeMcpControlHost,
 } from './runtime-mcp-control.js';
 
@@ -142,7 +143,7 @@ describe('runtime MCP control handlers', () => {
     );
     expect(emitSessionMcpChanged).toHaveBeenCalledWith('s1');
 
-    // Different client hits ownership conflict
+    // Last-writer-wins across non-first-party clients (compatible with ClientMcpSenderRegistry)
     expect(
       await sessionAdd({
         sessionId: 's1',
@@ -150,21 +151,30 @@ describe('runtime MCP control handlers', () => {
         originatorClientId: 'client-b',
         config: { command: 'node', args: ['other.js'] },
       }),
+    ).toMatchObject({
+      name: 'shadowed',
+      transport: 'stdio',
+      originatorClientId: 'client-b',
+    });
+    expect(addDynamicMcpServer).toHaveBeenCalledTimes(2);
+
+    // __runtimeMcpIfAbsent returns runtime_name_conflict against a different existing server
+    expect(
+      await sessionAdd({
+        sessionId: 's1',
+        name: 'shadowed',
+        originatorClientId: 'client-c',
+        config: {
+          command: 'node',
+          args: ['third.js'],
+          [RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG]: true,
+        },
+      }),
     ).toEqual({
       name: 'shadowed',
       skipped: true,
       reason: 'runtime_name_conflict',
     });
-
-    // Trusted firstParty can replace across owners
-    await sessionAdd({
-      sessionId: 's1',
-      name: 'shadowed',
-      originatorClientId: 'client-b',
-      firstParty: true,
-      config: { command: 'node', args: ['other.js'] },
-    });
-    expect(addDynamicMcpServer).toHaveBeenCalledTimes(2);
 
     // Remove succeeds and emits notification
     expect(
@@ -296,10 +306,19 @@ describe('runtime MCP control handlers', () => {
       toolCount: 4,
       originatorClientId: 'ws-1',
     });
-    expect(registerSdkMcpClients).toHaveBeenCalledExactlyOnceWith(
-      ['ext-ws'],
-      sendSdkMcpMessage,
-    );
+    expect(registerSdkMcpClients).toHaveBeenCalledTimes(1);
+    const [registeredNames, boundSender] = registerSdkMcpClients.mock
+      .calls[0] as unknown as [
+      readonly string[],
+      (serverName: string, message: unknown) => Promise<unknown>,
+    ];
+    expect(registeredNames).toEqual(['ext-ws']);
+    await boundSender('ext-ws', { jsonrpc: '2.0', id: 1, method: 'ping' });
+    expect(sendSdkMcpMessage).toHaveBeenCalledExactlyOnceWith('s1', 'ext-ws', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+    });
 
     expect(
       await sessionRemove({
@@ -460,7 +479,7 @@ describe('runtime MCP control handlers', () => {
       args: ['b.js'],
     });
 
-    // Session-level server owned by c1 blocks workspace-level add from c2
+    // Session-level server blocks workspace-level ifAbsent add with runtime_name_conflict
     await sessionAdd({
       sessionId: 'sA',
       name: 'owned_a',
@@ -472,7 +491,11 @@ describe('runtime MCP control handlers', () => {
         cwd: '/work-a',
         name: 'owned_a',
         originatorClientId: 'c2',
-        config: { command: 'node', args: ['other.js'] },
+        config: {
+          command: 'node',
+          args: ['other.js'],
+          [RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG]: true,
+        },
       }),
     ).toEqual({
       name: 'owned_a',

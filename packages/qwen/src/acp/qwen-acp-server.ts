@@ -166,15 +166,19 @@ export class QwenAcpServer extends AcpServer {
         ),
       sendSdkMcpMessage:
         typeof params.connection.extMethod === 'function'
-          ? async (serverName, message) => {
+          ? async (sessionId, serverName, message) => {
               const response = await params.connection.extMethod(
                 SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
-                { server: serverName, payload: message },
+                { sessionId, server: serverName, payload: message },
               );
               return (response as { payload: unknown }).payload as Awaited<
                 ReturnType<SendMcpMessageCallback>
               >;
             }
+          : undefined,
+      listDaemonMcpServers:
+        typeof this.manager.listMcpServers === 'function'
+          ? (options) => this.manager.listMcpServers(options)
           : undefined,
       emitSessionMcpChanged: (sessionId) =>
         this.emitSessionMcpChanged(sessionId),
@@ -194,7 +198,11 @@ export class QwenAcpServer extends AcpServer {
         event.type === 'sessionTerminated'
       ) {
         this.detachStaleSessionMcpListener(event.sessionId);
-        this.cleanupSession(event.sessionId);
+        // A late sessionClosed from a retiring generation must not wipe live
+        // state (including runtime MCP ownership) for a reopened session.
+        if (!this.manager.isLive(event.sessionId)) {
+          this.cleanupSession(event.sessionId);
+        }
       }
     });
     options.updateMeta?.setMessageReader(
@@ -411,7 +419,7 @@ export class QwenAcpServer extends AcpServer {
         getMcpDiscoveryOverride: (workspaceCwd) =>
           this.mcpDiscovery.get(workspaceCwd),
         getExcludedMcpServers: (workspaceCwd) =>
-          readMergedExcludedMcpServers(workspaceCwd),
+          readMergedExcludedMcpServers(workspaceCwd) ?? [],
       }),
       ...createWorkspaceMcpControlHandlers({
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],

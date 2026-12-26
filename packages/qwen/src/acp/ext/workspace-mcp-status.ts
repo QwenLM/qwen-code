@@ -14,10 +14,7 @@ import {
   type ToolRegistry,
 } from '@qwen-code/core';
 
-import {
-  matchesAnyMcpServerPattern,
-  type WorkspaceMcpDiscoveryOverride,
-} from './workspace-mcp-control.js';
+import type { WorkspaceMcpDiscoveryOverride } from './workspace-mcp-control.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -432,7 +429,7 @@ export function projectWorkspaceMcpStatusFromSession(
         view.config.disabled === true ||
         !sessionMcpManager.isServerEnabled(view.name) ||
         excludedByGate ||
-        matchesAnyMcpServerPattern(view.name, excludedNames);
+        excludedNames.includes(view.name);
       const rawStatus = view.status;
       if (!disabled && rawStatus === MCPServerStatus.CONNECTED) {
         liveCount += 1;
@@ -532,8 +529,7 @@ export function projectWorkspaceMcpStatusFromDaemonList(
   const servers: ServeWorkspaceMcpServerStatus[] = list.servers
     .map((summary): ServeWorkspaceMcpServerStatus => {
       const disabled =
-        !summary.enabled ||
-        matchesAnyMcpServerPattern(summary.configKey, excludedNames);
+        !summary.enabled || excludedNames.includes(summary.configKey);
       if (!disabled && summary.status === MCPServerStatus.CONNECTED) {
         liveCount += 1;
         hasResolved = true;
@@ -798,7 +794,7 @@ export async function handleWorkspaceMcpToolsStatus(
           ],
         };
       }
-      if (matchesAnyMcpServerPattern(serverName, excludedNames)) {
+      if (excludedNames.includes(serverName)) {
         return {
           v: STATUS_SCHEMA_VERSION,
           workspaceCwd,
@@ -854,7 +850,7 @@ export async function handleWorkspaceMcpToolsStatus(
       if (summary) {
         if (
           !summary.enabled ||
-          matchesAnyMcpServerPattern(serverName, excludedNames) ||
+          excludedNames.includes(serverName) ||
           summary.status !== MCPServerStatus.CONNECTED
         ) {
           return {
@@ -939,7 +935,7 @@ export async function handleWorkspaceMcpResourcesStatus(
           ],
         };
       }
-      if (matchesAnyMcpServerPattern(serverName, excludedNames)) {
+      if (excludedNames.includes(serverName)) {
         return {
           v: STATUS_SCHEMA_VERSION,
           workspaceCwd,
@@ -977,7 +973,7 @@ export async function handleWorkspaceMcpResourcesStatus(
       if (summary) {
         if (
           !summary.enabled ||
-          matchesAnyMcpServerPattern(serverName, excludedNames) ||
+          excludedNames.includes(serverName) ||
           summary.status !== MCPServerStatus.CONNECTED
         ) {
           return {

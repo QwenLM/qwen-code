@@ -182,7 +182,8 @@ describe('workspace MCP control handlers', () => {
 
     expect(blocked).toEqual(['muted']);
     expect(reloadMcp).toHaveBeenCalledExactlyOnceWith('s1');
-    expect(reloadDaemonMcpServers).toHaveBeenCalledTimes(1);
+    // cwd-scoped reload must not invoke unscoped daemon-wide reload
+    expect(reloadDaemonMcpServers).not.toHaveBeenCalled();
     expect(reconnectMcp).toHaveBeenCalledExactlyOnceWith('s1', 'alpha');
     expect(emitSessionMcpChanged).toHaveBeenCalledWith('s1');
   });
@@ -492,7 +493,7 @@ describe('workspace MCP control handlers', () => {
         userSettingsPath,
         workspaceSettingsPath,
       }),
-    ).toEqual(['userSrv', 'projSrv']);
+    ).toEqual(['projSrv', 'userSrv']);
 
     // Enable project server -> removes from mcp.excluded, toggles & reloads
     expect(
@@ -509,7 +510,7 @@ describe('workspace MCP control handlers', () => {
     const wsAfterEnable = JSON.parse(
       await readFile(workspaceSettingsPath, 'utf8'),
     ) as { mcp?: { excluded?: string[] } };
-    expect(wsAfterEnable.mcp?.excluded).toEqual([]);
+    expect(wsAfterEnable.mcp?.excluded).toEqual(['userSrv']);
     expect(blocked).toEqual(['userSrv']);
     expect(toggleMcp).toHaveBeenCalledWith('s1', 'projSrv', true);
     expect(reloadMcp).toHaveBeenCalledWith('s1', { serverNames: ['projSrv'] });

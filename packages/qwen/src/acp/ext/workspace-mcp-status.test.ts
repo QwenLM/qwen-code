@@ -9,6 +9,7 @@ import {
   MCPDiscoveryState,
   MCPServerConfig,
   MCPServerStatus,
+  McpSettingsGate,
 } from '@qwen-code/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -601,5 +602,55 @@ describe('workspace MCP status projections', () => {
       ),
     ).toMatchObject({ serverName: 'excluded-srv', tools: [] });
     expect(getDaemonMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('agrees with Harness McpSettingsGate exact matching when excludedNames contains a glob pattern', () => {
+    const cfg = new MCPServerConfig('node', ['docs.js']);
+    const gate = new McpSettingsGate();
+    const excludeList = ['doc*'];
+    expect(
+      gate.evaluate({
+        config: cfg,
+        serverName: 'docs',
+        allowList: [],
+        excludeList,
+      }).allowed,
+    ).toBe(true);
+
+    const status = projectWorkspaceMcpStatusFromSession(
+      '/work',
+      {
+        listMcpServers: () => [
+          {
+            key: { scope: 'user', name: 'docs', id: '1' } as never,
+            name: 'docs',
+            config: cfg,
+            status: MCPServerStatus.CONNECTED,
+            allowed: true,
+            hostPolicyBlocked: false,
+            tools: [],
+            prompts: [],
+            resources: [],
+          },
+        ],
+        getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
+        isServerEnabled: () => true,
+        getLastError: () => undefined,
+        getResources: () => [],
+        getPromptsByServer: () => [],
+        getMcpServers: () => ({ docs: cfg }),
+        getAllDiscoveredMcpTools: () => [],
+        getServerTools: () => [],
+      },
+      { excludedNames: excludeList },
+    );
+
+    expect(status.servers).toEqual([
+      expect.objectContaining({
+        name: 'docs',
+        disabled: false,
+        mcpStatus: 'connected',
+      }),
+    ]);
   });
 });

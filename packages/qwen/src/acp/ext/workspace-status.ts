@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import path from 'node:path';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Config } from '@qwen-code/core';
 import { handleWorkspaceExtensionsStatus } from './workspace-extensions-status.js';
 import { handleWorkspaceHooksStatus } from './workspace-hooks-status.js';
-import type { WorkspaceMcpDiscoveryOverride } from './workspace-mcp-control.js';
+import {
+  canonicalizeCwd,
+  getSessionAdmissionRoot,
+  type WorkspaceMcpDiscoveryOverride,
+} from './workspace-mcp-control.js';
 import {
   handleWorkspaceMcpResourcesStatus,
   handleWorkspaceMcpStatus,
@@ -44,13 +47,13 @@ export interface WorkspaceStatusHost {
 }
 
 function normalizePath(dir: string): string {
-  return path.resolve(dir);
+  return canonicalizeCwd(dir);
 }
 
 /**
- * Picks a live session's Config, preferring one whose working directory matches
- * the requested workspace cwd. Returns undefined when no session has a ready
- * Config yet.
+ * Picks a live session's Config, preferring one whose admission root or working
+ * directory matches the requested workspace cwd. Returns undefined when no
+ * session has a ready Config yet.
  */
 export function resolveWorkspaceConfig(
   params: Record<string, unknown>,
@@ -75,7 +78,12 @@ export function resolveWorkspaceConfig(
     if (!config) continue;
     fallback ??= config;
     if (normalizedRequested) {
-      const candidates = [config.getTargetDir?.(), config.getWorkingDir?.()];
+      const admissionRoot = getSessionAdmissionRoot(config);
+      const candidates = [
+        admissionRoot,
+        config.getTargetDir?.(),
+        config.getWorkingDir?.(),
+      ];
       if (
         candidates.some(
           (dir) =>
@@ -91,6 +99,7 @@ export function resolveWorkspaceConfig(
 
   const fallbackCwd =
     requestedCwd ??
+    (fallback ? getSessionAdmissionRoot(fallback) : undefined) ??
     fallback?.getTargetDir?.() ??
     fallback?.getWorkingDir?.() ??
     host.defaultCwd?.() ??
