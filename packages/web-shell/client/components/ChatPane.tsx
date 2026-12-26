@@ -145,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
@@ -196,6 +197,7 @@ import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
 import type { ComposerToolbarAction } from './ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
+import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
@@ -1348,6 +1350,15 @@ export function ChatPane({
     ],
   );
 
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    composerSkills: connection.skills,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+    blockWhileLoading: true,
+  });
   const handleSubmit = useCallback(
     (
       text: string,
@@ -1375,7 +1386,12 @@ export function ChatPane({
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
         trimmed &&
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -1607,7 +1623,7 @@ export function ChatPane({
         connectionRef.current.capabilities?.features.includes(
           SESSION_SHELL_COMMAND_FEATURE,
         ) === true &&
-        text.startsWith('!') &&
+        startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const command = text.slice(1).trim();
@@ -3208,6 +3224,11 @@ export function ChatPane({
                         oneShotShellMode: true,
                         isRunning: isResponding || sessionHasActivePrompt,
                         skills,
+                        reservedSlashCommandNames:
+                          slashPolicy.reservedSlashCommandNames,
+                        resolveSlashCommand: onSlashCommand
+                          ? slashPolicy.resolveSlashCommand
+                          : undefined,
                         queuedMessages: queuedTexts,
                         onPopQueuedMessages: editLastQueuedPrompt,
                         onClearQueuedMessages: clearQueuedPrompts,

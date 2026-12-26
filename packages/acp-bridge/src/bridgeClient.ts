@@ -25,7 +25,6 @@ import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gat
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  MAX_SCHEDULED_TASK_DELIVERIES,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   SESSION_PR_URL_MAX_LENGTH,
@@ -93,8 +92,15 @@ import {
 import {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
+  scheduledDeliveryId,
   SERVE_CONTROL_EXT_METHODS,
 } from './status.js';
+import {
+  isBoundedChannelDeliveryString,
+  isChannelDeliveryTarget,
+  isScheduledDeliveryStage,
+  isScheduledDeliveryTargetList,
+} from './channel-delivery-request.js';
 import {
   isWorkflowAncestorTrustResponse,
   parseWorkflowAncestorTrustRequest,
@@ -114,7 +120,6 @@ import type {
   ChannelDeliveryHostResult,
   ChannelDeliveryInfo,
   ChannelDeliverySingleHostResult,
-  ChannelDeliveryTarget,
   ClientMcpMessageSender,
   CreateSubSessionHandler,
   CurrentSessionScheduledTaskCreateHandler,
@@ -127,6 +132,7 @@ import type {
 
 import {
   CHANNEL_DELIVERY_ERROR_CODES,
+  isChannelDeliveryReplyStarts,
   LIVE_TASK_TOOL_NAMES,
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
@@ -257,7 +263,6 @@ function parseActiveWorkSnapshot(
 // import from core for this hot demux path.
 const PUBLISH_ARTIFACT_TOOL_NAME = 'artifact';
 const MAX_CHANNEL_DELIVERY_TEXT_CHARS = 100_000;
-const MAX_CHANNEL_DELIVERY_FIELD_CHARS = 2048;
 const MAX_CHANNEL_DELIVERY_ERROR_CHARS = 500;
 
 /**
@@ -354,40 +359,6 @@ function normalizeExternalToolGuardResult(
     throw new Error('External tool guard handler returned an invalid result.');
   }
   return { allowed: false, reason };
-}
-
-function isBoundedChannelDeliveryString(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.trim().length > 0 &&
-    value.length <= MAX_CHANNEL_DELIVERY_FIELD_CHARS
-  );
-}
-
-function isChannelDeliveryTarget(
-  value: unknown,
-): value is ChannelDeliveryTarget {
-  if (!isRecord(value)) return false;
-  return (
-    isBoundedChannelDeliveryString(value['channelName']) &&
-    (value['type'] === 'user' || value['type'] === 'chat') &&
-    isBoundedChannelDeliveryString(value['id']) &&
-    Object.keys(value).every(
-      (key) => key === 'channelName' || key === 'type' || key === 'id',
-    )
-  );
-}
-
-function isScheduledDeliveryTargetList(
-  value: unknown,
-): value is ChannelDeliveryTarget[] {
-  return (
-    Array.isArray(value) &&
-    value.length >= 2 &&
-    value.length <= MAX_SCHEDULED_TASK_DELIVERIES &&
-    value.every(isChannelDeliveryTarget) &&
-    new Set(value.map((target) => target.channelName)).size === value.length
-  );
 }
 
 function normalizeChannelDeliveryOutcome(
@@ -1004,7 +975,11 @@ export class BridgeClient implements Client {
      */
     private readonly mediator: Pick<
       PermissionMediator,
-      'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
+      | 'policy'
+      | 'request'
+      | 'cancelForPrompt'
+      | 'cancelChildPermission'
+      | 'cancelWorkflowApproval'
     >,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
@@ -1353,10 +1328,14 @@ export class BridgeClient implements Client {
     entry.pendingPermissionIds.add(requestId);
     if (interaction) entry.pendingInteractions.set(requestId, interaction);
     try {
+      const childRequestId = params._meta?.[META_KEYS.childPermissionRequestId];
       const record: PermissionRequestRecord = {
         requestId,
         sessionId: entry.sessionId,
         promptId: appClientId ? appCallId : permissionPromptId,
+        ...(typeof childRequestId === 'string' && childRequestId.length > 0
+          ? { childRequestId }
+          : {}),
         ...(backgroundWorkflowApproval
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
@@ -2466,6 +2445,8 @@ export class BridgeClient implements Client {
     const promptId = params['promptId'];
     const taskId = params['taskId'];
     const firedAt = params['firedAt'];
+    const stage = params['stage'];
+    const replyStarts = params['replyStarts'];
     const allowedKeys =
       source === 'prompt'
         ? new Set([
@@ -2484,6 +2465,8 @@ export class BridgeClient implements Client {
             'text',
             'taskId',
             'firedAt',
+            'stage',
+            'replyStarts',
           ]);
     const correlationValid =
       source === 'prompt'
@@ -2491,9 +2474,14 @@ export class BridgeClient implements Client {
         : isBoundedChannelDeliveryString(taskId) &&
           typeof firedAt === 'number' &&
           Number.isFinite(firedAt) &&
-          deliveryId === `${taskId}:${firedAt}`;
+          (stage === undefined || isScheduledDeliveryStage(stage)) &&
+          deliveryId === scheduledDeliveryId(taskId, firedAt, stage);
     if (
       !correlationValid ||
+      (replyStarts !== undefined &&
+        (source !== 'scheduled' ||
+          stage !== 'final' ||
+          !isChannelDeliveryReplyStarts(replyStarts, text.length))) ||
       !Object.keys(params).every((key) => allowedKeys.has(key))
     ) {
       throw RequestError.invalidParams(
@@ -2502,7 +2490,13 @@ export class BridgeClient implements Client {
       );
     }
 
-    const common = { sessionId, deliveryId, text };
+    const common = {
+      sessionId,
+      deliveryId,
+      text,
+      ...(isScheduledDeliveryStage(stage) ? { stage } : {}),
+      ...(replyStarts !== undefined ? { replyStarts } : {}),
+    };
     const origin =
       source === 'scheduled'
         ? ({
@@ -3262,6 +3256,25 @@ export class BridgeClient implements Client {
       typeof notificationSessionId === 'string' &&
       this.abandonedRestoreIds.has(notificationSessionId)
     ) {
+      return;
+    }
+    if (method === CHILD_NOTIFICATIONS.permissionCancelled) {
+      const sessionId = params['sessionId'];
+      const childRequestId = params['childRequestId'];
+      if (
+        typeof sessionId === 'string' &&
+        typeof childRequestId === 'string' &&
+        childRequestId.length > 0 &&
+        this.ownsSession(sessionId)
+      ) {
+        const entry = this.resolveEntry(sessionId);
+        if (entry) {
+          this.mediator.cancelChildPermission?.(
+            entry.sessionId,
+            childRequestId,
+          );
+        }
+      }
       return;
     }
     if (method === RETRY_STATUS_NOTIFICATION_METHOD) {

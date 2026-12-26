@@ -1,7 +1,7 @@
 import { expect, test } from './utils/test';
 
 for (const width of [1280, 390]) {
-  test(`Managed remote Workspace registration preserves its request at ${width}px @smoke`, async ({
+  test(`Managed remote Workspace registration preserves its request at ${width}px`, async ({
     page,
   }) => {
     const creates: Record<string, unknown>[] = [];

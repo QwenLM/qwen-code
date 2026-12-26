@@ -195,7 +195,7 @@ for (const mobile of [false, true]) {
       );
       await expect(summary.locator(`${marker} svg`)).toBeVisible();
       await expect(summary).toHaveAccessibleName(/Human 2/);
-      await expect(summary).toHaveAccessibleName(/CI/i);
+      await expect(summary).toHaveAccessibleName(/Checks failing/i);
       if (mobile) await expectCompactWatch(summary);
       for (const target of [
         summary,
@@ -333,7 +333,7 @@ test.describe('narrow touch sidebar watch action sheet', () => {
   ];
 
   for (const variant of variants) {
-    test(`reveals ${variant.status} status after tapping the compact badge @smoke`, async ({
+    test(`reveals ${variant.status} status after tapping the compact badge`, async ({
       page,
       baseURL,
     }) => {
@@ -482,7 +482,7 @@ test.describe('narrow touch multi-state and locale fit', () => {
       failRefresh: true,
     },
   ]) {
-    test(`keeps ${variant.name} compact header readable without overflow @smoke`, async ({
+    test(`keeps ${variant.name} compact header readable without overflow`, async ({
       page,
       baseURL,
     }) => {

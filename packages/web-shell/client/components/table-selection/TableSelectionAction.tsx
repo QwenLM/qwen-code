@@ -7,6 +7,8 @@
 import {
   createContext,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
   type RefObject,
@@ -15,11 +17,17 @@ import { MessageSquarePlusIcon } from 'lucide-react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
+import { hidden } from '../../utils/dom-visibility';
 import { TableChartAction } from '../table-analysis/TableChartAction';
 import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
-import { selectionTag, type TableSelection } from './selection';
+import {
+  isChartEligible,
+  selectionRevision,
+  selectionTag,
+  type TableSelection,
+} from './selection';
 
 export interface TableComposer {
   scope: string;
@@ -29,7 +37,12 @@ export interface TableComposer {
   > | null>;
   enabled: boolean;
   isCurrent: () => boolean;
-  reveal?: () => void;
+  reveal?: (focus: () => void) => void;
+  analysis?: {
+    Panel: typeof import('../table-analysis/TableAnalysisPanel').TableAnalysisPanel;
+    destination: HTMLElement | 'drawer' | 'preview';
+    dismiss: { current: (() => void) | undefined };
+  };
 }
 
 const TableComposerContext = createContext<TableComposer | undefined>(
@@ -59,9 +72,20 @@ export function TableComposerProvider({
   );
 }
 
-export function useTableSelectionScope() {
+function useTableSelectionScope() {
   const scope = useContext(TableScopeContext);
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
+}
+
+export function useTableSelectionReset(reset: () => void) {
+  const scope = useTableSelectionScope();
+  const previous = useRef(scope);
+  useLayoutEffect(() => {
+    if (previous.current === scope) return;
+    previous.current = scope;
+    reset();
+  }, [scope, reset]);
+  return scope;
 }
 
 export function TableSelectionAction({
@@ -95,27 +119,26 @@ export function TableSelectionAction({
         .messageRowKey;
     return { ...selection, ...file, messageRow };
   };
-  const add = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const add = (snapshot: TableSelection) => {
     const editor = target.editor.current;
     if (
-      event.currentTarget.closest('[hidden], [inert]') ||
       !target.isCurrent() ||
       !editor ||
       editor.isShellMode() ||
       /^\s*[!/]/.test(editor.getText())
-    ) {
-      setBlocked(true);
+    )
       return;
-    }
-    const snapshot = resolveSelection(event.currentTarget);
     editor.addTags([selectionTag(snapshot, language)], { placement: 'top' });
-    target.reveal?.();
     const focus = () => {
       if (target.isCurrent() && target.editor.current === editor)
         editor.focus();
     };
-    if (onAdded) onAdded(focus);
-    else requestAnimationFrame(focus);
+    return () => {
+      if (!target.isCurrent() || target.editor.current !== editor) return;
+      target.reveal?.(focus);
+      if (onAdded) onAdded(focus);
+      else requestAnimationFrame(focus);
+    };
   };
   const button = (
     <Button
@@ -125,7 +148,12 @@ export function TableSelectionAction({
       className="h-7 shrink-0 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-9"
       data-table-add=""
       aria-label={label}
-      onClick={add}
+      onClick={({ currentTarget }) => {
+        if (hidden(currentTarget)) return;
+        const reveal = add(resolveSelection(currentTarget));
+        if (reveal) reveal();
+        else setBlocked(true);
+      }}
       onBlur={() => setBlocked(false)}
     >
       <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
@@ -142,27 +170,34 @@ export function TableSelectionAction({
       ) : (
         button
       )}
-      {selection.source !== 'XLSX' &&
-        (selection.filtered ||
-          (selection.rowCount > 1 && selection.columns.length > 1)) && (
-          <TableChartAction
-            key={JSON.stringify([
-              scope,
-              selection.source,
-              file?.path ?? selection.path,
-              file?.version ?? selection.version,
-              inlineMessageRow ?? selection.messageRow,
-              selection.filtered,
-              selection.search,
-              selection.sort,
-              selection.filters,
-              selection.rowCount,
-              selection.columns,
-            ])}
-            resolveSelection={resolveSelection}
-            isCurrent={target.isCurrent}
-          />
-        )}
+      {selection.source !== 'XLSX' && isChartEligible(selection) && (
+        <TableChartAction
+          key={JSON.stringify([
+            scope,
+            selection.source,
+            file?.path ?? selection.path,
+            file?.version ?? selection.version,
+            inlineMessageRow ?? selection.messageRow,
+            selection.filtered,
+            selection.previewTruncated,
+            selection.search,
+            selection.sort,
+            selection.filters,
+            selection.rowCount,
+            selection.columns,
+            selection.dataRevision ??
+              selectionRevision([
+                selection.sourceRow,
+                selection.heading,
+                selection.value,
+              ]),
+          ])}
+          analysis={onAdded ? undefined : target.analysis}
+          resolveSelection={resolveSelection}
+          isCurrent={target.isCurrent}
+          onAdd={add}
+        />
+      )}
       {blocked && (
         <span role="status" className="text-xs text-muted-foreground">
           {messages.blocked}

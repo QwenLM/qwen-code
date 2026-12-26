@@ -604,10 +604,10 @@ describe('searchGlobDirectoryNative', () => {
   });
 
   it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
-    'falls back to JS when ripgrep emits a filename that is not valid UTF-8 on disk',
+    'skips non-UTF-8 filenames on disk without falling back to JS',
     async () => {
       // APFS rejects non-UTF-8 filenames with EILSEQ at write time; the
-      // companion subprocess test below covers the production fallback on macOS.
+      // companion subprocess test below covers the production path on macOS.
       // A lossy decode would report a U+FFFD path that does not exist on disk.
       await fs.writeFile(
         Buffer.concat([
@@ -617,26 +617,48 @@ describe('searchGlobDirectoryNative', () => {
         ]),
         'x',
       );
+      await fs.mkdir(path.join(repoDir, 'latin1-dir'), { recursive: true });
+      await fs.writeFile(
+        Buffer.concat([
+          Buffer.from(`${repoDir}${path.sep}latin1-dir${path.sep}caf`),
+          Buffer.from([0xe9]),
+          Buffer.from('.txt'),
+        ]),
+        'x',
+      );
+      const badDir = Buffer.concat([
+        Buffer.from(`${repoDir}${path.sep}bad-`),
+        Buffer.from([0xff]),
+      ]);
+      await fs.mkdir(badDir, { recursive: true });
+      await fs.writeFile(
+        Buffer.concat([badDir, Buffer.from(`${path.sep}inside.ts`)]),
+        'x',
+      );
       const readable = await put(repoDir, 'ok.ts');
+      const nested = await put(repoDir, 'sub/after.ts');
 
-      const opts = makeSearch({ pattern: '*.ts' });
+      const opts = makeSearch({ pattern: '**/*.ts' });
       const fds = new FileDiscoveryService(repoDir);
       const signal = new AbortController().signal;
       const native = await searchGlobDirectoryNative(opts, fds, signal);
       const js = await searchGlobDirectory(opts, fds, signal);
 
-      expect(native).toBeNull();
-      expect(sortedPaths(js.entries)).toEqual([readable]);
+      expect(native).not.toBeNull();
+      expect(sortedPaths(native!.entries)).toEqual([readable, nested].sort());
+      expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
     },
   );
 
   it.skipIf(process.platform === 'win32')(
-    'falls back to JS when a ripgrep subprocess emits raw non-UTF-8 bytes (APFS-safe)',
+    'skips raw non-UTF-8 paths from ripgrep subprocess while keeping surrounding valid paths (APFS-safe)',
     async () => {
+      const before = await put(repoDir, 'before.ts');
+      const after = await put(repoDir, 'after.ts');
       const shim = path.join(tmpDir, 'rg-nonutf8-shim.sh');
       await fs.writeFile(
         shim,
-        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e "process.stdout.write(Buffer.from([0x2e,0x2f,0xff,0xfe,0x2e,0x74,0x73,0x00]))"\n`,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e "process.stdout.write(Buffer.concat([Buffer.from('./before.ts'), Buffer.from([0x00,0x2e,0x2f,0xff,0xfe,0x2e,0x74,0x73,0x00,0x2e,0x2f,0x63,0x61,0x66,0xe9,0x2e,0x74,0x78,0x74,0x00]), Buffer.from('./after.ts'), Buffer.from([0x00,0x2e,0x2f,0x80,0x2e,0x74,0x73])]))"\n`,
         { mode: 0o755 },
       );
       vi.mocked(ripgrepUtils.resolveHealthyRipgrep).mockResolvedValueOnce({
@@ -645,11 +667,13 @@ describe('searchGlobDirectoryNative', () => {
       });
 
       const native = await searchGlobDirectoryNative(
-        makeSearch({ pattern: '*.ts' }),
+        makeSearch({ pattern: '*.ts', entryLimit: 2 }),
         new FileDiscoveryService(repoDir),
         new AbortController().signal,
       );
-      expect(native).toBeNull();
+      expect(native).not.toBeNull();
+      expect(native!.hitLimit).toBe(false);
+      expect(sortedPaths(native!.entries)).toEqual([after, before].sort());
     },
   );
 
@@ -698,6 +722,30 @@ describe('searchGlobDirectoryNative', () => {
         new AbortController().signal,
       );
       expect(native).not.toBeNull();
+      expect(sortedPaths(native!.entries)).toEqual([replacement]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
+    'counts a legitimate U+FFFD name once when an undecodable name collides with it under lossy decoding',
+    async () => {
+      const replacement = await put(repoDir, '\uFFFD.ts');
+      await fs.writeFile(
+        Buffer.concat([
+          Buffer.from(`${repoDir}${path.sep}`),
+          Buffer.from([0xff]),
+          Buffer.from('.ts'),
+        ]),
+        'x',
+      );
+
+      const native = await searchGlobDirectoryNative(
+        makeSearch({ pattern: '*.ts', entryLimit: 1 }),
+        new FileDiscoveryService(repoDir),
+        new AbortController().signal,
+      );
+      expect(native).not.toBeNull();
+      expect(native!.hitLimit).toBe(false);
       expect(sortedPaths(native!.entries)).toEqual([replacement]);
     },
   );
