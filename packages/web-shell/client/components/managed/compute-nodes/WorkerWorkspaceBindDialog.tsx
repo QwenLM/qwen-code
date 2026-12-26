@@ -23,12 +23,13 @@ import {
   formatWorkerGatewayError,
   useComputeNodesMessages,
 } from './compute-nodes-messages';
-import type {
-  DirectoryProbeResult,
-  PersonalWorkspaceRecord,
-  WorkerGatewayClient,
-  WorkerGatewayNode,
-  WorkspaceIsolationClass,
+import {
+  resolveEffectiveNodeWorkspaceMode,
+  type DirectoryProbeResult,
+  type PersonalWorkspaceRecord,
+  type WorkerGatewayClient,
+  type WorkerGatewayNode,
+  type WorkspaceIsolationClass,
 } from './worker-gateway-client';
 
 export interface WorkerWorkspaceBindDialogProps {
@@ -36,6 +37,7 @@ export interface WorkerWorkspaceBindDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly node: WorkerGatewayNode | null;
   readonly fromWizard?: boolean;
+  readonly externalShellEnabled?: boolean | null;
   readonly client: WorkerGatewayClient;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
@@ -44,7 +46,15 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   HTMLDivElement,
   WorkerWorkspaceBindDialogProps
 >(function WorkerWorkspaceBindDialog(
-  { open, onOpenChange, node, client, onWorkspaceCreated, fromWizard },
+  {
+    open,
+    onOpenChange,
+    node,
+    client,
+    onWorkspaceCreated,
+    fromWizard,
+    externalShellEnabled,
+  },
   ref,
 ) {
   const copy = useComputeNodesMessages();
@@ -242,6 +252,43 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
 
           <div className="my-3 min-w-0 space-y-3">
             {fromWizard && <WorkerRegistrationSteps step={3} />}
+            {node &&
+              (() => {
+                const effectiveMode = resolveEffectiveNodeWorkspaceMode(
+                  node.capabilities,
+                  externalShellEnabled,
+                  isolationClass,
+                );
+                if (effectiveMode === 'unknown') {
+                  return null;
+                }
+                const isShellEnabled = effectiveMode === 'files-and-shell';
+                const modeLabel = isShellEnabled
+                  ? copy.effectiveModeFilesAndShell
+                  : copy.effectiveModeFilesOnly;
+                const modeHint =
+                  effectiveMode === 'files-and-shell'
+                    ? copy.effectiveModeFilesAndShellHint
+                    : effectiveMode === 'files-only-workspace-isolation'
+                      ? copy.effectiveModeWorkspaceIsolationHint
+                      : effectiveMode === 'files-only-server-disabled'
+                        ? copy.effectiveModeServerDisabledHint
+                        : copy.effectiveModeNodeDisabledHint;
+                return (
+                  <div
+                    data-testid="bind-workspace-execution-mode"
+                    data-bind-workspace-execution-mode={effectiveMode}
+                    className="space-y-1 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={isShellEnabled ? 'secondary' : 'outline'}>
+                        {modeLabel}
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground">{modeHint}</p>
+                  </div>
+                );
+              })()}
             {node && node.allowedRoots.length > 0 && (
               <div className="space-y-1">
                 <p className="text-xs text-muted-foreground">

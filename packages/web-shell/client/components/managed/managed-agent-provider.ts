@@ -427,6 +427,8 @@ export interface ManagedAgentSessionSummary {
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;
+    /** Foreground Shell admission for a Workspace-bound Session; omitted for files-only or unbound Sessions. */
+    foregroundShell?: boolean;
     modelChange?: boolean;
     contextCompression?: boolean;
     approvalModeChange?: boolean;

@@ -48,7 +48,7 @@ public interface ExternalStorageRegistry {
         }
         Set<String> aliasRequiredKeys = Set.of("tenantWorkspaceId", "aliasPath", "mountRoot");
         Set<String> aliasAllowedKeys = Set.of("tenantWorkspaceId", "aliasPath", "mountRoot",
-                "isolationClass", "privateOwnerActorId", "ownerSelfRecovery");
+                "isolationClass", "privateOwnerActorId", "ownerSelfRecovery", "foregroundShellSupported");
         if (!root.keySet().equals(Set.of("identity", "alias"))
                 || !(root.get("identity") instanceof Map<?, ?> identity)
                 || !(root.get("alias") instanceof Map<?, ?> alias)
@@ -58,6 +58,8 @@ public interface ExternalStorageRegistry {
                 || (alias.containsKey("isolationClass") && !(alias.get("isolationClass") instanceof String))
                 || (alias.containsKey("privateOwnerActorId") && !(alias.get("privateOwnerActorId") instanceof String))
                 || (alias.containsKey("ownerSelfRecovery") && !(alias.get("ownerSelfRecovery") instanceof Boolean))
+                || (alias.containsKey("foregroundShellSupported")
+                        && !(alias.get("foregroundShellSupported") instanceof Boolean))
                 || !(identity.get("registrationRevision") instanceof Number revision)
                 || !(revision instanceof Long || revision instanceof Integer)) {
             throw new IllegalArgumentException("Invalid external storage registration.");
@@ -66,14 +68,15 @@ public interface ExternalStorageRegistry {
                 (String) identity.get("physicalKey"), revision.longValue(),
                 (String) alias.get("tenantWorkspaceId"), (String) alias.get("aliasPath"),
                 (String) alias.get("mountRoot"), null, (String) alias.get("isolationClass"),
-                (String) alias.get("privateOwnerActorId"), Boolean.TRUE.equals(alias.get("ownerSelfRecovery")));
+                (String) alias.get("privateOwnerActorId"), Boolean.TRUE.equals(alias.get("ownerSelfRecovery")),
+                (Boolean) alias.get("foregroundShellSupported"));
     }
 
     /** One persisted registration, in the shape the boot document needs. */
     public record RegisteredExternalStorage(String providerId, String physicalKey,
             long registrationRevision, String tenantWorkspaceId,
             String aliasPath, String mountRoot, String ephemeralTenantId, String isolationClass,
-            String privateOwnerActorId, boolean ownerSelfRecovery) {
+            String privateOwnerActorId, boolean ownerSelfRecovery, Boolean foregroundShellSupported) {
         /**
          * Largest integer both sides of the wire represent exactly (2^53-1),
          * mirrored from the persisted registration record; the two must agree
@@ -84,20 +87,27 @@ public interface ExternalStorageRegistry {
         public RegisteredExternalStorage(String providerId, String physicalKey, long registrationRevision,
                 String tenantWorkspaceId, String aliasPath, String mountRoot) {
             this(providerId, physicalKey, registrationRevision, tenantWorkspaceId, aliasPath, mountRoot,
-                    null, null, null, false);
+                    null, null, null, false, null);
         }
 
         public RegisteredExternalStorage(String providerId, String physicalKey, long registrationRevision,
                 String tenantWorkspaceId, String aliasPath, String mountRoot, String ephemeralTenantId) {
             this(providerId, physicalKey, registrationRevision, tenantWorkspaceId, aliasPath, mountRoot,
-                    ephemeralTenantId, null, null, false);
+                    ephemeralTenantId, null, null, false, null);
         }
 
         public RegisteredExternalStorage(String providerId, String physicalKey, long registrationRevision,
                 String tenantWorkspaceId, String aliasPath, String mountRoot, String ephemeralTenantId,
                 String isolationClass) {
             this(providerId, physicalKey, registrationRevision, tenantWorkspaceId, aliasPath, mountRoot,
-                    ephemeralTenantId, isolationClass, null, false);
+                    ephemeralTenantId, isolationClass, null, false, null);
+        }
+
+        public RegisteredExternalStorage(String providerId, String physicalKey, long registrationRevision,
+                String tenantWorkspaceId, String aliasPath, String mountRoot, String ephemeralTenantId,
+                String isolationClass, String privateOwnerActorId, boolean ownerSelfRecovery) {
+            this(providerId, physicalKey, registrationRevision, tenantWorkspaceId, aliasPath, mountRoot,
+                    ephemeralTenantId, isolationClass, privateOwnerActorId, ownerSelfRecovery, null);
         }
 
         public RegisteredExternalStorage {
@@ -109,11 +119,16 @@ public interface ExternalStorageRegistry {
                     || isolationClass != null && (ephemeralTenantId != null || !"session".equals(isolationClass) && !"workspace".equals(isolationClass))
                     || privateOwnerActorId != null && (ephemeralTenantId != null || !actor(privateOwnerActorId))
                     || ownerSelfRecovery && (ephemeralTenantId != null || privateOwnerActorId == null)
+                    || foregroundShellSupported != null && ephemeralTenantId != null
                     || !registeredPath(aliasPath) || !registeredPath(mountRoot) || registrationRevision < 1
                     || registrationRevision > MAX_REGISTRATION_REVISION) {
                 throw new IllegalArgumentException(
                         "Invalid external storage registration record.");
             }
+        }
+
+        public boolean allowsForegroundShell() {
+            return !Boolean.FALSE.equals(foregroundShellSupported);
         }
 
         private static boolean actor(String value) {

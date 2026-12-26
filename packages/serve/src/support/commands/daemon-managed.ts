@@ -1392,6 +1392,8 @@ function isManagedLocalOpsStatus(
         workerGateway['mode'] !== 'external' &&
         workerGateway['mode'] !== 'spawn') ||
       typeof workerGateway['healthy'] !== 'boolean' ||
+      (workerGateway['externalShellEnabled'] !== undefined &&
+        typeof workerGateway['externalShellEnabled'] !== 'boolean') ||
       (workerGateway['publicUrl'] !== undefined &&
         typeof workerGateway['publicUrl'] !== 'string')
     ) {
@@ -1579,6 +1581,9 @@ export function formatManagedLocalOpsDetail(
         ? `workerGateway=${modePrefix}${healthLabel}(${target})`
         : `workerGateway=${modePrefix}${healthLabel}`,
     );
+    if (workerGateway.externalShellEnabled === true) {
+      parts.push('externalShell=on');
+    }
   }
 
   return `qwen daemon: port ${record.port}: ${parts.join(' ')}`;
@@ -1596,10 +1601,23 @@ export function buildManagedLocalWorkerGatewayChildEnv(
 ): Record<string, string> {
   const rawEnvEnabled =
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
+  const rawExternalShell =
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]?.trim();
   if (
     rawEnvEnabled &&
     ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
   ) {
+    if (rawExternalShell) {
+      resolveManagedLocalWorkerGatewayConfig(
+        dataDirectory !== undefined ? { dataDirectory } : {},
+        {
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled,
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]:
+            rawExternalShell,
+        },
+        cwd,
+      );
+    }
     return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled };
   }
   const result: Record<string, string> = {};
@@ -1647,6 +1665,9 @@ function extractOptionalWorkerGatewayStatus(
       ? { mode }
       : {}),
     healthy: record['healthy'] === true,
+    ...(typeof record['externalShellEnabled'] === 'boolean'
+      ? { externalShellEnabled: record['externalShellEnabled'] }
+      : {}),
     ...(typeof record['publicUrl'] === 'string'
       ? { publicUrl: record['publicUrl'] }
       : {}),

@@ -165,7 +165,8 @@ final class ExternalWorkspaceEligibility {
                     // while external foreground-Shell stays session-isolated EXTERNAL only.
                     && (files || extensions
                             || !"workspace".equals(state.isolationClass())
-                                    && shell && "EXTERNAL".equals(row.storageKind()))
+                                    && shell && "EXTERNAL".equals(row.storageKind())
+                                    && state.allowsForegroundShell())
                     && row.workspaceId().equals(state.tenantWorkspaceId())
                     && properties.getRuntimeBroker().getExternalProviderId().equals(state.providerId());
         }
@@ -181,7 +182,8 @@ final class ExternalWorkspaceEligibility {
             String profile, boolean requireSharedExternal) {
         return registered != null && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
                 && (!requireSharedExternal || !registered.ephemeral() && "workspace".equals(registered.isolationClass()))
-                && (!WorkspaceToolProfiles.isExternalShell(profile) || !registered.ephemeral())
+                && (!WorkspaceToolProfiles.isExternalShell(profile)
+                        || !registered.ephemeral() && registered.allowsForegroundShell())
                 && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId())
                 && ("workspace".equals(registered.isolationClass())
                         ? WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)

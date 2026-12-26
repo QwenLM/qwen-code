@@ -2922,6 +2922,7 @@ describe('createJavaManagedAgentProvider', () => {
         canSend: enabled,
         canCancel: false,
         workspaceTurns: true,
+        foregroundShell: enabled,
         tasks: true,
       });
       expect(
@@ -2930,6 +2931,7 @@ describe('createJavaManagedAgentProvider', () => {
         canSend: false,
         canCancel: true,
         workspaceTurns: true,
+        foregroundShell: enabled,
         tasks: true,
       });
     },

@@ -176,8 +176,44 @@ export interface WorkerGatewayClientOptions {
   readonly managementToken?: string;
 }
 
+export type EffectiveExternalWorkspaceMode =
+  | 'files-and-shell'
+  | 'files-only-server-disabled'
+  | 'files-only-node-disabled'
+  | 'files-only-workspace-isolation'
+  | 'unknown';
+
+export interface WorkerGatewayOpsPolicy {
+  readonly externalShellEnabled: boolean | null;
+}
+
+export function resolveEffectiveNodeWorkspaceMode(
+  nodeCapabilities: readonly string[] | undefined,
+  externalShellEnabled: boolean | null | undefined,
+  isolationClass?: WorkspaceIsolationClass,
+): EffectiveExternalWorkspaceMode {
+  if (isolationClass === 'workspace') {
+    return 'files-only-workspace-isolation';
+  }
+  if (!nodeCapabilities || nodeCapabilities.length === 0) {
+    return 'unknown';
+  }
+  const nodeSupportsShell = nodeCapabilities.includes('fg-shell/1');
+  if (!nodeSupportsShell) {
+    return 'files-only-node-disabled';
+  }
+  if (externalShellEnabled === false) {
+    return 'files-only-server-disabled';
+  }
+  if (externalShellEnabled === true) {
+    return 'files-and-shell';
+  }
+  return 'unknown';
+}
+
 export interface WorkerGatewayClient {
   readonly baseUrl: string;
+  getOpsPolicy?(signal?: AbortSignal): Promise<WorkerGatewayOpsPolicy | null>;
   approveDeviceCode(
     request: DeviceCodeApproveRequest,
     signal?: AbortSignal,
@@ -615,6 +651,37 @@ export function createWorkerGatewayClient(
 
   return {
     baseUrl,
+
+    async getOpsPolicy(signal) {
+      if (!options.request || baseUrl) {
+        return null;
+      }
+      let status: {
+        workerGateway?: {
+          enabled?: boolean;
+          externalShellEnabled?: boolean;
+        };
+      } | null = null;
+      try {
+        status = await requestJson<{
+          workerGateway?: {
+            enabled?: boolean;
+            externalShellEnabled?: boolean;
+          };
+        }>('/managed/local/ops/status', { method: 'GET', signal });
+      } catch {
+        return null;
+      }
+      const gateway = status?.workerGateway;
+      if (!gateway?.enabled) {
+        return null;
+      }
+      const externalShellEnabled =
+        typeof gateway.externalShellEnabled === 'boolean'
+          ? gateway.externalShellEnabled
+          : null;
+      return { externalShellEnabled };
+    },
 
     async approveDeviceCode(request, signal) {
       return requestJson<DeviceCodeApproveResponse>(

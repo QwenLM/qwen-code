@@ -850,6 +850,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Loopback operator registration and instruction maintenance have no client
   // capability.
   'EXTERNAL_STORAGE_REGISTER',
+  'EXTERNAL_STORAGE_UPDATE_CAPABILITIES',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
   'DEFAULT_USER_INSTRUCTIONS_GET',
   'DEFAULT_USER_INSTRUCTIONS_SET',

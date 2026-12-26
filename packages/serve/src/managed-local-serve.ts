@@ -59,6 +59,10 @@ import { startManagedLocalGateway } from './managed-local-gateway.js';
 import { removeDaemonToken } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import {
+  assertExternalWorkspaceShellApprovalMode,
+  buildManagedLocalExternalShellSpringProperties,
+} from './managed-local-external-shell.js';
+import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
   isManagedWorkerGatewayEntry,
@@ -230,12 +234,23 @@ export function managedLocalJavaEnvironment(
   options?: {
     internalPort?: number;
     externalWorkspaceCompanionEnabled?: boolean;
+    externalWorkspaceShellEnabled?: boolean;
   },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
   const externalWorkspaceCompanionEnabled =
     options?.externalWorkspaceCompanionEnabled === true;
+  const externalWorkspaceShellEnabled =
+    options?.externalWorkspaceShellEnabled === true;
+  if (externalWorkspaceShellEnabled) {
+    if (!externalWorkspaceCompanionEnabled) {
+      throw new Error(
+        'External workspace Shell requires external workspace companion to be enabled.',
+      );
+    }
+    assertExternalWorkspaceShellApprovalMode(resolvedApprovalMode);
+  }
   const sessionStoreBaseUrl =
     internalPort !== undefined
       ? `http://127.0.0.1:${internalPort}`
@@ -319,6 +334,9 @@ export function managedLocalJavaEnvironment(
         ? {
             'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
           }
+        : {}),
+      ...(externalWorkspaceShellEnabled
+        ? buildManagedLocalExternalShellSpringProperties(sessionStoreBaseUrl)
         : {}),
     }),
     SPRING_PROFILES_ACTIVE: 'managed-local',
@@ -890,6 +908,12 @@ export async function runManagedLocalServe(
       { dataDirectory: directory },
       process.env,
     );
+    if (
+      workerGatewayConfig.mode !== 'disabled' &&
+      workerGatewayConfig.externalShell
+    ) {
+      assertExternalWorkspaceShellApprovalMode(approvalMode);
+    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [options.port, 'Managed local public port'],
@@ -1152,8 +1176,16 @@ export async function runManagedLocalServe(
       .catch(() => {});
     pendingWorkerGatewayStartup = trackedWorkerGatewayStartup;
     workerGateway = await workerGatewayStartupPromise;
-    const workerGatewayJavaEnv =
-      buildManagedLocalWorkerGatewayJavaEnv(workerGateway);
+    const externalWorkspaceShellEnabled =
+      workerGateway.enabled &&
+      workerGateway.config.mode !== 'disabled' &&
+      workerGateway.config.externalShell === true;
+    const workerGatewayJavaEnv = buildManagedLocalWorkerGatewayJavaEnv(
+      workerGateway,
+      externalWorkspaceShellEnabled
+        ? { approvalMode, publicationServiceBaseUrl: internalUrl }
+        : undefined,
+    );
     const externalWorkspaceCompanionEnabled =
       workerGatewayJavaEnv[
         'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'
@@ -1166,13 +1198,18 @@ export async function runManagedLocalServe(
       approvalMode,
       assetManifestPaths,
       database,
-      channelInternalPort !== undefined || externalWorkspaceCompanionEnabled
+      channelInternalPort !== undefined ||
+        externalWorkspaceCompanionEnabled ||
+        externalWorkspaceShellEnabled
         ? {
             ...(channelInternalPort !== undefined
               ? { internalPort: channelInternalPort }
               : {}),
             ...(externalWorkspaceCompanionEnabled
               ? { externalWorkspaceCompanionEnabled: true }
+              : {}),
+            ...(externalWorkspaceShellEnabled
+              ? { externalWorkspaceShellEnabled: true }
               : {}),
           }
         : undefined,

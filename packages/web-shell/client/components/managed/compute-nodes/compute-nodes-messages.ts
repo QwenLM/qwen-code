@@ -42,6 +42,19 @@ export interface ComputeNodesMessages {
   workspacesTitle: (count: number) => string;
   workspaceIsolationSession: string;
   workspaceIsolationWorkspace: string;
+  effectiveModeFilesAndShell: string;
+  effectiveModeFilesOnly: string;
+  effectiveModeFilesAndShellHint: string;
+  effectiveModeServerDisabledHint: string;
+  effectiveModeServerDisabledInline: string;
+  effectiveModeNodeDisabledHint: string;
+  effectiveModeWorkspaceIsolationHint: string;
+  sessionModeExternalFiles: string;
+  sessionModeExternalFilesTooltip: string;
+  sessionModeExternalShell: string;
+  sessionModeExternalShellTooltip: string;
+  sessionModeExternalShellDisabled: string;
+  sessionModeExternalShellDisabledTooltip: string;
   // Placement preview
   placementTitle: string;
   placementDescription: string;
@@ -161,6 +174,27 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspacesTitle: (count) => `Bound external workspaces (${count})`,
   workspaceIsolationSession: 'session',
   workspaceIsolationWorkspace: 'workspace',
+  effectiveModeFilesAndShell: 'Files + Shell (approval required)',
+  effectiveModeFilesOnly: 'Files only',
+  effectiveModeFilesAndShellHint:
+    'Bound external workspaces can edit files and run foreground Shell commands on this node. Every remote Shell command requires approval (default or auto-edit; never yolo).',
+  effectiveModeServerDisabledHint:
+    'This node supports Shell (fg-shell/1), but External Workspace Shell is off on this server. Bound workspaces run in Files only mode until QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true is enabled.',
+  effectiveModeServerDisabledInline:
+    'Server External Workspace Shell is off — bound workspaces run in Files only mode (set QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true to enable).',
+  effectiveModeNodeDisabledHint:
+    'This node does not advertise Shell (fg-shell/1). Bound external workspaces run in Files only mode.',
+  effectiveModeWorkspaceIsolationHint:
+    'Workspace-isolated external workspaces always run in Files only mode. Switch to session isolation to use foreground Shell.',
+  sessionModeExternalFiles: 'External · Files only',
+  sessionModeExternalFilesTooltip:
+    'This external workspace session runs in Files only mode (remote Shell is not enabled).',
+  sessionModeExternalShell: 'External · Files + Shell',
+  sessionModeExternalShellTooltip:
+    'This external workspace session supports files and foreground Shell commands (approval required).',
+  sessionModeExternalShellDisabled: 'External · Shell unavailable',
+  sessionModeExternalShellDisabledTooltip:
+    'External Workspace Shell is disabled on this server; fresh turns are blocked until it is re-enabled.',
   placementTitle: 'Placement preview',
   placementDescription:
     'Inspect how the gateway scores eligible nodes before scheduling a session.',
@@ -292,6 +326,27 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspacesTitle: (count) => `已绑定外部工作区（${count}）`,
   workspaceIsolationSession: '会话隔离',
   workspaceIsolationWorkspace: '工作区隔离',
+  effectiveModeFilesAndShell: '文件 + Shell（需审批）',
+  effectiveModeFilesOnly: '仅文件',
+  effectiveModeFilesAndShellHint:
+    '绑定后的外部工作区可在此节点编辑文件并运行前台 Shell 命令。每条远程 Shell 命令均需审批（default 或 auto-edit，不支持 yolo）。',
+  effectiveModeServerDisabledHint:
+    '该节点支持 Shell（fg-shell/1），但当前服务端未开启外部工作区 Shell。绑定工作区将以「仅文件」模式运行，需设置 QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true 后才可启用。',
+  effectiveModeServerDisabledInline:
+    '服务端未开启外部工作区 Shell，绑定工作区当前仅支持文件操作（设置 QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true 后可启用）。',
+  effectiveModeNodeDisabledHint:
+    '该节点未上报 Shell（fg-shell/1）能力，绑定后的外部工作区将以「仅文件」模式运行。',
+  effectiveModeWorkspaceIsolationHint:
+    '工作区隔离（workspace）的外部工作区始终以「仅文件」模式运行。切换为会话隔离（session）后方可使用前台 Shell。',
+  sessionModeExternalFiles: '外部工作区 · 仅文件',
+  sessionModeExternalFilesTooltip:
+    '此外部工作区会话运行于仅文件模式（未启用远程 Shell）。',
+  sessionModeExternalShell: '外部工作区 · 文件 + Shell',
+  sessionModeExternalShellTooltip:
+    '此外部工作区会话支持文件操作与前台 Shell 命令（需审批）。',
+  sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
+  sessionModeExternalShellDisabledTooltip:
+    '服务端已关闭外部工作区 Shell，重新开启前无法提交新回合。',
   placementTitle: '容量选机预览',
   placementDescription:
     '在实际调度会话前预览网关对各候选节点的打分与过滤结果。',
