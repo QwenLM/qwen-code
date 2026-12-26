@@ -9,7 +9,8 @@ import {
   type DaemonTranscriptStore,
 } from '@qwen-code/sdk/daemon';
 import { getTranslator } from '../i18n';
-import * as replyQuote from '../utils/reply-quote';
+import { expandPromptWithReplyQuotes } from '../utils/reply-quote';
+import { replyQuote } from '../test/replyQuoteHelper';
 import {
   useQueuedPrompts,
   type UseQueuedPromptsResult,
@@ -1722,11 +1723,8 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
   it('restores a quote and missing attachment after upload failure when draft text matches', async () => {
     const { actions, pendingSubmit } = createActions();
     const { editor } = mount('responding', actions);
-    const quote = replyQuote.createReplyQuote({
-      messageId: 'assistant-restore-quote',
-      text: 'Quoted upload context',
-    })!;
-    const rawPrompt = replyQuote.expandPromptWithReplyQuotes([quote], 'Why?');
+    const quote = replyQuote('restore-quote', 'Quoted upload context');
+    const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
     const image = { data: 'cG5n', media_type: 'image/png' };
     vi.mocked(editor.getText).mockReturnValue('Why?');
 
