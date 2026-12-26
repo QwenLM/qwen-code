@@ -19,7 +19,7 @@ import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import { WorkspacePermissionRulesSessionRequiredError } from '../workspace-service/types.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
-import { sendAcpMethodNotFoundError } from '../server/error-response.js';
+import { sendAcpMethodNotFoundResponse } from '../server/acp-method-not-found.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -175,11 +175,7 @@ export function registerWorkspacePermissionsRoutes(
           });
           return;
         }
-        if (
-          sendAcpMethodNotFoundError(res, err, {
-            route: 'POST /workspace/permissions',
-          })
-        ) {
+        if (sendAcpMethodNotFoundResponse(res, err)) {
           return;
         }
 
@@ -316,11 +312,7 @@ export function registerWorkspaceQualifiedPermissionsRoutes(
           });
           return;
         }
-        if (
-          sendAcpMethodNotFoundError(res, err, {
-            route: 'POST /workspaces/:workspace/permissions',
-          })
-        ) {
+        if (sendAcpMethodNotFoundResponse(res, err)) {
           return;
         }
         writeStderrLine(

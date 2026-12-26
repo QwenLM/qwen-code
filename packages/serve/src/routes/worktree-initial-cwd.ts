@@ -15,7 +15,7 @@ import {
   acpMethodNotFoundPayload,
   errorMessage,
   isAcpMethodNotFoundError,
-} from '../server/error-response.js';
+} from '../server/acp-method-not-found.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([

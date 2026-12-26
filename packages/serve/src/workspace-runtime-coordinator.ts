@@ -23,7 +23,7 @@ import {
   acpMethodNotFoundPayload,
   errorMessage,
   isAcpMethodNotFoundError,
-} from './server/error-response.js';
+} from './server/acp-method-not-found.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
 const DEFAULT_ENSURE_TIMEOUT_MS = 60_000;

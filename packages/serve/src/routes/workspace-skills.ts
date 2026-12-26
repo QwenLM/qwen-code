@@ -22,10 +22,8 @@ import {
   runSkillArchiveInstall,
   sendSkillArchiveError,
 } from './skill-archive-install.js';
-import {
-  fallbackOnAcpMethodNotFound,
-  type SendBridgeError,
-} from '../server/error-response.js';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
+import type { SendBridgeError } from '../server/error-response.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
   createBuildWorkspaceCtx,

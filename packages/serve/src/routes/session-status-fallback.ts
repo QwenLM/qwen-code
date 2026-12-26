@@ -24,7 +24,7 @@ import type {
   BridgeSessionGoal,
   MessageGroupsSnapshot,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import { fallbackOnAcpMethodNotFound } from '../server/error-response.js';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 export function sessionStatus(runtime: WorkspaceRuntime) {

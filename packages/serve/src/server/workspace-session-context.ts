@@ -19,7 +19,7 @@ import {
   SessionNotFoundError,
   SessionConflictError,
 } from '../acp-session-bridge.js';
-import { isAcpMethodNotFoundError } from './error-response.js';
+import { isAcpMethodNotFoundError } from './acp-method-not-found.js';
 import { sessionAttachmentsRoots } from '../session-attachments-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';

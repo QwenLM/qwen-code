@@ -37,10 +37,8 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../../workspace-registry.js';
-import {
-  isAcpMethodNotFoundError,
-  type SendBridgeError,
-} from '../../server/error-response.js';
+import { isAcpMethodNotFoundError } from '../../server/acp-method-not-found.js';
+import type { SendBridgeError } from '../../server/error-response.js';
 import {
   assertSessionArchived,
   assertSessionLoadable,

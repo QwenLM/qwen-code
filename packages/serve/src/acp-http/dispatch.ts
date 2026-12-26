@@ -65,7 +65,7 @@ import {
 import {
   acpMethodNotFoundPayload,
   isAcpMethodNotFoundError,
-} from '../server/error-response.js';
+} from '../server/acp-method-not-found.js';
 import type * as BridgeErrors from '../acp-session-bridge.js';
 import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
 import { FsError } from '../fs/errors.js';

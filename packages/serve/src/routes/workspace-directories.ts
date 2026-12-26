@@ -11,10 +11,8 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
-import {
-  sendAcpMethodNotFoundError,
-  type SendBridgeError,
-} from '../server/error-response.js';
+import { sendAcpMethodNotFoundResponse } from '../server/acp-method-not-found.js';
+import type { SendBridgeError } from '../server/error-response.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -144,7 +142,7 @@ function sendDirectoriesError(
     sendBridgeError(res, error, { route });
     return;
   }
-  if (sendAcpMethodNotFoundError(res, error, { route })) return;
+  if (sendAcpMethodNotFoundResponse(res, error)) return;
   writeStderrLine(
     `qwen serve: ${route} error: ${
       error instanceof Error ? error.message : String(error)

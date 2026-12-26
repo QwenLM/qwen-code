@@ -38,7 +38,7 @@ import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
   errorMessage,
   isAcpMethodNotFoundError,
-} from '../server/error-response.js';
+} from '../server/acp-method-not-found.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import {

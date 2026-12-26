@@ -25,7 +25,7 @@ import {
   writeStderrLine,
 } from '../support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
-import { isAcpMethodNotFoundError } from '../server/error-response.js';
+import { isAcpMethodNotFoundError } from '../server/acp-method-not-found.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import type {
   WorkspaceRegistry,

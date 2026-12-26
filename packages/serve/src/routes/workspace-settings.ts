@@ -27,8 +27,8 @@ import {
 } from '../support/config/mcp-server-secrets.js';
 import {
   errorMessage,
-  sendAcpMethodNotFoundError,
-} from '../server/error-response.js';
+  sendAcpMethodNotFoundResponse,
+} from '../server/acp-method-not-found.js';
 import {
   getSettingsSchema,
   type SettingDefinition,
@@ -1188,7 +1188,7 @@ async function updateLiveSessionWorkflow(
     return true;
   } catch (err) {
     if (err instanceof SessionNotFoundError) return true;
-    if (sendAcpMethodNotFoundError(res, err)) return false;
+    if (sendAcpMethodNotFoundResponse(res, err)) return false;
     writeStderrLine(
       `qwen serve: failed to update the live Session Workflow setting for ${workspace}: ${err instanceof Error ? err.message : String(err)}`,
     );

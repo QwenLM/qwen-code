@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Response } from 'express';
+
 const ACP_METHOD_NOT_FOUND_CODE = -32601;
 
 function findAcpMethodNotFoundObject(
@@ -61,6 +63,15 @@ export function acpMethodNotFoundPayload(err: unknown): {
     errorKind: 'not_implemented',
     ...(method ? { method } : {}),
   };
+}
+
+export function sendAcpMethodNotFoundResponse(
+  res: Response,
+  err: unknown,
+): boolean {
+  if (!isAcpMethodNotFoundError(err)) return false;
+  res.status(501).json(acpMethodNotFoundPayload(err));
+  return true;
 }
 
 export async function fallbackOnAcpMethodNotFound<T>(

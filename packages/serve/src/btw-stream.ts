@@ -10,7 +10,7 @@ import { ArtifactLibraryStream } from './server/artifact-library-stream.js';
 import {
   acpMethodNotFoundPayload,
   isAcpMethodNotFoundError,
-} from './server/error-response.js';
+} from './server/acp-method-not-found.js';
 
 const RETENTION_MS = 60_000;
 const MAX_REQUESTS = 32;

@@ -14,7 +14,7 @@ import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import {
   acpMethodNotFoundPayload,
   isAcpMethodNotFoundError,
-} from './server/error-response.js';
+} from './server/acp-method-not-found.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { SseAdmissionCaps } from './daemon-status.js';
 import {

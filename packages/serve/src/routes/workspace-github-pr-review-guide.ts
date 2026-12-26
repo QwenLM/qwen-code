@@ -28,8 +28,8 @@ import {
 import {
   acpMethodNotFoundPayload,
   isAcpMethodNotFoundError,
-  type SendBridgeError,
-} from '../server/error-response.js';
+} from '../server/acp-method-not-found.js';
+import type { SendBridgeError } from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
 import {

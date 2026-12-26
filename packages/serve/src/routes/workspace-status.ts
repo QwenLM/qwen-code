@@ -10,10 +10,8 @@ import {
   STATUS_SCHEMA_VERSION,
 } from '@qwen-code/acp-bridge/status';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
-import {
-  fallbackOnAcpMethodNotFound,
-  type SendBridgeError,
-} from '../server/error-response.js';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
+import type { SendBridgeError } from '../server/error-response.js';
 import {
   createBuildWorkspaceCtx,
   MAX_SERVER_NAME_LENGTH,

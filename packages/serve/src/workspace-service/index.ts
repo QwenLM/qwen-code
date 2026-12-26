@@ -105,7 +105,7 @@ import {
   errorMessage,
   fallbackOnAcpMethodNotFound,
   isAcpMethodNotFoundError,
-} from '../server/error-response.js';
+} from '../server/acp-method-not-found.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
