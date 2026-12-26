@@ -16099,6 +16099,15 @@
                   "enum": ["default", "auto", "auto-edit", "yolo"]
                 },
                 "description": "Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors."
+              },
+              "reasons": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "description": "Names what the package compiler refused on 400 managed_package_preparation_failed; omitted on other errors and when the refusal gave no reason."
               }
             }
           }
@@ -23691,8 +23700,9 @@
           },
           "components": {
             "type": "array",
-            "maxItems": 7,
+            "maxItems": 8,
             "uniqueItems": true,
+            "description": "What the package contains. Managed Sessions do not run the workflows of a package. The other components are activated when the Runtime supports them.",
             "items": {
               "type": "string",
               "enum": [
@@ -23702,7 +23712,8 @@
                 "context",
                 "mcp",
                 "hooks",
-                "settings"
+                "settings",
+                "workflows"
               ]
             }
           },
@@ -24249,11 +24260,11 @@
             "maxProperties": 32,
             "additionalProperties": {
               "type": "array",
-              "maxItems": 3,
+              "maxItems": 4,
               "uniqueItems": true,
               "items": {
                 "type": "string",
-                "enum": ["agents", "mcp", "hooks"]
+                "enum": ["agents", "mcp", "hooks", "workflows"]
               }
             }
           },
