@@ -5378,6 +5378,10 @@ export class LlmClient {
 
       const canDrainReminders =
         !hasPendingToolCall && !options?.isConcurrentSideQuery;
+      // MCP reminders go out on every kind of turn that refreshes the tools
+      // above, so the model hears about a change on the turn that picks it up.
+      // The other reminders don't depend on that refresh and stay on user and
+      // cron turns.
       if (canDrainReminders && startsInteraction) {
         try {
           this.drainPendingMcpServerInstructionsReminder();

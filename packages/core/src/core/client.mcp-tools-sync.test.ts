@@ -296,6 +296,12 @@ describe('LlmClient catches up on MCP tool changes', () => {
       parts: [{ text: 'failed prompt' }],
     });
     registerLateTools(config, registry);
+    const priv = client as unknown as {
+      drainSkillAndCommandReminders(): Promise<void>;
+      drainAgentReminders(): Promise<void>;
+    };
+    const skillDrain = vi.spyOn(priv, 'drainSkillAndCommandReminders');
+    const agentDrain = vi.spyOn(priv, 'drainAgentReminders');
 
     const checkRetry = () => {
       expect(lastRequest.some((p) => p.text === 'failed prompt')).toBe(false);
@@ -303,6 +309,8 @@ describe('LlmClient catches up on MCP tool changes', () => {
       expect(pingReminders()).toHaveLength(1);
       expect(serverReminders()).toHaveLength(1);
       expect(imageReminders()).toHaveLength(0);
+      expect(skillDrain).not.toHaveBeenCalled();
+      expect(agentDrain).not.toHaveBeenCalled();
     };
     await run(SendMessageType.Retry);
     checkRetry();
@@ -313,6 +321,8 @@ describe('LlmClient catches up on MCP tool changes', () => {
 
     await run();
     expect(imageReminders()).toHaveLength(1);
+    expect(skillDrain).toHaveBeenCalledTimes(1);
+    expect(agentDrain).toHaveBeenCalledTimes(1);
   });
 
   it('sends with the previous tools after a failed refresh and retries next turn', async () => {
