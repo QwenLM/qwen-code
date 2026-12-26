@@ -1020,7 +1020,7 @@ describe('Session', () => {
         { effort: 'low', budget_tokens: 42000 },
         'low',
       ],
-      ['max', 'qwen3.7-plus', { defaultReasoning: false }, {}, undefined],
+      ['max', 'qwen3.7-plus', { defaultReasoning: false }, false, undefined],
       ['max', 'qwen3.7-plus', {}, undefined, undefined],
       ['none', 'qwen-plus', {}, undefined, undefined],
       [
@@ -1063,6 +1063,22 @@ describe('Session', () => {
         }
       },
     );
+
+    it('explicitly selecting default keeps a toggle-only model enabled when its model default is off', async () => {
+      const state = installReasoningPreference('max', {
+        trusted: true,
+        defaultReasoning: false,
+      });
+      session.setSessionReasoningSelection('default');
+
+      await session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `qwen3.7-plus(${AuthType.USE_OPENAI})`,
+      });
+
+      expect(state.live.reasoning).toEqual({});
+      expect(state.rebuildable.reasoning).toEqual({});
+    });
 
     it('does not clear shared legacy preferences for untrusted sessions', async () => {
       const state = installReasoningPreference('max', { trusted: false });

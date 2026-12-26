@@ -7823,6 +7823,10 @@ class QwenAgent implements Agent {
             selected !== REASONING_EFFORT_NONE &&
             selected !== REASONING_EFFORT_DEFAULT;
           const reasoningSettings = session.getSettings?.();
+          const systemPolicyEnabled = isSystemReasoningPolicyEnabled(
+            config,
+            reasoningSettings,
+          );
           if (
             selected !== REASONING_EFFORT_NONE &&
             isSystemReasoningPolicyDisabled(config, reasoningSettings)
@@ -7832,10 +7836,7 @@ class QwenAgent implements Agent {
               'Reasoning effort cannot be applied while thinking is disabled',
             );
           }
-          if (
-            selected === REASONING_EFFORT_NONE &&
-            isSystemReasoningPolicyEnabled(config, reasoningSettings)
-          ) {
+          if (selected === REASONING_EFFORT_NONE && systemPolicyEnabled) {
             throw RequestError.invalidParams(
               undefined,
               'Reasoning effort cannot be disabled while system policy keeps thinking enabled',
@@ -7870,6 +7871,10 @@ class QwenAgent implements Agent {
             config.getContentGeneratorConfigSources?.(),
             config.getModelsConfig?.()?.getGenerationConfigSources?.(),
           ].map((sources) => [sources, sources?.['reasoning']] as const);
+          const effectiveDefaultReasoning =
+            systemPolicyEnabled && defaultReasoning === false
+              ? {}
+              : defaultReasoning;
           try {
             if (
               (raw === undefined || (!fixed && tierSelected)) &&
@@ -7882,21 +7887,21 @@ class QwenAgent implements Agent {
             applyReasoningSelection(
               config,
               fixed && tierSelected ? REASONING_EFFORT_DEFAULT : selected,
-              defaultReasoning,
+              effectiveDefaultReasoning,
               { toggleOnly: modelReasoning?.toggleOnly === true },
             );
             if (!modelReasoning && selected !== REASONING_EFFORT_NONE) {
               config.setReasoningEffort?.(
                 selected === REASONING_EFFORT_DEFAULT
-                  ? defaultReasoning
-                    ? defaultReasoning.effort
+                  ? effectiveDefaultReasoning
+                    ? effectiveDefaultReasoning.effort
                     : undefined
                   : selected,
               );
             }
             const configOptions = this.buildConfigOptions(
               config,
-              defaultReasoning,
+              effectiveDefaultReasoning,
             );
             const confirmedOption = configOptions.find(
               (candidate) => candidate.id === 'reasoning_effort',
@@ -7910,6 +7915,17 @@ class QwenAgent implements Agent {
               'canEnable' in confirmedReasoningMeta &&
               confirmedReasoningMeta.canEnable === false
             );
+            if (
+              systemPolicyEnabled &&
+              selected !== REASONING_EFFORT_NONE &&
+              (generation.reasoning === false ||
+                confirmedValue === REASONING_EFFORT_NONE)
+            ) {
+              throw RequestError.invalidParams(
+                undefined,
+                'Reasoning effort cannot be disabled while system policy keeps thinking enabled',
+              );
+            }
             const confirmed =
               selected === REASONING_EFFORT_DEFAULT
                 ? modelReasoning?.toggleOnly === true && canEnableReasoning

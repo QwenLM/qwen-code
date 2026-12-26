@@ -565,6 +565,80 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('keeps a system-enabled reasoning policy when resetting to default with a model default off', async () => {
+    const sessionId = 'policy-enabled-default-reasoning-session';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const route = 'openai/custom-chat#policy-enabled-default';
+    const generation: {
+      model: string;
+      authType?: AuthType;
+      baseUrl?: string;
+      reasoning?: false | { effort?: string };
+    } = {
+      model: 'custom-chat',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://policy.example/v1',
+      reasoning: {},
+    };
+    const settings = Object.assign(makeSessionSettings({ mcpServers: {} }), {
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: true } } },
+          },
+        },
+      },
+    });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    innerConfig.getModel = vi.fn(() => generation.model);
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig, {
+      getModelPreferenceKey: vi.fn(() => route),
+      getResolvedModelConfig: vi.fn(() => ({
+        generationConfig: { reasoning: false },
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            efforts: ['low', 'high'],
+            disableField: 'reasoning_effort',
+          },
+        },
+      })),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() =>
+      generation.reasoning ? generation.reasoning.effort : undefined,
+    );
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getSettings.mockReturnValue(settings);
+      lastSessionMock!.getDefaultReasoningConfig.mockReturnValue(false);
+
+      const res = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'default',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+
+      expect(generation.reasoning).not.toBe(false);
+      expect(
+        res.configOptions.find((item) => item.id === 'reasoning_effort')
+          ?.currentValue,
+      ).toBe('default');
+      expect(res._meta).toMatchObject({
+        'qwenCode/reasoningSelectionPersisted': true,
+      });
+      expect(
+        lastSessionMock!.persistModelReasoningPreference,
+      ).toHaveBeenCalledWith('default');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it.each([
     [
       'persist and persistModelPreference',

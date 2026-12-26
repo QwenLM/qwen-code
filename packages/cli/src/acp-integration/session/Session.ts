@@ -13130,7 +13130,10 @@ export class Session implements SessionContext {
       this.config,
       effectiveSelection,
       this.getDefaultReasoningConfig(),
-      { toggleOnly: modelReasoning?.toggleOnly === true },
+      {
+        toggleOnly:
+          appliesSessionDefault && modelReasoning?.toggleOnly === true,
+      },
     );
   }
 

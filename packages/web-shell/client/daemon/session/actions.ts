@@ -2628,6 +2628,8 @@ export function createDaemonSessionActions({
         (!readOnly ||
           (priorModelMutation === modelMutationGeneration &&
             current.currentModel === before.currentModel));
+      const configOwner =
+        readOnly && session ? captureConfigOwner(session) : undefined;
       const checkSubscriptionSelection = (models: typeof before.models) => {
         const selected = before.models?.find(
           (model) => model.id === before.currentModel,
@@ -2662,7 +2664,8 @@ export function createDaemonSessionActions({
       const canApplyConfigRead = () =>
         !readOnly ||
         !readConfigSync ||
-        (readConfigSync.generation === readConfigGeneration &&
+        (configOwner?.() === true &&
+          readConfigSync.generation === readConfigGeneration &&
           readConfigSync.readSequence === readConfigSequence &&
           readConfigSync.readEpoch === readConfigEpoch &&
           readConfigSync.pendingWrites === 0);
