@@ -904,9 +904,17 @@ export class BackgroundShellRegistry {
    *
    * Idempotent: no-op on entries that aren't `running`.
    */
-  requestCancel(shellId: string): void {
+  requestCancel(
+    shellId: string,
+    interruptedBy?: ShellTask['interruptedBy'],
+  ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    if (interruptedBy && !entry.abortController.signal.aborted) {
+      entry.interruptedBy = interruptedBy;
+      // The recovery notice replaces the generic cancellation notification.
+      entry.notified = true;
+    }
     entry.abortController.abort();
   }
 

@@ -8114,6 +8114,7 @@ export function createSessionControlPlane(
     >,
     action: 'load' | 'resume',
     liveReplayMode: 'full' | 'summary' = 'full',
+    options?: { freshResume?: boolean },
   ): Pick<
     BridgeRestoredSession,
     | 'compactedReplay'
@@ -8143,9 +8144,13 @@ export function createSessionControlPlane(
     // and the first subscribe is detected (stale cursor + dead epoch).
     const eventEpoch = entry.events.epoch;
     const snapshot = entry.events.snapshotReplay(liveReplayMode);
+    // A fresh resume subscription has seen nothing from this epoch yet, and
+    // resume responses carry no replay arrays. Keep the cursor before any
+    // restore-time events so the client's first subscribe replays them.
+    const resumeCursor = options?.freshResume ? 0 : undefined;
     if (!snapshot) {
       return {
-        lastEventId: entry.events.lastEventId,
+        lastEventId: resumeCursor ?? entry.events.lastEventId,
         eventEpoch,
         ...replayStatus,
         ...(action === 'load' &&
@@ -8185,7 +8190,11 @@ export function createSessionControlPlane(
           : {}),
       };
     }
-    return { lastEventId: snapshot.lastEventId, eventEpoch, ...replayStatus };
+    return {
+      lastEventId: resumeCursor ?? snapshot.lastEventId,
+      eventEpoch,
+      ...replayStatus,
+    };
   };
 
   const restoredArtifactSnapshotFromState = (
@@ -10022,7 +10031,9 @@ export function createSessionControlPlane(
         ...(entry.backgroundTurn
           ? { backgroundTurn: entry.backgroundTurn }
           : {}),
-        ...replayFieldsFor(entry, action, liveReplayMode),
+        ...replayFieldsFor(entry, action, liveReplayMode, {
+          freshResume: action === 'resume',
+        }),
       };
       return attachPromptTerminalReconciliation(
         restored,
@@ -18831,7 +18842,9 @@ export function createSessionControlPlane(
           ),
         );
         const teardownResults = await Promise.allSettled([
-          ...channels.map((ci) => harness.terminate(ci)),
+          ...channels.map((ci) =>
+            harness.terminate(ci, shutdownReason === 'daemon_shutdown'),
+          ),
           ...entries.map((entry) => entry.attachments.close()),
           ...inFlightSessionAwaits,
           ...inFlightRestoreAwaits,

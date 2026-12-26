@@ -23,8 +23,9 @@ const OUTPUT_FILE_ENVELOPE_RE =
 const LEGACY_HEADER_PREFIX_RE =
   /^(?:id:|status file:|To check whether this process is still running,|To inspect:)/;
 
-// Match statusFileGuidance and runningShellGuidance in core/src/tools/shell.ts
-// exactly: older receipts are replayed alongside actual command output.
+// Match statusFileGuidance and runningShellGuidance in
+// core/src/tools/shell-background-guidance.ts exactly: older receipts are
+// replayed alongside actual command output.
 const GUIDANCE_PATTERNS = [
   /^The status file reports running\|completed\|failed\|cancelled\. Do NOT infer liveness from the output file: programs often block-buffer stdout, so an empty file is normal \(for live output, use `python -u` or `stdbuf -oL`\)\.$/,
   /^To inspect: (?:\/tasks or the interactive Background tasks dialog \(focus the footer Background tasks pill, then Enter\)|read the output file after completion or on request)\.$/,

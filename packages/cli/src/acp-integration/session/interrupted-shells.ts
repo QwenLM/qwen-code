@@ -343,11 +343,12 @@ export async function collectInterruptedShells(
         const owner = entry.ownerRecordUuid
           ? calls?.find((call) => call.uuid === entry.ownerRecordUuid)
           : calls?.at(-1);
-        // Cron records omit the turn id. Require the exact assistant
-        // record in that case, and keep legacy sidecars turn-bound.
+        // Cron records omit the turn id and a legacy launch context may have
+        // no prompt id. The exact assistant record UUID anchors those cases;
+        // legacy sidecars without a UUID stay turn-bound.
         anchored =
           owner !== undefined &&
-          (owner.promptId !== undefined
+          (owner.promptId !== undefined && entry.ownerPromptId !== undefined
             ? owner.promptId === entry.ownerPromptId
             : entry.ownerRecordUuid !== undefined);
       } else if (receiptCalls) {

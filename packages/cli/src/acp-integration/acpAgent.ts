@@ -1080,10 +1080,11 @@ async function waitForSessionDrain(
 async function beginSessionCloseAfterCurrentGate(
   session: Session,
   timeoutMs: number,
+  mode?: 'user' | 'gate',
 ): Promise<() => void> {
   const deadline = Date.now() + timeoutMs;
   while (true) {
-    const releaseGate = session.beginCloseIfAvailable();
+    const releaseGate = session.beginCloseIfAvailable(mode);
     if (releaseGate) return releaseGate;
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
@@ -5025,7 +5026,7 @@ class QwenAgent implements Agent {
     await session.recoverMessageDeletionContext();
     await session.assertCanStartTurn();
     const config = session.getConfig();
-    const releaseGate = session.beginClose();
+    const releaseGate = session.beginClose('gate');
     try {
       await waitForSessionDrain(
         session.waitForActiveTurnsToSettle(),
@@ -13986,6 +13987,7 @@ class QwenAgent implements Agent {
         const releaseGate = await beginSessionCloseAfterCurrentGate(
           session,
           SESSION_DRAIN_TIMEOUT_MS,
+          'gate',
         );
         const cwdEpoch = this.workflowAncestorTrustCwdEpochs.get(config) ?? 0;
         this.workflowAncestorTrustCwdEpochs.set(config, cwdEpoch + 1);

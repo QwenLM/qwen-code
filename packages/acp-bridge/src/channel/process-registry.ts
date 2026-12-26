@@ -51,7 +51,7 @@ export interface TrackedChildProcess {
   prepareShutdown?: () => Promise<unknown>;
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   readonly registryReleased: Promise<void>;
-  terminate(): Promise<void>;
+  terminate(daemonShutdown?: boolean): Promise<void>;
   killSync(): void;
 }
 

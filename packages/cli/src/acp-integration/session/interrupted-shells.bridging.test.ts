@@ -668,4 +668,69 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
+
+  it('anchors a delegated shell without a saved prompt id by its record UUID', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId: 'general-purpose-call_agent',
+      ownerCallId: 'call_agent',
+      ownerRecordUuid: 'record-active-branch',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: 'turn-2',
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'record-active-branch',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShellsForTest();
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('still rejects a legacy sidecar without a record UUID when prompts are missing', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId: 'general-purpose-call_agent',
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: 'turn-2',
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'record-active-branch',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'agent',
+                args: {},
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShellsForTest();
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
 });

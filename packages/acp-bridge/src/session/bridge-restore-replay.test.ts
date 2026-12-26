@@ -605,6 +605,69 @@ describe('createAcpSessionBridge — session restore replay', () => {
     await bridge.shutdown();
   });
 
+  it('replays restore-time updates after a fresh resume', async () => {
+    let capturedConn: AgentSideConnection | undefined;
+    const factory: ChannelFactory = async () => {
+      const { clientStream, agentStream } = createInMemoryChannel();
+      const fakeAgent = new FakeAgent({
+        resumeSessionImpl: async (p) => {
+          await capturedConn!.sessionUpdate({
+            sessionId: p.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'resume-time notice' },
+            },
+          });
+          return { modes: null };
+        },
+      });
+      capturedConn = new AgentSideConnection(() => fakeAgent, agentStream);
+      return {
+        stream: clientStream,
+        exited: new Promise<
+          | { exitCode: number | null; signalCode: NodeJS.Signals | null }
+          | undefined
+        >(() => {}),
+        kill: async () => {},
+        killSync: () => {},
+      };
+    };
+    const bridge = makeBridge({ channelFactory: factory });
+
+    const resumed = await bridge.resumeSession({
+      sessionId: 'resumed-with-live-update',
+      workspaceCwd: WS_A,
+    });
+    expect(resumed.lastEventId).toBe(0);
+
+    const iterator = bridge
+      .subscribeEvents(resumed.sessionId, { lastEventId: resumed.lastEventId })
+      [Symbol.asyncIterator]();
+    let timer: NodeJS.Timeout | undefined;
+    const next = await Promise.race([
+      iterator.next(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('timed out waiting for resumed event')),
+          500,
+        );
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+
+    expect(next.value.type).toBe('session_update');
+    expect(next.value.data).toMatchObject({
+      sessionId: 'resumed-with-live-update',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { text: 'resume-time notice' },
+      },
+    });
+
+    await iterator.return?.();
+    await bridge.shutdown();
+  });
+
   it('attaches to an already live session and returns the cached restore state', async () => {
     const handles: ChannelHandle[] = [];
     const factory: ChannelFactory = async () => {

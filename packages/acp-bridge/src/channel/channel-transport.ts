@@ -37,9 +37,14 @@ export async function terminateChannel(
   channel: AcpChannel,
   timeoutMs: number,
   context: string,
+  daemonShutdown = false,
 ): Promise<void> {
   try {
-    await withTimeout(channel.kill(), timeoutMs, `${context} teardown`);
+    await withTimeout(
+      daemonShutdown ? channel.kill(true) : channel.kill(),
+      timeoutMs,
+      `${context} teardown`,
+    );
   } catch (error) {
     try {
       channel.killSync();

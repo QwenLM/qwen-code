@@ -765,6 +765,41 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.hasRunningEntries()).toBe(false);
     });
 
+    it('records an interruption reason when requested', () => {
+      const ac = addWithController('a');
+
+      reg.requestCancel('a', 'session_dispose');
+
+      const e = reg.get('a')!;
+      expect(ac.signal.aborted).toBe(true);
+      expect(e.status).toBe('running');
+      expect(e.interruptedBy).toBe('session_dispose');
+
+      reg.cancel('a', 2000);
+      expect(reg.get('a')!.interruptedBy).toBe('session_dispose');
+    });
+
+    it('suppresses the generic cancellation notification when an interruption reason is recorded', () => {
+      const callback = vi.fn();
+      reg.setNotificationCallback(callback);
+      addWithController('a');
+
+      reg.requestCancel('a', 'session_dispose');
+      reg.cancel('a', 2000);
+
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('does not overwrite an earlier abort with an interruption reason', () => {
+      const ac = addWithController('a');
+
+      reg.requestCancel('a');
+      reg.requestCancel('a', 'session_dispose');
+
+      expect(ac.signal.aborted).toBe(true);
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
+    });
+
     it('is a no-op on a terminal entry', () => {
       const ac = addWithController('a');
       reg.complete('a', 0, 1500);

@@ -787,11 +787,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         }
       }
     },
-    terminate(channel: HarnessChannel) {
+    terminate(channel: HarnessChannel, daemonShutdown = false) {
       return terminateChannel(
         channel.channel,
         initTimeoutMs,
         'bridge shutdown',
+        daemonShutdown,
       );
     },
   };

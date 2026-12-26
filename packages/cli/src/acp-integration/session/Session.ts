@@ -5,6 +5,13 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { notificationForModel } from './session-notification-delay.js';
+import {
+  type MovedShellMoveState,
+  movedShellInterruptionReason,
+  requestMovedShellCancel,
+  stopMovedShell,
+} from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
@@ -698,7 +705,7 @@ interface MovableShell {
   /** Resolves when the shell's tool call settles. */
   settled: Promise<void>;
   settle(): void;
-  move?: { shellId?: string; stopRequested?: true };
+  move?: MovedShellMoveState;
 }
 /** The failure a Goal turn stopped by loop protection pauses with. */
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
@@ -1500,19 +1507,6 @@ export interface BackgroundNotificationQueueItem {
   };
 }
 
-function notificationForModel(
-  item: QueuedBackgroundNotification,
-  text = item.modelText,
-): string {
-  if (item.enqueuedAt === undefined) return text;
-  const delay = Date.now() - item.enqueuedAt;
-  if (delay < 60_000) return text;
-  return text.replace(
-    /<\/task-notification>\s*$/,
-    `<delivery-delay-ms>${delay}</delivery-delay-ms>\n<delivery-note>This result was queued. Check whether it is still relevant before acting.</delivery-note>\n$&`,
-  );
-}
-
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
@@ -2263,6 +2257,7 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
+  private closeMarksMovedShells = false;
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -3520,7 +3515,10 @@ export class Session implements SessionContext {
           onRegistered: (shellId) => {
             move.shellId = shellId;
             if (move.stopRequested) {
-              this.config.getBackgroundShellRegistry().requestCancel(shellId);
+              requestMovedShellCancel(
+                this.config.getBackgroundShellRegistry(),
+                move,
+              );
             }
           },
         } satisfies ShellAbortReason);
@@ -3546,10 +3544,11 @@ export class Session implements SessionContext {
   #stopMovedShell(shell: MovableShell | undefined): void {
     const move = shell?.move;
     if (!move || move.stopRequested) return;
-    move.stopRequested = true;
-    if (move.shellId) {
-      this.config.getBackgroundShellRegistry().requestCancel(move.shellId);
-    }
+    stopMovedShell(
+      move,
+      movedShellInterruptionReason(this.closing, this.closeMarksMovedShells),
+      this.config.getBackgroundShellRegistry(),
+    );
   }
 
   clearActiveTodoPlanRevision(): void {
@@ -4673,7 +4672,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user'): () => void {
+  beginClose(cancelReason?: 'user' | 'gate'): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4681,6 +4680,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.closeMarksMovedShells = cancelReason !== 'gate';
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4705,6 +4705,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
+      this.closeMarksMovedShells = false;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4712,11 +4713,11 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(): (() => void) | null {
+  beginCloseIfAvailable(mode?: 'user' | 'gate'): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose();
+    return this.closing ? null : this.beginClose(mode);
   }
 
   waitForCloseGateToRelease(): Promise<void> {

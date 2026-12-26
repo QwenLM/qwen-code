@@ -43,12 +43,47 @@ function canonicalCallName(functionCall: {
     : undefined;
 }
 
+function preservesTurnPromptId(record: ChatRecord): boolean {
+  if (
+    record.subtype === 'mid_turn_user_message' ||
+    record.subtype === 'agent_mention' ||
+    record.subtype === 'agent_message' ||
+    record.subtype === 'realtime_message'
+  ) {
+    return true;
+  }
+  return (
+    record.subtype === 'notification' &&
+    record.deliveredTurn !== true &&
+    record.teammateTurn !== true
+  );
+}
+
 function findDelegatingRecordUuid(
   records: readonly ChatRecord[],
   callId: string,
+  ownerPromptId?: string,
 ): string | undefined {
-  for (let index = records.length - 1; index >= 0; index--) {
-    const record = records[index]!;
+  let activePromptId: string | undefined;
+  let fallback: string | undefined;
+  for (const record of records) {
+    if (record.type === 'user') {
+      if (typeof record.promptId === 'string') {
+        activePromptId = record.promptId;
+      } else if (!preservesTurnPromptId(record)) {
+        activePromptId = undefined;
+      }
+    }
+    const deliveryPayload = record.systemPayload as
+      | { deliveredTurn?: unknown }
+      | undefined;
+    if (
+      record.type === 'system' &&
+      record.subtype === 'background_notification_delivery' &&
+      deliveryPayload?.deliveredTurn === true
+    ) {
+      activePromptId = undefined;
+    }
     if (record.type !== 'assistant' || typeof record.uuid !== 'string') {
       continue;
     }
@@ -58,9 +93,13 @@ function findDelegatingRecordUuid(
       const name = canonicalCallName(functionCall);
       return name === ToolNames.AGENT || name === ToolNames.WORKFLOW;
     });
-    if (delegates) return record.uuid;
+    if (!delegates) continue;
+    const promptId =
+      record.promptId ?? record.backgroundTurn?.turnId ?? activePromptId;
+    fallback = record.uuid;
+    if (ownerPromptId && promptId === ownerPromptId) return record.uuid;
   }
-  return undefined;
+  return fallback;
 }
 
 function resolveRootAgentCallId(
@@ -100,28 +139,49 @@ export async function shellOwnerIdentity(
 ): Promise<ShellOwnerIdentity> {
   const ownerAgentId = getCurrentAgentId();
   if (!ownerAgentId) return {};
-  const sessionId = config.getSessionId();
-  const ownerPromptId = getAgentLaunchPromptId(sessionId);
-  const projectDir =
-    typeof config.storage.getProjectDir === 'function'
-      ? config.storage.getProjectDir()
-      : undefined;
-  const ownerCallId =
-    ownerPromptId && projectDir
-      ? resolveRootAgentCallId(projectDir, sessionId, ownerAgentId)
-      : undefined;
+  let ownerPromptId: string | undefined;
+  let ownerCallId: string | undefined;
   let ownerRecordUuid: string | undefined;
-  if (ownerCallId) {
+  try {
+    const sessionId = config.getSessionId();
     try {
-      const records = await config
-        .getChatRecordingService?.()
-        ?.readActiveTranscriptChain?.();
-      if (records) {
-        ownerRecordUuid = findDelegatingRecordUuid(records, ownerCallId);
+      ownerPromptId = getAgentLaunchPromptId(sessionId);
+    } catch (error) {
+      debugLogger.debug('Could not resolve owner prompt id', error);
+    }
+    try {
+      const projectDir =
+        typeof config.storage.getProjectDir === 'function'
+          ? config.storage.getProjectDir()
+          : undefined;
+      if (projectDir) {
+        ownerCallId = resolveRootAgentCallId(
+          projectDir,
+          sessionId,
+          ownerAgentId,
+        );
       }
     } catch (error) {
-      debugLogger.debug('Could not resolve owner record uuid', error);
+      debugLogger.debug('Could not resolve owner call id', error);
     }
+    if (ownerCallId) {
+      try {
+        const records = await config
+          .getChatRecordingService?.()
+          ?.readActiveTranscriptChain?.();
+        if (records) {
+          ownerRecordUuid = findDelegatingRecordUuid(
+            records,
+            ownerCallId,
+            ownerPromptId,
+          );
+        }
+      } catch (error) {
+        debugLogger.debug('Could not resolve owner record uuid', error);
+      }
+    }
+  } catch (error) {
+    debugLogger.debug('Could not resolve shell owner identity', error);
   }
   return {
     ownerAgentId,
