@@ -7,6 +7,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -289,55 +290,73 @@ async function hasActiveTrackedFilter(
       .filter(Boolean);
     if (files.length === 0) return false;
     const input = `${files.join('\0')}\0`;
-    const check = (cwd: string) =>
-      new Promise<boolean>((resolve, reject) => {
-        const child = spawn(
+    const check = async (cwd: string): Promise<boolean> => {
+      const tempDir = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-move-attrs-'),
+      );
+      try {
+        const indexEnv = {
+          ...env,
+          GIT_INDEX_FILE: path.join(tempDir, 'index'),
+        };
+        await execFileAsync(
           'git',
-          [
-            ...GIT_NO_EXEC_CONFIG,
-            'check-attr',
-            '-z',
-            '--stdin',
-            '--source',
-            headCommit,
-            'filter',
-          ],
-          { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
+          [...GIT_NO_EXEC_CONFIG, 'read-tree', headCommit],
+          { cwd, env: indexEnv, encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER },
         );
-        let stdout = '';
-        let stderr = '';
-        child.stdout.on('data', (chunk) => {
-          stdout += chunk.toString('utf8');
-        });
-        child.stderr.on('data', (chunk) => {
-          stderr += chunk.toString('utf8');
-        });
-        child.on('error', reject);
-        child.on('close', (code) => {
-          if (code !== 0) {
-            reject(new Error(stderr || `git check-attr exited ${code}`));
-            return;
-          }
-          const fields = stdout.split('\0');
-          for (let i = 0; i + 2 < fields.length; i += 3) {
-            const attr = fields[i + 1];
-            const value = fields[i + 2];
-            if (
-              attr === 'filter' &&
-              value !== undefined &&
-              value !== 'unspecified' &&
-              value !== 'unset' &&
-              names.has(value)
-            ) {
-              resolve(true);
+        const stdout = await new Promise<string>((resolve, reject) => {
+          const child = spawn(
+            'git',
+            [
+              ...GIT_NO_EXEC_CONFIG,
+              'check-attr',
+              '-z',
+              '--cached',
+              '--stdin',
+              'filter',
+            ],
+            { cwd, env: indexEnv, stdio: ['pipe', 'pipe', 'pipe'] },
+          );
+          let output = '';
+          let stderr = '';
+          child.stdout.on('data', (chunk) => {
+            output += chunk.toString('utf8');
+          });
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk.toString('utf8');
+          });
+          child.on('error', reject);
+          child.on('close', (code) => {
+            if (code !== 0) {
+              reject(new Error(stderr || `git check-attr exited ${code}`));
               return;
             }
-          }
-          resolve(false);
+            resolve(output);
+          });
+          child.stdin.on('error', () => undefined);
+          child.stdin.end(input);
         });
-        child.stdin.on('error', () => undefined);
-        child.stdin.end(input);
-      });
+        const fields = stdout.split('\0');
+        for (let i = 0; i + 2 < fields.length; i += 3) {
+          const attr = fields[i + 1];
+          const value = fields[i + 2];
+          if (
+            attr === 'filter' &&
+            value !== undefined &&
+            value !== 'unspecified' &&
+            value !== 'unset' &&
+            names.has(value)
+          ) {
+            return true;
+          }
+        }
+        return false;
+      } finally {
+        await fs.promises
+          .rm(tempDir, { recursive: true, force: true })
+          .catch(() => undefined);
+      }
+    };
     if (await check(sourceWorktreeReal)) return true;
     return checkTargetAttributes ? check(targetRepoTopLevel) : false;
   } catch {
