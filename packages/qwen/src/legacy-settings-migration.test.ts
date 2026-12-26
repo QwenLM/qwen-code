@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   adaptLegacySettingsText,
@@ -70,9 +71,7 @@ describe('applyLegacySettingsMigration', () => {
       fastModel: 'qwen-turbo',
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      true,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(true);
 
     expect(settings['providers']).toEqual({
       openai: {
@@ -118,9 +117,7 @@ describe('applyLegacySettingsMigration', () => {
     // Legacy keys remain intact
     expect(settings['modelProviders']).toBeDefined();
     // Second run is strictly idempotent
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      false,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(false);
   });
 
   it('skips routing when model does not match any declared provider model (even with a single provider)', () => {
@@ -137,9 +134,7 @@ describe('applyLegacySettingsMigration', () => {
       compactionModel: 'another-external-model',
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      false,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(false);
     expect(
       (settings['providers'] as Record<string, Record<string, unknown>>)['a']?.[
         'routing'
@@ -157,9 +152,7 @@ describe('applyLegacySettingsMigration', () => {
         },
       },
     };
-    expect(
-      applyLegacySettingsMigration(withoutModel, { mode: 'persist' }),
-    ).toBe(false);
+    expect(applyLegacySettingsMigration(withoutModel, { env: {} })).toBe(false);
     expect(withoutModel['providers']).toBeUndefined();
 
     const withModel: Record<string, unknown> = {
@@ -172,9 +165,7 @@ describe('applyLegacySettingsMigration', () => {
         },
       },
     };
-    expect(applyLegacySettingsMigration(withModel, { mode: 'persist' })).toBe(
-      true,
-    );
+    expect(applyLegacySettingsMigration(withModel, { env: {} })).toBe(true);
     expect(withModel['providers']).toEqual({
       openai: {
         protocol: 'openai',
@@ -210,9 +201,7 @@ describe('applyLegacySettingsMigration', () => {
       },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      true,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(true);
 
     expect(
       (settings['general'] as Record<string, unknown>)['defaultPermissionMode'],
@@ -260,9 +249,7 @@ describe('applyLegacySettingsMigration', () => {
       },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      true,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(true);
     expect(settings['security']).toEqual({ crossSessionInbound: 'refuse' });
   });
 
@@ -282,7 +269,6 @@ describe('applyLegacySettingsMigration', () => {
 
     expect(
       applyLegacySettingsMigration(projectSettings, {
-        mode: 'memory',
         scope: 'project',
       }),
     ).toBe(true);
@@ -316,9 +302,7 @@ describe('applyLegacySettingsMigration', () => {
       ui: { language: 'zh-CN' },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      false,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(false);
     expect(
       (settings['general'] as Record<string, unknown>)['defaultPermissionMode'],
     ).toBe('plan');
@@ -329,8 +313,8 @@ describe('applyLegacySettingsMigration', () => {
     );
   });
 
-  it('sanitizes hard-conflict fields and resolves env apiKeys only in memory mode', () => {
-    const persistCopy: Record<string, unknown> = {
+  it('sanitizes hard-conflict fields and resolves env apiKeys', () => {
+    const memoryCopy: Record<string, unknown> = {
       modelProviders: {
         openai: [
           {
@@ -344,24 +328,7 @@ describe('applyLegacySettingsMigration', () => {
       output: { format: 'stream-json' },
     };
     expect(
-      applyLegacySettingsMigration(persistCopy, {
-        mode: 'persist',
-        env: { TEST_DASHSCOPE_KEY: 'sk-secret-value' },
-      }),
-    ).toBe(true);
-    // Persist keeps env placeholder on disk (never writes plaintext secrets)
-    expect(
-      (persistCopy['providers'] as Record<string, Record<string, unknown>>)[
-        'openai'
-      ]?.['apiKey'],
-    ).toBe('${TEST_DASHSCOPE_KEY}');
-    expect(persistCopy['skills']).toEqual({ enabled: ['my-skill'] });
-    expect(persistCopy['output']).toEqual({ format: 'stream-json' });
-
-    const memoryCopy = structuredClone(persistCopy);
-    expect(
       applyLegacySettingsMigration(memoryCopy, {
-        mode: 'memory',
         env: { TEST_DASHSCOPE_KEY: 'sk-secret-value' },
       }),
     ).toBe(true);
@@ -386,9 +353,7 @@ describe('applyLegacySettingsMigration', () => {
       },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
-      true,
-    );
+    expect(applyLegacySettingsMigration(settings, { env: {} })).toBe(true);
     expect(settings['language']).toBeUndefined();
     expect(settings['statusLine']).toBeUndefined();
     expect(
@@ -414,9 +379,7 @@ describe('applyLegacySettingsMigration', () => {
       compactionModel: 'constructor:gpt-4o',
       agents: { builtin: { exploreModel: 'toString:gpt-4o' } },
     };
-    expect(applyLegacySettingsMigration(protoCase, { mode: 'persist' })).toBe(
-      true,
-    );
+    expect(applyLegacySettingsMigration(protoCase, { env: {} })).toBe(true);
     expect(
       (protoCase['providers'] as Record<string, Record<string, unknown>>)[
         'openai'
@@ -425,7 +388,7 @@ describe('applyLegacySettingsMigration', () => {
     expect(
       (protoCase['agents'] as Record<string, unknown>)['overrides'],
     ).toEqual({
-      Explore: { modelConfig: { model: 'gpt-4o' } },
+      Explore: { modelConfig: { model: 'toString:gpt-4o' } },
     });
 
     // 2. Local scope skips security-widening migrations just like project scope
@@ -436,7 +399,6 @@ describe('applyLegacySettingsMigration', () => {
     };
     expect(
       applyLegacySettingsMigration(localCase, {
-        mode: 'memory',
         scope: 'local',
       }),
     ).toBe(false);
@@ -462,14 +424,77 @@ describe('applyLegacySettingsMigration', () => {
       },
       providerProtocol: { deepseek: 'openai' },
     };
-    expect(
-      applyLegacySettingsMigration(envCase, { mode: 'memory', env: {} }),
-    ).toBe(true);
+    expect(applyLegacySettingsMigration(envCase, { env: {} })).toBe(true);
     expect(
       (envCase['providers'] as Record<string, Record<string, unknown>>)[
         'deepseek'
       ]?.['apiKey'],
     ).toBe('sk-from-settings-env');
+  });
+});
+
+describe('0.28 routing of modelProviders', () => {
+  const providersOf = (settings: Record<string, unknown>) => {
+    applyLegacySettingsMigration(settings, { env: {} });
+    return settings['providers'] as Record<string, Record<string, unknown>>;
+  };
+
+  it('lets wireApi choose either OpenAI protocol', () => {
+    expect(
+      providersOf({
+        providerProtocol: { gw: 'openai-responses' },
+        modelProviders: {
+          gw: [
+            { id: 'm', baseUrl: 'https://gw/v1', wireApi: 'chat-completions' },
+          ],
+        },
+      })['gw'],
+    ).toMatchObject({ protocol: 'openai' });
+  });
+
+  it('fills entries from security.auth only for a compatible auth type', () => {
+    const settings = (selectedType: string) => ({
+      providerProtocol: { gw: 'openai' },
+      modelProviders: { gw: [{ id: 'm' }], openai: [{ id: 'n' }] },
+      security: {
+        auth: { selectedType, baseUrl: 'https://gw/v1', apiKey: 'sk-gw' },
+      },
+    });
+    const used = { baseUrl: 'https://gw/v1', apiKey: 'sk-gw' };
+    expect(providersOf(settings('openai'))).toMatchObject({
+      gw: used,
+      openai: used,
+    });
+    const ignored = {
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: '${OPENAI_API_KEY}',
+    };
+    expect(providersOf(settings('anthropic'))).toMatchObject({
+      gw: ignored,
+      openai: ignored,
+    });
+  });
+});
+
+describe('0.28 Explore model selectors', () => {
+  it.each([
+    ['gpt-4o:online', 'gpt-4o:online'],
+    ['openai:gpt-4o:online', 'openai/gpt-4o:online'],
+    ['openai:gpt-4o:online\0https://a.example/v1', 'openai/gpt-4o:online'],
+    ['qwen-subscription:qwen3.8-max', 'qwen-subscription/qwen3.8-max'],
+    ['inherit', 'inherit'],
+    ['fast', undefined],
+  ])('reads %j', (exploreModel, model) => {
+    const settings: Record<string, unknown> = {
+      providers: {
+        openai: { protocol: 'openai', models: [{ model: 'gpt-4o:online' }] },
+      },
+      agents: { builtin: { exploreModel } },
+    };
+    applyLegacySettingsMigration(settings, { env: {} });
+    expect(
+      (settings['agents'] as Record<string, unknown>)['overrides'],
+    ).toEqual(model && { Explore: { modelConfig: { model } } });
   });
 });
 
@@ -485,7 +510,6 @@ describe('provider apiKey env expansion', () => {
   it('expands user settings in memory', () => {
     const user = settings();
     applyLegacySettingsMigration(user, {
-      mode: 'memory',
       scope: 'user',
       env: { SECRET: 'sk-user' },
     });
@@ -497,7 +521,6 @@ describe('provider apiKey env expansion', () => {
     (scope) => {
       const target = settings();
       applyLegacySettingsMigration(target, {
-        mode: 'memory',
         scope,
         env: { SECRET: 'sk-user' },
       });
@@ -517,7 +540,6 @@ describe('OPENAI_* environment auth', () => {
     options: Partial<Parameters<typeof applyLegacySettingsMigration>[1]> = {},
   ): Record<string, unknown> => {
     applyLegacySettingsMigration(target, {
-      mode: 'memory',
       scope: 'user',
       envAuth: true,
       env,
@@ -543,7 +565,9 @@ describe('OPENAI_* environment auth', () => {
 
   it('prefers settings model.name over OPENAI_MODEL, and OPENAI_MODEL over QWEN_MODEL', () => {
     const fromSettings = migrate({ model: { name: 'settings-model' } });
-    expect(fromSettings['model']).toEqual({ name: 'settings-model' });
+    expect(fromSettings['model']).toEqual({
+      name: 'openai/settings-model',
+    });
     expect(fromSettings['providers']).toMatchObject({
       openai: { model: 'settings-model' },
     });
@@ -583,6 +607,23 @@ describe('OPENAI_* environment auth', () => {
     }
   });
 
+  it('names the models of a project file without giving it the provider', () => {
+    expect(
+      migrate({ model: { name: 'env-model' } }, { scope: 'project', user: {} }),
+    ).toEqual({ model: { name: 'openai/env-model' } });
+  });
+
+  it('finds the preferences 0.28 saved for the endpoint', () => {
+    const hash = createHash('sha256').update(env.OPENAI_BASE_URL).digest('hex');
+    const target = migrate({
+      model: { preferences: { [`openai/env-model#${hash}`]: { a: 1 } } },
+    });
+    expect(target['model']).toEqual({
+      name: 'openai/env-model',
+      preferences: { 'openai/env-model': { a: 1 } },
+    });
+  });
+
   it.each(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL'])(
     'needs %s, as 0.28 did',
     (name) => {
@@ -597,7 +638,7 @@ describe('OPENAI_* environment auth', () => {
 
   it('applies only to user settings in memory when asked', () => {
     expect(migrate({}, { envAuth: false })).toEqual({});
-    expect(migrate({}, { mode: 'persist' })).toEqual({});
+    expect(migrate({}, { env: {} })).toEqual({});
     expect(migrate({}, { scope: 'project' })).toEqual({});
   });
 });

@@ -12,7 +12,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonStatusReport } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
-import { offlineDaemon } from '../../daemon/availability.test-fixtures.js';
+import type {
+  DaemonAvailability,
+  DaemonAvailabilityState,
+} from '../../daemon/availability.js';
 import { StandaloneContext } from '../../config/standalone';
 import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 
@@ -84,9 +87,23 @@ let fullState: HookState;
 const statusOptions: Array<{ detail?: string; workspaceId?: string }> = [];
 
 const reload = vi.fn(async () => undefined);
-const workspaceState = {
+const workspaceState: {
+  baseUrl: string;
+  status: 'connected' | 'disconnected';
+  capabilities?: {
+    workspaces: Array<{
+      id: string;
+      cwd: string;
+      displayName: string;
+      primary: boolean;
+      trusted: boolean;
+      workspaceGeneration: string;
+      generatedUiAvailable?: boolean;
+    }>;
+  };
+} = {
   baseUrl: 'http://localhost:4170',
-  status: 'connected' as const,
+  status: 'connected',
 };
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -123,17 +140,53 @@ vi.mock('../OAuthSessionCard', () => ({
   OAuthSessionCard: () => null,
 }));
 
+vi.mock('./UsageDashboardTab', () => ({
+  USAGE_DASHBOARD_HEATMAP_DAYS: 168,
+  UsageDashboardTab: ({
+    analysisHost,
+  }: {
+    analysisHost?: { workspace: { id: string } };
+  }) => (
+    <div data-testid="usage-host">{analysisHost?.workspace.id ?? 'none'}</div>
+  ),
+}));
+
 const { DaemonStatusDialog } = await import('./DaemonStatusDialog');
 
 let container: HTMLDivElement;
 let root: Root;
+let availabilityState: DaemonAvailabilityState = 'available';
+const availabilityListeners = new Set<() => void>();
+const testAvailability = {
+  getSnapshot: () => availabilityState,
+  getReason: () =>
+    availabilityState === 'available'
+      ? undefined
+      : availabilityState === 'auth-required'
+        ? 'auth-required'
+        : 'unreachable',
+  subscribe: (listener: () => void) => {
+    availabilityListeners.add(listener);
+    return () => availabilityListeners.delete(listener);
+  },
+  assertAvailable: () => {},
+  getGeneration: () => 1,
+  reportFailure: () => {},
+} as unknown as DaemonAvailability;
+
+function setAvailability(state: DaemonAvailabilityState) {
+  availabilityState = state;
+  act(() => {
+    for (const listener of [...availabilityListeners]) listener();
+  });
+}
 
 function element() {
   return (
-    <DaemonAvailabilityContext.Provider value={offlineDaemon().availability}>
+    <DaemonAvailabilityContext.Provider value={testAvailability}>
       <StandaloneContext.Provider value>
         <I18nProvider language="en">
-          <DaemonStatusDialog />
+          <DaemonStatusDialog usageWorkspaceCwd="/work/secondary" />
         </I18nProvider>
       </StandaloneContext.Provider>
     </DaemonAvailabilityContext.Provider>
@@ -174,9 +227,18 @@ function latestFullWorkspaceId(): string | undefined {
 }
 
 beforeEach(() => {
+  availabilityState = 'available';
   summaryState = { report: summaryReport, loading: false, error: undefined };
   fullState = { report: fullReport(), loading: false, error: undefined };
   statusOptions.length = 0;
+  workspaceState.baseUrl = 'http://localhost:4170';
+  workspaceState.status = 'connected';
+  workspaceState.capabilities = {
+    workspaces: workspaces.map((workspace) => ({
+      ...workspace,
+      workspaceGeneration: `gen-${workspace.id}`,
+    })),
+  };
 });
 
 afterEach(() => {
@@ -185,6 +247,65 @@ afterEach(() => {
 });
 
 describe('DaemonStatusDialog workspace diagnostics selection', () => {
+  it('clears the usage host when authority is lost', () => {
+    mount();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('#daemon-tab-usage')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('ws-sec');
+
+    setAvailability('auth-required');
+    rerender();
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('none');
+
+    setAvailability('available');
+    rerender();
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('ws-sec');
+  });
+
+  it('hides custom usage analysis when the workspace declares it unavailable', () => {
+    workspaceState.capabilities!.workspaces[1]!.generatedUiAvailable = false;
+    mount();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('#daemon-tab-usage')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('none');
+  });
+
+  it('retains the usage analysis host across a transient connection drop', () => {
+    mount();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('#daemon-tab-usage')!.click();
+    });
+    const host = () =>
+      container.querySelector('[data-testid="usage-host"]')?.textContent;
+    expect(host()).toBe('ws-sec');
+
+    workspaceState.status = 'disconnected';
+    rerender();
+    expect(host()).toBe('ws-sec');
+
+    workspaceState.baseUrl = 'http://other.example:4170';
+    rerender();
+    expect(host()).toBe('none');
+
+    workspaceState.baseUrl = 'http://localhost:4170';
+    rerender();
+    expect(host()).toBe('none');
+
+    workspaceState.status = 'connected';
+    rerender();
+    expect(host()).toBe('ws-sec');
+  });
+
   it('ignores a retained workspace target and full export while switching back to primary', async () => {
     summaryState = { report: summaryReport, loading: false, error: undefined };
     fullState = {

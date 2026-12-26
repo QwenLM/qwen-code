@@ -116,10 +116,12 @@ export function EventInboxPrActions({
   narrow,
   prOwner,
   onPrChange,
+  onHandled,
 }: InboxPrProps & {
   card: SessionCard;
   item: EventInboxItem;
   narrow: boolean;
+  onHandled?: (item: EventInboxItem, meta?: { headSha?: string }) => void;
 }) {
   const { t } = useI18n();
   const { connection, actions, promptStatus } = useSession();
@@ -294,13 +296,17 @@ export function EventInboxPrActions({
   const playbookPrompt = canFixAttention
     ? buildInboxPrPlaybookPrompt(playbookId, { prUrl: pr.url, signalLabel }, t)
     : undefined;
+  const sendPrompt = (text: string) =>
+    actions.sendPrompt(text, {
+      onAdmitted: () => onHandled?.(item, { headSha }),
+    });
   const send = async () => {
     if (!prompt || sending.current || !fresh()) return;
     sending.current = true;
     setPending(true);
     setError(undefined);
     try {
-      await actions.sendPrompt(prompt);
+      await sendPrompt(prompt);
     } catch (e) {
       setError(
         t('eventInbox.side.actionFailed', {
@@ -324,7 +330,7 @@ export function EventInboxPrActions({
         modelServiceId: selectedModel || undefined,
         currentModelId: connection.currentModel,
         setSessionModel,
-        sendPrompt: (text) => actions.sendPrompt(text),
+        sendPrompt,
       });
       if (!result.ok && activeTargetRef.current === expectedKey) {
         setError(t('eventInbox.side.actionFailed', { error: result.error }));

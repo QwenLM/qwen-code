@@ -19,6 +19,7 @@ import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/mana
 import { sessionCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-command-operations.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { HarnessCommandWaitRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-checkpoint.js';
+import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { ManagedSessionAppendUnsettledError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
   HostedToolRecoveryRequiredError,
@@ -698,6 +699,100 @@ it('propagates an unsettled command append instead of answering the tool call', 
     run.mockRestore();
   }
 });
+
+it.each(['bob', '*'] as const)(
+  'propagates an unsettled member send_message (%s) append instead of answering the tool call',
+  async (to) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'sync with teammates',
+    );
+    const turn = createTurn();
+    const recordsBefore = (await session.sink.project()).length;
+    const unsettled = new ManagedSessionAppendUnsettledError(
+      new Error('ack lost'),
+    );
+    const realRun = commands.runCommand.bind(commands);
+    const run = vi
+      .spyOn(commands, 'runCommand')
+      .mockImplementationOnce(async (params) => {
+        await realRun(params);
+        throw unsettled;
+      });
+    try {
+      const running = execute(turn, [
+        call(
+          { to, message: 'sync at noon' },
+          'call-unsettled-msg',
+          'send_message',
+        ),
+      ]);
+      const failure = await running.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+      expect((failure as Error).cause).toBe(unsettled);
+      const record = commands.command(commandIdOf('call-unsettled-msg'));
+      expect(record?.kind).toBe('member_message');
+      expect(
+        (await session.sink.project())
+          .slice(recordsBefore)
+          .map((entry) => entry.type),
+      ).toEqual(['assistant']);
+      const checkpoint = await runnableCheckpoint();
+      expect(checkpoint.continuation.phase).toBe('await_command');
+    } finally {
+      run.mockRestore();
+    }
+  },
+);
+
+it.each(['bob', '*'] as const)(
+  'propagates a conflict on member send_message (%s) instead of answering the tool call',
+  async (to) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'sync with teammates',
+    );
+    const turn = createTurn();
+    const recordsBefore = (await session.sink.project()).length;
+    const conflict = new ManagedSessionConflictError('writer lease conflict');
+    const realRun = commands.runCommand.bind(commands);
+    const run = vi
+      .spyOn(commands, 'runCommand')
+      .mockImplementationOnce(async (params) => {
+        await realRun(params);
+        throw conflict;
+      });
+    try {
+      const running = execute(turn, [
+        call(
+          { to, message: 'sync at noon' },
+          'call-conflict-msg',
+          'send_message',
+        ),
+      ]);
+      const failure = await running.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+      expect((failure as Error).cause).toBe(conflict);
+      const record = commands.command(commandIdOf('call-conflict-msg'));
+      expect(record?.kind).toBe('member_message');
+      expect(
+        (await session.sink.project())
+          .slice(recordsBefore)
+          .map((entry) => entry.type),
+      ).toEqual(['assistant']);
+      const checkpoint = await runnableCheckpoint();
+      expect(checkpoint.continuation.phase).toBe('await_command');
+    } finally {
+      run.mockRestore();
+    }
+  },
+);
 
 it('answers a never-handed command as not sent when the wait bound ends', async () => {
   await seedFirstInput(
