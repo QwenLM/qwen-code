@@ -11,6 +11,7 @@ import {
   runWithCodeModeFields,
   runWithToolCallSource,
 } from '../code-mode/tool-call-runtime.js';
+import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import {
   cleanupTmpDir,
@@ -75,21 +76,18 @@ describe('Code Mode text pages', () => {
   it('retries an incomplete line from a byte-limited reader', async () => {
     root = await createTmpDir({ 'data.txt': 'first\npartial' });
     const config = makeFakeConfig({ targetDir: root, cwd: root });
+    // A custom service may impose a lower transport cap than the caller.
+    // Use the real byte-limited reader for both the partial line and its retry.
+    const fs = config.getFileSystemService();
+    const read = fs.readTextFile.bind(fs);
     const readTextFile = vi
-      .spyOn(config.getFileSystemService(), 'readTextFile')
-      .mockResolvedValueOnce({
-        content: 'first\npar',
-        _meta: { originalLineCount: 2, truncatedByBytes: true },
-      })
-      .mockResolvedValueOnce({
-        content: 'partial',
-        _meta: { originalLineCount: 2 },
-      });
+      .spyOn(fs, 'readTextFile')
+      .mockImplementation((request) => read({ ...request, maxOutputBytes: 9 }));
     const page = (offset: number) =>
       runWithCodeModeFields(() =>
         processSingleFileContent(join(root, 'data.txt'), config, {
           offset,
-          codeModeTextBudget: 1000,
+          codeModeTextBudget: CODE_MODE_MAX_OUTPUT_CHARS - 512,
         }),
       );
     const first = await page(0);
@@ -118,7 +116,7 @@ describe('Code Mode text pages', () => {
     {
       name: 'character limit within a byte-capped read',
       source: JSON.stringify(
-        Array.from({ length: 120 }, (_, i) => i + 'x'.repeat(1000)),
+        Array.from({ length: 330 }, (_, i) => i + 'x'.repeat(1000)),
         null,
         2,
       ),
@@ -226,10 +224,44 @@ describe('Code Mode text pages', () => {
       nextOffset: 1,
       truncated: true,
     });
+    const { output, ...fields } = result;
+    expect(output.length + JSON.stringify(fields).length).toBeLessThanOrEqual(
+      CODE_MODE_MAX_OUTPUT_CHARS,
+    );
     expect(result.output.endsWith('... [truncated]' + notice)).toBe(true);
     const oversized = await page(0, undefined, 'y'.repeat(60_000));
     expect(oversized).not.toHaveProperty('rawText');
     expect(oversized.truncated).toBe(true);
+  });
+
+  it('keeps the complete page header when notices crowd out all display text', async () => {
+    const page = await reader('x'.repeat(99_000) + '\nend');
+    const notice = '\n' + 'y'.repeat(850);
+    const result = await page(0, undefined, notice);
+    const { output, ...fields } = result;
+    expect(
+      output.startsWith('Showing lines 1-1 of 2 total lines.\n\n---\n\n'),
+    ).toBe(true);
+    expect(output.endsWith(notice)).toBe(true);
+    expect(output.length + JSON.stringify(fields).length).toBeLessThanOrEqual(
+      CODE_MODE_MAX_OUTPUT_CHARS,
+    );
+    expect(fields).not.toHaveProperty('rawText');
+  });
+
+  it('clips the display at a code point boundary before appending a notice', async () => {
+    const line = '😀'.repeat(24_000);
+    const page = await reader(line + '\nend', 50_000);
+    const { output: receipt, ...fields } = await page(0, 1);
+    const header = receipt.slice(0, receipt.indexOf('😀'));
+    const marker = '... [truncated]';
+    const available =
+      CODE_MODE_MAX_OUTPUT_CHARS - JSON.stringify(fields).length;
+    // Leave room for just the high surrogate of the second emoji.
+    const notice = 'y'.repeat(available - header.length - marker.length - 3);
+    const result = await page(0, 1, notice);
+    expect(result).toMatchObject({ rawText: line, nextOffset: 1 });
+    expect(result.output).toBe(header + '😀' + marker + notice);
   });
 
   it('keeps the raw line when the combined budget shortens its display copy', async () => {

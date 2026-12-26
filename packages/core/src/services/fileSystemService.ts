@@ -41,6 +41,11 @@ export type ReadTextFileResponse = {
     originalLineCount?: number;
     originalLineCountExact?: boolean;
     lineEnding?: LineEnding;
+    /**
+     * The final line may be partial. Custom readers with a smaller response
+     * cap must set this even when returning fewer than maxOutputBytes, so
+     * line-based consumers can retry that line at the next offset.
+     */
     truncatedByBytes?: boolean;
     /** Byte offset to resume from; absent once the read reached EOF. */
     nextByteOffset?: number;

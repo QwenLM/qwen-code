@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { CODE_MODE_MAX_OUTPUT_CHARS } from './protocol.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
-import type { ProducerFields } from '../utils/tool-call-source.js';
+import type { CodeModeFieldData } from '../utils/tool-call-source.js';
 import type { ToolResult } from '../tools/tools.js';
 import type { ToolCallResponseInfo } from '../core/turn.js';
 
@@ -17,6 +17,7 @@ export {
   getCurrentToolCallSource,
   runWithCodeModeFields,
   runWithToolCallSource,
+  wantsCodeModeFields,
 } from '../utils/tool-call-source.js';
 
 export class CodeModeTurnTerminated extends Error {}
@@ -49,7 +50,7 @@ export interface CodeModeDirectoryEntry {
 }
 
 export type CodeModeData =
-  | { fields: ProducerFields }
+  | CodeModeFieldData
   | { entries: CodeModeDirectoryEntry[]; truncated: boolean }
   | { paths: string[]; truncated: boolean }
   | { matches: CodeModeMatch[]; truncated: boolean }
@@ -151,8 +152,11 @@ export function getCodeModeResultProjection(
       ) {
         const notices = output.slice(receipt.length);
         const marker = '... [truncated]';
-        const keep = available - notices.length - marker.length;
-        if (keep >= 0) {
+        let keep = available - notices.length - marker.length;
+        // The page header and notices are indivisible. Round down if the
+        // display boundary would leave half a UTF-16 surrogate pair.
+        if (keep > 0 && (receipt.codePointAt(keep - 1) ?? 0) > 0xffff) keep--;
+        if (keep >= (data.displayPrefixLength ?? 0)) {
           return {
             ...data.fields,
             output: receipt.slice(0, keep) + marker + notices,

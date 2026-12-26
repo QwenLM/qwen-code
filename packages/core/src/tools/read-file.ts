@@ -224,8 +224,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     // per-read freshness `<system-reminder>` that must be re-emitted
     // on every read.
     const cacheEnabled = !this.config.getFileReadCacheDisabled();
-    const nestedRead = wantsCodeModeFields();
-    const useFastPath = cacheEnabled && !isAutoMem && !nestedRead;
+    const needsPageFields = wantsCodeModeFields();
+    const useFastPath = cacheEnabled && !isAutoMem && !needsPageFields;
     const cache = this.config.getFileReadCache();
     // A request-level "full" Read asks for the whole file: no offset,
     // no limit, no PDF page range. The cache entry is only marked as
@@ -297,7 +297,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         mediaLimits: this.mediaLimits,
         readSource: source,
         // Leave room for the range header and serialized pagination fields.
-        codeModeTextBudget: wantsCodeModeFields()
+        codeModeTextBudget: needsPageFields
           ? CODE_MODE_MAX_OUTPUT_CHARS - 512
           : undefined,
       },
@@ -389,10 +389,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       });
       this.recordedStats = recordStats;
       // Reading into a program does not prove the full text reached history.
-      if (nestedRead) cache.markReadEvictedFromHistory(recordStats);
+      if (needsPageFields) cache.markReadEvictedFromHistory(recordStats);
     }
 
     let llmContent: PartListUnion;
+    let displayHeader = '';
     if (
       result.isTruncated &&
       result.linesShown &&
@@ -402,7 +403,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       const total = result.originalLineCount!;
       const totalLabel =
         result.originalLineCountExact === false ? `at least ${total}` : total;
-      llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n${result.llmContent}`;
+      displayHeader = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n`;
+      llmContent = displayHeader + result.llmContent;
     } else if (result.emptyTextRange) {
       llmContent = result.returnDisplay;
     } else {
@@ -530,7 +532,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
             }),
             truncated: result.isTruncated === true,
           };
-        })),
+        }, displayHeader.length)),
     };
   }
 
@@ -815,7 +817,7 @@ export class ReadFileTool extends BaseDeclarativeTool<
           },
           limit: {
             description:
-              "Optional: For text files, maximum number of lines to read. Use with 'offset' to paginate through large files. If omitted, reads the entire file (if feasible, up to a default limit). Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
+              "Optional: For text files, maximum number of lines to read. Use with 'offset' to paginate through large files. If omitted, uses the configured line limit (default 1000). Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
             type: ['integer', 'null'],
           },
           pages: {

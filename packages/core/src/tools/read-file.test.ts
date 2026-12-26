@@ -221,6 +221,8 @@ describe('ReadFileTool', () => {
     const second = await page(data.fields['nextOffset'] as number);
     expect(second.llmContent).toContain('third');
     expect(second.codeModeData).toEqual({
+      displayPrefixLength: 'Showing lines 3-3 of 3 total lines.\n\n---\n\n'
+        .length,
       fields: {
         rawText: 'third',
         startLine: 3,
@@ -1429,6 +1431,8 @@ describe('ReadFileTool', () => {
         read({ file_path: filePath, offset: 2 }),
       );
       expect(next.codeModeData).toEqual({
+        displayPrefixLength: 'Showing lines 3-3 of 3 total lines.\n\n---\n\n'
+          .length,
         fields: {
           rawText: 'Another short line',
           startLine: 3,

@@ -532,7 +532,8 @@ describe('CodeModeOnly exposure', () => {
     const pages = [
       { rawText: '[', nextOffset: 1 },
       { rawText: '1,', lastLineIncomplete: true, nextOffset: 2 },
-      { rawText: '2]' },
+      { rawText: '2]', nextOffset: 3 },
+      { rawText: '' },
     ];
     const offsets: unknown[] = [];
     const session = new CodeModeSession();
@@ -552,7 +553,7 @@ describe('CodeModeOnly exposure', () => {
         },
         { session },
       );
-      expect(offsets).toEqual([0, 1, 2]);
+      expect(offsets).toEqual([0, 1, 2, 3]);
       expect(result.output).toBe('2');
       expect((await run('text(rows[1])', { session })).output).toBe('2');
     } finally {
