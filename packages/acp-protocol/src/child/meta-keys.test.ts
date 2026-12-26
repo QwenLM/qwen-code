@@ -104,6 +104,7 @@ const KEYS_ON_THE_WIRE = {
     discreteMessage: 'qwenDiscreteMessage',
     transcript: 'qwenTranscript',
     recordId: 'qwen.session.recordId',
+    childPermissionRequestId: 'qwen.childPermissionRequestId',
     interactionKind: 'qwenInteractionKind',
     questions: 'qwenQuestions',
     backgroundApproval: 'backgroundWorkflowApproval',

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -98,6 +99,8 @@ export interface ManagedLocalWorkerGatewayExternalConfig {
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
   readonly providerToken?: string;
+  readonly managementToken?: string;
+  readonly managementTokenExplicit?: boolean;
   readonly providerId: string;
   readonly healthPath: string;
 }
@@ -119,6 +122,7 @@ export interface ManagedLocalWorkerGatewaySpawnConfig
   readonly proxyOrigin: string;
   readonly providerToken: string;
   readonly managementToken?: string;
+  readonly managementTokenExplicit?: boolean;
   readonly providerId: string;
   readonly dbPath: string;
   readonly healthPath: string;
@@ -755,6 +759,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
     readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerId]) ??
     'worker-gateway';
   const healthPath = normalizeHealthPath(input.healthPath);
+  const managementToken =
+    readTrimmed(input.managementToken) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken]);
 
   if (resolvedUrl !== undefined) {
     const publicUrl = validateManagedLocalWorkerGatewayUrl(
@@ -774,6 +781,12 @@ export function resolveManagedLocalWorkerGatewayConfig(
       mode: 'external',
       enabled: true,
       publicUrl,
+      ...(managementToken &&
+      (publicUrl.startsWith('https://') ||
+        isLoopbackGatewayHost(new URL(publicUrl).hostname))
+        ? { managementToken }
+        : {}),
+      managementTokenExplicit: Boolean(managementToken),
       ...(rawProviderUrl
         ? {
             providerUrl: validateManagedLocalWorkerGatewayUrl(
@@ -914,9 +927,6 @@ export function resolveManagedLocalWorkerGatewayConfig(
       readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]) ??
       `wg_prov_${randomBytes(24).toString('hex')}`,
   );
-  const managementToken =
-    readTrimmed(input.managementToken) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken]);
   if (!isLoopbackGatewayHost(publicHost) && !managementToken) {
     throw new Error(
       `Worker gateway managementToken (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken}) is required when publicHost "${publicHost}" is not a loopback address.`,
@@ -975,6 +985,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
     proxyOrigin,
     providerToken,
     ...(managementToken ? { managementToken } : {}),
+    managementTokenExplicit: Boolean(managementToken),
     providerId,
     dbPath,
     healthPath,
@@ -988,6 +999,26 @@ export function resolveManagedLocalWorkerGatewayConfig(
       ? { javaOperatorHeader: readTrimmed(input.javaOperatorHeader) }
       : {}),
   };
+}
+
+export function isManagedWorkerGatewayEntry(
+  config: ManagedLocalWorkerGatewaySpawnConfig,
+): boolean {
+  // ENTRY can point to any script. Anchor trust to this installation, never cwd.
+  const dir = resolveBundleDir(import.meta.url);
+  const packages =
+    path.basename(path.dirname(dir)) === 'serve' &&
+    path.basename(path.dirname(path.dirname(dir))) === 'packages'
+      ? path.resolve(dir, '../..')
+      : path.resolve(dir, '../packages');
+  const entry = path.join(packages, 'worker-gateway', 'dist', 'cli.js');
+  return (
+    config.command === process.execPath &&
+    config.args.length === 1 &&
+    path.resolve(config.args[0]) === entry &&
+    realpathSync(entry) === entry &&
+    isLoopbackGatewayHost(new URL(config.publicUrl).hostname)
+  );
 }
 
 export function assertWorkerGatewaySpawnPortsAvailable(

@@ -196,6 +196,7 @@ import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
 import type { ComposerToolbarAction } from './ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
+import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
@@ -1607,7 +1608,7 @@ export function ChatPane({
         connectionRef.current.capabilities?.features.includes(
           SESSION_SHELL_COMMAND_FEATURE,
         ) === true &&
-        text.startsWith('!') &&
+        startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const command = text.slice(1).trim();

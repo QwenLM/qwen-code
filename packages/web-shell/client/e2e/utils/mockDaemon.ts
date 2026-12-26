@@ -1455,10 +1455,17 @@ export async function handleDaemonRoute(
         sessionPromptSettledCloseGraceMs: 0,
         maxTotalSessions: null,
       },
+      capabilities: {
+        features: scenario.capabilities.features,
+        workspaces: scenario.capabilities.workspaces ?? [],
+      },
       runtime: {
         sessions: { active: 0 },
         permissions: { pending: 0, policy: 'first-responder' },
         channel: { live: true },
+        channelWorker: { state: 'disabled', enabled: false, channels: [] },
+        transport: { restSseActive: 0, acp: { enabled: false } },
+        rateLimit: { enabled: false, rejectedSinceStart: {} },
         process: {
           rss: 0,
           heapTotal: 0,

@@ -244,6 +244,9 @@ export const META_KEYS = {
   transcript: 'qwenTranscript',
   recordId: 'qwen.session.recordId',
 
+  // `session/request_permission` request, in its top-level _meta.
+  childPermissionRequestId: 'qwen.childPermissionRequestId',
+
   // `session/request_permission` request, on the tool call
   interactionKind: 'qwenInteractionKind',
   questions: 'qwenQuestions',

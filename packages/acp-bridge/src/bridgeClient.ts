@@ -979,7 +979,11 @@ export class BridgeClient implements Client {
      */
     private readonly mediator: Pick<
       PermissionMediator,
-      'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
+      | 'policy'
+      | 'request'
+      | 'cancelForPrompt'
+      | 'cancelChildPermission'
+      | 'cancelWorkflowApproval'
     >,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
@@ -1329,10 +1333,14 @@ export class BridgeClient implements Client {
     entry.pendingPermissionIds.add(requestId);
     if (interaction) entry.pendingInteractions.set(requestId, interaction);
     try {
+      const childRequestId = params._meta?.[META_KEYS.childPermissionRequestId];
       const record: PermissionRequestRecord = {
         requestId,
         sessionId: entry.sessionId,
         promptId: appClientId ? appCallId : permissionPromptId,
+        ...(typeof childRequestId === 'string' && childRequestId.length > 0
+          ? { childRequestId }
+          : {}),
         ...(backgroundWorkflowApproval
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
@@ -3259,6 +3267,25 @@ export class BridgeClient implements Client {
       typeof notificationSessionId === 'string' &&
       this.abandonedRestoreIds.has(notificationSessionId)
     ) {
+      return;
+    }
+    if (method === CHILD_NOTIFICATIONS.permissionCancelled) {
+      const sessionId = params['sessionId'];
+      const childRequestId = params['childRequestId'];
+      if (
+        typeof sessionId === 'string' &&
+        typeof childRequestId === 'string' &&
+        childRequestId.length > 0 &&
+        this.ownsSession(sessionId)
+      ) {
+        const entry = this.resolveEntry(sessionId);
+        if (entry) {
+          this.mediator.cancelChildPermission?.(
+            entry.sessionId,
+            childRequestId,
+          );
+        }
+      }
       return;
     }
     if (method === RETRY_STATUS_NOTIFICATION_METHOD) {

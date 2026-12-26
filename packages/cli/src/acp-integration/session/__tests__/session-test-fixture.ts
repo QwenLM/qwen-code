@@ -488,6 +488,7 @@ let mockMemoryManager: {
   restoreMemoryBodiesPresentInHistory: ReturnType<typeof vi.fn>;
 };
 let mockBackgroundTaskRegistry: {
+  onInlineApproval: ReturnType<typeof vi.fn>;
   abortAll: ReturnType<typeof vi.fn>;
   setNotificationCallback: ReturnType<typeof vi.fn>;
   setStatusChangeCallback: ReturnType<typeof vi.fn>;
@@ -1112,6 +1113,7 @@ export function setupSessionTests() {
     };
     mockBackgroundTaskRegistry = {
       abortAll: vi.fn(),
+      onInlineApproval: vi.fn().mockReturnValue(vi.fn()),
       setNotificationCallback: vi.fn(),
       setStatusChangeCallback: vi.fn(),
       clearStatusChangeCallback: vi.fn(),

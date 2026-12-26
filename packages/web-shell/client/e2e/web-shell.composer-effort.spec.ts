@@ -174,7 +174,7 @@ test('keeps model and approval mode popovers mutually exclusive', async ({
   await expect(popovers).toHaveCount(1);
 });
 
-test('restores a recent model and effort in two clicks @smoke', async ({
+test('restores a recent model and effort in two clicks', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -213,7 +213,7 @@ test('restores a recent model and effort in two clicks @smoke', async ({
   ).toEqual(['medium', 'low', 'medium']);
 });
 
-test('configures qwen3.8-max reasoning from the model hover card @smoke', async ({
+test('configures qwen3.8-max reasoning from the model hover card', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -312,7 +312,7 @@ test('configures qwen3.8-max reasoning from the model hover card @smoke', async 
   expect(daemon.configOptionRequests()).toHaveLength(4);
 });
 
-test('keeps all six desktop effort stops on a single row and avoids overlapping the picker @smoke', async ({
+test('keeps all six desktop effort stops on a single row and avoids overlapping the picker', async ({
   page,
 }, testInfo) => {
   const sixStopOptions = [
@@ -454,7 +454,7 @@ test('keeps all six desktop effort stops on a single row and avoids overlapping 
     .toBe(true);
 });
 
-test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px @smoke', async ({
+test('sizes two-stop reasoning-only hover cards compactly instead of pinning 304px', async ({
   page,
 }, testInfo) => {
   const toggleOnlyOptions = [
