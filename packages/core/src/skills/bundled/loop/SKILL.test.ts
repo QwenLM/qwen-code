@@ -114,6 +114,19 @@ describe('bundled loop skill', () => {
     expect(body).toContain(
       'call CronDelete with the job ID CronCreate returned. If you no longer have the ID, call CronList and call CronDelete only on the job whose prompt matches this loop',
     );
+    // A recurring job that was not deleted keeps firing, so the fixed-interval
+    // stop is final only once the deletion succeeded.
+    const fixedInterval = body.slice(
+      body.indexOf('## Fixed-interval recurring path'),
+      body.indexOf('## loop.md task-file mode'),
+    );
+    expect(fixedInterval).toContain(
+      'cancel nothing, do not call the loop stopped',
+    );
+    expect(fixedInterval).toContain(
+      'Once the deletion succeeded, any later tick of this loop',
+    );
+    expect(fixedInterval).not.toContain('After a processed stop');
     expect(body).toContain('recurring`: `true`');
   });
 

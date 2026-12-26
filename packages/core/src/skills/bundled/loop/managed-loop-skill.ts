@@ -138,14 +138,10 @@ function managedFixedInterval(
   );
   out = sub(out, TASK_STOP_TEARDOWN, '');
   // The cron profile carries no self-paced section, so its stop step cannot
-  // refer back to one, and it drops the stale-notification clause.
+  // refer back to one. It keeps the stale-tick rule: the cron sidecar also
+  // serves the team-lead lane, which does declare `monitor`.
   if (profile === 'cron') {
     out = sub(out, '(same rule as above: not a negation', '(not a negation');
-    out = sub(
-      out,
-      ' After a processed stop, any later tick of this loop, including a `<task-notification>` from its monitor or agent, is stale: do not resume the task, restart the monitor, or re-arm; say the loop is stopped.',
-      '',
-    );
   }
   return out;
 }
