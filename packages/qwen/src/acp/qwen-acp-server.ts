@@ -62,6 +62,7 @@ import {
   truncateTurnText,
 } from './ext/session-turn-status.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
   normalizeSessionId,
   parseRequestedSessionId,
@@ -105,6 +106,11 @@ export class QwenAcpServer extends AcpServer {
     { source: SessionTitleSource; token: symbol }
   >();
   private readonly startingSessionIds = new Set<string>();
+  private readonly mcpUnsubscribers = new Map<
+    string,
+    { readonly session: object; readonly unsubscribe: () => void }
+  >();
+  private unsubscribeManager: (() => void) | undefined;
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
@@ -125,7 +131,11 @@ export class QwenAcpServer extends AcpServer {
       this.emitTitleUpdate(sessionId, title);
     };
     coreEvents.on(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
-    this.manager.subscribe((event) => {
+    this.unsubscribeManager = this.manager.subscribe?.((event) => {
+      if (event.type === 'sessionOpened') {
+        this.attachSessionMcpListener(event.sessionId);
+        return;
+      }
       if (event.type === 'sessionRenamed') {
         this.emitTitleUpdate(event.sessionId, event.title);
         return;
@@ -134,6 +144,7 @@ export class QwenAcpServer extends AcpServer {
         event.type === 'sessionClosed' ||
         event.type === 'sessionTerminated'
       ) {
+        this.detachStaleSessionMcpListener(event.sessionId);
         this.cleanupSession(event.sessionId);
       }
     });
@@ -332,6 +343,23 @@ export class QwenAcpServer extends AcpServer {
           }),
       ],
       [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
+      ...createWorkspaceStatusHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        listDaemonMcpServers:
+          typeof this.manager.listMcpServers === 'function'
+            ? () => this.manager.listMcpServers()
+            : undefined,
+        getDaemonMcpServer:
+          typeof this.manager.getMcpServer === 'function'
+            ? (serverId) => this.manager.getMcpServer(serverId)
+            : undefined,
+        listDaemonMcpResources:
+          typeof this.manager.listMcpServerResources === 'function'
+            ? (serverId) => this.manager.listMcpServerResources(serverId)
+            : undefined,
+      }),
     ]);
   }
 
@@ -634,6 +662,14 @@ export class QwenAcpServer extends AcpServer {
     }
 
     if (
+      event.notice?.kind === 'mcpServerUpdated' &&
+      !this.mcpUnsubscribers.has(sessionKey) &&
+      this.manager.isLive(sessionId)
+    ) {
+      this.emitSessionMcpChanged(sessionId);
+      return;
+    }
+    if (
       (event.notice?.kind !== 'statusChanged' &&
         event.notice?.kind !== 'planModeChanged') ||
       !this.manager.isLive(sessionId)
@@ -652,6 +688,58 @@ export class QwenAcpServer extends AcpServer {
         currentModeId: mode,
         ...(planExecutionMode ? { planExecutionMode } : {}),
       })
+      .catch(() => {
+        // Advisory: the connection is gone, and the daemon with it.
+      });
+  }
+
+  private attachSessionMcpListener(sessionId: string): void {
+    if (this.options.parentCapability === undefined) return;
+    const key = normalizeSessionId(sessionId);
+    this.detachSessionMcpListener(key);
+    const session = this.manager.get?.(sessionId);
+    const mcpManager = session?.getSessionMcpManager?.();
+    if (!session || !mcpManager) return;
+    const unsubscribe = mcpManager.onServerEvent((_key, event) => {
+      if (
+        event.type !== 'status' &&
+        event.type !== 'tools' &&
+        event.type !== 'prompts' &&
+        event.type !== 'resources'
+      ) {
+        return;
+      }
+      if (!this.manager.isLive(sessionId)) return;
+      this.emitSessionMcpChanged(sessionId);
+    });
+    this.mcpUnsubscribers.set(key, { session, unsubscribe });
+  }
+
+  private detachStaleSessionMcpListener(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const entry = this.mcpUnsubscribers.get(key);
+    if (!entry) return;
+    // A late sessionClosed from an earlier retiring generation must not detach
+    // a listener already attached to a freshly reopened session with the same id.
+    if (
+      this.manager.isLive(sessionId) &&
+      this.manager.get?.(sessionId) === entry.session
+    ) {
+      return;
+    }
+    this.detachSessionMcpListener(key);
+  }
+
+  private detachSessionMcpListener(sessionKey: string): void {
+    const entry = this.mcpUnsubscribers.get(sessionKey);
+    if (!entry) return;
+    this.mcpUnsubscribers.delete(sessionKey);
+    entry.unsubscribe();
+  }
+
+  private emitSessionMcpChanged(sessionId: string): void {
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.mcpChanged, { sessionId })
       .catch(() => {
         // Advisory: the connection is gone, and the daemon with it.
       });
@@ -769,6 +857,12 @@ export class QwenAcpServer extends AcpServer {
   private cleanupListeners(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.unsubscribeManager?.();
+    this.unsubscribeManager = undefined;
+    for (const { unsubscribe } of this.mcpUnsubscribers.values()) {
+      unsubscribe();
+    }
+    this.mcpUnsubscribers.clear();
     coreEvents.off(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
     this.options.updateMeta?.dispose();
   }
