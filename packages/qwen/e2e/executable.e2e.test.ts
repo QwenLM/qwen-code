@@ -17,12 +17,12 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
+  bareSandbox,
   EXECUTABLE,
   FAKE_MODEL,
   fakeProviderSettings,
   frames,
   killGroup,
-  newSandbox,
   qwen,
   runQwen,
 } from './helpers/run-qwen.js';
@@ -68,26 +68,6 @@ trailer
 // What only the single-file executable has to prove: it brings everything it
 // needs, so PATH leads to no Node, Bun, ripgrep or Poppler.
 describe.runIf(EXECUTABLE)('the executable on its own', () => {
-  async function bareSandbox(): Promise<Sandbox> {
-    const sandbox = await newSandbox();
-    // The system tools without those: a host may have them in /usr/bin, and
-    // the kernel prefers them to its own.
-    const bin = path.join(sandbox.root, 'bin');
-    await fs.mkdir(bin);
-    const names = new Map<string, string>();
-    for (const dir of ['/usr/bin', '/bin']) {
-      for (const name of await fs.readdir(dir)) {
-        if (/^(node|nodejs|bun|rg|pdf.*)$/.test(name)) continue;
-        if (!names.has(name)) names.set(name, path.join(dir, name));
-      }
-    }
-    await Promise.all(
-      [...names].map(([name, file]) => fs.symlink(file, path.join(bin, name))),
-    );
-    sandbox.env['PATH'] = bin;
-    return sandbox;
-  }
-
   /** Runs one tool call and returns what the model got back. */
   async function callTool(
     sandbox: Sandbox,
@@ -166,6 +146,37 @@ describe.runIf(EXECUTABLE)('the executable on its own', () => {
       toolCall('Grep', { pattern: 'needle', output_mode: 'content' }),
     );
     expect(result).toContain('a.txt:1:a needle');
+  });
+
+  it('searches again after its unpacked files were deleted', async () => {
+    const sandbox = await bareSandbox();
+    await fs.writeFile(path.join(sandbox.project, 'a.txt'), 'a needle\n');
+    const grep = toolCall('Grep', {
+      pattern: 'needle',
+      output_mode: 'content',
+    });
+    // As the system does with files in the temporary directory over time.
+    const command = `find '${sandbox.env['TMPDIR']}' -name rg -type f -delete -print`;
+    const r = await runQwen({
+      args: ['-p', 'go', '--yolo', '--output-format=stream-json'],
+      sandbox,
+      model: [
+        grep,
+        toolCall('Bash', { command, description: 'delete' }),
+        grep,
+        ...Array.from({ length: 5 }, () => reply('done')),
+      ],
+    });
+    // The fake model gives every call the same id, so the requests keep only
+    // the first result.
+    const results = frames(r.stdout)
+      .filter(({ type }) => type === 'user')
+      .map((frame) => JSON.stringify(frame['message']));
+    expect(results).toEqual([
+      expect.stringContaining('a.txt:1:a needle'),
+      expect.stringContaining('/rg'),
+      expect.stringContaining('a.txt:1:a needle'),
+    ]);
   });
 
   it('does not take ripgrep from the directory it starts in', async () => {

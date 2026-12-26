@@ -16,11 +16,13 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -32,7 +34,13 @@ import java.util.concurrent.CancellationException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -54,6 +62,7 @@ class ManagedActionBatchTest {
     @Autowired private ObjectMapper json;
     @Autowired private JdbcManagedSessionStore journals;
     @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
+    @MockitoSpyBean private ManagedActionService actionService;
     private final HttpClient http = HttpClient.newHttpClient();
 
     @Test
@@ -72,6 +81,9 @@ class ManagedActionBatchTest {
                         "options":[{"label":"First","description":"One"},{"label":"Second","description":"Two"}]}]}
                         """));
         question.change("requested", null);
+        var otherLog = new ActionJournal(journals, TENANT, other, 200, 9007199254740991L);
+        new ActionJournal(otherLog, 200, 9007199254740991L).change("requested", null);
+        new ActionJournal(otherLog, 150, 9007199254740991L).change("requested", null);
         var target = Map.of("sessionId", root, "includeChildren", true);
         var plain = Map.of("sessionId", other);
         var batch = Map.of("targets", List.of(target, plain), "limit", 1);
@@ -79,7 +91,9 @@ class ManagedActionBatchTest {
         assertThat(first.get(0).path("page")).isEqualTo(post(QUERY,
                 Map.of("sessionId", root, "includeChildren", true, "limit", 1), 200));
         assertThat(first.at("/0/page/data/0/kind").asText()).isEqualTo("question");
-        assertThat(first.at("/1/page")).isEqualTo(post(QUERY, plain, 200));
+        assertThat(first.at("/1/page")).isEqualTo(post(QUERY, Map.of("sessionId", other, "limit", 1), 200));
+        assertThat(first.at("/1/page/hasMore").asBoolean()).isTrue();
+        assertThat(first.at("/1/page/nextCursor").isTextual()).isTrue();
         String cursor = first.at("/0/page/nextCursor").asText();
         var next = Map.of("sessionId", root, "includeChildren", true, "cursor", cursor);
         var continuation = Map.of("targets", List.of(next, Map.of("sessionId", other, "cursor", cursor)));
@@ -133,6 +147,36 @@ class ManagedActionBatchTest {
         assertThat(missing.at("/0/error")).isEqualTo(hidden.at("/results/0/error"));
         targets.add(target);
         post(BATCH, Map.of("targets", targets), 400);
+    }
+
+    @Test
+    void rejectsMalformedStructureBeforeReading() throws Exception {
+        String id = create();
+        String missing = UUID.randomUUID().toString();
+        clearInvocations(actionService);
+        for (String cursor : List.of("false", "42", "true", "null")) {
+            assertThat(postRaw(BATCH, "{\"targets\":[{\"sessionId\":\"%s\",\"cursor\":%s},{\"sessionId\":\"%s\"}]}"
+                    .formatted(id, cursor, missing), 400).at("/error/code").asText()).isEqualTo("invalid_request");
+        }
+        for (String target : List.of(
+                "{\"sessionId\":\"" + id + "\",\"includeChildren\":null}",
+                "{\"sessionId\":\"" + id + "\",\"includeChildren\":\"false\"}")) {
+            assertThat(postRaw(BATCH, "{\"targets\":[" + target + "]}", 400)
+                    .at("/error/code").asText()).isEqualTo("invalid_request");
+        }
+        assertThat(postRaw(BATCH, "{\"targets\":[{\"sessionId\":\"%s\"}],\"limit\":null}".formatted(id), 400)
+                .at("/error/code").asText()).isEqualTo("invalid_request");
+        assertThat(postRaw(BATCH, "{\"targets\":[{\"sessionId\":\"%s\"}]}{}".formatted(id), 400)
+                .at("/error/code").asText()).isEqualTo("invalid_request");
+        for (String body : List.of(
+                "{\"targets\":{}}",
+                "{\"targets\":[{\"sessionId\":\"" + id + "\",\"cursor\":\"a\",\"cursor\":\"b\"}]}",
+                "{\"targets\":[{\"sessionId\":\"" + id + "\"}],\"limit\":true}")) {
+            assertThat(postRaw(BATCH, body, 400).at("/error/code").asText()).isEqualTo("invalid_request");
+        }
+        verify(actionService, never()).listWebShell(any(), any(), any(), any(), anyInt(), anyBoolean());
+        assertThat(postRaw(BATCH, "{\"targets\":[{\"sessionId\":\"%s\",\"cursor\":\"not-a-cursor\"}]}"
+                .formatted(id), 200).at("/results/0/error").asText()).isEqualTo("invalid_cursor");
     }
 
     @Test
@@ -200,8 +244,15 @@ class ManagedActionBatchTest {
         return send(path, body, TENANT, status);
     }
 
+    private JsonNode postRaw(String path, String body, int status) throws Exception {
+        return send(path, body.getBytes(StandardCharsets.UTF_8), TENANT, status);
+    }
+
     private JsonNode send(String path, Object body, String tenant, int status) throws Exception {
-        byte[] bytes = json.writeValueAsBytes(body);
+        return send(path, json.writeValueAsBytes(body), tenant, status);
+    }
+
+    private JsonNode send(String path, byte[] bytes, String tenant, int status) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
                 .header("X-Qwen-Tenant-Id", tenant == null ? TENANT : tenant)

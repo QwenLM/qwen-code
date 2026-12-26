@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActionBatchReq
 import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Configuration;
@@ -54,9 +53,9 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
                 jackson.registerObjectMappersForType(IngestEventsRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, ingest)));
                 ObjectMapper batch = jackson.getObjectMapper().copy()
-                        .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-                        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
-                batch.setConfig(batch.getDeserializationConfig().without(MapperFeature.ALLOW_COERCION_OF_SCALARS));
+                        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
                 jackson.registerObjectMappersForType(WebShellActionBatchRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, batch)));
                 // The three pr-watch wire records bind integers exactly (TS
