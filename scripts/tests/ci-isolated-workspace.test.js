@@ -452,6 +452,7 @@ describe('standalone workspace CI', () => {
               VITEST_MAX_THREADS: '6',
               QWEN_CI_WORKSPACE: '',
               QWEN_CI_AFFECTED_WORKSPACES: '',
+              QWEN_CI_SKIP_UNIT_TESTS: '',
               QWEN_CI_UNIT_TEST_ONLY: '',
               QWEN_CI_SKIP_UNIT_TESTS: '',
               QWEN_CI_SKIP_WORKFLOW_TESTS: '',
