@@ -347,6 +347,10 @@ it.each([
     'Invalid Action',
   ],
   [
+    { data: [{ ...action, actionId: '   ' }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
     { data: [{ ...action, kind: 'question' }], hasMore: false },
     'Invalid Action',
   ],
@@ -385,6 +389,34 @@ it.each([
   [
     {
       data: [{ ...action, inputPreview: { text: 'x' } }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: { truncated: false, byteLength: 5 } }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: { text: 'x', byteLength: 1 } }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: { text: 'x', truncated: false } }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: [] }],
       hasMore: false,
     },
     'Invalid Action',
@@ -438,6 +470,28 @@ it.each([
     },
     'Invalid Action',
   ],
+  [
+    {
+      data: [
+        {
+          ...action,
+          kind: 'question',
+          questions: [
+            {
+              id: 'q1',
+              prompt: 'Choose',
+              required: true,
+              multiple: false,
+              allowText: false,
+              options: [{ id: 'o1', label: 42 }],
+            },
+          ],
+        },
+      ],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
 ])(
   'rejects the same malformed pages on single reads %#',
   async (invalidPage, message) => {
@@ -479,6 +533,47 @@ it('drops a target when single fallback returns a malformed page', async () => {
   );
   expect((await batch([a], request)).size).toBe(0);
   expect(calls()).toHaveLength(2);
+});
+
+it('rejects an empty child sessionId even with includeChildren', async () => {
+  const { batch, calls } = setup({
+    results: [
+      {
+        ...a,
+        page: { ...page, data: [{ ...action, sessionId: '   ' }] },
+      },
+    ],
+  });
+  expect((await batch([{ ...a, includeChildren: true }], request)).size).toBe(
+    0,
+  );
+  expect(calls()).toEqual([
+    [
+      'actions/query-batch',
+      { targets: [{ ...a, includeChildren: true }], limit: 20 },
+    ],
+  ]);
+});
+
+it('deduplicates duplicate sessions before batching', async () => {
+  const data = [a, a, b].map((session) => ({
+    ...session,
+    status: 'active',
+    capabilities: { actions: true, actionQueryBatch: true },
+  }));
+  const { provider, calls } = setup(
+    { data, hasMore: false },
+    {
+      results: [
+        { ...a, page },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    },
+  );
+  await fetchManagedFleetSnapshot(provider, request);
+  expect(calls().filter(([path]) => path === 'actions/query-batch')).toEqual([
+    ['actions/query-batch', { targets: [a, b], limit: 20 }],
+  ]);
 });
 
 it.each([401, 403, 500])(
