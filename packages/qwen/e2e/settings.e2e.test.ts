@@ -9,7 +9,7 @@ import path from 'node:path';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { expect, it, onTestFinished } from 'vitest';
 import { reply, startFakeModel } from './helpers/fake-model.js';
-import { runQwen } from './helpers/run-qwen.js';
+import { newSandbox, runQwen } from './helpers/run-qwen.js';
 
 it('0.28 reads what the new CLI saves', async () => {
   const baseUrl = 'http://127.0.0.1:1/v1';
@@ -95,4 +95,66 @@ it('starts with a bare 0.28 model id that has a display name', async () => {
   expect(r.exitCode, r.stderr).toBe(0);
   expect(r.stdout).toBe('hi\n');
   expect(fake.requests[0]?.model).toBe('dup');
+});
+
+it('0.28 resolves a provider and key the new CLI saved', async () => {
+  const fake = await startFakeModel([reply('hi')]);
+  onTestFinished(() => fake.close());
+  const sandbox = await newSandbox();
+  // A sign-in of an earlier version: the whole provider, with a plain key.
+  const saved = await runQwen({
+    args: ['mcp', 'add', '--scope', 'user', 'demo', 'echo', 'hi'],
+    auth: 'none',
+    sandbox,
+    settings: {
+      providers: {
+        mine: {
+          protocol: 'openai',
+          baseUrl: fake.baseUrl,
+          apiKey: 'sk-e2e',
+          displayName: 'Mine',
+          models: [{ model: 'vendor/chat', contextWindow: 5000 }],
+        },
+      },
+      model: { name: 'mine/vendor/chat' },
+    },
+  });
+  expect(saved.exitCode, saved.stderr).toBe(0);
+
+  const configDir = path.join(sandbox.home, '.qwen');
+  const file = path.join(configDir, 'settings.json');
+  const { merged } = readSettingsSnapshot(sandbox.project, {
+    environment: { ...sandbox.env, QWEN_HOME: configDir },
+    workspaceTrusted: true,
+  });
+  const { envKey, ...entry } = merged.modelProviders!['mine']![0]!;
+  expect(entry).toEqual({
+    id: 'vendor/chat',
+    baseUrl: fake.baseUrl,
+    generationConfig: { contextWindowSize: 5000 },
+  });
+  expect(merged).toMatchObject({
+    providerProtocol: { mine: 'openai' },
+    env: { [envKey!]: 'sk-e2e' },
+    model: { name: 'vendor/chat', baseUrl: fake.baseUrl },
+    security: { auth: { selectedType: 'openai' } },
+  });
+  const text = await fs.readFile(file, 'utf8');
+  expect(text.match(/sk-e2e/g)).toHaveLength(1);
+  expect(JSON.parse(text).providers).toEqual({
+    mine: { protocol: 'openai', baseUrl: fake.baseUrl, displayName: 'Mine' },
+  });
+
+  // The new CLI still signs in with it, and starting writes nothing.
+  const commented = `// mine\n${text}`;
+  await fs.writeFile(file, commented);
+  const run = await runQwen({
+    args: ['-p', 'say hi'],
+    auth: 'none',
+    sandbox,
+    keepSettings: true,
+  });
+  expect(run.stdout, run.stderr).toBe('hi\n');
+  expect(fake.requests[0]?.model).toBe('vendor/chat');
+  expect(await fs.readFile(file, 'utf8')).toBe(commented);
 });

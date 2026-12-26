@@ -1120,17 +1120,6 @@ export function realpathAsync(target: string): Promise<string> {
   });
 }
 
-export async function canonicalizeIfPresentAsync(
-  candidate: string,
-): Promise<string> {
-  const resolved = path.resolve(candidate);
-  try {
-    return await fs.promises.realpath(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
 export async function canonicalizeExistingAncestorAsync(
   candidate: string,
 ): Promise<string> {
