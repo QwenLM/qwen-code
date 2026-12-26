@@ -88,6 +88,8 @@ export const MANAGED_EXTENSION_MESSAGES_EN = {
   'managed.install.editMcp': 'Edit connection configuration',
   'managed.install.files': 'Package files',
   'managed.install.truncated': 'The file list is truncated.',
+  'managed.install.workflowsNotRun':
+    'This package contains workflows. Managed Agent does not run them. Its other components are not affected.',
   'managed.install.review': 'Review package',
   'managed.install.reviewed':
     'Current selection loaded. Confirm the original installation again to apply its saved package.',
@@ -206,6 +208,8 @@ export const MANAGED_EXTENSION_MESSAGES_JA = {
   'managed.install.editMcp': '接続設定を編集',
   'managed.install.files': 'パッケージファイル',
   'managed.install.truncated': 'ファイル一覧は省略されています。',
+  'managed.install.workflowsNotRun':
+    'このパッケージにはワークフローが含まれています。Managed Agent では実行されません。その他のコンポーネントには影響しません。',
   'managed.install.review': 'パッケージを確認',
   'managed.install.reviewed':
     '現在の選択を読み込みました。保存されたパッケージを適用するには、元のインストールを再度確認してください。',
@@ -322,6 +326,8 @@ export const MANAGED_EXTENSION_MESSAGES_ZH: Record<
   'managed.install.editMcp': '编辑连接配置',
   'managed.install.files': '包文件',
   'managed.install.truncated': '文件清单已截断。',
+  'managed.install.workflowsNotRun':
+    '扩展包中的工作流不会在 Managed Agent 中运行，其他组件不受影响。',
   'managed.install.review': '预览包内容',
   'managed.install.reviewed':
     '已读取当前选择。请再次确认原安装，以应用已保存的包。',
@@ -443,6 +449,8 @@ export const MANAGED_EXTENSION_MESSAGES_RU: Record<
   'managed.install.editMcp': 'Изменить конфигурацию соединения',
   'managed.install.files': 'Файлы пакета',
   'managed.install.truncated': 'Список файлов усечён.',
+  'managed.install.workflowsNotRun':
+    'Этот пакет содержит рабочие процессы. Managed Agent их не запускает. На остальные компоненты это не влияет.',
   'managed.install.review': 'Просмотреть пакет',
   'managed.install.reviewed':
     'Текущий выбор загружен. Снова подтвердите исходную установку, чтобы применить её сохранённый пакет.',
