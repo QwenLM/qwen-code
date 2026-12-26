@@ -49,6 +49,7 @@ import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-mes
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
@@ -2661,7 +2662,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'files.toggleTree': '顯示或隱藏檔案樹',
   'files.closePreview': '關閉檔案預覽',
   'files.emptyDirectory': '空目錄',
-  'files.truncated': '僅顯示前 2,000 個條目',
+  'files.edit': '編輯檔案',
+  'files.incompleteDirectory': '目錄清單不完整',
+  'files.loadMore': '載入更多',
   'files.loadFailed': '無法載入檔案瀏覽器',
   'files.previewFailed': '預覽檔案失敗',
   'files.previewAttachmentFailed': '預覽附件失敗',
@@ -5138,6 +5141,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sources.attachmentsLoadFailed': (v) =>
     `上傳檔案載入失敗：${v?.error ?? '未知錯誤'}`,
   'sources.openOriginal': '開啟原連結',
+  'sources.openSession': '開啟會話',
+  'sources.displayOnly': '僅顯示',
+  'sources.details': '來源詳情',
   'sources.unavailable': '此引用在當前工作區中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '產物',
@@ -5235,6 +5241,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.failed': '失敗',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暫停',
+  'tasks.starting': '啟動中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
   'tasks.kind.mcpEvents': 'MCP 事件',
@@ -7361,6 +7368,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.agentCollaboration': '啟用 Agent 協作',
   'settings.description.experimental.agentCollaboration':
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
+  'settings.label.experimental.swarm': '啟用 Swarm 編排',
+  'settings.description.experimental.swarm':
+    '透過 /swarm 啟用 Swarm 共享訊息板多工作階段編排（實驗性）。與 Agent Team 和 Agent 協作相互獨立：兩個開關互不隱含。也可透過 QWEN_CODE_ENABLE_SWARM=1 環境變數啟用。',
   'settings.label.experimental.streamingToolDispatch': '串流工具提前排程',
   'settings.description.experimental.streamingToolDispatch':
     '在事件匯流排核心上，當 OpenAI Responses 標記單一工具呼叫完成（response.output_item.done）時，立即提前啟動符合條件的本地唯讀工具（read_file、grep_search、glob、list_directory），無需等待完整模型串流結束。存在工具生命週期 Hook、Mod 工具 Hook、託管遠端執行或有限 headless 工具預算時自動回退標準批次路徑。可透過 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆蓋；專案級 `.env` 或 `settings.env` 無法設定該變數。',
@@ -7906,6 +7916,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'appearance.sans': '系統',
   'appearance.serif': '襯線',
   'appearance.mono': '等寬',
+  'appearance.mobileBrandName': '行動版顯示品牌名稱',
+  'appearance.mobileBrandNameHint': '在側邊欄頂部的圖示旁顯示名稱。',
   'appearance.advanced': '進階',
   'appearance.reset': '還原目前主題',
   'appearance.inherit': '恢復跟隨系統',
@@ -7924,6 +7936,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,

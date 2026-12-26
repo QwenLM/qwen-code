@@ -3871,9 +3871,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toBe('');
+    expect(trigger.textContent).toBe('Full Access');
     expect(trigger.getAttribute('aria-description')).toBe('Full Access');
-    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).not.toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),

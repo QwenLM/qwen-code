@@ -75,10 +75,19 @@ export interface ComputeNodesMessages {
   pairingDeniedFeedback: string;
   pairingExpiresIn: (countdown: string) => string;
   pairingExpired: string;
+  pairingInvalid: string;
   enrollmentTokenDescription: string;
+  registrationSteps: readonly [string, string, string];
+  gatewayAddress: string;
+  gatewayHint: string;
+  invalidSettings: string;
+  waitingForWorker: string;
+  waitingForConnection: string;
+  checkFailed: string;
+  editSettings: string;
+  retry: string;
   enrollmentGenerate: string;
   enrollmentGenerating: string;
-  enrollmentTokenLabel: string;
   enrollmentCommandLabel: string;
   enrollmentCopyToken: string;
   enrollmentCopyCommand: string;
@@ -167,9 +176,9 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   placementScore: (score) => `score ${score.toFixed(3)}`,
   placementIneligible: (reason) => `ineligible: ${reason}`,
   placementEmptyCandidates: 'No candidate nodes returned.',
-  pairingTitle: 'Pair remote worker device',
+  pairingTitle: 'Add compute node',
   pairingDescription:
-    'Approve or deny a device code shown by the worker CLI, or generate a one-time enrollment token for a new device.',
+    'Run a command on the worker, then bind a workspace when it comes online.',
   pairingTabDeviceCode: 'Device code',
   pairingTabEnrollmentToken: 'Enrollment token',
   pairingDeviceCodeHint:
@@ -188,11 +197,24 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   pairingDeniedFeedback: 'Pairing request denied.',
   pairingExpiresIn: (countdown) => `Expires in ${countdown}`,
   pairingExpired: 'Expired',
+  pairingInvalid:
+    'This pairing is no longer valid. Go back to setup to pair again.',
+  registrationSteps: ['Set up', 'Run command', 'Bind workspace'],
+  gatewayAddress: 'Worker gateway URL',
+  gatewayHint:
+    'Use an HTTPS gateway reachable from the worker. Localhost only works on the same machine.',
+  invalidSettings:
+    'Enter a gateway URL (HTTPS or loopback HTTP) and an absolute project directory. Windows enrollment arguments (path or URL) cannot contain quotes, $, % or backticks.',
+  waitingForWorker: 'Waiting for registration…',
+  waitingForConnection: 'Registered. Waiting for the worker to connect…',
+  checkFailed:
+    'Cannot check registration. Retry or close and refresh the node list to bind manually.',
+  editSettings: 'Back to setup',
+  retry: 'Retry',
   enrollmentTokenDescription:
-    'Issue a short-lived one-time token and run the command on your remote host.',
+    'Run this command on the worker with Qwen Code installed. It contains a one-time token. Do not share it.',
   enrollmentGenerate: 'Generate enrollment token',
   enrollmentGenerating: 'Generating…',
-  enrollmentTokenLabel: 'One-time enrollment token',
   enrollmentCommandLabel: 'Quick-start command',
   enrollmentCopyToken: 'Copy token',
   enrollmentCopyCommand: 'Copy command',
@@ -285,9 +307,8 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   placementScore: (score) => `评分 ${score.toFixed(3)}`,
   placementIneligible: (reason) => `不可调度：${reason}`,
   placementEmptyCandidates: '网关未返回候选节点。',
-  pairingTitle: '配对远端 Worker 设备',
-  pairingDescription:
-    '批准或拒绝 Worker CLI 展示的设备配对码，或生成一次性注册令牌接入新设备。',
+  pairingTitle: '添加计算节点',
+  pairingDescription: '在目标机器上运行命令，设备上线后即可绑定工作区。',
   pairingTabDeviceCode: '设备码配对',
   pairingTabEnrollmentToken: '注册令牌',
   pairingDeviceCodeHint:
@@ -306,11 +327,22 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   pairingDeniedFeedback: '已拒绝该设备配对请求。',
   pairingExpiresIn: (countdown) => `${countdown} 后过期`,
   pairingExpired: '已过期',
+  pairingInvalid: '配对已失效，请返回设置重新配对。',
+  registrationSteps: ['设置节点', '执行命令', '绑定工作区'],
+  gatewayAddress: 'Worker 网关地址',
+  gatewayHint:
+    '请使用远端可访问的 HTTPS 网关地址。localhost 仅适用于同一台机器。',
+  invalidSettings:
+    '请填写 HTTPS 或本机回环 HTTP 网关地址，以及项目目录的绝对路径。Windows 注册参数（路径或 URL）不能包含引号、$、% 或反引号。',
+  waitingForWorker: '等待设备注册…',
+  waitingForConnection: '设备已注册，等待上线…',
+  checkFailed: '无法查询注册状态。请重试，或关闭后刷新节点列表并手动绑定。',
+  editSettings: '返回设置',
+  retry: '重试',
   enrollmentTokenDescription:
-    '生成短时效一次性令牌，并在目标主机上执行以下命令完成注册。',
+    '在已安装 Qwen Code 的目标机器上执行以下命令。命令含一次性令牌，请勿分享。',
   enrollmentGenerate: '生成一次性令牌',
   enrollmentGenerating: '生成中…',
-  enrollmentTokenLabel: '一次性注册令牌',
   enrollmentCommandLabel: '一键启动命令',
   enrollmentCopyToken: '复制令牌',
   enrollmentCopyCommand: '复制命令',

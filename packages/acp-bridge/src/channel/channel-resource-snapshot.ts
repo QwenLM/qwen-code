@@ -7,6 +7,7 @@
 import type { ChildHeapReport } from '../bridgeTypes.js';
 import { maxChildHeap } from './child-heap-report.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { requestChild } from './request-child.js';
 import { SERVE_STATUS_EXT_METHODS } from '../status.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
 import { withTimeout } from '../utils/with-timeout.js';
@@ -114,7 +115,8 @@ export function createChannelResourceTracker<
       const request = () =>
         withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_STATUS_EXT_METHODS.workspaceResource,
               { cwd: options.boundWorkspace },
             ),
@@ -129,11 +131,7 @@ export function createChannelResourceTracker<
       const isPrimaryLegacy =
         info.harness.executionEngine !== 'managed' &&
         info.harness === options.primaryChannel();
-      const res: {
-        rssBytes?: unknown;
-        cpuPercent?: unknown;
-        heap?: unknown;
-      } = isPrimaryLegacy
+      const res = isPrimaryLegacy
         ? await options.withWorkspaceStatusRead(info, request)
         : await request();
       if (!options.liveChannelInfos().includes(info)) return;

@@ -591,6 +591,7 @@
                       "type": "string",
                       "enum": [
                         "maintain_pr",
+                        "diagnose_pr_readonly",
                         "resolve_pr_conflict",
                         "investigate_pr_ci",
                         "address_pr_review",
@@ -6046,6 +6047,11 @@
         },
         "agentCollaboration": {
           "description": "Enable persistent workspace Agents that you can @-mention in a chat session (experimental). Each mentioned Agent answers in the same session from its own native session. Independent of Agent Team: neither flag implies the other. Enabling permits collaboration; opening an Agent to outside callers, trusting a connection and registering a host each still require their own explicit configuration. Can also be enabled via QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.",
+          "type": "boolean",
+          "default": false
+        },
+        "swarm": {
+          "description": "Enable Swarm shared-message-board multi-session orchestration via /swarm (experimental). Independent of Agent Team and Agent Collaboration: neither implies the other. Can also be enabled via QWEN_CODE_ENABLE_SWARM=1.",
           "type": "boolean",
           "default": false
         },
