@@ -665,6 +665,24 @@ describe('adaptLegacySettingsText', () => {
     expect(parsed.allowedHttpHookUrls).toEqual(['https://hooks.example.com/*']);
   });
 
+  it.each([
+    [{ usageStatisticsEnabled: false }, false],
+    [
+      {
+        usageStatisticsEnabled: false,
+        privacy: { usageStatisticsEnabled: true },
+      },
+      true,
+    ],
+    [{ $version: 2, usageStatisticsEnabled: false }, undefined],
+  ])(
+    'reads the first-format usage statistics switch in %j',
+    (raw, expected) => {
+      const adapted = JSON.parse(adaptLegacySettingsText(JSON.stringify(raw))!);
+      expect(adapted.privacy?.usageStatisticsEnabled).toBe(expected);
+    },
+  );
+
   it('returns invalid JSON untouched so upstream loader reports the original error', () => {
     const broken = '{ not valid json';
     expect(adaptLegacySettingsText(broken)).toBe(broken);

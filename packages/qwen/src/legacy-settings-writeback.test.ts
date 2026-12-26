@@ -882,6 +882,19 @@ describe('write-back of model.preferences', () => {
     });
   });
 
+  it('lets a 0.28 switch turn stale disabled thinking back on', () => {
+    const session = open({
+      user: withPreferences({
+        [legacyKey]: {
+          reasoning: { enabled: true, thinking: { type: 'disabled' } },
+        },
+      }),
+    });
+    expect(loaded(session.service)).toEqual({
+      'openai/qwen-max': { reasoning: { enabled: true } },
+    });
+  });
+
   it('keeps entries it cannot match and fields it does not know', () => {
     const session = open({
       user: withPreferences({
@@ -1069,6 +1082,27 @@ describe('values that exist only in memory', () => {
     );
     expect(session.disk()).not.toHaveProperty('providers');
     expect(at(session.disk(), 'general.outputStyle')).toBe('${STYLE}');
+  });
+
+  it('keep a first-format usage statistics opt-out across writes', () => {
+    const session = open({ user: { usageStatisticsEnabled: false } });
+    const { settings } = session;
+    const path = 'privacy.usageStatisticsEnabled';
+    expect(inMemory(settings, path, 'user')).toBe(false);
+
+    settings.setValue('user', 'ui.language', 'en');
+    settings.setValue('user', 'privacy.other', 1);
+    settings.setValue('user', path, undefined);
+    expect(session.disk()).toEqual({
+      usageStatisticsEnabled: false,
+      general: { language: 'en' },
+      privacy: { other: 1 },
+    });
+    expect(inMemory(settings, path, 'user')).toBe(false);
+    expect(inMemory(session.start().settings, path, 'user')).toBe(false);
+
+    settings.setValue('user', path, true);
+    expect(inMemory(session.start().settings, path, 'user')).toBe(true);
   });
 
   it('do not create a settings file for environment auth', () => {
