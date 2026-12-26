@@ -1,0 +1,217 @@
+name: 'Release Qwen Next Beta'
+
+# Beta of the new CLI in packages/qwen as a single executable. See
+# docs/developers/development/qwen-next-release.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, 1.0.0-beta.N.'
+        required: true
+        type: 'string'
+      dry_run:
+        description: 'Build, test and upload workflow artifacts only: no signing keys, tag or release.'
+        required: true
+        default: true
+        type: 'boolean'
+
+permissions:
+  contents: 'read'
+
+concurrency:
+  group: 'release-qwen-next'
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 'Check the version'
+    if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main'"
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 5
+    permissions:
+      contents: 'read'
+    outputs:
+      version: '${{ steps.version.outputs.version }}'
+    steps:
+      - name: 'Check the version'
+        id: 'version'
+        env:
+          VERSION: '${{ inputs.version }}'
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^1\.0\.0-beta\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::version must look like 1.0.0-beta.1.' >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        if: '${{ !inputs.dry_run }}'
+        with:
+          persist-credentials: false
+          sparse-checkout: '.github/scripts'
+      - name: 'Check that the version is not released'
+        if: '${{ !inputs.dry_run }}'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          VERSION: '${{ steps.version.outputs.version }}'
+        run: 'bash .github/scripts/assert-qwen-next-unreleased.sh "qwen-next-v${VERSION}"'
+
+  build:
+    name: 'Build ${{ matrix.target }}'
+    needs: 'prepare'
+    # Bun cannot cross-compile ahead of time: every target needs its own machine.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: 'linux-x64'
+            runner: 'ubuntu-24.04'
+          - target: 'linux-arm64'
+            runner: 'ubuntu-24.04-arm'
+          - target: 'darwin-arm64'
+            runner: 'macos-15'
+    runs-on: '${{ matrix.runner }}'
+    timeout-minutes: 90
+    permissions:
+      contents: 'read'
+    env:
+      VERSION: '${{ needs.prepare.outputs.version }}'
+      TARGET: '${{ matrix.target }}'
+    defaults:
+      run:
+        shell: 'bash'
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        with:
+          persist-credentials: false
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: 'Install dependencies'
+        run: |
+          corepack enable
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile
+      - name: 'Build'
+        run: 'npm run build'
+      - name: 'Compile'
+        run: |
+          npx tsx scripts/build-qwen-aot.ts \
+            --version "$VERSION" \
+            --outfile "$RUNNER_TEMP/package/qwen" \
+            --notices "$RUNNER_TEMP/package/THIRD_PARTY_NOTICES.txt"
+      # Before the tests, so that they run what is released.
+      - name: 'Sign (ad hoc)'
+        if: "runner.os == 'macOS' && inputs.dry_run"
+        run: 'bash .github/scripts/sign-bun-aot-macos.sh --executable "$RUNNER_TEMP/package/qwen" --mode adhoc'
+      - name: 'Sign and notarize'
+        if: "runner.os == 'macOS' && !inputs.dry_run"
+        env:
+          MAC_CSC_LINK: '${{ secrets.MAC_CSC_LINK }}'
+          MAC_CSC_KEY_PASSWORD: '${{ secrets.MAC_CSC_KEY_PASSWORD }}'
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
+          APPLE_NOTARY_ISSUER_ID: '${{ secrets.APPLE_NOTARY_ISSUER_ID }}'
+          APPLE_NOTARY_KEY_ID: '${{ secrets.APPLE_NOTARY_KEY_ID }}'
+          APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
+        run: 'bash .github/scripts/sign-bun-aot-macos.sh --executable "$RUNNER_TEMP/package/qwen" --mode release'
+      - name: 'Test the executable'
+        working-directory: 'packages/qwen'
+        run: 'QWEN_E2E_EXECUTABLE="$RUNNER_TEMP/package/qwen" npm run test:e2e'
+      - name: 'Package'
+        run: |
+          cp LICENSE "$RUNNER_TEMP/package/"
+          mkdir "$RUNNER_TEMP/assets"
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/assets/qwen-$TARGET.tar.gz" \
+            -C "$RUNNER_TEMP/package" qwen LICENSE THIRD_PARTY_NOTICES.txt
+      - name: 'Install and start it without Node or Bun'
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/assets/qwen-$TARGET.tar.gz"
+          sha256="$(shasum -a 256 "$archive" | cut -d' ' -f1)"
+          home="$RUNNER_TEMP/clean-home"
+          mkdir "$home"
+          cp scripts/installation/install-qwen-next.sh "$home/"
+          cd "$home"
+          clean() { env -i HOME="$home" PATH=/usr/bin:/bin "$@"; }
+          if clean sh -c 'command -v node || command -v bun'; then
+            echo '::error::Node or Bun is on the PATH of the clean environment.' >&2
+            exit 1
+          fi
+          clean sh install-qwen-next.sh --archive "$archive" --sha256 "$sha256"
+          clean sh install-qwen-next.sh --archive "$archive" --sha256 "$sha256"
+          # Both slots hold the same version, so compare the directories.
+          slot() { ls -di "$home/.qwen-next/$1" | awk '{ print $1 }'; }
+          previous="$(slot previous)"
+          clean sh install-qwen-next.sh --rollback
+          [ "$(slot current)" = "$previous" ]
+          qwen="$home/.qwen-next/current/qwen"
+          [ "$(clean "$qwen" --version)" = "$VERSION" ]
+          [ "$(clean "$qwen" serve --version)" = "$VERSION" ]
+          clean "$qwen" --help > /dev/null
+          echo "\`qwen-$TARGET.tar.gz\` SHA-256: \`$sha256\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+        with:
+          name: 'qwen-next-${{ matrix.target }}'
+          if-no-files-found: 'error'
+          retention-days: 7
+          overwrite: true
+          path: '${{ runner.temp }}/assets/'
+
+  # Always a draft: a maintainer checks and publishes it by hand.
+  release:
+    name: 'Create the draft prerelease'
+    needs: ['prepare', 'build']
+    if: '${{ !inputs.dry_run }}'
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 15
+    permissions:
+      contents: 'write'
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        with:
+          persist-credentials: false
+          sparse-checkout: '.github/scripts'
+      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c'
+        with:
+          pattern: 'qwen-next-*'
+          merge-multiple: true
+          path: '${{ runner.temp }}/assets'
+      - name: 'Create the draft prerelease'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          VERSION: '${{ needs.prepare.outputs.version }}'
+        run: |
+          set -euo pipefail
+          tag="qwen-next-v${VERSION}"
+          bash .github/scripts/assert-qwen-next-unreleased.sh "$tag"
+
+          cd "$RUNNER_TEMP/assets"
+          archives=(qwen-darwin-arm64.tar.gz qwen-linux-arm64.tar.gz qwen-linux-x64.tar.gz)
+          if [[ "$(LC_ALL=C ls)" != "$(printf '%s\n' "${archives[@]}")" ]]; then
+            echo "::error::Expected ${archives[*]}, got: $(LC_ALL=C ls | xargs)" >&2
+            exit 1
+          fi
+          sha256sum "${archives[@]}" > SHA256SUMS
+
+          installer="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${tag}/scripts/installation/install-qwen-next.sh"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Beta of the new Qwen Code CLI, built from ${GITHUB_SHA}. One executable; Node.js and Bun are not needed. macOS arm64, Linux x64 and Linux arm64 (glibc).
+
+          It installs next to an existing \`qwen\` and does not change it:
+
+          \`\`\`sh
+          curl -fsSL ${installer} -o install-qwen-next.sh
+          sh install-qwen-next.sh --tag ${tag}
+          ~/.qwen-next/current/qwen
+          \`\`\`
+
+          It shares \`~/.qwen\` with the stable CLI. Read the [installation guide and known limits](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/users/qwen-next-beta.md) first. \`qwen serve\` and \`qwen daemon\` are experimental.
+          EOF
+          gh release create "$tag" "${archives[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Qwen Code ${VERSION}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --prerelease \
+            --latest=false \
+            --draft

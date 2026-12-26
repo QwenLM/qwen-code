@@ -6,13 +6,19 @@ set -euo pipefail
 # packaged macOS arm64 Bun AOT preview archive, verifies every signature under
 # Hardened Runtime, repacks the tarball, and refreshes SHA256SUMS (#21902).
 #
+# With --executable it signs one single-file executable in place instead. The
+# native files inside it are data to codesign and keep their own signatures;
+# disable-library-validation lets the executable load them once unpacked.
+#
 # Usage:
 #   sign-bun-aot-macos.sh --archive PATH --out-dir DIR --mode <release|adhoc>
+#   sign-bun-aot-macos.sh --executable PATH --mode <release|adhoc>
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENTITLEMENTS="${SCRIPT_DIR}/bun-aot-macos-entitlements.plist"
 
 archive=""
+executable=""
 out_dir=""
 mode=""
 
@@ -21,6 +27,11 @@ while [ "$#" -gt 0 ]; do
     --archive)
       [ "$#" -ge 2 ] || { echo '::error::--archive requires a value.' >&2; exit 1; }
       archive="$2"
+      shift 2
+      ;;
+    --executable)
+      [ "$#" -ge 2 ] || { echo '::error::--executable requires a value.' >&2; exit 1; }
+      executable="$2"
       shift 2
       ;;
     --out-dir)
@@ -40,16 +51,21 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ -z "$archive" ] || [ -z "$out_dir" ]; then
-  echo '::error::Usage: sign-bun-aot-macos.sh --archive PATH --out-dir DIR --mode <release|adhoc>' >&2
+if [ -n "$executable" ]; then
+  if [ -n "$archive" ] || [ -n "$out_dir" ]; then
+    echo '::error::--executable cannot be combined with --archive or --out-dir.' >&2
+    exit 1
+  fi
+elif [ -z "$archive" ] || [ -z "$out_dir" ]; then
+  echo '::error::Usage: sign-bun-aot-macos.sh (--archive PATH --out-dir DIR | --executable PATH) --mode <release|adhoc>' >&2
   exit 1
 fi
 if [ "$mode" != 'release' ] && [ "$mode" != 'adhoc' ]; then
   echo "::error::--mode must be 'release' or 'adhoc' (got '${mode:-<empty>}')." >&2
   exit 1
 fi
-if [ ! -f "$archive" ]; then
-  echo "::error::Archive not found: $archive" >&2
+if [ ! -f "${executable:-$archive}" ]; then
+  echo "::error::File not found: ${executable:-$archive}" >&2
   exit 1
 fi
 if [ ! -f "$ENTITLEMENTS" ]; then
@@ -73,7 +89,7 @@ key_path=""
 if [ "$mode" = 'release' ]; then
   for var in MAC_CSC_LINK MAC_CSC_KEY_PASSWORD APPLE_TEAM_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_KEY_ID APPLE_NOTARY_API_KEY_P8_BASE64; do
     if [ -z "${!var:-}" ]; then
-      echo "::error::${var} is required to sign and notarize the macOS Bun AOT preview archive." >&2
+      echo "::error::${var} is required to sign and notarize the macOS Bun AOT build." >&2
       exit 1
     fi
   done
@@ -97,6 +113,93 @@ if [ "$mode" = 'release' ]; then
     exit 1
   fi
   echo "::add-mask::$identity"
+fi
+
+# sign_macho PATH NAME IS_JIT_RUNTIME
+sign_macho() {
+  local bin_path="$1" name="$2" is_jit_runtime="$3"
+  local signature ent_xml
+  local sign_args=(--force --sign "$identity" --options runtime)
+  if [ "$mode" = 'release' ]; then
+    sign_args+=(--timestamp)
+  fi
+  if [ "$is_jit_runtime" -eq 1 ]; then
+    sign_args+=(--entitlements "$ENTITLEMENTS")
+  fi
+
+  codesign "${sign_args[@]}" "$bin_path"
+  codesign --verify --strict --verbose=2 "$bin_path"
+  signature="$(codesign -dv --verbose=4 "$bin_path" 2>&1)"
+
+  if ! grep -q '^CodeDirectory .*flags=.*runtime' <<<"$signature"; then
+    echo "::error::${name} is missing Hardened Runtime flag after signing." >&2
+    exit 1
+  fi
+  if [ "$mode" = 'release' ]; then
+    if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" \
+      || ! grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$signature"; then
+      echo "::error::${name} failed Developer ID / TeamIdentifier verification." >&2
+      exit 1
+    fi
+  fi
+  if [ "$is_jit_runtime" -eq 1 ]; then
+    ent_xml="$(codesign -d --entitlements - --xml "$bin_path" 2>/dev/null || true)"
+    if ! grep -q 'com.apple.security.cs.allow-jit' <<<"$ent_xml" \
+      || ! grep -q 'com.apple.security.cs.allow-unsigned-executable-memory' <<<"$ent_xml" \
+      || ! grep -q 'com.apple.security.cs.disable-library-validation' <<<"$ent_xml"; then
+      echo "::error::${name} is missing required Bun Hardened Runtime entitlements." >&2
+      exit 1
+    fi
+  fi
+}
+
+# notarize PATH
+notarize() {
+  local zip_path="${work_dir}/notarize.zip"
+  local notary_json="${work_dir}/notary-result.json"
+  /usr/bin/ditto -c -k --keepParent "$1" "$zip_path"
+
+  local notary_exit=0
+  xcrun notarytool submit "$zip_path" \
+    --key "$key_path" \
+    --key-id "$APPLE_NOTARY_KEY_ID" \
+    --issuer "$APPLE_NOTARY_ISSUER_ID" \
+    --wait --timeout 20m \
+    --output-format json > "$notary_json" || notary_exit=$?
+
+  local notary_status="" submission_id=""
+  { read -r notary_status; read -r submission_id; } < <(
+    node -e '
+      const fs = require("node:fs");
+      try {
+        const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        process.stdout.write((data.status ?? "") + "\n" + (data.id ?? "") + "\n");
+      } catch {
+        process.stdout.write("\n\n");
+      }
+    ' "$notary_json"
+  ) || true
+
+  if [ "$notary_exit" -ne 0 ] || [ "$notary_status" != 'Accepted' ] || [ -z "$submission_id" ]; then
+    echo "::error::Apple notarization failed for the macOS Bun AOT build (exit=${notary_exit}, status=${notary_status:-unknown}, id=${submission_id:-none})." >&2
+    cat "$notary_json" >&2 || true
+    if [ -n "${submission_id:-}" ]; then
+      xcrun notarytool log "$submission_id" \
+        --key "$key_path" \
+        --key-id "$APPLE_NOTARY_KEY_ID" \
+        --issuer "$APPLE_NOTARY_ISSUER_ID" >&2 || true
+    fi
+    exit 1
+  fi
+}
+
+if [ -n "$executable" ]; then
+  sign_macho "$executable" "$(basename "$executable")" 1
+  if [ "$mode" = 'release' ]; then
+    notarize "$executable"
+  fi
+  echo "Signed ${executable} (mode=${mode})."
+  exit 0
 fi
 
 unpack_dir="${work_dir}/unpack"
@@ -123,10 +226,6 @@ while IFS= read -r -d '' bin_path; do
   esac
 
   rel_path="${bin_path#"${pkg_root}/"}"
-  sign_args=(--force --sign "$identity" --options runtime)
-  if [ "$mode" = 'release' ]; then
-    sign_args+=(--timestamp)
-  fi
   is_jit_runtime=0
   case "$rel_path" in
     lib/qwen-aot)
@@ -138,34 +237,7 @@ while IFS= read -r -d '' bin_path; do
       signed_bun=1
       ;;
   esac
-  if [ "$is_jit_runtime" -eq 1 ]; then
-    sign_args+=(--entitlements "$ENTITLEMENTS")
-  fi
-
-  codesign "${sign_args[@]}" "$bin_path"
-  codesign --verify --strict --verbose=2 "$bin_path"
-  signature="$(codesign -dv --verbose=4 "$bin_path" 2>&1)"
-
-  if ! grep -q '^CodeDirectory .*flags=.*runtime' <<<"$signature"; then
-    echo "::error::${rel_path} is missing Hardened Runtime flag after signing." >&2
-    exit 1
-  fi
-  if [ "$mode" = 'release' ]; then
-    if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" \
-      || ! grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$signature"; then
-      echo "::error::${rel_path} failed Developer ID / TeamIdentifier verification." >&2
-      exit 1
-    fi
-  fi
-  if [ "$is_jit_runtime" -eq 1 ]; then
-    ent_xml="$(codesign -d --entitlements - --xml "$bin_path" 2>/dev/null || true)"
-    if ! grep -q 'com.apple.security.cs.allow-jit' <<<"$ent_xml" \
-      || ! grep -q 'com.apple.security.cs.allow-unsigned-executable-memory' <<<"$ent_xml" \
-      || ! grep -q 'com.apple.security.cs.disable-library-validation' <<<"$ent_xml"; then
-      echo "::error::${rel_path} is missing required Bun Hardened Runtime entitlements." >&2
-      exit 1
-    fi
-  fi
+  sign_macho "$bin_path" "$rel_path" "$is_jit_runtime"
   signed_count=$((signed_count + 1))
 done < <(find "$pkg_root" -type f -print0)
 
@@ -175,43 +247,7 @@ if [ "$signed_count" -eq 0 ] || [ "$signed_qwen_aot" -ne 1 ] || [ "$signed_bun" 
 fi
 
 if [ "$mode" = 'release' ]; then
-  zip_path="${work_dir}/qwen-code-darwin-arm64-bun-aot-preview.zip"
-  notary_json="${work_dir}/notary-result.json"
-  /usr/bin/ditto -c -k --keepParent "$pkg_root" "$zip_path"
-
-  notary_exit=0
-  xcrun notarytool submit "$zip_path" \
-    --key "$key_path" \
-    --key-id "$APPLE_NOTARY_KEY_ID" \
-    --issuer "$APPLE_NOTARY_ISSUER_ID" \
-    --wait --timeout 20m \
-    --output-format json > "$notary_json" || notary_exit=$?
-
-  notary_status=""
-  submission_id=""
-  { read -r notary_status; read -r submission_id; } < <(
-    node -e '
-      const fs = require("node:fs");
-      try {
-        const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        process.stdout.write((data.status ?? "") + "\n" + (data.id ?? "") + "\n");
-      } catch {
-        process.stdout.write("\n\n");
-      }
-    ' "$notary_json"
-  ) || true
-
-  if [ "$notary_exit" -ne 0 ] || [ "$notary_status" != 'Accepted' ] || [ -z "$submission_id" ]; then
-    echo "::error::Apple notarization failed for macOS Bun AOT preview archive (exit=${notary_exit}, status=${notary_status:-unknown}, id=${submission_id:-none})." >&2
-    cat "$notary_json" >&2 || true
-    if [ -n "${submission_id:-}" ]; then
-      xcrun notarytool log "$submission_id" \
-        --key "$key_path" \
-        --key-id "$APPLE_NOTARY_KEY_ID" \
-        --issuer "$APPLE_NOTARY_ISSUER_ID" >&2 || true
-    fi
-    exit 1
-  fi
+  notarize "$pkg_root"
 fi
 
 mkdir -p "$out_dir"

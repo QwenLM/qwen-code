@@ -2,7 +2,7 @@
 
 [English](2026-12-25-qwen-next-beta.md) | [简体中文](2026-12-25-qwen-next-beta.zh-CN.md)
 
-状态：三部分中的第 1、2 部分已实现。第 3 部分是方案，由它的 PR 更新本文档。
+状态：已实现。发布 workflow 还没有在三个平台上运行过，公证也还没有做过。
 
 ## 问题
 
@@ -151,18 +151,63 @@ daemon 的翻译已编译进可执行文件，不需要解压。
 
 Web Shell 的终端自己加载 `@lydell/node-pty` 的原生插件，用的是 `packages/core` 的版本，文件布局和内核依赖的旧版本不同。可执行文件内嵌的是前者。构建时用和修改内核相同的方式，替换 `packages/core` 的两个模块，让 daemon 使用解压出的插件和 ripgrep。否则终端打不开，Web Shell 还会提示用户安装 ripgrep。
 
+## 第 3 部分：设计
+
+维护者的操作步骤见[发布说明](../developers/development/qwen-next-release.md)，用户的安装步骤见[安装说明](../users/qwen-next-beta.zh-CN.md)。
+
+### Workflow
+
+`release-qwen-next.yml` 只能手动触发，并且只在本仓库的 `main` 上运行。输入是版本号 `1.0.0-beta.N`，默认是 dry run。它是独立的 workflow，而不是 0.x workflow 的一个模式，所以不会改变后者的行为。
+
+1. **检查版本。** 不是 dry run 时，tag 和 Release 都必须不存在。查询失败按错误处理，不当成“不存在”。
+2. **在三台机器上构建**，runner 和 0.x AOT 预览版相同：编译，在 macOS 上签名，用可执行文件跑 e2e，打包，再用安装脚本把包装到空的 `HOME` 里，`PATH` 里没有 Node 和 Bun。先签名再测试，所以测的就是要发布的文件。
+3. **创建草稿 prerelease**，仅在三个平台都成功后进行。这个 job 要求恰好有三个压缩包，生成 `SHA256SUMS`，并把 Release 固定到构建所用的 commit。它会再查一次 Release 是否存在，因为只有带写权限的 token 才能看到草稿，而 GitHub 允许同一个 tag 有第二个草稿。
+
+只有最后一个 job 能写仓库，只有公证那一步能拿到签名密钥，dry run 两者都接触不到。草稿由人工公开。
+
+压缩包名为 `qwen-<platform>-<arch>.tar.gz`，内含 `qwen`、`LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。
+
+### macOS 签名
+
+`sign-bun-aot-macos.sh` 新增 `--executable`，对单个文件原地签名；`--archive` 的行为不变。两者使用相同的 entitlements、Hardened Runtime 和公证流程。
+
+原生模块、libvips、ripgrep 和终端 helper 在可执行文件里只是数据，`codesign` 不会给它们签名。它们保留各自包里自带的 ad hoc 签名，这已满足 arm64 的运行要求；`disable-library-validation` 允许进程加载由其他团队签名的库。用这种方式签名的可执行文件能通过 e2e。裸的可执行文件无法附带公证凭据，macOS 会联网查询。
+
+### 第三方许可声明
+
+编译器会记录它从哪些 npm 包读取了模块，声明就根据这份列表和内嵌的原生包生成，因此和可执行文件的内容一致。另外加上 Bun、ripgrep、PDFium、Ink 和 Web Shell 的声明。
+
+有十来个包发布时没有带许可文件。它们的文本写在 `scripts/lib/qwen-aot-notices.ts` 里，并注明各自 `package.json` 声明的许可。遇到不在列表里的包，或声明的许可有变化，构建会失败。libvips 使用 LGPL，但包里只写了名称，所以补上了全文。
+
+QQ channel 带入的 `@tencent-connect/qqbot-connector` 声明为 `UNLICENSED`，声明文件里如实写明。channels 在可执行文件里不可用；这个包能否随可执行文件分发，要在公开第一个 beta 之前确定。
+
+### 安装脚本
+
+`install-qwen-next.sh` 安装到 `~/.qwen-next`，当前版本在 `current`，上一个版本在 `previous`。它不改 `PATH`、shell 配置和现有的 `qwen`。
+
+- 必须有校验值，来自 Release 的 `SHA256SUMS` 或 `--sha256`。压缩包里只能有那三个文件。
+- 切换前后各启动一次新版本。第二次启动失败时，两个目录都恢复原样。
+- 旧版本先移到 `previous`，新版本再放到位。如果脚本在中间被杀掉，手动删除留下的锁之后，`--rollback` 可以恢复。下次运行会删除残留的暂存目录，并先把已移到那里的版本放回去。如果回滚在换上另一个版本之前被杀掉，会先撤销，所以再执行一次就能得到预期结果。在那之后回滚已经完成，再执行会换回去。
+- `--rollback` 交换两个版本，所以可以再换回来。
+
+beta 没有自动更新：0.x AOT 预览版的更新程序只认自己的 tag，内核的更新程序没有配置发布地址。
+
+### 对其他 workflow 的影响
+
+`qwen-next-v*` 不匹配任何 tag 过滤条件。公开 prerelease 会启动监听 Release 的 workflow。它们都会跳过，只有 benchmark workflow 会先运行一个很短的检查再停止。有一个测试固定了监听者的名单。这些 workflow 大多各自共用一个 concurrency 组，新的运行会取消组里正在等待的运行，因此发布说明要求在没有运行中或等待中的任务时才公开。
+
 ## 已知限制
 
 - 每个版本第一次启动时，会把原生模块写到临时目录。如果该目录不允许执行，图片、剪贴板和内嵌的 ripgrep 不可用。
 - 在 Linux X11 桌面上，`/copy` 需要系统装有 `xsel`。在 Node 上会使用某个依赖自带的一份，这里没有内嵌。
 - `fn.toString()` 返回 `[native code]`，因为去掉了函数源码以减小体积。
 - 可执行文件里带有构建机器的绝对路径，因此发布的文件必须由 CI 构建。
-- 不会自动更新，因为没有配置发布地址。由第 3 部分决定。
+- 不会自动更新，用户需要重新运行安装脚本。
+- 升级或回滚时仍在运行的 daemon，之后会用另一个版本启动会话。应当先停掉它。
 - 每个版本第一次启动 `qwen serve` 时要写约 1300 个文件，需要一两秒，磁盘慢或繁忙时更久。运行中的 daemon 不会修复它们，下次启动时才会。写入时被强杀的进程可能在目录里留下一个临时文件，页面不会引用它。
 - 旧版本的 Web Shell 文件每个版本约 56 MB，会留在 `~/.qwen/cache`，因为旧的 daemon 可能还在使用。没有 daemon 运行时可以删除。
 - 不支持 Managed 模式、channels 和受限的 Inbox 线程。
 - 会话启动之前，Web Shell 的技能列表不显示内置技能。在 Node 上显示的是 0.x CLI 的内置技能，而本 CLI 的会话并没有它们。会话启动后不久，两者都显示本 CLI 的内置技能。
-- 第 3 部分完成之前，macOS 可执行文件只有 Bun 给的 ad hoc 签名，也不附带第三方许可声明。
 
 ## 留给上游
 
@@ -182,3 +227,9 @@ Web Shell 的终端自己加载 `@lydell/node-pty` 的原生插件，用的是 `
 - `qwen daemon` 能启动、查看状态、查看日志、重启和停止 daemon。没有残留进程，命令行里没有 `/$bunfs/` 路径。
 - 两个同时启动的 `qwen serve` 共用解压出的文件；删掉一个文件，下次启动后恢复。
 - 不支持的功能会明确说明。
+
+第 3 部分：
+
+- 在 darwin-arm64 上完成编译、ad hoc 签名、打包、安装、启动、升级和回滚。
+- 合并后，workflow 的 dry run 在三个平台上都成功。这也是第一次在 linux-x64 上构建。
+- 公开第一个 beta 之前，按发布说明检查草稿，包括公证。

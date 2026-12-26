@@ -9,6 +9,8 @@
 //   npm run build
 //   npx tsx scripts/build-qwen-aot.ts --version 1.0.0-beta.1 --outfile <path>
 //
+// --notices <path> also writes the licenses of what is inside the executable.
+//
 // See docs/design/2026-12-25-qwen-next-beta.md.
 
 import { execFileSync } from 'node:child_process';
@@ -41,14 +43,19 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 export function parseBuildArgs(argv: string[]): {
   version: string;
   outfile: string;
+  notices: string | undefined;
 } {
-  const { version, outfile } = parseArgs({
+  const { version, outfile, notices } = parseArgs({
     args: argv,
-    options: { version: { type: 'string' }, outfile: { type: 'string' } },
+    options: {
+      version: { type: 'string' },
+      outfile: { type: 'string' },
+      notices: { type: 'string' },
+    },
   }).values;
   if (!version || !outfile) {
     throw new Error(
-      'Usage: build-qwen-aot.ts --version <version> --outfile <path>',
+      'Usage: build-qwen-aot.ts --version <version> --outfile <path> [--notices <path>]',
     );
   }
   if (semver.valid(version) !== version) {
@@ -56,7 +63,11 @@ export function parseBuildArgs(argv: string[]): {
       `Not a semantic version without build metadata: ${version}`,
     );
   }
-  return { version, outfile: path.resolve(outfile) };
+  return {
+    version,
+    outfile: path.resolve(outfile),
+    notices: notices && path.resolve(notices),
+  };
 }
 
 /** AOT cannot cross-compile, so the target is always this machine. */
@@ -189,7 +200,7 @@ function smokeTest(executable: string, version: string, dir: string): void {
 }
 
 function main(): void {
-  const { version, outfile } = parseBuildArgs(process.argv.slice(2));
+  const { version, outfile, notices } = parseBuildArgs(process.argv.slice(2));
   const target = hostTarget();
   if (!existsSync(path.join(root, 'packages/qwen/dist/aot/entry.js'))) {
     throw new Error('packages/qwen is not built; run `npm run build` first.');
@@ -204,7 +215,10 @@ function main(): void {
     mkdirSync(path.dirname(outfile), { recursive: true });
     execFileSync(
       bun,
-      [path.join(root, 'scripts/lib/qwen-aot-compile.ts'), version, outfile],
+      [
+        path.join(root, 'scripts/lib/qwen-aot-compile.ts'),
+        ...[version, outfile, ...(notices ? [notices] : [])],
+      ],
       { cwd: root, stdio: 'inherit' },
     );
     smokeTest(outfile, version, dir);
