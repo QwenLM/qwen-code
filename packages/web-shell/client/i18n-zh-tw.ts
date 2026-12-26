@@ -15,6 +15,7 @@
 import { followupRecapMessages } from './followup-recap-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-access-approval-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { PR_DISCUSSION_MESSAGES_ZH_TW } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
@@ -665,7 +666,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'gitMode.confirmBranch': '建立分支',
   'gitMode.worktreeBaseRefLabel': '基準參照',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
-  'gitMode.worktreeHint': '可選——基準留空使用目前 HEAD；分支留空保持分離檢出',
+  'gitMode.worktreeHint':
+    '基準留空自動選擇，輸入 HEAD 使用目前提交；分支留空保持分離檢出',
   'gitMode.confirmWorktree': '建立工作樹',
   'gitMode.resetToCurrent': '恢復當前分支',
   'gitLog.title': '提交歷史',
@@ -7886,6 +7888,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...PR_DISCUSSION_MESSAGES_ZH_TW,
   ...DAEMON_CLEANUP_MESSAGES_ZH_TW,
   'hooks.source.user': '使用者',
   'hooks.source.project': '專案',
