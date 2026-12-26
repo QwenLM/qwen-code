@@ -1880,6 +1880,7 @@ export class BridgeClient implements Client {
           'Invalid session directory',
         );
       }
+      if (entry.sourceType === 'channel') return {};
       return this.resolveSessionAccess?.(entry.workspaceCwd, directory) ?? {};
     }
     if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {

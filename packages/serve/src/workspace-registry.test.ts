@@ -69,6 +69,30 @@ describe('resolveSessionAccess', () => {
       root: '/backup/docs',
     });
   });
+
+  it('refuses missing or closed callers and internal, unidentified or draining owners', () => {
+    const guard = createWorkspaceGenerationGuard();
+    const owner = makeRuntime('/b');
+    const registry = createWorkspaceRegistry([
+      makeRuntime('/a', { primary: true, generationGuard: guard }),
+      owner,
+      makeRuntime('/internal', {
+        provenance: 'live-conversation',
+        removable: false,
+      }),
+      makeRuntime('/unknown', {
+        generationGuard: { ...createWorkspaceGenerationGuard(), id: undefined },
+      }),
+    ]);
+    expect(resolveSessionAccess(undefined, '/a', '/b')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/missing', '/b')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/a', '/internal')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/a', '/unknown')).toBeUndefined();
+    expect(registry.beginDrain(owner)).toBe(true);
+    expect(resolveSessionAccess(registry, '/a', '/b')).toBeUndefined();
+    guard.close();
+    expect(resolveSessionAccess(registry, '/a', '/docs')).toBeUndefined();
+  });
 });
 
 describe('workspace project memory path collisions', () => {

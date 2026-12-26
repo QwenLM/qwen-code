@@ -1558,7 +1558,11 @@ describe('ToolApproval accessibility', () => {
         ...request,
         options: [
           ...request.options,
-          { id, label: 'Session access\n/other', kind: 'allow_always' },
+          {
+            id,
+            label: 'Session access\n/other/\u202eevil\u001b[31m',
+            kind: 'allow_always',
+          },
         ],
       },
       undefined,
@@ -1567,7 +1571,7 @@ describe('ToolApproval accessibility', () => {
     const items = openApprovalMenu();
     expect(items.map((item) => item.textContent)).toEqual([
       '允许一次',
-      label + '/other',
+      label + '/other/\\u202eevil\\u001b[31m',
     ]);
     act(() => items[1]!.click());
     expect(onConfirm).toHaveBeenCalledWith(request.id, id);

@@ -58,8 +58,23 @@ it('resolves new files through symlinks and rejects a mismatched or unavailable 
       callerSessionId: 's',
       directory: outside,
     });
-    client.extMethod.mockResolvedValue({ root: alias, generation: 'stale' });
-    expect(await resolveAccessScope(client, 's', target, true)).toBeUndefined();
+    expect(
+      await resolveAccessScope(client, 's', target, false),
+    ).toBeUndefined();
+    const sibling = path.join(root, 'sibling');
+    mkdirSync(sibling);
+    for (const scope of [
+      { root: alias, generation: 'stale' },
+      { root: path.parse(root).root, generation: 'v1' },
+      { root },
+      { root: outside, generation: '' },
+      { root: sibling, generation: 'v1' },
+    ]) {
+      client.extMethod.mockResolvedValue(scope);
+      expect(
+        await resolveAccessScope(client, 's', target, true),
+      ).toBeUndefined();
+    }
     client.extMethod.mockRejectedValue(new Error('unsupported'));
     expect(
       await resolveAccessScope(client, 's', outside, false),
