@@ -38,6 +38,11 @@ import {
   type InboxModelConfig,
   type InboxModelRoute,
 } from './conversation-model.js';
+import {
+  createDaemonInboxLearning,
+  mountUnavailableLearningRoutes,
+} from './daemon-agent-learning.js';
+import { resolveInboxFastModelId } from './runtime-adapter.js';
 import type { InboxEvent } from './events.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
@@ -220,10 +225,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return res.status(503).json({ error: 'Inbox Agent unavailable' });
   });
 
+  const caseFilePath = `${auditFilePath}.cases`;
   let store: InboxCaseStore;
   try {
     store = createInboxCaseStore({
-      file: `${auditFilePath}.cases`,
+      file: caseFilePath,
       visible: (id) =>
         trusted(id) && readUserInboxAgentSettings().workspaceIds.includes(id),
       settingsRevision: () => service.current().revision,
@@ -240,9 +246,13 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
       res.status(503).json({ error: 'Inbox cases unavailable' }),
     );
+    mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let retainRetry:
+    | ((correlationKey: string, sessionId?: string) => void)
+    | undefined;
   if (!deps.adapters) {
     const stateDir = dirname(auditFilePath);
     const turns = createInboxRestrictedTurns(registry, stateDir);
@@ -265,6 +275,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       turns,
       ...deps.restrictedRuntimeOptions,
     });
+    retainRetry = (correlationKey, sessionId) => {
+      if (sessionId) restrictedRuntime?.retainLiveSession(sessionId);
+      evidence.clearCooldown(correlationKey);
+    };
     adapters = {
       resolvePr: evidence.source,
       preview: evidence.fact,
@@ -277,10 +291,48 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         stateDir,
         supportsCreate: restrictedRuntime.canCreate,
         createThread: restrictedRuntime.createThread,
+        supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly,
+        dispatchReadOnly: restrictedRuntime.runReadOnlyTurn,
+        lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn,
+        lookupReadOnlyFailure: restrictedRuntime.lookupReadOnlyFailure,
       }),
     };
   }
-  registerInboxAgentCaseRoutes(app, { ...gates, store, onDecision: wake });
+  const learning = createDaemonInboxLearning({
+    app,
+    ...gates,
+    auditFilePath,
+    caseFilePath,
+    registry,
+    service,
+    caseStore: store,
+    gate,
+    inbox,
+    models,
+    resolveDefaultModelId: () => {
+      const config = deps.config();
+      const routes = routesFor(config);
+      return config.fastModel
+        ? resolveInboxFastModelId(routes, config.fastModel)
+        : routes[0]?.id;
+    },
+    onSettingsUpdated: () => {
+      reconcileRestrictedAuthorization();
+      if (runner) wake();
+    },
+  });
+  const unsubscribeUndo = executor.onUndo?.(learning.recordUndo);
+  registerInboxAgentCaseRoutes(app, {
+    ...gates,
+    store,
+    captureDecision: learning.recordDecision,
+    onDecision(decision) {
+      if (decision?.choice === 'retry') {
+        retainRetry?.(decision.correlationKey, decision.sessionId);
+      }
+      wake();
+    },
+  });
   const execution = createInboxCaseExecution({
     registry,
     executor,
@@ -296,6 +348,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readActiveExperience: learning.readActiveExperience,
+    onCaseOutcome: learning.recordOutcome,
   });
   function accept(event: InboxEvent) {
     const { id, version, workspaceId, sessionId, summary } = event;
@@ -328,6 +382,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     const authorization = restrictedRuntime?.reconcileAuthorization();
     const { mode, revision } = execution.settings();
     if (authorization) await authorization.catch(() => undefined);
+    if (!closing()) learning.reconcileScope();
     if (mode === 'off' || closing()) return;
     const cases = new Map(
       [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),
@@ -345,14 +400,25 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (store.get(c.id).case.revision !== c.revision) continue;
         const last = store.journal(c.id).intents.at(-1);
         const scheduling = c.state === 'pending' || c.state === 'ready';
-        if (last && (!last.receipt || last.action === 'archive_session')) {
+        if (
+          last &&
+          ((!last.receipt && !last.failure) ||
+            last.action === 'archive_session')
+        ) {
           await execution.reconcile(c.id);
+          if (closing() || service.current().revision !== revision) continue;
+          let after;
+          try {
+            after = store.get(c.id).case;
+          } catch {
+            continue;
+          }
+          if (after.revision !== c.revision && after.state === 'running')
+            dirty = true;
           if (
             !scheduling ||
-            !last.receipt ||
-            closing() ||
-            service.current().revision !== revision ||
-            store.get(c.id).case.revision !== c.revision
+            (!last.receipt && !last.failure) ||
+            after.revision !== c.revision
           )
             continue;
         }
@@ -366,8 +432,19 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (
           adapters.refresh &&
           (await adapters.refresh(c, last?.receipt, shutdown.signal)) !== true
-        )
+        ) {
+          if (
+            c.state === 'pending' &&
+            !closing() &&
+            service.current().revision === revision &&
+            store.get(c.id).case.revision === c.revision &&
+            store.journal(c.id).failureReviewHead
+          ) {
+            store.hold(c.id, c.revision, 'dispatch_failed');
+            dirty = true;
+          }
           continue;
+        }
         if (closing() || service.current().revision !== revision) return;
         if (store.get(c.id).case.revision !== c.revision) continue;
         if (scheduling) {
@@ -416,12 +493,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (settings.revision !== evidenceRevision || settings.mode === 'off') {
           invalidate?.();
           reconcileRestrictedAuthorization();
+          learning.reconcileScope();
         }
         evidenceRevision = settings.revision;
         return settings;
       } catch (error) {
         invalidate?.();
         reconcileRestrictedAuthorization();
+        learning.reconcileScope();
         throw error;
       }
     },
@@ -471,12 +550,22 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         revision,
         AbortSignal.any([signal, AbortSignal.timeout(60000)]),
       ),
+    execute: async (row, revision, signal, budget) => {
+      await execution.execute(row, revision, signal, budget);
+      if (closing()) return;
+      try {
+        if (store.get(row.key).case.state === 'running') wake();
+      } catch {
+        // Case may no longer be visible after authorization or workspace changes.
+      }
+    },
   });
   wake();
   const timer = setInterval(wake, 5000).unref();
   return {
     async stop() {
       clearInterval(timer);
+      unsubscribeUndo?.();
       shutdown.abort();
       restrictedRuntime?.seal();
       invalidate?.();

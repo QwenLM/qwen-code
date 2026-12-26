@@ -31,6 +31,10 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
 import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
+import type {
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 import type { DaemonWorkspaceNewSessionPolicyPreview } from './workspace-new-session-policy.js';
 
@@ -40,6 +44,17 @@ export type {
   DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceNewSessionPolicyScope,
 } from './workspace-new-session-policy.js';
+
+export type {
+  DaemonUsageFailureReason,
+  DaemonUsageErrorReason,
+  DaemonUsageErrorDay,
+  DaemonUsageErrorModel,
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindowStatus,
+  DaemonUsageQuotaWindowSource,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 
 export type {
   DaemonWorkspaceRemovalActivity,
@@ -880,6 +895,8 @@ export interface DaemonCapabilities {
    * omit it; polling consumers should default to 5000 ms.
    */
   sessionLiveStatePollIntervalMs?: number;
+  /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
+  sessionCloseRequireIdle?: boolean;
   mode: DaemonMode;
   /**
    * Feature tags the client should gate UI off (e.g. `permission_vote`,
@@ -1039,6 +1056,7 @@ export interface DaemonStatusReportSession {
   pendingPromptCount: number;
   pendingPermissionCount: number;
   hasActivePrompt: boolean;
+  hasRunningBackgroundTasks?: boolean;
   lastEventId: number;
   eventRingCount?: number;
   eventRingBytes?: number;
@@ -1562,6 +1580,11 @@ export interface DaemonStatusReport {
       activePrompts: number;
       pendingPrompts?: number;
       queuedPrompts?: number;
+      runningBackgroundTaskSessions?: number;
+      /** Subset of sessions with running background tasks and no active prompt. */
+      backgroundOnlySessions?: number;
+      /** At least one session with background work is visible in full.sessions. */
+      hasInspectableBackgroundSessions?: boolean;
       lastActivityAt: string | null;
       idleSinceMs: number | null;
     };
@@ -4110,6 +4133,8 @@ export type DaemonSessionTaskWithWorkflowStatus =
 
 export interface DaemonSessionTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4153,6 +4178,8 @@ export interface DaemonAgentTrace {
 
 export interface DaemonSessionWorkflowTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4460,6 +4487,10 @@ export interface DaemonUsageDashboard {
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
   heatmapDays: number;
+  /** Aggregated model failure breakdown for the selected range. */
+  errors?: DaemonUsageErrors;
+  /** Active observed rate-limit / quota windows, omitted when none are active. */
+  quotaWindows?: DaemonUsageQuotaWindow[];
 }
 
 export type DaemonUsageDashboardProgressStage =

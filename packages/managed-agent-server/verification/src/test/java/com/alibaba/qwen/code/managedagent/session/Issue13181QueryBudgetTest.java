@@ -572,8 +572,8 @@ class Issue13181QueryBudgetTest {
         // rides on the page's own SELECT *. Model selection, context, approval
         // selection, ownership and lifecycle summary add one bounded query each;
         // compression adds three page-wide batches, plus the constant
-        // private-external-workspace exclusion read.
-        assertThat(fixture.ledger.total()).isEqualTo(12);
+        // private-external-workspace exclusion and storage-kind reads.
+        assertThat(fixture.ledger.total()).isEqualTo(13);
         assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                 .isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
@@ -690,7 +690,7 @@ class Issue13181QueryBudgetTest {
         // compression projection, missing-head and operation batches remain
         // constant, not per row. The private-external-workspace exclusion adds one
         // constant per-tenant ma_storage scan before LIMIT, not one per row.
-        assertThat(fixture.ledger.total()).isEqualTo(14);
+        assertThat(fixture.ledger.total()).isEqualTo(15);
         assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                 .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
@@ -743,7 +743,7 @@ class Issue13181QueryBudgetTest {
             assertThat(page).allSatisfy(row -> assertThat(JSON.valueToTree(row).path("capabilities").path("modelChange").asBoolean()).isTrue());
             // Constant regardless of page size, including the single per-tenant
             // private-external-workspace exclusion read.
-            assertThat(fixture.ledger.total()).isEqualTo(14);
+            assertThat(fixture.ledger.total()).isEqualTo(15);
             assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                     .isEqualTo(1);
             assertThat(fixture.ledger.count("select session_id, revision from ma_session_record")).isEqualTo(1);

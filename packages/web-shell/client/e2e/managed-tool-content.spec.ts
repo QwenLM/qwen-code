@@ -125,7 +125,7 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('Denied content access hides copy and download and never reads bytes @smoke', async ({
+test('Denied content access hides copy and download and never reads bytes', async ({
   page,
 }) => {
   const { contentRequests } = await setupScenario(page, false);
