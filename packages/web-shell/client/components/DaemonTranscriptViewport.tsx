@@ -14,7 +14,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { MessageList, type MessageListHandle } from './MessageList';
+import {
+  MessageList,
+  type MessageListHandle,
+  type SettledStaleMessages,
+} from './MessageList';
 import {
   captureHistoryPosition,
   type HistoryPosition,
@@ -32,6 +36,7 @@ import { TurnOutlineSlot } from './TurnOutline';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
 import { sessionUsesAutofixPr } from './messages/autofix-pr-answer-json';
+import { isStreamingSettled } from './messages/streaming-settlement';
 import {
   useDaemonConnection,
   useOptionalDaemonHistoryNavigationStore,
@@ -154,6 +159,16 @@ const DaemonSessionTranscriptViewport = forwardRef<
     'viewport',
   );
   const list = useRef<MessageListHandle>(null);
+  const liveSettlementRef = useRef<SettledStaleMessages | undefined>(undefined);
+  const liveSessionKey = props.sessionKey ?? sessionId;
+  useLayoutEffect(() => {
+    if (
+      !props.messages.length ||
+      liveSettlementRef.current?.sessionKey !== liveSessionKey
+    ) {
+      liveSettlementRef.current = undefined;
+    }
+  }, [liveSessionKey, props.messages.length]);
   const anchor = useRef<ReadingAnchor | undefined>(undefined);
   const entryDirection = useRef<'older' | 'newer'>('older');
   const lastView = useRef(viewport.viewKey);
@@ -417,8 +432,20 @@ const DaemonSessionTranscriptViewport = forwardRef<
         if (historical || loading) returnToLive();
         if (!historical) list.current?.scrollToBottom(behavior);
       },
-      isMessageSettled: (messageId) =>
-        list.current?.isMessageSettled?.(messageId),
+      isMessageSettled: (messageId) => {
+        if (!historical) return list.current?.isMessageSettled?.(messageId);
+        // /copy always targets the live transcript. A history page has its
+        // own block ids and forces isResponding to false.
+        const live = props.messages.find((message) => message.id === messageId);
+        if (live?.role !== 'assistant') return undefined;
+        const settled = liveSettlementRef.current;
+        return (
+          isStreamingSettled(live, props.isResponding ?? false) ||
+          (settled !== undefined &&
+            settled.sessionKey === liveSessionKey &&
+            settled.ids.get(messageId) === live.content)
+        );
+      },
     }),
     [
       historical,
@@ -427,6 +454,8 @@ const DaemonSessionTranscriptViewport = forwardRef<
       selectSearchHit,
       continueLive,
       props.messages,
+      props.isResponding,
+      liveSessionKey,
     ],
   );
 
@@ -764,6 +793,8 @@ const DaemonSessionTranscriptViewport = forwardRef<
                   key={viewport.viewKey}
                   ref={list}
                   messages={viewport.messages}
+                  sessionKey={historical ? viewport.viewKey : liveSessionKey}
+                  liveSettlementRef={historical ? undefined : liveSettlementRef}
                   sessionHasAutofixPr={sessionHasAutofixPr}
                   hookStatisticsSessionId={props.sourceSessionId}
                   activeHookPromptBlockId={activeHookPromptBlockId}
@@ -790,7 +821,6 @@ const DaemonSessionTranscriptViewport = forwardRef<
                         loadingOlderHistory: false,
                         onCanScrollToBottomChange: undefined,
                         firstTurnMetrics: undefined,
-                        sessionKey: viewport.viewKey,
                         pendingApproval: null,
                         loadingTranscript: false,
                         catchingUp: false,

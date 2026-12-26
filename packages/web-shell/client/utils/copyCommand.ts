@@ -366,9 +366,8 @@ export interface CopyFromLastAssistantOptions {
    */
   isResponding?: boolean;
   /**
-   * Authoritative settled check from the rendered transcript. Covers replay
-   * rows latched settled across a later responding turn; returns undefined
-   * when the message is not in the mounted transcript window.
+   * Authoritative settled check for live replies, including replay rows
+   * settled before a later turn or a switch to a historical page.
    */
   isMessageSettled?: (message: Message) => boolean | undefined;
 }

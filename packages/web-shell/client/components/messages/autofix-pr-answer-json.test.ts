@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../../adapters/types';
+import { recordMessageProjectionDelta } from '../../utils/modelSwitchMessages';
 import {
   isAutofixPrAnswerPayload,
   sessionUsesAutofixPr,
@@ -119,6 +120,40 @@ describe('stripLeakedAutofixPrAnswerJson', () => {
 });
 
 describe('sessionUsesAutofixPr', () => {
+  it('reuses a negative gate for streaming deltas and rechecks changed prompts', () => {
+    let reads = 0;
+    const prompt: Message = {
+      id: 'u',
+      role: 'user',
+      get content() {
+        reads++;
+        return 'Run\n/autofix-pr 42';
+      },
+    };
+    const reply = { id: 'a', role: 'assistant' as const, content: 'Partial' };
+    const previous = [prompt, reply];
+    expect(sessionUsesAutofixPr(previous)).toBe(false);
+    const next = [prompt, { ...reply, content: 'Partial answer' }];
+    recordMessageProjectionDelta(next, {
+      kind: 'replace-one',
+      previous,
+      index: 1,
+    });
+    expect(sessionUsesAutofixPr(next)).toBe(false);
+    expect(reads).toBe(1);
+
+    const changed: Message[] = [
+      { id: 'u', role: 'user', content: '\r\n  Run /autofix-pr 42\nDetails' },
+      reply,
+    ];
+    recordMessageProjectionDelta(changed, {
+      kind: 'replace-one',
+      previous,
+      index: 0,
+    });
+    expect(sessionUsesAutofixPr(changed)).toBe(true);
+  });
+
   it('detects /autofix-pr prompts, autofix_pr tool, skill call, and CLI invocations', () => {
     const cases: Message[][] = [
       [{ id: '1', role: 'user', content: '/autofix-pr 21372', timestamp: 0 }],
@@ -323,9 +358,35 @@ describe('sessionUsesAutofixPr', () => {
     expect(sessionUsesAutofixPr(messages)).toBe(false);
   });
 
+  it('ignores aborted shell commands and cancelled tools marked completed on replay', () => {
+    const messages: Message[] = [
+      {
+        id: 's1',
+        role: 'user_shell',
+        command: 'qwen autofix-pr status 42',
+        output: '',
+        status: 'aborted',
+      },
+      {
+        id: 't1',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'autofix_pr',
+            status: 'completed',
+            wasCancelled: true,
+          },
+        ],
+      },
+    ];
+    expect(sessionUsesAutofixPr(messages)).toBe(false);
+  });
+
   it('ignores heredoc bodies that only print an example autofix-pr command', () => {
     const heredocCommands = [
       "cat <<'DOC'\nqwen autofix-pr status 42\nDOC",
+      "cat <<'DOC'\r\nqwen autofix-pr status 42\r\nDOC",
       'cat <<DOC\nqwen autofix-pr status 42\nDOC',
       'cat <<-"DOC"\n\tqwen autofix-pr status 42\n\tDOC',
       'cat <<\\DOC\nqwen autofix-pr status 42\nDOC',
@@ -355,6 +416,7 @@ describe('sessionUsesAutofixPr', () => {
   it('keeps detecting real autofix-pr commands after heredocs and with here-strings', () => {
     const commands = [
       "cat <<'DOC'\nexample\nDOC\nqwen autofix-pr round-begin 42",
+      "cat <<'DOC'\r\nexample\r\nDOC\r\nqwen autofix-pr status 42",
       "cat <<'DOC'\nqwen autofix-pr status 42\nDOC\nqwen autofix-pr status 42",
       'qwen autofix-pr status 42 <<< input',
     ];

@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
 import type { Message } from '../adapters/types';
 import { I18nProvider } from '../i18n';
 import { TranscriptRenderModeProvider } from '../transcriptRenderMode';
@@ -23,13 +24,40 @@ vi.mock('../WebShellContexts', async () => {
   };
 });
 
+const page = vi.hoisted(() => ({
+  history: undefined as Message[] | undefined,
+}));
+vi.mock('../hooks/useTranscriptViewport', () => ({
+  useTranscriptViewport: (messages: Message[]) => ({
+    historical: !!page.history,
+    messages: page.history ?? messages,
+    viewKey: page.history ? 'history' : 'live',
+    loading: false,
+    navigation: { mode: 'idle', effectiveTurnCount: 0 },
+    blocks: [],
+    toolSources: new Map(),
+  }),
+}));
+vi.mock('../daemon/session/DaemonSessionProvider', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../daemon/session/DaemonSessionProvider')
+  >()),
+  useDaemonConnection: () => ({ sessionId: 's1' }),
+  useOptionalDaemonHistoryNavigationStore: () => ({}),
+}));
+vi.mock('../hooks/useMessageDeletion', () => ({
+  useMessageDeletion: () => undefined,
+}));
+
 const { MessageList } = await import('./MessageList');
+const { DaemonTranscriptViewport } = await import('./DaemonTranscriptViewport');
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
 
 afterEach(() => {
+  page.history = undefined;
   for (const { root, container } of mounted.splice(0)) {
     act(() => root.unmount());
     container.remove();
@@ -37,20 +65,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const LEAKED_CONTENT = [
-  'Summary',
-  '',
-  '```json',
-  JSON.stringify({
-    verified: true,
-    verification: 'passed',
-    audit: 'ok',
-    realEnv: 'yes',
-    commits: [],
-    items: [],
-  }),
-  '```',
-].join('\n');
+const ANSWER_JSON = JSON.stringify({
+  verified: true,
+  verification: 'passed',
+  audit: 'ok',
+  realEnv: 'yes',
+  commits: [],
+  items: [],
+});
+const LEAKED_CONTENT = ['Summary', '', '```json', ANSWER_JSON, '```'].join(
+  '\n',
+);
 
 function autofixSessionMessages(
   overrides: Partial<Extract<Message, { role: 'assistant' }>> = {},
@@ -85,6 +110,7 @@ function mountMessageList(
     isChildSession?: boolean;
     sessionHasAutofixPr?: boolean;
     sessionKey?: string;
+    viewport?: boolean;
     ref?: React.RefObject<MessageListHandle | null>;
   } = {},
 ) {
@@ -99,6 +125,7 @@ function mountMessageList(
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
+  const List = options.viewport ? DaemonTranscriptViewport : MessageList;
   mounted.push({ root, container });
   const render = (
     nextMessages: Message[] = messages,
@@ -108,7 +135,7 @@ function mountMessageList(
       root.render(
         <I18nProvider language="en">
           <TranscriptRenderModeProvider value="document">
-            <MessageList
+            <List
               ref={nextOptions.ref}
               messages={nextMessages}
               pendingApproval={null}
@@ -127,6 +154,58 @@ function mountMessageList(
 }
 
 describe('MessageList autofix-pr Answer JSON settlement', () => {
+  it('keeps a trailing JSON example in an ordinary conversation', async () => {
+    const messages: Message[] = [
+      { id: 'u', role: 'user', content: 'Show the report format.' },
+      { id: 'a', role: 'assistant', content: LEAKED_CONTENT },
+    ];
+    const { container } = mountMessageList(messages);
+    expect(container.textContent).toContain('"verified"');
+    const write = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(messages, '', write);
+    expect(write).toHaveBeenCalledWith(LEAKED_CONTENT);
+  });
+
+  it('preserves a JSON example when the only command was denied', async () => {
+    const command = 'qwen autofix-pr status 42';
+    const denied = transcriptBlocksToDaemonMessages([
+      {
+        id: 'permission',
+        kind: 'permission',
+        requestId: 'request',
+        sessionId: 'session',
+        title: command,
+        options: [],
+        toolCall: {
+          toolCallId: 'shell',
+          kind: 'execute',
+          _meta: { toolName: 'run_shell_command' },
+          rawInput: { command },
+        },
+        preview: { kind: 'generic' },
+        resolved: 'selected:cancel',
+        clientReceivedAt: 1,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ]);
+    expect(denied).toMatchObject([
+      { role: 'tool_group', tools: [{ status: 'failed', args: { command } }] },
+    ]);
+    const messages: Message[] = [
+      { id: 'u', role: 'user', content: 'Show the report format.' },
+      ...denied,
+      { id: 'a', role: 'assistant', content: LEAKED_CONTENT },
+    ];
+    const { container } = mountMessageList(messages);
+    expect(container.textContent).toContain('"verified"');
+    const write = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(messages, '', write);
+    expect(write).toHaveBeenCalledWith(LEAKED_CONTENT);
+    await copyFromLastAssistantMessage(messages, 'code', write);
+    expect(write).toHaveBeenNthCalledWith(2, ANSWER_JSON);
+  });
+
   it('strips idle-replay JSON and exposes the settled state through the transcript handle', () => {
     const ref: React.RefObject<MessageListHandle | null> = {
       current: null,
@@ -260,5 +339,45 @@ describe('MessageList autofix-pr Answer JSON settlement', () => {
     });
     expect(container.textContent).toContain('Summary');
     expect(container.textContent).not.toContain('"verified"');
+  });
+
+  it('keeps the live reply settled across history navigation without settling new streams', async () => {
+    const ref = createRef<MessageListHandle>();
+    const messages = autofixSessionMessages({ isStreaming: true });
+    const options = { viewport: true, sessionKey: 's1', ref };
+    const { render, container } = mountMessageList(messages, options);
+    const followUp: Message = { id: 'u2', role: 'user', content: 'Next?' };
+    const live = [...messages, followUp];
+    const responding = { ...options, isResponding: true };
+    render(live, responding);
+    expect(ref.current?.isMessageSettled?.('a1')).toBe(true);
+
+    page.history = [
+      { id: 'older', role: 'assistant', content: 'Earlier ' + LEAKED_CONTENT },
+    ];
+    render(live, responding);
+    expect(container.textContent).toContain('Earlier Summary');
+    expect(container.textContent).not.toContain('"verified"');
+    const write = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(live, '', write, {
+      isResponding: true,
+      isMessageSettled: (message) =>
+        ref.current?.isMessageSettled?.(message.id),
+    });
+    expect(write).toHaveBeenCalledWith('Summary');
+
+    page.history = undefined;
+    render(live, responding);
+    expect(container.textContent).not.toContain('"verified"');
+    expect(ref.current?.isMessageSettled?.('a1')).toBe(true);
+
+    page.history = [{ id: 'a1', role: 'assistant', content: 'Unrelated' }];
+    render(
+      autofixSessionMessages({ isStreaming: true, content: 'New reply' }),
+      responding,
+    );
+    expect(ref.current?.isMessageSettled?.('a1')).toBe(false);
+    render(live, { ...responding, sessionKey: 's2' });
+    expect(ref.current?.isMessageSettled?.('a1')).toBe(false);
   });
 });

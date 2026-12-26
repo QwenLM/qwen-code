@@ -237,6 +237,8 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  /** The live viewport keeps this state while a history page replaces the list. */
+  liveSettlementRef?: MutableRefObject<SettledStaleMessages | undefined>;
   /**
    * True when this transcript renders a child/subagent session rather than the
    * main user session. Subagent handoffs (such as `autofix-pr`'s internal
@@ -475,7 +477,7 @@ function updateCompactStreamingThinkingTail(
  * per-projection ordinals, so a different session's latch can never be
  * trusted to denote the rows on screen.
  */
-interface SettledStaleMessages {
+export interface SettledStaleMessages {
   sessionKey: string | undefined;
   ids: ReadonlyMap<string, string>;
 }
@@ -2905,9 +2907,8 @@ export interface MessageListHandle {
   /** Resume bottom-follow mode and scroll to the latest output. */
   scrollToBottom: (behavior?: ScrollBehavior) => void;
   /**
-   * Whether the rendered transcript currently treats `messageId` as settled
-   * (not actively streaming). Undefined when the id is outside the mounted
-   * transcript window.
+   * Whether the live assistant reply is settled, including while browsing
+   * history. Undefined when the id is absent from the live transcript.
    */
   isMessageSettled?: (messageId: string) => boolean | undefined;
 }
@@ -3639,6 +3640,7 @@ export const MessageList = memo(
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      liveSettlementRef,
       isChildSession = false,
       sessionHasAutofixPr,
       sessionReading,
@@ -3757,9 +3759,10 @@ export const MessageList = memo(
     // releases the id and lets a genuinely live row that reused it stream
     // again. Advanced only post-commit — render-phase writes go to the
     // pending ref.
-    const settledStaleMessagesRef = useRef<SettledStaleMessages | undefined>(
+    const localSettlementRef = useRef<SettledStaleMessages | undefined>(
       undefined,
     );
+    const settledStaleMessagesRef = liveSettlementRef ?? localSettlementRef;
     const pendingSettledMessagesRef = useRef<SettledStaleMessages | undefined>(
       undefined,
     );
@@ -3909,6 +3912,7 @@ export const MessageList = memo(
       messages,
       pendingApproval,
       sessionKey,
+      settledStaleMessagesRef,
       streamingTailPosition,
     ]);
     const settledMessageStatusRef = useRef<
@@ -3927,7 +3931,7 @@ export const MessageList = memo(
       if (!pending) return;
       settledStaleMessagesRef.current = pending;
       pendingSettledMessagesRef.current = undefined;
-    }, [mergedMessages, isResponding]);
+    }, [mergedMessages, isResponding, settledStaleMessagesRef]);
     const displayItemsCache = useRef<
       | {
           sourceMessages: readonly Message[];
@@ -6573,7 +6577,12 @@ export const MessageList = memo(
         settledStaleMessagesRef.current = undefined;
         pendingSettledMessagesRef.current = undefined;
       }
-    }, [messages.length, resetSessionScopedViewState, setShouldFollow]);
+    }, [
+      messages.length,
+      resetSessionScopedViewState,
+      setShouldFollow,
+      settledStaleMessagesRef,
+    ]);
 
     // Rule 4: new user message → force follow on so the model's reply
     // scrolls into view as it streams in.

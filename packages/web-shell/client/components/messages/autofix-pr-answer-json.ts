@@ -5,8 +5,9 @@
  */
 
 import type { ACPToolCall, Message } from '../../adapters/types';
+import { getMessageProjectionDelta } from '../../utils/modelSwitchMessages';
 
-const AUTOFIX_PR_USER_CMD_RE = /^(?:Run\s+)?\/autofix-pr(?:\s|$)/i;
+const AUTOFIX_PR_USER_CMD_RE = /^\s*(?:Run[^\S\n]+)?\/autofix-pr(?:\s|$)/i;
 
 const SHELL_TOOL_NAMES = new Set([
   'run_shell_command',
@@ -217,6 +218,7 @@ function parseHeredocDelimiter(
     if (
       ch === ' ' ||
       ch === '\t' ||
+      ch === '\r' ||
       ch === '\n' ||
       ch === ';' ||
       ch === '&' ||
@@ -423,6 +425,7 @@ function unwrapTool(tool: ACPToolCall): {
 }
 
 function toolInvokesAutofixPr(tool: ACPToolCall): boolean {
+  if (tool.status !== 'completed' || tool.wasCancelled) return false;
   const { toolName, args } = unwrapTool(tool);
   const name = toolName.toLowerCase();
   if (name === 'autofix_pr') return true;
@@ -445,28 +448,40 @@ function toolInvokesAutofixPr(tool: ACPToolCall): boolean {
   return false;
 }
 
-/**
- * True when the loaded session transcript actually ran `/autofix-pr`, the
- * `autofix_pr` tool, or the `autofix-pr` CLI helper — gating display cleanup
- * so normal engineering conversations discussing JSON schemas are never touched.
- */
+function messageUsesAutofixPr(message: Message): boolean {
+  if (message.role === 'user') {
+    return AUTOFIX_PR_USER_CMD_RE.test(message.content);
+  }
+  if (message.role === 'user_shell') {
+    return (
+      message.status === 'completed' && isAutofixPrCliCommand(message.command)
+    );
+  }
+  return (
+    message.role === 'tool_group' && message.tools.some(toolInvokesAutofixPr)
+  );
+}
+
+const sessionGates = new WeakMap<readonly Message[], boolean>();
+
 export function sessionUsesAutofixPr(messages: readonly Message[]): boolean {
-  for (const message of messages) {
-    if (message.role === 'user') {
-      const firstLine = message.content
-        .split(/\r?\n/)
-        .find((line) => line.trim().length > 0)
-        ?.trim();
-      if (firstLine && AUTOFIX_PR_USER_CMD_RE.test(firstLine)) return true;
-    } else if (message.role === 'user_shell') {
-      if (isAutofixPrCliCommand(message.command)) return true;
-    } else if (message.role === 'tool_group') {
-      for (const tool of message.tools) {
-        if (toolInvokesAutofixPr(tool)) return true;
-      }
+  const cached = sessionGates.get(messages);
+  if (cached !== undefined) return cached;
+  // Streaming assistant and thinking updates cannot change the session gate.
+  const delta = getMessageProjectionDelta(messages);
+  let result: boolean | undefined;
+  if (delta?.kind === 'replace-one') {
+    const role = messages[delta.index]?.role;
+    if (
+      (role === 'assistant' || role === 'thinking') &&
+      delta.previous[delta.index]?.role === role
+    ) {
+      result = sessionGates.get(delta.previous);
     }
   }
-  return false;
+  result ??= messages.some(messageUsesAutofixPr);
+  sessionGates.set(messages, result);
+  return result;
 }
 
 interface LineSpan {
