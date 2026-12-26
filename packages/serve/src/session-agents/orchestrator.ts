@@ -2622,6 +2622,9 @@ export class SessionAgentOrchestrator {
     if (kept.length === pendingWakeRunIds.length) return false;
     if (kept.length > 0) engagement.pendingWakeRunIds = [...kept];
     else delete engagement.pendingWakeRunIds;
+    writeStderrLine(
+      `qwen serve: dropped ${pendingWakeRunIds.length - kept.length} pending squad wake(s) for ${squadId} in session ${state.sessionId} because the leader is unavailable.`,
+    );
     return true;
   }
 
@@ -2639,9 +2642,6 @@ export class SessionAgentOrchestrator {
         (agent) => agent.id === engagement.leaderAgentId,
       );
       if (!leader || !isAgentAddressable(leader)) {
-        writeStderrLine(
-          `qwen serve: squad ${squadId} in session ${state.sessionId} lost its leader across a restart; its pending wake was dropped.`,
-        );
         if (
           this.dropUnavailableLeaderWakes(
             state,
@@ -2708,9 +2708,6 @@ export class SessionAgentOrchestrator {
         (agent) => agent.id === engagement.leaderAgentId,
       );
       if (!leader || !isAgentAddressable(leader)) {
-        writeStderrLine(
-          `qwen serve: squad ${squadId} in session ${state.sessionId} lost its leader across a restart; its pending wake was dropped.`,
-        );
         if (
           this.dropUnavailableLeaderWakes(
             state,

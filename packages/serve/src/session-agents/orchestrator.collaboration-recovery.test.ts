@@ -986,7 +986,16 @@ it('parks a paused wake whose leader is unavailable until it returns', async () 
   await waitRun(run.aliceRunId);
   run.control.agents = [alice];
   run.control.collaboration = true;
-  await run.orchestrator.ready();
+  const stdio = await import('../support/utils/stdioHelpers.js');
+  const write = vi.spyOn(stdio, 'writeStderrLine').mockImplementation(() => {});
+  try {
+    await run.orchestrator.ready();
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('parked until'),
+    );
+  } finally {
+    write.mockRestore();
+  }
   expect(run.orchestrator.hasPendingCollaborationRecovery()).toBe(false);
   expect(run.orchestrator.hasPausedWakes()).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 50));
