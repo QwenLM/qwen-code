@@ -4793,6 +4793,7 @@ class QwenAgent implements Agent {
                 bootAllowed,
                 config.getApprovalMode() === ApprovalMode.YOLO,
               );
+          await config.prepareMcpServersReload?.(mcpServers);
           config.setExcludedMcpServers(gating.excluded ?? []);
           config.setAllowedMcpServers(gating.allowed);
           config.setPendingMcpServers(gating.pending);

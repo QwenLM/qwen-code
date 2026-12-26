@@ -4844,7 +4844,7 @@ describe('Server Config (config.ts)', () => {
         initialized: true,
         debugLogger: { debug: vi.fn() },
         getWorkingDir: () => worktree,
-        getMcpServers: () => ({ local: srvA }),
+        getMcpServersWithSettings: () => ({ local: srvA }),
         getMergedMcpServers: () => ({}),
         setMcpServers,
         recentlyRemovedMcpServers: new Set<string>(),

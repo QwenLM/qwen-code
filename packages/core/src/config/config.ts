@@ -9146,8 +9146,10 @@ export class Config {
    */
   private getMergedMcpServers(
     includeBundledGeneratedUi = true,
+    settingsServers: Record<string, MCPServerConfig> | undefined = this
+      .mcpServers,
   ): Record<string, MCPServerConfig> {
-    const mcpServers = { ...(this.mcpServers || {}) };
+    const mcpServers = { ...(settingsServers || {}) };
     const extensions = this.getActiveExtensions();
     for (const extension of extensions) {
       Object.entries(
@@ -9382,6 +9384,12 @@ export class Config {
   }
 
   getMcpServers(): Record<string, MCPServerConfig> | undefined {
+    return this.getMcpServersWithSettings(this.mcpServers);
+  }
+
+  private getMcpServersWithSettings(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
+  ): Record<string, MCPServerConfig> | undefined {
     if (
       this.executionEnvironment ||
       this.shellExecutionSandbox ||
@@ -9399,18 +9407,20 @@ export class Config {
     // `--allowed-mcp-server-names` upper bound (Copilot review, PR #7827).
     let mcpServers = this.isSafeMode()
       ? { ...this.topTierMcpServers }
-      : this.getMergedMcpServers();
+      : this.getMergedMcpServers(true, settingsServers);
 
     if (
       this.bundledGeneratedUiActive &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
+      mcpServers = { ...mcpServers };
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }
     if (this.allowedMcpServers) {
+      const allowed = this.allowedMcpServers;
       mcpServers = Object.fromEntries(
         Object.entries(mcpServers).filter(([key]) =>
-          matchesAnyServerPattern(key, this.allowedMcpServers),
+          matchesAnyServerPattern(key, allowed),
         ),
       );
     }
@@ -9685,6 +9695,24 @@ export class Config {
   }
 
   /**
+   * Materialize a pending lazy worktree when the prospective settings-layer MCP
+   * map (combined with extension/runtime/bundled layers) would spawn a local
+   * server. Callers that update MCP admission lists before reconciling should
+   * call this first so a materialization failure leaves those lists untouched.
+   */
+  async prepareMcpServersReload(
+    servers: Record<string, MCPServerConfig> | undefined,
+  ): Promise<void> {
+    if (!this.initialized) return;
+    await materializeLazyWorktreeForMcpIfNeeded(
+      this.getWorkingDir(),
+      this.getMcpServersWithSettings(servers),
+      this.bundledGeneratedUiActive,
+      Boolean(this.getMcpServerCommand()),
+    );
+  }
+
+  /**
    * Apply a new settings-layer MCP map and incrementally reconcile live
    * connections (connect added, disconnect removed, restart changed; unchanged
    * servers untouched). Safe no-op before {@link initialize}. A shared
@@ -9709,14 +9737,7 @@ export class Config {
     // admission gates (allowed/excluded/pending), so the diff is unaffected by
     // the gating setters the hot-reload caller applied just before this — no
     // pre-gating snapshot needed. Re-added names self-heal.
-    if (this.initialized) {
-      await materializeLazyWorktreeForMcpIfNeeded(
-        this.getWorkingDir(),
-        { ...(this.getMcpServers() ?? {}), ...(servers ?? {}) },
-        this.bundledGeneratedUiActive,
-        Boolean(this.getMcpServerCommand()),
-      );
-    }
+    await this.prepareMcpServersReload(servers);
     const prevConfigured = new Set(Object.keys(this.getMergedMcpServers()));
     this.setMcpServers(servers);
     const nextConfigured = new Set(Object.keys(this.getMergedMcpServers()));

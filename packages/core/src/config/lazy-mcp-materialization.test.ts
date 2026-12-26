@@ -72,4 +72,26 @@ describe('materializeLazyWorktreeForMcpIfNeeded', () => {
     });
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
   });
+
+  it('still materializes when another local server accompanies generated-ui', async () => {
+    await materializeLazyWorktreeForMcpIfNeeded(
+      worktree,
+      {
+        'generated-ui': { command: 'node', cwd: '/assets' },
+        local: { command: 'node' },
+      },
+      true,
+    );
+    expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+  });
+
+  it('skips non-lazy or missing working directories', async () => {
+    await materializeLazyWorktreeForMcpIfNeeded(undefined, {
+      local: { command: 'node' },
+    });
+    await materializeLazyWorktreeForMcpIfNeeded('/not-a-worktree', {
+      local: { command: 'node' },
+    });
+    expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+  });
 });

@@ -26,7 +26,11 @@ function isTransientExtensionStoreUnknown(reason: string): boolean {
     reason === 'extension enablement exists without a store state' ||
     reason === 'the extension store state was replaced incompletely' ||
     reason === 'the extension store is locked' ||
-    reason === 'the extension enablement projection needs reconciliation'
+    reason === 'the extension enablement projection needs reconciliation' ||
+    reason ===
+      'an extension store transaction is in progress or awaits recovery' ||
+    reason ===
+      'an extension install or removal is in progress or was interrupted'
   );
 }
 

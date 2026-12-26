@@ -69,6 +69,24 @@ describe('extension checkout dependencies', () => {
     }
   });
 
+  it.each([
+    'an extension store transaction is in progress or awaits recovery',
+    'an extension install or removal is in progress or was interrupted',
+  ])('retries the concurrent-store reason %s', async (reason) => {
+    const spy = vi
+      .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
+      .mockResolvedValueOnce({ status: 'unknown', reason })
+      .mockResolvedValueOnce({ status: 'empty' });
+    try {
+      expect(
+        await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
+      ).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('requires checkout immediately for a non-transient unknown store', async () => {
     const spy = vi
       .spyOn(ExtensionStore.prototype, 'inspectEmptiness')

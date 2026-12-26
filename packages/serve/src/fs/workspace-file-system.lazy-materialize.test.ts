@@ -289,5 +289,37 @@ describe.runIf(process.platform === 'linux')(
       );
       expect(await isLazyWorktree(h.worktree)).toBe(false);
     });
+
+    it('materializes through a missing deferred directory alias for stat intent', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await fsp.symlink(
+        path.join(h.worktreeRel, 'src'),
+        path.join(h.workspace, 'alias-src'),
+      );
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.resolve('alias-src/thing.ts', 'stat')).toBe(
+        path.join(h.worktree, 'src/thing.ts'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+    });
+
+    it('does not materialize an ENOTDIR path under a lazy worktree', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      await expect(
+        fs.resolve(`${h.worktreeRel}/AGENTS.md/child`, 'write'),
+      ).rejects.toThrow();
+      expect(await isLazyWorktree(h.worktree)).toBe(true);
+    });
   },
 );

@@ -66,8 +66,7 @@ async function resolvePathFollowingSymlinks(
     try {
       stat = await fsp.lstat(next);
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return undefined;
       return path.join(current, ...parts.slice(i));
     }
     if (!stat.isSymbolicLink()) {
@@ -97,8 +96,7 @@ export async function canonicalizeLazyWorktreePath(
   try {
     return await fsp.realpath(absolute);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') return undefined;
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return undefined;
   }
   return resolvePathFollowingSymlinks(absolute, { count: 0 });
 }

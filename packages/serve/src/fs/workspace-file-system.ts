@@ -143,10 +143,9 @@ async function materializeLazyWorktreeInput(
   const lazyWorkspaces = workspaces.filter(workspaceMayContainLazyWorktree);
   if (lazyWorkspaces.length === 0) return false;
   const absolute = path.resolve(primaryWorkspace, input);
-  const candidates = [absolute];
   const canonical = await canonicalizeLazyWorktreePath(absolute);
-  if (canonical && canonical !== absolute) candidates.push(canonical);
-  const roots = await collectLazyRoots(candidates, lazyWorkspaces);
+  if (!canonical) return false;
+  const roots = await collectLazyRoots([canonical], lazyWorkspaces);
   return materializeLazyRoots(roots, generationGuard);
 }
 
@@ -1006,7 +1005,10 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       const workspaces = this.deps.workspaces.map(
         (workspace) => workspace.path,
       );
-      if (workspaces.some(workspaceMayContainLazyWorktree)) {
+      if (
+        (intent === 'write' || intent === 'stat') &&
+        workspaces.some(workspaceMayContainLazyWorktree)
+      ) {
         await this.materializeLazyInput(input);
       }
       let resolved: ResolvedPath;
