@@ -95,6 +95,11 @@ export type {
   DaemonInboxSessionOwnership,
 } from './inbox-learning.js';
 export type {
+  DaemonInboxKnowledgeDraft,
+  DaemonInboxKnowledgePreviewRequest,
+  DaemonInboxKnowledgePreviewResponse,
+} from './inbox-knowledge-client.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,

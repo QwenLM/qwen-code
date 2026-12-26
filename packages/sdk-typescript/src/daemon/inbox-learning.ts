@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  DaemonInboxKnowledgePreviewRequest,
+  DaemonInboxKnowledgePreviewResponse,
+} from './inbox-knowledge-client.js';
 import {
   validators as schedulerValidators,
   type DaemonInboxAgentPolicy,
@@ -401,6 +405,10 @@ export interface DaemonInboxLearningClient {
     request: DaemonInboxReplayRequest,
     signal?: AbortSignal,
   ): Promise<DaemonInboxReplayReport>;
+  previewInboxKnowledge(
+    request: DaemonInboxKnowledgePreviewRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgePreviewResponse>;
   askInboxAgentManager(
     request: DaemonInboxManageRequest,
     signal?: AbortSignal,

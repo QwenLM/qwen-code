@@ -5,6 +5,10 @@
  */
 
 import type { DaemonClient } from './DaemonClient.js';
+import {
+  knowledgePreviewValidator,
+  parseKnowledgeRequest,
+} from './inbox-knowledge-client.js';
 import type { InboxSchedulerJsonRequest } from './inbox-scheduler-requests.js';
 import {
   learningItemPath,
@@ -219,6 +223,18 @@ export function makeInboxLearning(
         signal,
         'POST',
         request,
+      );
+    },
+
+    async previewInboxKnowledge(request, signal) {
+      const body = parseKnowledgeRequest({ ...request });
+      return sendInboxLearning(
+        send,
+        'manage/knowledge/preview',
+        knowledgePreviewValidator(body),
+        signal,
+        'POST',
+        body,
       );
     },
 
