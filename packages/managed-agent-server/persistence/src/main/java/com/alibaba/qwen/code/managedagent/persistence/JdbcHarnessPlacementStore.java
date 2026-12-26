@@ -432,8 +432,9 @@ public class JdbcHarnessPlacementStore
     }
 
     /**
-     * Drops the demand of a Turn that ended before its submission, so no poller opens the Session for it. The caller
-     * holds the Session row lock. Any other work still waiting for the Session records demand again when it retries.
+     * Drops demand nobody waits for, such as that of a Turn that ended before its submission, so no poller opens the
+     * Session for it. The caller holds the Session row lock. Any other work still waiting for the Session records
+     * demand again when it retries.
      */
     static void withdrawDemand(JdbcTemplate jdbc, String tenant, String session) {
         jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL WHERE tenant_id = ? AND session_id = ?"
@@ -450,7 +451,7 @@ public class JdbcHarnessPlacementStore
             throw blocked("harness_placement_changed");
         }
         // The Turn that wanted this claim can end after the poller read its candidates.
-        if (lifecycle == null && !locked.demanded()) {
+        if (lifecycle == null && locked.requestedAt() == null) {
             throw blocked("harness_placement_not_admitted");
         }
         if (current.instanceId() == null) {
@@ -469,6 +470,12 @@ public class JdbcHarnessPlacementStore
         Long reservedUntil = locked.reservedUntil();
         if ("ACTIVE".equals(current.state()) && reservedUntil != null && reservedUntil > now) {
             throw blocked("harness_owner_still_live");
+        }
+        // With no journal and no Turn, only the caller that asked could use a claim, and it let a whole one lapse.
+        if (lifecycle == null && heads.isEmpty() && reservedUntil != null
+                && reservedUntil - locked.requestedAt() >= CLAIM_RESERVATION_MILLIS && !hasActiveTurn(tenant, session)) {
+            withdrawDemand(jdbc, tenant, session);
+            return null;
         }
         boolean resumeResident = false;
         if (!heads.isEmpty()) {
@@ -570,6 +577,11 @@ public class JdbcHarnessPlacementStore
                 RELEASE_DOMAIN).isEmpty();
     }
 
+    private boolean hasActiveTurn(String tenant, String session) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')", Integer.class, tenant, session) > 0;
+    }
+
     // The private daemon indexes Sessions by id, independent of tenant.
     // Reject an ambiguous CONTROL id before any handle is exposed.
     private void requireUnambiguous(String session) {
@@ -581,7 +593,7 @@ public class JdbcHarnessPlacementStore
     }
 
     private record LockedSession(Placement placement, String status, String sessionKind, Long reservedUntil,
-            boolean demanded) {
+            Long requestedAt) {
     }
 
     private LockedSession lockEligible(String tenant, String session, LifecycleClaim lifecycle) {
@@ -595,12 +607,13 @@ public class JdbcHarnessPlacementStore
         }
         var rows = jdbc.query("SELECT " + COLUMNS
                         + ", status, session_kind, harness_claim_reserved_until,"
-                        + " harness_claim_requested_at IS NOT NULL FROM ma_session"
+                        + " harness_claim_requested_at FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new LockedSession(
                         new Placement(row.getString(1), row.getString(2), row.getString(3),
                                 row.getString(4), row.getString(5), row.getLong(6), row.getString(7)),
-                        row.getString(8), row.getString(9), row.getObject(10, Long.class), row.getBoolean(11)),
+                        row.getString(8), row.getString(9), row.getObject(10, Long.class),
+                        row.getObject(11, Long.class)),
                 tenant, session);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");
