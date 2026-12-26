@@ -744,6 +744,13 @@ export function buildDaemonStartArgs(options: {
     : { command: options.entry, args: childArgs };
 }
 
+function reportedWorkspaces(record: DaemonDiscoveryRecord): readonly string[] {
+  return record.managedLocal?.managedOnly === true &&
+    record.managedOnlyWorkspaces !== undefined
+    ? record.managedOnlyWorkspaces
+    : record.workspaces;
+}
+
 export function formatDaemonStartSummary(
   record: DaemonDiscoveryRecord,
 ): string {
@@ -1184,7 +1191,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           pid: record.pid,
           port: record.port,
           url: record.url,
-          workspaces: record.workspaces,
+          workspaces: reportedWorkspaces(record),
           primaryWorkspace: record.primaryWorkspace,
           ...(record.managedLocal ? { managedLocal: record.managedLocal } : {}),
           logPath: logPathFor(record),
@@ -1329,7 +1336,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           pid: row.entry.record.pid,
           port: row.entry.record.port,
           url: row.entry.record.url,
-          workspaces: row.entry.record.workspaces,
+          workspaces: reportedWorkspaces(row.entry.record),
           primaryWorkspace: row.entry.record.primaryWorkspace,
           auth: row.entry.record.auth,
           startedAt: row.entry.record.startedAt,
@@ -1365,7 +1372,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
   writeStdoutLine('STATUS       PID       PORT   AGE   WORKSPACES / URL');
   for (const row of rows) {
     const { record } = row.entry;
-    const workspaces = record.workspaces
+    const workspaces = reportedWorkspaces(record)
       .map((workspace) => sanitize(workspace))
       .join(', ');
     const managedSuffix = record.managedLocal?.enabled
@@ -2029,6 +2036,9 @@ export interface DaemonRestartDeps {
     record: DaemonDiscoveryRecord,
     plan: DaemonRestartPlan,
   ) => Promise<void>;
+  validateManagedWorkspaces?: (
+    workspaces: readonly string[],
+  ) => Promise<string[]>;
 }
 
 const defaultRestartDeps: DaemonRestartDeps = {
@@ -2042,6 +2052,7 @@ const defaultRestartDeps: DaemonRestartDeps = {
     );
   },
   validateWorkspaces: canonicalizeStartWorkspaces,
+  validateManagedWorkspaces: managedOnlyWorkspaces,
   rejectsToken: (record, token) => daemonRejectsToken(record, token),
   validateManagedDatabase: (record, plan) =>
     validateManagedLocalRestartDatabase(record, plan),
@@ -2108,9 +2119,17 @@ export async function runDaemonRestart(
       )(record, plan);
       // Check replay paths last: token and database probes can take seconds.
       if (record.managedLocal.managedOnly && plan.workspaces?.length) {
-        const paths = await managedOnlyWorkspaces(plan.workspaces);
-        if (plan.workspaces.some((cwd, i) => cwd !== paths[i])) {
-          throw new Error('Managed workspace paths changed since startup.');
+        const paths = await (
+          deps.validateManagedWorkspaces ??
+          defaultRestartDeps.validateManagedWorkspaces!
+        )(plan.workspaces);
+        for (const [index, cwd] of plan.workspaces.entries()) {
+          const current = paths[index] ?? cwd;
+          if (cwd !== current) {
+            throw new Error(
+              `Managed workspace "${cwd}" now resolves to "${current}"; stop and restart with the current paths.`,
+            );
+          }
         }
       }
     } catch (error) {
@@ -2317,7 +2336,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           type: 'boolean',
           default: false,
           describe:
-            'Start --managed without Local Daemon workspaces (requires --managed)',
+            'Start Managed Local mode without starting the legacy Node Local Daemon (requires --managed)',
         }),
     ),
   handler: async (argv) => {

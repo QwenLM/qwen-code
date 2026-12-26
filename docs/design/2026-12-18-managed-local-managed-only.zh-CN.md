@@ -41,12 +41,12 @@
 - `packages/cli/src/serve/fast-path.ts`：对不在其极简允许集合内的参数直接返回 `{ kind: 'fallback' }`，因此 `--managed --managed-only` 直接回退到完整 `serveCommand`，不向 fast-path 闭包引入任何重依赖。
 - `packages/cli/src/serve/managed-local-frontdoor-options.ts`：
   - 将 `--managed-only` 加入 `SUPPORTED_MANAGED_LOCAL_FLAGS`，在 `ManagedLocalServeOptions` 中增加 `managedOnly?: boolean`。
-  - 定义 `SUPPORTED_MANAGED_ONLY_FLAGS`：`--managed`、`--managed-only`、`--managed-data-dir`、`--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、`--managed-db-password`、`--managed-db-password-file`、`--port`、`--hostname`、`--tls-cert`、`--tls-key`、`--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、`--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`。
-  - 当 `--managed-only` 启用时，原始参数校验（`validateManagedLocalFlags`）与 argv/编程式配置校验（`buildManagedLocalServeOptionsFromArgv`、`validateManagedLocalFrontDoorConfig`）均会 fail-closed 拒绝所有仅属于旧 Local Daemon 轨的选项（`--workspace`、`--conversations-dir`、`--openai-logging-dir`、`--http-bridge`、`--max-sessions`、`--max-total-sessions`、`--max-sessions-per-child`、`--max-pending-prompts-per-session`、`--max-connections`、`--max-sse-connections`、`--event-ring-*`、`--compacted-replay-max-bytes`、`--max-journal-*`、`--load-admission` / `--no-load-admission`、`--mcp-client-budget`、`--mcp-budget-mode`、`--memory-budget-mb`、`--memory-pressure-mode`、`--child-heap-mode`、`--prompt-deadline-ms`、`--writer-idle-timeout-ms`、`--channel-idle-timeout-ms`、`--idle-acp-reclaim-after-ms`、`--initialize-timeout-ms`、`--session-restore-timeout-ms`、`--session-reap-interval-ms`、`--session-idle-timeout-ms`、`--session-prompt-settled-close-grace-ms`、`--permission-response-timeout-ms`、`--rate-limit*`），错误信息明确指出 `--managed-only` 不启动旧 Local Daemon。
+  - 定义 `SUPPORTED_MANAGED_ONLY_FLAGS`：`--managed`、`--managed-only`、`--managed-data-dir`、`--managed-approval-mode`、`--reset-local-storage`、`--no-reset-local-storage`、`--managed-db-url`、`--managed-db-username`、`--managed-db-password`、`--managed-db-password-file`、`--port`、`--hostname`、`--tls-cert`、`--tls-key`、`--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、`--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`、`--channel`、`--workspace`。
+  - 当 `--managed-only` 启用时，原始参数校验（`validateManagedLocalFlags`）与 argv/编程式配置校验（`buildManagedLocalServeOptionsFromArgv`、`validateManagedLocalFrontDoorConfig`）均会 fail-closed 拒绝所有仅属于旧 Local Daemon 轨的选项（`--conversations-dir`、`--openai-logging-dir`、`--http-bridge`、`--max-sessions`、`--max-total-sessions`、`--max-sessions-per-child`、`--max-pending-prompts-per-session`、`--max-connections`、`--max-sse-connections`、`--event-ring-*`、`--compacted-replay-max-bytes`、`--max-journal-*`、`--load-admission` / `--no-load-admission`、`--mcp-client-budget`、`--mcp-budget-mode`、`--memory-budget-mb`、`--memory-pressure-mode`、`--child-heap-mode`、`--prompt-deadline-ms`、`--writer-idle-timeout-ms`、`--channel-idle-timeout-ms`、`--idle-acp-reclaim-after-ms`、`--initialize-timeout-ms`、`--session-restore-timeout-ms`、`--session-reap-interval-ms`、`--session-idle-timeout-ms`、`--session-prompt-settled-close-grace-ms`、`--permission-response-timeout-ms`、`--rate-limit*`），错误信息明确指出 `--managed-only` 不启动旧 Local Daemon。支持重复指定显式 `--workspace` 目录：路径会被规范化，校验首尾空白、跨符号链接的歧义 `..` 解析与末级符号链接，去重并拒绝嵌套；省略该参数不会导入启动目录或历史。
 
 ### 2. 轻量纯 Managed 本地网关（`managed-local-gateway.ts`）
 
-当 `options.managedOnly === true` 时，`runManagedLocalServe` 跳过旧 `--workspace` 规范化校验与 `runQwenServe`，改调 `startManagedLocalGateway(...)`，并在标准输出中明确打印 `Mode: managed-only (no legacy local daemon)`。
+当 `options.managedOnly === true` 时，`runManagedLocalServe` 按上述纯 Managed 规则校验显式 `--workspace` 路径，跳过旧 `runQwenServe`，并将规范化后的显式路径作为 `managedOnlyWorkspaces` 传入 `startManagedLocalGateway(...)`，同时在标准输出中明确打印 `Mode: managed-only (no legacy local daemon)`。
 
 #### 中间件链路
 
@@ -84,8 +84,8 @@
 
 #### `qwen daemon` 发现记录兼容契约
 
-- `packages/cli/src/serve/daemon-discovery.ts` 的 `DaemonDiscoveryManagedLocal` 新增可选 `managedOnly?: boolean`，在 `isValidManagedLocal` 中严格校验为 boolean（并维持原有严格键白名单，严禁写入任何密钥字段）。
-- 网关监听就绪后写入 `$QWEN_RUNTIME_DIR/daemon/daemon-<port>.json`，包含 `v: DAEMON_DISCOVERY_VERSION`、`pid`、`port`、`hostname`、`url`、`workspaces: [workspacesRoot]`、`startupWorkspaces: [workspacesRoot]`、`primaryWorkspace: workspacesRoot`、`startedAt`、`auth: 'bearer'`、`web: true`、`requireAuth: true`、`logPath: path.join(dataDirectory, 'logs', 'server.log')`、`pidNamespace: currentPidNamespace()`、`managedLocal: { enabled: true, dataDirectory, managedOnly: true }`。
+- `packages/cli/src/serve/daemon-discovery.ts` 的 `DaemonDiscoveryManagedLocal` 新增可选 `managedOnly?: boolean`，在 `isValidManagedLocal` 中严格校验为 boolean（并维持原有严格键白名单，严禁写入任何密钥字段）。`DaemonDiscoveryRecord` 另支持可选 `managedOnlyWorkspaces?: string[]`（校验为绝对目录路径），与内部存储根分离；缺少该字段的旧记录不会回放任何显式 Managed 目录。
+- 网关监听就绪后写入 `$QWEN_RUNTIME_DIR/daemon/daemon-<port>.json`，包含 `v: DAEMON_DISCOVERY_VERSION`、`pid`、`port`、`hostname`、`url`、`workspaces: [workspacesRoot]`、`startupWorkspaces: [workspacesRoot]`、`managedOnlyWorkspaces: <规范化显式目录>`、`primaryWorkspace: workspacesRoot`、`startedAt`、`auth: 'bearer'`、`web: true`、`requireAuth: true`、`logPath: path.join(dataDirectory, 'logs', 'server.log')`、`pidNamespace: currentPidNamespace()`、`managedLocal: { enabled: true, dataDirectory, managedOnly: true }`。
 - `close()` 与 `process.once('exit', ...)` 均调用 `removeDaemonDiscovery(actualPort, { expectedPid: process.pid })` 清理发现记录。
 
 ### 3. 诊断挂载门控与 `/managed/boot` 能力标记
@@ -127,7 +127,7 @@
    - `managed-local-gateway.test.ts`：真实 HTTP + 自签 HTTPS 服务、Bearer 认证、`/health`、`/capabilities`、`/daemon/status`（通过 `summarizeDaemonStatus` 与 `isDaemonReady`）、`/managed/boot`（`managedOnly: true`、`localOpsAvailable: true`）、`/acp` HTTP 与 WS 转发、terminal WS 转发、loopback Host/Origin CSWSH 拒绝、`/managed/local/ops/status` 与 `/managed/local/ops/logs`、旧 Daemon 路径 404 隔离、端口占用重试、发现记录写入与 `close()` 清理。
    - `managed-local-frontdoor-options.test.ts`：`--managed-only` 允许集合与旧 Local Daemon 参数在原始参数和编程式配置两侧的 fail-closed 拒绝。
    - `managed-local-diagnostics.test.ts`：外部 `managedOnly` 无 `localOps`/`dataDirectory` 仍返回 404；本地 `managedOnly` 带 `localOps` & `dataDirectory` 正常返回状态与脱敏日志。
-   - `managed-local-serve.test.ts`：`managedOnly: true` 调用 `startManagedLocalGateway`、输出 `Mode: managed-only (no legacy local daemon)`、跳过 workspace 校验且绝不调用 `runQwenServe`。
+   - `managed-local-serve.test.ts`：`managedOnly: true` 调用 `startManagedLocalGateway`、输出 `Mode: managed-only (no legacy local daemon)`、校验并转发显式 `--workspace` 目录且不导入 cwd、保留启动中断准入检查，绝不调用 `runQwenServe`。
    - `serve.test.ts`：单独 `--managed-only` 不带 `--managed` 在派发前 fail-closed 报错。
    - `daemon-discovery.test.ts`：`managedLocal.managedOnly` 字段往返与非法值拒绝。
    - `managed-local-web.test.ts`：`/managed/boot` 中 `localOpsAvailable` 的按需返回与省略。

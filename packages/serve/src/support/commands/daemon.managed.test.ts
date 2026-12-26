@@ -730,6 +730,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         makeManagedRecord({
           pid: process.pid,
           port: 4171,
+          workspaces: ['/tmp/only-data/workspaces'],
+          managedOnlyWorkspaces: ['/repo/a', '/repo/b'],
           managedLocal: {
             enabled: true,
             dataDirectory: '/tmp/only-data',
@@ -742,6 +744,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const table = await runDaemonCli(['status']);
       expect(table.stdout).toContain(':4170  [managed-local]');
       expect(table.stdout).toContain(':4171  [managed-local:only]');
+      const managedOnlyRow = table.stdout
+        .split('\n')
+        .find((line) => line.includes(':4171'));
+      expect(managedOnlyRow).toContain('/repo/a, /repo/b');
+      expect(managedOnlyRow).not.toContain('/tmp/only-data/workspaces');
 
       const jsonRes = await runDaemonCli(['status', '--json']);
       const rows = jsonRes.stdout
@@ -754,6 +761,10 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         approvalMode: 'auto-edit',
         managedOnly: true,
       });
+      expect(rows.find((r) => r['port'] === 4171)?.['workspaces']).toEqual([
+        '/repo/a',
+        '/repo/b',
+      ]);
     });
 
     it('uses serviceStartedAt for JSON ageMs and the table age column', async () => {
@@ -810,6 +821,12 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const restartPlan = plan(record);
       expect(restartPlan.error).toBeUndefined();
       expect(restartPlan.workspaces).toBeUndefined();
+      expect(restartPlan.notices?.join('\n')).toContain(
+        'did not record its explicit Managed workspaces',
+      );
+      expect(
+        plan({ ...record, managedOnlyWorkspaces: [] }).notices?.join('\n'),
+      ).not.toContain('did not record its explicit Managed workspaces');
       expect(restartPlan.startArgs).toEqual([
         cli,
         'daemon',

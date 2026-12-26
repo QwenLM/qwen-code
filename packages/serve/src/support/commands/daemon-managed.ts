@@ -887,6 +887,11 @@ export function buildManagedLocalRestartPlan(
   }
 
   const notices: string[] = [];
+  if (managedOnly && record.managedOnlyWorkspaces === undefined) {
+    notices.push(
+      'restarting a managed-only daemon started by an older qwen that did not record its explicit Managed workspaces; no --workspace directories will be replayed. Start a replacement with `qwen daemon start --managed --managed-only --workspace <path>` if needed.',
+    );
+  }
   if (options.token) {
     notices.push(
       '--token is visible in this shell process list; prefer QWEN_SERVER_TOKEN.',
