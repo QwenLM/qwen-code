@@ -33,6 +33,7 @@ interface TaskSlot {
 interface InFlightTaskRead {
   actions: TaskActions;
   workspaceIdsKey: string;
+  reloadAfter: boolean;
 }
 
 function cloneSharesTaskKey(
@@ -79,11 +80,9 @@ export function usePrWatchTasks(
     () => JSON.parse(workspaceIdsKey) as string[],
     [workspaceIdsKey],
   );
-  const contextRef = useRef({ actions, workspaceIdsKey });
-  contextRef.current = { actions, workspaceIdsKey };
   const inFlightRef = useRef(new Map<string, InFlightTaskRead>());
   const mountedRef = useRef(true);
-  const epochRef = useRef(0);
+  const lastReloadTickRef = useRef(reloadTick);
 
   const reloadTasks = useCallback(() => {
     setReloadTick((n) => n + 1);
@@ -92,18 +91,17 @@ export function usePrWatchTasks(
   useEffect(() => {
     const inFlight = inFlightRef.current;
     mountedRef.current = true;
-    epochRef.current += 1;
     return () => {
       mountedRef.current = false;
-      epochRef.current += 1;
       inFlight.clear();
     };
   }, []);
 
   useEffect(() => {
-    const epoch = epochRef.current;
     const activeKeys = new Set(ids);
     const inFlight = inFlightRef.current;
+    const explicitRefresh = reloadTick !== lastReloadTickRef.current;
+    lastReloadTickRef.current = reloadTick;
     for (const [key, entry] of [...inFlight]) {
       if (
         !activeKeys.has(key) ||
@@ -115,15 +113,11 @@ export function usePrWatchTasks(
     }
     const settle = (
       key: string,
+      entry: InFlightTaskRead,
       outcome: { ok: true; items: DaemonScheduledTask[] } | { ok: false },
     ) => {
-      if (!mountedRef.current || epochRef.current !== epoch) return;
-      if (
-        contextRef.current.actions !== actions ||
-        contextRef.current.workspaceIdsKey !== workspaceIdsKey
-      ) {
-        return;
-      }
+      if (!mountedRef.current) return;
+      if (inFlight.get(key) !== entry) return;
       setState((prev) => {
         const sameContext =
           prev.actions === actions && prev.workspaceIdsKey === workspaceIdsKey;
@@ -145,23 +139,43 @@ export function usePrWatchTasks(
         return { actions, workspaceIdsKey, slots };
       });
     };
-
-    for (const key of ids) {
-      if (inFlight.has(key)) continue;
-      const entry: InFlightTaskRead = { actions, workspaceIdsKey };
+    const startRead = (key: string) => {
+      const entry: InFlightTaskRead = {
+        actions,
+        workspaceIdsKey,
+        reloadAfter: false,
+      };
       inFlight.set(key, entry);
       void (async () => {
         try {
           const items = await actions.listScheduledTasks(
             key === '' ? undefined : key,
           );
-          settle(key, { ok: true, items });
+          settle(key, entry, { ok: true, items });
         } catch {
-          settle(key, { ok: false });
+          settle(key, entry, { ok: false });
         } finally {
-          if (inFlight.get(key) === entry) inFlight.delete(key);
+          if (inFlight.get(key) === entry) {
+            inFlight.delete(key);
+            if (
+              entry.reloadAfter &&
+              mountedRef.current &&
+              activeKeys.has(key)
+            ) {
+              startRead(key);
+            }
+          }
         }
       })();
+    };
+
+    for (const key of ids) {
+      const existing = inFlight.get(key);
+      if (existing) {
+        if (explicitRefresh) existing.reloadAfter = true;
+        continue;
+      }
+      startRead(key);
     }
   }, [actions, ids, lists, reloadTick, workspaceIdsKey]);
 

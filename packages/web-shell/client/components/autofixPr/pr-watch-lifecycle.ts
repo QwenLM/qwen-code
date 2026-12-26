@@ -12,7 +12,8 @@ export interface VerifyLifecycleItem {
   key: string;
   repoPrKey: string;
   /** Canonical `host/owner/repo#number` key confirmed by the task's workspace
-   * Verify PR link; absent when no unambiguous link identifies the host. */
+   * Verify PR link; absent until an unambiguous link identifies the host, and
+   * only a confirmed key may merge into a rendered card. */
   fullPrKey?: string;
   task: DaemonScheduledTask;
   workspaceId?: string;
@@ -65,8 +66,15 @@ export function collectVerifyLifecycleItems(
     const workspaceCwd = operable[index]?.cwd;
     for (const task of wsTasks) {
       if (task.lifecycle?.role !== 'verify') continue;
-      // Pause disables the task while keeping its Resume/Stop controls.
-      if (task.enabled === false && task.lifecycle.state !== 'paused') continue;
+      // Pause/closed/merged disable the task while keeping their Stop controls.
+      if (
+        task.enabled === false &&
+        task.lifecycle.state !== 'paused' &&
+        task.lifecycle.state !== 'closed' &&
+        task.lifecycle.state !== 'merged'
+      ) {
+        continue;
+      }
       const repoPrKey = `${task.lifecycle.repo.toLowerCase()}#${task.lifecycle.pr}`;
       let fullPrKey: string | undefined;
       if (task.sessionId) {
@@ -100,7 +108,6 @@ export function collectVerifyLifecycleItems(
 export function partitionVerifyLifecycleItems(
   items: ReadonlyArray<VerifyLifecycleItem>,
   renderedCardKeys: ReadonlySet<string>,
-  allCardKeys: ReadonlySet<string>,
   needle: string,
 ): PartitionedVerifyLifecycles {
   const byCardKey = new Map<string, VerifyLifecycleItem[]>();
@@ -111,25 +118,11 @@ export function partitionVerifyLifecycleItems(
   for (const cardKey of renderedCardKeys) {
     renderedByLower.set(cardKey.toLowerCase(), cardKey);
   }
-  const cardKeysByRepoPr = new Map<string, string[]>();
-  for (const cardKey of allCardKeys) {
-    const repoPr = stripHostFromCanonicalPrKey(cardKey);
-    if (!repoPr) continue;
-    const list = cardKeysByRepoPr.get(repoPr) ?? [];
-    list.push(cardKey);
-    cardKeysByRepoPr.set(repoPr, list);
-  }
 
   for (const item of items) {
-    let targetCardKey: string | undefined;
-    if (item.fullPrKey) {
-      targetCardKey = renderedByLower.get(item.fullPrKey.toLowerCase());
-    } else {
-      const candidates = cardKeysByRepoPr.get(item.repoPrKey) ?? [];
-      if (candidates.length === 1) {
-        targetCardKey = renderedByLower.get(candidates[0]!.toLowerCase());
-      }
-    }
+    const targetCardKey = item.fullPrKey
+      ? renderedByLower.get(item.fullPrKey.toLowerCase())
+      : undefined;
     if (targetCardKey) {
       const bucket = byCardKey.get(targetCardKey) ?? [];
       bucket.push(item);

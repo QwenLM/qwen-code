@@ -1052,7 +1052,6 @@ export function AutofixPrWatchesDialog({
       : startableWorkspaces.some((ws) => watchStateReadyFor(ws.cwd));
   const allWorkspacesUnavailable =
     loaded &&
-    !loading &&
     error === null &&
     lists.size > 0 &&
     workspaceIds.every(
@@ -1325,13 +1324,9 @@ export function AutofixPrWatchesDialog({
   for (const card of showEnded ? cards : visible) {
     if (!firstCard.has(card.key)) firstCard.set(card.key, card);
   }
-  const allCardKeys = new Set<string>();
-  for (const group of prGroups) allCardKeys.add(group.key);
-  for (const item of classifiedFleet) allCardKeys.add(canonicalKey(item.prKey));
   const partitionedVerify = partitionVerifyLifecycleItems(
     verifyLifecycleItems,
     new Set(firstCard.keys()),
-    allCardKeys,
     needle,
   );
   const standaloneVerifyControls = partitionedVerify.standalone.map((item) => (

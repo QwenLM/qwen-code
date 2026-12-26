@@ -322,8 +322,9 @@ async function setupReliabilityScenario(
     (url) =>
       url.pathname === '/pr-links' ||
       /^\/workspaces\/[^/]+\/pr-links$/.test(url.pathname),
-    async (route) =>
-      route.fulfill({
+    async (route) => {
+      const isSecond = route.request().url().includes('/workspaces/ws-second/');
+      return route.fulfill({
         status: 200,
         json: {
           links: options.unavailable
@@ -334,10 +335,19 @@ async function setupReliabilityScenario(
                   url: 'https://github.com/acme/widgets/pull/599',
                 },
               ]
-            : [],
+            : isSecond
+              ? []
+              : [
+                  {
+                    kind: 'verify',
+                    sessionId: scenario.sessionId,
+                    url: 'https://github.com/acme/widgets/pull/501',
+                  },
+                ],
           partial: false,
         },
-      }),
+      });
+    },
   );
 
   await page.route(
@@ -470,6 +480,43 @@ test('renders generic unavailable state when the non-Git reason is missing', asy
   await expect(message).not.toContainText('not a Git repository');
   await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
   await assertNoHorizontalOverflow(page);
+});
+
+test('keeps unavailable explanation and hides create entry while refresh waits on PR links', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const env = await setupReliabilityScenario(page, testInfo, {
+    unavailable: true,
+  });
+  await openPrWatches(page, env.scenario, env.daemon);
+  const message = page.getByTestId('autofix-pr-unavailable-message');
+  await expect(message).toBeVisible();
+  await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
+
+  let intercepted = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    (url) =>
+      url.pathname === '/pr-links' ||
+      /^\/workspaces\/[^/]+\/pr-links$/.test(url.pathname),
+    async (route) => {
+      intercepted = true;
+      await gate;
+      await route.fallback();
+    },
+  );
+  await page.getByTestId('watch-refresh-button').click();
+  await expect.poll(() => intercepted).toBe(true);
+  await expect(message).toBeVisible();
+  await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
+  release();
+  await expect(page.getByTestId('autofix-pr-loading')).toHaveCount(0);
+  await expect(message).toBeVisible();
+  await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
 });
 
 test('overflow probe detects horizontal overflow inside the PR watches scroll body', async ({

@@ -603,6 +603,19 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       async (wsId?: string) =>
         wsId === 'w2' ? [verifyStandalone] : [verifyMatched],
     );
+    hoisted.actions.listPrLinks.mockImplementation(async (cwd: string) => ({
+      links:
+        cwd === '/Users/dev/alpha'
+          ? [
+              {
+                kind: 'verify' as const,
+                sessionId: 'sess-verify-12',
+                url: 'https://github.com/o/r/pull/12',
+              },
+            ]
+          : [],
+      partial: false,
+    }));
 
     const lists = new Map<string, DaemonAutofixPrWatchList>([
       [
@@ -676,20 +689,18 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       }),
     };
     const both = new Set(['github.com/o/r#7', 'ghe.corp/o/r#7']);
-    // Host ambiguity is decided on the full pre-filter set, never on the
-    // filtered visible cards alone.
+    // Without a confirmed host, never attach even when one host's card is
+    // rendered or the search needle hides it.
     const ambiguous = partitionVerifyLifecycleItems(
       [base],
       new Set(['ghe.corp/o/r#7']),
-      both,
       'ghe.corp',
     );
     expect(ambiguous.byCardKey.size).toBe(0);
     expect(ambiguous.standalone).toHaveLength(0);
-    const unfiltered = partitionVerifyLifecycleItems([base], both, both, '');
+    const unfiltered = partitionVerifyLifecycleItems([base], both, '');
     expect(unfiltered.byCardKey.size).toBe(0);
     expect(unfiltered.standalone).toHaveLength(1);
-    // Without a confirmed key, a single host in the full set can still match.
     const singleHost = partitionVerifyLifecycleItems(
       [
         {
@@ -709,21 +720,20 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
         },
       ],
       new Set(['github.com/o/unique#8']),
-      new Set(['github.com/o/unique#8']),
       '',
     );
-    expect(singleHost.byCardKey.get('github.com/o/unique#8')).toHaveLength(1);
+    expect(singleHost.byCardKey.size).toBe(0);
+    expect(singleHost.standalone).toHaveLength(1);
     // A confirmed full PR key only attaches to that exact host's card.
     const confirmed = { ...base, fullPrKey: 'github.com/o/r#7' };
     const filteredOther = partitionVerifyLifecycleItems(
       [confirmed],
       new Set(['ghe.corp/o/r#7']),
-      both,
       '',
     );
     expect(filteredOther.byCardKey.size).toBe(0);
     expect(filteredOther.standalone).toHaveLength(1);
-    const exact = partitionVerifyLifecycleItems([confirmed], both, both, '');
+    const exact = partitionVerifyLifecycleItems([confirmed], both, '');
     expect(exact.byCardKey.get('github.com/o/r#7')).toHaveLength(1);
     expect(exact.standalone).toHaveLength(0);
   });
