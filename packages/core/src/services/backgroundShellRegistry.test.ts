@@ -848,13 +848,13 @@ describe('BackgroundShellRegistry', () => {
       const e = reg.get('a')!;
       expect(ac.signal.aborted).toBe(false);
       expect(e.status).toBe('running');
-      expect(e.notified).toBe(true);
+      expect(e.notified).toBe(false);
       expect(e.interruptedBy).toBeUndefined();
       expect(settle).not.toHaveBeenCalled();
 
       settle();
       expect(reg.get('a')!.status).toBe('completed');
-      expect(callback).not.toHaveBeenCalled();
+      expect(callback.mock.calls[0]?.[2].status).toBe('completed');
     });
 
     it('lets a plain stop leave a pending exit to settle with its real outcome', () => {

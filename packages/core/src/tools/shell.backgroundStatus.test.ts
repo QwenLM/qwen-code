@@ -281,7 +281,8 @@ describe('background shell status sidecar (integration, real spawn)', () => {
         });
         expect(readStatus(statusPath)).not.toHaveProperty('interruptedBy');
         expect(readFileSync(outputPath, 'utf8')).toContain('final');
-        expect(notify).not.toHaveBeenCalled();
+        const expectedStatus = code === 0 ? 'completed' : 'failed';
+        expect(notify.mock.calls[0]?.[2].status).toBe(expectedStatus);
       } finally {
         streams.mockRestore();
       }

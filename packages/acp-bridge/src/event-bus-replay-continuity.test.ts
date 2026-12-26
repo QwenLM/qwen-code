@@ -27,7 +27,6 @@ describe('EventBus replay continuity', () => {
     publishChunk(bus, 'second');
     expect(bus.canReplayFrom(0)).toBe(false);
     expect(bus.canReplayFrom(1)).toBe(true);
-
     bus.resetReplay();
     expect(bus.canReplayFrom(1)).toBe(false);
     bus.close();

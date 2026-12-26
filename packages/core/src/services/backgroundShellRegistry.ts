@@ -926,9 +926,6 @@ export class BackgroundShellRegistry {
     if (entry.settlePendingExit) {
       // The child already exited and only stream flush remains. Keep the
       // observed outcome instead of aborting into a cancelled status.
-      if (interruptedBy && !entry.abortController.signal.aborted) {
-        entry.notified = true;
-      }
       return;
     }
     if (interruptedBy && !entry.abortController.signal.aborted) {
@@ -973,7 +970,6 @@ export class BackgroundShellRegistry {
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
       if (entry.settlePendingExit) {
-        entry.notified = true;
         entry.settlePendingExit();
         continue;
       }
