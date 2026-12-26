@@ -804,6 +804,20 @@ describe('package asset scripts', () => {
     },
   );
 
+  it("copies the sandbox profiles beside serve's compiled modules", () => {
+    const rootDir = createFixtureRoot();
+    const serveDir = path.join(rootDir, 'packages', 'serve');
+    const profile = 'sandbox-macos-permissive-open.sb';
+    writeFile(rootDir, `packages/serve/src/${profile}`, profile);
+    writeFile(rootDir, 'packages/serve/src/support/i18n/locales/en.js', 'en');
+    stubConsole();
+    copyFiles({ root: serveDir });
+    expect(readFileSync(path.join(serveDir, 'dist', profile), 'utf8')).toBe(
+      profile,
+    );
+    expect(existsSync(path.join(serveDir, 'dist', 'src'))).toBe(false);
+  });
+
   it('copies bundled skill references to both CLI and core distributions', () => {
     const rootDir = createFixtureRoot();
     const coreDir = path.join(rootDir, 'packages', 'core');
@@ -2528,12 +2542,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 161 MiB default unpacked size budget', () => {
+  it('enforces a 168 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 160 * 1024 * 1024);
+    truncateSync(largeFile, 167 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2543,7 +2557,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 161 * 1024 * 1024);
+    truncateSync(largeFile, 168 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2551,7 +2565,36 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 176160768 bytes/,
+    );
+  });
+
+  it('enforces a 180 MiB default unpacked size budget for host-runtime builds', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/chunks/large.bin', '');
+    const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
+    truncateSync(largeFile, 179 * 1024 * 1024);
+    stubConsole();
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).not.toThrow();
+
+    truncateSync(largeFile, 180 * 1024 * 1024);
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).toThrow(
+      /Prepared package unpacked size \d+ bytes exceeds 188743680 bytes/,
     );
   });
 

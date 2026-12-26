@@ -5,6 +5,7 @@ import { posix } from 'node:path';
 import test from 'node:test';
 
 import {
+  CI_META_READ_MARKDOWN,
   GITHUB_CI_ONLY_FILES,
   TEST_READ_MARKDOWN,
   classifyChangedFiles,
@@ -36,21 +37,36 @@ test('skips application tests for Markdown on any path outside src/ and fixtures
   }
 });
 
-test('keeps Markdown that tests read by path on the full profile', () => {
+test('keeps product-read Markdown on full and CI-meta Markdown on ci_meta_only', () => {
   for (const file of TEST_READ_MARKDOWN) {
     assert.equal(classifyChangedFiles([file]), 'full', file);
+  }
+  for (const file of CI_META_READ_MARKDOWN) {
+    assert.equal(classifyChangedFiles([file]), 'ci_meta_only', file);
   }
   assert.equal(
     classifyChangedFiles(['AGENTS.md', '.qwen/skills/example/SKILL.md']),
     'full',
   );
+  // #19109: managed-agent-server README is read only by scripts/tests suites,
+  // so it routes to ci_meta_only rather than full 50m TS unit CI.
+  assert.equal(
+    classifyChangedFiles(['packages/managed-agent-server/README.md']),
+    'ci_meta_only',
+  );
 });
 
-// Matches a test that names a Markdown file by its path, by its last two
-// segments (joined with `/` or as separate quoted arguments, which covers
-// path.join(root, 'packages', 'x', 'README.md')), or by a relative literal
-// resolved against the test file.
-test('lists every lightweight Markdown a test names in TEST_READ_MARKDOWN', () => {
+// Matches a filesystem-reading test that names a Markdown file by its path,
+// by its last two segments (joined with `/` or as separate quoted arguments,
+// which covers path.join(root, 'packages', 'x', 'README.md')), or by a
+// relative literal resolved against the test file.
+// Verifies two fail-closed invariants:
+// 1. Any Markdown named by an fs-reading product test (packages/, integrations/,
+//    integration-tests/) must stay on the `full` profile.
+// 2. Any Markdown named by an fs-reading CI/scripts test must not slip onto a
+//    profile that skips that test (`docs_only`, or `github_ci_only` for suites
+//    outside HELPER_TESTS_DEP_FREE).
+test('keeps fs-read Markdown on profiles that execute its tests', () => {
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
   }).trim();
@@ -61,26 +77,35 @@ test('lists every lightweight Markdown a test names in TEST_READ_MARKDOWN', () =
   })
     .split('\0')
     .filter(Boolean);
-  const lightweight = new Set(
-    tracked.filter(
-      (file) =>
-        /\.md$/i.test(file) &&
-        // Explicit GITHUB_CI_ONLY_FILES Markdown is covered by the dep-free
-        // helper lane that runs on github_ci_only, not treated as test-free.
-        !GITHUB_CI_ONLY_FILES.has(file) &&
-        classifyChangedFiles([file]) === 'github_ci_only',
-    ),
+  const ciYml = readFileSync(
+    posix.join(root, '.github/workflows/ci.yml'),
+    'utf8',
   );
+  const depFreeMatch = /^ {2}HELPER_TESTS_DEP_FREE:\s+'([^']+)'/m.exec(ciYml);
+  assert.ok(depFreeMatch, 'HELPER_TESTS_DEP_FREE missing in ci.yml');
+  const depFreeSuites = new Set(depFreeMatch[1].trim().split(/\s+/));
+
+  const checkedMd = new Map();
+  for (const file of tracked) {
+    if (!/\.md$/i.test(file) || GITHUB_CI_ONLY_FILES.has(file)) continue;
+    const profile = classifyChangedFiles([file]);
+    if (profile === 'github_ci_only' || profile === 'ci_meta_only') {
+      checkedMd.set(file, profile);
+    }
+  }
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const separator = String.raw`(?:/|['"\x60]\s*,\s*['"\x60])`;
-  const matchers = [...lightweight].map((file) => {
+  const matchers = [...checkedMd.entries()].map(([file, profile]) => {
     const tail = file.split('/').slice(-2).map(escape).join(separator);
     return [
       file,
+      profile,
       posix.basename(file),
       new RegExp(String.raw`(?<![\w.-])${tail}(?![\w/-])`),
     ];
   });
+  const FS_READ_RE =
+    /\b(?:readFile|readFileSync|existsSync|statSync|lstatSync|accessSync|openSync|readdir|readdirSync|createReadStream)\b/;
   const named = new Set();
   for (const testFile of tracked) {
     if (
@@ -96,10 +121,21 @@ test('lists every lightweight Markdown a test names in TEST_READ_MARKDOWN', () =
       continue;
     }
     const source = readFileSync(posix.join(root, testFile), 'utf8');
-    if (!/\.md/i.test(source)) continue;
-    for (const [file, basename, pattern] of matchers) {
+    if (!/\.md/i.test(source) || !FS_READ_RE.test(source)) continue;
+    const isProductTest =
+      testFile.startsWith('packages/') ||
+      testFile.startsWith('integrations/') ||
+      testFile.startsWith('integration-tests/');
+    const isDepFreeHelper = depFreeSuites.has(testFile);
+    const violates = (profile) => {
+      if (isProductTest) return true;
+      if (isDepFreeHelper) return false;
+      return profile === 'github_ci_only';
+    };
+    for (const [file, profile, basename, pattern] of matchers) {
+      if (!violates(profile)) continue;
       if (source.includes(basename) && pattern.test(source)) {
-        named.add(`${file} <- ${testFile}`);
+        named.add(`${file} (${profile}) <- ${testFile}`);
       }
     }
     for (const [, relative] of source.matchAll(
@@ -108,7 +144,10 @@ test('lists every lightweight Markdown a test names in TEST_READ_MARKDOWN', () =
       const file = posix.normalize(
         posix.join(posix.dirname(testFile), relative),
       );
-      if (lightweight.has(file)) named.add(`${file} <- ${testFile}`);
+      const profile = checkedMd.get(file);
+      if (profile && violates(profile)) {
+        named.add(`${file} (${profile}) <- ${testFile}`);
+      }
     }
   }
   assert.deepEqual([...named].sort(), []);
@@ -303,15 +342,27 @@ test('keeps cross-profile renames involving CODEOWNERS on the full profile', () 
   );
 });
 
-test('keeps yaml-dependent helper suites on the full profile', () => {
-  // web-shell-visuals-publish.test.mjs statically imports `yaml`, so the
-  // dependency-free github_ci_only lane can never execute it; downgrading a
-  // PR that only edits that suite would green-light it without running it.
+test('routes yaml-dependent helper suites to ci_meta_only', () => {
+  // web-shell-visuals-publish.test.mjs statically imports `yaml`, so it must
+  // NEVER drop to the dependency-free github_ci_only lane; ci_meta_only runs
+  // the full post-install HELPER_TESTS battery that executes it.
   assert.equal(
     classifyChangedFiles([
       '.github/scripts/web-shell-visuals-publish.test.mjs',
     ]),
-    'full',
+    'ci_meta_only',
+  );
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const step =
+    /^ {6}- name: 'Run \.github\/scripts helper tests'\n((?: {8}.*\n|\n)*)/m.exec(
+      ci,
+    );
+  assert.ok(step, 'Run .github/scripts helper tests step not found in ci.yml');
+  const gate = /^ {8}if: "(.*)"$/m.exec(step[1]);
+  assert.ok(gate, 'Run .github/scripts helper tests has no gate');
+  assert.ok(
+    gate[1].includes("steps.ci_profile.outputs.ci_profile == 'ci_meta_only'"),
+    'ci_meta_only must run full HELPER_TESTS after dependency install',
   );
 });
 
@@ -459,13 +510,35 @@ test('uses java_only for changes confined to the Java packages', () => {
   );
 });
 
-test('keeps Java files that TypeScript suites read on the full profile', () => {
+test('uses java_only for pure Java contracts and full for TS-read Java', () => {
+  // #17776, #22406: pure Java files under contracts/ are NOT read by TS suites.
+  for (const file of [
+    'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/model/ApiModels.java',
+    'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/event/ManagedEventEnvelope.java',
+    'packages/managed-agent-server/contracts/pom.xml',
+  ]) {
+    assert.equal(classifyChangedFiles([file]), 'java_only', file);
+  }
+  // Exact TS-read carve-outs stay full.
   for (const file of [
     'packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public.yaml',
+    'packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json',
+    'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/workspace/WorkspaceToolProfiles.java',
+    'packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/extensions/DefaultManagedExtensionPermissionPolicy.java',
+    'packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/managedagent/persistence/ManagedLoopSkill.java',
     'packages/managed-agent-server/verification/src/test/resources/capability-parity/managed-surface.txt',
   ]) {
     assert.equal(classifyChangedFiles([file]), 'full', file);
   }
+  // Mixing Java with helper-tested .github files fails closed to full so
+  // HELPER_TESTS still runs (java_only trims HELPER_TESTS).
+  assert.equal(
+    classifyChangedFiles([
+      'packages/sdk-java/client/pom.xml',
+      '.github/scripts/pr-safety-precheck.mjs',
+    ]),
+    'full',
+  );
   assert.equal(
     classifyChangedFiles([
       'packages/managed-agent-server/pom.xml',
@@ -480,6 +553,97 @@ test('keeps Java files that TypeScript suites read on the full profile', () => {
         status: 'renamed',
         previous_filename: 'packages/cli/src/A.java',
       },
+    ]),
+    'full',
+  );
+});
+
+test('routes non-core workflows, scripts, CI tests, and satellites to ci_meta_only', () => {
+  // #22427, #22419, #22425, #22333, #22400, #22382
+  for (const files of [
+    [
+      '.github/workflows/qwen-code-pr-review.yml',
+      'scripts/tests/qwen-pr-review-workflow.test.js',
+    ],
+    [
+      '.github/workflows/dsw-swe-verified-release.yml',
+      '.github/scripts/dsw-swe-verified/make-manifest.mjs',
+      '.github/workflows/.size-baseline',
+    ],
+    ['.github/workflows/qwen-triage.yml', '.github/workflows/.ci-budget'],
+    ['.github/scripts/assign-pr-owner.mjs', 'docs/usage.md'],
+    ['scripts/tests/ci-platform-lanes.test.js'],
+    ['packages/managed-agent-server/README.md'],
+    ['.qwen/skills/verify-pr/SKILL.md'],
+    ['packages/sdk-python/src/qwen_code_sdk/client.py'],
+    ['packages/mobile-shell/build.gradle.kts'],
+    ['packages/desktop/src-tauri/src/main.rs'],
+    ['packages/live-host/src/main/index.ts'],
+    ['packages/cua-driver/python/pyproject.toml'],
+    ['docs-site/src/app/page.tsx'],
+    ['deploy/kubernetes/values.yaml'],
+  ]) {
+    assert.equal(classifyChangedFiles(files), 'ci_meta_only', files.join(', '));
+  }
+  // Cleaned false-positive path-string READMEs are test-free Markdown again.
+  for (const readme of [
+    'packages/sdk-python/README.md',
+    'packages/sdk-typescript/README.md',
+    'packages/sdk-java/client/QWEN.md',
+    'packages/sdk-java/qwencode/RELEASE.md',
+    'packages/cua-driver/docs/tool-output-format.md',
+    'packages/cua-driver/scripts/README.md',
+  ]) {
+    assert.equal(classifyChangedFiles([readme]), 'github_ci_only', readme);
+  }
+});
+
+test('keeps core CI, dist-requiring tests, and product-read .github files full', () => {
+  for (const file of [
+    '.github/workflows/ci.yml',
+    '.github/workflows/e2e.yml',
+    '.github/workflows/codeql.yml',
+    '.github/workflows/build-and-publish-image.yml',
+    '.github/workflows/qwen-autofix.yml',
+    '.github/scripts/ci/classify-profile.mjs',
+    '.github/scripts/ci/classify-profile.test.mjs',
+    '.github/scripts/ci/pr-test-scope.mjs',
+    '.github/scripts/ci/run-unit-test-lanes.sh',
+    '.github/scripts/ci/isolated-workspace.mjs',
+    '.github/scripts/ci/select-scripts-tests.mjs',
+    '.github/scripts/ci-flaky-rerun.mjs',
+    '.github/scripts/ensure-tiered-review-cli.sh',
+    'scripts/tests/bench-transcript-index.test.js',
+    'scripts/tests/acp-serve-boundary-guard.test.js',
+    'scripts/build.js',
+    'packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar',
+    'packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar.sha256',
+  ]) {
+    assert.equal(classifyChangedFiles([file]), 'full', file);
+  }
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'packages/mobile-shell/tmp.jar',
+        previous_filename:
+          'packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar',
+        status: 'renamed',
+      },
+    ]),
+    'full',
+  );
+  // Mixing ci_meta_only with java_only or harness_only fails closed to full.
+  assert.equal(
+    classifyChangedFiles([
+      '.github/workflows/qwen-code-pr-review.yml',
+      'packages/sdk-java/client/pom.xml',
+    ]),
+    'full',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      '.github/workflows/qwen-code-pr-review.yml',
+      'packages/qwen/src/main.ts',
     ]),
     'full',
   );

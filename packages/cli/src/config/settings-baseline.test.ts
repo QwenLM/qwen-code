@@ -254,7 +254,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'experimental.sessionWorkflow': false,
   'experimental.sessionWriterLease': false,
   'experimental.streamingToolDispatch': false,
-  'experimental.todoStopGuard': false,
+  'experimental.swarm': false,
   fastModel: '',
   general: {},
   'general.batchAutoCollect': true,

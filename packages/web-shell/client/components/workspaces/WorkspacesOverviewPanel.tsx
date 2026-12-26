@@ -44,6 +44,7 @@ import {
   useSessionCatalogController,
   useSessionCatalogQuery,
 } from '../../session-catalog/session-catalog-hooks';
+import { resolveSessionCatalogRouteKind } from '../../session-catalog/session-catalog-store';
 import { useWorkspaceOverview } from '../sidebar/useWorkspaceOverview';
 import { summarizeSessions } from '../sidebar/workspaceOverviewModel';
 import {
@@ -71,9 +72,14 @@ const GIT_POLL_MS = 60_000;
 /** One page of the active default catalog, including Qwen Live tasks. */
 function useWorkspaceSessionsPage(cwd: string, enabled: boolean) {
   const workspace = useWorkspace();
+  const routeKind = resolveSessionCatalogRouteKind(
+    workspace.client,
+    workspace.capabilities,
+    cwd,
+  );
   const query = useMemo(
     () => ({
-      routeKind: 'legacy' as const,
+      routeKind,
       workspaceCwd: cwd,
       options: {
         pageSize: SESSION_LIST_PAGE_SIZE,
@@ -81,7 +87,7 @@ function useWorkspaceSessionsPage(cwd: string, enabled: boolean) {
         sourceType: WEB_SHELL_SESSION_SOURCE_TYPE,
       },
     }),
-    [cwd],
+    [cwd, routeKind],
   );
   return useSessionCatalogQuery(workspace.client, query, {
     autoLoad: true,

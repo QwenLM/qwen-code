@@ -235,7 +235,7 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
   await expect(details).toHaveCount(0);
 });
 
-test('keeps each conversation on its own bindings when switching sessions @smoke', async ({
+test('keeps each conversation on its own bindings when switching sessions', async ({
   page,
 }, testInfo) => {
   const observedAt = new Date().toISOString();
@@ -403,7 +403,7 @@ test('mock status answers allocated and listed sessions with their own identity'
   expect(result.listedStatus.displayName).toBe('Listed secondary');
 });
 
-test('offers on-demand PR refresh from the conversation header details @smoke', async ({
+test('offers on-demand PR refresh from the conversation header details', async ({
   page,
 }, testInfo) => {
   const observedAt = new Date().toISOString();

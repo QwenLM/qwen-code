@@ -7,17 +7,37 @@
 /**
  * Pure helpers for the Artifact tool: validate a self-contained HTML document
  * or body-only fragment has no external dependencies, normalize/wrap it with
- * our security CSP, and sanitize the title. No I/O — kept side-effect free so
- * it is trivially unit-testable and reused by every publisher backend.
+ * a meta-enforceable security CSP, and sanitize the title. No I/O — kept
+ * side-effect free so it is trivially unit-testable and reused by every
+ * publisher backend.
  */
 
 /** Upload/byte ceiling for a published artifact (mirrors CC's MAX_ARTIFACT_BYTES). */
 export const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024; // 16 MB
 
-/** Strict browser CSP injected into every published artifact as a second no-egress guard. */
-const ARTIFACT_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox allow-scripts;";
-const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
+/**
+ * Meta-enforceable browser CSP injected into every published HTML artifact as
+ * a second no-egress guard. Per CSP3, `<meta http-equiv="Content-Security-Policy">`
+ * ignores `frame-ancestors` and `sandbox`, so standalone HTML files cannot
+ * enforce framing or origin isolation on their own.
+ */
+export const ARTIFACT_META_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+
+/**
+ * Hosting-level CSP header value for HTTP hosts serving published artifacts.
+ * Adds `frame-ancestors 'none'` and `sandbox allow-scripts`, which only take
+ * effect in an HTTP `Content-Security-Policy` response header. Web Shell's
+ * saved preview enforces its own sandboxed iframe boundary instead.
+ */
+export const ARTIFACT_HOST_CSP_HEADER = `${ARTIFACT_META_CSP} frame-ancestors 'none'; sandbox allow-scripts;`;
+
+const ARTIFACT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
+const ARTIFACT_CHARSET_META = '<meta charset="utf-8">';
+const ARTIFACT_VIEWPORT_META =
+  '<meta name="viewport" content="width=device-width, initial-scale=1">';
+const ARTIFACT_HEAD_WITH_VIEWPORT = `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_VIEWPORT_META}\n${ARTIFACT_CSP_META}`;
+const ARTIFACT_SYNTHESIZED_HEAD = `<head>${ARTIFACT_HEAD_WITH_VIEWPORT}`;
 
 /** Minimal CSS reset injected into bare body-only fragments so they look sane. */
 const CSS_RESET = `*,*::before,*::after{box-sizing:border-box}
@@ -319,13 +339,17 @@ const MAX_PREAMBLE_BYTES = 900;
  * Prepares a self-contained HTML document or body-only fragment for publishing.
  *
  * - Body-only fragments are wrapped in a complete, responsive HTML document
- *   with the given title, strict CSP, and a baseline CSS reset.
+ *   with the given title, {@link ARTIFACT_META_CSP}, and a baseline CSS reset.
  * - Complete HTML documents keep their own markup and styling (no CSS reset),
- *   while always receiving `<meta charset="utf-8">` and the strict CSP meta
- *   tag at the start of `<head>` within the 1024-byte HTML5 charset prescan
- *   window (synthesizing `<!doctype html>`, `<head>`, or `<title>` only when
- *   absent, and failing closed to the fragment wrapper if the preamble carries
- *   an ESC byte or exceeds {@link MAX_PREAMBLE_BYTES}).
+ *   while always receiving `<meta charset="utf-8">` and the
+ *   {@link ARTIFACT_META_CSP} meta tag at the start of `<head>` within the
+ *   1024-byte HTML5 charset prescan window (synthesizing `<!doctype html>`,
+ *   `<head>`, or `<title>` only when absent, and failing closed to the
+ *   fragment wrapper if the preamble carries an ESC byte or exceeds
+ *   {@link MAX_PREAMBLE_BYTES}).
+ * - Framing (`frame-ancestors`) and origin sandboxing (`sandbox`) are ignored
+ *   in `<meta>` per CSP3 and must be provided by an HTTP host
+ *   ({@link ARTIFACT_HOST_CSP_HEADER}) or by Web Shell's preview iframe.
  */
 export function wrapArtifactHtml(
   content: string,
@@ -349,17 +373,20 @@ export function wrapArtifactHtml(
   const doctypePrefix = doctypeTag ? '' : '<!doctype html>\n';
   const preambleEnd = headTag ? headTag.end : pos;
   const preamble = source.slice(0, preambleEnd);
+  // The exact protected head we generated was outside the original budget.
+  const preambleForLimit =
+    headTag && source.startsWith(ARTIFACT_SYNTHESIZED_HEAD, pos)
+      ? source.slice(0, pos)
+      : preamble;
   const unsafePreamble =
     preamble.includes('\x1b') ||
-    byteLength(doctypePrefix) + byteLength(preamble) > MAX_PREAMBLE_BYTES;
+    byteLength(doctypePrefix) + byteLength(preambleForLimit) >
+      MAX_PREAMBLE_BYTES;
 
   if ((!doctypeTag && !htmlTag && !headTag && !bodyTag) || unsafePreamble) {
     return `<!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-${ARTIFACT_CSP_META}
+${ARTIFACT_SYNTHESIZED_HEAD}
 <title>${safeTitle}</title>
 <style>${CSS_RESET}</style>
 </head>
@@ -374,16 +401,23 @@ ${source}
     ? ''
     : `\n<title>${safeTitle}</title>`;
   if (headTag) {
+    const headContents = source.slice(headTag.end);
+    // An exported preview can already start its head with our exact wrapper.
+    if (
+      !titleTag &&
+      (headContents.startsWith(
+        `\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}`,
+      ) ||
+        headContents.startsWith(ARTIFACT_HEAD_WITH_VIEWPORT))
+    ) {
+      return doctypePrefix + source;
+    }
     const trailingNewline =
-      source[headTag.end] === '\n' || source[headTag.end] === '\r' ? '' : '\n';
-    return `${doctypePrefix}${preamble}\n<meta charset="utf-8">\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${source.slice(headTag.end)}`;
+      headContents[0] === '\n' || headContents[0] === '\r' ? '' : '\n';
+    return `${doctypePrefix}${preamble}\n${ARTIFACT_CHARSET_META}\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${headContents}`;
   }
 
-  const injectedHead = `<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-${ARTIFACT_CSP_META}${titleTag}
-`;
+  const injectedHead = `${ARTIFACT_SYNTHESIZED_HEAD}${titleTag}\n`;
   return `${doctypePrefix}${preamble}${injectedHead}${source.slice(pos)}`;
 }
 

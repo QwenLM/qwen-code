@@ -24,6 +24,7 @@ import {
   type ManagedSessionEvent,
   type ManagedSessionKey,
 } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import {
   readManagedSessionLog,
   type LocalManagedSessionAuthority,
@@ -103,11 +104,16 @@ export const MANAGED_MESSAGE_BODY_CACHE_BYTES =
  */
 export const MANAGED_MESSAGE_BODY_ENTRY_BYTES = 768;
 
+/** How long a store goes unread before its bodies make room for others. */
+const MESSAGE_BODY_IDLE_MS = 5 * 60 * 1000;
+
 /** The cached bodies of one resource store, least recently read first. */
 interface StoreBodies {
   readonly entries: Map<string, Buffer>;
   /** Charged bytes of the entries. */
   bytes: number;
+  /** When a body was last hit or kept. */
+  readAt: number;
   /**
    * Keeping another of the store's own bodies, one that fits the bound alone,
    * once would have taken them past the bound.
@@ -147,23 +153,26 @@ function bodyKey(ref: ManagedSessionDurableRef): string {
  * damage: while the Session can still be read, nothing removes it.
  *
  * A projection reads every body of its Session in commit order, so plain LRU
- * would let a Session whose bodies exceed the bound evict each body just
- * before its next projection reached it, and never hit. Instead a store never
- * evicts its own bodies to keep a new one: such a Session keeps the bodies it
- * kept first and reads the rest from the store. Room for a new body comes from
- * the other stores, the store least recently hit or kept first and, within
- * it, its least recently read bodies first. A body whose charge alone exceeds
- * the bound is returned but never kept, and does not cap its store. Once
- * keeping another of a store's own bodies would take them past the bound, the
- * store only uses free room from then on (room no store holds, such as what a
- * collected store or an eviction leaves) and never takes room from another
- * store, idle or not. Such a Session reads part
- * of its history from the store on every projection anyway; letting it take
- * room back would make the Sessions it took the room from re-read their whole
- * history instead, every time they and it alternate. The flag only sees what
- * a store holds, so two such Sessions projecting at the same time can keep
- * displacing each other before either holds the bound alone. At worst a
- * Session reads as it did without the cache.
+ * would let a Session whose bodies exceed the bound evict each body just before
+ * its next projection reached it, and never hit. Instead a store never evicts
+ * its own bodies to keep a new one: such a Session keeps the bodies it kept
+ * first and reads the rest from the store. Room for a new body comes from the
+ * other stores, the store least recently hit or kept first and, within it, its
+ * least recently read bodies first. Only stores that nobody read for a while
+ * give up room. When the Sessions in use exceed the bound together, the least
+ * recently read one is often the next to be read, so taking its room would make
+ * every Session read its whole history again on every Turn. The new body is not
+ * kept instead. A body whose charge alone exceeds the bound is returned but
+ * never kept, and does not cap its store. Once keeping another of a store's own
+ * bodies would take them past the bound, the store only uses free room from
+ * then on (room no store holds, such as what a collected store or an eviction
+ * leaves) and never takes room from another store, idle or not. Such a Session
+ * reads part of its history from the store on every projection anyway; letting
+ * it take room back would make the Sessions it took the room from re-read their
+ * whole history instead, every time they and it alternate. The flag only sees
+ * what a store holds, so two such Sessions projecting at the same time can keep
+ * displacing each other before either holds the bound alone. At worst a Session
+ * reads as it did without the cache.
  *
  * Every entry is charged its body's length plus a fixed overhead, and the
  * body is kept in a buffer of its own, so a slice of a pooled buffer does not
@@ -185,6 +194,7 @@ export class ManagedMessageBodyCache {
   constructor(
     private readonly limitBytes: number,
     private readonly entryBytes: number = MANAGED_MESSAGE_BODY_ENTRY_BYTES,
+    private readonly idleMs: number = MESSAGE_BODY_IDLE_MS,
   ) {}
 
   /** Charged bytes of every entry. */
@@ -276,7 +286,7 @@ export class ManagedMessageBodyCache {
   private bodiesOf(resources: ManagedSessionResourceStore): StoreBodies {
     let bodies = this.stores.get(resources);
     if (bodies === undefined) {
-      bodies = { entries: new Map(), bytes: 0, oversized: false };
+      bodies = { entries: new Map(), bytes: 0, readAt: 0, oversized: false };
       this.stores.set(resources, bodies);
       this.collected.register(resources, bodies);
     }
@@ -293,7 +303,7 @@ export class ManagedMessageBodyCache {
       bodies.oversized = true;
       return body;
     }
-    if (bodies.oversized && this.size + cost > this.limitBytes) return body;
+    if (!this.makeRoom(bodies, cost)) return body;
     let kept = body;
     if (body.buffer.byteLength !== body.byteLength) {
       // Buffer.from would copy into the shared pool again.
@@ -304,30 +314,32 @@ export class ManagedMessageBodyCache {
     bodies.bytes += cost;
     this.size += cost;
     this.touch(bodies);
-    this.evict();
     return kept;
   }
 
   private touch(bodies: StoreBodies): void {
+    bodies.readAt = Date.now();
     this.order.delete(bodies);
     this.order.add(bodies);
   }
 
-  /**
-   * The store that just kept a body is the most recently read and holds at
-   * most the bound, so the other stores make room before the loop reaches it.
-   */
-  private evict(): void {
+  /** Evicts bodies of idle stores until `cost` fits; false if it does not. */
+  private makeRoom(reader: StoreBodies, cost: number): boolean {
+    const fits = () => this.size + cost <= this.limitBytes;
+    if (reader.oversized) return fits();
+    const idleSince = Date.now() - this.idleMs;
     for (const bodies of this.order) {
-      if (this.size <= this.limitBytes) return;
+      if (fits() || bodies.readAt > idleSince) break;
+      if (bodies === reader) continue;
       for (const [key, body] of bodies.entries) {
-        if (this.size <= this.limitBytes) break;
+        if (fits()) break;
         bodies.entries.delete(key);
         bodies.bytes -= body.byteLength + this.entryBytes;
         this.size -= body.byteLength + this.entryBytes;
       }
       if (bodies.entries.size === 0) this.order.delete(bodies);
     }
+    return fits();
   }
 
   private release(bodies: StoreBodies): void {
@@ -476,12 +488,12 @@ export class ManagedSessionMessageProjection {
    */
   async projectTurnRecords(
     throughSequence?: number,
-    events?: readonly ManagedSessionEvent[],
+    events?: readonly ManagedSessionEventOutline[],
     options?: { fromLastCompaction?: ManagedCompactionSkipOption },
   ): Promise<ProjectedManagedTurnRecords> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedTurnRecords(
-      events ?? this.authority.eventsInSequenceRange(1, sequence),
+      events ?? this.authority.eventOutline(sequence),
       this.resources,
       sequence,
       {
@@ -501,7 +513,7 @@ export class ManagedSessionMessageProjection {
   ): Promise<ChatRecord[]> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedModelRecords(
-      this.authority.eventsInSequenceRange(1, sequence),
+      this.authority.eventOutline(sequence),
       this.resources,
       sequence,
       {
@@ -525,8 +537,11 @@ export interface ProjectedManagedTurnRecords {
   readonly modelRecords: ChatRecord[];
 }
 
+/** A whole event of a journal scan, or the outline a live Session keeps. */
+type ProjectedEvent = ManagedSessionEvent | ManagedSessionEventOutline;
+
 async function scanManagedModelEvents(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
@@ -570,15 +585,17 @@ async function scanManagedModelEvents(
     | { sequence: number; record: ChatRecord }
     | undefined;
   if (options.includeCompactions && options.fromLastCompaction) {
-    let lastCompaction: ManagedSessionEvent | undefined;
-    for (const event of eventList as readonly ManagedSessionEvent[]) {
+    let lastCompaction:
+      | (ProjectedEvent & { kind: 'context.compacted' })
+      | undefined;
+    for (const event of eventList) {
       if (event.sequence > throughSequence) break;
       if (event.kind === 'context.compacted') lastCompaction = event;
     }
     if (lastCompaction !== undefined) {
       const ref = assertManagedSessionDurableRef(
         lastCompaction.payload['summaryRef'],
-        `${lastCompaction.kind} event ${lastCompaction.eventId} body`,
+        `${lastCompaction.kind} event ${lastCompaction.sequence} body`,
       );
       const body =
         readInlineBodies &&
@@ -611,14 +628,16 @@ async function scanManagedModelEvents(
       }
       continue;
     }
-    const branch = await readManagedBranchCheckpoint(
-      event,
-      resources,
-      (id) => checkpoints.get(id),
-      throughSequence,
-    );
-    if (event.kind === 'checkpoint.committed')
+    let branch: ChatRecord | undefined;
+    if (event.kind === 'checkpoint.committed') {
+      branch = await readManagedBranchCheckpoint(
+        event,
+        resources,
+        (id) => checkpoints.get(id),
+        throughSequence,
+      );
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
+    }
     if (branch !== undefined) {
       await flush();
       onRecord(branch, false);
@@ -633,10 +652,10 @@ async function scanManagedModelEvents(
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {
       const isCompaction = event.kind === 'context.compacted';
-      const ref = assertManagedSessionDurableRef(
-        event.payload[isCompaction ? 'summaryRef' : 'contentRef'],
-        `${event.kind} event ${event.eventId} body`,
-      );
+      // Parsing the event already validated the ref.
+      const ref = event.payload[
+        isCompaction ? 'summaryRef' : 'contentRef'
+      ] as unknown as ManagedSessionDurableRef;
       if (
         readInlineBodies &&
         ref.kind === MANAGED_MESSAGE_KIND &&
@@ -658,7 +677,7 @@ async function scanManagedModelEvents(
 
 /** Pure journal projection shared by live Sessions and frozen side queries. */
 export async function projectManagedModelRecords(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
@@ -689,7 +708,7 @@ export async function projectManagedModelRecords(
  * twice.
  */
 export async function projectManagedTurnRecords(
-  events: Iterable<ManagedSessionEvent>,
+  events: Iterable<ProjectedEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {

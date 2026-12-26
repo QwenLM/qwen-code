@@ -131,6 +131,10 @@ export class Storage {
     return path.join(tempDir, identifier);
   }
 
+  getSessionImagesDir(sessionId: string): string {
+    return path.join(this.getProjectTempDir(), 'images', sessionId);
+  }
+
   /** 任意项目根对应的临时目录，供未初始化 Storage 的跨项目清理使用。 */
   static getProjectTempDirForProjectRoot(projectRoot: string): string {
     return path.join(Storage.getGlobalTempDir(), sanitizePath(projectRoot));

@@ -23,6 +23,7 @@ import { createTurnPromptResolver } from './turn-prompt-resolver.js';
 import { SIMPLE_SYSTEM_PROMPT_ENV } from './bundle-resolver.js';
 
 const mocks = vi.hoisted(() => ({
+  getSchema: vi.fn(async (_model: string) => [] as Array<{ name: string }>),
   getSystemContext: vi.fn(async () => ({})),
   getConfigValue: vi.fn(),
   createMemoryPromptInput: vi.fn(),
@@ -63,7 +64,9 @@ async function createResolver(options: {
   sdkMemoryState?: SdkMemoryPromptState;
 }) {
   return createTurnPromptResolver({
-    agentLoopContext: {} as AgentLoopContext,
+    agentLoopContext: {
+      toolRegistry: { getSchema: mocks.getSchema },
+    } as unknown as AgentLoopContext,
     sessionId: 'session',
     cwd: '/workspace',
     promptSurface: options.promptSurface ?? 'headless',
@@ -85,6 +88,7 @@ beforeEach(() => {
   mocks.getSystemContext.mockClear();
   mocks.createPromptRenderInputs.mockClear();
   mocks.createMemoryPromptInput.mockReset();
+  mocks.getSchema.mockReset().mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -94,6 +98,30 @@ afterEach(() => {
 });
 
 describe('createTurnPromptResolver prompt policy wiring', () => {
+  it('refreshes guidance from final async tool names and reuses equivalent sets', async () => {
+    const resolve = await createResolver({ assembler: fakeAssembler() });
+    mocks.getSchema.mockResolvedValueOnce([{ name: 'Read' }, { name: 'Grep' }]);
+    await resolve('model');
+    expect(mocks.getSchema).toHaveBeenLastCalledWith('model');
+    expect(mocks.createPromptRenderInputs).toHaveBeenLastCalledWith(
+      expect.anything(), 'default', 'headless', { owner: 'native' }, 'model',
+      ['Read', 'Grep'],
+    );
+
+    // Async filtering can produce fresh arrays in a different order each time.
+    mocks.getSchema.mockResolvedValueOnce([{ name: 'Grep' }, { name: 'Read' }]);
+    await resolve('model');
+    expect(mocks.createPromptRenderInputs).toHaveBeenCalledTimes(1);
+
+    mocks.getSchema.mockResolvedValueOnce([{ name: 'Read' }, { name: 'Bash' }]);
+    await resolve('model');
+    expect(mocks.createPromptRenderInputs).toHaveBeenCalledTimes(2);
+    expect(mocks.createPromptRenderInputs).toHaveBeenLastCalledWith(
+      expect.anything(), 'default', 'headless', { owner: 'native' }, 'model',
+      ['Read', 'Bash'],
+    );
+  });
+
   it.each(['default', 'custom', 'override'])(
     'does not collect or append Git in the %s system prompt',
     async (source) => {
@@ -220,19 +248,25 @@ describe('createTurnPromptResolver prompt policy wiring', () => {
     });
   });
 
-  it('lets the local Full override win over remote Lean', async () => {
-    vi.stubEnv(SIMPLE_SYSTEM_PROMPT_ENV, 'false');
-    remotePolicy = Object.freeze({
-      bundleByModel: Object.freeze({ custom: 'lean' }),
-      sectionGates: Object.freeze({}),
-    });
-    const resolve = await createResolver({ assembler: fakeAssembler() });
+  it.each([
+    { env: 'true', remote: 'full', expected: 'lean' },
+    { env: 'false', remote: 'lean', expected: 'full' },
+  ] as const)(
+    'lets the local $expected override win over remote $remote',
+    async ({ env, remote, expected }) => {
+      vi.stubEnv(SIMPLE_SYSTEM_PROMPT_ENV, env);
+      remotePolicy = Object.freeze({
+        bundleByModel: Object.freeze({ custom: remote }),
+        sectionGates: Object.freeze({}),
+      });
+      const resolve = await createResolver({ assembler: fakeAssembler() });
 
-    await expect(resolve('custom')).resolves.toMatchObject({
-      source: 'default',
-      bundle: 'full',
-    });
-  });
+      await expect(resolve('custom')).resolves.toMatchObject({
+        source: 'default',
+        bundle: expected,
+      });
+    },
+  );
 
   it('bypasses bundles for custom prompts', async () => {
     remotePolicy = Object.freeze({
@@ -276,7 +310,7 @@ describe('createTurnPromptResolver prompt policy wiring', () => {
       ]),
     });
     const lean = await resolve('leanModel');
-    expect(lean.memoryPromptVersion).toBe('skill');
+    expect(lean.memoryPromptVersion).toBe('lean');
     expect(systemPromptToText(lean.blocks)).toContain('LEAN SDK MEMORY');
     expect(systemPromptToText(lean.blocks)).not.toContain('FULL SDK MEMORY');
   });
@@ -316,6 +350,32 @@ describe('createTurnPromptResolver prompt policy wiring', () => {
       | PromptAssemblyContext
       | undefined;
     expect(context?.enabledSectionGates).toEqual(['behavior.delivering_work']);
+  });
+
+  it('resolves agentExplicitRequestGuidance by effective model', async () => {
+    remotePolicy = Object.freeze({
+      bundleByModel: Object.freeze({}),
+      sectionGates: Object.freeze({}),
+      behaviorByModel: Object.freeze({
+        qmodel_latest: Object.freeze({ agentExplicitRequestGuidance: true }),
+        disabled: Object.freeze({ agentExplicitRequestGuidance: false }),
+      }),
+    });
+    const assembler = fakeAssembler();
+    const resolve = await createResolver({ assembler });
+    for (const [model, expected] of [
+      ['qmodel_latest', true],
+      ['disabled', false],
+      ['unconfigured', false],
+      ['QMODEL_LATEST', false],
+      ['toString', false],
+    ] as const) {
+      await resolve(model);
+      const ctx = vi.mocked(assembler.build).mock.calls.at(-1)?.[0] as
+        | PromptAssemblyContext
+        | undefined;
+      expect(ctx?.agentExplicitRequestGuidance).toBe(expected);
+    }
   });
 });
 

@@ -89,6 +89,86 @@ export const MANAGED_TASK_MESSAGES_EN: Record<string, ManagedTaskMessage> = {
   'managed.tasks.runtime.draining': 'Draining',
   'managed.tasks.runtime.lost': 'Connection lost',
 };
+export const MANAGED_TASK_MESSAGES_JA: Record<string, ManagedTaskMessage> = {
+  'managed.tasks.title': 'セッションタスク',
+  'managed.tasks.activeChildren': (v) =>
+    `アクティブな子エージェント: ${v?.count}`,
+  'managed.tasks.awaitingApproval': '承認待ち',
+  'managed.tasks.approvalMode': '承認モード',
+  'managed.tasks.childApproval': '子エージェントの承認',
+  'managed.tasks.viewChild': '子セッションを表示',
+  'managed.tasks.childSession': '子セッション',
+  'managed.tasks.backToParent': '親セッションに戻る',
+  'managed.tasks.recovery': 'タスクのキャンセルを再開',
+  'managed.tasks.description':
+    'このセッションのタスクのステータスとキャンセル。',
+  'managed.tasks.kind.child_agent': '子エージェント',
+  'managed.tasks.kind.workflow': 'ワークフロー',
+  'managed.tasks.kind.background_shell': 'バックグラウンドシェル',
+  'managed.tasks.kind.monitor': 'モニター',
+  'managed.tasks.kind.automation_run': '自動化の実行',
+  'managed.tasks.kind.channel_delivery': 'チャンネル配信',
+  'managed.tasks.kind.other': 'タスク',
+  'managed.tasks.close': 'タスクを閉じる',
+  'managed.tasks.back': 'タスクに戻る',
+  'managed.tasks.previous': '前のページ',
+  'managed.tasks.next': '次のページ',
+  'managed.tasks.empty': 'タスクが見つかりません。',
+  'managed.tasks.emptyPage':
+    'このページにタスクはありません。引き続き他のタスクページをご覧ください。',
+  'managed.tasks.created': '作成済み',
+  'managed.tasks.started': '開始済み',
+  'managed.tasks.settled': '終了済み',
+  'managed.tasks.elapsed': '経過時間',
+  'managed.tasks.seconds': (v) => `${v?.seconds} 秒`,
+  'managed.tasks.notStarted': '未開始',
+  'managed.tasks.unsettled': '未終了',
+  'managed.tasks.events': '状態履歴',
+  'managed.tasks.noEvents': '保持されたイベントはまだありません。',
+  'managed.tasks.historyGap':
+    '一部の古いイベントは期限切れになりました。利用可能な履歴を表示しています。',
+  'managed.tasks.noArtifacts':
+    'このタスクはまだ表示可能な Artifacts を提供していません。',
+  'managed.tasks.requestCancel': 'リクエストのキャンセル',
+  'managed.tasks.confirmDescription':
+    'このタスクをキャンセルしますか? 停止には時間がかかります。既存の結果は保持されます。',
+  'managed.tasks.confirmCancel': 'キャンセルの確認',
+  'managed.tasks.keepRunning': '実行を継続',
+  'managed.tasks.continue': '確認を続ける',
+  'managed.tasks.cancel.submitting': 'キャンセル要求を送信中…',
+  'managed.tasks.cancel.stopping':
+    '停止を要求しました。タスクの終了を待っています。',
+  'managed.tasks.cancel.unconfirmed': 'キャンセル結果が未確認です。',
+  'managed.tasks.cancel.failed': 'キャンセル要求に失敗しました。',
+  'managed.tasks.forbidden': 'このタスク操作を行う権限がありません。',
+  'managed.tasks.operationBusy':
+    '別のセッション操作が進行中です。完了してから再試行してください。',
+  'managed.tasks.sessionInactive':
+    'このセッションではタスクのキャンセルを受け付けなくなりました。',
+  'managed.tasks.actionUnavailable':
+    'このタスクはキャンセルを受け付けていません。最新の状態に更新されます。',
+  'managed.tasks.workspaceUnavailable': 'ワークスペースを使用できません。',
+  'managed.tasks.notFound': 'タスクまたはセッションは読み取れなくなりました。',
+  'managed.tasks.storage':
+    'ブラウザの復元用ストレージが利用できません。新しいキャンセルを安全に開始できません。',
+  'managed.tasks.readFailed': '最新のタスク情報を確認できませんでした。',
+  'managed.tasks.state.pending': '保留中',
+  'managed.tasks.state.running': '実行中',
+  'managed.tasks.state.waiting': '待機中',
+  'managed.tasks.state.completed': '完了済み',
+  'managed.tasks.state.failed': '失敗',
+  'managed.tasks.state.cancelled': 'キャンセル済み',
+  'managed.tasks.state.degraded': '保証を縮小して実行中',
+  'managed.tasks.state.recovery_blocked': '結果には復旧の確認が必要です',
+  'managed.tasks.state.paused': '一時停止中',
+  'managed.tasks.state.pausing': '一時停止しています',
+  'managed.tasks.state.unknown': '不明な状態',
+  'managed.tasks.runtime.unbound': '未バインド',
+  'managed.tasks.runtime.provisioning': '準備中',
+  'managed.tasks.runtime.ready': '準備完了',
+  'managed.tasks.runtime.draining': 'ドレイン中',
+  'managed.tasks.runtime.lost': '接続が失われました',
+};
 
 export const MANAGED_TASK_MESSAGES_ZH: Record<string, ManagedTaskMessage> = {
   'managed.tasks.title': '会话任务',

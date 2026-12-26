@@ -506,6 +506,95 @@ describe('HTTP Managed Session store commit batches', () => {
     expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
   });
 
+  it('settles an unsettled flush before a commit that waited for it', async () => {
+    const store = makeStore({ batches: true });
+    const { authority, delta } = await openSession(store, true);
+    const before = store.txs.length;
+    await delta('d1', true);
+    const release = store.stallBatches();
+    store.fail('lost-before', 'lost-before', 'lost-before');
+    const flush = authority.sendHeldCommits();
+    const next = delta('d2');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+
+    await expect(flush).rejects.toThrow(/outcome is unknown/u);
+    await next;
+    await delta('d3');
+    expect(store.txs.slice(before).map((tx) => tx['commandId'])).toEqual([
+      'd1',
+      'd2',
+      'd3',
+    ]);
+    expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
+  });
+
+  it('settles a flush that left its outcome unknown while a commit was being built', async () => {
+    const store = makeStore({ batches: true });
+    const { authority, stores, delta } = await openSession(store, true);
+    const before = store.txs.length;
+    await delta('d1', true);
+    store.fail('lost-before', 'lost-before', 'lost-before');
+    // The one await while the client builds a commit body.
+    const resources = stores.resourceStore as unknown as {
+      commitResources(refs: readonly unknown[]): Promise<unknown>;
+    };
+    const commitResources = resources.commitResources.bind(resources);
+    let flush: Promise<unknown> | undefined;
+    vi.spyOn(resources, 'commitResources').mockImplementation((refs) => {
+      flush ??= authority.sendHeldCommits().catch((error: unknown) => error);
+      return commitResources(refs);
+    });
+
+    await delta('d2');
+    expect(String(await flush)).toMatch(/outcome is unknown/u);
+    await delta('d3');
+    expect(store.txs.slice(before).map((tx) => tx['commandId'])).toEqual([
+      'd1',
+      'd2',
+      'd3',
+    ]);
+    expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
+  });
+
+  it('resubmits a commit whose held predecessors landed ahead of it without a reply', async () => {
+    const store = makeStore({ batches: true });
+    const { authority, stores, delta } = await openSession(store, true);
+    const before = store.txs.length;
+    await delta('d1', true);
+    store.fail('lost-after', 'lost-before', 'lost-before');
+    const publish = (kind: string, body: unknown) =>
+      stores.resourceStore.publish(kind, Buffer.from(JSON.stringify(body)));
+
+    // submitInput cannot join a batch, so the held commit is sent ahead of it.
+    await authority.submitInput(
+      {
+        operation: 'submitInput',
+        commandId: 'turn-2',
+        sessionKey: SESSION_KEY,
+        contentDigest: sha256('turn-2'),
+      },
+      {
+        inputId: 'turn-2',
+        turnId: 'turn-2',
+        source: 'hosted-harness',
+        contentRef: await publish('managed-input', { text: 'turn-2' }),
+        admissionRef: await publish('managed-admission', {
+          promptId: 'turn-2',
+        }),
+        deadline: null,
+        wakeReason: 'input',
+      },
+    );
+    await delta('d3');
+    expect(store.txs.slice(before).map((tx) => tx['commandId'])).toEqual([
+      'd1',
+      'turn-2',
+      'd3',
+    ]);
+    expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
+  });
+
   it('stops appends when the Store refuses a batch it holds commits for', async () => {
     const store = makeStore({ batches: true });
     const { delta } = await openSession(store, true);
