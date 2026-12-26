@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.171.0",
+    "version": "1.172.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -3047,6 +3047,40 @@
           }
         },
         "description": "Serves Hosted permission and structured question Actions. Question answers preserve the original question and option IDs, allow one to four answers, and are bounded to 32 KiB of canonical UTF-8 JSON. vote_recorded remains planned. Reads follow Session authorization; the Session's recorded owner or any caller holding OPERATOR on the bound Workspace may respond; a Shell Session's Actions may be answered only by its recorded owner (an unbound Session with no recorded creator and no recorded create command answers to any caller in its tenant, matching its read ACL; a bound Session without an owner record answers through the create-command actor recorded for it, or through the Workspace role arm). Responses are durable operations, reconciled against the original journal decision."
+      }
+    },
+    "/api/agent/web-shell/v1/actions/query-batch": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellActionsBatch",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read one independent actions/query page per distinct target in order. Preserve actual Action session IDs and expiry timestamps. Continue each cursor with its original target and child scope. No shared snapshot. Unreadable and missing targets both yield session_not_found. Retry page_too_large with a smaller limit or the single query; never interpret an error as an empty page.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellActionBatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result per target, at most 256 KiB each in compact UTF-8 JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellActionBatchResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
       }
     },
     "/api/agent/web-shell/v1/actions/get": {
@@ -15264,6 +15298,11 @@
             "type": "boolean",
             "default": false
           },
+          "actionQueryBatch": {
+            "type": "boolean",
+            "default": false,
+            "description": "Supports actions/query-batch for this session. Missing or false means use actions/query. Read authorization is checked per target."
+          },
           "sessionLifecycle": {
             "type": "boolean",
             "default": false,
@@ -18063,6 +18102,86 @@
             "$ref": "#/components/schemas/WebShellContextCompressionOperation"
           }
         ]
+      },
+      "WebShellActionBatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["targets"],
+        "properties": {
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "Distinct session IDs required.",
+            "items": {
+              "$ref": "#/components/schemas/WebShellActionBatchTarget"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 20
+          }
+        }
+      },
+      "WebShellActionBatchTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+          },
+          "cursor": { "type": "string", "maxLength": 512 },
+          "includeChildren": { "type": "boolean", "default": false }
+        }
+      },
+      "WebShellActionBatchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["results"],
+        "properties": {
+          "results": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["sessionId", "page"],
+                  "properties": {
+                    "sessionId": { "type": "string", "format": "uuid" },
+                    "page": {
+                      "$ref": "#/components/schemas/WebShellActionPage"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["sessionId", "error"],
+                  "properties": {
+                    "sessionId": { "type": "string", "format": "uuid" },
+                    "error": {
+                      "type": "string",
+                      "enum": [
+                        "session_not_found",
+                        "invalid_cursor",
+                        "unsupported_feature",
+                        "page_too_large"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
       },
       "WebShellActionQueryRequest": {
         "type": "object",

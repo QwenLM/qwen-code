@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonParser;
@@ -20,6 +21,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -185,6 +187,11 @@ public final class ApiModels {
                     sessionUnarchive, sessionDelete, cwdChange, foregroundShell, modelChange,
                     approvalModeChange, inputAttachments, rename, contextCompression,
                     childAgents, btw, recap, terminal, userShell, clientFiles, null);
+        }
+
+        @JsonProperty("actionQueryBatch")
+        public boolean actionQueryBatch() {
+            return actions;
         }
 
         @JsonProperty("diagnostics")
@@ -1122,6 +1129,63 @@ public final class ApiModels {
             throw context.weirdStringException(kind, PermissionResponse.class, "Invalid Action response fields");
         }
         return node;
+    }
+
+    public record WebShellActionBatchRequest(
+            @NotNull @Size(min = 1, max = 10) List<@NotNull @Valid WebShellActionBatchTarget> targets,
+            @Min(1) @Max(20) Integer limit) {
+        @JsonCreator
+        public static WebShellActionBatchRequest fromJson(
+                @JsonProperty("targets") JsonNode targets, @JsonProperty("limit") JsonNode limit) {
+            if (targets == null || !targets.isArray()) {
+                throw new IllegalArgumentException("Invalid Action batch targets");
+            }
+            Integer pageSize = null;
+            if (limit != null) {
+                if (!limit.isIntegralNumber() || !limit.canConvertToInt()) {
+                    throw new IllegalArgumentException("Invalid Action batch limit");
+                }
+                pageSize = limit.intValue();
+            }
+            List<WebShellActionBatchTarget> parsed = new ArrayList<>(targets.size());
+            for (JsonNode node : targets) {
+                if (!node.isObject()) {
+                    throw new IllegalArgumentException("Invalid Action batch target");
+                }
+                for (var names = node.fieldNames(); names.hasNext();) {
+                    String name = names.next();
+                    if (!"sessionId".equals(name) && !"cursor".equals(name) && !"includeChildren".equals(name)) {
+                        throw new IllegalArgumentException("Unknown Action target field");
+                    }
+                }
+                JsonNode session = node.get("sessionId");
+                JsonNode cursor = node.get("cursor");
+                JsonNode children = node.get("includeChildren");
+                if (session == null || !session.isTextual()
+                        || cursor != null && !cursor.isTextual()
+                        || children != null && !children.isBoolean()) {
+                    throw new IllegalArgumentException("Invalid Action batch target");
+                }
+                parsed.add(new WebShellActionBatchTarget(session.textValue(),
+                        cursor == null ? null : cursor.textValue(),
+                        children == null ? null : children.booleanValue()));
+            }
+            return new WebShellActionBatchRequest(parsed, pageSize);
+        }
+
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Action batch field");
+        }
+    }
+
+    public record WebShellActionBatchTarget(
+            @NotNull @Pattern(regexp = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}") String sessionId,
+            @Size(max = 512) String cursor, Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Action target field");
+        }
     }
 
     public record WebShellActionQueryRequest(
