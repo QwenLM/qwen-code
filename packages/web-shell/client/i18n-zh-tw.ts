@@ -7692,6 +7692,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.install.editMcp': '編輯連線配置',
   'managed.install.files': '包檔案',
   'managed.install.truncated': '檔案清單已截斷。',
+  'managed.install.workflowsNotRun':
+    '擴充包中的工作流不會在 Managed Agent 中執行，其他元件不受影響。',
   'managed.install.review': '預覽包內容',
   'managed.install.reviewed':
     '已讀取當前選擇。請再次確認原安裝，以應用已儲存的包。',

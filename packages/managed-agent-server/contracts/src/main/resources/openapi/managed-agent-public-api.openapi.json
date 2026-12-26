@@ -23581,8 +23581,9 @@
           },
           "components": {
             "type": "array",
-            "maxItems": 7,
+            "maxItems": 8,
             "uniqueItems": true,
+            "description": "What the package contains. Managed Sessions do not run the workflows of a package. The other components are activated when the Runtime supports them.",
             "items": {
               "type": "string",
               "enum": [
@@ -23592,7 +23593,8 @@
                 "context",
                 "mcp",
                 "hooks",
-                "settings"
+                "settings",
+                "workflows"
               ]
             }
           },
@@ -24139,11 +24141,11 @@
             "maxProperties": 32,
             "additionalProperties": {
               "type": "array",
-              "maxItems": 3,
+              "maxItems": 4,
               "uniqueItems": true,
               "items": {
                 "type": "string",
-                "enum": ["agents", "mcp", "hooks"]
+                "enum": ["agents", "mcp", "hooks", "workflows"]
               }
             }
           },
