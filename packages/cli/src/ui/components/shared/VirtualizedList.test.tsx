@@ -89,6 +89,32 @@ describe('<VirtualizedList />', () => {
     },
   );
 
+  it('mounts all visible rows when the requested window is shorter than the viewport', async () => {
+    const { lastFrame } = render(
+      <VirtualizedList<Item>
+        data={makeItems(12)}
+        renderItem={renderItem}
+        estimatedItemHeight={estimatedItemHeight}
+        keyExtractor={keyExtractor}
+        initialScrollIndex={SCROLL_TO_ITEM_END}
+        containerHeight={8}
+        renderWindowHeight={4}
+        width={40}
+        showScrollbar={false}
+      />,
+    );
+    await act(async () => {});
+    expect(
+      lastFrame()
+        ?.split('\n')
+        .map((line) => line.trim()),
+    ).toEqual(
+      makeItems(12)
+        .slice(-8)
+        .map((item) => item.label),
+    );
+  });
+
   it('keeps a one-row upward scroll when new history is appended', async () => {
     let currentList: VirtualizedListRef<Item> | null = null;
     const Wrapper = ({ count }: { count: number }) => (

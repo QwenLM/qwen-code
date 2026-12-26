@@ -583,7 +583,7 @@ describe('Ctrl-S hint in the history viewport', () => {
     }
   });
 
-  it('fits the real list and hint in eight rows across the history', async () => {
+  it('keeps the last history row visible as the real viewport shrinks', async () => {
     const { ScrollableList } = await vi.importActual<
       typeof import('./shared/ScrollableList.js')
     >('./shared/ScrollableList.js');
@@ -621,6 +621,24 @@ describe('Ctrl-S hint in the history viewport', () => {
         expect(frame).toContain('row-12');
         // The eight-row window mounts one extra row above the visible range.
         expect(frame.includes(HINT)).toBe(id >= 4);
+        if (id === history.length) {
+          for (const height of [1, 2, 8]) {
+            view.rerender(
+              wrappedTree(
+                viewport({
+                  history,
+                  showScrollbar: false,
+                  availableTerminalHeight: height,
+                }),
+              ),
+            );
+            await act(async () => {});
+            const resized = view.lastFrame() ?? '';
+            expect(resized.split('\n').length).toBeLessThanOrEqual(height);
+            expect(resized).toContain('row-12');
+            expect(resized.includes(HINT)).toBe(height > 1);
+          }
+        }
         view.unmount();
       }
     } finally {

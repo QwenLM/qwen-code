@@ -43,7 +43,10 @@ export type VirtualizedListProps<T> = {
   isStaticItem?: (item: T, index: number) => boolean;
   width?: number | string;
   containerHeight?: number;
-  /** Keep the same items mounted while a sibling borrows a viewport row. */
+  /**
+   * Keep the same items mounted while a sibling borrows a viewport row.
+   * A smaller request is clamped to the visible container height.
+   */
   renderWindowHeight?: number;
   showScrollbar?: boolean;
   measureAtFullHeight?: boolean;
@@ -598,7 +601,10 @@ function VirtualizedList<T>(
   // A mounted item can trigger a hint, shrinking the viewport. If that
   // unmounts the item, the hint disappears and the item mounts again.
   // Window against the original budget but paint and scroll at the real size.
-  const windowHeight = props.renderWindowHeight ?? scrollableContainerHeight;
+  const windowHeight = Math.max(
+    scrollableContainerHeight,
+    props.renderWindowHeight ?? scrollableContainerHeight,
+  );
   const windowTop = Math.min(
     clampedScrollTop,
     Math.max(0, totalHeight - windowHeight),
