@@ -891,6 +891,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from './utils/slash-command-action';
+import * as slashQuotePolicy from './utils/slash-quote-policy';
 import { getModelDisplayName } from './utils/modelDisplay';
 import {
   isStandaloneModelPickerUnavailable,
@@ -1915,7 +1916,6 @@ function getStandaloneRecoverySessionId(
 type PendingReasoningIntent = {
   modelId: string;
   value: ReasoningSelection;
-  fromToggle?: true;
 };
 
 const emptyComposerApi: WebShellComposerApi = {
@@ -12039,6 +12039,7 @@ export function App({
       expandMobileComposerIfCollapsed();
       window.setTimeout(() => {
         promptLinkAttribution.clear();
+        editorRef.current?.replaceReplyQuotes?.([]);
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
       }, 0);
@@ -13498,26 +13499,9 @@ export function App({
   connectionRef.current = connection;
   const selectWelcomeModel = useCallback(
     (modelId: string) => {
-      const models = connectionRef.current.models;
-      const reasoningIntent = pendingReasoningIntentRef.current;
-      const sourceReasoningIntent =
-        reasoningIntent?.modelId === currentModelRef.current
-          ? reasoningIntent
-          : undefined;
-      const reasoningPreview = models?.find(
-        (model) => model.id === modelId,
-      )?.reasoningPreview;
-      const keepReasoningIntent =
-        sourceReasoningIntent &&
-        reasoningPreview &&
-        reasoningPreviewSupports(reasoningPreview, sourceReasoningIntent.value);
-      setPendingReasoningIntent(
-        sourceReasoningIntent?.fromToggle && modelId !== currentModelRef.current
-          ? undefined
-          : sourceReasoningIntent && keepReasoningIntent
-            ? { ...sourceReasoningIntent, modelId }
-            : undefined,
-      );
+      if (modelId !== currentModelRef.current) {
+        setPendingReasoningIntent(undefined);
+      }
       setPendingModel(modelId);
       explicitWelcomeSelection.current = modelId;
     },
@@ -14041,6 +14025,8 @@ export function App({
                 'session_startup_config',
               ),
             reasoningEffort: policyDecision.effectiveReasoningEffort,
+            persistWelcomeReasoning:
+              reasoningEffort !== undefined && !subscriptionDraftModel,
             modeId,
             planMode,
             workspaceCwd: targetWorkspaceCwd,
@@ -20665,6 +20651,7 @@ export function App({
       workspaceCwd?: string,
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
+      options?: { historyMode?: 'replace' },
     ) => {
       setManagedHome(false);
       splitClassificationGenerationRef.current += 1;
@@ -20709,6 +20696,7 @@ export function App({
         explicitContext ?? inheritedContext,
         undefined,
         restoredSession,
+        options?.historyMode,
       ).catch((error: unknown) => {
         reportError(error, 'Failed to open session');
       });
@@ -22972,6 +22960,19 @@ export function App({
     [hiddenSlashCommands],
   );
 
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    retainedCommands,
+    additionalSlashCommands,
+    composerSkills,
+    hiddenCommands,
+    sessionWriteBlockedRef,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+  });
+
   const renameCurrentSession = useCallback(
     async (name: string, source: 'command' | 'header') => {
       const { sessionId, workspaceCwd } = connectionRef.current;
@@ -23066,7 +23067,12 @@ export function App({
       const subscriptionHandled = handleSubscriptionLogout(text);
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -23173,6 +23179,8 @@ export function App({
           text: promptText,
           draftText: metadata?.draftText,
           draftTags: metadata?.draftTags,
+          draftReplyQuotes: metadata?.draftReplyQuotes,
+          draftInputAnnotations: metadata?.draftInputAnnotations,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
@@ -25992,7 +26000,7 @@ export function App({
       const model = connectionRef.current.currentModel;
       try {
         await sessionActions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         const applied =
@@ -26013,7 +26021,7 @@ export function App({
   );
 
   const handleWelcomeReasoningEffort = useCallback(
-    (value: ReasoningSelection, source?: 'toggle') => {
+    (value: ReasoningSelection) => {
       const activeConnection = connectionRef.current;
       if (
         sessionWriteBlockedRef.current ||
@@ -26027,13 +26035,7 @@ export function App({
         (model) => model.id === modelId,
       )?.reasoningPreview;
       if (!preview || !reasoningPreviewSupports(preview, value)) return false;
-      setPendingReasoningIntent({
-        modelId,
-        value,
-        ...(value !== 'none' && source === 'toggle'
-          ? { fromToggle: true }
-          : {}),
-      });
+      setPendingReasoningIntent({ modelId, value });
       return true;
     },
     [setPendingReasoningIntent],
@@ -28580,6 +28582,7 @@ export function App({
               expandMobileComposerIfCollapsed();
               window.setTimeout(() => {
                 promptLinkAttribution.clear();
+                editorRef.current?.replaceReplyQuotes?.([]);
                 editorRef.current?.setText(`@${name} `);
                 editorRef.current?.focus();
               }, 0);
@@ -30982,6 +30985,8 @@ export function App({
                       <ChatSurface
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
+                        transcriptRef={messageListRef}
+                        onQuoteAdded={expandMobileComposerIfCollapsed}
                         className={styles.chatSurface}
                         onError={handleSurfaceError}
                         decisionClassName={styles.approvalOverlay}
@@ -31818,6 +31823,9 @@ export function App({
                           ...(effectiveSessionContext?.kind === 'standalone'
                             ? { disableLegacyHistoryFallback: true }
                             : {}),
+                          resolveSlashCommand: onSlashCommand
+                            ? slashPolicy.resolveSlashCommand
+                            : undefined,
                           addMenuScopeKey: composerMenuScopeKey,
                           continuationDraft,
                           liveVoicePortalContainer:
@@ -31825,6 +31833,8 @@ export function App({
                           collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          reservedSlashCommandNames:
+                            slashPolicy.reservedSlashCommandNames,
                           onPromptLinkFillMarkers:
                             promptLinkAttribution.reconcileFillMarkers,
                           onDraftReplaced: promptLinkAttribution.clear,

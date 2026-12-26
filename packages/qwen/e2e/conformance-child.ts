@@ -13,7 +13,6 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
@@ -55,7 +54,6 @@ const child: ChildUnderTest = {
     },
     childToDaemonNotifications: {
       [ACTIVE_WORK_NOTIFICATION_METHOD]: NOT_YET,
-      [CHILD_NOTIFICATIONS.lastUserPrompt]: NOT_YET,
     },
   },
 };

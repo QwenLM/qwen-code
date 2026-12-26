@@ -151,17 +151,28 @@ export function DialogShell({
     // Captured at mount: the caller's restore target (e.g. the row menu
     // trigger) is already set by the gesture that opened this dialog.
     const restoreTarget = modalRestoreFocusRef?.current ?? null;
+    const readLatestRestoreTarget = () =>
+      modalRestoreFocusRef?.current ?? restoreTarget;
 
     return () => {
       unregisterOverlay();
       if (!hasOpenOverlay('modal')) {
         // Prefer the caller's explicit restore target over whatever happened
         // to be focused at mount, which for a menu-handoff dialog is the
-        // about-to-unmount menu item.
+        // about-to-unmount menu item. Read the ref again at cleanup so a
+        // caller can retarget focus when its original control becomes
+        // disabled or unmounted while the dialog was open.
+        const latestRestoreTarget = readLatestRestoreTarget();
+        const usableFallback =
+          previouslyFocused?.isConnected &&
+          !previouslyFocused.hasAttribute('disabled')
+            ? previouslyFocused
+            : null;
         const target =
-          restoreTarget?.isConnected && !restoreTarget.hasAttribute('disabled')
-            ? restoreTarget
-            : previouslyFocused;
+          latestRestoreTarget?.isConnected &&
+          !latestRestoreTarget.hasAttribute('disabled')
+            ? latestRestoreTarget
+            : usableFallback;
         target?.focus?.();
         return;
       }
