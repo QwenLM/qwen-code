@@ -463,7 +463,7 @@ it('rejects state.json with a UTF-8 BOM on export and before publishing an impor
 });
 
 async function* streamBuffered(
-  files: readonly { source: string; path: string; data: Uint8Array }[],
+  files: ReadonlyArray<{ source: string; path: string; data: Uint8Array }>,
 ) {
   for (const file of files) {
     yield {
