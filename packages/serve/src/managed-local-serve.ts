@@ -1390,6 +1390,8 @@ export async function runManagedLocalServe(
       const { admitManagedLocalWorkspace } = await import(
         './managed-local-channels.js'
       );
+      if (failure) throw failure;
+      if (closing) throw new Error('Managed startup interrupted.');
       for (const cwd of imports) {
         await admitManagedLocalWorkspace(
           { javaUrl, signingKey: state.signingKey, tenantId, actorId },
