@@ -31,7 +31,10 @@ const child: ChildUnderTest = {
       path.join(qwenHome, 'settings.json'),
       JSON.stringify(fakeProviderSettings(modelBaseUrl)),
     );
-    return { ...qwen('--acp'), env };
+    return {
+      ...qwen('--acp'),
+      env: { ...env, QWEN_TELEMETRY_DISABLED: '1' },
+    };
   },
   toolCalls: {
     readFile: (input) => ({ name: 'Read', input: { file_path: input.path } }),

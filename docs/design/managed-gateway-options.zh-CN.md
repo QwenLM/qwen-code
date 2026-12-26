@@ -17,7 +17,7 @@
 
 重启时需再次提供配置。留空或未设置时沿用网关默认值。这些选项不会启用网关，也不会配置外部进程。
 
-需要向 Java 注册工作区时，请独立运行网关，配置 `WORKER_GATEWAY_JAVA_API_URL`、`WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` 和可选的 `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`。托管 CLI 无对应选项。将 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` 设为其公共端点，并在相同托管前缀下配置与网关匹配的 `PROVIDER_URL`、`PROVIDER_TOKEN` 和 `PROVIDER_ID`。请验证工作区注册，不要仅检查健康状态。
+独立或外部网关向 Java 注册工作区时，需要配置 `WORKER_GATEWAY_JAVA_API_URL`、`WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` 和可选的 `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`。当 managed-local 使用本机回环地址启动官方内置 Gateway 入口并提供管理令牌时，会自动注入 Java 内部监听器的回环运维地址与 runtime broker token，并提供同源 Worker 管理接口。自定义启动入口、非回环或非 HTTPS 管理地址以及带路径前缀的地址不会获得该运维凭据或同源管理代理。若显式提供了管理令牌但同源管理被禁用，managed-local 保留本地服务和会话运行并打印不含令牌的警告。请将 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` 指向外部网关的公共地址，并在相同托管前缀下配置与其匹配的 `PROVIDER_URL`、`PROVIDER_TOKEN` 和 `PROVIDER_ID`。
 
 ## 实现与验收
 

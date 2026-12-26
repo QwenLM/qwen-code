@@ -4526,14 +4526,16 @@ export class LocalManagedSessionAuthority {
    * that is already gone is not an error: there is nothing left to fence.
    */
   async releaseActivation(): Promise<void> {
-    const expected = this.activation;
-    if (this.unsettledActivationRenewal) await this.settlePendingAppend();
+    if (
+      this.unsettledAppend !== undefined ||
+      this.unsettledActivationRenewal !== undefined
+    ) {
+      await this.settlePendingAppend();
+    }
     if (this.recoveryBlocked) return;
     const current = this.activation;
     if (
       current === undefined ||
-      current.activationId !== expected?.activationId ||
-      current.epoch !== expected?.epoch ||
       current.phase === 'released' ||
       current.phase === 'revoked'
     ) {

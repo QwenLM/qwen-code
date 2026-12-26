@@ -59,7 +59,9 @@ export function parseBuildArgs(argv: string[]): {
     );
   }
   if (semver.valid(version) !== version) {
-    throw new Error(`Not a semantic version: ${version}`);
+    throw new Error(
+      `Not a semantic version without build metadata: ${version}`,
+    );
   }
   return {
     version,
@@ -167,7 +169,12 @@ function smokeTest(executable: string, version: string, dir: string): void {
   const run = (args: string[], input = '') =>
     execFileSync(executable, args, {
       cwd: home,
-      env: { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin' },
+      env: {
+        HOME: home,
+        TMPDIR: home,
+        PATH: '/usr/bin:/bin',
+        QWEN_TELEMETRY_DISABLED: '1',
+      },
       encoding: 'utf8',
       input,
       timeout: 60_000,
@@ -219,7 +226,10 @@ function main(): void {
   console.log(`Built ${outfile} (${megabytes} MB).`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// import.meta.url has symlinks resolved; the path typed on the command line has
+// not.
+const script = process.argv[1];
+if (script && realpathSync(script) === fileURLToPath(import.meta.url)) {
   try {
     main();
   } catch (error) {

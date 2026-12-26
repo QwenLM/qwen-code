@@ -6,11 +6,15 @@
 
 import { useCallback } from 'react';
 import {
+  WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   createWorkspaceGitHubPrComment,
   fetchWorkspaceGitHubPrDiscussion,
   fetchWorkspaceGitHubPrFileDiff,
+  replyToWorkspaceGitHubPrReviewThread,
+  setWorkspaceGitHubPrReaction,
+  setWorkspaceGitHubPrReviewThreadResolution,
   type DaemonGitHubPullRequestFile,
   type DaemonPrAutomationReport,
 } from '@qwen-code/sdk/daemon';
@@ -27,9 +31,13 @@ import {
   formatPrCommentForChat,
   formatPrFileForChat,
 } from './pr-add-to-chat';
-import type { PrDiscussionAddToChatPayload } from './pr-discussion-types';
+import type {
+  PrDiscussionAddToChatPayload,
+  PrReactionContent,
+} from './pr-discussion-types';
 import { usePrChatInserter } from './pr-link';
 import type { PrPanelTabData, PrTabState } from './pr-tab-persistence';
+import { usePrPanelDraftStore } from './pr-panel-drafts';
 import { usePrPanelTabMetaUpdater } from './use-pr-panel-integration';
 
 export function PrPanelTabIcon({
@@ -55,10 +63,15 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
   const { client, capabilities } = useWorkspace();
   const insertChatText = usePrChatInserter();
   const updateTabMeta = usePrPanelTabMetaUpdater();
+  const draftStore = usePrPanelDraftStore();
 
   const discussionSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+    ) === true;
+  const discussionActionsSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
     ) === true;
   const fileDiffSupported =
     capabilities?.features?.includes(
@@ -103,6 +116,50 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
         tab.workspaceCwd,
         tab.prNumber,
         { body },
+        {
+          ...(tab.repo ? { repo: tab.repo } : {}),
+        },
+      ),
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+  );
+
+  const replyToReviewThread = useCallback(
+    (threadId: string, body: string) =>
+      replyToWorkspaceGitHubPrReviewThread(
+        client,
+        tab.workspaceCwd,
+        tab.prNumber,
+        threadId,
+        { body },
+        {
+          ...(tab.repo ? { repo: tab.repo } : {}),
+        },
+      ),
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+  );
+
+  const setReviewThreadResolution = useCallback(
+    (threadId: string, resolved: boolean) =>
+      setWorkspaceGitHubPrReviewThreadResolution(
+        client,
+        tab.workspaceCwd,
+        tab.prNumber,
+        threadId,
+        { resolved },
+        {
+          ...(tab.repo ? { repo: tab.repo } : {}),
+        },
+      ),
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+  );
+
+  const toggleReaction = useCallback(
+    (subjectId: string, content: PrReactionContent, action: 'add' | 'remove') =>
+      setWorkspaceGitHubPrReaction(
+        client,
+        tab.workspaceCwd,
+        tab.prNumber,
+        { subjectId, content, action },
         {
           ...(tab.repo ? { repo: tab.repo } : {}),
         },
@@ -179,8 +236,17 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
       discussionSupported={discussionSupported}
       fetchDiscussion={discussionSupported ? fetchDiscussion : undefined}
       createComment={discussionSupported ? createComment : undefined}
+      discussionActionsSupported={discussionActionsSupported}
+      replyToReviewThread={
+        discussionActionsSupported ? replyToReviewThread : undefined
+      }
+      setReviewThreadResolution={
+        discussionActionsSupported ? setReviewThreadResolution : undefined
+      }
+      toggleReaction={discussionActionsSupported ? toggleReaction : undefined}
       fileDiffSupported={fileDiffSupported}
       fetchFileDiff={fileDiffSupported ? fetchFileDiff : undefined}
+      draftStore={draftStore}
     />
   );
 }

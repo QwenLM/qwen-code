@@ -59,7 +59,7 @@ Compiler options that matter:
 
 - `aotAllowCodeFromDisk` is on. sharp, Photon and the clipboard module are loaded from the directory they are unpacked to, and an AOT executable refuses that otherwise.
 - `.env` and `bunfig.toml` in the current directory are not loaded.
-- Optional packages that are not embedded (`keytar`, `node-pty` and the native addons of the 0.x CLI) are replaced by a module that throws. If they stayed external, the executable would look them up in the `node_modules` of the directory it is started in, and an untrusted project could run code that way.
+- Optional packages that are not embedded (`keytar`, `node-pty`, `@teddyzhu/clipboard` and `@qwen-code/audio-capture`) are replaced by a module that throws. If they stayed external, the executable would look them up in the `node_modules` of the directory it is started in, and an untrusted project could run code that way.
 
 ### Changes to the kernel while compiling
 
@@ -81,14 +81,14 @@ The harness packages have `tsconfig` paths that lead to their sources, while oth
 
 ### Embedded resources
 
-- Native modules: node-pty, sharp with libvips, Photon and ripgrep; on macOS also the clipboard module and the modifier key module. The bootstrap of the kernel unpacks them to the temporary directory on the first start of a version. A missing package fails the build.
+- Native modules: the addon of `@lydell/node-pty`, sharp with libvips, Photon and ripgrep; on macOS also the clipboard module and the modifier key module. The bootstrap of the kernel unpacks them to the temporary directory on the first start of a version. A missing package fails the build.
 - Assets: the built-in skills and the PDFium WebAssembly module. They are read from inside the executable. Their keys are the paths the kernel looks up, `packages/core/src/...`, which are the paths of the upstream repository. A test compares them with the kernel sources.
 
 ripgrep comes from `packages/core/vendor/ripgrep`; the harness has no copy.
 
 ### PTY without Node
 
-Under Bun, the kernel runs node-pty in a system `node`, because node-pty delivers no output under Bun. Without Node, starting a terminal fails. This affects one feature: the Bash PTY tools, which are off unless `QWEN_ENABLE_BASH_PTY_TOOLS=1`. The executable uses `Bun.Terminal` in the same process instead. The addon of node-pty is embedded for the Web Shell terminal only, see part 2.
+Under Bun, the kernel runs `@lydell/node-pty` in a system `node`, because it delivers no output under Bun. Without Node, starting a terminal fails. This affects one feature: the Bash PTY tools, which are off unless `QWEN_ENABLE_BASH_PTY_TOOLS=1`. The executable uses `Bun.Terminal` in the same process instead. The native addon of `@lydell/node-pty` is embedded for the Web Shell terminal only, see part 2.
 
 ### Versions
 
@@ -99,6 +99,7 @@ Under Bun, the kernel runs node-pty in a system `node`, because node-pty deliver
 `QWEN_E2E_EXECUTABLE` names an executable to test instead of `dist/main.js`. Without it nothing changes. With it:
 
 - Three cases that need `NODE_V8_COVERAGE` are skipped, because Bun does not write it.
+- Two telemetry cases are skipped. They block the event with a module loaded through `NODE_OPTIONS`, which an executable does not load, so the event would reach the real service.
 - `executable.e2e.test.ts` also runs. It covers what only the executable has to prove, with a `PATH` that leads to no Node, Bun, ripgrep or Poppler.
 
 ## Part 2: design
@@ -148,7 +149,7 @@ It is not supported in the executable. `--managed` already refuses Bun. The exec
 
 ### Terminal and ripgrep
 
-The terminal of Web Shell loads the native addon of node-pty itself, in the version of `packages/core`, whose files are laid out differently from the older one the kernel depends on. The executable embeds that one. The build points the daemon at the unpacked addon and ripgrep in two modules of `packages/core`, in the same way it changes the kernel. Otherwise the terminal does not open, and Web Shell asks the user to install ripgrep.
+The terminal of Web Shell loads the native addon of `@lydell/node-pty` itself, in the version of `packages/core`, whose files are laid out differently from the older one the kernel depends on. The executable embeds that one. The build points the daemon at the unpacked addon and ripgrep in two modules of `packages/core`, in the same way it changes the kernel. Otherwise the terminal does not open, and Web Shell asks the user to install ripgrep.
 
 ## Part 3: design
 
