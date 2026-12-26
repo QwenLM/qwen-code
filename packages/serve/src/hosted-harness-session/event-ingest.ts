@@ -52,6 +52,8 @@ export interface HostedEventIngest {
   /** After a clean seal: posts the remaining tail with the end marker. */
   park(end?: 'parked' | 'handed_over'): Promise<void>;
   stop(): void;
+  /** Pushes the rest of the Turn from a Session that replaced this one. */
+  continueIn(session: HostedSession): void;
 }
 
 export function startHostedEventIngest(options: {
@@ -488,6 +490,13 @@ export function startHostedEventIngest(options: {
       }
     },
     stop,
+    continueIn(next) {
+      startHostedEventIngest({
+        ...options,
+        session: next,
+        afterSequence: cursor,
+      });
+    },
   };
 
   session.eventIngests?.get(promptId)?.stop();

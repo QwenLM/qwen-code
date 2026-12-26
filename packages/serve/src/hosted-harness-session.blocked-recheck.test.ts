@@ -200,7 +200,17 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     const restart = async () => {
       server = await app(true);
     };
-    return { blocks, load, prompt, recheck, restart, status };
+    /** The control plane asks for the events of the Turn. */
+    const push = () =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/events/push`))
+        .send({
+          turnId: 'turn-1',
+          promptId: PROMPT_ID,
+          eventEpoch: created.body.eventEpoch,
+          afterSequence: 0,
+        })
+        .expect(202);
+    return { blocks, load, prompt, push, recheck, restart, status };
   }
 
   const hooked = { toolProfile: FILE_PROFILE, hookCatalog: hookPin };
@@ -707,6 +717,70 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       expect((await Promise.all(loads)).sort()).toEqual([200, 409]);
       expect(state.openedJournals.length).toBe(opened + 1);
       expect(await outcome()).toBe('cancelled');
+    });
+
+    it('leaves a Turn with MCP and no Hooks to a cancellation', async () => {
+      const mcp = {
+        toolProfile: 'hosted-workspace-mcp/1',
+        mcpServers: [
+          {
+            serverId: 'demo',
+            serverRevision: 1,
+            definitionDigest: 'a'.repeat(64),
+          },
+        ],
+      };
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'control').mockImplementation(
+        async (operation) =>
+          ({
+            operationId: operation.operationId,
+            state: 'settled',
+            catalog: {
+              ...mcp.mcpServers[0],
+              configRevision: 1,
+              connectionGeneration: 1,
+              catalogRevision: 1,
+              tools: [],
+              resources: [],
+              prompts: [],
+              discovery: {
+                tools: 'complete',
+                resources: 'complete',
+                prompts: 'complete',
+              },
+            },
+          }) as never,
+      );
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { load, recheck } = await blockTurn(mcp);
+      state.appendFault = undefined;
+
+      expect(await recheck()).toBe(false);
+      expect(await outcome()).toBeUndefined();
+
+      await cancel(load);
+      expect(await outcome()).toBe('cancelled');
+    });
+
+    it('pushes the cancelled result of a Turn whose block was not reported', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { load, push } = await blockTurn();
+      state.appendFault = undefined;
+      // The control plane counts on this push until it ends the Turn.
+      const opened = state.openedJournals.length;
+      state.ingestFault = () =>
+        state.openedJournals.length === opened
+          ? new ManagedSessionStoreTransportError('lost')
+          : undefined;
+      await push();
+      await vi.waitFor(() => expect(state.ingestRequests).not.toEqual([]));
+
+      await cancel(load).expect(200);
+      await vi.waitFor(() =>
+        expect(JSON.stringify(state.ingestRequests.at(-1))).toContain(
+          '"stopReason":"cancelled"',
+        ),
+      );
     });
 
     it('settles the cancellation of a Turn with Hooks', async () => {

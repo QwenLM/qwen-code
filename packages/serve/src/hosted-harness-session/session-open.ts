@@ -204,6 +204,7 @@ import {
   type HostedExtensionsManager,
   selectExtensionCatalog,
 } from './configuration-routes.js';
+import type { HostedEventIngest } from './event-ingest.js';
 import { stopPublicChildSource } from './interaction-routes.js';
 import { compressionBusy, compressionFor } from './lifecycle-routes.js';
 import {
@@ -908,6 +909,7 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
     let resident = sessions.get(sessionId);
+    let cancelledIngest: HostedEventIngest | undefined;
     if (
       resident &&
       resident.externalPackageChildren !== externalPackageChildren
@@ -1376,6 +1378,9 @@ export function registerHostedSessionOpenRoutes({
         resident.managed.authority.writesStopped &&
         resident.active === undefined
       ) {
+        cancelledIngest = resident.eventIngests?.get(
+          unsettledPromptId(resident) ?? '',
+        );
         const refusal = await dropForReopen(
           sessionId,
           resident,
@@ -3864,6 +3869,8 @@ export function registerHostedSessionOpenRoutes({
       // refusal-time record is discharged.
       refusedAdoptions.delete(sessionId);
       if (session.takenUp) replacedWriters.delete(sessionId);
+      // The control plane waits for this push to bring the cancelled result.
+      cancelledIngest?.continueIn(session);
       sendAttachment(res, sessionId, session, recovery);
       if (settlePromptId)
         runSettleProjection(
@@ -4212,6 +4219,8 @@ async function recheckBlockedTurn(
   if (managed.authority.writesStopped)
     return session.recoveryCancelPromptId !== promptId &&
       !session.hooksBusy &&
+      // Without Hooks, a cold load ends an MCP Turn that has to call its model.
+      (!session.mcp || hooks !== undefined) &&
       (!takenUp?.replacedWriter || (await progressed())) &&
       parked()
       ? 'rebuild'
