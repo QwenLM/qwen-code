@@ -135,6 +135,19 @@ const STATUS_KEYS: Record<DaemonChannelRuntimeState['state'], string> = {
   error: 'channels.status.error',
 };
 
+const ACTIVITY_TYPES = ['inbound', 'outbound', 'poll'] as const;
+type ActivityType = (typeof ACTIVITY_TYPES)[number];
+
+const ACTIVITY_OUTCOMES: Record<ActivityType, readonly string[]> = {
+  inbound: ['accepted'],
+  outbound: ['posted'],
+  poll: ['ok', 'failed'],
+};
+
+function isActivityType(type: string): type is ActivityType {
+  return (ACTIVITY_TYPES as readonly string[]).includes(type);
+}
+
 const STATUS_DESCRIPTION_KEYS: Record<
   DaemonChannelRuntimeState['state'],
   string
@@ -401,26 +414,20 @@ export function ChannelsManagerPage({
     supportsManagement &&
     activeWorkspace?.trusted === true &&
     instances.length > 0;
-  const { data: journal, error: journalError } = useChannelEvents({
+  const { data: journal } = useChannelEvents({
     enabled: showActivity,
     workspaceCwd: activeWorkspaceCwd,
-    types: ['inbound', 'outbound', 'poll'],
+    types: ACTIVITY_TYPES,
     limit: 200,
   });
   const activity = useMemo(() => {
-    const byChannel = new Map<string, Map<string, number>>();
+    const byChannel = new Map<string, Map<ActivityType, number>>();
     for (const { channel, type, at, outcome } of journal?.events ?? []) {
-      if (
-        !(
-          (type === 'inbound' && outcome === 'accepted') ||
-          (type === 'outbound' && outcome === 'posted') ||
-          (type === 'poll' && (outcome === 'ok' || outcome === 'failed'))
-        )
-      )
+      if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
         continue;
       const time = Date.parse(at);
       if (!Number.isFinite(time)) continue;
-      const latest = byChannel.get(channel) ?? new Map<string, number>();
+      const latest = byChannel.get(channel) ?? new Map<ActivityType, number>();
       latest.set(type, Math.max(time, latest.get(type) ?? time));
       byChannel.set(channel, latest);
     }
@@ -790,7 +797,7 @@ export function ChannelsManagerPage({
                   ) : null,
                 )}
               </div>
-              {instances.map((channel) => {
+              {instances.map((channel, index) => {
                 if (activeFilter && channel.runtime.state !== activeFilter)
                   return null;
                 const recent = activity.get(channel.name);
@@ -851,27 +858,29 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
-                          {showActivity && journal && !journalError ? (
+                          {showActivity && journal ? (
                             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
                               {recent
-                                ? ['inbound', 'outbound', 'poll'].map(
-                                    (type) => {
-                                      const time = recent.get(type);
-                                      return time === undefined ? null : (
-                                        <span key={type}>
-                                          {t(`channels.health.${type}`)}{' '}
-                                          <time
-                                            dateTime={new Date(
-                                              time,
-                                            ).toISOString()}
-                                          >
-                                            {formatter.format(time)}
-                                          </time>
-                                        </span>
-                                      );
-                                    },
-                                  )
-                                : t('channels.health.none')}
+                                ? ACTIVITY_TYPES.map((type) => {
+                                    const time = recent.get(type);
+                                    return time === undefined ? null : (
+                                      <span key={type}>
+                                        {t(`channels.health.${type}`)}{' '}
+                                        <time
+                                          dateTime={new Date(
+                                            time,
+                                          ).toISOString()}
+                                        >
+                                          {formatter.format(time)}
+                                        </time>
+                                      </span>
+                                    );
+                                  })
+                                : t(
+                                    journal.truncated
+                                      ? 'channels.health.noneTruncated'
+                                      : 'channels.health.none',
+                                  )}
                             </div>
                           ) : null}
                         </div>
@@ -933,11 +942,14 @@ export function ChannelsManagerPage({
                               )}
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="min-w-40">
+                          <DropdownMenuContent
+                            align="end"
+                            className="max-w-72 min-w-56"
+                          >
                             <DropdownMenuGroup>
                               {canRestart ? (
                                 <DropdownMenuItem
-                                  disabled={!canManage}
+                                  disabled={!canManage || busy !== null}
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -953,10 +965,7 @@ export function ChannelsManagerPage({
                                 disabled={
                                   !canManage || busy !== null || !snapshot
                                 }
-                                aria-label={t(
-                                  'channels.action.startWithServeNamed',
-                                  { name: channel.name },
-                                )}
+                                aria-describedby={`channel-startup-hint-${index}`}
                                 onCheckedChange={(enabled) =>
                                   void runAction(channel, 'startup', () =>
                                     setStartup(channel.name, {
@@ -967,11 +976,19 @@ export function ChannelsManagerPage({
                                   )
                                 }
                               >
-                                {t('channels.startsWithServe')}
+                                <span className="flex min-w-0 flex-col">
+                                  <span>{t('channels.startsWithServe')}</span>
+                                  <span
+                                    id={`channel-startup-hint-${index}`}
+                                    className="text-xs leading-snug font-normal whitespace-normal text-muted-foreground"
+                                  >
+                                    {t('channels.startsWithServe.description')}
+                                  </span>
+                                </span>
                               </DropdownMenuCheckboxItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                disabled={!canManage}
+                                disabled={!canManage || busy !== null}
                                 variant="destructive"
                                 aria-label={t('channels.action.deleteNamed', {
                                   name: channel.name,

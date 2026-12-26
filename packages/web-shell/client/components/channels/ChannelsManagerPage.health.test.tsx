@@ -14,9 +14,10 @@ import { ChannelsManagerPage } from './ChannelsManagerPage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { events, channels } = vi.hoisted(() => ({
+const { events, channels, startup } = vi.hoisted(() => ({
   events: vi.fn(),
   channels: vi.fn(),
+  startup: vi.fn(),
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({}),
@@ -55,10 +56,12 @@ beforeEach(() => {
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
+  startup.mockReset();
   channels.mockReturnValue({
     channels: instances,
     catalog: [],
     snapshot: { revision: '1' },
+    setStartup: startup,
   });
   events.mockReset().mockReturnValue({ data: { events: [] } });
 });
@@ -84,10 +87,11 @@ function badges() {
 
 it('filters all five runtime states independently without changing counts or retaining a workspace filter', () => {
   render();
-  const filters = host.querySelectorAll<HTMLButtonElement>(
-    'button[aria-pressed]',
-  );
-  expect(Array.from(filters, (el) => el.textContent)).toEqual([
+  const filters = () =>
+    Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'),
+    );
+  expect(filters().map((el) => el.textContent)).toEqual([
     'All 5',
     'Connected 1',
     'Starting 1',
@@ -96,24 +100,26 @@ it('filters all five runtime states independently without changing counts or ret
     'Stopped 1',
   ]);
   for (const [i, state] of states.entries()) {
-    act(() => filters[i + 1].click());
+    act(() => filters()[i + 1].click());
     expect(badges()).toEqual([state]);
-    expect(filters[i + 1].getAttribute('aria-pressed')).toBe('true');
-    expect(filters[0].textContent).toBe('All 5');
+    expect(filters()[i + 1].getAttribute('aria-pressed')).toBe('true');
+    expect(filters()[0].textContent).toBe('All 5');
   }
   render('/b');
   expect(badges()).toHaveLength(5);
   expect(events).toHaveBeenLastCalledWith(
     expect.objectContaining({ workspaceCwd: '/b' }),
   );
-  act(() => filters[4].click());
+  act(() => filters()[4].click());
   channels.mockReturnValue({
     channels: { stopped: instances['stopped'] },
     catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
   });
   render('/b');
   expect(badges()).toEqual(['stopped']);
-  expect(filters[0].getAttribute('aria-pressed')).toBe('true');
+  expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
 });
 
 it('shares one bounded journal and displays only the newest qualifying times per instance', () => {
@@ -153,8 +159,28 @@ it('shares one bounded journal and displays only the newest qualifying times per
   expect(
     Array.from(card('connected').querySelectorAll('time'), (el) => el.dateTime),
   ).toEqual([at, later]);
+  expect(
+    Array.from(card('connected').querySelectorAll('time'), (el) =>
+      (el.parentElement?.textContent ?? '')
+        .replace(el.textContent ?? '', '')
+        .trim(),
+    ),
+  ).toEqual(['Last sent', 'Last polled']);
+  expect(card('starting').textContent).toContain('Last received');
   expect(card('starting').querySelector('time')?.dateTime).toBe(at);
+  expect(card('partial').textContent).toContain('Not in recent log window');
+  events.mockReturnValue({ data: { truncated: false, events: [] } });
+  render();
   expect(card('partial').textContent).toContain('No recent records');
+  events.mockReturnValue({
+    data: {
+      truncated: false,
+      events: [{ channel: 'connected', type: 'poll', outcome: 'ok', at }],
+    },
+    error: new Error('refresh failed'),
+  });
+  render();
+  expect(card('connected').querySelector('time')?.dateTime).toBe(at);
   events.mockReturnValue({ error: new Error('journal unavailable') });
   render();
   expect(host.querySelector('time')).toBeNull();
@@ -174,11 +200,14 @@ it('keeps startup preference visible without enabling read-only writes', async (
   expect(items).toHaveLength(3);
   for (const item of items)
     expect(item.getAttribute('aria-disabled')).toBe('true');
-  expect(
-    document
-      .querySelector('[role="menuitemcheckbox"]')
-      ?.getAttribute('aria-checked'),
-  ).toBe('false');
+  const checkbox = document.querySelector<HTMLElement>(
+    '[role="menuitemcheckbox"]',
+  );
+  expect(checkbox?.getAttribute('aria-checked')).toBe('false');
+  await act(async () => {
+    checkbox?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(startup).not.toHaveBeenCalled();
 });
 
 it('skips reads for untrusted or empty workspaces', () => {
@@ -186,7 +215,7 @@ it('skips reads for untrusted or empty workspaces', () => {
   expect(events).toHaveBeenLastCalledWith(
     expect.objectContaining({ enabled: false }),
   );
-  channels.mockReturnValue({ channels: {}, catalog: [] });
+  channels.mockReturnValue({ channels: {}, catalog: [], setStartup: startup });
   render('/a');
   expect(events).toHaveBeenLastCalledWith(
     expect.objectContaining({ enabled: false }),

@@ -5633,6 +5633,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.health.outbound': '最近傳送',
   'channels.health.poll': '最近輪詢',
   'channels.health.none': '暫無近期記錄',
+  'channels.health.noneTruncated': '最近日誌視窗內無記錄',
   'channels.status.connected': '已連線',
   'channels.status.partial': '部分連線',
   'channels.status.error': '錯誤',
@@ -5664,8 +5665,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.action.moreNamed': (v) => `${v?.name ?? '頻道'}的更多操作`,
   'channels.action.delete': '刪除',
   'channels.action.deleteNamed': (v) => `刪除${v?.name ?? '頻道'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `讓 ${v?.name ?? ''} 隨服務啟動`,
   'channels.delete.title': (v) => `刪除${v?.name ?? '頻道'}？`,
   'channels.delete.description':
     '該頻道將停止執行，並從當前工作區移除。此操作無法撤銷。',

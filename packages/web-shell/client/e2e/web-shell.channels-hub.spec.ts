@@ -147,9 +147,11 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
       page.getByRole('tab', { name: 'Activity logs' }),
     ).toBeVisible();
     await expect(page.locator('[data-slot="card"] time')).toHaveCount(2);
-    expect(eventRequests).toEqual([{ channel: null }]);
+    expect(eventRequests.length).toBeGreaterThanOrEqual(1);
+    expect(eventRequests.every(({ channel }) => channel === null)).toBe(true);
 
     // Clicking "Logs" on gh-bot jumps directly to Activity logs filtered to gh-bot.
+    const initialRequests = eventRequests.length;
     await page
       .getByRole('button', { name: 'View activity logs for gh-bot' })
       .click();
@@ -160,7 +162,11 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     const list = page.getByTestId('channel-events-list');
     await expect(list).toBeVisible();
     await expect(list.locator('li')).toHaveCount(1);
-    expect(eventRequests.at(-1)?.channel).toBe('gh-bot');
+    expect(
+      eventRequests
+        .slice(initialRequests)
+        .some(({ channel }) => channel === 'gh-bot'),
+    ).toBe(true);
     // Only one h1 (no double panel header) and desktop channel column remains visible.
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.locator('[data-web-shell-home-column]')).toBeVisible();

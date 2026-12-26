@@ -5689,10 +5689,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.status.starting': 'Starting',
   'channels.health.all': 'All',
   'channels.health.filter': 'Filter by runtime status',
-  'channels.health.inbound': 'Accepted',
-  'channels.health.outbound': 'Sent',
-  'channels.health.poll': 'Polled',
+  'channels.health.inbound': 'Last received',
+  'channels.health.outbound': 'Last sent',
+  'channels.health.poll': 'Last polled',
   'channels.health.none': 'No recent records',
+  'channels.health.noneTruncated': 'Not in recent log window',
   'channels.status.connected': 'Connected',
   'channels.status.partial': 'Partially connected',
   'channels.status.error': 'Error',
@@ -5729,8 +5730,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `More actions for ${v?.name ?? 'Channel'}`,
   'channels.action.delete': 'Delete',
   'channels.action.deleteNamed': (v) => `Delete ${v?.name ?? 'Channel'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Start ${v?.['name'] ?? ''} with serve`,
   'channels.delete.title': (v) => `Delete ${v?.name ?? 'Channel'}?`,
   'channels.delete.description':
     'The Channel will be stopped and removed from this workspace. This action cannot be undone.',

@@ -5371,6 +5371,7 @@ export const ZH: Messages = {
   'channels.health.outbound': '最近发送',
   'channels.health.poll': '最近轮询',
   'channels.health.none': '暂无近期记录',
+  'channels.health.noneTruncated': '最近日志窗口内无记录',
   'channels.status.connected': '已连接',
   'channels.status.partial': '部分连接',
   'channels.status.error': '错误',
@@ -5402,8 +5403,6 @@ export const ZH: Messages = {
   'channels.action.moreNamed': (v) => `${v?.name ?? '频道'}的更多操作`,
   'channels.action.delete': '删除',
   'channels.action.deleteNamed': (v) => `删除${v?.name ?? '频道'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `让 ${v?.['name'] ?? ''} 随服务启动`,
   'channels.delete.title': (v) => `删除${v?.name ?? '频道'}？`,
   'channels.delete.description':
     '该频道将停止运行，并从当前工作区移除。此操作无法撤销。',
