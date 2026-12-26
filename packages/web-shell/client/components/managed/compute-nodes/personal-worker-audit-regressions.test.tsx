@@ -604,4 +604,61 @@ describe('Personal Worker UX audit regressions', () => {
     });
     expect(document.activeElement).not.toBe(document.body);
   });
+
+  it('skips aria-hidden preferred button and uses locale-independent data hook without falling to body', async () => {
+    const hiddenWrap = document.createElement('div');
+    hiddenWrap.setAttribute('aria-hidden', 'true');
+    const preferred = document.createElement('button');
+    hiddenWrap.appendChild(preferred);
+    document.body.appendChild(hiddenWrap);
+
+    const hookBtn = document.createElement('button');
+    hookBtn.setAttribute('data-add-workspace-trigger', 'true');
+    hookBtn.setAttribute('aria-label', '添加工作区');
+    hookBtn.textContent = '添加工作区';
+    document.body.appendChild(hookBtn);
+
+    const node = makeWorkerNode();
+    const client = {
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+    const returnFocusRef = { current: preferred as HTMLElement };
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="zh-CN">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+              returnFocusRef={returnFocusRef}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="zh-CN">
+            <WorkerWorkspaceBindDialog
+              open={false}
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+              returnFocusRef={returnFocusRef}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    await vi.waitFor(() => expect(document.activeElement).toBe(hookBtn), {
+      timeout: 2000,
+      interval: 25,
+    });
+  });
 });

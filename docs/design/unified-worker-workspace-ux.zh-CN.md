@@ -47,7 +47,7 @@
   - 点击 **在 \<节点\> 上绑定目录** 后无缝移交至既有的 `WorkerWorkspaceBindDialog`，移交期间保持输入区 `dialogOpen` 防止焦点被背景抢走，并在创建视图失活时自动清理残留的绑定节点状态。
   - 若所有已配对节点均离线/排空，展示明确提示、禁用继续按钮，并提供「刷新节点」操作。
   - 节点查询临时失败或首次失败（`catalog.error`）时，即使 `nodes` 为空或 `supported` 仍为 `null` 也会渲染 `WorkspaceExecutionTargetSection`，展示非阻塞状态提示与内联「刷新/重试」按钮，本机工作区仍可正常提交创建且保留当前 `executionTarget`。弹窗打开边沿的自动 `refresh()` 不再因先前 `supported === false` 被永久跳过，避免一次瞬时 404 永久关闭自动刷新。
-  - 移交生命周期与焦点：`WorkerWorkspaceBindDialog` 在关闭、切换节点或卸载时中止在途 `createWorkspace` 请求，中止后不再触发迟到的 `onWorkspaceCreated` 回调。App 级 `AppPersonalWorkerBindDialog` 在 `lockedWorkspaceCwd` 变为 true 时清空 `pendingBindWorkerNode`，避免程序化关闭后对话框死灰复燃。由 `WorkspaceBindingCreator` 打开子绑定对话框时，通过 `returnFocusRef` 在子对话框关闭后将键盘焦点还给可用控件（若首选触发按钮正处于刷新禁用态，则回退到邻近的可用按钮，绝不在禁用按钮上空 focus 后把焦点留在 `body`）。
+  - 移交生命周期与焦点：`WorkerWorkspaceBindDialog` 在关闭、切换节点或卸载时中止在途 `createWorkspace` 请求，中止后不再触发迟到的 `onWorkspaceCreated` 回调。App 级 `AppPersonalWorkerBindDialog` 在 `lockedWorkspaceCwd` 变为 true 时清空 `pendingBindWorkerNode`，避免程序化关闭后对话框死灰复燃。由 `WorkspaceBindingCreator` 打开子绑定对话框时，通过 `returnFocusRef` 在子对话框关闭后将键盘焦点还给可用控件（统一通过 `isUsableFocusTarget` 只接受已连接、未禁用且可见的目标，回退链依次为邻近可用按钮、与语言无关的 `button[data-add-workspace-trigger="true"]` 侧边栏钩子和主区/输入框可用控件）。
   - 宿主 `Source` 与执行目标互斥：在 `AddWorkspaceDialog` 中，当 `Source` 位置选择器选中远程计算机源（`location.remote`）时隐藏「本机 vs 远程 Worker」目标选择器，并在每次 `selectedLocation` 变化时将 `executionTarget` 重置为 `local`，杜绝显示「This machine」却提交到远程计算机的误标。
 
 ### 3. 本地与远程 Worker 身份标识

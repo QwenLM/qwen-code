@@ -31,6 +31,35 @@ import type {
   WorkspaceIsolationClass,
 } from './worker-gateway-client';
 
+export function isUsableFocusTarget(
+  el: HTMLElement | null | undefined,
+): el is HTMLElement {
+  if (
+    !el ||
+    !el.isConnected ||
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    el.closest('[hidden], [inert], [aria-hidden="true"]')
+  ) {
+    return false;
+  }
+  if (typeof window !== 'undefined' && window.getComputedStyle) {
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function firstUsableFromSelector(selector: string): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+    if (isUsableFocusTarget(el)) return el;
+  }
+  return null;
+}
+
 export interface WorkerWorkspaceBindDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -273,26 +302,28 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         className="sm:max-w-lg"
         onCloseAutoFocus={(event) => {
           if (!returnFocusRef) return;
-          const usable = (
-            el: HTMLElement | null | undefined,
-          ): el is HTMLElement =>
-            Boolean(
-              el &&
-                el.isConnected &&
-                !el.hasAttribute('disabled') &&
-                el.getAttribute('aria-disabled') !== 'true',
-            );
           const preferred = returnFocusRef.current;
-          let chosen: HTMLElement | null = usable(preferred) ? preferred : null;
-          if (!chosen && preferred) {
-            chosen =
-              preferred.parentElement?.querySelector<HTMLElement>(
-                'button:not([disabled]):not([aria-disabled="true"])',
-              ) ?? null;
+          let chosen: HTMLElement | null = isUsableFocusTarget(preferred)
+            ? preferred
+            : null;
+          if (!chosen && preferred?.parentElement) {
+            for (const btn of preferred.parentElement.querySelectorAll<HTMLElement>(
+              'button',
+            )) {
+              if (isUsableFocusTarget(btn)) {
+                chosen = btn;
+                break;
+              }
+            }
           }
           if (!chosen) {
-            chosen = document.querySelector<HTMLElement>(
-              'button[aria-label="Add workspace"]:not([disabled]), button[title="Add workspace"]:not([disabled])',
+            chosen = firstUsableFromSelector(
+              'button[data-add-workspace-trigger="true"], button[aria-label="Add workspace"], button[title="Add workspace"]',
+            );
+          }
+          if (!chosen) {
+            chosen = firstUsableFromSelector(
+              'main button:not([disabled]), main textarea:not([disabled]), [role="main"] button:not([disabled]), textarea:not([disabled])',
             );
           }
           if (chosen) {

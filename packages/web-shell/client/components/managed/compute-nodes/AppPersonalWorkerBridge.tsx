@@ -24,7 +24,10 @@ import {
   RemoteWorkerFolderIcon,
   WorkspaceExecutionPill,
 } from './PersonalWorkerWorkspaceBadge';
-import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
+import {
+  isUsableFocusTarget,
+  WorkerWorkspaceBindDialog,
+} from './WorkerWorkspaceBindDialog';
 import {
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerTooltip,
@@ -262,10 +265,10 @@ export function AppPersonalWorkerBindDialog({
       get current(): HTMLElement | null {
         if (typeof document === 'undefined') return null;
         const candidates = document.querySelectorAll<HTMLElement>(
-          'button[aria-label="Add workspace"], button[title="Add workspace"]',
+          'button[data-add-workspace-trigger="true"], button[aria-label="Add workspace"], button[title="Add workspace"]',
         );
         for (const el of candidates) {
-          if (el.isConnected) return el;
+          if (isUsableFocusTarget(el)) return el;
         }
         return null;
       },
