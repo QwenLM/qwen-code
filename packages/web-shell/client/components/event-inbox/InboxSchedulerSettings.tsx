@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettings as Settings,
   DaemonInboxAgentSettingsView,
@@ -119,7 +120,7 @@ function Editor({
         {label(key)}
         <select
           aria-label={label(key)}
-          className="h-8 w-full min-w-0 rounded-md border bg-background px-1"
+          className="h-8 w-full min-w-0 overflow-clip rounded-md border bg-background px-1"
           value={value}
           onChange={(e) => set(e.target.value as T)}
         >
@@ -201,11 +202,11 @@ function Editor({
   }
   const httpLabels = new Map(
     models
-      ?.filter(({ id }) => id.startsWith('inbox-http:'))
+      ?.filter(({ id }) => isInboxHttpModelId(id))
       .map(({ id, label }) => [id, label]),
   );
   const sessionModels = view.modelServiceIds.filter(
-    (id) => !id.trim().startsWith('inbox-http:'),
+    (id) => !isInboxHttpModelId(id),
   );
   function model(key: 'modelServiceId' | 'executionModelServiceId') {
     const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;

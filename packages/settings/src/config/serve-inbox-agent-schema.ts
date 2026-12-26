@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type { SettingDefinition } from './settingsSchema.js';
 
 export const INBOX_AGENT_MODES = [
@@ -123,7 +124,7 @@ export const inboxAgentSettingsSchema = z
     workspaceIds: z.array(id),
     modelServiceId: id.optional(),
     executionModelServiceId: id
-      .refine((value) => !value.trim().startsWith('inbox-http:'))
+      .refine((value) => !isInboxHttpModelId(value))
       .optional(),
     instructions: z.string(),
     session: z.strictObject({

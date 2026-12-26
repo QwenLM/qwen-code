@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, readSync, type Stats } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { z } from 'zod';
 
@@ -296,7 +297,7 @@ function normalizeOptionalModelServiceId(value: unknown): string | undefined {
   if (
     trimmed.length === 0 ||
     trimmed.length > MAX_ID_LENGTH ||
-    trimmed.startsWith('inbox-http:')
+    isInboxHttpModelId(trimmed)
   ) {
     throw new InboxExecutionError('Invalid modelServiceId', 400);
   }

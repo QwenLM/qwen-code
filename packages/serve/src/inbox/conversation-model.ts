@@ -5,6 +5,10 @@
  */
 
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
+import {
+  INBOX_HTTP_MODEL_ID_PREFIX,
+  isInboxHttpModelId,
+} from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   ModelRegistry,
@@ -215,7 +219,7 @@ export function inboxRoutes({
             : [],
       );
       if (channels.length !== 1) return [];
-      modelId = `inbox-http:${createHash('sha256')
+      modelId = `${INBOX_HTTP_MODEL_ID_PREFIX}${createHash('sha256')
         .update(JSON.stringify([protocol, id, channels[0], baseUrl, envKey]))
         .digest('base64url')}`;
       label = `${label} (HTTP · ${channels[0]} · ${url.host} · ${modelId.slice(-8)})`;
@@ -250,7 +254,7 @@ export function resolveDefaultInboxModelId(
   if (!target) return undefined;
 
   const uniqueDefault = (matches: InboxModelRoute[]) =>
-    matches.length === 1 && !matches[0].id.startsWith('inbox-http:')
+    matches.length === 1 && !isInboxHttpModelId(matches[0].id)
       ? matches[0].id
       : undefined;
   const exact = routes.filter((route) => route.id === target);
@@ -601,7 +605,6 @@ export async function completeSupervisor(
   messages: ReadonlyArray<{ role: string; content: string }>,
   signal: AbortSignal,
 ): Promise<string> {
-  if (route.id.startsWith('inbox-http:'))
-    throw new CompletionError('unavailable');
+  if (isInboxHttpModelId(route.id)) throw new CompletionError('unavailable');
   return completeWithOptions(route, messages, signal, SUPERVISOR_COMPLETION);
 }
