@@ -3225,6 +3225,17 @@ export const ChatEditor = memo(
       ) {
         return;
       }
+      if (modelId === currentModel && modelScope?.pending) {
+        // Clicking the active row must not queue a self-switch that would
+        // replace the pending target.
+        if (source !== 'sheet') {
+          setModelDropdownOpen(false);
+          core.closeSlashMenu();
+          core.closeAtMenu();
+          core.focus();
+        }
+        return;
+      }
       void choices.selectModel(modelId);
       if (source !== 'sheet') {
         setModelDropdownOpen(false);

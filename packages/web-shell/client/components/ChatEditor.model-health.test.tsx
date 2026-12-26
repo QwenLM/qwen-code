@@ -566,6 +566,20 @@ describe('ChatEditor model route health UI', () => {
         .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
         ?.click();
     });
+    // Clicking the already-active row closes the picker without queuing a
+    // self-switch that would replace the pending target.
+    const activeRow = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="ds-slow-403"]',
+    )!;
+    act(() => activeRow.click());
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-model-id="ds-degraded"]')).toBeNull();
+
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
     const row = document.querySelector<HTMLButtonElement>(
       '[data-model-id="ds-degraded"]',
     )!;

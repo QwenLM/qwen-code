@@ -1563,6 +1563,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const refreshModelsRef = useRef<
     DaemonSessionActions['refreshModels'] | undefined
   >(undefined);
+  const refreshSessionConfigRef = useRef<(() => void) | undefined>(undefined);
   const tryLiveJournalRepairRef = useRef<(() => void) | undefined>(undefined);
   const passiveAssistantDoneTimerRef = useRef<
     ReturnType<typeof setTimeout> | undefined
@@ -3510,6 +3511,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       repairingEpisode !== undefined && !isNewRepairEvent,
                   },
                 );
+                if (
+                  repairingEpisode !== undefined &&
+                  isNewRepairEvent &&
+                  replayEvent.type === 'model_switched'
+                ) {
+                  refreshSessionConfigRef.current?.();
+                }
                 const transcriptEvents = filterDaemonUiEventsForTranscript(
                   replayEvent,
                   replayUiEvents,
@@ -4364,6 +4372,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               },
             );
           };
+          refreshSessionConfigRef.current = refreshConfig;
           const requestInitialConfigRead = () => {
             if (
               initialConfigReadRequested ||
