@@ -197,6 +197,22 @@ describe('SessionService.moveSessionToProject', () => {
     );
   });
 
+  it('reports surviving targets when both the move and its rollback fail', async () => {
+    const original = writeTranscript();
+    const published = target.getSessionTranscriptPath(SESSION_ID);
+    const unlink = fs.unlinkSync;
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+      if (file === original || file === published) throw new Error('unlink');
+      unlink(file);
+    });
+    const onPublished = vi.fn();
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target, { onPublished }),
+    ).rejects.toThrow('Failed to move');
+    expect(existsSync(published)).toBe(true);
+    expect(onPublished).toHaveBeenCalledOnce();
+  });
+
   it.each(['publish', 'unlink'])(
     'restores both sources if the second %s fails',
     async (failure) => {
@@ -381,9 +397,13 @@ describe('SessionService.moveSessionToProject', () => {
         if (to === child || to === status) throw new Error('cannot rename');
         renameSync(from, to);
       });
+      const onPublished = vi.fn();
       await expect(
-        source.moveSessionsToProject([SESSION_ID, CHILD_ID], target),
+        source.moveSessionsToProject([SESSION_ID, CHILD_ID], target, {
+          onPublished,
+        }),
       ).rejects.toThrow('cannot rename');
+      expect(onPublished).toHaveBeenCalledOnce();
       expect(await listedIds(source)).toEqual([CHILD_ID]);
       expect(await listedIds(target)).toEqual([SESSION_ID]);
       const names = fs.readdirSync(chats);
