@@ -38,6 +38,11 @@ import {
   type InboxModelConfig,
   type InboxModelRoute,
 } from './conversation-model.js';
+import {
+  createDaemonInboxLearning,
+  mountUnavailableLearningRoutes,
+} from './daemon-agent-learning.js';
+import { resolveInboxFastModelId } from './runtime-adapter.js';
 import type { InboxEvent } from './events.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
@@ -221,10 +226,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return res.status(503).json({ error: 'Inbox Agent unavailable' });
   });
 
+  const caseFilePath = `${auditFilePath}.cases`;
   let store: InboxCaseStore;
   try {
     store = createInboxCaseStore({
-      file: `${auditFilePath}.cases`,
+      file: caseFilePath,
       visible: (id) =>
         trusted(id) && readUserInboxAgentSettings().workspaceIds.includes(id),
       settingsRevision: () => service.current().revision,
@@ -241,6 +247,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
       res.status(503).json({ error: 'Inbox cases unavailable' }),
     );
+    mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
@@ -294,6 +301,30 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       }),
     };
   }
+  const learning = createDaemonInboxLearning({
+    app,
+    ...gates,
+    auditFilePath,
+    caseFilePath,
+    registry,
+    service,
+    caseStore: store,
+    gate,
+    inbox,
+    models,
+    resolveDefaultModelId: () => {
+      const config = deps.config();
+      const routes = routesFor(config);
+      return config.fastModel
+        ? resolveInboxFastModelId(routes, config.fastModel)
+        : routes[0]?.id;
+    },
+    onSettingsUpdated: () => {
+      reconcileRestrictedAuthorization();
+      if (runner) wake();
+    },
+  });
+  const unsubscribeUndo = executor.onUndo?.(learning.recordUndo);
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
@@ -319,6 +350,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         caseId,
         expectedHead,
       ),
+    captureDecision: learning.recordDecision,
     onDecision(decision) {
       if (decision?.choice === 'retry') {
         retainRetry?.(decision.correlationKey, decision.sessionId);
@@ -341,6 +373,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readActiveExperience: learning.readActiveExperience,
+    onCaseOutcome: learning.recordOutcome,
   });
   function accept(event: InboxEvent) {
     const { id, version, workspaceId, sessionId, summary } = event;
@@ -373,6 +407,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     const authorization = restrictedRuntime?.reconcileAuthorization();
     const { mode, revision } = execution.settings();
     if (authorization) await authorization.catch(() => undefined);
+    if (!closing()) learning.reconcileScope();
     if (mode === 'off' || closing()) return;
     const resolvedPr = inbox.resolvedPrAttention?.();
     if (resolvedPr && resolvedPr.size > 0 && inbox.durable?.() !== false) {
@@ -534,12 +569,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (settings.revision !== evidenceRevision || settings.mode === 'off') {
           invalidate?.();
           reconcileRestrictedAuthorization();
+          learning.reconcileScope();
         }
         evidenceRevision = settings.revision;
         return settings;
       } catch (error) {
         invalidate?.();
         reconcileRestrictedAuthorization();
+        learning.reconcileScope();
         throw error;
       }
     },
@@ -604,6 +641,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   return {
     async stop() {
       clearInterval(timer);
+      unsubscribeUndo?.();
       shutdown.abort();
       restrictedRuntime?.seal();
       invalidate?.();

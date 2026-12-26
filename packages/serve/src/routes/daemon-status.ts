@@ -8,6 +8,7 @@ import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/
 import type { Application } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import { startInbox } from '../inbox/collector.js';
 import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
@@ -25,6 +26,7 @@ import {
   type DaemonPerfSnapshot,
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
+  type DaemonStatusIssue,
   type DaemonTurnTimingSummary,
   parseDaemonStatusQuery,
   summarizeNativeScannerHealth,
@@ -66,6 +68,7 @@ interface RegisterDaemonStatusRoutesDeps {
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
   oauthEnabled?: boolean;
+  getOAuthSecurityIssues?: () => readonly DaemonStatusIssue[];
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures?: () => readonly ChannelRestoreFailure[];
@@ -184,14 +187,17 @@ export function registerDaemonStatusRoutes(
       workspaceTarget = resolved.runtime;
     }
     try {
-      res.status(200).json(
-        await buildDaemonStatusResponse(parsedQuery.detail, {
-          ...statusOptions(parsedQuery.detail === 'health'),
-          ...(workspaceTarget ? { workspaceTarget } : {}),
-          includeMetrics: parsedQuery.includeMetrics,
-          metricsSince: parsedQuery.metricsSince,
-        }),
-      );
+      const status = await buildDaemonStatusResponse(parsedQuery.detail, {
+        ...statusOptions(parsedQuery.detail === 'health'),
+        ...(workspaceTarget ? { workspaceTarget } : {}),
+        includeMetrics: parsedQuery.includeMetrics,
+        metricsSince: parsedQuery.metricsSince,
+      });
+      if (status.detail !== 'health' && status.security.oauthEnabled) {
+        status.security.canAcknowledgeOAuthAlerts =
+          listenerIdentityOf(req).kind === 'primary';
+      }
+      res.status(200).json(status);
     } catch (err) {
       writeStderrLine(
         `qwen serve: /daemon/status failed: ${err instanceof Error ? err.message : String(err)}`,

@@ -8,10 +8,14 @@ import type { IRouter, RequestHandler } from 'express';
 import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
+  caseChoice,
   CaseError,
   caseState,
+  type InboxCase,
   type InboxCaseStore,
 } from '../inbox/case-store.js';
+
+type InboxCaseChoiceBody = z.infer<typeof caseChoice>;
 
 const filters = z.strictObject({
   state: caseState.optional(),
@@ -42,6 +46,12 @@ export function registerInboxAgentCaseRoutes(
       sessionId?: string;
       choice?: string;
     }) => void;
+    captureDecision?: (
+      beforeCase: InboxCase,
+      choiceBody: InboxCaseChoiceBody,
+      updatedCase: InboxCase,
+      prSignals?: readonly string[],
+    ) => void;
   },
 ) {
   const authorized = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
@@ -92,7 +102,7 @@ export function registerInboxAgentCaseRoutes(
     `${base}/:id/decision`,
     ...gates,
     handle((req) => {
-      const caseId = String(req.params['id']);
+      const id = String(req.params['id']);
       const expectedHead =
         req.body &&
         typeof req.body === 'object' &&
@@ -101,7 +111,7 @@ export function registerInboxAgentCaseRoutes(
           ? (req.body as { expectedHead: string }).expectedHead
           : undefined;
       if (expectedHead !== undefined && deps.isExpectedHeadCurrent) {
-        const state = deps.isExpectedHeadCurrent(caseId, expectedHead);
+        const state = deps.isExpectedHeadCurrent(id, expectedHead);
         if (state === 'mismatch')
           throw new CaseError(
             409,
@@ -121,21 +131,33 @@ export function registerInboxAgentCaseRoutes(
             'auto_cancel_not_allowed',
           );
       }
-      const result = deps.store.decide(caseId, req.body);
-      const choice =
-        req.body &&
-        typeof req.body === 'object' &&
-        typeof (req.body as { choice?: unknown }).choice === 'string'
-          ? (req.body as { choice: string }).choice
-          : undefined;
+      let beforeCase: InboxCase | undefined;
+      let prSignals: readonly string[] | undefined;
+      if (deps.captureDecision) {
+        try {
+          beforeCase = deps.store.get(id).case;
+          prSignals = deps.store.journal(id).evidence?.signals;
+        } catch {
+          // Let store.decide() return the authoritative status code.
+        }
+      }
+      const updatedCase = deps.store.decide(id, req.body);
+      const decision = caseChoice.safeParse(req.body).data;
+      if (beforeCase && decision) {
+        try {
+          deps.captureDecision?.(beforeCase, decision, updatedCase, prSignals);
+        } catch {
+          // Capture failure must not suppress the runner wake-up.
+        }
+      }
       deps.onDecision?.({
-        caseId,
-        workspaceId: result.workspaceId,
-        correlationKey: result.correlationKey,
-        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
-        ...(choice ? { choice } : {}),
+        caseId: id,
+        workspaceId: updatedCase.workspaceId,
+        correlationKey: updatedCase.correlationKey,
+        ...(updatedCase.sessionId ? { sessionId: updatedCase.sessionId } : {}),
+        ...(decision ? { choice: decision.choice } : {}),
       });
-      return result;
+      return updatedCase;
     }),
   );
 }
