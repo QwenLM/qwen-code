@@ -208,6 +208,34 @@ describe('Managed standalone application', () => {
     expect(headers.get('x-qwen-signature')).toBeNull();
   });
 
+  it('forwards only literal localTelemetryAvailable true into provider telemetry diagnostics', async () => {
+    fetch.mockResolvedValueOnce(
+      Response.json({ ...BOOT, localTelemetryAvailable: true }),
+    );
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      typeof renderShell.mock.calls.at(-1)?.[0]?.diagnostics?.getModelTelemetry,
+    ).toBe('function');
+
+    fetch.mockResolvedValueOnce(Response.json(BOOT));
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token-2">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      renderShell.mock.calls.at(-1)?.[0]?.diagnostics?.getModelTelemetry,
+    ).toBeUndefined();
+  });
+
   it('keeps the composed shell and provider stable across parent renders', async () => {
     fetch.mockResolvedValue(Response.json(BOOT));
     await act(async () =>
@@ -402,6 +430,7 @@ describe('Managed standalone application', () => {
     new Response(JSON.stringify({ ...BOOT, enableWorkspaceBinding: false })),
     Response.json({ ...BOOT, managedOnly: 'true' }),
     Response.json({ ...BOOT, localOpsAvailable: 'true' }),
+    Response.json({ ...BOOT, localTelemetryAvailable: 'true' }),
     Response.json({ ...BOOT, modelPresets: null }),
     Response.json({
       ...BOOT,
@@ -468,11 +497,7 @@ describe('Managed standalone application', () => {
     ).toBeNull();
 
     fetch.mockResolvedValueOnce(
-      Response.json({
-        ...BOOT,
-        managedOnly: true,
-        localOpsAvailable: false,
-      }),
+      Response.json({ ...BOOT, managedOnly: true, localOpsAvailable: false }),
     );
     await act(async () =>
       root.render(
@@ -489,11 +514,7 @@ describe('Managed standalone application', () => {
 
     fetch
       .mockResolvedValueOnce(
-        Response.json({
-          ...BOOT,
-          managedOnly: true,
-          localOpsAvailable: true,
-        }),
+        Response.json({ ...BOOT, managedOnly: true, localOpsAvailable: true }),
       )
       .mockResolvedValueOnce(
         Response.json({

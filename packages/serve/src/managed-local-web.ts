@@ -306,7 +306,9 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
-      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
+      ...(localOpsAvailable
+        ? { localOpsAvailable: true, localTelemetryAvailable: true }
+        : {}),
       ...(options.managedOnly && options.localUpdateAvailable
         ? { localUpdateAvailable: true }
         : {}),

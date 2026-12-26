@@ -20,6 +20,7 @@ import { DiagLogLevel, diag } from '@opentelemetry/api';
 import type { DiagLogger } from '@opentelemetry/api';
 import type { NodeSDK } from '@opentelemetry/sdk-node';
 import type { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import type { SpanProcessor } from '@opentelemetry/sdk-trace-node';
 import type { TelemetryRuntimeConfig } from './runtime-config.js';
 import { initializeMetrics } from './metrics.js';
 import { initializeTurnTimingMetrics } from './turn-timing.js';
@@ -57,6 +58,7 @@ let telemetryInitialized = false;
 let telemetryInitPromise: Promise<void> | undefined;
 let telemetryShutdownPromise: Promise<void> | undefined;
 let activeMetricReader: PeriodicExportingMetricReader | undefined;
+let activeLocalSpanProcessor: SpanProcessor | undefined;
 
 const OTEL_EXPORTER_ENV_VARS = [
   'OTEL_TRACES_EXPORTER',
@@ -98,7 +100,9 @@ export function isTelemetrySdkInitialized(): boolean {
 export function initializeTelemetry(
   config: TelemetryRuntimeConfig,
 ): Promise<void> {
-  if (telemetryInitialized || !config.getTelemetryEnabled()) {
+  const externalEnabled = config.getTelemetryEnabled();
+  const localTraceDir = config.getLocalSessionTraceDir?.()?.trim();
+  if (telemetryInitialized || (!externalEnabled && !localTraceDir)) {
     return Promise.resolve();
   }
   // Single-flight: concurrent callers share one in-flight init. The promise
@@ -122,18 +126,21 @@ export function initializeTelemetry(
       debugLogger.debug('OpenTelemetry SDK started successfully.');
       telemetryInitialized = true;
       activeMetricReader = started.metricReader;
+      activeLocalSpanProcessor = started.localSpanProcessor;
       const sessionId = config.getSessionId();
       setSessionContext(createSessionRootContext(sessionId), sessionId);
-      // Unconditional catch-up: in every init mode `logStartSession` can run
-      // before the SDK settles and get dropped by its initialization gate,
-      // while shutdown still emits `session.end`. The session-events guard
-      // dedupes the race-won case.
-      emitSessionStart(sessionId);
-      setShellTracePropagation(
-        config.getOutboundCorrelationPropagateTraceContext(),
-      );
-      initializeMetrics(config);
-      initializeTurnTimingMetrics();
+      if (externalEnabled) {
+        // Unconditional catch-up: in every init mode `logStartSession` can run
+        // before the SDK settles and get dropped by its initialization gate,
+        // while shutdown still emits `session.end`. The session-events guard
+        // dedupes the race-won case.
+        emitSessionStart(sessionId);
+        setShellTracePropagation(
+          config.getOutboundCorrelationPropagateTraceContext(),
+        );
+        initializeMetrics(config);
+        initializeTurnTimingMetrics();
+      }
     } catch (error) {
       debugLogger.error('Error starting OpenTelemetry SDK:', error);
     }
@@ -233,6 +240,7 @@ export function shutdownTelemetry(): Promise<void> {
       telemetryInitialized = false;
       sdk = undefined;
       activeMetricReader = undefined;
+      activeLocalSpanProcessor = undefined;
       telemetryShutdownPromise = undefined;
       setSessionContext(undefined);
       setShellTracePropagation(false);
@@ -242,6 +250,26 @@ export function shutdownTelemetry(): Promise<void> {
 }
 
 const FORCE_FLUSH_TIMEOUT_MS = 2_000;
+
+export async function forceFlushTraces(
+  timeoutMs = FORCE_FLUSH_TIMEOUT_MS,
+): Promise<void> {
+  if (!telemetryInitialized || !activeLocalSpanProcessor) return;
+  const flush = activeLocalSpanProcessor.forceFlush();
+  flush.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([flush, timeout]);
+  } catch (error) {
+    createDebugLogger('OTEL').warn('Failed to flush local traces:', error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function forceFlushMetrics(): Promise<void> {
   if (!telemetryInitialized || !activeMetricReader) return;
