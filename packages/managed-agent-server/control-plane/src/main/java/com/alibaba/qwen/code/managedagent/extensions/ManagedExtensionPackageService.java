@@ -924,7 +924,9 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         try {
             for (JsonNode reason : json.readTree(StringUtils.defaultString(body)).path("reasons")) {
                 if (reason.isTextual() && reasons.size() < MAX_REFUSAL_REASONS) {
-                    reasons.add(StringUtils.left(reason.textValue(), MAX_REFUSAL_REASON_CHARS));
+                    String text = reason.textValue();
+                    reasons.add(text.substring(0, text.offsetByCodePoints(0,
+                            Math.min(MAX_REFUSAL_REASON_CHARS, text.codePointCount(0, text.length())))));
                 }
             }
         } catch (JsonProcessingException malformed) {

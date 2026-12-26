@@ -590,6 +590,9 @@ class ManagedExtensionPackageServiceTest {
     void namesWhatThePackageCompilerRefused() throws Exception {
         var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
         sourceProvider();
+        String digest = DigestUtils.sha256Hex(bytes);
+        var saved = service.publish("tenant", "operator", "workspace", null, digest, "refused-inspection", manifest,
+                new ByteArrayInputStream(bytes));
         var refusal = refusePreparation(400, "{\"code\":\"managed_package_preparation_failed\","
                 + "\"reasons\":[\"manifest.workflows: unsupported\",7,\"plugin.json.channels: unsupported\"]}");
         for (var attempt : List.<ThrowingCallable>of(
@@ -597,7 +600,9 @@ class ManagedExtensionPackageServiceTest {
                 () -> refusal.preview("tenant", "operator", "workspace", importMetadata(),
                         new ByteArrayInputStream(bytes), bytes.length),
                 () -> refusal.importPackage("tenant", "operator", "workspace", null, "refused-import", importMetadata(),
-                        new ByteArrayInputStream(bytes), bytes.length))) {
+                        new ByteArrayInputStream(bytes), bytes.length),
+                () -> refusal.inspection("tenant", "operator", "workspace",
+                        new Pin(saved.extensionId(), saved.revision(), digest, null)))) {
             assertThatThrownBy(attempt).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                 assertThat(error.getStatus()).isEqualTo(400);
                 assertThat(error.getCode()).isEqualTo("managed_package_preparation_failed");
@@ -613,6 +618,9 @@ class ManagedExtensionPackageServiceTest {
         String many = json.writeValueAsString(Map.of("reasons", Collections.nCopies(40, "x".repeat(600))));
         assertThat(refusalDetails(400, many)).isEqualTo(
                 Map.of("reasons", Collections.nCopies(32, "x".repeat(512))));
+        String emoji = Character.toString(0x1F600);
+        assertThat(refusalDetails(400, json.writeValueAsString(Map.of("reasons", List.of("x".repeat(511) + emoji + "x")))))
+                .isEqualTo(Map.of("reasons", List.of("x".repeat(511) + emoji)));
         for (String body : new String[] {null, "", "not json", "[]", "{\"reasons\":\"text\"}", "{\"reasons\":[]}"}) {
             assertThat(refusalDetails(400, body)).as(String.valueOf(body)).isEmpty();
         }
