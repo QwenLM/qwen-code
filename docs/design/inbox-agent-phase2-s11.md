@@ -24,7 +24,7 @@ A mainline `InboxFact` carries at most one matched PR signal. For `pr_attention`
 
 - No matched policy means `off` and `unmatched`, never an implicit grant from an empty intersection. Distinct non-empty instructions yield `conflict` and block execution. Unknown events, `permission_requested`, `question_asked`, `pr_ready_to_merge`, `daemon_issue` and active watches are ineligible.
 - `dismiss_event` requires `turn_completed` or `sub_session_completed`. `complete_case` requires a `completed` outcome. `archive_session` requires `on_completion`, `agent_private` and either `pr_merged_cleanup` or a `completed` outcome.
-- `create_session` requires actionable PR attention without `behind`, `allowCreate: true`, `useWorktree: false`, a strategy other than `existing_only`, and ownership `none` (also `developer` for `new_per_case`).
+- `create_session` requires actionable PR attention without `behind`, `allowCreate: true`, `useWorktree: false`, no `executionModelServiceId` override, a strategy other than `existing_only`, and ownership `none` (also `developer` for `new_per_case`).
 - Replay models only `diagnose_pr_readonly` for `dispatch_playbook`. It requires a reusable `agent_private` session, a `pr_attention` event and at least one signal. Every signal must be actionable. A sample requiring `resume_session` is ineligible. Policy proposals additionally require the playbook to be registered in Settings. Replay excludes mutating playbooks and never executes a diagnosis.
 - Only `assist` and `automatic` can admit execution. An admitted candidate against `reject`, `cancel`, `undo` or `none` counts as `false_positive`. `defer` and `escalate_human` alone never count as execution.
 
