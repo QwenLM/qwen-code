@@ -40,6 +40,7 @@ import {
 import { handleSessionClose } from './ext/session-close.js';
 import type { DaemonMidTurnPlugin, MidTurnEvent } from './daemon-mid-turn.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import { parseRequestedSessionId, sessionIdConflict } from './session-id.js';
 
 type ThreadUserMessage = Parameters<
@@ -61,6 +62,8 @@ export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly startingSessionIds = new Set<string>();
+  private readonly mcpUnsubscribers = new Map<string, () => void>();
+  private unsubscribeManager: (() => void) | undefined;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
 
   constructor(
@@ -122,7 +125,44 @@ export class QwenAcpServer extends AcpServer {
           }),
       ],
       [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
+      ...createWorkspaceStatusHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        listDaemonMcpServers:
+          typeof this.manager.listMcpServers === 'function'
+            ? () => this.manager.listMcpServers()
+            : undefined,
+        getDaemonMcpServer:
+          typeof this.manager.getMcpServer === 'function'
+            ? (serverId) => this.manager.getMcpServer(serverId)
+            : undefined,
+        listDaemonMcpResources:
+          typeof this.manager.listMcpServerResources === 'function'
+            ? (serverId) => this.manager.listMcpServerResources(serverId)
+            : undefined,
+      }),
     ]);
+    this.unsubscribeManager = this.manager.subscribe?.((event) => {
+      if (event.type === 'sessionOpened') {
+        this.attachSessionMcpListener(event.sessionId);
+      } else if (
+        event.type === 'sessionClosed' ||
+        event.type === 'sessionTerminated'
+      ) {
+        this.detachSessionMcpListener(event.sessionId);
+      }
+    });
+  }
+
+  override async dispose(): Promise<void> {
+    this.unsubscribeManager?.();
+    this.unsubscribeManager = undefined;
+    for (const unsubscribe of this.mcpUnsubscribers.values()) {
+      unsubscribe();
+    }
+    this.mcpUnsubscribers.clear();
+    await super.dispose();
   }
 
   override async initialize(
@@ -237,8 +277,16 @@ export class QwenAcpServer extends AcpServer {
     event: MidTurnEvent & { notice?: { kind: string } },
   ): void {
     this.options.midTurn?.onThreadEvent(sessionId, event);
+    if (this.options.parentCapability === undefined) return;
     if (
-      this.options.parentCapability === undefined ||
+      event.notice?.kind === 'mcpServerUpdated' &&
+      !this.mcpUnsubscribers.has(sessionId) &&
+      this.manager.isLive(sessionId)
+    ) {
+      this.emitSessionMcpChanged(sessionId);
+      return;
+    }
+    if (
       (event.notice?.kind !== 'statusChanged' &&
         event.notice?.kind !== 'planModeChanged') ||
       !this.manager.isLive(sessionId)
@@ -257,6 +305,41 @@ export class QwenAcpServer extends AcpServer {
         currentModeId: mode,
         ...(planExecutionMode ? { planExecutionMode } : {}),
       })
+      .catch(() => {
+        // Advisory: the connection is gone, and the daemon with it.
+      });
+  }
+
+  private attachSessionMcpListener(sessionId: string): void {
+    if (this.options.parentCapability === undefined) return;
+    this.detachSessionMcpListener(sessionId);
+    const mcpManager = this.manager.get?.(sessionId)?.getSessionMcpManager?.();
+    if (!mcpManager) return;
+    const unsubscribe = mcpManager.onServerEvent((_key, event) => {
+      if (
+        event.type !== 'status' &&
+        event.type !== 'tools' &&
+        event.type !== 'prompts' &&
+        event.type !== 'resources'
+      ) {
+        return;
+      }
+      if (!this.manager.isLive(sessionId)) return;
+      this.emitSessionMcpChanged(sessionId);
+    });
+    this.mcpUnsubscribers.set(sessionId, unsubscribe);
+  }
+
+  private detachSessionMcpListener(sessionId: string): void {
+    const unsubscribe = this.mcpUnsubscribers.get(sessionId);
+    if (!unsubscribe) return;
+    this.mcpUnsubscribers.delete(sessionId);
+    unsubscribe();
+  }
+
+  private emitSessionMcpChanged(sessionId: string): void {
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.mcpChanged, { sessionId })
       .catch(() => {
         // Advisory: the connection is gone, and the daemon with it.
       });

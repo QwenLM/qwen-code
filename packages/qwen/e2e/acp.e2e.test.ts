@@ -191,8 +191,11 @@ describe('qwen --acp started by the daemon', () => {
     expect(
       await connection.extMethod('qwen/status/workspace/resource', {}),
     ).toMatchObject({ rssBytes: expect.any(Number) });
+    expect(
+      await connection.extMethod('qwen/status/workspace/mcp', {}),
+    ).toMatchObject({ v: 1, initialized: true, servers: expect.any(Array) });
     await expect(
-      connection.extMethod('qwen/status/workspace/mcp', {}),
+      connection.extMethod('qwen/status/workspace/preflight', {}),
     ).rejects.toMatchObject({ code: -32601 });
 
     expect(

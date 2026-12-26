@@ -221,7 +221,7 @@ describe('session/new', () => {
 });
 
 describe('extMethod', () => {
-  it.each(['qwen/status/workspace/mcp', 'toString', ''])(
+  it.each(['qwen/status/workspace/preflight', 'toString', ''])(
     'answers -32601 for %j',
     async (method) => {
       await expect(setup().server.extMethod(method, {})).rejects.toMatchObject({
@@ -338,5 +338,112 @@ describe('session close', () => {
     await expect(setup().server.extMethod(CLOSE, params)).rejects.toMatchObject(
       { code: -32602 },
     );
+  });
+});
+
+describe('workspace status ext methods and mcp-changed notification', () => {
+  it('routes all 8 Class-F workspace status methods through QwenAcpServer', async () => {
+    const { server } = setup();
+    const methods = [
+      'qwen/status/workspace/mcp',
+      'qwen/status/workspace/skills',
+      'qwen/status/workspace/tools',
+      'qwen/status/workspace/providers',
+      'qwen/status/workspace/hooks',
+      'qwen/status/workspace/extensions',
+    ];
+    for (const method of methods) {
+      const result = await server.extMethod(method, { cwd: '/work' });
+      expect(result).toMatchObject({ v: 1, workspaceCwd: '/work' });
+    }
+    expect(
+      await server.extMethod('qwen/status/workspace/mcp/tools', {
+        cwd: '/work',
+        serverName: 'missing',
+      }),
+    ).toMatchObject({
+      v: 1,
+      workspaceCwd: '/work',
+      serverName: 'missing',
+      tools: [],
+    });
+    expect(
+      await server.extMethod('qwen/status/workspace/mcp/resources', {
+        cwd: '/work',
+        serverName: 'missing',
+      }),
+    ).toMatchObject({
+      v: 1,
+      workspaceCwd: '/work',
+      serverName: 'missing',
+      resources: [],
+    });
+  });
+
+  it('emits qwen/notify/session/mcp-changed on live session MCP events and cleans up on close', () => {
+    const live = new Set<string>([ID]);
+    let observer:
+      | ((event: { type: string; sessionId: string }) => void)
+      | undefined;
+    let mcpListener:
+      | ((key: { name: string }, event: { type: string }) => void)
+      | undefined;
+    const unsubscribeMcp = vi.fn();
+    const extNotification = vi.fn(async () => {});
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn((cb) => {
+        observer = cb;
+        return vi.fn();
+      }),
+      isLive: (id: string) => live.has(id),
+      get: (id: string) =>
+        id === ID
+          ? {
+              getSessionMcpManager: () => ({
+                onServerEvent: (
+                  cb: (key: { name: string }, event: { type: string }) => void,
+                ) => {
+                  mcpListener = cb;
+                  return unsubscribeMcp;
+                },
+              }),
+            }
+          : undefined,
+      requireSession: () => ({}),
+      close: vi.fn(),
+    };
+
+    new QwenAcpServer(
+      {
+        argv: {},
+        connection: { extNotification },
+        manager,
+        managerReady: Promise.resolve(),
+      } as unknown as AcpServerParams,
+      { parentCapability: 'secret', toolGuardInstalled: false },
+    );
+
+    observer?.({ type: 'sessionOpened', sessionId: ID });
+    expect(mcpListener).toBeDefined();
+
+    mcpListener?.({ name: 'srv' }, { type: 'status' });
+    mcpListener?.({ name: 'srv' }, { type: 'tools' });
+    mcpListener?.({ name: 'srv' }, { type: 'resource_updated' });
+
+    expect(extNotification).toHaveBeenCalledTimes(2);
+    expect(extNotification).toHaveBeenNthCalledWith(
+      1,
+      'qwen/notify/session/mcp-changed',
+      { sessionId: ID },
+    );
+    expect(extNotification).toHaveBeenNthCalledWith(
+      2,
+      'qwen/notify/session/mcp-changed',
+      { sessionId: ID },
+    );
+
+    observer?.({ type: 'sessionClosed', sessionId: ID });
+    expect(unsubscribeMcp).toHaveBeenCalledOnce();
   });
 });
