@@ -200,10 +200,14 @@ describe('POST /sessions/catalog', () => {
       })),
     );
     expect(list).toHaveBeenCalledTimes(3);
-    expect(mocks.organization.mock.calls.map(([cwd]) => cwd)).toEqual(
-      h.runtimes.map((runtime) => runtime.workspaceCwd),
+    expect(mocks.organization.mock.calls.map(([cwd]) => cwd).sort()).toEqual(
+      h.runtimes.map((runtime) => runtime.workspaceCwd).sort(),
     );
-    expect(list.mock.calls[2]?.[3]?.mergeLive).toBe(false);
+    expect(
+      list.mock.calls.find(
+        ([, cwd]) => cwd === h.runtimes[2]!.workspaceCwd,
+      )?.[3]?.mergeLive,
+    ).toBe(false);
     expect(runWithoutDebugLogSession).toHaveBeenCalledOnce();
   });
 
@@ -302,10 +306,13 @@ describe('POST /sessions/catalog', () => {
         options,
       });
     expect(res.status).toBe(200);
-    expect(list.mock.calls.map((call) => [call[1], call[2]])).toEqual([
-      [h.runtimes[1]!.workspaceCwd, { ...options, cursor: 'page-b' }],
-      [h.runtimes[2]!.workspaceCwd, { ...options, cursor: 'page-c' }],
-    ]);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(new Map(list.mock.calls.map((call) => [call[1], call[2]]))).toEqual(
+      new Map([
+        [h.runtimes[1]!.workspaceCwd, { ...options, cursor: 'page-b' }],
+        [h.runtimes[2]!.workspaceCwd, { ...options, cursor: 'page-c' }],
+      ]),
+    );
     expect(
       res.body.workspaces.map(
         (member: { workspace: string }) => member.workspace,

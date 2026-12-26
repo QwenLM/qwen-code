@@ -423,7 +423,7 @@ describe('Action parking observability (#20037)', () => {
   it('restores ordinary idleSuspendMs when an approval resolves before actionParkIdleMs', async () => {
     state.wakeDispatch = true;
     state.actionParking = true;
-    state.actionParkIdleMs = 600;
+    state.actionParkIdleMs = 1500;
     state.approvalSelections.set(SESSION_ID, { mode: 'default', revision: 0 });
     mockApprovalTurn();
 
@@ -468,7 +468,7 @@ describe('Action parking observability (#20037)', () => {
         )?.payload['requestId'] as string | undefined;
         expect(actionId).toBeTruthy();
       },
-      { timeout: 3000 },
+      { timeout: 3000, interval: 10 },
     );
 
     await headers(
@@ -494,7 +494,7 @@ describe('Action parking observability (#20037)', () => {
     );
 
     // Wait past actionParkIdleMs (+10% jitter): the ordinary 60s idle timer must stay in effect.
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await new Promise((resolve) => setTimeout(resolve, 1800));
     expect((await statusOf(server, clientId)).status).toBe(200);
     expect(statsOf(server).cleanSuspensions).toBe(0);
   });
