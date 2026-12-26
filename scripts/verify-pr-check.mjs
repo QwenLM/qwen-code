@@ -2600,7 +2600,7 @@ function checkReviewCoverage(
           const headMatches =
             Boolean(verifiedHead) &&
             Boolean(expectedHead) &&
-            verifiedHead === expectedHead.trim().toLowerCase();
+            sameCommit(verifiedHead, expectedHead.trim().toLowerCase());
           if (!oidMatchesHost || !headMatches) {
             const details = [];
             if (resolvedBy && hasHostCommitList && !oidMatchesHost) {

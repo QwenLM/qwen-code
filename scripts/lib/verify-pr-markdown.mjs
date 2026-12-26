@@ -31,6 +31,8 @@ const RAW_TEXT_ELEMENTS = new Set([
 
 const isAsciiAlpha = (ch) =>
   (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+const isHtmlSpace = (ch) =>
+  ch === ' ' || ch === '\t' || ch === '\n' || ch === '\f' || ch === '\r';
 const isTagNameChar = (ch) => /[A-Za-z0-9:-]/.test(ch);
 const countNewlines = (text) => {
   let n = 0;
@@ -89,9 +91,7 @@ const BLOCK_BOUNDARY_ELEMENTS = new Set([
   'ol',
   'p',
   'pre',
-  'script',
   'section',
-  'style',
   'summary',
   'table',
   'tbody',
@@ -102,7 +102,6 @@ const BLOCK_BOUNDARY_ELEMENTS = new Set([
   'tr',
   'ul',
 ]);
-
 function parseHtmlStartTag(html, lt) {
   let j = lt + 1;
   while (j < html.length && isTagNameChar(html[j])) j += 1;
@@ -174,16 +173,21 @@ function htmlCommentEnd(html, lt) {
 // inside them, matching HTML tree construction so a fold never leaks past its
 // blockquote/list/cell/heading boundary.
 function createHtmlState() {
-  return { details: [], stack: [] };
+  return { details: [], stack: [], rawText: null };
 }
 
 function isHtmlHidden(state) {
-  for (const entry of state.stack) {
-    if (entry.hideProse) return true;
-  }
+  if (state.rawText) return true;
   for (const frame of state.details) {
     if (frame.open || frame.inSummary) continue;
     return true;
+  }
+  const inVisibleSummary = state.stack.some(
+    (entry) => entry.name === 'summary' && entry.summaryFrame !== null,
+  );
+  if (inVisibleSummary) return false;
+  for (const entry of state.stack) {
+    if (entry.hideProse) return true;
   }
   return false;
 }
@@ -556,10 +560,49 @@ function applyImpliedStartCloses(state, name) {
 }
 
 function isRawTextClose(name, html, from) {
-  const match = new RegExp(`</${name}(?=[\\s/>])[^>]*>`, 'i').exec(
-    html.slice(from),
-  );
-  return match ? { index: from + match.index, length: match[0].length } : null;
+  const re = new RegExp(`</${name}(?=[ \\t\\n\\f\\r/>])`, 'gi');
+  re.lastIndex = from;
+  let match;
+  while ((match = re.exec(html))) {
+    const at = match.index;
+    let j = at + match[0].length;
+    while (j < html.length) {
+      const ch = html[j];
+      if (ch === '>') return { index: at, length: j - at + 1 };
+      if (ch === '/' || isHtmlSpace(ch)) {
+        j += 1;
+        continue;
+      }
+      let nameEnd = j;
+      while (
+        nameEnd < html.length &&
+        html[nameEnd] !== '=' &&
+        html[nameEnd] !== '/' &&
+        html[nameEnd] !== '>' &&
+        !isHtmlSpace(html[nameEnd])
+      ) {
+        nameEnd += 1;
+      }
+      j = nameEnd;
+      while (j < html.length && isHtmlSpace(html[j])) j += 1;
+      if (html[j] === '=') {
+        j += 1;
+        while (j < html.length && isHtmlSpace(html[j])) j += 1;
+        if (html[j] === '"' || html[j] === "'") {
+          const quote = html[j];
+          j += 1;
+          while (j < html.length && html[j] !== quote) j += 1;
+          if (j < html.length) j += 1;
+        } else {
+          while (j < html.length && html[j] !== '>' && !isHtmlSpace(html[j])) {
+            j += 1;
+          }
+        }
+      }
+    }
+    return null;
+  }
+  return null;
 }
 
 /**
@@ -614,6 +657,20 @@ function scanHtml(
   let i = 0;
   let textStart = 0;
   while (i < html.length) {
+    if (state.rawText) {
+      const closeMatch = isRawTextClose(state.rawText, html, i);
+      if (!closeMatch) {
+        emitText(i, html.length, true);
+        i = html.length;
+        textStart = i;
+        break;
+      }
+      emitText(i, closeMatch.index, true);
+      state.rawText = null;
+      i = closeMatch.index + closeMatch.length;
+      textStart = i;
+      continue;
+    }
     const lt = html.indexOf('<', i);
     if (lt === -1) break;
     const after = html[lt + 1] ?? '';
@@ -647,18 +704,25 @@ function scanHtml(
         textStart = html.length;
         break;
       }
+      if (state.rawText === name) {
+        state.rawText = null;
+        i = close + 1;
+        textStart = i;
+        continue;
+      }
       const inSelect = state.stack.some((entry) => entry.name === 'select');
+      let closed = false;
       if (
         !inSelect ||
         name === 'select' ||
         name === 'option' ||
         name === 'optgroup'
       ) {
-        closeHtmlTagInState(state, name);
+        closed = closeHtmlTagInState(state, name);
       }
       i = close + 1;
       textStart = i;
-      if (BLOCK_BOUNDARY_ELEMENTS.has(name)) boundary(lineAt(lt));
+      if (BLOCK_BOUNDARY_ELEMENTS.has(name) && closed) boundary(lineAt(lt));
       continue;
     }
     if (!isAsciiAlpha(after)) {
@@ -726,9 +790,12 @@ function scanHtml(
     if (BLOCK_BOUNDARY_ELEMENTS.has(name)) boundary(tagLine);
     if (RAW_TEXT_ELEMENTS.has(name) && !selfClosing) {
       const closeMatch = isRawTextClose(name, html, tagEnd);
-      const contentEnd = closeMatch ? closeMatch.index : html.length;
-      emitText(tagEnd, contentEnd, true);
-      i = closeMatch ? closeMatch.index + closeMatch.length : html.length;
+      if (closeMatch) {
+        i = closeMatch.index + closeMatch.length;
+      } else {
+        state.rawText = name;
+        i = html.length;
+      }
       textStart = i;
     }
   }
@@ -920,12 +987,8 @@ function htmlCommentSpans(content) {
     if (!tag) break;
     i = tag.end;
     if (RAW_TEXT_ELEMENTS.has(tag.name) && !tag.selfClosing) {
-      const closeMatch = new RegExp(`</${tag.name}(?=[\\s/>])[^>]*>`, 'i').exec(
-        content.slice(tag.end),
-      );
-      i = closeMatch
-        ? tag.end + closeMatch.index + closeMatch[0].length
-        : content.length;
+      const closeMatch = isRawTextClose(tag.name, content, tag.end);
+      i = closeMatch ? closeMatch.index + closeMatch.length : content.length;
     }
   }
   return { cuts, truncate };
@@ -939,9 +1002,11 @@ function htmlCommentSpans(content) {
  * quoted attribute or raw-text element is not a comment and both `-->` and
  * `--!>` close one. A block-level unterminated opener hides the rest of the
  * document exactly as GitHub renders it, while a mid-sentence opener is literal
- * text and hides nothing. Newlines are preserved so per-line maps never drift.
+ * text and hides nothing. Newlines are preserved by default so per-line maps
+ * never drift; visible-text callers pass `preserveLines: false` so newlines
+ * inside a comment do not become softbreaks between surrounding characters.
  */
-export function stripComments(src) {
+export function stripComments(src, { preserveLines = true } = {}) {
   if (typeof src !== 'string' || src === '') return '';
   const norm = src.replace(/\r\n?/g, '\n');
   const lineStarts = [0];
@@ -1006,7 +1071,7 @@ export function stripComments(src) {
   }
 
   if (truncateFrom === -1 && cuts.length === 0) return norm;
-  const blank = (text) => text.replace(/[^\n]/g, '');
+  const blank = preserveLines ? (text) => text.replace(/[^\n]/g, '') : () => '';
   let out = '';
   let cursor = 0;
   for (const [start, end] of cuts.sort((x, y) => x[0] - y[0])) {
@@ -1077,6 +1142,9 @@ function projectInlineChildren(
         onText: (seg, l, hidden) => {
           if (!hidden) out += seg;
           mark(l, hidden, seg);
+        },
+        onBoundary: (_l, hidden) => {
+          if (!hidden) out += ' ';
         },
       });
       line += countNewlines(c.content);
@@ -1207,7 +1275,10 @@ export function renderedBlocks(
   if (typeof src !== 'string' || src === '') {
     return { headings: [], paragraphs: [], tables: [], blocks: [] };
   }
-  const tokens = md.parse(_fromHtmlTail ? src : stripComments(src), {});
+  const tokens = md.parse(
+    _fromHtmlTail ? src : stripComments(src, { preserveLines: false }),
+    {},
+  );
   const headings = [];
   const paragraphs = [];
   const tables = [];
@@ -1309,7 +1380,10 @@ export function visibleText(src) {
  */
 export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
   if (typeof src !== 'string' || src === '') return '';
-  const tokens = md.parse(_fromHtmlTail ? src : stripComments(src), {});
+  const tokens = md.parse(
+    _fromHtmlTail ? src : stripComments(src, { preserveLines: false }),
+    {},
+  );
   const out = [];
   const state = createHtmlState();
   let currentLine = 0;
@@ -1492,14 +1566,23 @@ const STRIP_EDGE_DECORATION = (s) => {
 const SEV = '(?:P0|P1|Critical|Blocker)';
 const COUNT_NOUN =
   '(?:issues?|findings?|blockers?|items?|bugs?|defects?|problems?|errors?|failures?|crashes?|regressions?|occurrences?|hits?|cases?|sites?|violations?|leaks?|warnings?|files?|(?:(?:个|条|项|处)[ \\t]*)?(?:问题|缺陷|阻塞|阻塞项|故障|错误|回归|漏洞|风险|告警|项))';
+const ZERO_QUALIFIER =
+  '(?:(?:open|remaining|known|outstanding|active|new|unresolved)\\s+)?';
+const ZERO_COUNT = `(?:0(?:(?:\\s+|(?=[个条项处问缺阻故错回漏风告]))(?:${ZERO_QUALIFIER}${COUNT_NOUN})|\\s*\\(\\s*none\\s*\\))?|\\bzero\\b(?:\\s+${ZERO_QUALIFIER}${COUNT_NOUN})?)`;
+const CHINESE_ZERO_COUNT = `(?:无|暂无|零|没有)(?:\\s*${COUNT_NOUN})?`;
 const RESOLVED_PHRASE =
   '(?:(?:fixed|resolved|addressed|closed|cleared|verified|mitigated)(?:\\s+(?:in|by|at|on|via)\\s+[\\w.-]+)?|已(?:修复|解决|合入|验证)(?:于\\s*[\\w.-]+)?)';
 const ZERO_TAIL_RE = new RegExp(
-  `^(?:(?:[:：=—–-]+\\s*)?(?:\\(\\s*)?(?:0(?:\\s+${COUNT_NOUN})?|none|n\\/a|无|暂无|没有)(?:\\s*\\))?|(?:[:：=—–-]+\\s*)?${RESOLVED_PHRASE}(?:\\s*[—–-]+\\s*(?:no\\s+defect\\s+remains?|fixed|resolved|closed|已修复|已解决))?)\\s*[.。!！]*$`,
+  `^(?:(?:[:：=—–-]+\\s*)?(?:\\(\\s*)?(?:${ZERO_COUNT}|none|n\\/a|${CHINESE_ZERO_COUNT})(?:\\s*\\))?|(?:[:：=—–-]+\\s*)?${RESOLVED_PHRASE}(?:\\s*[—–-]+\\s*(?:no\\s+defect\\s+remains?|fixed|resolved|closed|已修复|已解决))?)\\s*[.。!！,，;；]*$`,
   'i',
 );
-const OPEN_CUE_RE =
-  /(?:\b(?:still|(?<!\bno\s+(?:defects?|issues?|bugs?|blockers?)\s+)remains?|remaining|not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|broken|crash(?:es|ing)?|leaks?|fails?|failing|open|reproduces?|regression)\b|仍|尚未|未修复|未解决|崩溃|泄漏|报错|失败|还有)/i;
+const OPEN_CUE_RE = new RegExp(
+  [
+    String.raw`(?:\b(?:still(?!\s+(?:no\s+(?:crashes?|leaks?|errors?|failures?|regressions?|issues?|problems?|bugs?)\b|pass(?:es|ing)?\b|works?\b|green\b))|(?<!\b(?:no|zero|0|none)\s+(?:defects?|issues?|bugs?|blockers?|findings?|problems?|errors?|failures?|crashes?|leaks?|regressions?|occurrences?|hits?|cases?|sites?|violations?|warnings?|files?)\s+)remains?|(?<!\b(?:no|zero|0|none|without)\s+)remaining(?!\s+(?:work|tasks?|items?|steps?|docs?|documentation|changes?|files?|budget|time)\b)|not\s+(?:fixed|resolved|addressed|pass(?:ed|es|ing)?|work(?:s|ed|ing)?)|unfixed|unresolved|broken|fails?|failing|failures?|persist(?:s|ed|ing)?|open|(?<!\b(?:no|without|zero|never)\s+(?:\w+\s+or\s+)?)(?:crash(?:es|ing)?|leaks?)|(?<!\b(?:not|no\s+longer|never|unable\s+to|cannot|can't|can\s+not|does\s+not|did\s+not|do\s+not|fails?\s+to|failed\s+to)(?:\s+be)?\s+)reproduc(?:e|es|ed|ing)(?!\s+before\b)|regression(?![- ]?(?:tests?|suites?)\b))\b`,
+    String.raw`|仍|尚未|未修复|未解决|(?<!(?:没有|不会|不再|未曾|无法|未能|不能|难以|不可|未|不|无))崩溃|(?<!(?:没有|不会|不再|未曾|无法|未能|不能|难以|不可|未|不|无))泄漏|报错|失败|(?<!(?:没有|未曾|无法|未能|不能|难以|不可|不再|未|不))(?:复现|重现)|未通过|还有)`,
+  ].join(''),
+  'i',
+);
 const BRACKET_TAG_RE = new RegExp(
   `(?:\\[${SEV}\\]|【${SEV}】)(?!\\s*\\()`,
   'i',
@@ -1516,11 +1599,12 @@ const STANDALONE_LABEL_RE = new RegExp(`^${SEV}\\s*[:：]?$`, 'i');
 const METRIC_UNIT_RE =
   /^(?:\d+(?:\.\d+)?)\s*(?:ns|us|µs|μs|ms|s|sec|secs|second|seconds|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|b|kb|mb|gb|tb|pb|kib|mib|gib|tib|bytes?|%|pct|percent|hz|khz|mhz|ghz|fps|rps|qps|tps|iops|ops\/s|req\/s|kb\/s|mb\/s|gb\/s|ms\/op|ns\/op|us\/op|x|k|m|g|px|em|rem|pt|dpi|毫秒|微秒|纳秒|秒|分钟|小时|天|字节)$/i;
 const CELL_ZERO_RE = new RegExp(
-  `^(?:0(?:\\s+${COUNT_NOUN})?|none|n\\/a|无|暂无|没有)$`,
+  `^(?:${ZERO_COUNT}|none|n\\/a|${CHINESE_ZERO_COUNT})$`,
   'i',
 );
 const CELL_LABEL_RE = new RegExp(`^${SEV}(?:$|[\\s:：(【—–-])`, 'i');
 const INLINE_PRIORITY_RE = /(?<![A-Za-z0-9_/-])P[01](?![A-Za-z0-9_/-])/;
+const INLINE_PRIORITY_ALL_RE = /(?<![A-Za-z0-9_/-])P[01](?![A-Za-z0-9_/-])/g;
 // A resolution discharges an inline label only when the sentence *opens* with
 // the resolution assertion, so the label is its object (`Fixed P1 in abc1234.`).
 // A verb merely occurring somewhere in the sentence (`The P1 is in the
@@ -1532,26 +1616,33 @@ const INLINE_RESOLUTION_LEAD_RE =
 // after it only a resolution complement (`in abc1234`), punctuation, or the
 // end of the sentence may follow. `The verified P1 path` describes a defect.
 const INLINE_LABEL_OBJECT_RE =
-  /\bP[01]\b\**\s*(?:$|[.!?;,。！？；]|(?:in|by|at|via|on|with|as\s+of)\b|[—–-]|(?:问题|缺陷|项|个|条))/i;
+  /\bP[01]\b\**\s*(?:$|[.!?;,。！？；，、（）]|(?:in|by|at|via|on|with|as\s+of)\b|[—–-]|(?:问题|缺陷|项|个|条))/i;
 
 function isDischarged(tail) {
   const clean = STRIP_EDGE_DECORATION(tail);
   if (clean === '') return true;
-  if (OPEN_CUE_RE.test(clean)) return false;
   return ZERO_TAIL_RE.test(clean);
 }
 
+const INLINE_ZERO_END = '\\s*(?:$|[!?;,。！？；，、）)]|\\.(?!\\d))';
+const INLINE_ZERO_SUFFIX_RE = new RegExp(
+  `\\bP[01]\\b(?:\\s*(?:[,/&、，]|或|和|及|与|\\bor\\b|\\band\\b)\\s*P[01]\\b)*\\s*(?:[:：=—–-]+\\s*|\\(\\s*)(?:${ZERO_COUNT}|none\\b|n\\/a\\b|${CHINESE_ZERO_COUNT})\\s*\\)?(?=${INLINE_ZERO_END})`,
+  'gi',
+);
+const INLINE_ZERO_PREFIX_RE = new RegExp(
+  `(?:(?<![A-Za-z0-9.])0|\\b(?:zero|no|none|without))\\s+(?:open\\s+|remaining\\s+)?P[01]\\b(?:\\s*(?:[,/&、，]|或|和|及|与|\\bor\\b|\\band\\b)\\s*P[01]\\b)*(?:\\s+(?:remaining|(?:${COUNT_NOUN})(?:\\s+remains?)?))?`,
+  'gi',
+);
+const INLINE_CHINESE_ZERO_PREFIX_RE = new RegExp(
+  `(?:(?<![A-Za-z0-9.])0|零|无|没有)\\s*(?:个|条|项)?\\s*P[01]\\b(?:\\s*(?:[,/&、，]|或|和|及|与)\\s*P[01]\\b)*(?:\\s*(?:${COUNT_NOUN}))?`,
+  'gi',
+);
+
 function stripZeroPriorityMentions(sentence) {
   return sentence
-    .replace(
-      /\b(?:0|zero|no|none|without)\s+(?:open\s+|remaining\s+)?P[01]\b/gi,
-      ' ',
-    )
-    .replace(/(?:0|零|无|没有)\s*(?:个|条|项)?\s*P[01]\b/gi, ' ')
-    .replace(
-      /\bP[01]\s*(?:[:：=—–-]+\s*|\(\s*)(?:0\b(?![-a-z])|none\b(?=\s*(?:$|[.!?;,。！？；)]))|n\/a\b|无|零|暂无)\s*\)?/gi,
-      ' ',
-    );
+    .replace(INLINE_ZERO_PREFIX_RE, ' ')
+    .replace(INLINE_CHINESE_ZERO_PREFIX_RE, ' ')
+    .replace(INLINE_ZERO_SUFFIX_RE, ' ');
 }
 
 function lineHasBlockingLabel(raw, { isHeading = false } = {}) {
@@ -1576,14 +1667,35 @@ function lineHasBlockingLabel(raw, { isHeading = false } = {}) {
   // second sentence (`Also found a P1 in bar.ts.`).
   if (INLINE_PRIORITY_RE.test(line)) {
     const sentences = line.split(/(?<=[。！？；])\s*|(?<=[.!?;])\s+/);
-    for (const sentence of sentences) {
+    const nextSentenceHasOpenCue = (index) => {
+      const next = sentences[index + 1];
+      if (next === undefined) return false;
+      const stripped = stripZeroPriorityMentions(next);
+      const probe =
+        stripped !== next && !INLINE_PRIORITY_RE.test(stripped)
+          ? stripped
+          : next;
+      return OPEN_CUE_RE.test(probe);
+    };
+    for (let index = 0; index < sentences.length; index += 1) {
+      const sentence = sentences[index];
       if (!INLINE_PRIORITY_RE.test(sentence)) continue;
       const remaining = stripZeroPriorityMentions(sentence);
-      if (!INLINE_PRIORITY_RE.test(remaining)) continue;
+      if (!INLINE_PRIORITY_RE.test(remaining)) {
+        if (
+          remaining !== sentence &&
+          (OPEN_CUE_RE.test(remaining) || nextSentenceHasOpenCue(index))
+        ) {
+          return true;
+        }
+        continue;
+      }
       if (
+        (remaining.match(INLINE_PRIORITY_ALL_RE) ?? []).length === 1 &&
         INLINE_RESOLUTION_LEAD_RE.test(remaining) &&
         INLINE_LABEL_OBJECT_RE.test(remaining) &&
-        !OPEN_CUE_RE.test(remaining)
+        !OPEN_CUE_RE.test(remaining) &&
+        !nextSentenceHasOpenCue(index)
       ) {
         continue;
       }

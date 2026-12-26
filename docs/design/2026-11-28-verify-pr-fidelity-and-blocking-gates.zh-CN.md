@@ -130,8 +130,9 @@
   如 `sandbox/image/prepare.sh`）跨分段生效，绝不在单个 camelCase 标识符内生效，
   因此无关的 `imagePrepare.ts` 钩子不会触发；裸 `tar`/`tarball` 词元不再误报普通
   工具。词表匹配不再受扩展名门禁限制（`.java`/`.nix` 等构建语言 fail-closed），
-  `image*`/`rootfs`/`vm`/docker/container/disk 等镜像目录、根构建文件
-  `justfile`/`Earthfile` 均触发，`.github/actions` 亦纳入构建目录前缀。publish 车道的元数据拉取
+  `image`/`images`/`imagebuild`/`image-tools`、`rootfs`/`vm`/docker/container/disk
+  等镜像构建目录、根构建文件 `justfile`/`Earthfile` 均触发，`.github/actions`
+  与包内嵌套的 `scripts/`/`tools/` 目录亦纳入构建目录前缀。publish 车道的元数据拉取
   发生在发布时刻，而上下文盖的是本轮钉住的 head，因此查询同时请求 `headRefOid`，
   一旦不一致就写 `fidelityTriggerPaths: null` 并省略 `commits`。
 - **`scripts/verify-pr-fidelity-probe.mjs`**：

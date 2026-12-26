@@ -10828,22 +10828,189 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
         'The audit found no P1 in the legacy path, but this new P1 leaks an fd.',
       ),
     ).toBe(true);
-    // Raw HTML <code>/<pre> is code context, not prose.
+    // Joint zero prefixes discharge every joined label.
+    for (const zero of [
+      'no P0 or P1 issues remain',
+      '0 P0 and P1 issues remain',
+      'no open P0 or P1 blockers',
+      'No P0/P1 issues remain',
+      '无 P0 或 P1 问题',
+    ]) {
+      expect(hasBlockingSeverityTag(zero), zero).toBe(false);
+    }
+    // Chinese zero values need a boundary; word-initial characters stay blocking.
+    for (const blocking of [
+      'Found P1: 无法启动',
+      'Found P1: 零日漏洞',
+      'Found P1: 无限制泄漏',
+      'Found P1: 暂无修复',
+      'Found 10 P1 issues',
+      'Found 20 P0 blockers',
+      '发现 10 个 P1 问题',
+      '共 10 条 P1',
+      '共１０ P1 问题',
+      'Found P1: 0/10 tests passed',
+      'Found P1: 0 of 10 fixed',
+      'Found P1: 0.5% failure rate',
+    ]) {
+      expect(hasBlockingSeverityTag(blocking), blocking).toBe(true);
+    }
+    for (const zero of [
+      'Found P1: 无。',
+      'Found P1: 暂无',
+      'Found P1: 0.',
+      'Found P1: 0 issues',
+      'Found P1: 0 open blockers',
+      'Found P1: 0 remaining findings',
+      'Found P1: 0 known issues',
+      'Found P1: 0 (none)',
+      'Found P1: zero issues',
+      'Found P1: 无问题。',
+      'P1: 无问题',
+      'Found P1: 暂无问题',
+      'Found P1: 无 issues',
+      'P1: 零个问题',
+      'Found P1：0 个问题，',
+      'Found P1：0 个问题）',
+      'Found P1: 0 个问题,',
+      'Found P0、P1：0 个问题。',
+      'Found P0 或 P1：0 个问题。',
+      '0 P0 或 P1 问题',
+      'P0: 0 open issues',
+      'P0: 0 remaining findings',
+      'P0: 0 unresolved issues',
+      '## P1: 0 open blockers',
+      '- P1: 0 open blockers',
+      'Known P1: 0, 正常。',
+      'Found P1: 0 issues, unable to reproduce.',
+      'Found P1: 0 issues, cannot reproduce.',
+      'Found P1: 0 issues, does not reproduce.',
+      'Found P1: 0 issues, 无法复现。',
+      'Found P1: 0 issues, 未复现。',
+      'Found P1: 0 issues, regression test added.',
+      'Found P1: 0 issues, no crashes or leaks.',
+      'Found P1: 0 issues, 无泄漏。',
+      'Fixed the P1 in abc1234，无法复现。',
+      'Fixed the P1 in abc1234, reproduced before the fix.',
+      '<script>x</script\u00A0>LEAK',
+      '<style>x</style\u2003>LEAK',
+      '已修复 P1，无法复现。',
+      '已修复 P1（abc1234），无法复现。',
+      'Fixed P1 in abc1234. Still no crashes.',
+      'Fixed P1 in abc1234, zero issues remain.',
+      'Fixed P1 in abc1234, no remaining issues.',
+      'Fixed P1 in abc1234, regression-test suite passes.',
+      'Fixed P1 in abc1234. Still passes all tests.',
+      'Fixed P1 in abc1234. All tests still pass.',
+      'Fixed P1 in abc1234. Remaining work is docs.',
+      '已修复 P1，没有崩溃。',
+      'Fixed P1 in abc1234. Zero crashes remain.',
+      'Fixed P1 in abc1234. No crashes remain.',
+      'Fixed P1 in abc1234. None remaining.',
+      'Fixed the P1 in abc1234. No P1 remaining after the fix.',
+    ]) {
+      expect(hasBlockingSeverityTag(zero), zero).toBe(false);
+    }
+    for (const hidden of [
+      'foo <script>P0</script> bar',
+      'foo <style>P1</style> bar',
+      '<textarea>P0: leak</textarea>',
+      'Note: <details><script>var s = " ";</script>P1: crash</details>',
+      '<script>\nP1 hidden\n</script x=">P1: leak">',
+    ]) {
+      expect(hasBlockingSeverityTag(hidden), hidden).toBe(false);
+    }
+    // Empty inline tags are stripped by GitHub and must not split a label.
+    for (const label of [
+      'P<select></select>1: assertion fails',
+      'P<object></object>1: assertion fails',
+      '[P<select></select>1] assertion fails',
+      '<div><select>P</select>0: leak</div>',
+      '<div><select>P</select>1: leak</div>',
+      'P<!--\n-->1: leak',
+      'P</div>1: leak',
+      'P</li>1: leak',
+      'P<script></script>1: leak',
+      'P<style></style>1: leak',
+      'P<script>x</script>1: leak',
+      'P<style>x</style>1: leak',
+      '- P<script>x</script>1: leak',
+      '# P<script>x</script>1: leak',
+      '<div>P<script>x</script>1: leak</div>',
+      'Found 1.0 P1',
+      'In 2.0 P1 leaks fd',
+      'Version 2.0 P1 remains',
+      'Found P0: zero issues, but the crash reproduces.',
+      'Found P0: 0 (none), the crash reproduces.',
+      'Found P0: 0 open issues, but 2 crashes.',
+      'See P0: 零个问题, 但崩溃仍存在。',
+      'P0: 0issues',
+      'Found P0: 0issues',
+      'Note: <details open> ok <script>var s = "<details>";</script>P1: crash</details>',
+      'foo <script><pre></script> P1: leak',
+      'foo <script><code></script> P1: leak',
+      '<script></script x="a>b"> P1: leak',
+      'Known P1: 0 issues, reproducing on main.',
+      '已知 P1：0个问题，可复现。',
+      'Fixed the P1 in abc1234, can be reproduced.',
+      '<div>İ<script>x</script>P1: leak</div>',
+      '<script>\u0130</script>\n\nP1: leak',
+      "<div><script>x</script a=b'c>P1: leak</div>",
+      '<div><script>x</script a=b">P1: leak</div>',
+      'Found P0: 0 issues; still reproduces.',
+      'Found P0: 0 issues. Still reproduces on head.',
+      'Found P0: 0个问题；仍可复现。',
+      'Fixed the P1 in abc1234; still reproduces.',
+      'Fixed P1 in abc1234. It still crashes on Windows.',
+      'Fixed P1 in abc1234. There is still a crash.',
+      'Fixed P1 in abc1234. The crash still reproduces on head.',
+      'Found P0: 0 issues. It still reproduces on head.',
+      '发现 P0：0 个问题。该问题仍可复现。',
+      '<script>x</script>P1: leak',
+      '已修复 P1，另一个 P1 出现在 bar.ts。',
+      '已修复 P1、另一个 P1 出现在 bar.ts。',
+      'Fixed P1 in abc1234. The issue persists.',
+      'Fixed P1 in abc1234. It does not pass.',
+      'Fixed P1 in abc1234. The failure persists.',
+      'No P1 issues, but crash reproduces.',
+    ]) {
+      expect(hasBlockingSeverityTag(label), label).toBe(true);
+    }
+    // Raw HTML <code>/<pre> is code context, not prose, except in a fold's
+    // visible direct <summary> label.
     expect(hasBlockingSeverityTag('<pre>\n[P1] ERROR pasted log\n</pre>')).toBe(
       false,
     );
     expect(hasBlockingSeverityTag('<code>[P1] ERROR inline</code>')).toBe(
       false,
     );
-    // </object> and </select> close folds opened inside them.
     expect(
       hasBlockingSeverityTag(
-        '<object><details> s hidden </object>P1: visible after object',
+        '<details><summary><code>P1: leak</code></summary>\nbody\n</details>',
       ),
     ).toBe(true);
     expect(
       hasBlockingSeverityTag(
-        '<select><details> s hidden </select>P1: visible after select',
+        '<details open><summary><pre>[P1] leak</pre></summary></details>',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<details><summary>s</summary><code>[P1] hidden</code></details>',
+      ),
+    ).toBe(false);
+    // </object>, </applet>, and </marquee> close folds opened inside them.
+    for (const tag of ['object', 'applet', 'marquee']) {
+      expect(
+        hasBlockingSeverityTag(
+          `<${tag}><details> s hidden</${tag}>P1: visible after ${tag}`,
+        ),
+        tag,
+      ).toBe(true);
+    }
+    expect(
+      hasBlockingSeverityTag(
+        '<select><details> s hidden</select> P1: visible after select',
       ),
     ).toBe(true);
     // Table-cell inline blocks inherit their row line, not line 0.
@@ -11242,6 +11409,15 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
         status: 'no-defect-claimed',
         resolvedBy: 'deadbeef',
         verifiedHead: HEAD,
+        reason: 'addressed on head',
+      }).errors,
+    ).toEqual([]);
+    expect(
+      runWith({
+        url,
+        status: 'no-defect-claimed',
+        resolvedBy: '1234567',
+        verifiedHead: HEAD.slice(0, 7),
         reason: 'addressed on head',
       }).errors,
     ).toEqual([]);

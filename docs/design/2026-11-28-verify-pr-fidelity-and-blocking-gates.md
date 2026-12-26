@@ -159,9 +159,11 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   camelCase identifier, so an unrelated `imagePrepare.ts` hook stays
   untriggered; bare `tar`/`tarball` tokens no longer flag ordinary utilities.
   The vocabulary is consulted regardless of file extension (fail-closed for
-  build languages like `.java`/`.nix`), image directories (`image*`/`rootfs`/
-  `vm`/docker/container/disk) trigger, root build files `justfile`/`Earthfile`
-  are named triggers, and `.github/actions` joins the build-directory prefixes.
+  build languages like `.java`/`.nix`), image derivation directories
+  (`image`/`images`/`imagebuild`/`image-tools`/`rootfs`/`vm`/docker/container/
+  disk) trigger, root build files `justfile`/`Earthfile` are named triggers,
+  and `.github/actions` plus nested package `scripts/`/`tools/` directories
+  join the build-directory prefixes.
   On the publish lane the metadata fetch runs at
   publish time while the context stamps the round's pinned head, so the query
   also requests `headRefOid` and writes `fidelityTriggerPaths: null` (with

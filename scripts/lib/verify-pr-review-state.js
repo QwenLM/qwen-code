@@ -305,6 +305,8 @@ const FIDELITY_IMAGE_DIRS = new Set([
   'initrd',
   'initramfs',
 ]);
+const FIDELITY_IMAGE_DIR_RE =
+  /^image(?:s|build(?:er)?|tools?|rootfs|disk|vm|prepare|publish|create|derive|repack|pack|expand|resize)?$/i;
 
 function isFidelityTriggerPath(p) {
   if (FIDELITY_TRIGGER_FILENAME_RE.test(p)) return true;
@@ -315,7 +317,7 @@ function isFidelityTriggerPath(p) {
   const inBuildDir =
     /^(?:scripts|tools|\.github\/scripts|\.github\/workflows|\.github\/actions|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
       p,
-    );
+    ) || /\/(?:scripts|tools)\//i.test(p);
   const segments = p.split('/');
   const strongVerbSegments = [];
   const weakVerbSegments = [];
@@ -324,9 +326,10 @@ function isFidelityTriggerPath(p) {
     const segment = segments[idx];
     const isDir = idx < segments.length - 1;
     if (FIDELITY_TRIGGER_COMPOUND_RE.test(segment)) return true;
+    const dirKey = segment.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (
       isDir &&
-      FIDELITY_IMAGE_DIRS.has(segment.toLowerCase().replace(/[^a-z0-9]/g, ''))
+      (FIDELITY_IMAGE_DIR_RE.test(dirKey) || FIDELITY_IMAGE_DIRS.has(dirKey))
     ) {
       return true;
     }
@@ -342,7 +345,7 @@ function isFidelityTriggerPath(p) {
       if (FIDELITY_IMAGE_WEAK_VERBS.has(token)) segWeak = true;
       if (FIDELITY_IMAGE_NOUNS.has(token)) segNoun = true;
     }
-    if (inBuildDir && segStrong && segNoun) return true;
+    if (segStrong && segNoun) return true;
     // Hyphen/underscore workflow and build names (`publish-image.yml`) carry
     // an image implication; a camelCase identifier (`imagePrepare.ts`) does
     // not, so weak verbs never pair inside one camelCase token.
@@ -352,10 +355,11 @@ function isFidelityTriggerPath(p) {
     if (segNoun) nounSegments.push(idx);
   }
   // Cross-segment verb + noun within build directories (e.g.
-  // `scripts/image-tools/expand.mjs`, `docker/build.sh`,
-  // `scripts/sandbox/build.go`, `sandbox/image/prepare.sh`). A weak verb must
-  // sit in a different segment from the noun, so `scripts/imagePrepare.ts`
-  // does not trigger while `sandbox/image/prepare.sh` does.
+  // `scripts/rootfs/build.go`, `docker/build.sh`); same-segment strong
+  // verb + noun already triggered above for package builders such as
+  // `packages/.../buildImage.ts`. A weak verb must sit in a different segment
+  // from the noun, so `scripts/imagePrepare.ts` does not trigger while
+  // `sandbox/image/prepare.sh` does.
   if (inBuildDir) {
     if (strongVerbSegments.length > 0 && nounSegments.length > 0) return true;
     if (weakVerbSegments.some((v) => nounSegments.some((n) => n !== v))) {
