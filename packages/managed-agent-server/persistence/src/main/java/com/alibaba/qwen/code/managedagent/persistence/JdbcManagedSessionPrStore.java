@@ -40,6 +40,7 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
             "commentsObservedAt",
             "latestComment",
             "verification",
+            "reviewDecision",
             "approvedBy",
             "approvedByTotal",
             "changesRequestedBy",
@@ -443,10 +444,6 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                     && existing.has(field) && !existing.get(field).isNull()) {
                 merged.set(field, existing.get(field).deepCopy());
             }
-        }
-        if ((!merged.has("reviewDecision") || merged.get("reviewDecision").isNull())
-                && existing.has("reviewDecision") && !existing.get("reviewDecision").isNull()) {
-            merged.set("reviewDecision", existing.get("reviewDecision").deepCopy());
         }
         return merged;
     }

@@ -41,6 +41,7 @@ vi.mock(
 import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import { executeSshBootstrap } from './managed-runtime-bootstrap.js';
 import { pinHostMachineId } from './managed-runtime-bootstrap.test-helper.js';
+import { isValidSessionPrUnresolvedReviewThreadAuthors } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
 async function writeGitRepo(
   dir: string,
@@ -155,6 +156,14 @@ describe('managed-workspace-github follow-up fixes', () => {
         ],
       ]),
     );
+    const authors = [
+      { author: 'u1', count: 4 },
+      { author: 'u2', count: 3 },
+      { author: 'u3', count: 2 },
+      { author: 'u4', count: 2 },
+      { author: 'u5', count: 1 },
+      { author: 'u6', count: 1 },
+    ];
     mocks.fetchGitHubPullRequestCommentActivitiesBatch.mockResolvedValue(
       new Map([
         [
@@ -166,7 +175,7 @@ describe('managed-workspace-github follow-up fixes', () => {
             changesRequestedBy: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'],
             unresolvedReviewThreads: 8,
             unresolvedReviewThreadsTruncated: true,
-            unresolvedReviewThreadAuthors: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'],
+            unresolvedReviewThreadAuthors: authors,
           },
         ],
       ]),
@@ -194,9 +203,81 @@ describe('managed-workspace-github follow-up fixes', () => {
       changesRequestedByTotal: 7,
       unresolvedReviewThreads: 8,
       unresolvedReviewThreadsTruncated: true,
-      unresolvedReviewThreadAuthors: ['u1', 'u2', 'u3', 'u4', 'u5'],
       unresolvedReviewThreadAuthorsTotal: 6,
     });
+    expect(activity['unresolvedReviewThreadAuthors']).toEqual(
+      authors.slice(0, 5),
+    );
+    expect(
+      isValidSessionPrUnresolvedReviewThreadAuthors(
+        activity['unresolvedReviewThreadAuthors'],
+      ),
+    ).toBe(true);
+  });
+
+  it('omits unresolved review thread fields when the comment query reports zero unresolved threads', async () => {
+    const url = 'https://github.com/org/repo/pull/92';
+    mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
+      new Map([
+        [
+          url,
+          {
+            kind: 'ok',
+            view: {
+              url,
+              title: 'PR 92',
+              state: 'open',
+              headRefName: 'feat/92',
+              baseRefName: 'main',
+              headSha: 'abc1234',
+              isDraft: false,
+              mergeable: 'mergeable',
+              mergeStateStatus: 'clean',
+              checks: 'passing',
+              failingChecks: [],
+              reviewDecision: 'approved',
+            },
+          },
+        ],
+      ]),
+    );
+    mocks.fetchGitHubPullRequestCommentActivitiesBatch.mockResolvedValue(
+      new Map([
+        [
+          url,
+          {
+            kind: 'ok',
+            reviewDecision: 'approved',
+            unresolvedReviewThreads: 0,
+            unresolvedReviewThreadsTruncated: true,
+            unresolvedReviewThreadAuthors: [{ author: 'z', count: 1 }],
+          },
+        ],
+      ]),
+    );
+
+    const result = await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'refresh',
+        urls: [url],
+        auth: { mode: 'token', token: 'ghp_tok' },
+      },
+      rootIdentity,
+    );
+
+    expect(result['kind']).toBe('ok');
+    const entries = result['results'] as Array<Record<string, unknown>>;
+    const activity = entries[0]?.['activity'] as Record<string, unknown>;
+    expect(activity).toMatchObject({
+      reviewDecision: 'approved',
+      unresolvedReviewThreadsTruncated: true,
+    });
+    expect(activity).not.toHaveProperty('unresolvedReviewThreads');
+    expect(activity).not.toHaveProperty('unresolvedReviewThreadAuthors');
+    expect(activity).not.toHaveProperty('unresolvedReviewThreadAuthorsTotal');
   });
 
   it('rejects simultaneous files and github payloads in executeSshBootstrap', async () => {

@@ -686,8 +686,7 @@ class ManagedGitHubPrServiceTest {
     }
 
     @Test
-    void storeEnforces64KiBInlineLimitIntegrityChecksBatchReadAndRefreshActivityMerge() throws Exception {
-        // Oversized payload fails with HTTP 400 invalid_request (not 500 IllegalStateException).
+    void storeRejectsPayloadAbove64KiBWithHttp400() throws Exception {
         var hugeActivity = json.createObjectNode().put("blob", "x".repeat(70_000));
         WebShellSessionPr oversized = new WebShellSessionPr(
                 1, "https://github.com/org/repo/pull/1", "2026-12-20T00:00:00Z",
@@ -699,13 +698,16 @@ class ManagedGitHubPrServiceTest {
                     assertThat(ex.getStatus()).isEqualTo(400);
                     assertThat(ex.getCode()).isEqualTo("invalid_request");
                 });
+    }
 
-        // Refresh without commentsObservedAt preserves stored comment-derived activity;
-        // a later refresh with commentsObservedAt replaces it.
+    @Test
+    void storePreservesCommentActivityOnDegradedRefreshAndReplacesOnFreshComments() throws Exception {
         var initialActivity = json.readTree("""
                 {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
-                 "checks":"passing","approvedBy":["alice"],"changesRequestedBy":["bob"],
-                 "unresolvedReviewThreads":2,"unresolvedReviewThreadAuthors":["bob"],
+                 "checks":"passing","reviewDecision":"changes_requested",
+                 "approvedBy":["alice"],"changesRequestedBy":["bob"],
+                 "unresolvedReviewThreads":2,
+                 "unresolvedReviewThreadAuthors":[{"author":"bob","count":2}],
                  "latestComment":{"author":"bob","at":"2026-12-20T00:59:00Z"}}""");
         String prUrl = "https://github.com/org/repo/pull/50";
         WebShellSessionPr initial = new WebShellSessionPr(
@@ -724,9 +726,12 @@ class ManagedGitHubPrServiceTest {
         var mergedActivity = afterDegraded.getFirst().activity();
         assertThat(mergedActivity.path("checks").asText()).isEqualTo("failing");
         assertThat(mergedActivity.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T01:00:00Z");
+        assertThat(mergedActivity.path("reviewDecision").asText()).isEqualTo("changes_requested");
         assertThat(mergedActivity.path("approvedBy").get(0).asText()).isEqualTo("alice");
         assertThat(mergedActivity.path("changesRequestedBy").get(0).asText()).isEqualTo("bob");
         assertThat(mergedActivity.path("unresolvedReviewThreads").asInt()).isEqualTo(2);
+        assertThat(mergedActivity.path("unresolvedReviewThreadAuthors").get(0).path("author").asText())
+                .isEqualTo("bob");
 
         var freshCommentsActivity = json.readTree("""
                 {"observedAt":"2026-12-20T03:00:00Z","commentsObservedAt":"2026-12-20T03:00:00Z",
@@ -738,8 +743,16 @@ class ManagedGitHubPrServiceTest {
                         false, "clean", "manual", "author", freshCommentsActivity)));
         assertThat(afterFresh.getFirst().activity().has("unresolvedReviewThreads")).isFalse();
         assertThat(afterFresh.getFirst().activity().path("changesRequestedBy")).isEmpty();
+    }
 
-        // Tampered digest fails closed instead of returning an empty list.
+    @Test
+    void storeFailsClosedWhenStoredDigestIsTampered() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/51";
+        var activity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","checks":"passing"}""");
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(new WebShellSessionPr(
+                51, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/51", "main", false, "clean", "manual", "author", activity)));
         jdbc.update(
                 "UPDATE ma_resource SET sha256 = 'deadbeef' WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
