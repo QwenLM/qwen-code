@@ -90,7 +90,7 @@ describe('OssBackupStorage', () => {
       values.map((bytes) => store.putIfAbsent(object, bytes)),
     );
     expect(results.filter(Boolean)).toHaveLength(1);
-    expect(await store.get(object)).toEqual(values[results.indexOf(true)]);
+    expect(await store.get(object, 10)).toEqual(values[results.indexOf(true)]);
   });
 
   it.each(['Enabled', 'Suspended', 'Unknown'])(
@@ -138,8 +138,8 @@ describe('OssBackupStorage', () => {
       .mockResolvedValueOnce(error(404, 'NoSuchKey'))
       .mockResolvedValueOnce(new Response());
     const store = new OssBackupStorage(options, transport);
-    expect(await store.get(manifest)).toBeUndefined();
-    expect(await store.get(manifest)).toEqual(new Uint8Array());
+    expect(await store.get(manifest, 1024)).toBeUndefined();
+    expect(await store.get(manifest, 1024)).toEqual(new Uint8Array());
     for (const response of [
       error(404, 'NoSuchBucket'),
       error(403, 'NoSuchKey'),
@@ -148,7 +148,7 @@ describe('OssBackupStorage', () => {
       new Response('invalid', { status: 404 }),
     ]) {
       transport.mockResolvedValueOnce(response);
-      await expect(store.get(manifest)).rejects.toThrow();
+      await expect(store.get(manifest, 1024)).rejects.toThrow();
     }
     for (const response of [
       error(409, 'OperationAborted'),
@@ -163,7 +163,72 @@ describe('OssBackupStorage', () => {
       ).rejects.toThrow();
     }
     transport.mockRejectedValueOnce(new Error('offline'));
-    await expect(store.get(manifest)).rejects.toThrow('offline');
+    await expect(store.get(manifest, 1024)).rejects.toThrow('offline');
+  });
+
+  it('reads at most maxBytes and rejects invalid limits before transport', async () => {
+    const transport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(Buffer.from('abcdef')))
+      .mockResolvedValueOnce(new Response(Buffer.from('abcdef')))
+      .mockResolvedValueOnce(new Response(Buffer.from('abcdef')));
+    const store = new OssBackupStorage(options, transport);
+    expect(await store.get(object, 3)).toEqual(Uint8Array.of(97, 98, 99));
+    expect(Buffer.from((await store.get(object, 100))!)).toEqual(
+      Buffer.from('abcdef'),
+    );
+    expect(await store.get(object, 0)).toEqual(new Uint8Array(0));
+    for (const invalid of [-1, 1.5, NaN, Infinity]) {
+      await expect(store.get(object, invalid)).rejects.toThrow(
+        'Invalid maxBytes',
+      );
+    }
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('supports a VPC internal or custom HTTPS endpoint with the signing region', async () => {
+    for (const base of [
+      'https://fake-bucket.oss-cn-hangzhou-internal.aliyuncs.com',
+      'https://backup.example.com',
+    ]) {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-01-02T03:04:05Z'));
+      const transport = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(unversioned())
+        .mockResolvedValueOnce(new Response());
+      const store = new OssBackupStorage(
+        { ...options, endpoint: `${base}/` },
+        transport,
+      );
+      expect(
+        await store.putIfAbsent('repository.json', Buffer.from('abc')),
+      ).toBe(true);
+      expect(transport.mock.calls.map(([url]) => url)).toEqual([
+        `${base}/?versioning`,
+        `${base}/${root}repository.json`,
+      ]);
+      const auth = new Headers(transport.mock.calls[1][1]?.headers).get(
+        'authorization',
+      );
+      expect(auth).toBe(
+        'OSS4-HMAC-SHA256 Credential=fake-id/20260102/cn-hangzhou/oss/aliyun_v4_request,Signature=cddffed160049f42686a6934492831049e5fb8ea5f1d57d389fedb9a9f505e0a',
+      );
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces PublicEndpointForbidden with endpoint guidance', async () => {
+    const transport = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => error(400, 'PublicEndpointForbidden'));
+    const store = new OssBackupStorage(options, transport);
+    await expect(store.get(object, 100)).rejects.toThrow(
+      /PublicEndpointForbidden.*endpoint/,
+    );
+    await expect(store.putIfAbsent(manifest, new Uint8Array())).rejects.toThrow(
+      /PublicEndpointForbidden/,
+    );
   });
 
   it('keeps opaque ListObjectsV2 cursors and returns only relative keys', async () => {
@@ -205,9 +270,29 @@ describe('OssBackupStorage', () => {
     `<IsTruncated>false</IsTruncated><Contents><Key>${'z'.repeat(root.length)}${manifest}</Key></Contents>`,
     `<IsTruncated>false</IsTruncated><Contents><Key>${root}snapshots/${'c'.repeat(31)}.enc</Key></Contents>`,
     `<IsTruncated>false</IsTruncated><Contents><Key>${root}${manifest}.bak</Key></Contents>`,
+    '<IsTruncated>true<x/>false</IsTruncated>',
+    '<IsTruncated>true</IsTruncated><NextContinuationToken>a<x/>b</NextContinuationToken>',
+    `<IsTruncated>false</IsTruncated><Contents><Key>${root}${manifest}<x/>tail</Key></Contents>`,
   ])('rejects invalid pages: %s', async (xml) => {
     const store = new OssBackupStorage(options, async () => page(xml));
     await expect(store.list('snapshots/', 'same')).rejects.toThrow();
+  });
+
+  it('rejects nested elements inside error codes instead of treating them as missing keys', async () => {
+    for (const code of [
+      'NoSuchBucket<x/>NoSuchKey',
+      'NoSuchKey<x/>ignored',
+      'FileAlreadyExists<x/>NoSuchKey',
+    ]) {
+      const transport = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(`<Error><Code>${code}</Code></Error>`, { status: 404 }),
+        );
+      const store = new OssBackupStorage(options, transport);
+      await expect(store.get(manifest, 10)).rejects.toThrow();
+      expect(transport).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('rejects excessively nested XML', async () => {
@@ -224,6 +309,12 @@ describe('OssBackupStorage', () => {
       { repositoryId: 'A'.repeat(32) },
       { prefix: '../a' },
       { prefix: 'a/%2f' },
+      { endpoint: 'http://fake-bucket.oss-cn-hangzhou.aliyuncs.com' },
+      { endpoint: 'https://user:pass@fake-bucket.example.com' },
+      { endpoint: 'https://fake-bucket.example.com/path' },
+      { endpoint: 'https://fake-bucket.example.com/?q=1' },
+      { endpoint: 'https://fake-bucket.example.com/#frag' },
+      { endpoint: 'not a url' },
       { credentials: { ...options.credentials, securityToken: '' } },
     ]) {
       expect(
@@ -239,7 +330,7 @@ describe('OssBackupStorage', () => {
       'snapshots/',
       'repository.json?x',
     ]) {
-      await expect(store.get(key)).rejects.toThrow();
+      await expect(store.get(key, 1024)).rejects.toThrow();
       await expect(store.putIfAbsent(key, new Uint8Array())).rejects.toThrow();
     }
     await expect(store.list('objects/')).rejects.toThrow();

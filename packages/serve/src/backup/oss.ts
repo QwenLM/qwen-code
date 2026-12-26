@@ -5,12 +5,14 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import { SaxesParser } from 'saxes';
+import type { BackupStorage } from './storage.js';
 
 interface OssOptions {
   bucket: string;
   region: string;
   prefix: string;
   repositoryId: string;
+  endpoint?: string;
   credentials: {
     accessKeyId: string;
     accessKeySecret: string;
@@ -36,10 +38,14 @@ function parseXml(xml: string, root: string) {
       throw new Error('Versioned or unknown OSS buckets are unsupported');
     }
     if (
-      root === 'ListBucketResult' &&
-      (path[1] === 'KeyCount' || (path[1] === 'Contents' && path[2] === 'Key'))
+      (root === 'ListBucketResult' &&
+        (path[1] === 'KeyCount' ||
+          path[1] === 'IsTruncated' ||
+          path[1] === 'NextContinuationToken' ||
+          (path[1] === 'Contents' && path[2] === 'Key'))) ||
+      (root === 'Error' && path.length > 1)
     ) {
-      throw new Error('Invalid OSS list field');
+      throw new Error('Invalid OSS XML field');
     }
     if (path.length >= 32) throw new Error('Invalid OSS XML');
     path.push(name);
@@ -87,7 +93,7 @@ function hmac(key: string | Buffer, value: string) {
  * scoped STS permissions (including GetBucketVersioning, never DeleteObject).
  * Enabled and suspended versioning can disable x-oss-forbid-overwrite.
  */
-export class OssBackupStorage {
+export class OssBackupStorage implements BackupStorage {
   private readonly root: string;
   private readonly origin: string;
   readonly #credentials: OssOptions['credentials'];
@@ -115,10 +121,31 @@ export class OssBackupStorage {
     ) {
       throw new Error('OSS STS credentials required');
     }
+    let origin = `https://${bucket}.oss-${region}.aliyuncs.com`;
+    if (options.endpoint !== undefined) {
+      let endpoint: URL;
+      try {
+        endpoint = new URL(options.endpoint);
+      } catch {
+        throw new Error('Invalid OSS endpoint');
+      }
+      if (
+        endpoint.protocol !== 'https:' ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.origin === 'null' ||
+        (endpoint.pathname !== '/' && endpoint.pathname !== '') ||
+        endpoint.search ||
+        endpoint.hash
+      ) {
+        throw new Error('Invalid OSS endpoint');
+      }
+      origin = endpoint.origin;
+    }
     this.#credentials = { ...credentials };
     this.region = region;
     this.bucket = bucket;
-    this.origin = `https://${bucket}.oss-${region}.aliyuncs.com`;
+    this.origin = origin;
     this.root = `${prefix ? `${prefix}/` : ''}qwen-code/${repositoryId}/`;
     this.transport = transport;
   }
@@ -172,14 +199,30 @@ export class OssBackupStorage {
       },
     );
     if (response.status === 200) return response;
-    if (key && response.status === (data ? 409 : 404)) {
-      const error = parseXml(await response.text(), 'Error');
-      if (error.one('Code') === (data ? 'FileAlreadyExists' : 'NoSuchKey')) {
-        return undefined;
+    if (response.status >= 400 && response.status < 500) {
+      const body = await response.text();
+      let code: string | undefined;
+      try {
+        code = parseXml(body, 'Error').one('Code');
+      } catch {
+        code = undefined;
       }
-    } else {
-      await response.body?.cancel();
+      if (key && response.status === (data ? 409 : 404)) {
+        if (code === (data ? 'FileAlreadyExists' : 'NoSuchKey')) {
+          return undefined;
+        }
+      }
+      if (code === 'PublicEndpointForbidden') {
+        throw new Error(
+          'OSS public endpoint is blocked for this account or bucket (PublicEndpointForbidden); configure endpoint with a VPC internal or custom HTTPS origin',
+        );
+      }
+      if (code && /^[A-Za-z0-9]{1,64}$/.test(code)) {
+        throw new Error(`OSS ${method} failed: ${response.status} (${code})`);
+      }
+      throw new Error(`OSS ${method} failed: ${response.status}`);
     }
+    await response.body?.cancel();
     throw new Error(`OSS ${method} failed: ${response.status}`);
   }
 
@@ -196,9 +239,40 @@ export class OssBackupStorage {
     return true;
   }
 
-  async get(key: string): Promise<Uint8Array | undefined> {
+  async get(key: string, maxBytes: number): Promise<Uint8Array | undefined> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+      throw new Error('Invalid maxBytes');
+    }
     const response = await this.request(this.keyPath(key), '');
-    return response && new Uint8Array(await response.arrayBuffer());
+    if (response === undefined) return undefined;
+    if (!response.body || maxBytes === 0) {
+      await response.body?.cancel();
+      return new Uint8Array(0);
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (size < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const part =
+          value.byteLength > maxBytes - size
+            ? value.subarray(0, maxBytes - size)
+            : value;
+        chunks.push(part);
+        size += part.byteLength;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    const data = new Uint8Array(size);
+    let offset = 0;
+    for (const part of chunks) {
+      data.set(part, offset);
+      offset += part.byteLength;
+    }
+    return data;
   }
 
   async list(
