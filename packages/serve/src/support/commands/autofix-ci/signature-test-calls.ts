@@ -469,7 +469,8 @@ function isMethodHeadWithParenParams(before: string): boolean {
   for (
     let close = before.lastIndexOf(')');
     close >= 0;
-    close = before.lastIndexOf(')', close - 1)
+    // lastIndexOf clamps a negative position to 0, so close === 0 would repeat.
+    close = close === 0 ? -1 : before.lastIndexOf(')', close - 1)
   ) {
     const tail = returnTypeTail(before.slice(close + 1));
     if (tail === null || !/^\s*(?::[^{};]*)?\s*$/.test(tail)) continue;

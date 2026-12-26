@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -185,5 +186,28 @@ describe('autofix-ci publish symlink guard', () => {
     const started = performance.now();
     expect(prepareSourceLines(source, new Set(['foo'])).length).toBe(3);
     expect(performance.now() - started).toBeLessThan(4000);
+  });
+
+  it('scans a class field whose brace window starts with a closing paren', () => {
+    const pad = ' '.repeat(390);
+    const source = `import { test as foo } from 'vitest';\nfunction outer() {\n  class C {\n    x = call(${'A'.repeat(410)})\n    ${pad}y = {\n    };\n  }\n  foo.skip('added');\n}\n`;
+    const started = performance.now();
+    expect(prepareSourceLines(source, new Set(['foo'])).length).toBe(10);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('scans a real repo file with closing-paren brace windows', () => {
+    const source = readFileSync(
+      new URL(
+        '../../packages/serve/src/__tests__/fake-live-host-socket.ts',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const started = performance.now();
+    expect(prepareSourceLines(source, new Set(['foo'])).length).toBeGreaterThan(
+      1,
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
