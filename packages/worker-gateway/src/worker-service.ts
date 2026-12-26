@@ -28,12 +28,14 @@ import {
 import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
 import {
   buildVirtualMountRoot,
+  hasControlChars,
   isValidCanonicalHostPath,
 } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { GatewayStore } from './store.js';
 import type {
   AuthenticatedWorkerNode,
+  DirectoryListResult,
   DirectoryProbeResult,
   PersonalWorkspaceRecord,
   PublicWorkerNode,
@@ -53,6 +55,8 @@ const DEFAULT_PAIRING_RETENTION_MS = 60 * 60_000;
 const DEFAULT_MAX_NODES_PER_ACTOR = 20;
 const DEFAULT_MAX_NODES_PER_TENANT = 500;
 const DEFAULT_CONTROL_TIMEOUT_MS = 30_000;
+const MAX_DIRECTORY_LIST_ENTRIES = 256;
+const MAX_DIRECTORY_ENTRY_NAME_LENGTH = 255;
 
 export interface WorkerServiceOptions {
   readonly store: GatewayStore;
@@ -920,6 +924,163 @@ export class WorkerService {
         ? { canonicalPath: body['canonicalPath'] }
         : {}),
       ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
+    };
+  }
+
+  async listDirectory(
+    tenantId: string,
+    actorId: string,
+    nodeId: string,
+    targetPath: string,
+  ): Promise<DirectoryListResult> {
+    const node = this.requireOwnedNode(tenantId, actorId, nodeId);
+    if (node.status !== 'ACTIVE') {
+      throw new GatewayError(
+        404,
+        'personal_worker_not_found',
+        'Personal worker device was not found.',
+      );
+    }
+    if (
+      !this.isNodeOnline(
+        node,
+        this.#hasActiveStream(node.tenantId, node.nodeId),
+      )
+    ) {
+      throw new GatewayError(
+        503,
+        'personal_worker_offline',
+        'Personal worker device is currently offline.',
+      );
+    }
+    if (
+      node.capabilities.length > 0 &&
+      !node.capabilities.includes('files/list-dir/1')
+    ) {
+      throw new GatewayError(
+        501,
+        'personal_worker_list_directory_unsupported',
+        'Personal worker does not support directory listing.',
+      );
+    }
+    const cleanPath = requireFilesystemPath(targetPath);
+    const reply = await this.#relay.send(tenantId, node.nodeId, {
+      kind: 'LIST_DIR',
+      method: 'POST',
+      path: '/list-directory',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: cleanPath }),
+      timeoutMs: this.#controlTimeoutMs,
+    });
+    if (!isValidWorkerSuccessStatus(reply.status)) {
+      const unsupported =
+        reply.status === 404 || reply.status === 405 || reply.status === 501;
+      throw new GatewayError(
+        clampWorkerErrorStatus(reply.status, 502),
+        unsupported
+          ? 'personal_worker_list_directory_unsupported'
+          : (reply.errorCode ?? 'personal_worker_list_directory_failed'),
+        unsupported
+          ? 'Personal worker does not support directory listing.'
+          : 'Personal worker failed to list directory.',
+      );
+    }
+    const body = parseWorkerJsonObject(reply.body);
+    if (
+      typeof body['exists'] !== 'boolean' ||
+      typeof body['isDirectory'] !== 'boolean' ||
+      typeof body['allowed'] !== 'boolean'
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid directory listing response.',
+      );
+    }
+    const canonicalPath =
+      typeof body['canonicalPath'] === 'string'
+        ? body['canonicalPath'].trim()
+        : '';
+    if (
+      (body['allowed'] || canonicalPath.length > 0) &&
+      !isValidCanonicalHostPath(canonicalPath)
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid canonical directory path.',
+      );
+    }
+    const rawDirectories = body['directories'];
+    if (
+      !Array.isArray(rawDirectories) ||
+      typeof body['truncated'] !== 'boolean'
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid directory listing response.',
+      );
+    }
+    if (rawDirectories.length > MAX_DIRECTORY_LIST_ENTRIES) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned too many directory entries.',
+      );
+    }
+    const directories = rawDirectories.map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new GatewayError(
+          502,
+          'personal_worker_invalid_response',
+          'Personal worker returned an invalid directory entry.',
+        );
+      }
+      const name = (entry as Record<string, unknown>)['name'];
+      const childPath = (entry as Record<string, unknown>)['canonicalPath'];
+      if (
+        typeof name !== 'string' ||
+        name.length === 0 ||
+        name.length > MAX_DIRECTORY_ENTRY_NAME_LENGTH ||
+        name === '.' ||
+        name === '..' ||
+        name.includes('/') ||
+        name.includes('\\') ||
+        hasControlChars(name) ||
+        typeof childPath !== 'string' ||
+        !isValidCanonicalHostPath(childPath)
+      ) {
+        throw new GatewayError(
+          502,
+          'personal_worker_invalid_response',
+          'Personal worker returned an invalid directory entry.',
+        );
+      }
+      return { name, canonicalPath: childPath };
+    });
+    if (body['allowed'] && (!body['exists'] || !body['isDirectory'])) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid directory listing response.',
+      );
+    }
+    if (!body['allowed'] && directories.length > 0) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned directory entries for a denied path.',
+      );
+    }
+    return {
+      exists: body['exists'],
+      isDirectory: body['isDirectory'],
+      allowed: body['allowed'],
+      ...(canonicalPath ? { canonicalPath } : {}),
+      ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
+      directories,
+      truncated: body['truncated'],
     };
   }
 

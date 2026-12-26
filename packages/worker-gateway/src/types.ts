@@ -18,6 +18,7 @@ export type WorkspaceIsolationClass = 'session' | 'workspace';
 
 export type RelayKind =
   | 'PROBE_DIR'
+  | 'LIST_DIR'
   | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'
@@ -158,6 +159,16 @@ export interface DirectoryProbeResult {
   readonly allowed: boolean;
   readonly canonicalPath?: string;
   readonly reason?: string;
+}
+
+export interface DirectoryListEntry {
+  readonly name: string;
+  readonly canonicalPath: string;
+}
+
+export interface DirectoryListResult extends DirectoryProbeResult {
+  readonly directories: readonly DirectoryListEntry[];
+  readonly truncated: boolean;
 }
 
 export interface OperatorAuthConfig {

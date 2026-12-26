@@ -151,6 +151,33 @@ it('projects the client fields for /probe-directory', async () => {
   );
 });
 
+it('projects the client fields for /list-directory', async () => {
+  const listing = { nodeId: 'pwn_1', path: '/project' };
+  const payload = {
+    exists: true,
+    isDirectory: true,
+    allowed: true,
+    canonicalPath: '/project',
+    directories: [{ name: 'repo', canonicalPath: '/project/repo' }],
+    truncated: false,
+  };
+  upstream.mockResolvedValueOnce(Response.json(payload));
+  await request(app)
+    .post(`${base}/list-directory`)
+    .set('Authorization', auth)
+    .send({
+      ...listing,
+      tenantId: 'other',
+      actorId: 'other',
+      token: 'client',
+    })
+    .expect(200, payload);
+  expect(upstream).toHaveBeenCalledWith(
+    `https://gateway.example${base}/list-directory`,
+    expect.objectContaining({ method: 'POST', body: JSON.stringify(listing) }),
+  );
+});
+
 const workspace = {
   tenantId: options.tenantId,
   actorId: options.actorId,

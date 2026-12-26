@@ -94,6 +94,16 @@ export interface DirectoryProbeResult {
   readonly reason?: string;
 }
 
+export interface DirectoryListEntry {
+  readonly name: string;
+  readonly canonicalPath: string;
+}
+
+export interface DirectoryListResult extends DirectoryProbeResult {
+  readonly directories: readonly DirectoryListEntry[];
+  readonly truncated: boolean;
+}
+
 export interface RegisterWorkspaceRequest {
   readonly nodeId: string;
   readonly path: string;
@@ -170,7 +180,11 @@ export interface WorkerGatewayClientOptions {
   readonly baseUrl?: string;
   readonly fetch?: typeof fetch;
   readonly request?: WorkerGatewayRequester;
-  readonly getHeaders?: () => HeadersInit | undefined;
+  readonly credentials?: RequestCredentials;
+  readonly getHeaders?: () =>
+    | HeadersInit
+    | undefined
+    | Promise<HeadersInit | undefined>;
   readonly tenantId?: string;
   readonly actorId?: string;
   readonly managementToken?: string;
@@ -213,6 +227,11 @@ export interface WorkerGatewayClient {
     path: string,
     signal?: AbortSignal,
   ): Promise<DirectoryProbeResult>;
+  listDirectory(
+    nodeId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<DirectoryListResult>;
   createWorkspace(
     request: RegisterWorkspaceRequest,
     signal?: AbortSignal,
@@ -535,7 +554,7 @@ export function createWorkerGatewayClient(
     path: string,
     init: RequestInit = {},
   ): Promise<Response> => {
-    const headers = new Headers(options.getHeaders?.());
+    const headers = new Headers(await options.getHeaders?.());
     if (options.tenantId && !headers.has('X-Qwen-Tenant-Id')) {
       headers.set('X-Qwen-Tenant-Id', options.tenantId);
     }
@@ -558,6 +577,9 @@ export function createWorkerGatewayClient(
       ...init,
       headers,
       cache: 'no-store',
+      ...(options.credentials !== undefined
+        ? { credentials: options.credentials }
+        : {}),
     };
 
     try {
@@ -804,6 +826,48 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+    },
+
+    async listDirectory(nodeId, path, signal) {
+      const result = await requestJson<unknown>(
+        `${API_BASE_PATH}/list-directory`,
+        {
+          method: 'POST',
+          body: { nodeId, path },
+          signal,
+        },
+      );
+      if (!isRecord(result) || !Array.isArray(result['directories'])) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid directory listing.',
+        );
+      }
+      const directories = result['directories']
+        .filter(isRecord)
+        .filter(
+          (item) =>
+            typeof item['name'] === 'string' &&
+            typeof item['canonicalPath'] === 'string',
+        )
+        .map((item) => ({
+          name: item['name'] as string,
+          canonicalPath: item['canonicalPath'] as string,
+        }));
+      return {
+        exists: result['exists'] === true,
+        isDirectory: result['isDirectory'] === true,
+        allowed: result['allowed'] === true,
+        ...(typeof result['canonicalPath'] === 'string'
+          ? { canonicalPath: result['canonicalPath'] }
+          : {}),
+        ...(typeof result['reason'] === 'string'
+          ? { reason: result['reason'] }
+          : {}),
+        directories,
+        truncated: result['truncated'] === true,
+      };
     },
 
     async createWorkspace(request, signal) {

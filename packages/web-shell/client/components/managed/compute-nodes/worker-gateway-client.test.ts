@@ -649,4 +649,105 @@ describe('worker-gateway-client', () => {
       weight: 250,
     });
   });
+
+  it('lists remote child directories and treats 404/501 as unsupported', async () => {
+    const calls: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body?: unknown;
+    }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const headers: Record<string, string> = {};
+        new Headers(init?.headers).forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        calls.push({
+          url,
+          headers,
+          body:
+            typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+        });
+        if (url.endsWith('/v1/personal-workers/list-directory')) {
+          return jsonResponse({
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+            canonicalPath: '/Users/alice/Work',
+            directories: [
+              { name: 'alpha', canonicalPath: '/Users/alice/Work/alpha' },
+              { name: 'bad-entry', canonicalPath: 123 },
+            ],
+            truncated: true,
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      getHeaders: async () => ({ Authorization: 'Bearer daemon-tok' }),
+      fetch: fetchMock,
+    });
+    const listing = await client.listDirectory('pwn_1', '/Users/alice/Work');
+    expect(listing).toEqual({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/Users/alice/Work',
+      directories: [
+        { name: 'alpha', canonicalPath: '/Users/alice/Work/alpha' },
+      ],
+      truncated: true,
+    });
+    expect(calls[0]).toMatchObject({
+      url: 'https://gw.example.com/v1/personal-workers/list-directory',
+      body: { nodeId: 'pwn_1', path: '/Users/alice/Work' },
+    });
+    expect(calls[0]?.headers['authorization']).toBe('Bearer daemon-tok');
+    expect(calls[0]?.headers['x-qwen-management-token']).toBeUndefined();
+
+    const unsupportedClient = createWorkerGatewayClient({
+      fetch: vi.fn(async () => jsonResponse({ error: 'not_found' }, 501)),
+    });
+    await expect(
+      unsupportedClient.listDirectory('pwn_1', '/Users/alice/Work'),
+    ).rejects.toMatchObject({
+      status: 501,
+      isUnsupported: true,
+    });
+
+    const malformedClient = createWorkerGatewayClient({
+      fetch: vi.fn(async () => jsonResponse({ exists: true })),
+    });
+    await expect(
+      malformedClient.listDirectory('pwn_1', '/Users/alice/Work'),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+
+    const credInits: Array<RequestInit | undefined> = [];
+    const syncUndefinedClient = createWorkerGatewayClient({
+      getHeaders: () => undefined,
+      credentials: 'include',
+      fetch: vi.fn(async (_url, init) => {
+        credInits.push(init);
+        return jsonResponse({ nodes: [] });
+      }),
+    });
+    await syncUndefinedClient.listNodes();
+    expect(credInits[0]?.credentials).toBe('include');
+
+    const defaultCredClient = createWorkerGatewayClient({
+      fetch: vi.fn(async (_url, init) => {
+        credInits.push(init);
+        return jsonResponse({ nodes: [] });
+      }),
+    });
+    await defaultCredClient.listNodes();
+    expect(credInits[1]?.credentials).toBeUndefined();
+  });
 });

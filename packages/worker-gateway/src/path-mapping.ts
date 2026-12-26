@@ -57,7 +57,7 @@ export function buildVirtualMountRoot(workspaceId: string): string {
   return virtualRoot;
 }
 
-function hasControlChars(value: string): boolean {
+export function hasControlChars(value: string): boolean {
   for (const ch of value) {
     const codePoint = ch.codePointAt(0) ?? 0;
     if (
