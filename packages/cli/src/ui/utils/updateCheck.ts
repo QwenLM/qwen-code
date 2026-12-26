@@ -23,7 +23,6 @@ import {
   selectLatestAotPreviewRelease,
 } from '@qwen-code/serve/support/utils/aot-preview-release.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { isBunRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { t } from '../../i18n/index.js';
 import { getGlobalNpmRegistryConfig } from '../../utils/npm-registry-config.js';
 import { getNpmNodePath } from '../../utils/npm-runtime.js';
@@ -183,7 +182,7 @@ export async function fetchGlobalNpmUpdateInfo(
   distTag: 'latest' | 'nightly',
   run: typeof execFileAsync = execFileAsync,
 ): Promise<UpdateInfo> {
-  if (isBunRuntime() && getInstallationInfo('', false).isStandalone) {
+  if (getInstallationInfo('', false).isStandalone) {
     const { registry, authorization } = getGlobalNpmRegistryConfig(packageName);
     let url = new URL(
       `-/package/${encodeURIComponent(packageName)}/dist-tags`,
