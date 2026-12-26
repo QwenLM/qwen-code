@@ -897,8 +897,15 @@ pub(crate) async fn confirm_and_install_update(
         }
     }
 
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        return Err(STOP_UNCONFIRMED_START_ERROR.to_string());
+    }
     if !claim_commit(&state.exit_confirmed) {
         return Ok(UpdateInstallOutcome::Cancelled);
+    }
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        state.exit_confirmed.store(false, Ordering::SeqCst);
+        return Err(STOP_UNCONFIRMED_START_ERROR.to_string());
     }
     let had_daemon = runtime_credentials(app).is_some()
         || state.starting.load(Ordering::SeqCst) != 0
@@ -921,16 +928,16 @@ pub(crate) async fn confirm_and_install_update(
     {
         Ok(outcome) => outcome,
         Err(error) => {
-            state.exit_confirmed.store(false, Ordering::SeqCst);
             crate::mark_stop_unconfirmed(app);
+            state.exit_confirmed.store(false, Ordering::SeqCst);
             return Err(format!(
                 "Failed while stopping local daemon for update: {error}; update was cancelled without starting a second daemon."
             ));
         }
     };
     if !stop_outcome.verified() {
-        state.exit_confirmed.store(false, Ordering::SeqCst);
         crate::mark_stop_unconfirmed(app);
+        state.exit_confirmed.store(false, Ordering::SeqCst);
         return Err(format!(
             "Local daemon exit could not be confirmed before installing update {version}; update was cancelled without starting a second daemon."
         ));

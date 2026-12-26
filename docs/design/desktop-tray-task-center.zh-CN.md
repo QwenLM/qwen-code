@@ -81,7 +81,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 将 `install_update` 命令、`check_updates_silently` 静默更新与托盘更新入口统一收口至受 `update_in_progress` 原子锁与共享生命周期动作锁保护的 `confirm_and_install_update`，并与托盘 daemon 启动/重启/停止操作互斥：
 
-1. 若 `stop_unconfirmed` 已置位则直接拒绝更新；否则探测活跃任务，存在活跃任务时弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
+1. 在流程开始、提交前及抢占 `exit_confirmed` 后若发现 `stop_unconfirmed` 已置位都拒绝更新（抢占后检查失败会回滚该标记）；否则探测活跃任务，存在活跃任务时弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
 2. 用户确认后先执行 `update.download(...)` 完成下载与签名校验，期间保持 daemon 正常运行；网络或验签失败不打断工作。下载完成后再次探测活跃任务；若期间出现新任务且此前未获活跃任务确认，则在提交前再次弹出活跃任务警告。
 3. 进入 `update.install(&bytes)` 前原子抢占 `exit_confirmed`（若并发退出已抢占则取消更新），优雅停止 bundled daemon 并要求停止观测为已验证；若为 `Unverified` 或停止任务本身 join 失败，则取消更新且不自动重启 daemon（标记托盘未确认停止错误，并在重启应用前拒绝后续启动与更新），不在可能存活的进程上继续安装。`exit_confirmed` 置位期间，bootstrap/Web Shell 的启动/重启、Conversations 目录变更及托盘 daemon 操作均被拒绝，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。bootstrap/Web Shell 的启动命令与托盘 daemon 控制共享同一生命周期动作锁。
 4. 若 `update.install`（或其阻塞任务）在已验证停止后失败，重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若成功则调用 `app.request_restart()`。
