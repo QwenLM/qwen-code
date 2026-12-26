@@ -52,13 +52,16 @@ export const CACHE_SCHEMA_VERSION = 2;
 export const IGNORED_CACHE_DIRS = ['.qwen-unit-test-cache'];
 
 // Workspaces that compile or load native binaries/addons (node-gyp, C/C++,
-// Rust/UniFFI) whose unit-test pass results must stay strictly pinned to
-// `process.arch`. Pure JS/TS workspaces omit `arch` from their signature so
+// Rust/NAPI-RS/UniFFI) whose unit-test pass results must stay strictly pinned
+// to `process.arch`. Pure JS/TS workspaces omit `arch` from their signature so
 // Linux ARM64 `push: main` runs can warm caches for Linux X64 PR runners.
 export const ARCH_SENSITIVE_WORKSPACES = new Set([
   'packages/audio-capture',
   'packages/cua-driver/typescript',
+  'packages/harness/cli',
+  'packages/harness/core',
   'packages/node-repl',
+  'packages/qwen-live',
 ]);
 
 export function isIgnoredCachePath(relPath) {

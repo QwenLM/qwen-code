@@ -357,6 +357,12 @@ describe('computeWorkspaceTestSignatures', () => {
         deps: [],
         hasTestCi: true,
       },
+      {
+        name: '@test/qwen-live',
+        dir: 'packages/qwen-live',
+        deps: [],
+        hasTestCi: true,
+      },
     ];
     const filesWithNative = [
       ...sampleFiles,
@@ -364,6 +370,8 @@ describe('computeWorkspaceTestSignatures', () => {
       { path: 'packages/audio-capture/src/index.test.ts', blob: 'audio-test' },
       { path: 'packages/node-repl/src/index.ts', blob: 'repl-src' },
       { path: 'packages/node-repl/src/index.test.ts', blob: 'repl-test' },
+      { path: 'packages/qwen-live/src/index.ts', blob: 'live-src' },
+      { path: 'packages/qwen-live/src/index.test.ts', blob: 'live-test' },
     ];
     const base = computeWorkspaceTestSignatures(
       workspacesWithNative,
@@ -417,10 +425,12 @@ describe('computeWorkspaceTestSignatures', () => {
     assert.deepEqual(changedDirs(base, arm64), [
       'packages/audio-capture',
       'packages/node-repl',
+      'packages/qwen-live',
     ]);
     assert.equal(base['packages/core'].archSensitive, false);
     assert.equal(base['packages/audio-capture'].archSensitive, true);
     assert.equal(base['packages/node-repl'].archSensitive, true);
+    assert.equal(base['packages/qwen-live'].archSensitive, true);
     assert.equal(parseNodeMajor('v22.22.3'), 22);
     assert.equal(parseNodeMajor('invalid'), null);
   });
@@ -572,12 +582,19 @@ describe('cache persistence and fail-closed filtering', () => {
         deps: [],
         hasTestCi: true,
       },
+      {
+        name: '@test/qwen-live',
+        dir: 'packages/qwen-live',
+        deps: [],
+        hasTestCi: true,
+      },
     ];
     const files = [
       { path: 'package.json', blob: 'root-pkg' },
       { path: 'packages/core/src/index.ts', blob: 'core-src' },
       { path: 'packages/audio-capture/src/index.ts', blob: 'audio-src' },
       { path: 'packages/node-repl/src/index.ts', blob: 'repl-src' },
+      { path: 'packages/qwen-live/src/index.ts', blob: 'live-src' },
     ];
     const arm64Ctx = {
       platform: 'linux',
@@ -609,8 +626,8 @@ describe('cache persistence and fail-closed filtering', () => {
     // Record on ARM64 (as push: main does).
     recordPassedWorkspaces(cacheFile, allTargets, arm64Sigs, arm64Ctx);
 
-    // Filter on X64 PR runner: pure JS/TS core hits; native audio-capture &
-    // node-repl fail closed and remain pending.
+    // Filter on X64 PR runner: pure JS/TS core hits; native audio-capture,
+    // node-repl, and qwen-live fail closed and remain pending.
     const loadedOnX64 = readTestCache(cacheFile, x64Ctx);
     assert.equal(loadedOnX64.valid, true);
     const filteredOnX64 = filterPassedWorkspaces(
@@ -625,9 +642,10 @@ describe('cache persistence and fail-closed filtering', () => {
     assert.deepEqual(filteredOnX64.pending.map((entry) => entry.dir).sort(), [
       'packages/audio-capture',
       'packages/node-repl',
+      'packages/qwen-live',
     ]);
 
-    // Filter on ARM64 PR runner: all three hit.
+    // Filter on ARM64 PR runner: all four hit.
     const loadedOnArm64 = readTestCache(cacheFile, arm64Ctx);
     assert.equal(loadedOnArm64.valid, true);
     const filteredOnArm64 = filterPassedWorkspaces(
@@ -640,6 +658,7 @@ describe('cache persistence and fail-closed filtering', () => {
       'packages/audio-capture',
       'packages/core',
       'packages/node-repl',
+      'packages/qwen-live',
     ]);
   });
 
