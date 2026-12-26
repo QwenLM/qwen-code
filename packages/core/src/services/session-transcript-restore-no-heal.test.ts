@@ -11,17 +11,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Storage } from '../config/storage.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
+  inspectSessionTranscriptCompaction,
   resetSessionTranscriptAutoCompactForTest,
   setSessionTranscriptMaxIndexBytesForTest,
 } from './session-transcript-compactor.js';
 import {
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
-  SessionTranscriptTooLargeError,
+  SessionTranscriptPageTooLargeError,
 } from './session-transcript-reader.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
-const CAP = 64 * 1024;
+const CAP = 8 * 1024;
 const NONE = { replay: { kind: 'none' } } as const;
 
 describe('restore reads never auto-compact', () => {
@@ -81,7 +82,7 @@ describe('restore reads never auto-compact', () => {
     } as ChatRecord;
   }
 
-  async function writeOversizedTranscript(): Promise<{
+  async function writeOversizedTranscript(paddingSizes: number[]): Promise<{
     reader: SessionTranscriptReader;
     filePath: string;
     before: Buffer;
@@ -97,13 +98,19 @@ describe('restore reads never auto-compact', () => {
       fileStates: {},
       promptCount: 1,
       promptCountAtLastCommit: 0,
-      padding: 'x'.repeat(CAP),
     };
-    const records: ChatRecord[] = [
-      record('u1', null, 'prompt'),
-      snapshotRecord('a1', 'u1', { snapshot }),
-      record('u2', 'a1', 'answer'),
-    ];
+    const records = [record('u1', null, 'prompt')];
+    let parent = 'u1';
+    for (const [i, size] of paddingSizes.entries()) {
+      const uuid = `a${i + 1}`;
+      records.push(
+        snapshotRecord(uuid, parent, {
+          snapshot: { ...snapshot, padding: 'x'.repeat(size) },
+        }),
+      );
+      parent = uuid;
+    }
+    records.push(record('u2', parent, 'recent prompt'));
     const before = Buffer.from(
       `${records.map((item) => JSON.stringify(item)).join('\n')}\n`,
       'utf8',
@@ -128,21 +135,41 @@ describe('restore reads never auto-compact', () => {
     ).rejects.toMatchObject({ code: 'ENOENT' });
   }
 
-  it('readRestoreProjection rejects an over-cap transcript without rewriting it', async () => {
-    const { reader, filePath, before, beforeStat } =
-      await writeOversizedTranscript();
-    await expect(
-      reader.readRestoreProjection(SESSION_ID, NONE),
-    ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
-    await expectUnchanged(filePath, before, beforeStat);
-  });
+  describe.each([
+    'readRestoreProjection',
+    'readLiveRestoreProjection',
+  ] as const)('%s', (restore) => {
+    it('returns recent history without compacting an eligible transcript', async () => {
+      const { reader, filePath, before, beforeStat } =
+        await writeOversizedTranscript([CAP / 2, CAP / 2]);
+      const plan = await inspectSessionTranscriptCompaction(filePath);
+      expect(plan.canCompact).toBe(true);
+      expect(plan.estimatedAfterBytes).toBeLessThan(CAP);
 
-  it('readLiveRestoreProjection rejects an over-cap transcript without rewriting it', async () => {
-    const { reader, filePath, before, beforeStat } =
-      await writeOversizedTranscript();
-    await expect(
-      reader.readLiveRestoreProjection(SESSION_ID, NONE),
-    ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
-    await expectUnchanged(filePath, before, beforeStat);
+      const restored = await reader[restore](SESSION_ID, {
+        replay: { kind: 'recent', limit: 10, hideInheritedHistory: false },
+      });
+      expect(restored?.replay?.records.map((item) => item.uuid)).toEqual([
+        'a2',
+        'u2',
+      ]);
+      expect(restored?.replay?.gaps).toEqual([
+        {
+          childUuid: 'a2',
+          missingParentUuid: 'a1',
+          reason: 'transcript_window',
+        },
+      ]);
+      await expectUnchanged(filePath, before, beforeStat);
+    });
+
+    it('rejects an oversized line without rewriting the transcript', async () => {
+      const { reader, filePath, before, beforeStat } =
+        await writeOversizedTranscript([CAP]);
+      await expect(reader[restore](SESSION_ID, NONE)).rejects.toBeInstanceOf(
+        SessionTranscriptPageTooLargeError,
+      );
+      await expectUnchanged(filePath, before, beforeStat);
+    });
   });
 });
