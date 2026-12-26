@@ -345,6 +345,25 @@ export interface ManagedModelSelection {
   reasoningEffort?: ManagedReasoningEffort;
 }
 
+export type ManagedModelDefault =
+  components['schemas']['WebShellModelPreference'];
+export type ManagedModelPreferencesSnapshot =
+  components['schemas']['WebShellModelPreferences'];
+export type ManagedModelPreferencesListener = (
+  snapshot?: ManagedModelPreferencesSnapshot,
+  workspaceId?: string,
+) => void;
+
+export function isUnsupportedModelPreferencesError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) {
+    return false;
+  }
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  if (status === 405 || status === 501) return true;
+  if (status !== 404) return false;
+  return code === undefined || code === 'not_found' || code === 'http_404';
+}
+
 export interface ManagedSessionModels {
   models: {
     modelId: string;
@@ -910,6 +929,17 @@ export interface ManagedAgentProvider {
       },
       options: ManagedAgentCommandOptions & { requestId: string },
     ): Promise<ManagedApprovalChangeResult>;
+  };
+  readonly modelPreferences?: {
+    subscribe?(listener: ManagedModelPreferencesListener): () => void;
+    query(
+      request: { workspaceId?: string },
+      options: { signal?: AbortSignal },
+    ): Promise<ManagedModelPreferencesSnapshot>;
+    update(
+      request: { workspaceId?: string; selection?: ManagedModelDefault },
+      options: { signal?: AbortSignal },
+    ): Promise<ManagedModelPreferencesSnapshot>;
   };
   readonly modelChange?: {
     queryOptions(

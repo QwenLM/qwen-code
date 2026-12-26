@@ -36,14 +36,7 @@ import { OutputLanguageCombobox } from '../OutputLanguageCombobox';
 import { ApprovalModeCheckboxes } from '../ApprovalModeCheckboxes';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../ui/select';
+import { ArrowKeyHistorySettingsRow, SettingSelect } from './BrowserControls';
 import { Separator } from '../../ui/separator';
 import { Spinner } from '../../ui/spinner';
 import { Switch } from '../../ui/switch';
@@ -138,43 +131,6 @@ export function settingsPageItemKey(
   if (item.type === 'setting') return `${scope}:${item.setting.key}`;
   if (item.type === 'live') return 'live-voice-setup';
   return item.type;
-}
-
-function SettingSelect({
-  value,
-  onChange,
-  options,
-  ariaLabel,
-  disabled = false,
-  placeholder,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
-  ariaLabel: string;
-  disabled?: boolean;
-  placeholder?: string;
-}) {
-  return (
-    <Select value={value} disabled={disabled} onValueChange={onChange}>
-      <SelectTrigger
-        size="sm"
-        aria-label={ariaLabel}
-        className="w-[min(160px,50vw)] bg-background max-md:w-full"
-      >
-        <SelectValue placeholder={placeholder} />
-      </SelectTrigger>
-      <SelectContent position="popper" align="end">
-        <SelectGroup>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  );
 }
 
 function SettingControl({
@@ -514,8 +470,6 @@ export function SettingsPageRowItem({
     item.localKey === 'arrowKeyHistory' &&
     arrowKeyHistory
   ) {
-    const label = t('settings.arrowKeyHistory.label');
-    const disabled = arrowKeyHistory.setEnabled === undefined;
     return (
       <div
         key={item.localKey}
@@ -523,25 +477,7 @@ export function SettingsPageRowItem({
         className={focusHighlightClass}
       >
         {separator}
-        <SettingsRow
-          title={label}
-          description={t(
-            disabled
-              ? 'settings.arrowKeyHistory.disabledByHost'
-              : 'settings.arrowKeyHistory.description',
-          )}
-          metadata={
-            <Badge variant="outline">{t('settings.scope.browser')}</Badge>
-          }
-          control={
-            <Switch
-              aria-label={label}
-              checked={arrowKeyHistory.enabled}
-              disabled={disabled}
-              onCheckedChange={arrowKeyHistory.setEnabled}
-            />
-          }
-        />
+        <ArrowKeyHistorySettingsRow />
       </div>
     );
   }

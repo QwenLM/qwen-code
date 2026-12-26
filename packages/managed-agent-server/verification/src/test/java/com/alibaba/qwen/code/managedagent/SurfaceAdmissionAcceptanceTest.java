@@ -452,6 +452,12 @@ public class SurfaceAdmissionAcceptanceTest {
                 expect(entry, READER, 403, "workspace_forbidden");
                 expectAdmitted(entry, OPERATOR);
             }
+            case WORKSPACE_MODEL_PREFERENCES -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expect(entry, READER, 403, "workspace_forbidden");
+                expectAdmitted(entry, OPERATOR);
+            }
             case SESSION_WORKTREE -> {
                 expect(entry, null, 401, "actor_required");
                 if (entry.template().endsWith("/options")) {
@@ -1858,6 +1864,23 @@ public class SurfaceAdmissionAcceptanceTest {
      * than from argument validation. Actor == WRONG_TOKEN is the
      * internal-arm probe: no principal, the value is the writer token.
      */
+    @Test
+    public void modelPreferencesWithoutWorkspaceAdmitAnyTrustedActorOnThePersonalLayer()
+            throws Exception {
+        for (String action : List.of("query", "update")) {
+            String path = "/api/agent/web-shell/v1/model-preferences/" + action;
+            mvc.perform(post(path).header(TenantContextFilter.HEADER, tenant)
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isUnauthorized());
+            for (String caller : List.of(STRANGER, READER, OPERATOR)) {
+                mvc.perform(post(path).header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant, caller))
+                                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                        .andExpect(status().isOk());
+            }
+        }
+    }
+
     private MockHttpServletRequestBuilder requestFor(SurfaceRegistry entry,
             String actor, String headerTenant) {
         boolean artifactArm = entry.ruleClass() == RuleClass.READER_ACTOR
@@ -2222,6 +2245,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     """.formatted("a".repeat(64), "b".repeat(64));
             case WORKSPACE_FILES_UPLOAD_QUERY -> "{\"uploadId\":\"11111111-1111-4111-8111-111111111111\"}";
             case WORKSPACE_DIRECTORIES -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\"}";
+            case MODEL_PREFERENCES_QUERY, MODEL_PREFERENCES_UPDATE ->
+                    "{\"workspaceId\":\"ws\"}";
             case SESSION_OPTIONS -> "{\"agentId\":\"qwen-code\"}";
             case SESSION_APPROVAL, SESSION_MODELS, SESSION_SKILLS, SESSION_MCP,
                     SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,

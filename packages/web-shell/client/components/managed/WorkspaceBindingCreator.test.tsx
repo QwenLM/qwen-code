@@ -19,6 +19,7 @@ import type {
   ManagedSessionWorktreeOptions,
 } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { managedModelKey } from './use-managed-creation-model';
 import * as pendingStorage from './managed-pending-storage';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
@@ -83,6 +84,9 @@ const workspace = {
 
 describe('WorkspaceBindingCreator', () => {
   let container: HTMLDivElement;
+  const modelKey = (agentId: string, modelId: string) =>
+    managedModelKey({ agentId, modelId });
+  const agentKey = (agentId: string) => managedModelKey({ agentId });
   let root: Root;
   let createEmpty: ReturnType<typeof vi.fn>;
   let getSession: ReturnType<typeof vi.fn>;
@@ -258,7 +262,7 @@ describe('WorkspaceBindingCreator', () => {
       expect(editorMocks.props?.composerScopeKey).toContain(
         ':new:handoff:original',
       );
-      expect(editorMocks.props?.currentModel).toBe(handoffAgent);
+      expect(editorMocks.props?.currentModel).toBe(agentKey(handoffAgent));
       expect(provider.workspaceBinding!.get).toHaveBeenCalledWith(
         'ws-a',
         expect.anything(),
@@ -1385,9 +1389,13 @@ describe('WorkspaceBindingCreator', () => {
         'yolo',
       ]);
       await act(async () => editorMocks.props!.onSelectMode!(approvalMode));
-      await act(async () => editorMocks.props!.onSelectModel!('model-b'));
+      await act(async () =>
+        editorMocks.props!.onSelectModel!(modelKey('qwen-code', 'model-b')),
+      );
       expect(editorMocks.props?.currentMode).toBe(approvalMode);
-      expect(editorMocks.props?.currentModel).toBe('model-b');
+      expect(editorMocks.props?.currentModel).toBe(
+        modelKey('qwen-code', 'model-b'),
+      );
       const commit = await sendInitial('Use chosen model and policy');
       expect(createSession).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1466,7 +1474,7 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.currentMode).toBe('default');
     expect(editorMocks.props?.modeControlsDisabled).toBe(false);
     await act(async () => editorMocks.props!.onSelectMode!('auto-edit'));
-    expect(editorMocks.props?.currentModel).toBe('agent-a');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-a'));
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-a');
     expect(editorMocks.props?.composerScopeKey).toBe(scope);
     expect(editorMocks.clear).not.toHaveBeenCalled();
@@ -1603,13 +1611,13 @@ describe('WorkspaceBindingCreator', () => {
         ],
         commit,
       );
-      editorMocks.props!.onSelectModel!('agent-b');
+      editorMocks.props!.onSelectModel!(agentKey('agent-b'));
       editorMocks.props!.onSelectMode!('auto-edit');
       editorMocks.props!.onTogglePlan!();
       await flush();
     });
     expect(createSession).not.toHaveBeenCalled();
-    expect(editorMocks.props?.currentModel).toBe('agent-a');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-a'));
     expect(editorMocks.props?.planMode).toBe(true);
     await act(async () => {
       finishReading(new TextEncoder().encode('你好\nnotes').buffer);
@@ -1700,7 +1708,9 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.disabled).toBe(true);
     await sendInitial('keep draft');
     expect(createSession).not.toHaveBeenCalled();
-    await act(async () => editorMocks.props!.onSelectModel!('agent-b'));
+    await act(async () =>
+      editorMocks.props!.onSelectModel!(agentKey('agent-b')),
+    );
     await act(async () => {
       resolveB({
         approvalMode: 'auto-edit',
@@ -1715,7 +1725,7 @@ describe('WorkspaceBindingCreator', () => {
       });
       await flush();
     });
-    expect(editorMocks.props?.currentModel).toBe('agent-b');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-b'));
     expect(editorMocks.props?.currentMode).toBe('auto-edit');
     expect(editorMocks.props?.availableModes).toEqual(['auto-edit']);
     expect(editorMocks.props?.modeControlsDisabled).toBe(true);
@@ -2442,7 +2452,9 @@ describe('WorkspaceBindingCreator', () => {
     const createWorkspace = workspaceCreation();
     await render();
     const composerScope = editorMocks.props?.composerScopeKey;
-    await act(async () => editorMocks.props!.onSelectModel!('agent-b'));
+    await act(async () =>
+      editorMocks.props!.onSelectModel!(agentKey('agent-b')),
+    );
     await openWorkspaceCreation();
     await nameWorkspace('  Created  ');
     await click('Create workspace');
@@ -2456,7 +2468,7 @@ describe('WorkspaceBindingCreator', () => {
     expect(editorMocks.props?.selectedWorkspaceCwd).toBe('ws-created');
     expect(onSelectWorkspace).toHaveBeenCalledWith('ws-created');
     expect(onWorkspaceCreated).toHaveBeenCalledOnce();
-    expect(editorMocks.props?.currentModel).toBe('agent-b');
+    expect(editorMocks.props?.currentModel).toBe(agentKey('agent-b'));
     expect(editorMocks.props?.composerScopeKey).toBe(composerScope);
     expect(editorMocks.clear).not.toHaveBeenCalled();
     expect(editorMocks.setText).not.toHaveBeenCalled();
@@ -3447,10 +3459,10 @@ describe('WorkspaceBindingCreator', () => {
     await render();
     const commit = await sendInitial('Frozen input');
     await act(async () => {
-      editorMocks.props!.onSelectModel!('agent-b');
+      editorMocks.props!.onSelectModel!(agentKey('agent-b'));
       editorMocks.props!.onSelectWorkspace!('ws-other');
     });
-    expect(editorMocks.props!.currentModel).toBe('agent-a');
+    expect(editorMocks.props!.currentModel).toBe(agentKey('agent-a'));
     expect(editorMocks.props!.selectedWorkspaceCwd).toBe('ws-a');
     expect(commit).not.toHaveBeenCalled();
     await click('Retry the same request');
@@ -3569,10 +3581,10 @@ describe('WorkspaceBindingCreator', () => {
       });
       await render();
       expect(editorMocks.props!.availableModels).toEqual([
-        { id: 'agent-b', label: 'Model B' },
-        { id: 'agent-a', label: 'Model A' },
+        { id: agentKey('agent-b'), hostModelId: 'agent-b', label: 'Model B' },
+        { id: agentKey('agent-a'), hostModelId: 'agent-a', label: 'Model A' },
       ]);
-      expect(editorMocks.props!.currentModel).toBe(selectedAgent);
+      expect(editorMocks.props!.currentModel).toBe(agentKey(selectedAgent));
       await sendInitial('Read README');
       expect(createSession).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

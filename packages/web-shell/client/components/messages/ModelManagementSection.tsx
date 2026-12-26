@@ -56,14 +56,16 @@ import {
 import { useI18n } from '../../i18n';
 import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import {
-  ModelDefaultsDiscardDialog,
   ModelDefaultsEditor,
   useModelDefaults,
-  useModelDraftLeaveGuard,
   useWorkspaceModelDefaults,
   type ModelDefaults,
   type ModelDefaultsState,
 } from './ModelPreferencesSection';
+import {
+  ModelDefaultsDiscardDialog,
+  useModelDraftLeaveGuard,
+} from './settings/ModelDraftGuard';
 import {
   ModelProviderEditDialog,
   type ModelProviderEditDialogEntry,
@@ -510,6 +512,7 @@ export function useSettingsModelDefaults({
   isFiltering,
   normalizedQuery,
   modifiedOnly,
+  extraDraft,
 }: {
   enabled: boolean;
   props: ModelManagementProps | undefined;
@@ -519,6 +522,11 @@ export function useSettingsModelDefaults({
   isFiltering: boolean;
   normalizedQuery: string;
   modifiedOnly: boolean;
+  extraDraft?: {
+    dirty: boolean;
+    saving?: boolean;
+    discard: () => void;
+  };
 }) {
   const { t } = useI18n();
   const [workspaceDefaults, setWorkspaceDefaults] = useState<
@@ -596,9 +604,17 @@ export function useSettingsModelDefaults({
     prevStorageKeyRef.current = activeStorageKey;
   }, [activeStorageKey, canLoadBridge, discardAll]);
 
+  const extraDiscard = extraDraft?.discard;
+  const hasDirtyDrafts =
+    controller.totalDirty > 0 || Boolean(extraDraft?.dirty);
+  const discardAllDrafts = useCallback(() => {
+    discardAll();
+    extraDiscard?.();
+  }, [discardAll, extraDiscard]);
   const leaveGuard = useModelDraftLeaveGuard(
-    controller.totalDirty > 0,
-    controller.discardAll,
+    hasDirtyDrafts,
+    discardAllDrafts,
+    controller.saving || Boolean(extraDraft?.saving),
   );
   const searchableEntries = useMemo<SearchableModelEntry[]>(
     () =>
@@ -653,10 +669,10 @@ export function useSettingsModelDefaults({
     () =>
       guardWorkspaceControl(
         workspaceControl,
-        controller.totalDirty > 0,
+        hasDirtyDrafts,
         leaveGuard.guardNavigation,
       ),
-    [controller.totalDirty, leaveGuard.guardNavigation, workspaceControl],
+    [hasDirtyDrafts, leaveGuard.guardNavigation, workspaceControl],
   );
 
   return {

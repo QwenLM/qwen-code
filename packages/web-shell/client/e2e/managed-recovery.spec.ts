@@ -190,6 +190,15 @@ async function installRecovery(
       return route.fulfill({
         json: { supported: true, currentBranch: 'main', branches: ['main'] },
       });
+    if (path.endsWith('/session-options/query'))
+      return route.fulfill({
+        json: {
+          approvalMode: 'default',
+          availableApprovalModes: ['default'],
+          modelSelectionSupported: false,
+          reasoningEffortSupported: false,
+        },
+      });
     if (path.endsWith('/runtime-nodes/query'))
       return route.fulfill({ json: { supported: false, data: [] } });
     if (path.endsWith('/sessions/query')) {

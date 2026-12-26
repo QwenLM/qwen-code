@@ -715,6 +715,28 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/compress', request, signal);
   }
 
+  queryModelPreferences(
+    request: Schemas['WebShellModelPreferencesQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellModelPreferences']>(
+      '/model-preferences/query',
+      request,
+      signal,
+    );
+  }
+
+  updateModelPreferences(
+    request: Schemas['WebShellModelPreferencesUpdateRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellModelPreferences']>(
+      '/model-preferences/update',
+      request,
+      signal,
+    );
+  }
+
   getSessionModels(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['WebShellSessionModels']>(
       '/session-models/query',

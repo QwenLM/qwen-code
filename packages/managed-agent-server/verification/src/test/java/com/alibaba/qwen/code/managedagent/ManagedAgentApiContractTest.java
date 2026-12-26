@@ -1868,6 +1868,34 @@ class ManagedAgentApiContractTest {
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\"}");
         exchangeApprovalOptions(drift, tenant);
+        for (String action : List.of("query", "update")) {
+            String operation = action + "WebShellModelPreferences";
+            String path = WEB_SHELL + "/model-preferences/" + action;
+            exchange(drift, operation, 401, post(path).header(TENANT, workspaceTenant), "{}");
+            exchange(drift, operation, 403, post(path).header(TENANT, workspaceTenant).principal(actor("other")), "{}");
+            exchange(drift, operation, 400, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{\"workspaceId\":null}");
+            exchange(drift, operation, 404, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{\"workspaceId\":\"missing\"}");
+            exchange(drift, operation, 200, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{}");
+            exchange(drift, operation, 200, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{\"workspaceId\":\"ws-default\"}");
+            for (String malformed : List.of(
+                    "[]", "\"text\"", "null", "{\"selection\":null}",
+                    "{\"workspaceId\":null,\"selection\":null}",
+                    "{\"workspaceId\":123}", "{\"workspaceId\":\"../escape\"}",
+                    "{\"workspaceId\":\"" + "a".repeat(129) + "\"}",
+                    "{\"workspaceId\":\"ws-default\",\"extra\":true}",
+                    "{\"selection\":\"bad\"}",
+                    "{\"selection\":{\"modelId\":123}}",
+                    "{\"selection\":{\"modelId\":\"a\",\"unknown\":true}}",
+                    "{\"selection\":{\"modelId\":\"a\",\"reasoningEffort\":123}}")) {
+                exchange(drift, operation, 400,
+                        post(path).header(TENANT, workspaceTenant).principal(actor),
+                        malformed);
+            }
+        }
         exchange(drift, "webShellCreateWorkspace", 409,
                 post(WEB_SHELL + "/workspaces/create")
                         .header(TENANT, workspaceTenant).principal(actor),

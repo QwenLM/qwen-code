@@ -213,6 +213,20 @@ export function useSettingsPanelNavigation({
   const [settingsFocusRequest, setSettingsFocusRequest] = useState<
     SettingsFocusRequest | undefined
   >(undefined);
+  const lastSettingsRouteRef = useRef<WebShellSettingsRouteOptions | undefined>(
+    undefined,
+  );
+  if (navigation?.route.page === 'settings') {
+    lastSettingsRouteRef.current = {
+      category: navigation.route.category,
+      scope: navigation.route.scope,
+    };
+  } else if (!lastSettingsRouteRef.current && activePanel === 'settings') {
+    lastSettingsRouteRef.current = {
+      category: settingsInitialCategory,
+      scope: settingsInitialScope,
+    };
+  }
 
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
@@ -261,6 +275,14 @@ export function useSettingsPanelNavigation({
     (next: WebShellSettingsRouteOptions) => {
       if ('category' in next) setSettingsInitialCategory(next.category);
       if ('scope' in next) setSettingsInitialScope(next.scope);
+      lastSettingsRouteRef.current = {
+        category:
+          'category' in next
+            ? next.category
+            : lastSettingsRouteRef.current?.category,
+        scope:
+          'scope' in next ? next.scope : lastSettingsRouteRef.current?.scope,
+      };
       navigationRef.current?.replaceSettingsParams(next);
     },
     [navigationRef],
@@ -314,6 +336,7 @@ export function useSettingsPanelNavigation({
     settingsInitialCategory,
     settingsInitialScope,
     settingsFocusRequest,
+    lastSettingsRouteRef,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,

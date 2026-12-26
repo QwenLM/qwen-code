@@ -1,0 +1,389 @@
+import { useContext, useEffect, useRef, useState } from 'react';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import { Card, CardContent } from '../ui/card';
+import { SettingSelect } from '../messages/settings/BrowserControls';
+import { SettingsRow } from '../messages/settings/SettingsRow';
+import { FieldGroup } from '../ui/field';
+import { getManagedClientId } from './managed-session-storage';
+import { ManagedSettingsDraftContext } from './managed-settings-draft';
+import { isUnsupportedModelPreferencesError } from './managed-agent-provider';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentWorkspace,
+  ManagedModelDefault,
+  ManagedModelPreferencesSnapshot,
+} from './managed-agent-provider';
+
+export function matchesManagedDefaults(
+  query: string,
+  t: ReturnType<typeof useI18n>['t'],
+) {
+  return [
+    t('managed.title'),
+    t('settings.models.sessionDefaults'),
+    t('settings.label.serve.newSessionModel'),
+    t('settings.label.serve.newSessionEffort'),
+    'serve.newSessionModel',
+    'serve.newSessionEffort',
+  ].some((label) => label.toLowerCase().includes(query.trim().toLowerCase()));
+}
+
+export function ManagedModelPreferences({
+  provider,
+  query,
+}: {
+  provider: ManagedAgentProvider;
+  query: string;
+}) {
+  const { t } = useI18n();
+  if (!provider.modelPreferences || !matchesManagedDefaults(query, t))
+    return null;
+  return (
+    <Preferences
+      key={provider.storageKey}
+      provider={provider}
+      api={provider.modelPreferences}
+    />
+  );
+}
+
+function sameSelection(
+  a: ManagedModelDefault | undefined,
+  b: ManagedModelDefault | undefined,
+): boolean {
+  return (
+    a?.modelId === b?.modelId &&
+    (a?.reasoningEffort ?? undefined) === (b?.reasoningEffort ?? undefined)
+  );
+}
+
+function Preferences({
+  provider,
+  api,
+}: {
+  provider: ManagedAgentProvider;
+  api: NonNullable<ManagedAgentProvider['modelPreferences']>;
+}) {
+  const { t } = useI18n();
+  const [workspaceId, setWorkspaceId] = useState('');
+  const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
+  const [directoryFailed, setDirectoryFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [snapshot, setSnapshot] = useState<ManagedModelPreferencesSnapshot>();
+  const [status, setStatus] = useState<
+    | 'loading'
+    | 'failed'
+    | 'unsupported'
+    | 'ready'
+    | 'saving'
+    | 'saved'
+    | 'error'
+  >('loading');
+  const [draft, setDraft] = useState<ManagedModelDefault>();
+  const supportedRef = useRef(false);
+  const draftController = useContext(ManagedSettingsDraftContext);
+  const setDraftDirty = draftController?.setDirty;
+  const setSavingDraft = draftController?.setSaving;
+  const resetToken = draftController?.resetToken;
+  useEffect(() => {
+    setDraftDirty?.(Boolean(draft));
+  }, [draft, setDraftDirty]);
+  useEffect(() => {
+    if (resetToken === undefined) return;
+    setDraft(undefined);
+    setStatus((current) => (current === 'error' ? 'ready' : current));
+  }, [resetToken]);
+  useEffect(
+    () => () => {
+      setDraftDirty?.(false);
+      setSavingDraft?.(false);
+    },
+    [setDraftDirty, setSavingDraft],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const binding = provider.workspaceBinding;
+    if (!binding) return;
+    const clientId = getManagedClientId(provider.storageKey);
+    async function load() {
+      let cursor: string | undefined;
+      const items = new Map<string, ManagedAgentWorkspace>();
+      const seen = new Set<string>();
+      do {
+        if (cursor) {
+          if (seen.has(cursor)) throw new Error('Repeated workspace cursor');
+          seen.add(cursor);
+        }
+        const page = await binding!.list({
+          clientId,
+          cursor,
+          limit: 50,
+          signal,
+        });
+        if (signal.aborted || !page.supported) return;
+        for (const workspace of page.data)
+          if (workspace.canCreateSession)
+            items.set(workspace.workspaceId, workspace);
+        cursor = page.nextCursor;
+      } while (cursor);
+      setWorkspaces([...items.values()]);
+    }
+    setDirectoryFailed(false);
+    void load().catch(() => {
+      if (!signal.aborted) setDirectoryFailed(true);
+    });
+    return () => controller.abort();
+  }, [provider, retry]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setStatus('loading');
+    setSnapshot(undefined);
+    setDraft(undefined);
+    void api.query(workspaceId ? { workspaceId } : {}, { signal }).then(
+      (result) => {
+        if (signal.aborted) return;
+        supportedRef.current = true;
+        setSnapshot(result);
+        setStatus('ready');
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        setStatus(
+          isUnsupportedModelPreferencesError(error) &&
+            (!workspaceId || !supportedRef.current)
+            ? 'unsupported'
+            : 'failed',
+        );
+      },
+    );
+    return () => controller.abort();
+  }, [api, workspaceId, retry]);
+
+  if (status === 'unsupported') {
+    return (
+      <Card>
+        <CardContent className="space-y-1 p-4 text-sm">
+          <h3 className="font-medium">
+            {t('managed.title')} · {t('settings.models.sessionDefaults')}
+          </h3>
+          <p className="text-xs text-muted-foreground">{t('model.none')}</p>
+        </CardContent>
+      </Card>
+    );
+  }
+  const noModels = snapshot?.models.length === 0;
+  const local = workspaceId ? snapshot?.workspace : snapshot?.user;
+  const effective = local ?? snapshot?.user;
+  const selected = draft ?? effective;
+  const model = snapshot?.models.find(
+    (item) =>
+      item.modelId === selected?.modelId &&
+      (!selected.reasoningEffort ||
+        item.reasoningEfforts?.includes(selected.reasoningEffort)),
+  );
+  const saving = status === 'saving';
+  async function save(selection?: ManagedModelDefault) {
+    setSavingDraft?.(true);
+    setStatus('saving');
+    try {
+      const result = await api.update(
+        {
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(selection ? { selection } : {}),
+        },
+        {},
+      );
+      setSnapshot(result);
+      setDraft(undefined);
+      setStatus('saved');
+    } catch {
+      setStatus('error');
+    } finally {
+      setSavingDraft?.(false);
+    }
+  }
+  return (
+    <Card>
+      <CardContent className="space-y-3 p-4 text-sm">
+        <h3 className="font-medium">
+          {t('managed.title')} · {t('settings.models.sessionDefaults')}
+        </h3>
+        {workspaces.length > 0 && (
+          <SettingSelect
+            ariaLabel={t('settings.models.scope')}
+            disabled={saving}
+            value={workspaceId ? `workspace:${workspaceId}` : 'user'}
+            onChange={(value) => {
+              const next =
+                value === 'user' ? '' : value.slice('workspace:'.length);
+              if (next === workspaceId) return;
+              const selectScope = () => setWorkspaceId(next);
+              if (draft && draftController) {
+                draftController.guardNavigation(selectScope);
+              } else {
+                selectScope();
+              }
+            }}
+            options={[
+              { value: 'user', label: t('settings.scope.user') },
+              ...workspaces.map((item) => ({
+                value: `workspace:${item.workspaceId}`,
+                label: `${t('settings.scope.workspace')} · ${item.displayName}`,
+              })),
+            ]}
+          />
+        )}
+        {directoryFailed && (
+          <p role="alert">{t('managed.workspaceLoadFailed')}</p>
+        )}
+        {status === 'loading' && (
+          <p role="status">{t('managed.model.loading')}</p>
+        )}
+        {status === 'failed' && (
+          <p role="alert">{t('managed.model.optionsError')}</p>
+        )}
+        {(status === 'failed' || directoryFailed) && (
+          <Button
+            type="button"
+            disabled={saving}
+            variant="outline"
+            onClick={() => {
+              const reload = () => setRetry(retry + 1);
+              if (draft && draftController) {
+                draftController.guardNavigation(reload);
+              } else {
+                reload();
+              }
+            }}
+          >
+            {t('settings.modelPreferences.retry')}
+          </Button>
+        )}
+        {snapshot &&
+          (noModels ? (
+            <p className="text-xs text-muted-foreground">{t('model.none')}</p>
+          ) : (
+            <FieldGroup className="gap-0 divide-y">
+              <SettingsRow
+                title={t('settings.label.serve.newSessionModel')}
+                description={t('settings.description.serve.newSessionModel')}
+                control={
+                  <SettingSelect
+                    ariaLabel={t('settings.label.serve.newSessionModel')}
+                    disabled={saving}
+                    value={model?.modelId ?? ''}
+                    placeholder={
+                      selected
+                        ? t('settings.option.serve.newSessionModel.unavailable')
+                        : t('managed.modelDefault')
+                    }
+                    options={snapshot.models.map(({ modelId, label }) => ({
+                      value: modelId,
+                      label,
+                    }))}
+                    onChange={(modelId) => {
+                      if (modelId === selected?.modelId) return;
+                      const next =
+                        effective?.modelId === modelId
+                          ? { ...effective }
+                          : { modelId };
+                      setDraft(
+                        sameSelection(next, effective) ? undefined : next,
+                      );
+                      setStatus('ready');
+                    }}
+                  />
+                }
+              />
+              {model && !!model.reasoningEfforts?.length && (
+                <SettingsRow
+                  title={t('settings.label.serve.newSessionEffort')}
+                  control={
+                    <SettingSelect
+                      ariaLabel={t('settings.label.serve.newSessionEffort')}
+                      disabled={saving}
+                      value={selected?.reasoningEffort ?? 'default'}
+                      options={[
+                        {
+                          value: 'default',
+                          label: t('settings.modelPreferences.providerDefault'),
+                        },
+                        ...model.reasoningEfforts.map((value) => ({
+                          value,
+                          label: t(
+                            `settings.option.serve.newSessionEffort.${value}`,
+                          ),
+                        })),
+                      ]}
+                      onChange={(value) => {
+                        const reasoningEffort = model.reasoningEfforts?.find(
+                          (item) => item === value,
+                        );
+                        const next = {
+                          modelId: model.modelId,
+                          ...(reasoningEffort ? { reasoningEffort } : {}),
+                        };
+                        setDraft(
+                          sameSelection(next, effective) ? undefined : next,
+                        );
+                        setStatus('ready');
+                      }}
+                    />
+                  }
+                />
+              )}
+            </FieldGroup>
+          ))}
+        {snapshot &&
+          !noModels &&
+          workspaceId &&
+          !local &&
+          !draft &&
+          snapshot.user && (
+            <p className="text-xs text-muted-foreground">
+              {t('settings.source.inherited', {
+                scope: t('settings.scope.user'),
+              })}
+            </p>
+          )}
+        {snapshot &&
+          (!noModels || local || status === 'saved' || status === 'error') && (
+            <div className="flex flex-wrap items-center gap-2">
+              {!noModels && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!draft || saving}
+                  onClick={() => void save(draft)}
+                >
+                  {t('settings.action.save')}
+                </Button>
+              )}
+              {local && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => void save()}
+                >
+                  {t('settings.modelPreferences.inherit')}
+                </Button>
+              )}
+              {status === 'saved' && (
+                <span role="status">{t('settings.models.saved')}</span>
+              )}
+              {status === 'error' && (
+                <span role="alert">
+                  {t('settings.modelPreferences.saveFailed')}
+                </span>
+              )}
+            </div>
+          )}
+      </CardContent>
+    </Card>
+  );
+}

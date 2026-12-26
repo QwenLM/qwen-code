@@ -91,7 +91,7 @@ class ManagedLocalH2MigrationTest {
                         .load();
         new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(14);
         JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
         assertThat(
                         jdbc.queryForList(
@@ -99,7 +99,7 @@ class ManagedLocalH2MigrationTest {
                                         + " WHERE success = TRUE AND version IS NOT NULL"
                                         + " ORDER BY installed_rank",
                                 String.class))
-                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14");
         assertThat(
                         jdbc.queryForMap(
                                 "SELECT reasoning_effort, is_model_config_reasoning FROM ma_session"
@@ -523,10 +523,10 @@ class ManagedLocalH2MigrationTest {
         Flyway flyway = Flyway.configure().dataSource(reopened)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(13);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(14);
         assertThat(new JdbcTemplate(reopened).queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14");
         assertThat(new JdbcTemplate(reopened).queryForObject(
                 "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
                 .isEqualTo("qwen-code");
@@ -556,17 +556,25 @@ class ManagedLocalH2MigrationTest {
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
                         + " WHERE LOWER(TABLE_NAME) = 'ma_tenant_quota'",
                 Integer.class)).isZero();
+        assertThat(v12Jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                        + " WHERE LOWER(TABLE_NAME) = 'ma_model_preference'",
+                Integer.class)).isZero();
 
         DataSource upgradedSource = fileH2DataSource(dataDir);
         Flyway upgradedFlyway = Flyway.configure().dataSource(upgradedSource)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(14);
         JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                        + " WHERE LOWER(TABLE_NAME) = 'ma_model_preference'",
+                Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "SELECT session_state FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'",
                 String.class)).isEqualTo("READY");

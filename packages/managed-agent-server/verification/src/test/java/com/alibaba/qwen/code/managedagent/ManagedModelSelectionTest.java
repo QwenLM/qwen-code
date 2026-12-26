@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
+import com.alibaba.qwen.code.managedagent.api.ManagedModelPreferenceController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
@@ -11,8 +12,10 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeRes
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelPreferenceStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -478,6 +481,63 @@ class ManagedModelSelectionTest {
         var option = option(id);
         option.setReasoningEfforts(efforts);
         return option;
+    }
+
+    @Test
+    void personalModelPreferencesAreAtomicIsolatedAndLimitedToCreationOptions() throws Exception {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.setModelCatalog(List.of(option("a", List.of("low")), option("b")));
+        var configured = VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {},
+                registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var controller = new ManagedModelPreferenceController(service(configured), new ManagedModelPreferenceStore(jdbc));
+        var owner = new TenantContext(tenant, "actor");
+        var other = new TenantContext(tenant, "other");
+        var personal = json.readTree("{\"selection\":{\"modelId\":\"a\",\"reasoningEffort\":\"low\"}}");
+        var scoped = json.readTree("{\"workspaceId\":\"ws\",\"selection\":{\"modelId\":\"b\"}}");
+        var empty = json.createObjectNode();
+        var scope = json.createObjectNode().put("workspaceId", "ws");
+        assertCode(() -> controller.update(owner, personal), "invalid_reasoning_effort");
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        controller.update(owner, personal);
+        controller.update(owner, scoped);
+        var saved = controller.query(owner, scope).getBody();
+        assertThat(saved).containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "low"))
+                .containsEntry("workspace", Map.of("modelId", "b"));
+        assertCode(() -> controller.update(other, scoped), "workspace_not_found");
+        grant("other", "OWNER");
+        assertThat(controller.query(other, scope).getBody()).containsOnlyKeys("models");
+        controller.update(other, personal);
+        controller.update(other, scoped);
+        assertThat(controller.query(other, scope).getBody())
+                .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "low"))
+                .containsEntry("workspace", Map.of("modelId", "b"));
+        var viewer = new TenantContext(tenant, "viewer");
+        grant("viewer", "READER");
+        assertCode(() -> controller.query(viewer, scope), "workspace_forbidden");
+        assertCode(() -> controller.update(viewer, scoped), "workspace_forbidden");
+        assertThat(controller.query(new TenantContext("different", "actor"), empty).getBody()).containsOnlyKeys("models");
+        var missing = json.readTree("{\"selection\":{\"modelId\":\"missing\"}}");
+        var wrongEffort = json.readTree("{\"selection\":{\"modelId\":\"b\",\"reasoningEffort\":\"low\"}}");
+        assertCode(() -> controller.update(owner, missing), "unsupported_model");
+        assertCode(() -> controller.update(owner, json.createObjectNode().putNull("selection")), "invalid_request");
+        assertCode(() -> controller.update(owner, json.createObjectNode().put("actorId", "other")), "invalid_request");
+        assertCode(() -> controller.update(owner, wrongEffort), "invalid_reasoning_effort");
+        assertThat(controller.query(owner, scope).getBody()).isEqualTo(saved);
+        controller.update(owner, json.readTree("{\"selection\":{\"modelId\":\"b\"}}"));
+        assertThat(controller.update(owner, scope).getBody()).containsEntry("user", Map.of("modelId", "b"))
+                .doesNotContainKey("workspace");
+        controller.update(owner, empty);
+        assertThat(controller.query(owner, scope).getBody()).containsOnlyKeys("models");
+        assertThat(controller.query(other, scope).getBody())
+                .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "low"))
+                .containsEntry("workspace", Map.of("modelId", "b"));
+        jdbc.update("UPDATE ma_workspace SET state='DRAINING' WHERE tenant_id=? AND workspace_id='ws'", tenant);
+        assertCode(() -> controller.query(owner, scope), "workspace_forbidden");
+        assertCode(() -> controller.update(owner, scoped), "workspace_forbidden");
+        jdbc.update("UPDATE ma_workspace SET state='ACTIVE' WHERE tenant_id=? AND workspace_id='ws'", tenant);
+        when(harness.supportsModelSelection()).thenReturn(false);
+        assertThat(controller.update(owner, empty).getBody()).isEqualTo(Map.of("models", List.of()));
     }
 
     @Test

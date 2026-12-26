@@ -1440,6 +1440,11 @@ const {
       latestSettingsOnNavigationChange: undefined as
         | ((next: { category?: string; scope?: 'workspace' | 'user' }) => void)
         | undefined,
+      latestSettingsRegisterCloseGuard: undefined as
+        | ((
+            guard: ((action: () => void, onCancel?: () => void) => void) | null,
+          ) => void)
+        | undefined,
       latestSettingsOnSettingReset: undefined as
         | ((
             key: string,
@@ -2375,6 +2380,9 @@ vi.mock('../components/messages/SettingsMessage', async () => {
         category?: string;
         scope?: 'workspace' | 'user';
       }) => void;
+      registerCloseGuard?: (
+        guard: ((action: () => void, onCancel?: () => void) => void) | null,
+      ) => void;
       onOpenDaemonStatus?: () => void;
       onLanguageChange?: (
         language: string,
@@ -2406,6 +2414,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       testState.latestSettingsInitialCategory = props.initialCategory;
       testState.latestSettingsInitialScope = props.initialScope;
       testState.latestSettingsOnNavigationChange = props.onNavigationChange;
+      testState.latestSettingsRegisterCloseGuard = props.registerCloseGuard;
       testState.latestSettingsOnSettingReset = props.onSettingReset
         ? (key, scope, effective, userEffective, resetOwner) =>
             props.onSettingReset?.(
@@ -5048,6 +5057,7 @@ beforeEach(() => {
   testState.latestSettingsInitialCategory = undefined;
   testState.latestSettingsInitialScope = undefined;
   testState.latestSettingsOnNavigationChange = undefined;
+  testState.latestSettingsRegisterCloseGuard = undefined;
   testState.latestSettingsOnSettingReset = undefined;
   testState.latestSettingsOnOpenDaemonStatus = undefined;
   testState.latestDaemonStatusOnOpenDaemonSettings = undefined;

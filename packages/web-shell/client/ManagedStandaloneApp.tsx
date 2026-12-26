@@ -1,6 +1,8 @@
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { CircleAlertIcon, XIcon } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -18,10 +20,12 @@ import {
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
+import { managedModelKey } from './components/managed/use-managed-creation-model';
 import {
   ManagedGatewayContext,
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
+  ManagedSettingsContext,
 } from './components/managed/ManagedStandaloneSidebar';
 import { DaemonUpdateStatusRow } from './components/dialogs/DaemonUpdateStatusRow';
 import {
@@ -41,7 +45,14 @@ import {
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
-import { useI18n, type WebShellLanguage } from './i18n';
+import { useI18n, languageDirection, type WebShellLanguage } from './i18n';
+import {
+  BrowserAppearanceContext,
+  useBrowserAppearance,
+} from './themes/useBrowserAppearance';
+import { paintDocument } from './themes/browser-theme';
+import { useCareMode } from './care-mode';
+import { Spinner } from './components/ui/spinner';
 import { isDesktopShell } from './utils/externalOpen';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
 import { hasManagedAppMarker } from './utils/managed-app-marker';
@@ -362,11 +373,8 @@ export function ManagedStandaloneApp({
               typeof item.label !== 'string' ||
               !item.label.trim(),
           ) ||
-          new Set(
-            (rawPresets as ManagedModelPreset[]).map(
-              (item) => item.modelId ?? item.agentId,
-            ),
-          ).size !== rawPresets.length
+          new Set((rawPresets as ManagedModelPreset[]).map(managedModelKey))
+            .size !== rawPresets.length
         ) {
           throw new Error(
             'Managed application returned invalid model presets.',
@@ -495,6 +503,10 @@ function selectedGatewaySession(): string | undefined {
   );
 }
 
+const ManagedStandaloneSettings = lazy(
+  () => import('./components/managed/ManagedStandaloneSettings'),
+);
+
 function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
@@ -505,28 +517,77 @@ function ManagedGatewaySurface({
   language: WebShellLanguage;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
+  const provider = useMemo(
+    () => createJavaManagedAgentProvider(options),
+    [options],
+  );
+  const browser = useBrowserAppearance();
+  const { enabled: careMode } = useCareMode();
+  const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
+  const activeLanguage = chosenLanguage ?? language;
+  useEffect(() => {
+    paintDocument(browser.theme, browser.appearance, careMode);
+  }, [browser.theme, browser.appearance, careMode]);
+  useEffect(() => {
+    document.documentElement.lang = activeLanguage;
+    document.documentElement.dir = languageDirection(activeLanguage);
+  }, [activeLanguage]);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('theme');
+    url.searchParams.delete('language');
+    url.searchParams.delete('lang');
+    if (url.href !== window.location.href)
+      window.history.replaceState(window.history.state, '', url);
+  }, []);
   useEffect(() => {
     const restore = () => setSessionId(selectedGatewaySession());
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
   }, []);
   return (
-    <ManagedAgentWebShell
-      {...options}
-      enableDeploymentUpgrade={enableDeploymentUpgrade}
-      language={language}
-      sessionId={sessionId}
-      onSessionChange={(next) => {
-        setSessionId(next);
-        const url = new URL(window.location.href);
-        url.searchParams.set('managed', '1');
-        if (next) url.searchParams.set('managedSession', next);
-        else url.searchParams.delete('managedSession');
-        if (url.href !== window.location.href) {
-          window.history.pushState(null, '', url);
+    <BrowserAppearanceContext.Provider value={browser}>
+      <ManagedSettingsContext.Provider
+        value={
+          <Suspense fallback={<Spinner className="m-4" />}>
+            <ManagedStandaloneSettings
+              provider={provider}
+              onLanguageChange={(next) => {
+                setChosenLanguage(next);
+                try {
+                  window.localStorage.setItem(
+                    'qwen-code-web-shell-language',
+                    next,
+                  );
+                } catch {
+                  // The active page still uses the chosen language without storage.
+                }
+              }}
+            />
+          </Suspense>
         }
-      }}
-      style={{ height: '100dvh' }}
-    />
+      >
+        <ManagedAgentWebShell
+          {...options}
+          managedAgentProvider={provider}
+          theme={browser.theme}
+          themePresets={browser.appearance}
+          enableDeploymentUpgrade={enableDeploymentUpgrade}
+          language={activeLanguage}
+          sessionId={sessionId}
+          onSessionChange={(next) => {
+            setSessionId(next);
+            const url = new URL(window.location.href);
+            url.searchParams.set('managed', '1');
+            if (next) url.searchParams.set('managedSession', next);
+            else url.searchParams.delete('managedSession');
+            if (url.href !== window.location.href) {
+              window.history.pushState(null, '', url);
+            }
+          }}
+          style={{ height: '100dvh' }}
+        />
+      </ManagedSettingsContext.Provider>
+    </BrowserAppearanceContext.Provider>
   );
 }

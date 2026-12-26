@@ -1,0 +1,84 @@
+import { useCallback, useRef } from 'react';
+
+export type SettingsLeaveGuard = (
+  action: () => void,
+  onCancel?: () => void,
+) => void;
+
+export function useSettingsLeaveGuard(activePanel: string | null) {
+  const activePanelRef = useRef(activePanel);
+  activePanelRef.current = activePanel;
+  const guardRef = useRef<SettingsLeaveGuard | null>(null);
+  const runningRef = useRef(false);
+  const pendingCancelsRef = useRef(new Set<() => void>());
+  const registerCloseGuard = useCallback((guard: SettingsLeaveGuard | null) => {
+    guardRef.current = guard;
+    if (!guard) {
+      for (const cancel of pendingCancelsRef.current) cancel();
+      pendingCancelsRef.current.clear();
+    }
+  }, []);
+  const guardLeave = useCallback(
+    (action: () => void, onCancel?: () => void) => {
+      if (runningRef.current) {
+        action();
+        return;
+      }
+      const guard = guardRef.current;
+      if (activePanelRef.current !== 'settings' || !guard) {
+        action();
+        return;
+      }
+      const run = () => {
+        runningRef.current = true;
+        try {
+          action();
+        } finally {
+          runningRef.current = false;
+        }
+      };
+      guard(run, onCancel);
+    },
+    [],
+  );
+  const runOrBlock = useCallback(
+    <T>(action: () => T, blocked: T): T | Promise<Awaited<T>> => {
+      if (activePanelRef.current !== 'settings' || !guardRef.current) {
+        return action();
+      }
+      return new Promise<Awaited<T>>((resolve, reject) => {
+        const resolveBlocked = () => resolve(blocked as Awaited<T>);
+        pendingCancelsRef.current.add(resolveBlocked);
+        guardLeave(
+          () => {
+            pendingCancelsRef.current.delete(resolveBlocked);
+            try {
+              Promise.resolve(action()).then(
+                (value) => resolve(value as Awaited<T>),
+                reject,
+              );
+            } catch (error) {
+              reject(error);
+            }
+          },
+          () => {
+            pendingCancelsRef.current.delete(resolveBlocked);
+            resolveBlocked();
+          },
+        );
+      });
+    },
+    [guardLeave],
+  );
+  const runPanelChange = useCallback(
+    (nextPanel: string | null, action: () => void, onCancel?: () => void) => {
+      if (activePanelRef.current === 'settings' && nextPanel !== 'settings') {
+        guardLeave(action, onCancel);
+        return;
+      }
+      action();
+    },
+    [guardLeave],
+  );
+  return { registerCloseGuard, guardLeave, runOrBlock, runPanelChange };
+}

@@ -853,7 +853,7 @@ export interface ArtifactLibrarySessionJumpDeps {
   loadSidebarSession: (
     sessionId: string,
     workspaceCwd?: string,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   reportError: (error: unknown, fallbackMessage: string) => void;
 }
 
@@ -903,7 +903,17 @@ export async function runArtifactLibrarySessionJump(
     if (artifactId) {
       setPendingJumpArtifactOpen({ sessionId, artifactId });
     }
-    await loadSidebarSession(sessionId, targetCwd);
+    const loaded = await loadSidebarSession(sessionId, targetCwd);
+    if (loaded === false) {
+      const current = getPendingJumpArtifactOpen();
+      if (
+        current?.sessionId === sessionId &&
+        current?.artifactId === artifactId
+      ) {
+        setPendingJumpArtifactOpen(undefined);
+      }
+      return;
+    }
   } catch (error) {
     if (!isCurrent()) return;
     const current = getPendingJumpArtifactOpen();

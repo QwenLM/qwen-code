@@ -67,6 +67,51 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     });
   });
 
+  it('tracks the last confirmed settings route across in-panel category changes', () => {
+    const replaceSettingsParams = vi.fn();
+    const navigation: SettingsNavigationSyncController = {
+      route: {
+        page: 'settings',
+        category: 'Daemon',
+        scope: 'workspace',
+      },
+      revision: 2,
+      replaceSettingsParams,
+      reconcilePage: vi.fn(),
+    };
+    const navigationRef: MutableRefObject<
+      SettingsNavigationSyncController | undefined
+    > = { current: navigation };
+
+    const { result, rerender } = renderHook(
+      ({ route }: { route: SettingsNavigationSyncController['route'] }) =>
+        useSettingsPanelNavigation({
+          activePanel: 'settings',
+          initialConnectionsSettingsCategory: undefined,
+          navigation: { ...navigation, route },
+          navigationRef,
+          openPanel: vi.fn(),
+          closeMobileDrawer: vi.fn(),
+          setDaemonStatusTabRequest: vi.fn(),
+        }),
+      { initialProps: { route: navigation.route } },
+    );
+
+    expect(result.current.lastSettingsRouteRef.current).toEqual({
+      category: 'Daemon',
+      scope: 'workspace',
+    });
+
+    rerender({ route: { page: 'chat', sessionId: 's' } });
+    act(() => {
+      result.current.handleSettingsNavigationChange({ category: 'Model' });
+    });
+    expect(result.current.lastSettingsRouteRef.current).toEqual({
+      category: 'Model',
+      scope: 'workspace',
+    });
+  });
+
   it('honors an explicit target scope over the preserved route scope', () => {
     const openPanel = vi.fn();
     const navigationRef: MutableRefObject<

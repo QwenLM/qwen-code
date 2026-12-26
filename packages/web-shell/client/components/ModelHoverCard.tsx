@@ -174,6 +174,7 @@ export function ModelHoverCard({
 }: {
   item: {
     id: string;
+    hostModelId?: string;
     label: string;
     description?: string;
     disabled?: boolean;
@@ -221,7 +222,7 @@ export function ModelHoverCard({
     () => ({
       ...pickerContext,
       model: {
-        id: item.id,
+        id: item.hostModelId ?? item.id,
         label: item.label,
         disabled: Boolean(item.disabled),
         tooltip: item.tooltip,
@@ -536,6 +537,7 @@ export function ModelHoverCard({
 
 export interface HoverCardModelItem {
   id: string;
+  hostModelId?: string;
   label: string;
   description?: string;
   disabled?: boolean;

@@ -2367,6 +2367,10 @@ export const ChatEditor = memo(
     const { t, language } = useI18n();
     const theme = useTheme();
     const composerId = useId();
+    const hostCurrentModel = currentModel
+      ? (availableModels.find((model) => model.id === currentModel)
+          ?.hostModelId ?? currentModel)
+      : '';
     const pickerContext = useMemo<ModelPickerContext>(
       () => ({
         composerId,
@@ -2374,7 +2378,7 @@ export const ChatEditor = memo(
         workspaceId: modelPickerScope?.workspaceId,
         workspaceCwd: modelPickerScope?.workspaceCwd,
         daemonBaseUrl: modelPickerScope?.daemonBaseUrl,
-        currentModelId: currentModel || undefined,
+        currentModelId: hostCurrentModel || undefined,
         language,
         theme,
       }),
@@ -2384,7 +2388,7 @@ export const ChatEditor = memo(
         modelPickerScope?.workspaceId,
         modelPickerScope?.workspaceCwd,
         modelPickerScope?.daemonBaseUrl,
-        currentModel,
+        hostCurrentModel,
         language,
         theme,
       ],
@@ -4531,7 +4535,7 @@ export const ChatEditor = memo(
               disabled={disabled}
               isRunning={isRunning}
               currentMode={currentMode}
-              currentModel={currentModel}
+              currentModel={hostCurrentModel}
               sessionName={sessionName}
             />
           </div>
@@ -4546,7 +4550,7 @@ export const ChatEditor = memo(
                 disabled={disabled}
                 isRunning={isRunning}
                 currentMode={currentMode}
-                currentModel={currentModel}
+                currentModel={hostCurrentModel}
                 sessionName={sessionName}
               />
             </div>
@@ -4600,7 +4604,7 @@ export const ChatEditor = memo(
               disabled={disabled}
               isRunning={isRunning}
               currentMode={currentMode}
-              currentModel={currentModel}
+              currentModel={hostCurrentModel}
               sessionName={sessionName}
             />
           </div>

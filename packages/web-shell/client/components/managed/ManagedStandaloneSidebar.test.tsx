@@ -26,6 +26,14 @@ beforeEach(() => {
   root = createRoot(host);
   queries.length = 0;
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/model-preferences/query'))
+      return Response.json({
+        models: [
+          { modelId: 'managed-model', label: 'Managed Model' },
+          { modelId: 'other-model', label: 'Other Model' },
+        ],
+        user: { modelId: 'managed-model' },
+      });
     if (url.endsWith('/managed/boot'))
       return Response.json({ ...options, mode: 'managed', managedOnly: true });
     if (url.endsWith('/workspaces/query'))
@@ -112,6 +120,364 @@ async function typeInto(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+it.each([1280, 390])(
+  'opens searchable settings without replacing the draft at width %i',
+  async (width) => {
+    vi.stubGlobal('innerWidth', width);
+    const requests = vi.spyOn(window, 'fetch');
+    await boot();
+    const draft = host.querySelector('[data-draft]');
+    expect(draft).not.toBeNull();
+    const opener = host.querySelector<HTMLButtonElement>(
+      'button[aria-controls][aria-expanded="false"]',
+    );
+    if (width === 390) await act(async () => opener!.click());
+    else
+      await act(async () =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-sidebar-collapse]',
+          )!
+          .click(),
+      );
+    const button = host.querySelector<HTMLButtonElement>(
+      'aside button[aria-label="Settings"]',
+    )!;
+    await act(async () => {
+      button.click();
+      await import('./ManagedStandaloneSettings');
+    });
+    if (width === 390)
+      expect(opener!.getAttribute('aria-expanded')).toBe('false');
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    const input = dialog.querySelector<HTMLInputElement>('[role="searchbox"]')!;
+    expect(dialog.querySelector('[data-web-shell-appearance]')).not.toBeNull();
+    await act(async () =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-appearance-row="mode"] button:nth-child(2)',
+        )!
+        .click(),
+    );
+    expect(
+      host.querySelector<HTMLElement>('[data-web-shell-root]')?.style
+        .colorScheme,
+    ).toBe('light');
+    expect(window.localStorage.getItem('qwen-code-web-shell-theme')).toBe(
+      'light',
+    );
+    window.localStorage.removeItem('qwen-code-web-shell-theme');
+    window.localStorage.removeItem('qwen-code-web-shell-theme-migrated');
+    await typeInto(input, 'arrow keys');
+    expect(dialog.querySelector('[data-web-shell-appearance]')).toBeNull();
+    const history = dialog.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    await act(async () => history.click());
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-arrow-key-history'),
+    ).toBe('false');
+    window.localStorage.removeItem('qwen-code-web-shell-arrow-key-history');
+    await typeInto(input, 'permission');
+    expect(
+      dialog.querySelector('[data-slot="field-group"]')?.childElementCount,
+    ).toBe(0);
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(input.value).toBe('');
+    expect(dialog.isConnected).toBe(true);
+    await typeInto(input, 'reasoning effort');
+    expect(
+      dialog.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    await act(async () => dialog.querySelectorAll('nav button')[1]!.click());
+    expect(input.value).toBe('');
+    expect(
+      dialog.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    expect(
+      requests.mock.calls.every(([url]) => !String(url).includes('/daemon/')),
+    ).toBe(true);
+    await act(async () =>
+      dialog
+        .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+        .click(),
+    );
+    expect(host.querySelector('[data-draft]')).toBe(draft);
+    requests.mockRestore();
+  },
+);
+
+it('guards unsaved Managed defaults when closing Settings', async () => {
+  await boot();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')!
+      .click(),
+  );
+  const openSettings = async () => {
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          'aside button[aria-label="Settings"]',
+        )!
+        .click();
+      await import('./ManagedStandaloneSettings');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  const modelCategory = (dialog: HTMLElement) =>
+    Array.from(dialog.querySelectorAll<HTMLButtonElement>('nav button')).find(
+      (button) => button.textContent?.includes('Model'),
+    )!;
+  await openSettings();
+  let dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  const searchInput = dialog.querySelector<HTMLInputElement>('input')!;
+  await typeInto(searchInput, 'model');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).toBeNull();
+  const modelSelect = dialog.querySelector<HTMLButtonElement>(
+    '[role="combobox"][aria-label="New session model"]',
+  )!;
+  await act(async () =>
+    modelSelect.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  const option = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ).find((element) => element.textContent === 'Other Model')!;
+  expect(option).toBeDefined();
+  await act(async () =>
+    option.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
+  await typeInto(searchInput, '');
+  const searchAlert = document.querySelector<HTMLElement>(
+    '[role="alertdialog"]',
+  )!;
+  expect(searchAlert.textContent).toContain('Unsaved model default changes');
+  await act(async () =>
+    Array.from(searchAlert.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Continue editing')!
+      .click(),
+  );
+  expect(searchInput.value).toBe('model');
+  expect(
+    dialog.querySelector('[aria-label="New session model"]'),
+  ).not.toBeNull();
+  const uiCategory = Array.from(
+    dialog.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((button) => button.textContent?.includes('UI'))!;
+  await act(async () => uiCategory.click());
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+    'Unsaved model default changes',
+  );
+  await act(async () =>
+    Array.from(document.querySelectorAll('[role="alertdialog"] button'))
+      .find((button) => button.textContent === 'Continue editing')!
+      .click(),
+  );
+  expect(
+    dialog.querySelector('[aria-label="New session model"]'),
+  ).not.toBeNull();
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  const alert = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  expect(alert.textContent).toContain('Unsaved model default changes');
+  await act(async () =>
+    Array.from(alert.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Continue editing')!
+      .click(),
+  );
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(
+    dialog.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Other Model');
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  await act(async () =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[role="alertdialog"] button',
+      ),
+    )
+      .find((button) => button.textContent === 'Discard changes')!
+      .click(),
+  );
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await openSettings();
+  dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => modelCategory(dialog).click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(
+    dialog.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Managed Model');
+});
+
+async function openModelSettings() {
+  await boot();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')!
+      .click(),
+  );
+  await act(async () => {
+    host
+      .querySelector<HTMLButtonElement>('aside button[aria-label="Settings"]')!
+      .click();
+    await import('./ManagedStandaloneSettings');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  const modelTab = Array.from(
+    dialog.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((button) => button.textContent?.includes('Model'))!;
+  await act(async () => modelTab.click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  return dialog;
+}
+
+async function selectModelSetting(dialog: HTMLElement, label: string) {
+  const modelSelect = dialog.querySelector<HTMLButtonElement>(
+    '[role="combobox"][aria-label="New session model"]',
+  )!;
+  await act(async () =>
+    modelSelect.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  const option = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ).find((element) => element.textContent === label)!;
+  await act(async () =>
+    option.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+}
+
+async function clickSaveAndWait(dialog: HTMLElement, started: Promise<void>) {
+  await act(async () => {
+    Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent === 'Save')!
+      .click();
+    await started;
+  });
+}
+
+async function closeDialogAndDiscard(dialog: HTMLElement) {
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  const prompt = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  await act(async () =>
+    Array.from(prompt.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Discard changes')!
+      .click(),
+  );
+}
+
+it('prevents unload while a managed default draft is dirty', async () => {
+  const dialog = await openModelSettings();
+  await selectModelSetting(dialog, 'Other Model');
+  const dirty = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirty);
+  expect(dirty.defaultPrevented).toBe(true);
+});
+
+it('closes the discard prompt and applies the queued action when an in-flight save clears the draft', async () => {
+  const originalFetch = globalThis.fetch;
+  const update = Promise.withResolvers<Response>();
+  const updateStarted = Promise.withResolvers<void>();
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url.endsWith('/model-preferences/update')) {
+      updateStarted.resolve();
+      return update.promise;
+    }
+    return originalFetch(url, init);
+  });
+  const dialog = await openModelSettings();
+  await selectModelSetting(dialog, 'Other Model');
+  await clickSaveAndWait(dialog, updateStarted.promise);
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+  await act(async () => {
+    update.resolve(
+      Response.json({
+        models: [
+          { modelId: 'managed-model', label: 'Managed Model' },
+          { modelId: 'other-model', label: 'Other Model' },
+        ],
+        user: { modelId: 'other-model' },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it.each([false, true])(
+  'defers a discard during an in-flight save until the save settles (failure: %s)',
+  async (fails) => {
+    const originalFetch = globalThis.fetch;
+    const update = Promise.withResolvers<Response>();
+    const updateStarted = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      if (url.endsWith('/model-preferences/update')) {
+        updateStarted.resolve();
+        return update.promise;
+      }
+      return originalFetch(url, init);
+    });
+    const dialog = await openModelSettings();
+    await selectModelSetting(dialog, 'Other Model');
+    await clickSaveAndWait(dialog, updateStarted.promise);
+    await closeDialogAndDiscard(dialog);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => {
+      update.resolve(
+        fails
+          ? Response.json({}, { status: 500 })
+          : Response.json({
+              models: [
+                { modelId: 'managed-model', label: 'Managed Model' },
+                { modelId: 'other-model', label: 'Other Model' },
+              ],
+              user: { modelId: 'other-model' },
+            }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
 
 it('groups gateway sessions, keeps the draft mounted and queries archives only on demand', async () => {
   await boot();
@@ -341,6 +707,7 @@ it('leaves a directly embedded shell on its original inline navigation', async (
   );
   expect(host.querySelector('nav')?.textContent).toContain('Current task');
   expect(host.querySelector('aside')).toBeNull();
+  expect(host.querySelector('button[aria-label="Settings"]')).toBeNull();
   expect(host.querySelector('input[type="search"]')).not.toBeNull();
 });
 

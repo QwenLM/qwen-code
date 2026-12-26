@@ -244,6 +244,7 @@ export function settingsPanel(
     captureResetOwner: () => { isCurrent: () => boolean };
     isSecondaryWorkspace: boolean;
     onOutputLanguageChange: (language: string) => void;
+    managedProvider: import('../components/managed/managed-agent-provider').ManagedAgentProvider;
     modelManagementSectionProps: ModelManagementProps;
     initialCategory: string;
     initialScope: 'workspace' | 'user';
@@ -281,6 +282,7 @@ export function settingsPanel(
         onSubDialog={overrides.onSubDialog ?? noop}
         chatWidthMode="1000"
         onChatWidthModeChange={noop}
+        managedProvider={overrides.managedProvider}
         modelManagementSectionProps={overrides.modelManagementSectionProps}
         connections={overrides.connections}
         archivedSessions={overrides.archivedSessions}

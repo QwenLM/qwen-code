@@ -666,6 +666,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/model-preferences/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read the authenticated actor's new-session preferences and available model catalog. Include workspaceId for that actor's Workspace override. Saved selections may no longer be available. */
+        post: operations["queryWebShellModelPreferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/model-preferences/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replace the authenticated actor's new-session selection. Include workspaceId to target only that actor's Workspace override. Omit selection to reset the targeted layer. */
+        post: operations["updateWebShellModelPreferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/session-options/query": {
         parameters: {
             query?: never;
@@ -3371,6 +3405,23 @@ export interface components {
             cwdRelative?: string;
             /** @description Absolute execution-host directory. Requires localDirectoryImport; exclusive with Workspace-relative fields. An empty path is allowed only for directory browsing and starts at the host home directory. */
             localPath?: string;
+        };
+        WebShellModelPreferencesQueryRequest: {
+            workspaceId?: string;
+        };
+        WebShellModelPreferencesUpdateRequest: {
+            workspaceId?: string;
+            selection?: components["schemas"]["WebShellModelPreference"];
+        };
+        WebShellModelPreference: {
+            modelId: string;
+            /** @enum {string} */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+        };
+        WebShellModelPreferences: {
+            user?: components["schemas"]["WebShellModelPreference"];
+            workspace?: components["schemas"]["WebShellModelPreference"];
+            models: components["schemas"]["WebShellModelOption"][];
         };
         WebShellSessionOptionsRequest: {
             agentId: string;
@@ -7139,6 +7190,64 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    queryWebShellModelPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellModelPreferencesQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Personal preferences and currently supported choices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellModelPreferences"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    updateWebShellModelPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellModelPreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated preferences and currently supported choices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellModelPreferences"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };

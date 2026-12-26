@@ -4,6 +4,7 @@ import { applyCareModeAttribute, useCareMode } from './care-mode';
 import shellStyles from './App.module.css';
 import {
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -54,7 +55,9 @@ import {
   WebShellThemeId,
   type WebShellTheme,
 } from './themeContext';
+import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
+  editStyle,
   resolvePreset,
   syncPortalPreset,
   type WebShellThemePresets,
@@ -368,6 +371,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
   const presetId = resolvePreset(theme, themePresets?.[theme]);
+  const browser = useContext(BrowserAppearanceContext);
+  const edits = browser?.appearance.overrides?.[presetId];
   const { enabled: effectiveCareMode } = useCareMode({
     override: props.careMode,
   });
@@ -418,7 +423,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       if (!root) return;
       const computed = getComputedStyle(root);
       applyCareModeAttribute([slot], effectiveCareMode);
-      syncPortalPreset(slot, presetId, effectiveCareMode);
+      syncPortalPreset(slot, presetId, effectiveCareMode, edits);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
       const fontScalePref = root.getAttribute('data-web-shell-font-scale');
@@ -440,7 +445,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
+    [edits, effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {
@@ -510,6 +515,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       <ThemeProvider
         value={theme}
         themePresets={themePresets}
+        onThemePresetChange={browser?.choosePreset}
+        edits={edits}
         careMode={effectiveCareMode}
       >
         <BrandProvider value={brand}>
@@ -525,11 +532,18 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                         <div
                           ref={setShellRoot}
                           className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                          style={{ colorScheme: theme, ...style }}
+                          style={{
+                            ...editStyle(presetId, edits, effectiveCareMode),
+                            ...style,
+                          }}
                           data-web-shell-preset={presetId}
+                          data-web-shell-ui-font={edits?.font ? '' : undefined}
                           data-web-shell-custom-colors={
                             (!effectiveCareMode &&
-                              presetId !== resolvePreset(theme)) ||
+                              (presetId !== resolvePreset(theme) ||
+                                Boolean(
+                                  edits?.background || edits?.foreground,
+                                ))) ||
                             undefined
                           }
                           data-web-shell-root

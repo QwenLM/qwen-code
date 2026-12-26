@@ -4,14 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import {
   DaemonHttpError,
   type DaemonModelPreference,
@@ -28,16 +21,6 @@ import { useDaemonWorkspaceEventSignals } from '../../daemon/session/DaemonSessi
 import { useDaemonResource } from '../../daemon/workspace/hooks/useDaemonResource';
 import { useWorkspaceEventReload } from '../../daemon/workspace/hooks/useWorkspaceEventReload';
 import { useI18n } from '../../i18n';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '../ui/alert-dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import {
@@ -286,6 +269,7 @@ export function useModelDefaults(
     scope,
     needsReload,
     readOnly: !writable || saving === scope,
+    saving: saving !== undefined,
     dirtyCounts,
     totalDirty,
     modifiedKeys: modifiedKeys as ReadonlySet<string>,
@@ -549,118 +533,5 @@ export function ModelDefaultsEditor({
         {source(windowLabel, ['contextWindow'])}
       </div>
     </>
-  );
-}
-
-export function useModelDraftLeaveGuard(
-  hasDirty: boolean,
-  discardAll: () => void,
-): {
-  dialogOpen: boolean;
-  guardNavigation: (action: () => void) => void;
-  cancelDiscard: () => void;
-  confirmDiscard: () => void;
-} {
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const pendingActionRef = useRef<(() => void) | null>(null);
-  const hasDirtyRef = useRef(hasDirty);
-  hasDirtyRef.current = hasDirty;
-
-  useEffect(() => {
-    if (!hasDirty) {
-      // An external reload can clean the draft while a navigation is queued;
-      // there is nothing left to discard, so honor the queued navigation.
-      const action = pendingActionRef.current;
-      pendingActionRef.current = null;
-      setDialogOpen(false);
-      action?.();
-      return;
-    }
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [hasDirty]);
-
-  const guardNavigation = useCallback((action: () => void) => {
-    if (!hasDirtyRef.current) {
-      action();
-      return;
-    }
-    pendingActionRef.current = action;
-    setDialogOpen(true);
-  }, []);
-
-  const cancelDiscard = useCallback(() => {
-    pendingActionRef.current = null;
-    setDialogOpen(false);
-  }, []);
-
-  const confirmDiscard = useCallback(() => {
-    const action = pendingActionRef.current;
-    if (!action) return;
-    pendingActionRef.current = null;
-    setDialogOpen(false);
-    discardAll();
-    action();
-  }, [discardAll]);
-
-  return { dialogOpen, guardNavigation, cancelDiscard, confirmDiscard };
-}
-
-export function UnsavedIndicatorDot({ indicator }: { indicator: string }) {
-  const { t } = useI18n();
-  const label = t('settings.modelPreferences.unsavedIndicator');
-  return (
-    <>
-      <span
-        data-unsaved-indicator={indicator}
-        aria-hidden="true"
-        title={label}
-        className="size-1.5 shrink-0 rounded-full bg-amber-500"
-      />
-      <span className="sr-only">{label}</span>
-    </>
-  );
-}
-
-export function ModelDefaultsDiscardDialog({
-  open,
-  onCancel,
-  onConfirm,
-}: {
-  open: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onCancel();
-      }}
-    >
-      <AlertDialogContent size="sm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {t('settings.modelPreferences.unsavedDialogTitle')}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {t('settings.modelPreferences.unsavedDialogDescription')}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>
-            {t('settings.modelPreferences.continueEditing')}
-          </AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={onConfirm}>
-            {t('settings.modelPreferences.discardChanges')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }

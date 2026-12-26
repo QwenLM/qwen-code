@@ -441,9 +441,11 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'docs:packages/web-shell/README.md',
   },
-  workspace_settings: NO_MANAGED_EQUIVALENT('no Managed settings route'),
+  workspace_settings: NO_MANAGED_EQUIVALENT(
+    'Managed supports personal new-session model preferences, not general workspace settings',
+  ),
   workspace_model_preferences: NO_MANAGED_EQUIVALENT(
-    'no Managed model preferences route',
+    'Managed new-session defaults do not configure per-model context windows or existing sessions',
   ),
   workspace_permissions: NO_MANAGED_EQUIVALENT('no Managed permissions route'),
   workspace_voice: NO_MANAGED_EQUIVALENT('no Managed voice route'),
@@ -809,6 +811,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Daemon exposes process-global GET/POST /daemon/model-health without a
   // separate SERVE_CAPABILITY_REGISTRY tag.
   'MODEL_HEALTH',
+  // Daemon stores new-session defaults through its general settings API.
+  'MODEL_PREFERENCES_QUERY',
+  'MODEL_PREFERENCES_UPDATE',
   'SESSION_GET',
   'SESSION_SEARCH',
   'SESSION_RENAME',

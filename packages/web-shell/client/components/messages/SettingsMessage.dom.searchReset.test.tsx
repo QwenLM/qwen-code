@@ -56,6 +56,44 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     )?.disabled;
   }
 
+  it('searches Managed defaults independently of Daemon model management', async () => {
+    const { createJavaManagedAgentProvider } = await import(
+      '../managed/java-managed-agent-provider'
+    );
+    const setValue = vi.fn();
+    const fetch = vi.fn(async () =>
+      Response.json({ models: [{ modelId: 'a', label: 'Alpha' }] }),
+    );
+    const managedProvider = createJavaManagedAgentProvider({
+      baseUrl: 'https://managed.example',
+      fetch,
+    });
+    const container = renderPanel(makeState([], setValue), {
+      managedProvider,
+      initialCategory: 'UI',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    await act(async () => {
+      setSearchValue(container, 'new session model');
+    });
+    expect(container.textContent).toContain('Managed Agents');
+    expect(fetch).toHaveBeenCalledWith(
+      'https://managed.example/api/agent/web-shell/v1/model-preferences/query',
+      expect.objectContaining({ body: '{}' }),
+    );
+    expect(
+      container.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    await act(async () => {
+      setSearchValue(container, 'serve.newSessionEffort');
+    });
+    expect(container.textContent).toContain('Managed Agents');
+    expect(
+      container.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    expect(setValue).not.toHaveBeenCalled();
+  });
+
   function multiCategorySettings(): DaemonSettingDescriptor[] {
     return [
       {
