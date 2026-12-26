@@ -305,6 +305,7 @@ describe('managed-worker-tool-config', () => {
       });
       let runs = 0;
       const discardWorkerRun = vi.fn();
+      const releaseExecution = vi.fn();
       const prepare = vi.fn(async () => ({
         identity,
         sink: sink as never,
@@ -318,7 +319,7 @@ describe('managed-worker-tool-config', () => {
             return { llmContent: 'ok', returnDisplay: 'ok' } as never;
           },
         }),
-        { prepare, discardWorkerRun } as never,
+        { prepare, discardWorkerRun, releaseExecution } as never,
       );
       const input = { command: 'printf hello' };
       const reference = {
@@ -347,6 +348,7 @@ describe('managed-worker-tool-config', () => {
       await expect(pending).rejects.toBeInstanceOf(ManagedToolConflictError);
       expect(runs).toBe(0);
       expect(discardWorkerRun).toHaveBeenCalledWith(`exec-v3-final-${mode}`);
+      expect(releaseExecution).toHaveBeenCalledWith(`exec-v3-final-${mode}`);
     },
   );
 
@@ -396,6 +398,7 @@ describe('managed-worker-tool-config', () => {
       markSecondPreparing = resolve;
     });
     const discardWorkerRun = vi.fn();
+    const releaseExecution = vi.fn();
     const prepare = vi.fn(async () => {
       preparedCount += 1;
       if (preparedCount === 1) {
@@ -422,7 +425,7 @@ describe('managed-worker-tool-config', () => {
           return { llmContent: 'ok', returnDisplay: 'ok' } as never;
         },
       }),
-      { prepare, discardWorkerRun } as never,
+      { prepare, discardWorkerRun, releaseExecution } as never,
     );
     const input = { command: 'printf hello' };
     const reference = {
@@ -465,6 +468,7 @@ describe('managed-worker-tool-config', () => {
     expect(runs).toBe(1);
     expect(finalize).toHaveBeenCalledTimes(1);
     expect(discardWorkerRun).not.toHaveBeenCalled();
+    expect(releaseExecution).not.toHaveBeenCalled();
   });
 
   it('does not discard a concurrent identical V3 call’s shared capture when one fails revalidation', async () => {
@@ -523,6 +527,7 @@ describe('managed-worker-tool-config', () => {
       return { identity, sink: sink as never };
     });
     const discardWorkerRun = vi.fn();
+    const releaseExecution = vi.fn();
     const baseSet = createLazyManagedToolSet(ws, sid);
     const shellTool = (await baseSet.resolveTool!(ToolNames.SHELL))!;
     let runs = 0;
@@ -537,7 +542,7 @@ describe('managed-worker-tool-config', () => {
           return { llmContent: 'ok', returnDisplay: 'ok' } as never;
         },
       }),
-      { prepare, discardWorkerRun } as never,
+      { prepare, discardWorkerRun, releaseExecution } as never,
     );
     const input = { command: 'printf hello' };
     const reference = {
@@ -570,6 +575,145 @@ describe('managed-worker-tool-config', () => {
     });
     expect(runs).toBe(1);
     expect(discardWorkerRun).not.toHaveBeenCalled();
+    expect(releaseExecution).not.toHaveBeenCalled();
+  });
+
+  it('discards a losing concurrent prepare result when distinct publishers prepare the same executionCallId', async () => {
+    const ws = createWorkspace();
+    const sid = 'v3-distinct-publishers';
+    sessionIds.push(sid);
+    const identity = {
+      tenantId: 'tenant',
+      sessionId: sid,
+      turnId: 'turn-distinct',
+      executionCallId: 'exec-distinct',
+      callId: 'call-distinct',
+      invocationDigest: '3'.repeat(64),
+      bindingGeneration: '1',
+      captureId: 'capture-distinct',
+      revision: 1,
+    };
+    const makeSink = (captureId: string) => ({
+      identity: { ...identity, captureId },
+      write: async () => {},
+      finish: async () => {},
+      setStarted: () => {},
+      setProcessResult: () => {},
+      setStopRequested: () => {},
+      failCapture: () => {},
+      finalize: async (
+        executionStatus: 'success',
+        responseParts: readonly unknown[],
+      ) => ({ executionStatus, responseParts, capture: null }),
+    });
+    const publisherOne = {
+      prepare: vi.fn(),
+      discardWorkerRun: vi.fn(),
+      releaseExecution: vi.fn(),
+      finish: undefined,
+    };
+    const publisherTwo = {
+      prepare: vi.fn(),
+      discardWorkerRun: vi.fn(),
+      releaseExecution: vi.fn(),
+      finish: undefined,
+    };
+    const sinkOne = makeSink('capture-one');
+    const sinkTwo = makeSink('capture-two');
+    let preparedCount = 0;
+    let releasePrepared!: () => void;
+    const bothPrepared = new Promise<void>((resolve) => {
+      releasePrepared = resolve;
+    });
+    const prepare = vi.fn(async () => {
+      const call = ++preparedCount;
+      if (call === 2) releasePrepared();
+      await bothPrepared;
+      return call === 1
+        ? {
+            publisher: publisherOne,
+            identity: sinkOne.identity,
+            sink: sinkOne as never,
+          }
+        : {
+            publisher: publisherTwo,
+            identity: sinkTwo.identity,
+            sink: sinkTwo as never,
+          };
+    });
+    let markSecondRevalidate!: () => void;
+    let releaseRevalidate!: () => void;
+    const secondRevalidate = new Promise<void>((resolve) => {
+      markSecondRevalidate = resolve;
+    });
+    const revalidateGate = new Promise<void>((resolve) => {
+      releaseRevalidate = resolve;
+    });
+    let revalidateCalls = 0;
+    const revalidate = vi.fn(async () => {
+      revalidateCalls += 1;
+      if (revalidateCalls === 1) return true;
+      markSecondRevalidate();
+      await revalidateGate;
+      return true;
+    });
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const shellTool = (await baseSet.resolveTool!(ToolNames.SHELL))!;
+    let runs = 0;
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        ...baseSet,
+        resolveTool: undefined,
+        tools: new Map([[ToolNames.SHELL, shellTool]]),
+        revalidate,
+        runShell: async () => {
+          runs += 1;
+          return { llmContent: 'ok', returnDisplay: 'ok' } as never;
+        },
+      }),
+      {
+        prepare,
+        discardWorkerRun: vi.fn(),
+        releaseExecution: vi.fn(),
+      } as never,
+    );
+    const input = { command: 'printf distinct' };
+    const reference = {
+      sessionId: sid,
+      promptId: 'turn-distinct',
+      callId: 'call-distinct',
+      argsDigest: managedToolDigest(input),
+    };
+    const request = {
+      reference,
+      capture: {
+        tenantId: 'tenant',
+        sessionId: sid,
+        turnId: 'turn-distinct',
+        executionCallId: 'exec-distinct',
+        bindingGeneration: '1',
+        capturePolicy: 'complete_required' as const,
+      },
+      toolName: ToolNames.SHELL,
+      input,
+    };
+    const first = executor.executeV3(request);
+    const second = executor.executeV3(request);
+    await expect(first).resolves.toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'success' },
+    });
+    await secondRevalidate;
+    releaseRevalidate();
+    await expect(second).resolves.toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'success' },
+    });
+    expect(runs).toBe(1);
+    expect(publisherOne.discardWorkerRun).not.toHaveBeenCalled();
+    expect(publisherOne.releaseExecution).not.toHaveBeenCalled();
+    expect(publisherTwo.discardWorkerRun).toHaveBeenCalledWith('exec-distinct');
+    expect(publisherTwo.releaseExecution).toHaveBeenCalledWith('exec-distinct');
   });
 
   it('settles a V3 lazy tool load as not_started when cancelled before capture preparation', async () => {

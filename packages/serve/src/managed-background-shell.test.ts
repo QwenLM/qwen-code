@@ -1113,11 +1113,13 @@ describe('managed v3 pre-launch cancellation', () => {
   );
 
   it.each([
-    ['monitor', MONITOR_INPUT],
-    ['background', INPUT],
+    ['monitor cancel', MONITOR_INPUT, 'cancel'],
+    ['background cancel', INPUT, 'cancel'],
+    ['monitor close', MONITOR_INPUT, 'close'],
+    ['background close', INPUT, 'close'],
   ] as const)(
-    'keeps an unproven %s stop accounted after post-start cancellation',
-    async (_kind, input) => {
+    'keeps an unproven %s stop accounted after post-start refusal',
+    async (_label, input, phase) => {
       const ctx = rig();
       const callId = 'call-unproven';
       let release!: (value: unknown) => void;
@@ -1134,9 +1136,14 @@ describe('managed v3 pre-launch cancellation', () => {
         callId,
         argsDigest: `sha256:${managedToolDigest(input)}`,
       };
-      expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      const closing = phase === 'close' ? ctx.executor.close() : undefined;
+      if (phase === 'cancel')
+        expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
       release(fakeProcess('qwen-bg-unproven', { proveTerminate: false }));
       await expect(pending).resolves.toMatchObject(notStarted);
+      await closing;
+      expect(ctx.sink.started).toBe(true);
+      expect(ctx.publisher.discardWorkerRun).not.toHaveBeenCalled();
       const internal = ctx.executor as unknown as {
         backgroundRegistry: { size: number; hasHolds(id: string): boolean };
         monitorRegistry: { size: number; hasHolds(id: string): boolean };
@@ -1148,6 +1155,44 @@ describe('managed v3 pre-launch cancellation', () => {
         internal.backgroundRegistry.hasHolds('rs-1') ||
           internal.monitorRegistry.hasHolds('rs-1'),
       ).toBe(true);
+    },
+  );
+
+  it.each([
+    ['monitor', MONITOR_INPUT],
+    ['background', INPUT],
+  ] as const)(
+    'keeps a pending %s start active until the release drain waits for it',
+    async (_kind, input) => {
+      const ctx = rig();
+      const callId = 'call-pending-start';
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(ctx.supervisor.start).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+      let drained = false;
+      const draining = ctx.executor.stopBackgroundSession('rs-1').then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      release(fakeProcess('qwen-bg-pending', { proveTerminate: false }));
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await draining;
+      expect(drained).toBe(true);
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
     },
   );
 });
