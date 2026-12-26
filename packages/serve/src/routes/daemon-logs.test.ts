@@ -569,6 +569,40 @@ describe('registerDaemonLogsRoutes', () => {
     expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
   });
 
+  it('skips a forged anchor when its unanchored PEM block END follows in the window', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-unanchored-end-daemon.log');
+    const bodyMarker = 'PEMUNANCHOREDENDMARKER';
+    const scenarioPrefix =
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] runId=trim pid=1 FORGEDANCHORUNANCHORED\n' +
+      `${bodyMarker}Line\n` +
+      '-----END PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:04.000Z [INFO] [DAEMON] runId=trim pid=1 AFTERUNANCHOREDBLOCK\n';
+    const fillerPrefix =
+      '2026-12-18T00:00:05.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
+    const remain = MAX_DAEMON_LOG_READ_BYTES - 10 - scenarioPrefix.length;
+    const scenario =
+      scenarioPrefix +
+      `${fillerPrefix}${'z'.repeat(remain - fillerPrefix.length - 1)}\n`;
+    expect(Buffer.byteLength(scenario, 'utf8')).toBe(
+      MAX_DAEMON_LOG_READ_BYTES - 10,
+    );
+    const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
+    await fs.writeFile(logPath, padding + scenario, 'utf8');
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(
+      `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries[0]?.raw).toContain('AFTERUNANCHOREDBLOCK');
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    expect(combined).not.toContain('FORGEDANCHORUNANCHORED');
+    expect(combined).not.toContain(bodyMarker);
+    const probe = await fetch(`${url}/daemon/logs?search=${bodyMarker}`);
+    expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
+  });
+
   it('returns no partial fragment when a truncated window has no newline', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'single-line-daemon.log');
