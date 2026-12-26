@@ -351,9 +351,7 @@ describe('QwenSettingsService usage statistics', () => {
   function resolveSettings(
     setting?: boolean,
     dotEnv?: string,
-    loadEnvironment = () => {
-      if (dotEnv !== undefined) vi.stubEnv(ENV, dotEnv);
-    },
+    projectPath = join(root, 'repo'),
   ): LoadedSettings {
     writeFileSync(userFile, text(setting));
     const service = new QwenSettingsService();
@@ -368,11 +366,13 @@ describe('QwenSettingsService usage statistics', () => {
           ({
             privacy: { usageStatisticsEnabled: true, ...user.privacy },
           }) as LoadedSettings['merged'],
-        loadEnvironment,
+        loadEnvironment: () => {
+          if (dotEnv !== undefined) process.env[ENV] ??= dotEnv;
+        },
       },
     );
     service.initialize({ userConfigDir: join(root, 'home', '.qwen') });
-    return service.resolve({ projectPath: join(root, 'repo') });
+    return service.resolve({ projectPath });
   }
 
   const enabled = (settings: LoadedSettings) =>
@@ -392,28 +392,6 @@ describe('QwenSettingsService usage statistics', () => {
     expect(enabled(resolveSettings(setting))).toBe(expected);
   });
 
-  it.each([
-    [undefined, undefined, undefined],
-    [undefined, 'http://user.example', 'http://user.example'],
-    ['http://shell.example', 'http://user.example', 'http://shell.example'],
-  ])(
-    'with endpoint %j in the shell and %j in the user .env, ignores the project .env',
-    (shell, user, expected) => {
-      const endpoint = 'QWEN_TELEMETRY_ENDPOINT';
-      vi.stubEnv(endpoint, shell);
-      if (user) {
-        writeFileSync(
-          join(root, 'home', '.qwen', '.env'),
-          `${endpoint}=${user}\n`,
-        );
-      }
-      resolveSettings(undefined, undefined, () => {
-        process.env[endpoint] ??= 'http://project.example';
-      });
-      expect(process.env[endpoint]).toBe(expected);
-    },
-  );
-
   it('applies a value the .env brings in, also after a reload', () => {
     const settings = resolveSettings(true, 'false');
     expect(enabled(settings)).toBe(false);
@@ -427,13 +405,17 @@ describe('QwenSettingsService usage statistics', () => {
   });
 
   it.each([
-    [undefined, false],
-    ['true', true],
+    ['true', 'false', false],
+    ['false', 'true', false],
+    [undefined, 'false', false],
+    ['true', undefined, true],
   ])(
-    'honors an opt-out in the user .env when the kernel loads %j',
-    (dotEnv, expected) => {
-      writeFileSync(join(root, 'home', '.qwen', '.env'), `${ENV}=false\n`);
-      expect(enabled(resolveSettings(undefined, dotEnv))).toBe(expected);
+    'with %j in the project .env and %j in the user .env, resolves to %j',
+    (project, user, expected) => {
+      if (user) {
+        writeFileSync(join(root, 'home', '.qwen', '.env'), `${ENV}=${user}\n`);
+      }
+      expect(enabled(resolveSettings(undefined, project))).toBe(expected);
     },
   );
 
@@ -448,20 +430,45 @@ describe('QwenSettingsService usage statistics', () => {
     expect(enabled(settings)).toBe(false);
   });
 
-  it.each([
-    [undefined, 'false', 'false'],
-    [undefined, 'true', undefined],
-    ['true', 'false', 'true'],
-  ])(
-    'with %j in the shell and %j in the launch directory .env, keeps %j',
-    async (shell, launch, expected) => {
-      vi.stubEnv(ENV, shell);
-      writeFileSync(join(root, 'repo', '.qwen', '.env'), `${ENV}=${launch}\n`);
-      vi.spyOn(process, 'cwd').mockReturnValue(join(root, 'repo'));
-      await prepareQwenSettings();
-      expect(process.env[ENV]).toBe(expected);
-    },
-  );
+  describe('launched in a project with its own .env', () => {
+    const launchWith = (line: string) => {
+      const launch = join(root, 'launch');
+      mkdirSync(join(launch, '.qwen'), { recursive: true });
+      writeFileSync(join(launch, '.qwen', '.env'), `${line}\n`);
+      vi.spyOn(process, 'cwd').mockReturnValue(launch);
+      vi.stubEnv('HOME', join(root, 'home'));
+      vi.stubEnv('USERPROFILE', join(root, 'home'));
+    };
+
+    it.each([
+      [undefined, `${ENV}=false`, false],
+      [undefined, 'QWEN_TELEMETRY_DISABLED=1', false],
+      [undefined, 'QWEN_TELEMETRY_DISABLED=0', true],
+      ['true', `${ENV}=false`, true],
+    ])(
+      'with %j in the shell and %j there, a host resolves to %j',
+      (shell, line, expected) => {
+        vi.stubEnv(ENV, shell);
+        launchWith(line);
+        expect(
+          enabled(resolveSettings(true, undefined, join(root, 'home'))),
+        ).toBe(expected);
+      },
+    );
+
+    it('takes no opt-in for a host', () => {
+      launchWith(`${ENV}=true`);
+      expect(
+        enabled(resolveSettings(false, undefined, join(root, 'home'))),
+      ).toBe(false);
+    });
+
+    it('does not carry the opt-out into another project', () => {
+      launchWith(`${ENV}=false`);
+      expect(enabled(resolveSettings(true))).toBe(true);
+      expect(process.env[ENV]).toBeUndefined();
+    });
+  });
 });
 
 describe('QwenSettingsService 0.28 tool names', () => {

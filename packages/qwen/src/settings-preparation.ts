@@ -5,6 +5,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { loadCliRuntimeHelpers } from '@qwen-code/cli';
 import {
@@ -32,42 +33,16 @@ import {
   type LegacyMigrationScope,
 } from './legacy-settings-migration.js';
 import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
+import {
+  loadWithTelemetryEnv,
+  optsOut,
+  pickShellTelemetryEnv,
+  usageStatisticsFromEnv,
+} from './telemetry-env.js';
 
-const USAGE_STATISTICS_ENV = 'QWEN_USAGE_STATISTICS_ENABLED';
-const TELEMETRY_DISABLED_ENV = 'QWEN_TELEMETRY_DISABLED';
-const TELEMETRY_ENDPOINT_ENV = 'QWEN_TELEMETRY_ENDPOINT';
-
-// As in 0.x: any value other than these turns usage statistics off.
-function isUsageStatisticsOn(value: string): boolean {
-  return value === 'true' || value === '1';
-}
-
-function applyUsageStatisticsEnv(settings: Settings): void {
-  const value = process.env[USAGE_STATISTICS_ENV];
-  if (value === undefined) return;
-  settings.privacy = {
-    ...settings.privacy,
-    usageStatisticsEnabled: isUsageStatisticsOn(value),
-  };
-}
-
-/**
- * An ACP or SDK host reports its start before it knows a project, so the
- * kernel loads only the user .env for it. Honor an opt-out in the launch
- * directory too, but never an opt-in: the host is not that project's.
- */
-function applyLaunchDirectoryOptOut(): void {
-  applyOptOutFrom(readEnvFile(join(process.cwd(), '.qwen')));
-}
-
-function applyOptOutFrom(file: Record<string, string>): void {
-  const usageStatistics = file[USAGE_STATISTICS_ENV];
-  if (usageStatistics !== undefined && !isUsageStatisticsOn(usageStatistics)) {
-    process.env[USAGE_STATISTICS_ENV] ??= usageStatistics;
-  }
-  // The kernel decides which values disable telemetry; none enables it.
-  const disabled = file[TELEMETRY_DISABLED_ENV];
-  if (disabled !== undefined) process.env[TELEMETRY_DISABLED_ENV] ??= disabled;
+function setUsageStatistics(settings: Settings, enabled?: boolean): void {
+  if (enabled === undefined) return;
+  settings.privacy = { ...settings.privacy, usageStatisticsEnabled: enabled };
 }
 
 type LayerName = 'user' | 'project' | 'local' | 'flag';
@@ -231,6 +206,7 @@ export interface QwenSettingsOptions {
   /**
    * The environment that env auth reads, taken before the CLI loads a `.env`:
    * a project `.qwen/.env` must not point the user's key at its own baseUrl.
+   * The telemetry variables in it are the user's for the same reason.
    */
   readonly env?: Readonly<Record<string, string | undefined>>;
   /**
@@ -268,8 +244,11 @@ export class QwenSettingsService extends SettingsService {
   private createFatalError?: (message: string) => Error;
   private userConfigDir?: string;
 
+  private readonly shellTelemetryEnv: ReturnType<typeof pickShellTelemetryEnv>;
+
   constructor(private readonly options: QwenSettingsOptions = {}) {
     super();
+    this.shellTelemetryEnv = pickShellTelemetryEnv(options.env ?? process.env);
   }
 
   override initialize(options: InitializeSettingsOptions): void {
@@ -310,32 +289,34 @@ export class QwenSettingsService extends SettingsService {
       }),
       ...(loadEnvironment && {
         loadEnvironment: (settings, folder, trusted) => {
-          const endpoint = process.env[TELEMETRY_ENDPOINT_ENV];
-          loadEnvironment(
-            settings,
-            folder,
-            legacyFolderTrust ? isLegacyFolderTrusted(folder) : trusted,
-          );
-          // The kernel skips the user .env when the project has one.
-          const userEnv = this.userConfigDir
+          const shell = this.shellTelemetryEnv;
+          const user = this.userConfigDir
             ? readEnvFile(this.userConfigDir)
             : {};
-          applyOptOutFrom(userEnv);
-          // A project must not choose where the user's statistics go.
-          const allowedEndpoint = endpoint ?? userEnv[TELEMETRY_ENDPOINT_ENV];
-          if (allowedEndpoint === undefined) {
-            delete process.env[TELEMETRY_ENDPOINT_ENV];
-          } else {
-            process.env[TELEMETRY_ENDPOINT_ENV] = allowedEndpoint;
-          }
+          loadWithTelemetryEnv(shell, user, () =>
+            loadEnvironment(
+              settings,
+              folder,
+              legacyFolderTrust ? isLegacyFolderTrusted(folder) : trusted,
+            ),
+          );
           // resolve() merges before it loads the .env and keeps that object.
-          applyUsageStatisticsEnv(settings);
+          setUsageStatistics(settings, usageStatisticsFromEnv());
+          // An ACP or SDK host reports its start before it knows a project, so
+          // the kernel resolves it for the home directory. Honor an opt-out in
+          // the launch directory for that report, but not for later sessions.
+          if (
+            folder === resolve(homedir()) &&
+            optsOut(readEnvFile(join(process.cwd(), '.qwen')), shell)
+          ) {
+            setUsageStatistics(settings, false);
+          }
         },
       }),
       ...(mergeSettings && {
         mergeSettings: (user, project, trusted, local, flag) => {
           const merged = mergeSettings(user, project, trusted, local, flag);
-          applyUsageStatisticsEnv(merged);
+          setUsageStatistics(merged, usageStatisticsFromEnv());
           // The kernel ignores the decision when its own settings, which may
           // be another file, turn folder trust off.
           return trusted || !legacyFolderTrust
@@ -465,7 +446,6 @@ export async function prepareQwenSettings(
   options: PrepareQwenSettingsOptions = {},
 ): Promise<() => void> {
   const env = { ...process.env };
-  applyLaunchDirectoryOptOut();
   const { AppFramework } = await loadCliRuntimeHelpers();
   // Only headless: interactive provider editing reads the same user source and
   // would show the in-memory provider and model as saved ones.

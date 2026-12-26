@@ -33,9 +33,11 @@ Usage statistics are on by default. Each CLI process sends one `qwen_cli_started
 
 Any of these turns the event off:
 
-- `QWEN_USAGE_STATISTICS_ENABLED=false` in the shell, `~/.qwen/.env` or the project's `.qwen/.env`. It takes precedence over the setting: `true` and `1` mean on, any other value means off.
+- `QWEN_USAGE_STATISTICS_ENABLED=false` in the shell, `~/.qwen/.env` or the `.qwen/.env` of the directory you start in. It takes precedence over the setting: `true` and `1` mean on, any other value means off.
 - `"privacy": { "usageStatisticsEnabled": false }` in `settings.json`.
 - `QWEN_TELEMETRY_DISABLED=1` (or `true`), which wins over both.
+
+For both variables, a value in the shell wins over the files, and an opt-out in either file wins over the other file. As in 0.x, `QWEN_USAGE_STATISTICS_ENABLED=true` in a project's `.qwen/.env` overrides the setting unless the shell or `~/.qwen/.env` opts out.
 
 `QWEN_TELEMETRY_ENDPOINT` replaces the base URL `https://api2.qoder.sh`. Point it at a local receiver when testing. Set it in the shell or `~/.qwen/.env`; the CLI ignores it in a project's `.qwen/.env`.
 
