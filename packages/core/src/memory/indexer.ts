@@ -522,26 +522,27 @@ export function buildManagedAutoMemoryIndex(
   ).content;
 }
 
-// One trailing mark: the ASCII marks and the CJK and full-width marks that end
-// a sentence the same way.
-const TRAILING_DESCRIPTION_MARK_RE =
-  /[.,;:!?)\]}'"`。，、；：！？）］｝」』】…．｡”’》〉]/;
+// A character the backwards walk steps over: any Unicode punctuation, the
+// fullwidth tilde and the midline ellipsis, which end a sentence the same way,
+// the grave accent, and a space, so that marks separated by spaces go as one
+// run.
+const TRAILING_DESCRIPTION_CHAR_RE = /^[\p{P}\s`～⋯]$/u;
 
 /**
  * Normalize a description for dedup grouping: lowercase, collapse whitespace,
- * strip trailing punctuation — the ASCII marks and the CJK and full-width marks
- * that end a sentence the same way. Conservative (normalized-exact, not fuzzy)
- * so two genuinely different facts are never silently merged.
+ * strip trailing punctuation with the spaces between the marks. Letters,
+ * digits, emoji and other symbols are kept. Conservative (normalized-exact,
+ * not fuzzy) so two genuinely different facts are never silently merged.
  */
 function normalizeDescription(description: string): string {
   const text = description.toLowerCase().replace(/\s+/g, ' ').trim();
   // Walked backwards rather than matched as an end-anchored class run: that
   // shape backtracks quadratically when a long run fails to reach the end.
   let end = text.length;
-  while (end > 0 && TRAILING_DESCRIPTION_MARK_RE.test(text.charAt(end - 1))) {
+  while (end > 0 && TRAILING_DESCRIPTION_CHAR_RE.test(text.charAt(end - 1))) {
     end--;
   }
-  return text.slice(0, end).trim();
+  return text.slice(0, end);
 }
 
 interface TeamIndexGroup {
