@@ -187,7 +187,7 @@
 4. **清理不可达的可选调用守卫（P3）：** 直接调用 `fileService.getProjectRoot()` 与 `fileService.getQwenIgnoreFilePaths()`，删除不可达的 `?.()` / `??` 兜底及未使用的 `getQwenIgnoreFileNames` 导入。
 5. **前向兼容 `glob 14.0.9+` 前导转义（P3）：** 将 `prepareNativeGlobPattern` 的前导反斜杠拒绝收窄为 `win32` 非转义根路径（`/^\\(?:$|[^#*?!()[\]{}@+])/`），全平台放行 `\#note\[1\].txt` 等前导元字符转义，同时在 `win32` 上继续拒绝 UNC 与驱动器相对根路径（`\\server\share\*.ts`、`\Windows\*.ini`、`\`）。
 6. **钉住 `glob-search.ts` 早停销毁 `error` 监听器（P3，闭合 verify F2-R）：** 在 `glob.test.ts` 新增基于 `EventEmitter` 的桩流回归测试，在 `destroy()` 时触发 `ERR_STREAM_DESTROYED`。
-7. **明确非 UTF-8 整查询回退范围（verify I1）：** 在「约束与风险」及 PR 正文中写明，遍历目录树任意位置遇到非合法 UTF-8 路径均会触发整查询回退至 JS（即便该文件不匹配当前模式）。
+7. **明确非 UTF-8 整查询回退范围（verify I1）：** 在「约束与风险」及 PR 正文中写明，遍历目录树任意位置遇到非合法 UTF-8 路径均会触发整查询回退至 JS（即便该文件不匹配当前模式）。（后续修订：整查询回退已收窄为按条目跳过，见上方「约束与风险」。）
 
 **合并树验证：** core 8 个套件 **298/298**（`glob.test.ts` 79、`glob-native.test.ts` 46、`glob-search-worker.test.ts` 7、`glob-dependency-security.test.ts` 3、`ripGrep.test.ts` 95、`fileDiscoveryService.test.ts` 15、`ripgrepUtils.test.ts` 49、`ripgrepUtils.real.test.ts` 4）；6/6 新变异见证全部击杀（含 `RIPGREP_CONFIG_PATH=""`、`WINDOWS_ROOT_BACKSLASH_RE` 正反双向、`withSingleRipgrepThread`、`glob-search.ts` 销毁 `error` 监听器，以及有损解码被 Linux 磁盘用例与 APFS 安全子进程用例同时击杀）；第 6 轮 32/32 对抗检查全过；`packages/cli` `managed-context-worker.test.ts` **816 passed / 1 skipped**；全量 `npm run build`、`npm run bundle`、`npm run typecheck`、`oxlint`、`eslint`、`prettier` 全部干净。
 
