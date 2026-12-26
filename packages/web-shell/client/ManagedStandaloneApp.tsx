@@ -339,6 +339,8 @@ export function ManagedStandaloneApp({
           ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean') ||
           ('localOpsAvailable' in boot &&
             typeof boot.localOpsAvailable !== 'boolean') ||
+          ('localTelemetryAvailable' in boot &&
+            typeof boot.localTelemetryAvailable !== 'boolean') ||
           ('localUpdateAvailable' in boot &&
             typeof boot.localUpdateAvailable !== 'boolean')
         ) {
@@ -377,6 +379,10 @@ export function ManagedStandaloneApp({
             productScope: boot.productScope,
             agentId: boot.agentId,
             enableWorkspaceBinding: true,
+            ...('localTelemetryAvailable' in boot &&
+            boot.localTelemetryAvailable === true
+              ? { enableLocalTelemetry: true }
+              : {}),
             modelPresets,
             getHeaders: (): HeadersInit =>
               daemonToken ? { Authorization: `Bearer ${daemonToken}` } : {},

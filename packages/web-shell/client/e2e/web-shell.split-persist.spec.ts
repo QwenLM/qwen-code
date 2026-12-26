@@ -230,7 +230,7 @@ test('disables the sidebar split action when six panes are open', async ({
   await expect(split.getByTestId('chat-pane')).toHaveCount(6);
 });
 
-test('restores the split across a reload and isolates it per tab @smoke', async ({
+test('restores the split across a reload and isolates it per tab', async ({
   page,
   context,
 }, testInfo) => {
@@ -311,7 +311,7 @@ test('leaving the split clears storage so a refresh does not restore it', async 
   await expect(page.locator('[data-testid="split-view"]')).toHaveCount(0);
 });
 
-test('shows session details without moving focus and preserves drafts across pane controls @smoke', async ({
+test('shows session details without moving focus and preserves drafts across pane controls', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -413,7 +413,7 @@ test('shows session details without moving focus and preserves drafts across pan
   await expect(editorB).toHaveText('Draft kept in session B');
 });
 
-test('navigates hidden tool and question approvals without answering them @smoke', async ({
+test('navigates hidden tool and question approvals without answering them', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -610,7 +610,7 @@ test('navigates hidden tool and question approvals without answering them @smoke
   ).toBe(toolbarHeight);
 });
 
-test('keeps title details inside narrow panes in an embedded shell @smoke', async ({
+test('keeps title details inside narrow panes in an embedded shell', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1920, height: 1080 });

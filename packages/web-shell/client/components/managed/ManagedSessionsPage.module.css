@@ -165,7 +165,7 @@
   }
 
   .chatTranscript {
-    min-height: 64px;
+    min-height: 40px;
   }
 
   .decisionSheet {
@@ -253,4 +253,81 @@
   .chatTranscript {
   flex: 0 0 auto;
   min-height: 0;
+}
+
+/* Stacked navigation and wrapped headers can leave very different amounts
+   of space at the same viewport height. Measure the remaining pane. */
+@media (width < 48rem) and (height > 520px), (width < 480px) {
+  .standaloneGrid:has([data-web-shell-external-reattach-container]) {
+    grid-template-rows: fit-content(25%) minmax(0, 1fr);
+    row-gap: 0.5rem;
+  }
+}
+
+.standalonePane:has([data-web-shell-external-reattach-container]) {
+  container: managed-reattach / size;
+}
+
+@container managed-reattach (max-height: 600px) {
+  .standaloneMetaRow,
+  .standaloneSecondaryChrome,
+  .composerFixedHint {
+    display: none;
+  }
+}
+
+.chatSurface:has([data-web-shell-external-reattach-container]) {
+  container-type: size;
+  overflow-y: auto;
+}
+
+.chatSurface:has([data-web-shell-external-reattach-container]) .chatTranscript {
+  min-height: 48px;
+}
+
+.chatSurface:has([data-web-shell-external-reattach-container])
+  :global([data-web-shell-mobile-composer])
+  :global([data-web-shell-composer-surface]) {
+  --chat-editor-composer-cap: clamp(140px, 100cqh - 192px, 480px);
+  --chat-editor-max-height: var(--chat-editor-composer-cap);
+}
+
+@media (max-height: 520px) {
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    .chatTranscript {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 640px), (max-height: 520px) {
+  :global([data-web-shell-external-reattach-success][data-slot='alert']) {
+    padding-block: 0.25rem;
+    padding-inline-end: 2rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  :global([data-web-shell-external-reattach-success])
+    :global([data-slot='alert-description']) {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  :global([data-web-shell-external-reattach-success])
+    :global([data-slot='alert-action']) {
+    top: 0.25rem;
+    inset-inline-end: 0.25rem;
+  }
+}
+
+@media (max-height: 520px) {
+  :global([data-web-shell-external-reattach-success][data-slot='alert']) {
+    padding-block: 0;
+    line-height: 0.875rem;
+  }
+
+  :global([data-web-shell-external-reattach-success])
+    :global([data-slot='alert-description']) {
+    line-height: 0.875rem;
+  }
 }

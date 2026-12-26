@@ -64,7 +64,9 @@ async function makeTempDir(prefix: string): Promise<string> {
 async function startMockWorkerGateway(options?: {
   expectedToken?: string;
   rejectWs?: boolean;
+  nodeId?: string;
 }) {
+  const nodeId = options?.nodeId ?? 'pw_node_1';
   const expectedToken =
     options?.expectedToken ?? `qpw_test_${randomUUID().replaceAll('-', '')}`;
   const rejectWs = options?.rejectWs === true;
@@ -193,7 +195,7 @@ async function startMockWorkerGateway(options?: {
           ws.send(
             JSON.stringify({
               type: 'welcome',
-              nodeId: 'pw_node_1',
+              nodeId,
               connectionId: frame['connectionId'],
               tokenGeneration: 1,
             }),
@@ -809,7 +811,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
   });
 
   it('enforces negative security controls: path escapes, non-oracle probes, route bypasses, and --no-shell lockdown', async () => {
-    const gateway = await startMockWorkerGateway();
+    const gateway = await startMockWorkerGateway({ nodeId: 'pw_node_sec' });
     const workspace = await makeTempDir('qwen-pw-sec-ws-');
     const workspace2 = await makeTempDir('qwen-pw-sec-ws2-');
     const outside = await makeTempDir('qwen-pw-sec-out-');

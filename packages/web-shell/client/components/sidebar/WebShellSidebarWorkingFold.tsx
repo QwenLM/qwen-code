@@ -31,6 +31,7 @@ import styles from './WebShellSidebar.module.css';
 export interface PrimaryWorkingTreeSection {
   rows: readonly { session: DaemonSessionSummary }[];
   rootCount: number;
+  focusedRootIndex?: number;
   renderNodes: (limit: number) => ReactNode;
 }
 
@@ -156,6 +157,7 @@ export function useSidebarWorkingFold({
                 scopeId={primaryScopeId}
                 count={scopedPartition.workingRootCount}
                 itemCount={workingTree.rootCount}
+                focusedRootIndex={workingTree.focusedRootIndex}
                 expanded={primaryFold.expanded}
                 onToggle={primaryFold.toggle}
                 renderChildren={(limit) => workingTree.renderNodes(limit)}
