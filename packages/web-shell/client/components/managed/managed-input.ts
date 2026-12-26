@@ -217,6 +217,7 @@ export function restoreManagedDraftText(
   editor: EditorHandle | null,
   rawText: string,
   draftText: string,
+  force = false,
 ): boolean {
   if (!editor) return false;
   const supportsQuoteDraft =
@@ -224,7 +225,7 @@ export function restoreManagedDraftText(
     typeof editor.restoreReplyQuotes === 'function';
   const parsed = parseReplyQuotesFromMessage(rawText);
   const needsLegacyQuoteText = !supportsQuoteDraft && parsed.quotes.length > 0;
-  if (editor.getText() === draftText) {
+  if (!force && editor.getText() === draftText) {
     if (needsLegacyQuoteText) {
       editor.setText(rawText);
       return true;
@@ -327,9 +328,10 @@ export function restoreManagedPendingDraft(
 ): string {
   const parsed = parseReplyQuotesFromMessage(current.text);
   const draftText = current.draftText ?? parsed.body;
+  const preserveComposerDraft = current.draftFromComposer === true;
+  if (preserveComposerDraft && editor?.hasInput?.()) return draftText;
   if (editor) {
-    editor.clear({ text: true, tags: false });
-    editor.clearAttachments?.();
+    if (!preserveComposerDraft) editor.clearAttachments?.();
     for (const tag of editor.getTags?.() ?? []) {
       if (
         tag.removable !== false &&
@@ -339,7 +341,7 @@ export function restoreManagedPendingDraft(
       }
     }
   }
-  restoreManagedDraftText(editor, current.text, draftText);
+  restoreManagedDraftText(editor, current.text, draftText, true);
   restoreManagedDraftQuotes(editor, current.draftQuotes ?? parsed.quotes);
   restoreManagedDraftTags(
     editor,
@@ -347,10 +349,12 @@ export function restoreManagedPendingDraft(
     current.draftInlineTags,
     current.draftInlineTagPlacements,
   );
-  restoreManagedAttachments(
-    editor,
-    current.input,
-    current.draftDirectFileCount,
-  );
+  if (!preserveComposerDraft) {
+    restoreManagedAttachments(
+      editor,
+      current.input,
+      current.draftDirectFileCount,
+    );
+  }
   return draftText;
 }

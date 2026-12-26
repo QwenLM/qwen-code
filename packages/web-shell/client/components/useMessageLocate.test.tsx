@@ -143,8 +143,6 @@ describe('useMessageLocate', () => {
           vi.advanceTimersByTime(opts.advance ?? 20);
         }),
       getApi: () => api,
-      scrollToOffset,
-      scrollGeneration,
       unmount: () => {
         if (root) act(() => root!.unmount());
         root = null;
@@ -152,9 +150,9 @@ describe('useMessageLocate', () => {
     };
   }
 
-  it('highlights a quoted span once a row mounts and clears without remount resurrection', () => {
+  it('highlights a quote on row mount without remount resurrection', () => {
     const h = mountHarness();
-    h.render({ showRow: false, virtualItems: [] });
+    h.render({ showRow: false });
     h.flash();
     expect(h.getApi().flashTarget?.messageId).toBe('a1');
     expect(highlights.size).toBe(0);
@@ -174,7 +172,7 @@ describe('useMessageLocate', () => {
     expect(highlights.size).toBe(0);
   });
 
-  it('dismisses on Escape or clearFlash and prevents pending rAF or remount resurrection', () => {
+  it('dismisses on Escape/clearFlash and prevents pending rAF resurrection', () => {
     const h = mountHarness();
     h.renderRow();
     h.flash({ clear: true, advance: 50 });
@@ -195,25 +193,10 @@ describe('useMessageLocate', () => {
   });
 
   it.each([
-    [
-      'keeps a layout-effect flash during StrictMode replay',
-      { flashOnMount: true },
-      false,
-      true,
-    ],
-    [
-      'does not resurrect a cleared layout-effect flash',
-      { flashClearOnMount: true },
-      false,
-      false,
-    ],
-    [
-      'does not leak the first frame after mount clearFlash',
-      { flashOnMount: true },
-      true,
-      false,
-    ],
-  ] as const)('StrictMode: %s', (_name, opts, clearAfter, active) => {
+    ['layout flash', { flashOnMount: true }, false, true],
+    ['cleared flash', { flashClearOnMount: true }, false, false],
+    ['mount clearFlash', { flashOnMount: true }, true, false],
+  ] as const)('StrictMode keeps %s safe', (_name, opts, clearAfter, active) => {
     const h = mountHarness();
     h.renderRow({ strict: true, ...opts });
     if (clearAfter) {
@@ -231,7 +214,7 @@ describe('useMessageLocate', () => {
     expect(highlights.size).toBe(active ? 1 : 0);
   });
 
-  it('drops a pending flash when scroll generation changes before its frame runs', () => {
+  it('drops a pending flash when scroll generation changes first', () => {
     const h = mountHarness();
     h.renderRow();
     h.flash({ generation: 2, advance: 50 });
@@ -239,7 +222,7 @@ describe('useMessageLocate', () => {
     expect(highlights.size).toBe(0);
   });
 
-  it('cancels a pending flash frame on unmount before the animation frame runs', () => {
+  it('cancels a pending flash frame on unmount', () => {
     const h = mountHarness();
     h.renderRow({ flashOnMount: true });
     const cancelSpy = vi.spyOn(globalThis, 'cancelAnimationFrame');
@@ -249,7 +232,7 @@ describe('useMessageLocate', () => {
     expect(highlights.size).toBe(0);
   });
 
-  it('degrades gracefully when the quoted text is no longer in the message', () => {
+  it('degrades gracefully when quoted text is gone', () => {
     const h = mountHarness();
     h.renderRow();
     expect(() => {

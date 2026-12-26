@@ -366,30 +366,31 @@ describe('Managed composer input snapshots', () => {
     ).rejects.toThrow('8 MiB');
   });
 
-  it('snapshots a retried failed turn as its own draft source', () => {
+  it('snapshots a retried failed turn as its own draft source only for an empty composer', () => {
     const quote = replyQuote('q-retry', 'Retry excerpt');
     const draft = replyQuote('q-draft', 'Draft excerpt');
-    const snapshot = pendingDraftSnapshot(
-      true,
-      expandPromptWithReplyQuotes([quote], 'Earlier prompt'),
-      {
-        draftText: 'draft',
-        draftQuotes: [draft],
-        draftDirectFileCount: 2,
-        draftTags: [
-          {
-            id: 'file:@draft.txt',
-            kind: 'file',
-            value: 'draft.txt',
-            serialized: '@draft.txt',
-          },
-        ],
-      },
-    );
-    expect(snapshot).toEqual({
+    const expanded = expandPromptWithReplyQuotes([quote], 'Earlier prompt');
+    expect(
+      pendingDraftSnapshot(true, expanded, {
+        draftText: '',
+        draftQuotes: [],
+        draftDirectFileCount: 0,
+      }),
+    ).toEqual({
       draftText: 'Earlier prompt',
       draftQuotes: [quote],
       draftDirectFileCount: 0,
+    });
+    const kept = pendingDraftSnapshot(true, expanded, {
+      draftText: 'draft',
+      draftQuotes: [draft],
+      draftDirectFileCount: 2,
+    });
+    expect(kept).toMatchObject({
+      draftText: 'draft',
+      draftQuotes: [draft],
+      draftDirectFileCount: 2,
+      draftFromComposer: true,
     });
   });
 
@@ -430,7 +431,6 @@ describe('Managed composer input snapshots', () => {
       input: [{ type: 'input_image', mime_type: 'image/png', data: 'cG5n' }],
     });
     expect(draft).toBe(body);
-    expect(editor.clear).toHaveBeenCalledWith({ text: true, tags: false });
     expect(editor.clearAttachments).toHaveBeenCalled();
     expect(editor.removeTag).toHaveBeenCalledWith('file:@stale.txt');
     expect(editor.setText).toHaveBeenCalledWith(body);
@@ -440,5 +440,20 @@ describe('Managed composer input snapshots', () => {
     expect(editor.restoreImages).toHaveBeenCalledWith([
       { data: 'cG5n', media_type: 'image/png' },
     ]);
+    const preserved = createEditor({
+      hasInput: vi.fn(() => true),
+      clearAttachments: vi.fn(),
+    });
+    expect(
+      restoreManagedPendingDraft(preserved, {
+        idempotencyKey: 'p-retry',
+        text: 'Historical prompt',
+        draftText: 'keep my draft',
+        draftQuotes: [],
+        draftFromComposer: true,
+      }),
+    ).toBe('keep my draft');
+    expect(preserved.setText).not.toHaveBeenCalled();
+    expect(preserved.clearAttachments).not.toHaveBeenCalled();
   });
 });

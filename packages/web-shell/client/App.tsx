@@ -22965,6 +22965,38 @@ export function App({
     [hiddenSlashCommands],
   );
 
+  const reservedSlashCommandNames = useMemo(() => {
+    const names = new Set<string>();
+    if (onSlashCommand) names.add('*');
+    for (const command of getLocalCommands(t, {
+      sideTaskAvailable: true,
+      artifactsAvailable: true,
+      subscriptionAvailable: true,
+      sendAvailable: true,
+      sendDaemonAvailable: true,
+    })) {
+      names.add(command.name);
+    }
+    for (const command of [
+      ...(connection.commands ?? []),
+      ...retainedCommands,
+      ...additionalSlashCommands,
+    ]) {
+      names.add(command.name);
+    }
+    for (const skill of composerSkills) names.add(skill.name);
+    for (const name of hiddenCommands) names.add(name);
+    return [...names];
+  }, [
+    additionalSlashCommands,
+    composerSkills,
+    connection.commands,
+    hiddenCommands,
+    onSlashCommand,
+    retainedCommands,
+    t,
+  ]);
+
   const renameCurrentSession = useCallback(
     async (name: string, source: 'command' | 'header') => {
       const { sessionId, workspaceCwd } = connectionRef.current;
@@ -31792,6 +31824,7 @@ export function App({
                           collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          reservedSlashCommandNames,
                           onPromptLinkFillMarkers:
                             promptLinkAttribution.reconcileFillMarkers,
                           onDraftReplaced: promptLinkAttribution.clear,

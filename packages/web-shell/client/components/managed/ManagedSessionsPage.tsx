@@ -47,7 +47,6 @@ import type {
   ComposerSubmitCommit,
 } from '../../hooks/useComposerCore';
 import {
-  clearComposerDraftIfMatches,
   captureComposerDraftGuard,
   getComposerDraftStorageKey,
 } from '../../hooks/useComposerCore';
@@ -64,7 +63,6 @@ import {
   getComposerPlaceholderKey,
   getComposerPlaceholderState,
 } from '../../utils/composerInputState';
-import { parseReplyQuotesFromMessage } from '../../utils/reply-quote';
 import { useManagedFileReferences } from './use-managed-file-references';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
 import {
@@ -204,6 +202,7 @@ import {
   useManagedComposerStatus,
 } from './managed-composer-status';
 import {
+  clearAcceptedManagedDraft,
   submitRetriedTurn,
   useRestorePendingDraft,
   type ManagedComposerSubmit,
@@ -2545,12 +2544,13 @@ function ManagedSessionsContent({
             draftText: currentComposerText,
             draftQuotes,
             draftDirectFileCount,
+            draftHasInput: Boolean(composerRef.current?.hasInput?.()),
             ...(draftInlineTags.length > 0 ? { draftInlineTags } : {}),
             ...(draftInlineTagPlacements.length > 0
               ? { draftInlineTagPlacements }
               : {}),
           },
-          metadata?.draftTags,
+          metadata?.draftTags ?? composerRef.current?.getTags?.(),
         ),
         sessionId,
         workspaceId: summary?.workspace?.workspaceId,
@@ -2683,24 +2683,14 @@ function ManagedSessionsContent({
       const clearDraft = submittedFromComposer && isDraftUnchanged();
       composerCommit.current?.();
       composerCommit.current = undefined;
-      const submittedDrafts = [
-        attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body,
-        attempt.text,
-      ];
-      if (clearDraft)
-        for (const draft of submittedDrafts) {
-          if (draft !== undefined) clearComposerDraftIfMatches(draftKey, draft);
-        }
-      const editor = composerRef.current;
-      if (
-        clearDraft &&
-        selection.current === attempt.sessionId &&
-        editor &&
-        submittedDrafts.includes(editor.getText())
-      ) {
-        editor.clear();
-        editor.clearAttachments?.();
-        setText('');
+      if (clearDraft) {
+        clearAcceptedManagedDraft(
+          attempt,
+          draftKey,
+          composerRef.current,
+          selection.current,
+          setText,
+        );
       }
       if (selection.current === selectedAtSubmit) {
         if (summary?.workspace)
@@ -3365,7 +3355,7 @@ function ManagedSessionsContent({
   );
   const restorePendingDraft = useRestorePendingDraft(
     pendingHere,
-    !restoreBusy && !pendingRestoreFailed && composerVisible,
+    !restoreBusy && !busy && !pendingRestoreFailed && composerVisible,
     composerRef,
     setText,
   );

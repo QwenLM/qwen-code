@@ -351,9 +351,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         new Error('network failed'),
       );
       await harness.render({ streamingState: 'idle' });
-      expect(harness.editor.setText).toHaveBeenCalledWith(
-        'retry this\nsummarize the log',
-      );
+      expect(harness.editor.setText).toHaveBeenCalledWith('retry this\n', {
+        prepend: true,
+      });
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
       expect(harness.reportError).toHaveBeenCalled();
     } finally {

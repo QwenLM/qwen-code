@@ -16,6 +16,7 @@ export interface PendingPrompt {
   draftInlineTagPlacements?: readonly InlineTagPlacement[];
   draftQuotes?: readonly ReplyQuote[];
   draftDirectFileCount?: number;
+  draftFromComposer?: boolean;
   queued?: boolean;
   sessionId?: string;
   // Captured at submit time: the owner can be absent from the filtered or
@@ -33,6 +34,7 @@ export interface PendingDraftSnapshotSource {
   draftInlineTags?: readonly WebShellComposerTag[];
   draftInlineTagPlacements?: readonly InlineTagPlacement[];
   draftDirectFileCount: number;
+  draftHasInput?: boolean;
 }
 
 export function pendingDraftSnapshot(
@@ -48,8 +50,18 @@ export function pendingDraftSnapshot(
   | 'draftInlineTags'
   | 'draftInlineTagPlacements'
   | 'draftDirectFileCount'
+  | 'draftFromComposer'
 > {
-  if (retrySource) {
+  const tags = metadataTags ?? current.draftTags;
+  const hasCurrentDraft =
+    current.draftHasInput === true ||
+    Boolean(current.draftText?.trim()) ||
+    current.draftQuotes.length > 0 ||
+    current.draftDirectFileCount > 0 ||
+    Boolean(current.draftInlineTags?.length) ||
+    Boolean(current.draftInlineTagPlacements?.length) ||
+    Boolean(tags?.length);
+  if (retrySource && !hasCurrentDraft) {
     const parsed = parseReplyQuotesFromMessage(submittedText);
     return {
       draftText: parsed.body,
@@ -61,7 +73,8 @@ export function pendingDraftSnapshot(
     draftText: current.draftText,
     draftQuotes: [...current.draftQuotes],
     draftDirectFileCount: current.draftDirectFileCount,
-    ...(metadataTags?.length ? { draftTags: [...metadataTags] } : {}),
+    ...(retrySource ? { draftFromComposer: true } : {}),
+    ...(tags?.length ? { draftTags: [...tags] } : {}),
     ...(current.draftInlineTags?.length
       ? { draftInlineTags: [...current.draftInlineTags] }
       : {}),
@@ -115,7 +128,9 @@ export function readPending(
       (pending['draftDirectFileCount'] !== undefined &&
         (typeof pending['draftDirectFileCount'] !== 'number' ||
           !Number.isInteger(pending['draftDirectFileCount']) ||
-          pending['draftDirectFileCount'] < 0))
+          pending['draftDirectFileCount'] < 0)) ||
+      (pending['draftFromComposer'] !== undefined &&
+        typeof pending['draftFromComposer'] !== 'boolean')
     )
       return undefined;
     return value as PendingPrompt;

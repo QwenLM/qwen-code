@@ -341,6 +341,7 @@ interface ChatEditorProps {
   submitDisabled?: boolean;
   placeholderText?: string;
   commands: CommandInfo[];
+  reservedSlashCommandNames?: readonly string[];
   skills?: SkillInfo[];
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
@@ -1964,6 +1965,7 @@ export const ChatEditor = memo(
       submitDisabled = false,
       placeholderText = 'Type a message...',
       commands,
+      reservedSlashCommandNames,
       skills = [],
       onSkillsOpenChange,
       skillsLoading = false,
@@ -2278,6 +2280,7 @@ export const ChatEditor = memo(
       fileDragEnabled: attachmentsEnabled,
       placeholderText,
       commands,
+      reservedSlashCommandNames,
       skills,
       allowEmptySlashMenu:
         Boolean(onSkillsOpenChange) &&

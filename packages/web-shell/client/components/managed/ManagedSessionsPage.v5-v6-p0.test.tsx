@@ -215,6 +215,17 @@ async function renderManaged(root: Root, provider: ManagedAgentProvider) {
   });
 }
 
+async function typeComposer(input: HTMLTextAreaElement, text: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush(2);
+  });
+}
+
 function makeRunningSummary(
   sessionId = 's1',
   overrides: Partial<ManagedAgentSessionSummary> = {},
@@ -390,15 +401,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const textarea = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(textarea, 'Queued follow-up');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
+    await typeComposer(textarea, 'Queued follow-up');
 
     // Touch composer renders its own inline stop button; ManagedSessionsPage
     // must not render a second external Cancel turn button.
@@ -797,15 +800,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'Turn one prompt');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
+    await typeComposer(input, 'Turn one prompt');
 
     const retryBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
@@ -869,15 +864,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'Draft B');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
+    await typeComposer(input, 'Draft B');
 
     await act(async () => {
       container
@@ -1054,15 +1041,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'Queued follow-up');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
+    await typeComposer(input, 'Queued follow-up');
 
     expect(
       container.querySelectorAll('[data-testid="mock-composer-stop"]').length,
@@ -1288,10 +1267,14 @@ describe('Managed V5/V6 P0 parity regressions', () => {
         message: 'Upstream model timed out',
       },
     });
+    let rejectFirst!: (error: Error) => void;
     const submitPrompt = vi
       .fn()
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Rejected input'), { status: 400 }),
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
       )
       .mockResolvedValueOnce({ sessionId: 's1', turnId: 't-retry-2' });
     const provider = makeProvider(summary, {
@@ -1325,15 +1308,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
     const input = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="mock-composer-input"]',
     )!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(input, 'keep my draft');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await flush(2);
-    });
+    await typeComposer(input, 'keep my draft');
 
     const firstRetry = container.querySelector<HTMLButtonElement>(
       '[data-testid="mock-retry-btn"]',
@@ -1348,6 +1323,13 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       { text: 'Turn one prompt' },
       expect.any(Object),
     );
+    // While the retry is in flight, its pending snapshot must not replace the
+    // unrelated draft in the composer.
+    expect(input.value).toBe('keep my draft');
+    await act(async () => {
+      rejectFirst(Object.assign(new Error('Rejected input'), { status: 400 }));
+      await flush();
+    });
     // The rejected retry resubmitted the historical prompt, so the unrelated
     // composer draft must survive the rejection-path restore untouched.
     expect(input.value).toBe('keep my draft');
@@ -1367,6 +1349,36 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       expect.any(Object),
     );
     expect(input.value).toBe('keep my draft');
+  });
+
+  it('keeps the draft while an ordinary managed submit is pending and clears it on success', async () => {
+    let resolveSubmit!: (value: { sessionId: string; turnId: string }) => void;
+    const provider = makeProvider(makeManagedSessionSummary('s1'), {
+      submitPrompt: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      ),
+    });
+    await renderManaged(root, provider);
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mock-composer-input"]',
+    )!;
+    await typeComposer(input, 'hello');
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="mock-composer-send"]')!
+        .click();
+      await flush();
+    });
+    expect(provider.submitPrompt).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('hello');
+    await act(async () => {
+      resolveSubmit({ sessionId: 's1', turnId: 't-ok' });
+      await flush();
+    });
+    expect(input.value).toBe('');
   });
 
   it('R1-3a: a standing stoppedReason is never restamped as a retryable turn error', async () => {

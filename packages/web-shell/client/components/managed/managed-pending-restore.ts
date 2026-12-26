@@ -6,11 +6,13 @@
 
 import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
-import type {
-  ComposerSubmitCommit,
-  ComposerSubmitMetadata,
-  EditorHandle,
+import {
+  clearComposerDraftIfMatches,
+  type ComposerSubmitCommit,
+  type ComposerSubmitMetadata,
+  type EditorHandle,
 } from '../../hooks/useComposerCore';
+import { parseReplyQuotesFromMessage } from '../../utils/reply-quote';
 import { restoreManagedPendingDraft } from './managed-input';
 import type { PendingPrompt } from './managed-pending-prompt';
 
@@ -28,6 +30,32 @@ export function submitRetriedTurn(
   text: string,
 ): void {
   submit(text, undefined, undefined, undefined, undefined, { retryTurn: true });
+}
+
+export function clearAcceptedManagedDraft(
+  attempt: PendingPrompt,
+  draftKey: string | undefined,
+  editor: EditorHandle | null,
+  selectedSessionId: string | undefined,
+  setText: (text: string) => void,
+): void {
+  if (attempt.draftFromComposer === true) return;
+  const drafts = [
+    attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body,
+    attempt.text,
+  ];
+  for (const draft of drafts) {
+    if (draft !== undefined) clearComposerDraftIfMatches(draftKey, draft);
+  }
+  if (
+    selectedSessionId === attempt.sessionId &&
+    editor &&
+    drafts.includes(editor.getText())
+  ) {
+    editor.clear();
+    editor.clearAttachments?.();
+    setText('');
+  }
 }
 
 export function useRestorePendingDraft(

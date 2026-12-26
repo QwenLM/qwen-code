@@ -129,7 +129,7 @@ export type BuildSubmittedPromptResult =
       exceeded: false;
       promptText: string;
       inputAnnotations: DaemonInputAnnotation[];
-      draftInputAnnotations: DaemonInputAnnotation[];
+      draftInputAnnotations?: DaemonInputAnnotation[];
       draftReplyQuotes: readonly ReplyQuote[];
       quotesExpanded: boolean;
     };
@@ -154,7 +154,9 @@ export function buildSubmittedPromptAndAnnotations({
     : undefined;
   const isSlashCommand =
     slashCommandName !== undefined &&
-    (slashCommandNames?.has(slashCommandName.toLowerCase()) ?? false);
+    (slashCommandNames?.has(slashCommandName.toLowerCase()) ||
+      slashCommandNames?.has('*') ||
+      false);
   const usesQuotes = activeReplyQuotes.length > 0 && !isSlashCommand;
   const promptText = usesQuotes
     ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
@@ -205,13 +207,16 @@ export function buildSubmittedPromptAndAnnotations({
     baseAnnotations.push(adjusted);
   }
 
-  const draftInputAnnotations = baseAnnotations
-    .filter((annotation) => annotation.start >= basePromptPrefixLength)
-    .map((annotation) => ({
-      ...annotation,
-      start: annotation.start - basePromptPrefixLength,
-      end: annotation.end - basePromptPrefixLength,
-    }));
+  const draftInputAnnotations =
+    basePromptPrefixLength > 0 || quotePrefixLength > 0
+      ? baseAnnotations
+          .filter((annotation) => annotation.start >= basePromptPrefixLength)
+          .map((annotation) => ({
+            ...annotation,
+            start: annotation.start - basePromptPrefixLength,
+            end: annotation.end - basePromptPrefixLength,
+          }))
+      : undefined;
   const inputAnnotations =
     quotePrefixLength > 0
       ? baseAnnotations.map((annotation) => ({
@@ -226,7 +231,7 @@ export function buildSubmittedPromptAndAnnotations({
     exceeded: false,
     promptText,
     inputAnnotations,
-    draftInputAnnotations,
+    ...(draftInputAnnotations ? { draftInputAnnotations } : {}),
     draftReplyQuotes: activeReplyQuotes,
     quotesExpanded: usesQuotes,
   };

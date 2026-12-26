@@ -47,7 +47,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     restoreComposerPointerDevice();
     vi.restoreAllMocks();
   });
-
   it('expands quotes before submit, shifts inputAnnotations past quote prefix, and clears on commit', async () => {
     const h = await mountReplyQuoteHarness({ touch: true });
     const quote = createReplyQuote({
@@ -85,7 +84,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(metadata?.draftReplyQuotes).toEqual([quote]);
     expect(h.getLatest().replyQuotes).toEqual([]);
   });
-
   it('restores queued quotes while disabled but still blocks manual quote addition', async () => {
     const quote = replyQuote('q-disabled', 'Restored while disabled');
     const h = await mountReplyQuoteHarness({ touch: true, disabled: true });
@@ -94,7 +92,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     act(() => h.getLatest().handle.restoreReplyQuotes?.([quote]));
     expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
-
   it('enforces the default MAX_QUOTED_PROMPT_LENGTH cap when quotes are attached', async () => {
     const h = await mountReplyQuoteHarness({ touch: true });
     const quote = replyQuote('a-big', 'q'.repeat(5_000));
@@ -111,7 +108,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect.stringContaining(`/${MAX_QUOTED_PROMPT_LENGTH}`),
     );
   });
-
   it('deduplicates quotes, enforces the max count, and isolates session drafts', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
@@ -152,7 +148,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       MAX_REPLY_QUOTES_PER_MESSAGE,
     );
   });
-
   it('renders removable and clickable compact quote chips inside ChatEditor', () => {
     mockComposerPointerDevice(true);
     const onLocateReplyQuote = vi.fn();
@@ -194,7 +189,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     act(() => remove.click());
     expect(el.querySelector('[data-web-shell-composer-quotes]')).toBeNull();
   });
-
   it('adds quotes with desktop focus, exits shell mode, and restores queued shell quotes', async () => {
     const h = await mountReplyQuoteHarness({
       touch: false,
@@ -218,7 +212,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.getLatest().shellMode).toBe(false);
     expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
-
   it('submits quote-only prompts and ignores a truly empty submit', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
@@ -235,7 +228,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     act(() => h.getLatest().handle.submit());
     expect(h.onSubmit).toHaveBeenCalledTimes(1);
   });
-
   it('exposes live composer attachment snapshots for queued restore planning', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
@@ -255,7 +247,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.getLatest().handle.getImages?.()).toEqual([image]);
     expect(h.getLatest().handle.getFiles?.()).toEqual([file]);
   });
-
   it('decodes leading quotes and shifts restored annotations when setText restores an expanded prompt', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
@@ -290,7 +281,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       submittedText.slice(restoredAnnotation.start, restoredAnnotation.end),
     ).toBe('@src/restore.ts');
   });
-
   it('sends handled slash commands unexpanded and preserves quotes for shell commands', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
@@ -312,7 +302,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.onSubmit.mock.calls[1]![0]).toBe('!pwd');
     expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
-
   it('persists quotes with the draft across remount and dedupes pending protocol text', async () => {
     const sessionId = 'sess-persist-quote';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
@@ -338,12 +327,13 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       clearStorage(draftKey, `${draftKey}:reply-quotes`);
     }
   });
-
   it('records expanded quote prompts and recalls quote chips from local history', async () => {
     const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId: 'sess-history-quote',
     });
+    const promptKey = getPromptHistoryStorageKey();
+    const shellKey = getShellHistoryStorageKey();
     const quote = replyQuote('a-history', 'History excerpt');
     const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
     act(() => {
@@ -351,31 +341,10 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       h.getLatest().handle.setText('Why?');
       h.getLatest().handle.submit();
     });
-    const historyValues: string[] = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (key?.startsWith('qwen-web-shell-history')) {
-        historyValues.push(localStorage.getItem(key) ?? '');
-      }
-    }
-    expect(historyValues.some((value) => value.includes('qwen-quote://'))).toBe(
-      true,
-    );
-    expect(historyValues.join('')).toContain(
-      JSON.stringify(expanded).slice(1, -1),
-    );
-    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
-      const key = localStorage.key(index);
-      if (
-        key?.startsWith('qwen-web-shell-history') ||
-        key?.startsWith('qwen-web-shell-command-history') ||
-        key?.startsWith('qwen-web-shell-session-draft:')
-      ) {
-        localStorage.removeItem(key);
-      }
-    }
-    const promptKey = getPromptHistoryStorageKey();
-    const shellKey = getShellHistoryStorageKey();
+    const recorded = localStorage.getItem(promptKey) ?? '';
+    expect(recorded).toContain('qwen-quote://');
+    expect(recorded).toContain(JSON.stringify(expanded).slice(1, -1));
+    localStorage.clear();
     const historyQuote = replyQuote('a-touch-history', 'Touch history excerpt');
     localStorage.setItem(promptKey, JSON.stringify([expanded]));
     localStorage.setItem(shellKey, JSON.stringify(['echo hi']));
@@ -405,7 +374,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       clearStorage(promptKey, shellKey);
     }
   });
-
   it('reports the current draft after an async accepted shell submit with quotes', async () => {
     let commit: (() => void) | undefined;
     let metadata: { isCurrentDraft?: () => boolean } | undefined;
@@ -447,7 +415,6 @@ describe('reply quote editor interoperability', () => {
     unmountComposerMount();
     restoreComposerPointerDevice();
   });
-
   it('keeps a visible focus ring on quote chips for dark themes', async () => {
     const { readFileSync } = await import('node:fs');
     const css = [
@@ -463,7 +430,6 @@ describe('reply quote editor interoperability', () => {
       /\.replyQuoteChip:focus-visible\s*\{[^}]*outline: 2px solid/,
     );
   });
-
   it('lets Prompt Link apply while only quote chips are attached', async () => {
     const h = await mountReplyQuoteHarness({
       touch: false,
@@ -500,6 +466,7 @@ describe('reply quote editor interoperability', () => {
     )!;
     await act(async () => apply.click());
     expect(h.getLatest().handle.getText()).toBe('hello');
+    expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
     expect(dismiss).toHaveBeenCalled();
   });
 });

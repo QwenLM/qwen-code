@@ -2284,6 +2284,22 @@ export function ChatPane({
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [commands, connection.skills]);
+  const reservedSlashCommandNames = useMemo(() => {
+    const names = new Set<string>();
+    if (onSlashCommand) names.add('*');
+    for (const command of getLocalCommands(t, {
+      sideTaskAvailable: true,
+      artifactsAvailable: true,
+      subscriptionAvailable: true,
+      sendAvailable: true,
+      sendDaemonAvailable: true,
+    })) {
+      names.add(command.name);
+    }
+    for (const command of connection.commands ?? []) names.add(command.name);
+    for (const skill of connection.skills ?? []) names.add(skill);
+    return [...names];
+  }, [connection.commands, connection.skills, onSlashCommand, t]);
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({
@@ -3209,6 +3225,7 @@ export function ChatPane({
                         oneShotShellMode: true,
                         isRunning: isResponding || sessionHasActivePrompt,
                         skills,
+                        reservedSlashCommandNames,
                         queuedMessages: queuedTexts,
                         onPopQueuedMessages: editLastQueuedPrompt,
                         onClearQueuedMessages: clearQueuedPrompts,

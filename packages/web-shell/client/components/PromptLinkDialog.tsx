@@ -481,6 +481,7 @@ export function PromptLinkDialog({
                   isolateHistory: true,
                   ...(fillToken ? { fillToken } : {}),
                 });
+                handle.replaceReplyQuotes?.([]);
                 if (link.linkId && fillToken) {
                   void transport
                     ?.recordEvent(link.linkId, {

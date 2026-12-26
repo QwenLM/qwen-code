@@ -955,6 +955,7 @@ export interface UseComposerCoreOptions {
   fileDragEnabled?: boolean;
   placeholderText?: string;
   commands: CommandInfo[];
+  reservedSlashCommandNames?: readonly string[];
   skills?: SkillInfo[];
   allowEmptySlashMenu?: boolean;
   /** Completes arguments the static subcommand trees cannot (`/send`). */
@@ -1412,6 +1413,7 @@ export function useComposerCore(
     fileDragEnabled = true,
     placeholderText = 'Type a message...',
     commands,
+    reservedSlashCommandNames,
     skills = [],
     allowEmptySlashMenu = false,
     slashArgumentCompleter,
@@ -1701,6 +1703,8 @@ export function useComposerCore(
   workspaceUploadBusyRef.current = workspaceUploadBusy;
   const commandsRef = useRef(commands);
   commandsRef.current = commands;
+  const reservedSlashCommandNamesRef = useRef(reservedSlashCommandNames);
+  reservedSlashCommandNamesRef.current = reservedSlashCommandNames;
   const allowEmptySlashMenuRef = useRef(allowEmptySlashMenu);
   allowEmptySlashMenuRef.current = allowEmptySlashMenu;
   const slashArgumentCompleterRef = useRef(slashArgumentCompleter);
@@ -4181,7 +4185,12 @@ export function useComposerCore(
       normalizedInlineTags,
       isShellMode,
       forceSlash,
-      new Set(commandsRef.current.map((command) => command.name.toLowerCase())),
+      new Set([
+        ...commandsRef.current.map((command) => command.name.toLowerCase()),
+        ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
+          name.toLowerCase(),
+        ),
+      ]),
       textOverride === undefined,
       restoredInputAnnotationsRef.current,
       buildComposerPrompt,
@@ -4467,7 +4476,7 @@ export function useComposerCore(
         ...(continuationCommand ? { continuationCommand } : {}),
         ...(tags.length > 0 ? { draftTags: tags } : {}),
         ...(draftReplyQuotes.length > 0 ? { draftReplyQuotes } : {}),
-        ...(draftInputAnnotations.length > 0 ? { draftInputAnnotations } : {}),
+        ...(draftInputAnnotations?.length ? { draftInputAnnotations } : {}),
         draftText: text,
         isCurrentDraft,
         retainDraftDuringSessionCreation,
@@ -6903,7 +6912,7 @@ export function useComposerCore(
 
     if (input.clearAttachments) {
       qRef.current.clearReplyQuotes();
-      if (input.tags === undefined) setComposerTags([]);
+      setComposerTags([]);
       for (const image of pastedImagesRef.current) discardPastedImage(image);
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
