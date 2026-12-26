@@ -756,17 +756,24 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
-    @Override
-    public void close() {
-        executor.shutdown();
-        if (store == null) {
-            terminateAll();
-        }
-        for (Runnable pending : executor.shutdownNow()) {
-            if (pending instanceof Startup<?> startup) {
+    private static void refuseQueued(List<Runnable> pending) {
+        for (Runnable task : pending) {
+            if (task instanceof Startup<?> startup) {
                 startup.refuse();
             }
         }
+    }
+
+    @Override
+    public void close() {
+        executor.shutdown();
+        List<Runnable> queued = new ArrayList<>();
+        executor.getQueue().drainTo(queued);
+        refuseQueued(queued);
+        if (store == null) {
+            terminateAll();
+        }
+        refuseQueued(executor.shutdownNow());
         expiry.shutdown();
         LocalWarmWorkerPool pool;
         lifecycle.lock();
