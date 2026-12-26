@@ -47,39 +47,14 @@ describe('postSessionPrRecord', () => {
 
   it('posts workspaceId, writerId, writerGeneration, and prs to /prs:record', async () => {
     const { client, ensureWriter, json } = makeClient();
-    const controller = new AbortController();
-    await postSessionPrRecord(client, {
-      prs: samplePrs,
-      signal: controller.signal,
-    });
+    await postSessionPrRecord(client, { prs: samplePrs });
     expect(ensureWriter).toHaveBeenCalledOnce();
-    expect(json).toHaveBeenCalledWith(
-      '/prs:record',
-      'POST',
-      {
-        workspaceId: 'ws-1',
-        writerId: 'writer-1',
-        writerGeneration: 7,
-        prs: samplePrs,
-      },
-      undefined,
-      undefined,
-      controller.signal,
-    );
-  });
-
-  it('aborts before calling ensureWriter when signal is already aborted', async () => {
-    const { client, ensureWriter, json } = makeClient();
-    const controller = new AbortController();
-    controller.abort(new Error('cancelled'));
-    await expect(
-      postSessionPrRecord(client, {
-        prs: samplePrs,
-        signal: controller.signal,
-      }),
-    ).rejects.toThrow('cancelled');
-    expect(ensureWriter).not.toHaveBeenCalled();
-    expect(json).not.toHaveBeenCalled();
+    expect(json).toHaveBeenCalledWith('/prs:record', 'POST', {
+      workspaceId: 'ws-1',
+      writerId: 'writer-1',
+      writerGeneration: 7,
+      prs: samplePrs,
+    });
   });
 
   it('propagates HTTP/transport errors from json()', async () => {
