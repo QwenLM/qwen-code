@@ -438,6 +438,7 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from '../bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
+import { readPermissionRejectionReason } from '../permission/permission.js';
 import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
@@ -13176,6 +13177,7 @@ export function createSessionControlPlane(
           ? response.outcome.optionId
           : CANCEL_VOTE_SENTINEL;
       const voterMetadata = extractPermissionResponseMetadata(response);
+      const rejectionReason = readPermissionRejectionReason(response);
       const answersQuestion =
         entry.pendingInteractions.get(requestId)?.kind === 'user_question';
       const activePrompt = entry.pendingPromptList.find(
@@ -13190,6 +13192,7 @@ export function createSessionControlPlane(
         fromLoopback: context?.fromLoopback ?? false,
         ...desktopProject.desktopVoteContext(context),
         ...(voterMetadata ? { metadata: voterMetadata } : {}),
+        ...(rejectionReason !== undefined ? { rejectionReason } : {}),
       });
       switch (outcome.kind) {
         case 'resolved':

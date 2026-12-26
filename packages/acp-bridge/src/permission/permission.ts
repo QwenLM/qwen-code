@@ -6,6 +6,51 @@
 
 import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { DAEMON_PERMISSION_CANCEL_REASON_META_KEY } from '../bridgeTypes.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+
+export const PERMISSION_REJECTION_REASON_META_KEY = 'qwen-code/rejectionReason';
+const MAX_PERMISSION_REJECTION_REASON_CHARS = 1024;
+
+export function readPermissionRejectionReason(
+  response: RequestPermissionResponse,
+  resolvedOutcome?: ToolConfirmationOutcome,
+): string | undefined {
+  const { outcome } = response;
+  if (
+    resolvedOutcome !== undefined
+      ? resolvedOutcome !== ToolConfirmationOutcome.Cancel
+      : outcome.outcome !== 'cancelled' &&
+        (outcome.outcome !== 'selected' ||
+          outcome.optionId !== ToolConfirmationOutcome.Cancel)
+  ) {
+    return undefined;
+  }
+  const reason =
+    response._meta?.[PERMISSION_REJECTION_REASON_META_KEY] ??
+    response._meta?.['rejectionReason'];
+  const trimmed =
+    typeof reason === 'string'
+      ? stripAnsiAndControl(
+          reason.replace(/[\r\n\t\v\f\u0085\u2028\u2029]+/g, ' '),
+        )
+          .replace(/\p{Bidi_Control}/gu, '')
+          .trim()
+      : '';
+  if (!trimmed) return undefined;
+  if (trimmed.length <= MAX_PERMISSION_REJECTION_REASON_CHARS) return trimmed;
+
+  let characters = 0;
+  let end = 0;
+  for (const character of trimmed) {
+    if (characters === MAX_PERMISSION_REJECTION_REASON_CHARS) {
+      return trimmed.slice(0, end).trimEnd();
+    }
+    characters++;
+    end += character.length;
+  }
+  return trimmed;
+}
 
 /**
  * `PermissionMediator` — interface contract for daemon permission flow.
@@ -102,6 +147,7 @@ export interface PermissionVote {
   /** Opaque metadata forwarded from the voter's response body to
    * the resolution (e.g. AskUserQuestion answers). */
   readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly rejectionReason?: string;
 }
 
 /**
@@ -142,25 +188,44 @@ export type PermissionResolution =
       readonly kind: 'option';
       readonly optionId: string;
       readonly metadata?: Readonly<Record<string, unknown>>;
+      readonly rejectionReason?: string;
     }
   | {
       readonly kind: 'cancelled';
       readonly reason: 'timeout' | 'session_closed' | 'agent_cancelled';
+      readonly rejectionReason?: string;
     };
+
+/** Only the live requester needs the payload. Keep feedback and answers out of audit and replay state. */
+export function permissionDecision(
+  resolution: PermissionResolution,
+): PermissionResolution {
+  return resolution.kind === 'option'
+    ? { kind: 'option', optionId: resolution.optionId }
+    : { kind: 'cancelled', reason: resolution.reason };
+}
 
 /** The child uses `_meta` to distinguish a timeout from a deliberate cancel. */
 export function resolutionToAcpResponse(
   resolution: PermissionResolution,
 ): RequestPermissionResponse & Record<string, unknown> {
+  const rejectionMetadata =
+    resolution.rejectionReason === undefined
+      ? undefined
+      : { [PERMISSION_REJECTION_REASON_META_KEY]: resolution.rejectionReason };
   if (resolution.kind === 'option') {
     return {
       outcome: { outcome: 'selected', optionId: resolution.optionId },
       ...(resolution.metadata ?? {}),
+      ...(rejectionMetadata ? { _meta: rejectionMetadata } : {}),
     };
   }
   return {
     outcome: { outcome: 'cancelled' },
-    _meta: { [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason },
+    _meta: {
+      [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason,
+      ...rejectionMetadata,
+    },
   };
 }
 

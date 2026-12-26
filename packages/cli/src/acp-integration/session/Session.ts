@@ -58,7 +58,6 @@ import {
   INCOMPLETE_ARGS_EDIT_REJECTION,
   INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
   isToolCallConcurrencySafe,
-  TOOL_DISCARDED_FOR_USER_MESSAGE,
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TRUNCATION_EDIT_REJECTION,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
@@ -411,6 +410,7 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -644,8 +644,14 @@ import {
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import {
+  appendRejectionReason,
+  buildPermissionCancellation,
   buildPermissionRequestContent,
+  buildWorkflowApprovalUpdate,
+  describeToolCancellation,
   interactionMetaFields,
+  type PermissionCancellationOptions,
+  unattendedPermissionNotice,
   permissionFailureHint,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
@@ -943,12 +949,6 @@ const LOOP_DETECTED_CONTEXT_MESSAGE =
 export const LOOP_DETECTED_TURN_ERROR_MESSAGE =
   'Tool-call loop protection stopped this turn. The session is still available; send a more specific instruction to continue.';
 const TOOL_EXECUTION_CANCELLED_MESSAGE = 'Tool execution was cancelled.';
-const TOOL_POST_EXECUTION_CANCELLED_MESSAGE =
-  'The tool had already completed; its output was discarded.';
-// Mirrors the scheduler's wording for a producer that reports interruption by
-// returning (the shell tool on user cancel) instead of throwing.
-const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
-  'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
 type ManagedConversationBinding = {
   expectation: BridgeConversationDirectoryExpectation;
   assertIdentity: (released?: boolean) => Promise<void>;
@@ -3329,17 +3329,35 @@ export class Session implements SessionContext {
         offeredPermissionOptions,
         confirmationDetails,
       );
+      const cause =
+        outcome === ToolConfirmationOutcome.Cancel
+          ? response._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY]
+          : undefined;
+      const daemonCause =
+        cause === 'timeout' || cause === 'session_closed' ? cause : undefined;
+      const rejectionReason = daemonCause
+        ? undefined
+        : readPermissionRejectionReason(response, outcome);
       const resolved = await registry.resolvePendingApproval(
         runId,
         approval.approvalId,
         outcome === ToolConfirmationOutcome.ProceedOnce
           ? outcome
           : ToolConfirmationOutcome.Cancel,
-        undefined,
+        daemonCause
+          ? {
+              cancelMessage: unattendedPermissionNotice(daemonCause),
+              cancelReason: daemonCause === 'timeout' ? 'expired' : 'aborted',
+            }
+          : rejectionReason !== undefined
+            ? { cancelMessage: rejectionReason }
+            : undefined,
       );
       await this.#finishWorkflowApprovalToolCall(
         params.toolCall,
         resolved && outcome === ToolConfirmationOutcome.ProceedOnce,
+        rejectionReason,
+        daemonCause,
       );
     } catch (error) {
       debugLogger.error('Workflow permission request failed:', error);
@@ -3355,18 +3373,18 @@ export class Session implements SessionContext {
   async #finishWorkflowApprovalToolCall(
     toolCall: RequestPermissionRequest['toolCall'],
     success: boolean,
+    rejectionReason?: string,
+    daemonCause?: 'timeout' | 'session_closed',
   ): Promise<void> {
     try {
-      await this.sendUpdate({
-        sessionUpdate: 'tool_call_update',
-        toolCallId: toolCall.toolCallId,
-        status: success ? 'completed' : 'failed',
-        content: [],
-        _meta: {
-          ...toolCall._meta,
-          approvalOutcome: success ? 'approved' : 'denied',
-        },
-      });
+      await this.sendUpdate(
+        buildWorkflowApprovalUpdate(
+          toolCall,
+          success,
+          rejectionReason,
+          daemonCause,
+        ),
+      );
     } catch (error) {
       debugLogger.warn(
         'Failed to finalize workflow approval tool call:',
@@ -14593,6 +14611,8 @@ export class Session implements SessionContext {
     let spanError: string | undefined;
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
+    let nestedPermissionRejectionReason: string | undefined;
+    let nestedNotice: string | undefined;
     let agentToolAbortController: AbortController | undefined;
     let removeAgentToolAbortPropagation: (() => void) | undefined;
     let todoPlanApprovalGeneration: number | undefined;
@@ -15262,8 +15282,10 @@ export class Session implements SessionContext {
               this.client,
               parentToolCallId,
               subagentType,
-              () => {
+              (rejectionReason, notice) => {
+                nestedNotice = notice;
                 nestedPermissionCancelled = true;
+                nestedPermissionRejectionReason = rejectionReason;
                 agentToolAbortController?.abort(USER_CANCEL_ABORT_REASON);
                 onStopAfterPermissionCancel?.();
               },
@@ -16351,33 +16373,20 @@ export class Session implements SessionContext {
               };
               const stopAfterPermissionCancel = (
                 message?: string,
-                opts?: { skipPersistence?: boolean },
+                opts?: PermissionCancellationOptions,
               ) => {
                 // Host refusals are automatic policy decisions, not user cancels.
                 const isHostRefusal =
                   this.config.getSessionSourceType?.() === 'agent-host';
                 if (isHostRefusal) toolSpanState.markHostRefused();
                 if (!isHostRefusal) onStopAfterPermissionCancel?.();
-                return earlyErrorResponse(
-                  new Error(
-                    message ??
-                      (isHostRefusal
-                        ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
-                        : `Tool "${toolName}" was canceled by the user.`),
-                  ),
+                const { error, options } = buildPermissionCancellation(
                   toolName,
-                  {
-                    status: isHostRefusal ? 'error' : 'cancelled',
-                    errorType: isHostRefusal
-                      ? ToolErrorType.EXECUTION_DENIED
-                      : undefined,
-                    executionStatus: 'not_started',
-                    stopAfterPermissionCancel: !isHostRefusal,
-                    ...(opts?.skipPersistence === true
-                      ? { skipPersistence: true }
-                      : {}),
-                  },
+                  isHostRefusal,
+                  message,
+                  opts,
                 );
+                return earlyErrorResponse(error, toolName, options);
               };
 
               let output: RequestPermissionResponse & {
@@ -16479,8 +16488,15 @@ export class Session implements SessionContext {
                 );
               }
 
+              const rejectionReason = readPermissionRejectionReason(
+                output,
+                outcome,
+              );
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers,
+                ...(rejectionReason !== undefined
+                  ? { cancelMessage: rejectionReason }
+                  : {}),
                 ...(toolName === CREATE_PROJECT_TOOL_NAME
                   ? {
                       hostResult:
@@ -16567,8 +16583,7 @@ export class Session implements SessionContext {
                   `Failed to confirm cancellation for tool ${toolName}:`,
                   error,
                 );
-                toolSpanState.markUserCancelled();
-                return stopAfterPermissionCancel();
+                // Cleanup failed, but the cancellation below still owns the reason and persistence policy.
               }
 
               if (shouldSwitchToDefault) {
@@ -16644,9 +16659,14 @@ export class Session implements SessionContext {
                   // Route through the terminal helper so the declined call is
                   // emitted and recorded consistently without marking its span
                   // as an error.
+                  const unattended = unattendedPermissionNotice(cancelReason);
                   return stopAfterPermissionCancel(
-                    confirmationPayload?.cancelMessage,
-                    skipPersistence ? { skipPersistence: true } : undefined,
+                    unattended ?? confirmationPayload?.cancelMessage,
+                    {
+                      skipPersistence,
+                      isRejectionReason:
+                        !unattended && rejectionReason !== undefined,
+                    },
                   );
                 }
                 default:
@@ -17356,10 +17376,7 @@ export class Session implements SessionContext {
             if (activeToolAbortSignal.aborted && !movedToBackground) {
               return earlyErrorResponse(
                 new Error(
-                  activeToolAbortSignal.reason ===
-                  MID_TURN_SEND_NOW_ABORT_REASON
-                    ? TOOL_DISCARDED_FOR_USER_MESSAGE
-                    : TOOL_POST_EXECUTION_CANCELLED_MESSAGE,
+                  describeToolCancellation(false, activeToolAbortSignal),
                 ),
                 toolName,
                 {
@@ -17483,17 +17500,14 @@ export class Session implements SessionContext {
             }
           }
 
-          const interruptedBeforeCompletion =
-            toolResult.interruptedBeforeCompletion === true;
-          const forUserMessage =
-            activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
-          const cancelReason = !interruptedBeforeCompletion
-            ? forUserMessage
-              ? TOOL_DISCARDED_FOR_USER_MESSAGE
-              : TOOL_POST_EXECUTION_CANCELLED_MESSAGE
-            : forUserMessage
-              ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
-              : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
+          const interrupted = toolResult.interruptedBeforeCompletion === true;
+          const cancelReason =
+            nestedNotice ??
+            describeToolCancellation(
+              interrupted || nestedPermissionCancelled,
+              activeToolAbortSignal,
+              nestedPermissionRejectionReason,
+            );
           if (
             activeToolAbortSignal.aborted &&
             !(isExecutionTimeout && parentAbortedAtExecutionSettle)
@@ -17503,7 +17517,7 @@ export class Session implements SessionContext {
               // Keep the producer's own partial output as the detail, the way
               // the scheduler does, instead of discarding it with the notice.
               const cancelDetail =
-                interruptedBeforeCompletion &&
+                interrupted &&
                 typeof toolResult.llmContent === 'string' &&
                 toolResult.llmContent.trim()
                   ? `\n\n${toolResult.llmContent}`
@@ -17738,10 +17752,21 @@ export class Session implements SessionContext {
                       ? ToolErrorType.INVALID_TOOL_PARAMS
                       : ToolErrorType.UNHANDLED_EXCEPTION))));
           return earlyErrorResponse(
-            status === 'cancelled' &&
-              activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON
-              ? new Error(TOOL_INTERRUPTED_FOR_USER_MESSAGE)
-              : error,
+            status !== 'cancelled'
+              ? error
+              : nestedNotice !== undefined
+                ? new Error(nestedNotice)
+                : nestedPermissionRejectionReason !== undefined
+                  ? new Error(
+                      appendRejectionReason(
+                        error.message,
+                        nestedPermissionRejectionReason,
+                      ),
+                    )
+                  : activeToolAbortSignal.reason ===
+                      MID_TURN_SEND_NOW_ABORT_REASON
+                    ? new Error(TOOL_INTERRUPTED_FOR_USER_MESSAGE)
+                    : error,
             toolName,
             {
               status,
