@@ -977,9 +977,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // input mix is unchanged. Re-track with the same 713 / 1,713 margins.
 // Merging main 5958e40fc200 with the in-session Codex slices (workspace-agent
 // Codex copy across the inlined locales and transcript-reachable agent run
-// status) measures 2,161,836 injected JS bytes on CI Node 22 (2,161,296
-// locally on Node 26.12.1; component CSS separate), with
-// FORBIDDEN_DOCUMENT_INPUTS passing and the third-party input mix unchanged.
+// status) measures 2,161,836 injected JS bytes on both CI Node 22 and local
+// Node 26.12.1 (component CSS separate), with FORBIDDEN_DOCUMENT_INPUTS
+// passing and the third-party input mix unchanged.
 // Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_836;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
