@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicActionList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -77,6 +78,17 @@ public class ManagedActionService {
         this.digests = digests;
         this.clock = clock;
         this.json = json;
+    }
+
+    public WebShellPage<WebShellSession> withAttention(String tenant, String actor, WebShellPage<WebShellSession> page) {
+        var flags = actions.attention(tenant, actor, page.data().stream().map(WebShellSession::sessionId).toList(), clock.millis());
+        if (flags.isEmpty()) {
+            return page;
+        }
+        return new WebShellPage<>(page.data().stream().map(session -> {
+            var value = flags.get(session.sessionId());
+            return value == null ? session : session.withAttention(value.approval(), value.question());
+        }).toList(), page.nextCursor(), page.hasMore());
     }
 
     public PublicActionList listPublic(

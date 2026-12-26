@@ -10,6 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
 import type { MessageListHandle } from '../MessageList';
 import type {
   ManagedAgentProvider,
@@ -255,6 +259,11 @@ it('renders turn outline on empty query with reverse order, date groups, label f
   const compacted = extractManagedOutlineLabel(longEmoji);
   expect(Array.from(compacted)).toHaveLength(160);
   expect(compacted.endsWith('…')).toBe(true);
+
+  const quote = createReplyQuote({ messageId: 'a1', text: 'Hi' })!;
+  expect(
+    extractManagedOutlineLabel(expandPromptWithReplyQuotes([quote], 'Why?')),
+  ).toBe('Why?');
 
   await act(async () => {
     options[2]!.click();

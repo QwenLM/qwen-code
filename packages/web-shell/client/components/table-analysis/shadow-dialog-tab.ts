@@ -25,7 +25,7 @@ export function handleShadowDialogTab(
   if (!active || !panel.contains(active)) return;
   const tabbable = Array.from(
     panel.querySelectorAll<HTMLElement>(
-      'a[href], button, input, select, textarea, [tabindex]',
+      'a[href], button, input, select, textarea, summary, [tabindex]',
     ),
   ).filter(
     (element) =>

@@ -336,10 +336,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         array: true,
         requiresArg: true,
         description:
-          'Absolute workspace path to register with this daemon. ' +
-          'POST /session requests with a mismatched cwd return 400 workspace_mismatch. ' +
-          'Defaults to process.cwd() when omitted. ' +
-          'Repeat to register isolated workspace runtimes; the first is primary.',
+          'Repeatable absolute path to an existing directory. With --managed --managed-only, register or reuse a Managed workspace for each path; omitting this flag does not import the launch directory. ' +
+          'Local Daemon only: defaults to process.cwd() when omitted; the first workspace is primary. ' +
+          'Repeat for isolated runtimes. POST /session requests with a mismatched cwd return 400 workspace_mismatch.',
       })
       .option('conversations-dir', {
         type: 'string',
@@ -955,7 +954,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const { runManagedLocalServe } = await import(
           '../../managed-local-serve.js'
         );
-        const handle = await runManagedLocalServe(managedOptions);
+        const handle = await runManagedLocalServe(managedOptions, {
+          updateRestartArgv: process.argv.slice(2),
+        });
         await maybeOpenWebShellBrowser(
           handle,
           argv.open || argv['open-with-auth'],

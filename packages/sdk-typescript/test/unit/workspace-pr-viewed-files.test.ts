@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
@@ -13,7 +12,6 @@ import {
   isDaemonWorkspacePrFileViewedResult,
   setWorkspaceGitHubPrFileViewed,
 } from '../../src/daemon/workspace-pr-viewed-files.js';
-
 describe('workspace-pr-viewed-files SDK helper', () => {
   it('registers workspace_github_pr_viewed_files in SERVE_CAPABILITY_REGISTRY', () => {
     expect(WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY).toBe(
@@ -23,7 +21,6 @@ describe('workspace-pr-viewed-files SDK helper', () => {
       since: 'v1',
     });
   });
-
   it('sends workspace-scoped viewed toggle and validates response strictly', async () => {
     const client = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
@@ -41,7 +38,11 @@ describe('workspace-pr-viewed-files SDK helper', () => {
       client,
       '/tmp/org/my repo',
       42,
-      { path: 'src/index.ts', viewed: true },
+      {
+        path: 'src/index.ts',
+        viewed: true,
+        expectedPrNodeId: ' PR_kwDO123 ',
+      },
       { repo: 'ghe.corp.example/org/repo', signal: ac.signal },
     );
     expect(res).toEqual({
@@ -63,27 +64,25 @@ describe('workspace-pr-viewed-files SDK helper', () => {
           path: 'src/index.ts',
           viewed: true,
           repo: 'ghe.corp.example/org/repo',
+          expectedPrNodeId: 'PR_kwDO123',
         },
         mode: 'rest',
         timeoutMs: 90_000,
         signal: ac.signal,
       },
     );
-
     await expect(
       setWorkspaceGitHubPrFileViewed(client, 'primary', 0, {
         path: 'src/index.ts',
         viewed: true,
       }),
     ).rejects.toThrow('positive integer');
-
     await expect(
       setWorkspaceGitHubPrFileViewed(client, 'primary', 42, {
         path: '   ',
         viewed: true,
       }),
     ).rejects.toThrow('non-empty string');
-
     await expect(
       setWorkspaceGitHubPrFileViewed(
         client,
@@ -93,14 +92,19 @@ describe('workspace-pr-viewed-files SDK helper', () => {
         { repo: 'c/d' },
       ),
     ).rejects.toThrow('conflicts');
-
+    await expect(
+      setWorkspaceGitHubPrFileViewed(client, 'primary', 42, {
+        path: 'src/index.ts',
+        viewed: true,
+        expectedPrNodeId: '   ',
+      }),
+    ).rejects.toThrow('expectedPrNodeId');
     await expect(
       setWorkspaceGitHubPrFileViewed(client, 'primary', 99, {
         path: 'src/index.ts',
         viewed: true,
       }),
     ).rejects.toThrow('invalid PR file viewed-state response');
-
     await expect(
       setWorkspaceGitHubPrFileViewed(client, 'primary', 42, {
         path: 'src/other.ts',
@@ -108,7 +112,6 @@ describe('workspace-pr-viewed-files SDK helper', () => {
       }),
     ).rejects.toThrow('invalid PR file viewed-state response');
   });
-
   it('rejects inconsistent viewed/viewedState pairs in type guard', () => {
     expect(
       isDaemonWorkspacePrFileViewedResult({
