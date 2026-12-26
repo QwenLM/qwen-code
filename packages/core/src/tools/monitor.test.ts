@@ -19,6 +19,11 @@ import * as workspaceContextUtils from '../utils/workspaceContext.js';
 const mockOsPlatform = vi.hoisted(() =>
   vi.fn<() => NodeJS.Platform>(() => 'linux'),
 );
+const mockShellConfig = vi.hoisted(() => ({
+  executable: '/bin/bash',
+  argsPrefix: ['-c'] as string[],
+  shell: 'bash' as 'bash' | 'cmd' | 'powershell',
+}));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
 
@@ -107,11 +112,7 @@ vi.mock('../utils/shell-utils.js', async (importOriginal) => {
 
   return {
     ...actual,
-    getShellConfiguration: () => ({
-      executable: '/bin/bash',
-      argsPrefix: ['-c'],
-      shell: 'bash',
-    }),
+    getShellConfiguration: () => mockShellConfig,
     getCommandRoot: (cmd: string) =>
       stripLeadingEnvAssignments(cmd).split(/\s+/)[0],
     splitCommands: (cmd: string) =>
@@ -195,6 +196,9 @@ describe('MonitorTool', () => {
     vi.clearAllMocks();
     mockRuntimeShell.mockReset();
     mockOsPlatform.mockReturnValue('linux');
+    mockShellConfig.executable = '/bin/bash';
+    mockShellConfig.argsPrefix = ['-c'];
+    mockShellConfig.shell = 'bash';
 
     monitorRegistry = new MonitorRegistry();
     mockIsPathWithinWorkspace = vi.fn().mockReturnValue(true);
@@ -858,6 +862,35 @@ describe('MonitorTool', () => {
       await run('tail -f /var/log/app.log');
       expect(spawnEnv()['PAGER']).toBe('');
       expect(spawnEnv()['GIT_PAGER']).toBeUndefined();
+    });
+
+    it('uses verbatim cmd arguments on Windows so internal quotes reach the interpreter', async () => {
+      mockOsPlatform.mockReturnValue('win32');
+      mockShellConfig.executable = 'C:\\Windows\\System32\\cmd.exe';
+      mockShellConfig.argsPrefix = ['/d', '/s', '/c'];
+      mockShellConfig.shell = 'cmd';
+      const command = 'powershell -NoProfile -Command "Write-Output ok"';
+      await run(command);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'C:\\Windows\\System32\\cmd.exe',
+        ['/d', '/s', '/c', command],
+        expect.objectContaining({ windowsVerbatimArguments: true }),
+      );
+    });
+
+    it('keeps default argument escaping on Windows PowerShell', async () => {
+      mockOsPlatform.mockReturnValue('win32');
+      mockShellConfig.executable =
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+      mockShellConfig.argsPrefix = ['-NoProfile', '-Command'];
+      mockShellConfig.shell = 'powershell';
+      const command = 'Write-Output "ok"';
+      await run(command);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        ['-NoProfile', '-Command', command],
+        expect.objectContaining({ windowsVerbatimArguments: false }),
+      );
     });
 
     it('propagates explicit pager configuration to spawned processes', async () => {
