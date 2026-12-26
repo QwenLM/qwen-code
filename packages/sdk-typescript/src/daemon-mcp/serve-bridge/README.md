@@ -2,6 +2,8 @@
 
 将 `qwen serve` 的 HTTP API 封装为 MCP (Model Context Protocol) Server，方便任何支持 MCP 的客户端直接调用。
 
+每 5 分钟清理一次空闲超过 30 分钟的事件订阅。桥接服务的 `prompt` 工具仍在等待响应时，清理任务会跳过该会话。请求成功或失败后，空闲时间从头计算。
+
 ## 快速开始
 
 ### 1. 启动 qwen serve daemon
