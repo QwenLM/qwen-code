@@ -101,16 +101,28 @@ interface HarnessOptions {
   }) => void;
 }
 
+const batch = (messages: string[], messageIds: string[]) => ({
+  sessionId: 'session-a',
+  messages,
+  messageIds,
+});
+
+const RESP_OPTS = {
+  streamingState: 'responding',
+  sessionHasActivePrompt: true,
+} as const;
+const IDLE_OPTS = {
+  streamingState: 'idle',
+  sessionHasActivePrompt: false,
+} as const;
+
 function createHarness() {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root: Root = createRoot(container);
   let latest: UseQueuedPromptsResult | undefined;
 
-  const stableStore = {
-    appendLocalUserMessage: vi.fn(),
-    dispatch: vi.fn(),
-  };
+  const stableStore = { appendLocalUserMessage: vi.fn(), dispatch: vi.fn() };
   const stableEditor = {
     getText: vi.fn(() => ''),
     setText: vi.fn(),
@@ -124,11 +136,7 @@ function createHarness() {
   const stableReportError = vi.fn();
   const restorePromptLink = vi.fn();
   const stableWorkspaceFileActions = {
-    stat: vi.fn(async () => ({
-      type: 'file',
-      sizeBytes: 5,
-      modifiedMs: 1,
-    })),
+    stat: vi.fn(async () => ({ type: 'file', sizeBytes: 5, modifiedMs: 1 })),
     readFileBytes: vi.fn(async (path: string) => ({
       kind: 'file_bytes',
       path,
@@ -197,10 +205,70 @@ function createHarness() {
   };
 }
 
-const promptLink = {
-  promptLinkId: 'abcdefghijklmnop',
-  promptLinkEdited: true,
-};
+const promptLink = { promptLinkId: 'abcdefghijklmnop', promptLinkEdited: true };
+
+type PromptIdReply = { promptId: string };
+const turnCancel = (promptId: string) => ({
+  type: 'turn_complete',
+  data: { sessionId: 'session-a', promptId, stopReason: 'cancelled' },
+});
+type MidReply = { accepted: boolean; messageId: string };
+function deferredPromise<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((r, j) => {
+    resolve = r;
+    reject = j;
+  });
+  return { promise, resolve, reject };
+}
+const firstMidId = () =>
+  sdkMock.actions.enqueueMidTurnMessage.mock.calls[0]![1]!.messageId as string;
+
+const replyOk = (messageId: string) => ({ accepted: true, messageId });
+const startedEvent = (promptId: string) => ({
+  type: 'pending_prompt_started',
+  data: { sessionId: 'session-a', promptId, text: 'fix PR CI' },
+});
+const addedEvent = (promptId: string) => ({
+  type: 'pending_prompt_added',
+  data: { sessionId: 'session-a', promptId, text: 'fix PR CI' },
+});
+const snap = (
+  messages: unknown[],
+  settledMessageIds: string[],
+  promotedMessageIds: string[],
+) => ({
+  messages,
+  settledMessageIds,
+  promotedMessageIds,
+});
+
+const removedEvent = (promptId: string) => ({
+  type: 'pending_prompt_completed',
+  data: { sessionId: 'session-a', promptId, state: 'removed' },
+});
+const abortWithAdmission = (admittedPromptId: string) =>
+  Object.assign(new DOMException('Aborted', 'AbortError'), {
+    admittedPromptId,
+  });
+
+async function withAdmissionHarness(
+  opts: Parameters<ReturnType<typeof createHarness>['render']>[0],
+  body: (
+    harness: ReturnType<typeof createHarness>,
+    onAdmitted: ReturnType<typeof vi.fn>,
+  ) => Promise<void>,
+) {
+  const harness = createHarness();
+  const onAdmitted = vi.fn();
+  try {
+    await harness.render(opts);
+    await body(harness, onAdmitted);
+  } finally {
+    await harness.dispose();
+  }
+}
 
 describe('useQueuedPrompts prompt-link attribution', () => {
   beforeEach(() => {
@@ -217,16 +285,10 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       size: 3,
     });
     sdkMock.actions.removeAttachment.mockResolvedValue(true);
-    sdkMock.actions.getMidTurnMessages.mockResolvedValue({
-      messages: [],
-      settledMessageIds: [],
-      promotedMessageIds: [],
-    });
+    sdkMock.actions.getMidTurnMessages.mockResolvedValue(snap([], [], []));
     sdkMock.actions.submitPrompt.mockResolvedValue({ promptId: 'prompt-1' });
     sdkMock.actions.sendPrompt.mockResolvedValue(undefined);
-    sdkMock.actions.getPendingPrompts.mockResolvedValue({
-      pendingPrompts: [],
-    });
+    sdkMock.actions.getPendingPrompts.mockResolvedValue({ pendingPrompts: [] });
     sdkMock.actions.removeMidTurnMessage.mockResolvedValue({ removed: true });
     sdkMock.actions.removePendingPrompt.mockResolvedValue({ removed: true });
   });
@@ -249,10 +311,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     );
     const harness = createHarness();
     try {
-      await harness.render({
-        streamingState: 'responding',
-        sessionHasActivePrompt: true,
-      });
+      await harness.render(RESP_OPTS);
       for (let i = 0; i < 3; i += 1) {
         await act(async () => {
           await Promise.resolve();
@@ -431,4 +490,357 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
+
+  const actPump = async (fn: () => void, n = 6) => {
+    await act(async () => {
+      fn();
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    });
+  };
+  const send = (r: UseQueuedPromptsResult, cb: () => void) =>
+    r.enqueuePrompt(
+      'fix PR CI',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      cb,
+    );
+
+  it.each([
+    ['modern mid-turn', true],
+    ['legacy mid-turn', false],
+  ] as const)(
+    'fires onAdmitted once after owner change during %s admission',
+    async (_label, canQueryMidTurn) => {
+      const post = deferredPromise<MidReply>();
+      sdkMock.actions.enqueueMidTurnMessage.mockReturnValueOnce(post.promise);
+      await withAdmissionHarness(
+        { ...RESP_OPTS, canQueryMidTurn },
+        async (harness, onAdmitted) => {
+          await actPump(() => send(harness.result(), onAdmitted));
+          expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledOnce();
+          expect(onAdmitted).not.toHaveBeenCalled();
+          sdkMock.ownerVersion += 1;
+          await actPump(() => post.resolve(replyOk('m-1')));
+          expect(onAdmitted).toHaveBeenCalledOnce();
+        },
+      );
+    },
+  );
+
+  it('keeps callbacks for all outstanding mid-turn requests', async () => {
+    const first = deferredPromise<MidReply>();
+    const rest = deferredPromise<void>();
+    const enqueue = sdkMock.actions.enqueueMidTurnMessage;
+    enqueue
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(
+        async (_text: string, { messageId }: { messageId: string }) => {
+          await rest.promise;
+          return replyOk(messageId);
+        },
+      );
+    await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+      const other = vi.fn();
+      await actPump(() => {
+        send(harness.result(), onAdmitted);
+        for (let i = 0; i < 500; i++) send(harness.result(), other);
+      });
+      expect(enqueue).toHaveBeenCalledTimes(501);
+      await actPump(() => rest.resolve());
+      expect(other).toHaveBeenCalledTimes(500);
+      expect(onAdmitted).not.toHaveBeenCalled();
+      await actPump(() => first.resolve(replyOk(firstMidId())));
+      expect(onAdmitted).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('fires onAdmitted once for native admission across session switch and abort cleanup', async () => {
+    const post = deferredPromise<PromptIdReply>();
+    sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
+    await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted), 1);
+      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledTimes(1);
+      expect(onAdmitted).not.toHaveBeenCalled();
+      sdkMock.ownerVersion += 1;
+      await actPump(() => post.resolve({ promptId: 'prompt-1' }));
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+
+      const keptAbort = abortWithAdmission('prompt-2');
+      sdkMock.actions.submitPrompt.mockRejectedValueOnce(keptAbort);
+      await actPump(() => send(harness.result(), onAdmitted), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(2);
+
+      sdkMock.actions.submitPrompt.mockRejectedValueOnce(
+        new DOMException('Aborted', 'AbortError'),
+      );
+      await actPump(() => send(harness.result(), onAdmitted), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('skips onAdmitted when removed before start before post-admission abort reject', async () => {
+    const { promise: rejP, reject } = deferredPromise<unknown>();
+    sdkMock.actions.submitPrompt.mockImplementationOnce(() => rejP);
+    await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted), 2);
+      await actPump(() =>
+        sdkMock.publishPendingEvents([removedEvent('prompt-1')]),
+      );
+      sdkMock.ownerVersion += 1;
+      await harness.render(IDLE_OPTS);
+      await actPump(() => reject?.(abortWithAdmission('prompt-1')), 8);
+      expect(onAdmitted).not.toHaveBeenCalled();
+    });
+  });
+
+  it('skips onAdmitted on late direct mid-turn accepted after removal before start', async () => {
+    const { promise: midP, resolve: release } = deferredPromise<MidReply>();
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(() => midP);
+    await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted));
+      const messageId = firstMidId();
+      await actPump(() =>
+        sdkMock.publishPendingEvents([removedEvent(messageId)]),
+      );
+      await actPump(() => release?.({ accepted: true, messageId }));
+      expect(onAdmitted).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ['queued', 1],
+    ['promoted', 1],
+    ['none', 0],
+  ] as const)(
+    'reconciles dropped mid-turn reply for %s into onAdmitted',
+    async (mode, expected) => {
+      let midId = '';
+      sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+        (_t: string, opts: { messageId: string }) => {
+          midId = opts.messageId;
+          return Promise.reject(new Error('connection reset'));
+        },
+      );
+      sdkMock.actions.getMidTurnMessages.mockImplementation(async () => ({
+        messages:
+          mode === 'queued' && midId
+            ? [{ messageId: midId, text: 'fix PR CI' }]
+            : [],
+        settledMessageIds: [],
+        promotedMessageIds: mode === 'promoted' && midId ? [midId] : [],
+      }));
+      await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted), 15);
+        expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(1);
+        expect(onAdmitted).toHaveBeenCalledTimes(expected);
+        sdkMock.injectedBatches = [batch(['fix PR CI'], [midId])];
+        await harness.render(IDLE_OPTS);
+        expect(onAdmitted).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
+  it('fires onAdmitted once when winning snapshot confirms before older held recovery GET returns', async () => {
+    let releaseGet1: ((v: unknown) => void) | undefined;
+    let midId = '';
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+      (_t: string, opts: { messageId: string }) => {
+        midId = opts.messageId;
+        return Promise.reject(new Error('connection reset'));
+      },
+    );
+    await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => {}, 8);
+      sdkMock.actions.getMidTurnMessages.mockClear();
+      let getCount = 0;
+      sdkMock.actions.getMidTurnMessages.mockImplementation(() => {
+        getCount += 1;
+        if (getCount === 1)
+          return new Promise((r) => {
+            releaseGet1 = r;
+          });
+        return Promise.resolve({
+          messages: [{ messageId: midId, text: 'fix PR CI' }],
+          settledMessageIds: [],
+          promotedMessageIds: [],
+        });
+      });
+      await actPump(() => send(harness.result(), onAdmitted), 8);
+      expect(getCount).toBe(1);
+      expect(releaseGet1).toBeDefined();
+      sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
+      await harness.render(IDLE_OPTS);
+      await actPump(() => {}, 12);
+      expect(getCount).toBeGreaterThanOrEqual(2);
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+      sdkMock.injectedBatches = [];
+      await actPump(() => releaseGet1?.(snap([], [], [])), 12);
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('fires onAdmitted once on explicit mid-turn injection before late POST reply', async () => {
+    const { promise: midP, resolve: release } = deferredPromise<MidReply>();
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(() => midP);
+    await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted), 5);
+      const midId = firstMidId();
+      sdkMock.injectedBatches = [batch(['fix PR CI'], [midId])];
+      await actPump(async () => harness.render(IDLE_OPTS), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+      sdkMock.injectedBatches = [];
+      await actPump(() => release?.(replyOk(midId)), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(['added', 'settled'] as const)(
+    'keeps admission callback across %s cleanup until injection',
+    async (mode) => {
+      const { promise: postP, resolve: releasePost } =
+        deferredPromise<MidReply>();
+      sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(() => postP);
+      const harness = createHarness();
+      const onAdmitted = vi.fn();
+      const rerender = (st: 'responding' | 'idle') =>
+        act(async () => {
+          await harness.render({
+            streamingState: st,
+            sessionHasActivePrompt: st === 'responding',
+          });
+        });
+      try {
+        await rerender('responding');
+        await actPump(() => send(harness.result(), onAdmitted), 5);
+        const midId = firstMidId();
+        if (mode === 'added') {
+          await actPump(
+            () => sdkMock.publishPendingEvents([addedEvent(midId)]),
+            4,
+          );
+        } else {
+          sdkMock.actions.getMidTurnMessages.mockResolvedValueOnce(
+            snap([], [midId], []),
+          );
+          sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
+          await rerender('responding');
+          await actPump(() => {}, 8);
+          sdkMock.injectedBatches = [];
+          await rerender('responding');
+          await actPump(() => {}, 4);
+        }
+        expect(onAdmitted).not.toHaveBeenCalled();
+        sdkMock.injectedBatches = [batch(['fix PR CI'], [midId])];
+        await rerender('idle');
+        await actPump(() => {}, 8);
+        expect(onAdmitted).toHaveBeenCalledTimes(1);
+        await actPump(() => releasePost?.(replyOk(midId)), 8);
+        expect(onAdmitted).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
+
+  it('fires onAdmitted once for promoted snapshot id even when pending refresh fails 503', async () => {
+    const { promise: postP, resolve: releasePost } =
+      deferredPromise<MidReply>();
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(() => postP);
+    sdkMock.actions.getPendingPrompts.mockRejectedValue(new Error('503'));
+    await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted), 5);
+      const midId = firstMidId();
+      sdkMock.actions.getMidTurnMessages.mockResolvedValue(
+        snap([], [], [midId]),
+      );
+      sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
+      await harness.render(IDLE_OPTS);
+      await actPump(() => {}, 12);
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+      await actPump(() => releasePost?.(replyOk(midId)), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each([true, false])(
+    'honors a mid-turn start before removal and a late reply (started=%s)',
+    async (started) => {
+      const post = deferredPromise<MidReply>();
+      sdkMock.actions.enqueueMidTurnMessage.mockReturnValueOnce(post.promise);
+      await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted));
+        const id = firstMidId();
+        if (started) {
+          await actPump(() => sdkMock.publishPendingEvents([startedEvent(id)]));
+        }
+        await actPump(() => sdkMock.publishPendingEvents([removedEvent(id)]));
+        await actPump(() => post.resolve(replyOk(id)));
+        expect(onAdmitted).toHaveBeenCalledTimes(started ? 1 : 0);
+      });
+    },
+  );
+
+  it.each([199, 200, 499, 500, 501])(
+    'keeps pre-start removal across %s rollover events while outstanding',
+    async (count) => {
+      const post = deferredPromise<PromptIdReply>();
+      sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
+      await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted));
+        expect(sdkMock.actions.submitPrompt).toHaveBeenCalledOnce();
+        await actPump(() => sdkMock.publishPendingEvents([removedEvent('p')]));
+        for (let i = 0; i < count; i += 50) {
+          const size = Math.min(50, count - i);
+          const later = Array.from({ length: size }, (_, j) =>
+            removedEvent(`p-${i + j}`),
+          );
+          await actPump(() => sdkMock.publishPendingEvents(later));
+        }
+        await actPump(() => post.resolve({ promptId: 'p' }));
+        expect(onAdmitted).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.each([
+    ['direct', true],
+    ['direct', false],
+    ['idle fallback', true],
+    ['idle fallback', false],
+  ] as const)(
+    'honors recorded start on %s prompt stopped before late 202 (started=%s)',
+    async (path, started) => {
+      const fallback = path === 'idle fallback';
+      if (fallback) {
+        sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+          async (_text: string, opts: { onAdmissionStarted: () => void }) => {
+            opts.onAdmissionStarted();
+            return { accepted: false, reason: 'session_idle' };
+          },
+        );
+      }
+      const post = deferredPromise<PromptIdReply>();
+      sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
+      const opts = fallback ? RESP_OPTS : IDLE_OPTS;
+      await withAdmissionHarness(opts, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted));
+        expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(
+          fallback ? 1 : 0,
+        );
+        expect(sdkMock.actions.submitPrompt).toHaveBeenCalledOnce();
+        const pid = 'p-ord';
+        if (started) {
+          await actPump(() =>
+            sdkMock.publishPendingEvents([startedEvent(pid)]),
+          );
+        }
+        await actPump(() => sdkMock.publishPendingEvents([removedEvent(pid)]));
+        await actPump(() => sdkMock.publishPendingEvents([turnCancel(pid)]));
+        await actPump(() => post.resolve({ promptId: pid }));
+        expect(onAdmitted).toHaveBeenCalledTimes(started ? 1 : 0);
+      });
+    },
+  );
 });

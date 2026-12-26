@@ -331,13 +331,13 @@ export function setupManagedExtensionContext(
             }),
           );
           return {
-            ...contributions,
-            agents: [],
             skills: [],
             commands: [],
+            agents: [],
             context: [],
-            hooks: {},
             mcpServers,
+            hooks: {},
+            settings: contributions.settings,
           };
         };
         const projectedContributions = project(raw.contributions);
