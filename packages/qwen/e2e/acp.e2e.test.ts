@@ -25,10 +25,10 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
-  CLI,
   fakeProviderSettings,
   killGroup,
   newSandbox,
+  qwen,
 } from './helpers/run-qwen.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -63,24 +63,21 @@ async function startAcp(options: Options = {}) {
     ...fakeProviderSettings(fake.baseUrl),
     ...options.settings,
   });
-  const child = spawn(
-    process.execPath,
-    [CLI, '--acp', ...(options.args ?? [])],
-    {
-      cwd: sandbox.project,
-      detached: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
-      env: {
-        ...sandbox.env,
-        ...(options.daemonGuard
-          ? {
-              QWEN_CODE_PRIVATE_ACP_CAPABILITY: CAPABILITY,
-              QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
-            }
-          : {}),
-      },
+  const cli = qwen('--acp', ...(options.args ?? []));
+  const child = spawn(cli.command, cli.args, {
+    cwd: sandbox.project,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    env: {
+      ...sandbox.env,
+      ...(options.daemonGuard
+        ? {
+            QWEN_CODE_PRIVATE_ACP_CAPABILITY: CAPABILITY,
+            QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+          }
+        : {}),
     },
-  );
+  });
   const exited = new Promise<void>((resolve) =>
     child.once('close', () => resolve()),
   );
