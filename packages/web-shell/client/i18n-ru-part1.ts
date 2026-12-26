@@ -693,7 +693,7 @@ export const RU_PART1: Record<
   'gitMode.worktreeBaseRefLabel': 'Базовая ссылка',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
   'gitMode.worktreeHint':
-    'Необязательно — без базовой ссылки используется текущий HEAD; без ветки — отдельный checkout',
+    'Оставьте базу пустой для автоматического выбора или укажите HEAD для текущего коммита. Без имени ветки — отделённый HEAD.',
   'gitMode.confirmWorktree': 'Создать worktree',
   'gitMode.resetToCurrent': 'Сбросить на текущую ветку',
   'gitLog.title': 'История',

@@ -19,7 +19,7 @@ For operators who want Managed Local to fully replace the legacy Node Daemon rat
 
 ### Goals
 
-1. Add `--managed-only` (requires `--managed`) to run Managed Local with a lightweight, dedicated local Managed Web gateway (`packages/cli/src/serve/managed-local-gateway.ts`) without calling `runQwenServe`, building `WorkspaceRegistry`, starting legacy ACP bridge workers, or scanning `~/.qwen/projects`.
+1. Add `--managed-only` (requires `--managed`) to run Managed Local with a lightweight, dedicated local Managed Web gateway (`packages/serve/src/managed-local-gateway.ts`) without calling `runQwenServe`, building `WorkspaceRegistry`, starting legacy ACP bridge workers, or scanning `~/.qwen/projects`.
 2. Fail closed on invalid option combinations: reject `--managed-only` without `--managed`, and reject all legacy Local Daemon flags when `--managed-only` is enabled while preserving network, TLS, auth, CORS, UI, and Managed Local options.
 3. Preserve all Managed Local security invariants (mandatory bearer auth, strictly loopback Java/Harness/Broker, TLS support, Host allowlist on loopback binds, scheme-aware Origin/CORS and WebSocket CSWSH enforcement) while ensuring `--managed-web-config` continues to never expose `/managed/local/ops/*`.
 4. Maintain compatibility with `qwen daemon` discovery and health/status probes (`/health`, `/daemon/status`, `$QWEN_RUNTIME_DIR/daemon/daemon-<port>.json` with `managedLocal.managedOnly: true`).
@@ -28,7 +28,7 @@ For operators who want Managed Local to fully replace the legacy Node Daemon rat
 ### Non-goals
 
 - Changing the default dual-track behavior of `qwen serve --managed` (without `--managed-only`).
-- Redesigning the `qwen daemon` lifecycle commands or the dual-track front door. `packages/cli/src/commands/daemon.ts` and `packages/cli/src/serve/run-qwen-serve.ts` are changed by the companion [`qwen daemon` lifecycle design](2026-12-18-managed-local-daemon-lifecycle.md), which ships in the same change; this mode only adds the discovery marker and options those commands replay.
+- Redesigning the `qwen daemon` lifecycle commands or the dual-track front door. `packages/serve/src/support/commands/daemon.ts` and `packages/serve/src/run-qwen-serve.ts` are changed by the companion [`qwen daemon` lifecycle design](2026-12-18-managed-local-daemon-lifecycle.md), which ships in the same change; this mode only adds the discovery marker and options those commands replay.
 - Changing Java control plane persistence (H2 / external DB), Hosted Harness lifecycle, or Managed Local runtime resolution.
 - Importing legacy `~/.qwen/projects` JSONL sessions into Managed H2.
 
@@ -36,17 +36,17 @@ For operators who want Managed Local to fully replace the legacy Node Daemon rat
 
 ### 1. CLI option and fail-closed flag validation
 
-- `packages/cli/src/serve/types.ts` adds `'managed-only'?: boolean` to `ServeArgs`.
-- `packages/cli/src/commands/serve.ts` registers `--managed-only` (boolean, default `false`) and rejects `--managed-only` without `--managed` immediately with `qwen serve: --managed-only requires --managed.`.
-- `packages/cli/src/serve/fast-path.ts` falls back to full yargs parsing for any flag outside its narrow fast-path allowlist, so `--managed --managed-only` routes directly to `serveCommand` without pulling heavy modules into the fast-path closure.
-- `packages/cli/src/serve/managed-local-frontdoor-options.ts`:
+- `packages/serve/src/types.ts` adds `'managed-only'?: boolean` to `ServeArgs`.
+- `packages/serve/src/support/commands/serve.ts` registers `--managed-only` (boolean, default `false`) and rejects `--managed-only` without `--managed` immediately with `qwen serve: --managed-only requires --managed.`.
+- `packages/serve/src/fast-path.ts` falls back to full yargs parsing for any flag outside its narrow fast-path allowlist, so `--managed --managed-only` routes directly to `serveCommand` without pulling heavy modules into the fast-path closure.
+- `packages/serve/src/managed-local-frontdoor-options.ts`:
   - Adds `--managed-only` to `SUPPORTED_MANAGED_LOCAL_FLAGS` and `managedOnly?: boolean` to `ManagedLocalServeOptions`.
-  - Defines `SUPPORTED_MANAGED_ONLY_FLAGS`: `--managed`, `--managed-only`, `--managed-data-dir`, `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`, `--managed-db-password`, `--managed-db-password-file`, `--port`, `--hostname`, `--tls-cert`, `--tls-key`, `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`, `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, `--no-token-qr`.
-  - When `--managed-only` is enabled, both raw CLI flag validation (`validateManagedLocalFlags`) and programmatic/argv validation (`buildManagedLocalServeOptionsFromArgv`, `validateManagedLocalFrontDoorConfig`) fail closed on legacy Local Daemon flags (`--workspace`, `--conversations-dir`, `--openai-logging-dir`, `--http-bridge`, `--max-sessions`, `--max-total-sessions`, `--max-sessions-per-child`, `--max-pending-prompts-per-session`, `--max-connections`, `--max-sse-connections`, `--event-ring-*`, `--compacted-replay-max-bytes`, `--max-journal-*`, `--load-admission` / `--no-load-admission`, `--mcp-client-budget`, `--mcp-budget-mode`, `--memory-budget-mb`, `--memory-pressure-mode`, `--child-heap-mode`, `--prompt-deadline-ms`, `--writer-idle-timeout-ms`, `--channel-idle-timeout-ms`, `--idle-acp-reclaim-after-ms`, `--initialize-timeout-ms`, `--session-restore-timeout-ms`, `--session-reap-interval-ms`, `--session-idle-timeout-ms`, `--session-prompt-settled-close-grace-ms`, `--permission-response-timeout-ms`, `--rate-limit*`), stating clearly that `--managed-only` does not start the legacy Local Daemon.
+  - Defines `SUPPORTED_MANAGED_ONLY_FLAGS`: `--managed`, `--managed-only`, `--managed-data-dir`, `--managed-approval-mode`, `--reset-local-storage`, `--no-reset-local-storage`, `--managed-db-url`, `--managed-db-username`, `--managed-db-password`, `--managed-db-password-file`, `--port`, `--hostname`, `--tls-cert`, `--tls-key`, `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`, `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, `--no-token-qr`, `--channel`, `--workspace`.
+  - When `--managed-only` is enabled, both raw CLI flag validation (`validateManagedLocalFlags`) and programmatic/argv validation (`buildManagedLocalServeOptionsFromArgv`, `validateManagedLocalFrontDoorConfig`) fail closed on legacy Local Daemon flags (`--conversations-dir`, `--openai-logging-dir`, `--http-bridge`, `--max-sessions`, `--max-total-sessions`, `--max-sessions-per-child`, `--max-pending-prompts-per-session`, `--max-connections`, `--max-sse-connections`, `--event-ring-*`, `--compacted-replay-max-bytes`, `--max-journal-*`, `--load-admission` / `--no-load-admission`, `--mcp-client-budget`, `--mcp-budget-mode`, `--memory-budget-mb`, `--memory-pressure-mode`, `--child-heap-mode`, `--prompt-deadline-ms`, `--writer-idle-timeout-ms`, `--channel-idle-timeout-ms`, `--idle-acp-reclaim-after-ms`, `--initialize-timeout-ms`, `--session-restore-timeout-ms`, `--session-reap-interval-ms`, `--session-idle-timeout-ms`, `--session-prompt-settled-close-grace-ms`, `--permission-response-timeout-ms`, `--rate-limit*`), stating clearly that `--managed-only` does not start the legacy Local Daemon. Repeatable explicit `--workspace` directories are supported: paths are canonicalized, validated for leading/trailing whitespace, ambiguous symlink/`..` resolution and final symlinks, deduplicated and rejected when nested; omitting the flag does not import the launch directory or history.
 
 ### 2. Lightweight pure Managed local gateway (`managed-local-gateway.ts`)
 
-When `options.managedOnly === true`, `runManagedLocalServe` skips legacy `--workspace` canonicalization and `runQwenServe`, and calls `startManagedLocalGateway(...)` instead. Startup stdout prints `Mode: managed-only (no legacy local daemon)`.
+When `options.managedOnly === true`, `runManagedLocalServe` validates explicit `--workspace` entries with the Managed-only rules above, skips legacy `runQwenServe`, and calls `startManagedLocalGateway(...)` with the canonical explicit paths as `managedOnlyWorkspaces`. Startup stdout prints `Mode: managed-only (no legacy local daemon)`.
 
 #### Middleware chain
 
@@ -84,16 +84,16 @@ Every route mounted by `managed-local-gateway.ts` is **`process-global`** (there
 
 #### Discovery record compatibility
 
-- `DaemonDiscoveryManagedLocal` in `packages/cli/src/serve/daemon-discovery.ts` adds optional `managedOnly?: boolean`, validated strictly as boolean in `isValidManagedLocal` (preserving the strict key allowlist that forbids secret fields).
-- Once listening, the gateway publishes `$QWEN_RUNTIME_DIR/daemon/daemon-<port>.json` with `v: DAEMON_DISCOVERY_VERSION`, `pid`, `port`, `hostname`, `url`, `workspaces: [workspacesRoot]`, `startupWorkspaces: [workspacesRoot]`, `primaryWorkspace: workspacesRoot`, `startedAt`, `auth: 'bearer'`, `web: true`, `requireAuth: true`, `logPath: path.join(dataDirectory, 'logs', 'server.log')`, `pidNamespace: currentPidNamespace()`, and `managedLocal: { enabled: true, dataDirectory, managedOnly: true }`.
+- `DaemonDiscoveryManagedLocal` in `packages/serve/src/daemon-discovery.ts` adds optional `managedOnly?: boolean`, validated strictly as boolean in `isValidManagedLocal` (preserving the strict key allowlist that forbids secret fields). `DaemonDiscoveryRecord` also accepts optional `managedOnlyWorkspaces?: string[]` (validated absolute directory paths), separate from the internal storage root; older records without it replay no explicit Managed directories.
+- Once listening, the gateway publishes `$QWEN_RUNTIME_DIR/daemon/daemon-<port>.json` with `v: DAEMON_DISCOVERY_VERSION`, `pid`, `port`, `hostname`, `url`, `workspaces: [workspacesRoot]`, `startupWorkspaces: [workspacesRoot]`, `managedOnlyWorkspaces: <canonical explicit directories>`, `primaryWorkspace: workspacesRoot`, `startedAt`, `auth: 'bearer'`, `web: true`, `requireAuth: true`, `logPath: path.join(dataDirectory, 'logs', 'server.log')`, `pidNamespace: currentPidNamespace()`, and `managedLocal: { enabled: true, dataDirectory, managedOnly: true }`.
 - Both `close()` and a `process.once('exit', ...)` handler remove the discovery file via `removeDaemonDiscovery(actualPort, { expectedPid: process.pid })`.
 
 ### 3. Diagnostics ownership gate and `/managed/boot` capability flag
 
-- `mountManagedLocalDiagnostics` in `packages/cli/src/serve/managed-local-diagnostics.ts` previously returned early on `if (options.managedOnly)`. It is updated to gate purely on real ownership: `if (!options.localOps || !options.dataDirectory) return;`.
+- `mountManagedLocalDiagnostics` in `packages/serve/src/managed-local-diagnostics.ts` previously returned early on `if (options.managedOnly)`. It is updated to gate purely on real ownership: `if (!options.localOps || !options.dataDirectory) return;`.
   - External standalone gateway (`--managed-web-config` / `managed-web-serve.ts`) provides neither `localOps` nor `dataDirectory`, so `/managed/local/ops/*` remains **never mounted** (HTTP 404).
   - Local `--managed --managed-only` provides both `localOps` and `dataDirectory`, so diagnostics mount normally behind bearer auth.
-- `mountManagedLocalWeb` in `packages/cli/src/serve/managed-local-web.ts` adds `localOpsAvailable: true` to `/managed/boot` **only** when both `options.localOps` and `options.dataDirectory` are present. External `--managed-web-config` omits this field completely.
+- `mountManagedLocalWeb` in `packages/serve/src/managed-local-web.ts` adds `localOpsAvailable: true` to `/managed/boot` **only** when both `options.localOps` and `options.dataDirectory` are present. External `--managed-web-config` omits this field completely.
 
 ### 4. Security invariants
 
@@ -127,7 +127,7 @@ Every route mounted by `managed-local-gateway.ts` is **`process-global`** (there
    - `managed-local-gateway.test.ts`: real HTTP + self-signed HTTPS servers, bearer auth enforcement, `/health`, `/capabilities`, `/daemon/status` (`summarizeDaemonStatus` + `isDaemonReady`), `/managed/boot` (`managedOnly: true`, `localOpsAvailable: true`), `/acp` HTTP/WS proxy, terminal WS proxy, loopback Host & Origin CSWSH rejections, `/managed/local/ops/status` & `/managed/local/ops/logs`, legacy daemon 404 isolation, port-in-use retry, discovery file creation and cleanup on `close()`.
    - `managed-local-frontdoor-options.test.ts`: allowed `--managed-only` flags and fail-closed rejection of legacy Local Daemon flags across both raw args and programmatic options.
    - `managed-local-diagnostics.test.ts`: external `managedOnly` without `localOps`/`dataDirectory` returns 404; local `managedOnly` with `localOps` & `dataDirectory` mounts and serves diagnostics.
-   - `managed-local-serve.test.ts`: `managedOnly: true` invokes `startManagedLocalGateway`, prints `Mode: managed-only (no legacy local daemon)`, skips workspace canonicalization, and never calls `runQwenServe`.
+   - `managed-local-serve.test.ts`: `managedOnly: true` invokes `startManagedLocalGateway`, prints `Mode: managed-only (no legacy local daemon)`, validates/forwards explicit `--workspace` directories without importing cwd, preserves startup-interrupt admission checks, and never calls `runQwenServe`.
    - `serve.test.ts`: standalone `--managed-only` without `--managed` fails closed before dispatch.
    - `daemon-discovery.test.ts`: `managedLocal.managedOnly` validation and round-trip.
    - `managed-local-web.test.ts`: `/managed/boot` `localOpsAvailable` presence/omission.
