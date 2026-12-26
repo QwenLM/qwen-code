@@ -108,8 +108,10 @@ changes.
   refuse the question or replace its input. PermissionRequest then runs in every
   approval mode, including `yolo`. A deny refuses the question. An allow has no
   effect: it neither answers the question nor applies its `updatedInput`, because
-  only the user can answer. PostToolUse runs once after the answer. A question
-  that was refused, cancelled or expired runs no outcome Hook.
+  only the user can answer. The next Hook of a sequential group also receives the
+  question unchanged. A question that a permission rule denies runs no
+  PermissionRequest. PostToolUse runs once after the answer. A question that was
+  refused, cancelled or expired runs no outcome Hook.
 - **Rollback.** An older Harness does not offer the tool in these Sessions, so it
   cannot resume a question that is still waiting in one. The Turn stays blocked
   until a newer Harness loads the Session or the user cancels the Turn.

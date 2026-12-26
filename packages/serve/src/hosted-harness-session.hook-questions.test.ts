@@ -174,15 +174,18 @@ describe('questions in Sessions with Hooks or MCP', () => {
   }
 
   it.each(
-    (['MCP', 'MCP and Hooks'] as const).flatMap((kind) =>
-      (['park', 'Harness death'] as const).map(
-        (interruption) => [kind, interruption] as const,
-      ),
+    (['MCP', 'MCP and Hooks', 'MCP and a replacing Hook'] as const).flatMap(
+      (kind) =>
+        (['park', 'Harness death'] as const).map(
+          (interruption) => [kind, interruption] as const,
+        ),
     ),
   )(
     'answers a question on a Session with %s after a %s',
     async (kind, interruption) => {
-      const hooks = kind === 'MCP and Hooks';
+      const hooks = kind !== 'MCP';
+      const replaced = kind === 'MCP and a replacing Hook';
+      const asked = replaced ? 'Which region?' : 'Which target?';
       const parks = interruption === 'park';
       state.wakeDispatch = parks;
       state.actionParking = parks;
@@ -191,13 +194,18 @@ describe('questions in Sessions with Hooks or MCP', () => {
       // An allow must neither answer the question nor change it.
       const executions = hooks
         ? mockHooks({
-            hookSpecificOutput: {
-              hookEventName: HookEventName.PermissionRequest,
-              decision: {
-                behavior: 'allow',
-                updatedInput: questionInput('Replaced by a Hook?'),
-              },
-            },
+            hookSpecificOutput: replaced
+              ? {
+                  hookEventName: HookEventName.PreToolUse,
+                  updatedInput: questionInput(asked),
+                }
+              : {
+                  hookEventName: HookEventName.PermissionRequest,
+                  decision: {
+                    behavior: 'allow',
+                    updatedInput: questionInput('Replaced by a Hook?'),
+                  },
+                },
           })
         : [];
       mockApprovalTurn();
@@ -249,7 +257,7 @@ describe('questions in Sessions with Hooks or MCP', () => {
         );
         expect(options).toMatchObject({
           v: 4,
-          questions: [{ prompt: 'Which target?' }],
+          questions: [{ prompt: asked }],
         });
         await managed.close();
         wait!.mockRestore();
@@ -298,7 +306,7 @@ describe('questions in Sessions with Hooks or MCP', () => {
       );
 
       expect(results).toHaveLength(1);
-      expect(JSON.stringify(results[0])).toContain('Which target?');
+      expect(JSON.stringify(results[0])).toContain(asked);
       expect(JSON.stringify(results[0])).toContain('q1o2');
       expect(HostedWorkspaceBroker.prototype.execute).not.toHaveBeenCalled();
       const owner = executions[0]?.owner;
@@ -309,7 +317,13 @@ describe('questions in Sessions with Hooks or MCP', () => {
               HookEventName.PreToolUse,
               HookEventName.PermissionRequest,
               HookEventName.PostToolUse,
-            ].map((event) => ({ event, input: questionInput(), owner }))
+            ].map((event) => ({
+              event,
+              input: questionInput(
+                event === HookEventName.PreToolUse ? undefined : asked,
+              ),
+              owner,
+            }))
           : [],
       );
       if (parks)
@@ -326,6 +340,7 @@ describe('questions in Sessions with Hooks or MCP', () => {
 
   it.each([
     {
+      by: 'a PreToolUse Hook denies',
       event: HookEventName.PreToolUse,
       output: {
         permissionDecision: 'deny',
@@ -335,12 +350,20 @@ describe('questions in Sessions with Hooks or MCP', () => {
       refusal: 'Do not ask now.',
     },
     {
+      by: 'a PreToolUse Hook makes invalid',
+      event: HookEventName.PreToolUse,
+      output: { updatedInput: { questions: [] } },
+      runs: [HookEventName.PreToolUse],
+      refusal: 'Ask between one and four questions.',
+    },
+    {
+      by: 'a PermissionRequest Hook denies',
       event: HookEventName.PermissionRequest,
       output: { decision: { behavior: 'deny' } },
       runs: [HookEventName.PreToolUse, HookEventName.PermissionRequest],
       refusal: 'PermissionRequest Hook denied the call.',
     },
-  ])('does not ask a question that a $event Hook denies', async (row) => {
+  ])('does not ask a question that $by', async (row) => {
     const executions = mockHooks({
       hookSpecificOutput: { hookEventName: row.event, ...row.output },
     });

@@ -86,8 +86,10 @@ Workspace generation 检查。
   一样保留 mount，保存的批次不含 `provisionerKind`。停放和接管的方式与审批相同。
 - **Hook。** 行为与 daemon 一致。PreToolUse 先运行，可以拒绝问题或替换其输入。随后
   PermissionRequest 在所有审批模式下运行，包括 `yolo`。deny 会拒绝问题。allow 不起
-  作用：既不回答问题，也不应用其 `updatedInput`，因为只有用户能回答。回答后
-  PostToolUse 运行一次。被拒绝、取消或过期的问题不运行结果 Hook。
+  作用：既不回答问题，也不应用其 `updatedInput`，因为只有用户能回答。顺序执行的同组
+  Hook 中，下一个 Hook 收到的也是未改动的问题。被权限规则拒绝的问题不运行
+  PermissionRequest。回答后 PostToolUse 运行一次。被拒绝、取消或过期的问题不运行结果
+  Hook。
 - **回滚。** 旧版 Harness 不在这类 Session 中声明该工具，因此无法恢复其中仍在等待的
   问题。该 Turn 会保持阻塞，直到新版 Harness 加载该 Session，或用户取消该 Turn。
 

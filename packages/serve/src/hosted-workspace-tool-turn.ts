@@ -10142,6 +10142,8 @@ export class HostedWorkspaceToolTurn {
    * Runs PreToolUse once on each call's model input and admits the input it
    * leaves; then, for each call the approval mode asks about, runs
    * PermissionRequest once on that input, and only its allow may replace it.
+   * A question always asks the user, so its PermissionRequest runs in every
+   * mode unless a rule denies the call, and it may refuse but not replace.
    * A Hook may also have taken the Workspace mount, so every call is admitted
    * again after the last Hook, changed or not. Records each refusal and each
    * PreToolUse ask still owed to the owner, and returns the final requests.
