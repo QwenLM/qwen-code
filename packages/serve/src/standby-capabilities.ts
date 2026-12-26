@@ -15,7 +15,7 @@ export interface StandbyCapabilityFlags {
 export const PR1_STANDBY_CAPABILITY_FLAGS: StandbyCapabilityFlags = {
   standbyBind: true,
   bootstrapAndPromptV1: false,
-  compiledExtensionIndexV1: false,
+  compiledExtensionIndexV1: true,
 };
 
 /**

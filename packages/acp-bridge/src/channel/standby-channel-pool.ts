@@ -105,6 +105,12 @@ export type StandbyClaimResult =
   | 'miss_fingerprint'
   | 'miss_error';
 
+export interface StandbyExtensionPin {
+  readonly name: string;
+  readonly version: string;
+  readonly sha256: string;
+}
+
 export interface AcpStandbyBindPayload {
   readonly [ACP_STANDBY_BIND_MARKER]: 1;
   readonly token: string;
@@ -115,6 +121,8 @@ export interface AcpStandbyBindPayload {
   readonly externalToolGuardProvider?: typeof EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE;
   readonly envOverrides?: Readonly<Record<string, string | null>>;
   readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
 }
 
 export interface AcpStandbyFingerprintInput {
@@ -233,6 +241,8 @@ export interface StandbyClaimRequest {
   readonly directBind?: boolean;
   readonly targetChildEnv?: Readonly<NodeJS.ProcessEnv>;
   readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
 }
 
 export interface StandbyLaunchSpec {
@@ -767,6 +777,12 @@ export class StandbyChannelPool {
         ...(envOverrides ? { envOverrides } : {}),
         ...(request.standbyOnlyLightweightBootstrap
           ? { standbyOnlyLightweightBootstrap: true }
+          : {}),
+        ...(request.compiledIndexPath
+          ? { compiledIndexPath: request.compiledIndexPath }
+          : {}),
+        ...(request.extensionPins && request.extensionPins.length > 0
+          ? { extensionPins: request.extensionPins }
           : {}),
       };
       const serializedPayload = `${JSON.stringify(payload)}\n`;

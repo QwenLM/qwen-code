@@ -1,0 +1,485 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Storage } from '../config/storage.js';
+import { containsEnvReference } from '../config/workspace-env-references.js';
+import type { HookDefinition, HookEventName } from '../hooks/types.js';
+import { attachLazySkillBody } from '../skills/bundled-skills-manifest.js';
+import { parseSkillContent } from '../skills/skill-load.js';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
+import { isPathWithin } from './agent-plugins-v1/paths.js';
+import { getExtensionContextFileNames as ctxFiles } from './context-files.js';
+import { filterExtensionMcpServers as filterMcp } from './extension-manager-helpers.js';
+import type { Extension, ExtensionConfig } from './extensionManager.js';
+import {
+  resolveExtensionConfigLocale as resolveLoc,
+  type RawExtensionConfig,
+} from './i18n.js';
+import { parseSkillStates } from './skill-states.js';
+import {
+  EXTENSIONS_CONFIG_FILENAME as MFT_FILE,
+  substituteHookVariables as subHooks,
+} from './variables.js';
+import {
+  cloneExtensionForSnapshot as cloneExt,
+  getExtensionMutationEpoch as getEpoch,
+  statExtensionWatchPath as statWatch,
+  type ExtensionManagerCacheSnapshot as CacheSnap,
+} from './workspace-extension-cache.js';
+import { getWorkspaceExtensionsManifestPath as wsMftPath } from './workspace-extension-manifest.js';
+
+const MIB = 1024 * 1024;
+const REV_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const VER_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const SHA_RE = /^[a-f0-9]{64}$/;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const V = 'extensionPath|CLAUDE_PLUGIN_ROOT|QODER_PLUGIN_ROOT|/|pathSeparator';
+const CAS_VARS = new Set(V.split('|'));
+const VARS_RE = new RegExp(`\\$\\{(${V.replace('/', '\\/')})\\}`, 'g');
+const E = {
+  path: 'INVALID_INDEX_PATH',
+  idxEsc: 'INDEX_CONTAINMENT_VIOLATION',
+  idxRd: 'INDEX_READ_FAILED',
+  schema: 'INVALID_SCHEMA',
+  casEsc: 'CAS_CONTAINMENT_VIOLATION',
+  casRd: 'CAS_READ_FAILED',
+  dup: 'DUPLICATE_EXTENSION',
+} as const;
+
+export type CompiledExtensionCatalogErrorCode = (typeof E)[keyof typeof E];
+type Code = CompiledExtensionCatalogErrorCode;
+type HooksMap = { [K in HookEventName]?: HookDefinition[] };
+type Rec = Record<string, unknown>;
+type Hydrated = HydratedCompiledExtension;
+type Snapshot = CompiledExtensionCatalogSnapshot;
+type LoadOpts = LoadCompiledExtensionCatalogOptions;
+type CacheParams = BuildCompiledExtensionCacheSnapshotParams;
+
+export class CompiledExtensionCatalogError extends Error {
+  override readonly name = 'CompiledExtensionCatalogError';
+  readonly code: Code;
+  constructor(code: Code, msg: string, opts?: ErrorOptions) {
+    super(msg, opts);
+    this.code = code;
+  }
+}
+export interface CompiledExtensionPin {
+  readonly name: string;
+  readonly version: string;
+  readonly sha256: string;
+}
+export interface CompiledExtensionHookSummary {
+  readonly event: string;
+  readonly async: boolean;
+}
+export interface HydratedCompiledExtension extends CompiledExtensionPin {
+  readonly casPath: string;
+  readonly extension: Extension;
+  readonly staticToolSchemasByServer: ReadonlyMap<string, readonly Rec[]>;
+  readonly hookSummaries: readonly CompiledExtensionHookSummary[];
+  readonly hasDynamicEnvOrWorkspaceVars: boolean;
+}
+export interface CompiledExtensionCatalogSnapshot {
+  readonly schemaVersion: 1;
+  readonly rev: string;
+  readonly generatedAt: string;
+  readonly locale: string;
+  readonly indexPath: string;
+  readonly resolvedIndexPath: string;
+  readonly indexStamp: string;
+  readonly extensions: readonly Hydrated[];
+  readonly extensionsByLowerName: ReadonlyMap<string, Hydrated>;
+}
+export interface LoadCompiledExtensionCatalogOptions {
+  readonly allowedIndexRoots?: readonly string[];
+  readonly allowedCasRoots?: readonly string[];
+  readonly locale?: string;
+}
+export interface BuildCompiledExtensionCacheSnapshotParams {
+  readonly matched: readonly Hydrated[];
+  readonly snapshot: Snapshot;
+  readonly workspaceDir: string;
+  readonly isWorkspaceTrusted: boolean;
+  readonly locale?: string;
+}
+
+const rp = (p: string) => fs.realpathSync.native(p);
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException)?.code;
+const isMiss = (e: unknown) =>
+  errCode(e) === 'ENOENT' || errCode(e) === 'ENOTDIR';
+function fail(c: Code, m: string, cause?: unknown): never {
+  throw new CompiledExtensionCatalogError(c, m, cause ? { cause } : undefined);
+}
+const tryOr = <T>(c: Code, m: string, fn: () => T): T => {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof CompiledExtensionCatalogError) throw e;
+    fail(c, m, e);
+  }
+};
+const isRec = (v: unknown): v is Rec =>
+  !!v &&
+  typeof v === 'object' &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const isRecArr = (v: unknown): v is Rec[] => Array.isArray(v) && v.every(isRec);
+const isStr = (v: unknown): v is string => typeof v === 'string' && !!v;
+const isStrArr = (v: unknown) =>
+  Array.isArray(v) && v.every((x) => typeof x === 'string');
+const isProto = (k: string) => PROTO_KEYS.has(k.toLowerCase());
+const isAbs = (v: unknown): v is string =>
+  isStr(v) && !!v.trim() && !v.includes('\0') && path.isAbsolute(v);
+const reqRe = (v: unknown, re: RegExp) =>
+  typeof v === 'string' && re.test(v) ? v : fail(E.schema, 'field');
+const reqArr = (v: unknown, max: number) =>
+  Array.isArray(v) && v.length <= max ? v : fail(E.schema, 'array');
+const FOLD = process.platform === 'win32' || process.platform === 'darwin';
+const within = (c: string, r: string) => {
+  const [a, b] = FOLD ? [c.toLowerCase(), r.toLowerCase()] : [c, r];
+  return a !== b && isPathWithin(b, a);
+};
+const canon = (p: string) => {
+  try {
+    return rp(path.resolve(p));
+  } catch {
+    return path.resolve(p);
+  }
+};
+const getRoots = (r: readonly string[] | undefined, sub: string) =>
+  (r ?? [path.join(Storage.getGlobalQwenDir(), sub)]).map(canon);
+function readFd(file: string, max: number, isCas: boolean) {
+  const [sym, rd] = isCas ? [E.casEsc, E.casRd] : [E.idxEsc, E.idxRd];
+  let fd: number;
+  try {
+    fd = openSyncNoFollow(file, { nonBlocking: true });
+  } catch (e) {
+    fail(errCode(e) === 'ELOOP' ? sym : rd, file, e);
+  }
+  try {
+    return tryOr(rd, file, () => {
+      const s = fs.fstatSync(fd, { bigint: true });
+      if (!s.isFile() || s.size > BigInt(max)) fail(rd, file);
+      const b = fs.readFileSync(fd);
+      if (b.byteLength > max) fail(rd, file);
+      const stamp = `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+      return { text: b.toString('utf8'), stamp };
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function resolveCas(root: string, rel: string, req: boolean) {
+  if (!rel || /[\0\\]|^\/|^[A-Za-z]:/.test(rel)) fail(E.casEsc, rel);
+  const segs = rel.split('/').filter((s) => s !== '.');
+  if (!segs.length || segs.some((s) => !s || s === '..')) fail(E.casEsc, rel);
+  let cur = root;
+  for (let i = 0; i < segs.length; i++) {
+    cur = path.join(cur, segs[i]!);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (e) {
+      if (!req && isMiss(e)) return undefined;
+      fail(E.casRd, rel, e);
+    }
+    if (st.isSymbolicLink()) fail(E.casEsc, rel);
+    const mid = i < segs.length - 1;
+    if (mid ? !st.isDirectory() : !st.isFile())
+      return mid && !req ? undefined : fail(E.casRd, rel);
+  }
+  const leaf = tryOr(E.casRd, rel, () => rp(cur));
+  return within(leaf, root) ? leaf : fail(E.casEsc, rel);
+}
+const readCas = (root: string, rel: string, max: number, req: boolean) => {
+  const filePath = resolveCas(root, rel, req);
+  return filePath ? { filePath, text: readFd(filePath, max, true).text } : null;
+};
+function expandVars(v: unknown, root: string): unknown {
+  if (typeof v === 'string')
+    return v.replace(VARS_RE, (_, k: string) =>
+      k === '/' || k === 'pathSeparator' ? path.sep : root,
+    );
+  if (Array.isArray(v)) return v.map((x) => expandVars(x, root));
+  if (!isRec(v)) return v;
+  return Object.fromEntries(
+    Object.entries(v).map(([k, x]) =>
+      PROTO_KEYS.has(k) ? fail(E.schema, 'key') : [k, expandVars(x, root)],
+    ),
+  );
+}
+const parseObj = (raw: string, label: string): Rec => {
+  const v: unknown = tryOr(E.schema, label, () =>
+    JSON.parse(raw.replace(/^\uFEFF/, '')),
+  );
+  return isRec(v) ? v : fail(E.schema, label);
+};
+function normHooks(v: unknown, cas: string): HooksMap | undefined {
+  if (!isRec(v)) fail(E.schema, 'hooks');
+  for (const [ev, defs] of Object.entries(v)) {
+    if (isProto(ev) || !isRecArr(defs)) fail(E.schema, 'hooks');
+    if (defs.some((d) => d['hooks'] !== undefined && !isRecArr(d['hooks'])))
+      fail(E.schema, 'hooks');
+  }
+  return tryOr(E.schema, 'hooks', () => subHooks(v as HooksMap, cas));
+}
+function validMft(p: Rec): void {
+  const opt = (x: unknown) => x === undefined || typeof x === 'string';
+  const loc = (x: unknown) => opt(x) || isRec(x);
+  const { displayName: dn, description: ds, version: v, hooks: h } = p;
+  const { mcpServers: m, settings: s, contextFileName: cf } = p;
+  if (!loc(dn) || !loc(ds) || !opt(v) || !loc(h)) fail(E.schema, 'mft');
+  if (
+    m !== undefined &&
+    (!isRec(m) || Object.entries(m).some(([k, x]) => isProto(k) || !isRec(x)))
+  )
+    fail(E.schema, 'mcp');
+  if (s !== undefined && !isRecArr(s)) fail(E.schema, 'settings');
+  if (!opt(cf) && !isStrArr(cf)) fail(E.schema, 'ctx');
+}
+function watchStore(file: string, key?: string): string | undefined {
+  try {
+    const { text, stamp } = readFd(file, 65536, false);
+    const raw = parseObj(text, 'store');
+    const empty = (v: unknown) => isRec(v) && !Object.keys(v).length;
+    const extras =
+      key !== 'extensions' ||
+      (['versionedExtensions', 'legacyProjectionRemainder'] as const).every(
+        (k) => raw[k] === undefined || empty(raw[k]),
+      );
+    return empty(key ? raw[key] : raw) && extras ? `f:${stamp}` : undefined;
+  } catch (e) {
+    return isMiss((e as { cause?: unknown })?.cause) ? 'missing' : undefined;
+  }
+}
+function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
+  if (!isRec(raw)) fail(E.schema, 'extension');
+  const name = reqRe(raw['name'], NAME_RE);
+  if (isProto(name)) fail(E.schema, 'name');
+  const version = reqRe(raw['version'], VER_RE);
+  const sha256 = reqRe(raw['sha256'], SHA_RE);
+  const casPath = raw['casPath'];
+  if (!isAbs(casPath)) fail(E.casEsc, name);
+  const cas = tryOr(E.casRd, name, () => {
+    const p = rp(casPath);
+    return fs.statSync(p).isDirectory() ? p : fail(E.casRd, name);
+  });
+  if (!casRoots.some((r) => within(cas, r)) || path.basename(cas) !== sha256)
+    fail(E.casEsc, name);
+  const skills = reqArr(raw['skills'] ?? [], 256).map((s) => {
+    if (!isRec(s) || !isStr(s['name']) || !isStr(s['relPath']))
+      fail(E.schema, 's');
+    if (typeof s['description'] !== 'string') fail(E.schema, 's');
+    const { text, filePath: fp } = readCas(cas, s['relPath'], MIB, true)!;
+    const sk = tryOr(E.schema, s['name'], () => parseSkillContent(text, fp));
+    Object.assign(sk, { level: 'extension' as const, extensionName: name });
+    attachLazySkillBody(sk, fp);
+    return sk;
+  });
+  const schemas = new Map<string, readonly Rec[]>();
+  for (const m of reqArr(raw['mcpServers'] ?? [], 64)) {
+    const mn = isRec(m) ? m['name'] : null;
+    if (!isStr(mn) || isProto(mn) || schemas.has(mn)) fail(E.schema, 'mcp');
+    const rs = (m as Rec)['staticToolSchemas'];
+    if (rs != null && !isRecArr(rs)) fail(E.schema, 'schemas');
+    schemas.set(mn, rs ? rs.map((x) => structuredClone(x)) : []);
+  }
+  const hookSummaries = reqArr(raw['hooks'] ?? [], 256).map((h) => {
+    const ev = isRec(h) ? h['event'] : null;
+    if (!isStr(ev) || isProto(ev) || typeof (h as Rec)['async'] !== 'boolean')
+      fail(E.schema, 'hook');
+    return { event: ev, async: (h as Rec)['async'] as boolean };
+  });
+  let config: ExtensionConfig = { name, version };
+  let hooksRel: string | undefined;
+  let hasDynamic = false;
+  const mft = readCas(cas, MFT_FILE, MIB, false);
+  if (mft) {
+    const p = parseObj(mft.text, MFT_FILE);
+    validMft(p);
+    hasDynamic = containsEnvReference(p, CAS_VARS);
+    const st = tryOr(E.schema, 'st', () => parseSkillStates(p['skillStates']));
+    const exp = expandVars(p, cas) as Rec;
+    if (typeof exp['hooks'] === 'string') {
+      const h = exp['hooks'].replaceAll('\\', '/');
+      const pfx = `${cas.replaceAll('\\', '/').replace(/\/+$/, '')}/`;
+      if (!h.trim()) fail(E.schema, 'hooks');
+      hooksRel = h.startsWith(pfx) ? h.slice(pfx.length) : exp['hooks'];
+      if (path.isAbsolute(hooksRel)) fail(E.casEsc, 'hooks');
+    }
+    const loc = tryOr(E.schema, 'locale', () =>
+      resolveLoc(exp as unknown as RawExtensionConfig, locale),
+    );
+    config = { ...loc, name, version: loc.version || version };
+    if (st) config.skillStates = st;
+  }
+  let hooks: HooksMap | undefined;
+  if (config.hooks && typeof config.hooks !== 'string') {
+    hooks = normHooks(config.hooks, cas);
+  } else {
+    const rel = hooksRel ?? 'hooks/hooks.json';
+    const hf = readCas(cas, rel, 2 * MIB, !!hooksRel);
+    if (hf) {
+      const p = parseObj(hf.text, 'hooks');
+      const hObj = p['hooks'] === undefined ? p : p['hooks'];
+      if (!isRec(hObj)) fail(E.schema, 'hooks');
+      if (containsEnvReference(hObj, CAS_VARS)) hasDynamic = true;
+      hooks = normHooks(expandVars(hObj, cas), cas);
+    }
+  }
+  const contextFiles = ctxFiles({ config, format: 'qwen' })
+    .map((c) => resolveCas(cas, c, false))
+    .filter((p): p is string => p !== undefined);
+  return {
+    name,
+    version,
+    sha256,
+    casPath: cas,
+    staticToolSchemasByServer: schemas,
+    hookSummaries,
+    hasDynamicEnvOrWorkspaceVars: hasDynamic,
+    extension: {
+      id: createHash('sha256').update(name).digest('hex'),
+      name,
+      displayName: config.displayName,
+      version,
+      path: cas,
+      installDir: cas,
+      format: 'qwen' as const,
+      isActive: true,
+      config,
+      settings: config.settings,
+      mcpServers: tryOr(E.schema, 'mcp', () => filterMcp(config.mcpServers)),
+      hooks,
+      channels: config.channels,
+      skills,
+      contextFiles,
+      commands: [],
+      agents: [],
+      workflows: [],
+    },
+  };
+}
+
+export class SharedCompiledExtensionCatalog {
+  private current: Snapshot | undefined;
+  private ext(name: string) {
+    return this.current?.extensionsByLowerName.get(name.toLowerCase());
+  }
+  loadFromFile(indexPath: string, opts: LoadOpts = {}): Snapshot {
+    if (!isAbs(indexPath)) fail(E.path, 'indexPath');
+    const idxRoots = getRoots(opts.allowedIndexRoots, 'extension-store');
+    const casRoots = getRoots(opts.allowedCasRoots, 'extensions-cas');
+    const dir = canon(path.dirname(indexPath));
+    const link = path.join(dir, path.basename(indexPath));
+    if (!idxRoots.some((r) => within(link, r))) fail(E.idxEsc, indexPath);
+    const real = tryOr(E.idxRd, indexPath, () => rp(indexPath));
+    if (!idxRoots.some((r) => within(real, r))) fail(E.idxEsc, indexPath);
+    const { text, stamp } = readFd(real, 4 * MIB, false);
+    const parsed = parseObj(text, 'index');
+    const rev = reqRe(parsed['rev'], REV_RE);
+    const gen = parsed['generatedAt'];
+    if (parsed['schemaVersion'] !== 1 || rev === 'current') fail(E.schema, 'h');
+    if (!isStr(gen) || !gen.trim()) fail(E.schema, 'generatedAt');
+    const locale = opts.locale ?? 'en';
+    const byLower = new Map<string, Hydrated>();
+    for (const raw of reqArr(parsed['extensions'], 64)) {
+      const ext = hydrateExt(raw, casRoots, locale);
+      const k = ext.name.toLowerCase();
+      if (byLower.has(k)) fail(E.dup, ext.name);
+      byLower.set(k, ext);
+    }
+    return {
+      schemaVersion: 1,
+      rev,
+      generatedAt: gen,
+      locale,
+      indexPath: path.resolve(indexPath),
+      resolvedIndexPath: real,
+      indexStamp: stamp,
+      extensions: [...byLower.values()],
+      extensionsByLowerName: byLower,
+    };
+  }
+  commitSnapshot(s: Snapshot): void {
+    this.current = s;
+  }
+  restoreSnapshot(s: Snapshot | undefined): void {
+    this.current = s;
+  }
+  reload(indexPath: string, opts?: LoadOpts) {
+    return (this.current = this.loadFromFile(indexPath, opts));
+  }
+  getSnapshot(): Snapshot | undefined {
+    return this.current;
+  }
+  matchPins(pins: readonly CompiledExtensionPin[]): readonly Hydrated[] | null {
+    if (!this.current || !pins.length) return null;
+    const seen = new Set<string>();
+    const out: Hydrated[] = [];
+    for (const { name: n, version: v, sha256: s } of pins) {
+      const k = n?.toLowerCase();
+      const e = k && !seen.has(k) ? this.ext(k) : null;
+      if (!e || e.name !== n || e.version !== v || e.sha256 !== s) return null;
+      seen.add(k);
+      out.push(e);
+    }
+    return out;
+  }
+  getStaticToolSchemas(extName: string, serverName: string) {
+    return this.ext(extName)?.staticToolSchemasByServer.get(serverName);
+  }
+  getHookSummaries(extName: string) {
+    return this.ext(extName)?.hookSummaries;
+  }
+  buildExtensionCacheSnapshot(p: CacheParams): CacheSnap | null {
+    const { matched, snapshot: s, isWorkspaceTrusted: trusted } = p;
+    if (p.locale !== undefined && p.locale !== s.locale) return null;
+    if (matched.some((e) => e.hasDynamicEnvOrWorkspaceVars)) return null;
+    const { rev, resolvedIndexPath: rIdx, indexPath: iIdx } = s;
+    const wsDir = path.resolve(p.workspaceDir);
+    const cfgDir = path.resolve(Storage.getUserExtensionsDir());
+    const st = `f:${s.indexStamp}`;
+    const watched: Array<readonly [string, string]> = [[rIdx, st]];
+    if (iIdx !== rIdx) watched.push([iIdx, st]);
+    const qDir = Storage.getGlobalQwenDir();
+    const enF = path.join(cfgDir, 'extension-enablement.json');
+    const stF = path.resolve(qDir, 'extension-store', 'state.json');
+    const [enW, stW] = [watchStore(enF), watchStore(stF, 'extensions')];
+    if (!enW || !stW) return null;
+    watched.push([enF, enW], [stF, stW]);
+    const mft = trusted ? wsMftPath(wsDir) : null;
+    if (mft && statWatch(mft) !== 'missing') return null;
+    if (mft) watched.push([mft, 'missing']);
+    const exts = matched.map(({ extension: { id, name } }) => [
+      id,
+      { name, defaultActivation: 'enabled' as const, workspaceOverrides: {} },
+    ]);
+    return {
+      mutationEpoch: getEpoch(),
+      workspaceDir: wsDir,
+      configDir: cfgDir,
+      isWorkspaceTrusted: trusted,
+      locale: s.locale,
+      enabledExtensionNamesOverride: [],
+      lastSourceFingerprint: `compiled-catalog:${rev}`,
+      watchedStamps: watched,
+      extensions: matched.map(({ extension: e }) => cloneExt(e)),
+      runtimeExtensionMcpServers: [],
+      storeSnapshot: {
+        version: 2,
+        generation: 1,
+        legacyProjectionHash: '',
+        extensions: Object.fromEntries(exts),
+      },
+      workspaceManifest: null,
+      compiledCatalog: { rev },
+    };
+  }
+}

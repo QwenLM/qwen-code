@@ -54,6 +54,7 @@ import {
   extractStandbyClaimCapabilities,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
   type StandbyChannelPool,
+  type StandbyExtensionPin,
 } from './standby-channel-pool.js';
 
 let cachedMemoryArgs: string[] | undefined;
@@ -408,6 +409,12 @@ export function createStderrForwarder(opts: StderrForwarderOptions): {
 // SpawnChannelFactory — configurable factory-of-factories
 // ──────────────────────────────────────────────────────────────────────
 
+export interface DirectBindRequest {
+  readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
+}
+
 export interface SpawnChannelFactoryOptions {
   onDiagnosticLine?: (line: string, level?: 'info' | 'warn' | 'error') => void;
   extraArgs?: string[];
@@ -439,11 +446,9 @@ export interface SpawnChannelFactoryOptions {
    * ready standby child directly (awaiting an in-progress warmup if needed)
    * and forwards the workspace env delta.
    */
-  consumeDirectBindRequest?: (workspaceCwd: string) =>
-    | {
-        standbyOnlyLightweightBootstrap?: boolean;
-      }
-    | undefined;
+  consumeDirectBindRequest?: (
+    workspaceCwd: string,
+  ) => DirectBindRequest | undefined;
 }
 
 export interface PreparedAcpChildLaunch {
@@ -698,6 +703,13 @@ export function createSpawnChannelFactory(
               targetChildEnv: launch.childEnv,
               ...(directBind.standbyOnlyLightweightBootstrap
                 ? { standbyOnlyLightweightBootstrap: true }
+                : {}),
+              ...(directBind.compiledIndexPath
+                ? { compiledIndexPath: directBind.compiledIndexPath }
+                : {}),
+              ...(directBind.extensionPins &&
+              directBind.extensionPins.length > 0
+                ? { extensionPins: directBind.extensionPins }
                 : {}),
             }
           : {}),

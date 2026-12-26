@@ -175,6 +175,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   workspaceReload: 'qwen/control/workspace/reload',
   workspaceSkillsRefresh: 'qwen/control/workspace/skills/refresh',
   workspaceExtensionsRefresh: 'qwen/control/workspace/extensions/refresh',
+  compiledIndexReload: 'qwen/control/compiled-index/reload',
   /**
    * A paired Bridge sends a session-affecting workspace change, already
    * persisted by the workspace-control engine or the daemon, to every other

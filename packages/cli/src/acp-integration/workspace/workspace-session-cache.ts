@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -14,7 +15,15 @@ import type {
   WorkspaceSessionCache,
   WorkspaceSessionCacheKeyDimensions,
 } from '@qwen-code/qwen-code-core/config/workspace-session-cache.js';
-import type { ExtensionManagerCacheSnapshot } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
+import type {
+  CompiledExtensionPin,
+  SharedCompiledExtensionCatalog,
+} from '@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js';
+import {
+  getExtensionMutationEpoch,
+  type ExtensionManagerCacheSnapshot,
+} from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
+import { getWorkspaceExtensionsManifestPath } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   acquireSharedSkillWatcher,
@@ -185,11 +194,87 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     | undefined;
   private readonly activeWatcherLeases = new Set<SharedSkillWatcherLease>();
   private readonly watcherAcquirer: SkillWatcherAcquirer;
+  private compiledCatalog: SharedCompiledExtensionCatalog | undefined;
+  private compiledExtensionPins: readonly CompiledExtensionPin[] | undefined;
+  private compiledBoundWorkspaceCwd: string | undefined;
+  private compiledCatalogLocale: (() => string | undefined) | undefined;
+  private compiledBaselineMutationEpoch: number | undefined;
 
   constructor(
     watcherAcquirer: SkillWatcherAcquirer = acquireSharedSkillWatcher,
   ) {
     this.watcherAcquirer = watcherAcquirer;
+  }
+
+  configureCompiledExtensionCatalog(
+    catalog: SharedCompiledExtensionCatalog,
+    pins?: readonly CompiledExtensionPin[],
+    boundWorkspaceCwd?: string,
+    options?: { readonly getLocale?: () => string | undefined },
+  ): void {
+    const hadCatalog = this.compiledCatalog !== undefined;
+    this.compiledCatalog = catalog;
+    this.compiledExtensionPins = pins ? [...pins] : undefined;
+    this.compiledBoundWorkspaceCwd = boundWorkspaceCwd
+      ? canonicalWorkspacePath(boundWorkspaceCwd)
+      : undefined;
+    this.compiledCatalogLocale = options?.getLocale;
+    this.compiledBaselineMutationEpoch = getExtensionMutationEpoch();
+    if (hadCatalog || (pins && pins.length > 0) || catalog.getSnapshot()) {
+      this.invalidateExtensions();
+    }
+  }
+
+  private tryBuildCompiledExtensionSnapshot(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+  ): ExtensionManagerCacheSnapshot | undefined {
+    const catalog = this.compiledCatalog;
+    const pins = this.compiledExtensionPins;
+    if (
+      !catalog ||
+      !pins ||
+      pins.length === 0 ||
+      dimensions.safeMode ||
+      dimensions.bareMode ||
+      (this.compiledBaselineMutationEpoch !== undefined &&
+        getExtensionMutationEpoch() !== this.compiledBaselineMutationEpoch)
+    ) {
+      return undefined;
+    }
+    try {
+      if (
+        this.compiledBoundWorkspaceCwd !== undefined &&
+        canonicalWorkspacePath(dimensions.cwd) !==
+          this.compiledBoundWorkspaceCwd
+      ) {
+        return undefined;
+      }
+      if (dimensions.isTrustedFolder) {
+        try {
+          fs.lstatSync(getWorkspaceExtensionsManifestPath(dimensions.cwd));
+          return undefined;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            return undefined;
+          }
+        }
+      }
+      const snapshot = catalog.getSnapshot();
+      const matched = catalog.matchPins(pins);
+      if (!snapshot || !matched) return undefined;
+      return (
+        catalog.buildExtensionCacheSnapshot({
+          matched,
+          snapshot,
+          workspaceDir: dimensions.cwd,
+          isWorkspaceTrusted: dimensions.isTrustedFolder,
+          locale: this.compiledCatalogLocale?.(),
+        }) ?? undefined
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   private buildExtensionKey(
@@ -209,14 +294,25 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
   ): ExtensionManagerCacheSnapshot | undefined {
     const key = this.buildExtensionKey(dimensions);
     const snapshot = this.extensionSnapshots.get(key);
-    if (!snapshot) return undefined;
-    setBoundedLru(
-      this.extensionSnapshots,
-      key,
-      snapshot,
-      MAX_EXTENSION_CACHE_ENTRIES,
-    );
-    return snapshot;
+    if (snapshot) {
+      setBoundedLru(
+        this.extensionSnapshots,
+        key,
+        snapshot,
+        MAX_EXTENSION_CACHE_ENTRIES,
+      );
+      return snapshot;
+    }
+    const compiled = this.tryBuildCompiledExtensionSnapshot(dimensions);
+    if (compiled) {
+      setBoundedLru(
+        this.extensionSnapshots,
+        key,
+        compiled,
+        MAX_EXTENSION_CACHE_ENTRIES,
+      );
+    }
+    return compiled;
   }
 
   setExtensionSnapshot(

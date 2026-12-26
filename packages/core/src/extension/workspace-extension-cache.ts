@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { MCPServerConfig } from '../config/mcp-server-config.js';
 import { SubagentError } from '../subagents/types.js';
+import { cloneSkillConfig } from '../skills/bundled-skills-manifest.js';
 import { copyPortableHookMarker } from './agent-plugins-v1/hooks.js';
 import {
   AGENT_PLUGIN_MANIFEST,
@@ -43,6 +44,10 @@ let extensionMutationEpoch = 0;
 
 export function bumpExtensionMutationEpoch(): void {
   extensionMutationEpoch += 1;
+}
+
+export function getExtensionMutationEpoch(): number {
+  return extensionMutationEpoch;
 }
 
 function stampPathForFingerprint(
@@ -192,9 +197,12 @@ export interface ExtensionManagerCacheSnapshot {
   >;
   readonly storeSnapshot: ExtensionStoreSnapshot;
   readonly workspaceManifest: WorkspaceExtensionsManifest | null;
+  readonly compiledCatalog?: {
+    readonly rev: string;
+  };
 }
 
-function statStamp(targetPath: string): string | undefined {
+export function statExtensionWatchPath(targetPath: string): string | undefined {
   try {
     const st = fs.statSync(targetPath, { bigint: true });
     if (typeof st.ctimeNs !== 'bigint') {
@@ -221,7 +229,7 @@ function addWatchedPath(
   if (stamps.size >= MAX_WATCHED_PATHS) {
     return false;
   }
-  const value = statStamp(resolved);
+  const value = statExtensionWatchPath(resolved);
   if (value === undefined) {
     return false;
   }
@@ -750,7 +758,7 @@ export function verifyExtensionWatchedStamps(
   stamps: ReadonlyArray<readonly [string, string]>,
 ): boolean {
   for (const [targetPath, expected] of stamps) {
-    if (statStamp(targetPath) !== expected) {
+    if (statExtensionWatchPath(targetPath) !== expected) {
       return false;
     }
   }
@@ -937,10 +945,7 @@ export function cloneExtensionForSnapshot(extension: Extension): Extension {
       : {}),
     ...(skills !== undefined
       ? {
-          skills: skills.map(({ body, ...metadata }) => ({
-            ...structuredClone(metadata),
-            body,
-          })),
+          skills: skills.map(cloneSkillConfig),
         }
       : {}),
     ...(agentExecutorRefusals !== undefined
@@ -1151,7 +1156,10 @@ export function hydrateExtensionManagerFromCacheSnapshot(
   ) {
     return false;
   }
-  if (target.getCurrentSourceFingerprint() !== snapshot.lastSourceFingerprint) {
+  if (
+    !snapshot.compiledCatalog &&
+    target.getCurrentSourceFingerprint() !== snapshot.lastSourceFingerprint
+  ) {
     return false;
   }
   if (!verifyExtensionWatchedStamps(snapshot.watchedStamps)) {

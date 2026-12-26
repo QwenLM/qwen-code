@@ -7,16 +7,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Application, Request, Response } from 'express';
+import type { StandbyExtensionPin } from '@qwen-code/acp-bridge/standbyChannelPool';
 import {
   canonicalizeWorkspace,
   MAX_WORKSPACE_PATH_LENGTH,
   translateAndCheckAbsoluteWorkspacePath,
 } from '@qwen-code/acp-bridge/workspacePaths';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { requestWasAuthenticated } from '../auth.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
 import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
+import {
+  normalizeCompiledIndexPathInput,
+  type ActiveCompiledIndexState,
+} from '../standby/compiled-index-control.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
   WorkspaceMemoryPathCollisionError,
@@ -30,9 +36,16 @@ import {
 } from './workspace-management.js';
 
 const STANDBY_BIND_KEEP_ALIVE_MS = 10 * 60_000;
+const EXTENSION_PIN_NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const EXTENSION_PIN_VERSION_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const EXTENSION_PIN_SHA256_RE = /^[a-f0-9]{64}$/;
+const PROTO_PIN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_COMPILED_INDEX_RECONCILE_PASSES = 4;
 
 export interface PendingDirectBindRequest {
   readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
 }
 
 export interface PrimarySpawnLatch {
@@ -72,6 +85,7 @@ export interface RegisterStandbyControlRoutesDeps {
     canonicalWorkspaceCwd: string,
     request: PendingDirectBindRequest,
   ) => () => void;
+  getActiveCompiledIndexState?: () => ActiveCompiledIndexState | undefined;
 }
 
 class StandbyBindHttpError extends Error {
@@ -102,6 +116,8 @@ type StandbyBindState =
 interface ParsedStandbyBindBody {
   readonly requestedWorkspaceCwd: string;
   readonly canonicalCwd: string;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -196,6 +212,7 @@ function parseStandbyBindBody(
     );
   }
 
+  let compiledIndexPath: string | undefined;
   if (body['compiledIndexPath'] !== undefined) {
     if (
       typeof body['compiledIndexPath'] !== 'string' ||
@@ -207,16 +224,34 @@ function parseStandbyBindBody(
         'compiledIndexPath must be a string without NUL bytes.',
       );
     }
+    if (body['compiledIndexPath'].length > 0) {
+      const normalized = normalizeCompiledIndexPathInput(
+        body['compiledIndexPath'],
+      );
+      if (normalized === null) {
+        throw new StandbyBindHttpError(
+          400,
+          'INVALID_REQUEST',
+          'compiledIndexPath must be a normalized absolute path.',
+        );
+      }
+      compiledIndexPath = normalized;
+    }
   }
 
+  let extensionPins: readonly StandbyExtensionPin[] | undefined;
   if (body['extensionPins'] !== undefined && body['extensionPins'] !== null) {
-    if (!Array.isArray(body['extensionPins'])) {
+    if (
+      !Array.isArray(body['extensionPins']) ||
+      body['extensionPins'].length > 64
+    ) {
       throw new StandbyBindHttpError(
         400,
         'INVALID_REQUEST',
-        'extensionPins must be an array or null.',
+        'extensionPins must be an array of at most 64 entries or null.',
       );
     }
+    const parsedPins: StandbyExtensionPin[] = [];
     for (const rawPin of body['extensionPins']) {
       if (!isPlainRecord(rawPin)) {
         throw new StandbyBindHttpError(
@@ -228,18 +263,23 @@ function parseStandbyBindBody(
       const { name, version, sha256 } = rawPin;
       if (
         typeof name !== 'string' ||
-        name.trim().length === 0 ||
+        !EXTENSION_PIN_NAME_RE.test(name) ||
+        PROTO_PIN_NAMES.has(name.toLowerCase()) ||
         typeof version !== 'string' ||
-        version.trim().length === 0 ||
+        !EXTENSION_PIN_VERSION_RE.test(version) ||
         typeof sha256 !== 'string' ||
-        sha256.trim().length === 0
+        !EXTENSION_PIN_SHA256_RE.test(sha256)
       ) {
         throw new StandbyBindHttpError(
           400,
           'INVALID_REQUEST',
-          'Each extensionPins entry requires non-empty string name, version, and sha256.',
+          'Each extensionPins entry requires valid name, version, and 64-char hex sha256.',
         );
       }
+      parsedPins.push({ name, version, sha256 });
+    }
+    if (parsedPins.length > 0) {
+      extensionPins = Object.freeze(parsedPins);
     }
   }
 
@@ -279,6 +319,8 @@ function parseStandbyBindBody(
   return {
     requestedWorkspaceCwd: rawWorkspaceCwd,
     canonicalCwd,
+    ...(compiledIndexPath !== undefined ? { compiledIndexPath } : {}),
+    ...(extensionPins !== undefined ? { extensionPins } : {}),
   };
 }
 
@@ -370,9 +412,23 @@ export function registerStandbyControlRoutes(
   const preheatAndValidatePid = async (
     targetRuntime: WorkspaceRuntime,
     canonicalCwd: string,
+    bindMetadata?: {
+      readonly compiledIndexPath?: string;
+      readonly extensionPins?: readonly StandbyExtensionPin[];
+    },
   ): Promise<number> => {
+    const preBindState = deps.getActiveCompiledIndexState?.();
+    const preBindGeneration = preBindState?.generation ?? 0;
+    const effectiveCompiledIndexPath =
+      bindMetadata?.compiledIndexPath ?? preBindState?.path;
     const releasePending = deps.registerPendingDirectBind?.(canonicalCwd, {
       standbyOnlyLightweightBootstrap: true,
+      ...(effectiveCompiledIndexPath
+        ? { compiledIndexPath: effectiveCompiledIndexPath }
+        : {}),
+      ...(bindMetadata?.extensionPins && bindMetadata.extensionPins.length > 0
+        ? { extensionPins: bindMetadata.extensionPins }
+        : {}),
     });
     try {
       await targetRuntime.bridge.preheat({
@@ -398,6 +454,51 @@ export function registerStandbyControlRoutes(
         503,
         'STANDBY_BIND_NO_PID',
         'Bound ACP child did not report a valid process id.',
+      );
+    }
+    let appliedGeneration = preBindGeneration;
+    for (let pass = 0; pass < MAX_COMPILED_INDEX_RECONCILE_PASSES; pass++) {
+      const latest = deps.getActiveCompiledIndexState?.();
+      if (!latest || latest.generation === appliedGeneration) break;
+      let ack: unknown;
+      try {
+        ack = await targetRuntime.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
+          { compiledIndexPath: latest.path },
+        );
+      } catch {
+        throw new StandbyBindHttpError(
+          503,
+          'COMPILED_INDEX_SYNC_FAILED',
+          'Failed to synchronize bound ACP child with active compiled extension index.',
+        );
+      }
+      if (
+        typeof ack !== 'object' ||
+        ack === null ||
+        (ack as { accepted?: unknown }).accepted !== true
+      ) {
+        throw new StandbyBindHttpError(
+          503,
+          'COMPILED_INDEX_SYNC_FAILED',
+          'Bound ACP child rejected the active compiled extension index.',
+        );
+      }
+      appliedGeneration = latest.generation;
+      if (isClosing()) {
+        throw new StandbyBindHttpError(
+          503,
+          'daemon_shutting_down',
+          'Daemon is shutting down.',
+        );
+      }
+    }
+    const finalActive = deps.getActiveCompiledIndexState?.();
+    if (finalActive && finalActive.generation !== appliedGeneration) {
+      throw new StandbyBindHttpError(
+        503,
+        'COMPILED_INDEX_SYNC_FAILED',
+        'Bound ACP child could not converge to the active compiled extension index.',
       );
     }
     return rawPid;
@@ -637,6 +738,10 @@ export function registerStandbyControlRoutes(
       }
 
       const { requestedWorkspaceCwd, canonicalCwd } = parsed;
+      const bindMetadata = {
+        compiledIndexPath: parsed.compiledIndexPath,
+        extensionPins: parsed.extensionPins,
+      };
 
       if (state.status === 'bound') {
         if (state.canonicalCwd === canonicalCwd) {
@@ -731,7 +836,11 @@ export function registerStandbyControlRoutes(
             );
           }
           const runtime = existingEntry.current.runtime;
-          const rawPid = await preheatAndValidatePid(runtime, canonicalCwd);
+          const rawPid = await preheatAndValidatePid(
+            runtime,
+            canonicalCwd,
+            bindMetadata,
+          );
           const currentEntry =
             deps.workspaceRegistry.getManagedEntryByWorkspaceCwd(canonicalCwd);
           if (
@@ -789,7 +898,11 @@ export function registerStandbyControlRoutes(
               trusted: true,
             });
             try {
-              boundPid = await preheatAndValidatePid(created, canonicalCwd);
+              boundPid = await preheatAndValidatePid(
+                created,
+                canonicalCwd,
+                bindMetadata,
+              );
               return created;
             } catch (error) {
               await disposeUnpublished(created);
