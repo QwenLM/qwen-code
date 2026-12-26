@@ -317,7 +317,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       const routes = routesFor(config);
       return config.fastModel
         ? resolveInboxFastModelId(routes, config.fastModel)
-        : routes[0]?.id;
+        : routes.find((route) => !route.id.startsWith('inbox-http:'))?.id;
     },
     onSettingsUpdated: () => {
       reconcileRestrictedAuthorization();

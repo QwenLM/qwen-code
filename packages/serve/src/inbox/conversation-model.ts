@@ -6,7 +6,11 @@
 
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
-import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import {
+  ModelRegistry,
+  resolveModelProtocol,
+} from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { createHash } from 'node:crypto';
 import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
@@ -23,6 +27,7 @@ export interface InboxModelConfig {
   providerProtocol?: ProviderProtocolConfig;
   env: NodeJS.ProcessEnv;
   fastModel?: string;
+  inboxHttpModelBaseUrls?: readonly string[];
   restrictedModelFingerprint?: string;
 }
 
@@ -152,6 +157,7 @@ export function isInboxChatModelId(modelId: string): boolean {
 export function inboxRoutes({
   modelProviders,
   providerProtocol,
+  inboxHttpModelBaseUrls,
   env,
 }: InboxModelConfig): InboxModelRoute[] {
   const registry = new ModelRegistry(modelProviders, providerProtocol);
@@ -177,13 +183,43 @@ export function inboxRoutes({
       url.password ||
       url.search ||
       url.hash ||
-      !(
-        url.protocol === 'https:' ||
-        (url.protocol === 'http:' &&
-          ['127.0.0.1', '[::1]'].includes(url.hostname))
-      )
+      (url.protocol !== 'https:' && url.protocol !== 'http:')
     )
       return [];
+    let label = model.label;
+    if (
+      url.protocol === 'http:' &&
+      !['127.0.0.1', '[::1]'].includes(url.hostname)
+    ) {
+      if (
+        !Array.isArray(inboxHttpModelBaseUrls) ||
+        !inboxHttpModelBaseUrls.includes(baseUrl) ||
+        !/^http:\/\/[^/@]+(?:\/|$)/i.test(baseUrl) ||
+        /[\p{Cc}\s*?#\\]/u.test(baseUrl) ||
+        url.hostname.includes('*')
+      )
+        return [];
+      // The registry keeps the first duplicate. Never authorize by order.
+      const channels = Object.entries(modelProviders ?? {}).flatMap(
+        ([channel, entries]) =>
+          Array.isArray(entries)
+            ? entries
+                .filter(
+                  (entry) =>
+                    entry.id === id &&
+                    entry.baseUrl === baseUrl &&
+                    resolveModelProtocol(channel, entry, providerProtocol) ===
+                      model.authType,
+                )
+                .map(() => channel)
+            : [],
+      );
+      if (channels.length !== 1) return [];
+      modelId = `inbox-http:${createHash('sha256')
+        .update(JSON.stringify([protocol, id, channels[0], baseUrl, envKey]))
+        .digest('base64url')}`;
+      label = `${label} (HTTP · ${channels[0]} · ${url.host} · ${modelId.slice(-8)})`;
+    }
     const {
       config: { apiKey },
     } = resolveModelConfig({
@@ -195,7 +231,7 @@ export function inboxRoutes({
     return [
       {
         id: modelId,
-        label: model.label,
+        label,
         model: id,
         protocol,
         registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
@@ -213,9 +249,12 @@ export function resolveDefaultInboxModelId(
   const target = fastModel?.trim();
   if (!target) return undefined;
 
+  const uniqueDefault = (matches: InboxModelRoute[]) =>
+    matches.length === 1 && !matches[0].id.startsWith('inbox-http:')
+      ? matches[0].id
+      : undefined;
   const exact = routes.filter((route) => route.id === target);
-  if (exact.length === 1) return exact[0].id;
-  if (exact.length > 1) return undefined;
+  if (exact.length) return uniqueDefault(exact);
 
   const colon = target.indexOf(':');
   if (colon > 0) {
@@ -226,12 +265,11 @@ export function resolveDefaultInboxModelId(
       const prefixed = routes.filter(
         (route) => route.protocol === protocol && route.model === model,
       );
-      return prefixed.length === 1 ? prefixed[0].id : undefined;
+      return uniqueDefault(prefixed);
     }
   }
 
-  const byModel = routes.filter((route) => route.model === target);
-  return byModel.length === 1 ? byModel[0].id : undefined;
+  return uniqueDefault(routes.filter((route) => route.model === target));
 }
 
 export const INBOX_PROMPT_MAX_BYTES = 96 * 1024;
@@ -563,5 +601,7 @@ export async function completeSupervisor(
   messages: ReadonlyArray<{ role: string; content: string }>,
   signal: AbortSignal,
 ): Promise<string> {
+  if (route.id.startsWith('inbox-http:'))
+    throw new CompletionError('unavailable');
   return completeWithOptions(route, messages, signal, SUPERVISOR_COMPLETION);
 }

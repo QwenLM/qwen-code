@@ -293,7 +293,11 @@ function normalizeOptionalModelServiceId(value: unknown): string | undefined {
     throw new InboxExecutionError('Invalid modelServiceId', 400);
   }
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_ID_LENGTH) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_ID_LENGTH ||
+    trimmed.startsWith('inbox-http:')
+  ) {
     throw new InboxExecutionError('Invalid modelServiceId', 400);
   }
   return trimmed;

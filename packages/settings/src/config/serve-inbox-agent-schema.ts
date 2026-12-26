@@ -122,7 +122,9 @@ export const inboxAgentSettingsSchema = z
     mode,
     workspaceIds: z.array(id),
     modelServiceId: id.optional(),
-    executionModelServiceId: id.optional(),
+    executionModelServiceId: id
+      .refine((value) => !value.trim().startsWith('inbox-http:'))
+      .optional(),
     instructions: z.string(),
     session: z.strictObject({
       strategy: z.enum(INBOX_AGENT_SESSION_STRATEGIES),
