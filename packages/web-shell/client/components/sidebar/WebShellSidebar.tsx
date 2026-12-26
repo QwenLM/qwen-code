@@ -166,7 +166,11 @@ import {
   type WebShellSidebarSessionActionsOptions,
   type WebShellSidebarSessionInlineActionItem,
 } from './session-action-items';
-import { SESSION_MENU_PORTAL_STYLE, SessionMenu } from './SessionMenu';
+import {
+  SESSION_MENU_PORTAL_STYLE,
+  SessionMenu,
+  SessionMenuContent,
+} from './SessionMenu';
 import { useBranchSessionAction } from './use-branch-session-action';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { relativeTimeLabels } from '../../utils/formatRelativeTime';
@@ -193,6 +197,8 @@ import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
 import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
 import * as priority from './sidebar-workspace-priority';
 import { usePrimaryPinnedCatalog } from './use-primary-pinned-catalog';
+import { usePrimaryTreeEditingId } from './usePrimaryTreeEditingId';
+import { useRowMenuAnchor } from './useRowMenuAnchor';
 import {
   ACTIVE_SESSION_POLL_INTERVAL_MS,
   IDLE_SESSION_POLL_INTERVAL_MS,
@@ -204,6 +210,7 @@ import {
 } from './sessionTree';
 import {
   SessionTreeToggleButton,
+  renderSessionTreeRows,
   buildSessionTreeSection,
   resolveParentNavigationWorkspaceFacts,
   useParentSessionDetails,
@@ -284,7 +291,10 @@ import {
 } from './workspaceExpansion';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
-import { SelectableSessionRow } from './SelectableSessionRow';
+import {
+  SelectableSessionRow,
+  treeRowFocusHandlers,
+} from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
 import { SessionRowMeta, hasMobileSecondaryMeta } from './SessionRowMeta';
 import { useSidebarSessionTitleSuggester } from './sessionTitleSuggestion';
@@ -2319,15 +2329,21 @@ export function WebShellSidebar({
   // Portal content and the More trigger may live in different DOM roots.
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const groupMenuOpeningRef = useRef(false);
+  const rowMenuAnchor = useRowMenuAnchor(
+    groupMenu,
+    detailsDialogTarget,
+    actionSheetTarget,
+  );
   const groupMenuRequestRef = useRef(0);
   const invalidateGroupCatalogRequests = useCallback((): number => {
     const requestId = groupMenuRequestRef.current + 1;
     groupMenuRequestRef.current = requestId;
     groupMenuOpeningRef.current = false;
+    rowMenuAnchor.cancelGroup();
     setGroupMenu(null);
     setActionSheetGroupsLoading(false);
     return requestId;
-  }, []);
+  }, [rowMenuAnchor]);
   const closeActionSheet = useCallback(
     (sessionIdentity?: string) => {
       if (
@@ -5869,14 +5885,24 @@ export function WebShellSidebar({
       // Selection unmounts this dropdown item; preserve its geometry up front.
       const savedRect = anchorEl.getBoundingClientRect();
       const requestId = invalidateGroupCatalogRequests();
+      const anchorToken = rowMenuAnchor.holdGroup(session.sessionId);
       groupMenuOpeningRef.current = true;
       let groupCount = 0;
       try {
         const sessionActions = getSessionWorkspaceActions(session);
-        if (!sessionActions) return;
+        if (!sessionActions) {
+          rowMenuAnchor.release(anchorToken);
+          return;
+        }
         const catalog = await sessionActions.listSessionGroups();
-        if (requestId !== groupMenuRequestRef.current) return;
-        if (!canOrganizeSession(session, 'group')) return;
+        if (requestId !== groupMenuRequestRef.current) {
+          rowMenuAnchor.release(anchorToken);
+          return;
+        }
+        if (!canOrganizeSession(session, 'group')) {
+          rowMenuAnchor.release(anchorToken);
+          return;
+        }
         setMenuGroups(catalog.groups);
         setMenuGroupsWorkspaceCwd(getSessionWorkspaceCwd(session));
         setColorOptions(catalog.colorOptions);
@@ -5885,15 +5911,22 @@ export function WebShellSidebar({
         if (requestId === groupMenuRequestRef.current) {
           onError(err, t('sidebar.groupsLoadFailed'));
         }
+        rowMenuAnchor.release(anchorToken);
         return;
       } finally {
         if (requestId === groupMenuRequestRef.current) {
           groupMenuOpeningRef.current = false;
         }
       }
-      // The More trigger keeps the session row alive after the parent menu closes.
-      if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected)
+      if (anchorToken !== null && !rowMenuAnchor.isActive(anchorToken)) {
+        rowMenuAnchor.release(anchorToken);
         return;
+      }
+      // The More trigger keeps the session row alive after the parent menu closes.
+      if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected) {
+        rowMenuAnchor.release(anchorToken);
+        return;
+      }
       const liveAnchor = returnFocus?.isConnected
         ? returnFocus
         : anchorEl.isConnected
@@ -5938,6 +5971,7 @@ export function WebShellSidebar({
       getSessionWorkspaceCwd,
       invalidateGroupCatalogRequests,
       onError,
+      rowMenuAnchor,
       t,
     ],
   );
@@ -6109,6 +6143,23 @@ export function WebShellSidebar({
       !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
     [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
+  const {
+    pinnedSectionVisible,
+    pinnedSectionHostsEditing,
+    editingSessionIdForPrimaryTree,
+    editingSessionIdForSections,
+    editingSessionWorkspaceCwdForSections,
+  } = usePrimaryTreeEditingId({
+    liveView,
+    selectedSessionSource,
+    pinnedSessions,
+    editingSessionIdentity,
+    pinnedExpanded,
+    getIdentityForSession,
+    editingRecent,
+    editingSession,
+    primaryWorkspaceCwd,
+  });
   const workingFold = useSidebarWorkingFold({
     primaryWorkspaceExpansionId,
     filteredSessions,
@@ -6133,6 +6184,8 @@ export function WebShellSidebar({
     sessions: sourceScopedSessions,
     connection,
     primaryWorkspaceCwd,
+    editingSessionId: editingSessionIdForPrimaryTree,
+    isTouchActions,
     isSessionUnread,
   });
   const channelCatalogLoaded = channelCatalogData !== undefined;
@@ -7335,6 +7388,7 @@ export function WebShellSidebar({
         actions.length > 0 || sessionActionItems.has('details');
       const openRowActionSheet = (triggerEl?: HTMLElement | null) => {
         invalidateGroupCatalogRequests();
+        rowMenuAnchor.holdActionSheet(session.sessionId, tree);
         setActionSheetTarget({
           session,
           identity: rowIdentity,
@@ -7456,6 +7510,7 @@ export function WebShellSidebar({
               openRow();
             }
           }}
+          {...treeRowFocusHandlers<HTMLDivElement>(tree)}
           status={
             liveStarting ? (
               <LoaderCircleIcon
@@ -7627,6 +7682,11 @@ export function WebShellSidebar({
                         {showMoreActions ? (
                           <SessionMenu
                             onOpenChange={handleSessionMenuOpenChange}
+                            rowAnchor={{
+                              open: () =>
+                                rowMenuAnchor.open(session.sessionId, tree),
+                              release: (token) => rowMenuAnchor.release(token),
+                            }}
                           >
                             <DropdownMenuTrigger asChild>
                               <SessionMenuTrigger
@@ -7655,7 +7715,7 @@ export function WebShellSidebar({
                                 title={t('sidebar.moreActions')}
                               />
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent
+                            <SessionMenuContent
                               align="end"
                               className="w-auto min-w-48 max-w-80"
                               style={SESSION_MENU_PORTAL_STYLE}
@@ -7675,6 +7735,9 @@ export function WebShellSidebar({
                                           opensDialog: true,
                                           onSelect: () => {
                                             renameFocusSuppressRef.current = true;
+                                            rowMenuAnchor.holdDetails(
+                                              session.sessionId,
+                                            );
                                             setDetailsDialogTarget({
                                               session,
                                               identity: rowIdentity,
@@ -7700,7 +7763,7 @@ export function WebShellSidebar({
                                 }
                                 subContentStyle={SESSION_MENU_PORTAL_STYLE}
                               />
-                            </DropdownMenuContent>
+                            </SessionMenuContent>
                           </SessionMenu>
                         ) : null}
                       </SessionActionsSlot>
@@ -7755,6 +7818,7 @@ export function WebShellSidebar({
       onSelectCurrentSession,
       openGroupMenuFromAnchor,
       invalidateGroupCatalogRequests,
+      rowMenuAnchor,
       currentSessionActive,
       resolveSessionWorkspaceScope,
       saveRename,
@@ -7778,45 +7842,6 @@ export function WebShellSidebar({
       t,
     ],
   );
-
-  // The Pinned section is not rendered in Live or Channels; a host check
-  // that ignored that would let an off-screen Pinned row disable the reveal
-  // guard for a row that is actually truncated.
-  const pinnedSectionVisible = useMemo(
-    () =>
-      !liveView &&
-      selectedSessionSource !== 'channel' &&
-      pinnedSessions.length > 0,
-    [liveView, pinnedSessions, selectedSessionSource],
-  );
-  // When the Pinned section hosts the editor, the row is already mounted
-  // there and a catalog's copy is `renameFormDisabled`; expanding that
-  // catalog would only add rows nobody is editing. Shared with the
-  // WorkspaceSection prop below so both reveal paths use one rule.
-  const pinnedSectionHostsEditing = useMemo(
-    () =>
-      pinnedSectionVisible &&
-      editingSessionIdentity !== null &&
-      pinnedExpanded &&
-      pinnedSessions.some(
-        (session) => getIdentityForSession(session) === editingSessionIdentity,
-      ),
-    [
-      editingSessionIdentity,
-      getIdentityForSession,
-      pinnedExpanded,
-      pinnedSectionVisible,
-      pinnedSessions,
-    ],
-  );
-  const editingSessionIdForSections =
-    pinnedSectionHostsEditing || editingRecent
-      ? undefined
-      : editingSession?.sessionId;
-  const editingSessionWorkspaceCwdForSections =
-    pinnedSectionHostsEditing || editingRecent
-      ? undefined
-      : editingSession?.workspaceCwd;
 
   const buildSessionTreeRows = useCallback(
     (treeSessions: readonly DaemonSessionSummary[]) =>
@@ -7849,6 +7874,8 @@ export function WebShellSidebar({
           rows: treeRows,
           baseRootLimit: projectSessionVisibleCount,
           activeSessionId: primaryActiveSessionId,
+          focusedSessionId: sessionTree.focusedSessionId ?? undefined,
+          menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
           canLimit: true,
           isEditingSession: isEditingRow,
         });
@@ -7856,13 +7883,9 @@ export function WebShellSidebar({
       return {
         primaryVisibleSessions: visible,
         body: withLoadMore(
-          displayedRows.map((row) => (
-            <Fragment key={row.session.sessionId}>
-              {renderSessionRow(row.session, {
-                tree: sessionTree.renderOptions(row),
-              })}
-            </Fragment>
-          )),
+          renderSessionTreeRows(sessionTree, displayedRows, (row, tree) =>
+            renderSessionRow(row.session, { tree }),
+          ),
           { previewLimited, rootCount, visibleCount },
           'filtered',
           visible,
@@ -7935,6 +7958,8 @@ export function WebShellSidebar({
           primaryGroupVisibleCounts.get(sectionId) ??
           SIDEBAR_SESSION_PREVIEW_LIMIT,
         activeSessionId: primaryActiveSessionId,
+        focusedSessionId: sessionTree.focusedSessionId ?? undefined,
+        menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
         canLimit: true,
         isEditingSession: isEditingRow,
       });
