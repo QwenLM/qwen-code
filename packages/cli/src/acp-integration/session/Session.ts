@@ -557,10 +557,8 @@ import {
   deleteNestedPropertySafe,
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
-import {
-  recordDaemonSessionModel,
-  recordDaemonSessionModelFromConfig,
-} from '../session-model-persistence.js';
+import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
@@ -2391,7 +2389,7 @@ export class Session implements SessionContext {
   private modsInstalled = false;
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
-  private sessionReasoningSelection?: ReasoningSelection;
+  private readonly effortPersistence: SessionEffortPersistence;
   private pendingWorkspaceModelPreferences?: NonNullable<
     LoadedSettings['merged']['model']
   >;
@@ -2453,6 +2451,12 @@ export class Session implements SessionContext {
       isReservedStandaloneSessionSourceType(
         this.config.getSessionSourceType?.(),
       );
+    this.effortPersistence = new SessionEffortPersistence(
+      this.config,
+      this.settings,
+      this.requiresManagedConversationBinding,
+      (modelId, options) => this.reconcileReasoningSelection(modelId, options),
+    );
     this.requiresManagedConversationActivation =
       this.requiresManagedConversationBinding &&
       this.config.isProvisionalWorkspace?.() === true;
@@ -7034,20 +7038,12 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
-                    this.clearSessionEffort();
+                    this.effortPersistence.clear();
                   },
-                  ...(this.recordedEffort
+                  ...(this.effortPersistence.recorded
                     ? {
-                        recordModelChange: async () => {
-                          this.reconcileReasoningSelection(
-                            this.config.getModel(),
-                            { persist: false },
-                          );
-                          await recordDaemonSessionModelFromConfig(
-                            this.config,
-                            this.recordedEffort,
-                          );
-                        },
+                        recordModelChange: () =>
+                          this.effortPersistence.recordModelChange(),
                       }
                     : {}),
                   ...(!channelTurn && this.setCommandReasoningEffort
@@ -12774,7 +12770,7 @@ export class Session implements SessionContext {
         previousAuthType !== effectiveAuthType ||
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
-    const reasoningEffort = this.recordedEffort;
+    const reasoningEffort = this.effortPersistence.recorded;
     void recordDaemonSessionModel(this.config, {
       ...(reasoningEffort ? { reasoningEffort } : {}),
       modelId: isRuntime
@@ -12904,7 +12900,7 @@ export class Session implements SessionContext {
     this.config.setWorkspaceModelPreferences?.(
       copyModelPreferences(model.preferences),
       model.reasoningEffort,
-      this.sessionReasoningSelection !== undefined,
+      this.effortPersistence.selected !== undefined,
     );
   }
 
@@ -12939,74 +12935,18 @@ export class Session implements SessionContext {
       });
   }
 
-  private get recordsSessionEffort(): boolean {
-    return (
-      process.env[QWEN_CODE_SERVE_ENV] === '1' &&
-      !this.requiresManagedConversationBinding &&
-      this.config.getSessionSourceType?.() !== AGENT_HOST_SESSION_SOURCE_TYPE &&
-      !this.config.getExecutionEnvironment?.()
-    );
-  }
-
-  private get recordedEffort() {
-    return this.recordsSessionEffort &&
-      this.sessionReasoningSelection !== REASONING_EFFORT_DEFAULT
-      ? this.sessionReasoningSelection
-      : undefined;
-  }
-
-  private clearSessionEffort(): void {
-    if (
-      !this.recordsSessionEffort ||
-      this.sessionReasoningSelection === undefined
-    )
-      return;
-    this.sessionReasoningSelection = undefined;
-    applyReasoningSelection(
-      this.config,
-      REASONING_EFFORT_DEFAULT,
-      this.getDefaultReasoningConfig(),
-    );
-    if (this.config.hasWorkspaceModelReasoningPreference?.()) {
-      this.config.setModelPreferences(
-        copyModelPreferences(this.settings.merged.model?.preferences),
-        'reasoning',
-      );
-    } else {
-      this.reconcileReasoningSelection(this.config.getModel(), {
-        persist: false,
-      });
-    }
-  }
-
   restoreSessionReasoningSelection(value: unknown): void {
-    const selection = parseReasoningSelection(value);
-    if (
-      !selection ||
-      selection === REASONING_EFFORT_DEFAULT ||
-      !this.recordsSessionEffort
-    )
-      return;
-    this.sessionReasoningSelection = selection;
-    this.reconcileReasoningSelection(this.config.getModel(), {
-      persist: false,
-    });
+    this.effortPersistence.restore(value);
   }
 
   async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
   ): Promise<void> {
-    this.sessionReasoningSelection = selection;
-    if (this.recordsSessionEffort) {
-      await recordDaemonSessionModelFromConfig(
-        this.config,
-        this.recordedEffort,
-      );
-    }
+    await this.effortPersistence.setSelection(selection);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
-    return this.sessionReasoningSelection;
+    return this.effortPersistence.selected;
   }
 
   seedReasoningDefault(effort: ReasoningEffort): boolean {
@@ -13119,11 +13059,11 @@ export class Session implements SessionContext {
     const rawSelection = hasWorkspacePreference
       ? undefined
       : this.settings.merged.model?.reasoningEffort;
-    let hasSessionSelection = this.sessionReasoningSelection !== undefined;
+    let hasSessionSelection = this.effortPersistence.selected !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
     let selection = hasSessionSelection
-      ? this.sessionReasoningSelection
+      ? this.effortPersistence.selected
       : parseReasoningSelection(rawSelection);
     const generation = this.config.getContentGeneratorConfig?.();
     const modelReasoning = getConfiguredModelReasoning(this.config, modelId);
@@ -13131,7 +13071,7 @@ export class Session implements SessionContext {
       restoreFixedReasoningSelection(
         this.config,
         this.settings,
-        this.sessionReasoningSelection,
+        this.effortPersistence.selected,
       )
     )
       return;
@@ -13157,7 +13097,7 @@ export class Session implements SessionContext {
     const appliesSessionDefault =
       hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
-      this.sessionReasoningSelection = undefined;
+      this.effortPersistence.selected = undefined;
       if (hasWorkspacePreference) return;
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
