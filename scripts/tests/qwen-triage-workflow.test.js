@@ -11344,10 +11344,22 @@ describe('qwen-triage verify publish fidelity', () => {
           const rel = entry.replace(/^\//, '');
           cpSync(rel, join(work, rel), { recursive: true });
         }
+        let liveReviewSha = '';
+        try {
+          const state = reviewState(JSON.parse(graphqlBody));
+          if (state) {
+            liveReviewSha = createHash('sha256')
+              .update(`${JSON.stringify(state, null, 2)}\n`, 'utf8')
+              .digest('hex');
+          }
+        } catch {
+          liveReviewSha = '';
+        }
         return publish(dir, {
           NAME: 'review-gate',
           AGENT_VERDICT: 'merge-ready',
           VERIFY_HEAD_OID: HEAD40,
+          VERIFY_REVIEW_SHA256: liveReviewSha,
           VERIFY_PR_CHECK: '',
           VERIFY_PR_REVIEW_STATE: '',
           ...extraEnv,
@@ -11506,6 +11518,82 @@ describe('qwen-triage verify publish fidelity', () => {
     });
     expect(covered.body).toContain('merge-ready (agent verdict)');
     expect(covered.body).not.toContain('was not trusted');
+
+    // 5b. The publish lane binds the round to the trusted preflight
+    //     review_sha256: when the live snapshot moved since preflight, even a
+    //     clean live check requires a fresh round (review-state-advanced).
+    const liveReviewSnap = `${JSON.stringify(reviewState(JSON.parse(makeReviewPages())), null, 2)}\n`;
+    const liveReviewSha = createHash('sha256')
+      .update(liveReviewSnap, 'utf8')
+      .digest('hex');
+    const movedSincePreflight = runCase({
+      graphqlBody: makeReviewPages(),
+      extraEnv: { VERIFY_REVIEW_SHA256: 'f'.repeat(64) },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(movedSincePreflight.body).not.toContain(
+      'merge-ready (agent verdict)',
+    );
+    expect(movedSincePreflight.body).toContain(
+      'review state moved after this round started',
+    );
+    const pinnedToPreflight = runCase({
+      graphqlBody: makeReviewPages(),
+      extraEnv: { VERIFY_REVIEW_SHA256: liveReviewSha },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(pinnedToPreflight.body).toContain('merge-ready (agent verdict)');
+    expect(pinnedToPreflight.body).not.toContain('was not trusted');
+    // 5c. merge-ready without a valid preflight review_sha256 binding is
+    //     refused fail-closed even when the live check passes.
+    const missingPreflightSha = runCase({
+      graphqlBody: makeReviewPages(),
+      extraEnv: { VERIFY_REVIEW_SHA256: '' },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(missingPreflightSha.body).not.toContain(
+      'merge-ready (agent verdict)',
+    );
+    expect(missingPreflightSha.body).toContain('was not trusted');
 
     // 6. R10-5 / Verify F1: when trusted VERIFY_CONTAINER_UID=0 is passed on
     //    the CI publish lane, merge-ready without root-only metadata disclosure
@@ -20458,14 +20546,14 @@ describe('qwen-triage workflow-command containment', () => {
       "value: '${{ jobs.preflight.outputs.review_sha256 }}'",
     );
     expect(wf).toContain(
-      '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮',
+      '。本轮开始后 PR 评审状态发生变化：本轮产物基于先前快照，需重新验证一轮',
     );
     // Ensure the Chinese recovery branch no longer leaks the English sentence.
     const zhStart = wf.indexOf('验证轮次在作业结束前已生成报告');
     const zhEnd = wf.indexOf('</details>', zhStart);
     expect(zhStart).toBeGreaterThan(-1);
     expect(wf.slice(zhStart, zhEnd)).not.toContain(
-      'The PR gained blocking review items',
+      'The PR review state changed',
     );
     // Shared run_artifact_check wires --classify-refusal (which delegates to
     // reviewStateAdvanced) and both recovery + normal paths handle
@@ -20478,6 +20566,12 @@ describe('qwen-triage workflow-command containment', () => {
     expect(wf).toContain('--classify-refusal');
     expect(mainSlice).toContain('run_artifact_check');
     expect(mainSlice).toContain('review-state-advanced)');
+    expect(wf).toContain(
+      'if [ "$live_review_sha" != "$VERIFY_REVIEW_SHA256" ]; then',
+    );
+    expect(wf).toContain(
+      'merge-ready cannot be trusted without the preflight review_sha256 snapshot binding.',
+    );
 
     const { reviewState, reviewStateAdvanced } = await import(
       '../lib/verify-pr-review-state.js'
@@ -20589,7 +20683,7 @@ describe('qwen-triage workflow-command containment', () => {
               pullRequest: {
                 latestOpinionatedReviews: { nodes: [] },
                 reviews: {
-                  totalCount: 5,
+                  totalCount: 6,
                   nodes: [
                     {
                       state: 'COMMENTED',
@@ -20642,9 +20736,33 @@ describe('qwen-triage workflow-command containment', () => {
                       authorAssociation: 'MEMBER',
                       commit: { oid: 'c'.repeat(40) },
                     },
+                    // Trusted review bot with association NONE must stay in
+                    // both snapshot producers (jq and reviewState filter).
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:05:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-6',
+                      body: '**[P1]** bot review finding',
+                      author: { login: 'qwen-code-review-bot' },
+                      authorAssociation: 'NONE',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
                   ],
                 },
-                comments: { totalCount: 0, nodes: [] },
+                comments: {
+                  totalCount: 1,
+                  nodes: [
+                    {
+                      createdAt: '2026-12-01T00:06:00Z',
+                      updatedAt: '2026-12-01T00:06:00Z',
+                      url: 'https://github.com/o/r/pull/1#issuecomment-1',
+                      body: '**[P1]** bot comment finding',
+                      author: { login: 'qwen-code-review-bot' },
+                      authorAssociation: 'NONE',
+                      isMinimized: false,
+                    },
+                  ],
+                },
                 reviewThreads: {
                   pageInfo: { hasNextPage: false, endCursor: null },
                   nodes: [],
@@ -20654,7 +20772,19 @@ describe('qwen-triage workflow-command containment', () => {
           },
         },
       ];
-      const expectedJson = `${JSON.stringify(reviewState(pages), null, 2)}\n`;
+      const expectedState = reviewState(pages);
+      expect(
+        expectedState.reviewBodies.some(
+          (r) =>
+            r.author === 'qwen-code-review-bot' && r.association === 'NONE',
+        ),
+      ).toBe(true);
+      expect(
+        expectedState.issueComments.some(
+          (c) => c.author === 'qwen-code-review-bot',
+        ),
+      ).toBe(true);
+      const expectedJson = `${JSON.stringify(expectedState, null, 2)}\n`;
       const expectedSha = createHash('sha256')
         .update(expectedJson, 'utf8')
         .digest('hex');

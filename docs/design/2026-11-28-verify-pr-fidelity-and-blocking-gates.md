@@ -146,13 +146,18 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   arbitrary basename substrings. Any `Dockerfile`, `Containerfile`, or
   `Makefile` (prefix, suffix, or extension form such as
   `scripts/verify-pr-vm-rootfs.Dockerfile` or `Makefile`) bypasses the
-  script-extension gate — as does an image-build workflow YAML such as
-  `.github/workflows/build-and-publish-image.yml` — and image verbs compound
-  with image nouns across script segments (`scripts/build_sandbox.js`,
-  `scripts/rootfs/build.go`, `scripts/bake-image.sh`). Generic pipeline verbs
-  (`prepare`, `publish`, `release`) qualify only across segments of a build
-  directory (`sandbox/image/prepare.sh`), never inside one camelCase
-  identifier, so an unrelated `imagePrepare.ts` hook stays untriggered. On
+  script-extension gate — as does a build or publish/release image workflow
+  YAML such as `.github/workflows/build-and-publish-image.yml` or
+  `.github/workflows/publish-image.yml` — extensionless builders under
+  `docker/`/`sandbox/` trigger, plural and compound extraction forms
+  (`images`, `zip`, `archive`, `decompress`, `create`, `genimage`, `mkdosfs`)
+  are recognized, and image verbs compound with image nouns across script
+  segments (`scripts/build_sandbox.js`, `scripts/rootfs/build.go`,
+  `scripts/bake-image.sh`). Generic pipeline verbs (`prepare`, `publish`,
+  `release`) qualify only across segments of a build directory (including
+  `.github/workflows`; e.g. `sandbox/image/prepare.sh`), never inside one
+  camelCase identifier, so an unrelated `imagePrepare.ts` hook stays
+  untriggered; bare `tar`/`tarball` tokens no longer flag ordinary utilities. On
   the publish lane the metadata fetch runs at
   publish time while the context stamps the round's pinned head, so the query
   also requests `headRefOid` and writes `fidelityTriggerPaths: null` (with
@@ -254,10 +259,13 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       block-start unterminated `<!--` hides the remainder, while a
       mid-sentence or backticked opener is literal text. A closed `<details>`
       fold body and raw-text elements (`script`, `style`, …) stay invisible;
-      the fold's `<summary>` (and the opening-line label of a multi-line fold)
-      and an `open` fold remain visible, `<details>` inside a quoted attribute
-      value is text rather than a tag, and fold depth is attributed per source
-      line by an HTML-aware tokenizer.
+      the fold's direct `<summary>` child (and the opening-line label of a
+      multi-line fold) and an `open` fold remain visible, `<details>` inside a
+      quoted attribute value is text rather than a tag, HTML comments are
+      parsed lexically (quoted attributes and raw-text elements are opaque;
+      `--!>` also closes a comment), container end tags close folds opened
+      inside them, inline tags do not split words, and fold depth is attributed
+      per source line by an HTML-aware tokenizer.
       Emphasis runs are
       matched by a single linear character class rather than a nested
       quantifier (a star-of-stars backtracks exponentially, so a

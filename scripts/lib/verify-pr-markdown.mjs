@@ -38,12 +38,143 @@ const countNewlines = (text) => {
   return n;
 };
 
+const VOID_ELEMENTS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+// Block-level tags separate words in rendered HTML; inline tags like <span>
+// or <b> do not (`<div>P<span>1</span>: leak</div>` renders `P1: leak`).
+const BLOCK_BOUNDARY_ELEMENTS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'br',
+  'dd',
+  'details',
+  'dialog',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'script',
+  'section',
+  'style',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+]);
+
+function parseHtmlStartTag(html, lt) {
+  let j = lt + 1;
+  while (j < html.length && isTagNameChar(html[j])) j += 1;
+  const name = html.slice(lt + 1, j).toLowerCase();
+  const attrs = new Set();
+  let selfClosing = false;
+  let tagClosed = false;
+  while (j < html.length) {
+    const ch = html[j];
+    if (ch === '>') {
+      j += 1;
+      tagClosed = true;
+      break;
+    }
+    if (ch === '/') {
+      if (html[j + 1] === '>') {
+        selfClosing = true;
+        j += 2;
+        tagClosed = true;
+        break;
+      }
+      j += 1;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      j += 1;
+      continue;
+    }
+    let nameEnd = j;
+    while (nameEnd < html.length && !/[\s=/>]/.test(html[nameEnd])) {
+      nameEnd += 1;
+    }
+    const attrName = html.slice(j, nameEnd).toLowerCase();
+    if (attrName !== '') attrs.add(attrName);
+    j = nameEnd;
+    while (j < html.length && /\s/.test(html[j])) j += 1;
+    if (html[j] === '=') {
+      j += 1;
+      while (j < html.length && /\s/.test(html[j])) j += 1;
+      if (html[j] === '"' || html[j] === "'") {
+        const quote = html[j];
+        j += 1;
+        const close = html.indexOf(quote, j);
+        j = close === -1 ? html.length : close + 1;
+      } else {
+        while (j < html.length && !/[\s>]/.test(html[j])) j += 1;
+      }
+    }
+  }
+  if (!tagClosed) return null;
+  return { name, attrs, selfClosing, end: j };
+}
+
+function htmlCommentEnd(html, lt) {
+  if (html.startsWith('<!-->', lt)) return lt + 5;
+  if (html.startsWith('<!--->', lt)) return lt + 6;
+  for (let i = lt + 4; i < html.length; i += 1) {
+    if (html.startsWith('-->', i)) return i + 3;
+    if (html.startsWith('--!>', i)) return i + 4;
+  }
+  return -1;
+}
+
 // Fold state shared across an entire parsed document: a stack of <details>
-// elements. A closed fold keeps its <summary> and the text on its opening-tag
-// line visible (GitHub labels every fold) and hides the rest of its body; an
-// `open` fold hides nothing.
+// elements plus the open HTML element stack. A closed fold keeps its direct
+// <summary> child and the text on its opening-tag line visible (GitHub labels
+// every fold) and hides the rest of its body; an `open` fold hides nothing.
+// Container end tags (and markdown block containers) pop elements opened
+// inside them, matching HTML tree construction so a fold never leaks past its
+// blockquote/list/cell/heading boundary.
 function createHtmlState() {
-  return { details: [] };
+  return { details: [], stack: [] };
 }
 
 function isHtmlHidden(state, line) {
@@ -55,20 +186,381 @@ function isHtmlHidden(state, line) {
   return false;
 }
 
+const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+const LIST_SCOPE_BOUNDARIES = new Set([
+  'applet',
+  'caption',
+  'html',
+  'ol',
+  'table',
+  'td',
+  'th',
+  'marquee',
+  'object',
+  'template',
+  'ul',
+]);
+const SCOPE_BOUNDARIES = new Set([
+  'applet',
+  'caption',
+  'html',
+  'marquee',
+  'object',
+  'table',
+  'td',
+  'th',
+  'template',
+]);
+const BUTTON_SCOPE_BOUNDARIES = new Set([...SCOPE_BOUNDARIES, 'button']);
+const TABLE_SCOPE_BOUNDARIES = new Set(['html', 'table', 'template']);
+const TABLE_END_TAGS = new Set([
+  'caption',
+  'colgroup',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+]);
+// Table-structure start tags are ignored by HTML tree construction outside a
+// table (a stray <th>/<tr> must not affect scope for a surrounding <details>).
+const TABLE_STRUCTURAL_START_TAGS = new Set([
+  'caption',
+  'col',
+  'colgroup',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+]);
+const TABLE_CONTEXT_KEEP = new Set([
+  'caption',
+  'colgroup',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+]);
+const BLOCK_END_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'button',
+  'center',
+  'details',
+  'dialog',
+  'dir',
+  'div',
+  'dl',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'header',
+  'hgroup',
+  'listing',
+  'main',
+  'menu',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'ul',
+]);
+const P_CLOSING_START_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'center',
+  'details',
+  'dialog',
+  'dir',
+  'div',
+  'dl',
+  'dt',
+  'dd',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'listing',
+  'main',
+  'menu',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'table',
+  'ul',
+]);
+const SPECIAL_ELEMENTS = new Set([
+  'address',
+  'applet',
+  'area',
+  'article',
+  'aside',
+  'base',
+  'basefont',
+  'bgsound',
+  'blockquote',
+  'body',
+  'br',
+  'button',
+  'caption',
+  'center',
+  'col',
+  'colgroup',
+  'dd',
+  'details',
+  'dir',
+  'div',
+  'dl',
+  'dt',
+  'embed',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'frame',
+  'frameset',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'head',
+  'header',
+  'hgroup',
+  'hr',
+  'html',
+  'iframe',
+  'img',
+  'input',
+  'keygen',
+  'li',
+  'link',
+  'listing',
+  'main',
+  'marquee',
+  'menu',
+  'meta',
+  'nav',
+  'noembed',
+  'noframes',
+  'noscript',
+  'object',
+  'ol',
+  'p',
+  'param',
+  'plaintext',
+  'pre',
+  'script',
+  'search',
+  'section',
+  'select',
+  'source',
+  'style',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'template',
+  'textarea',
+  'tfoot',
+  'th',
+  'thead',
+  'title',
+  'tr',
+  'track',
+  'ul',
+  'wbr',
+  'xmp',
+]);
+
+function popHtmlStackEntry(state, entry) {
+  if (
+    entry.name === 'summary' &&
+    entry.summaryFrame &&
+    entry.summaryFrame.inSummary
+  ) {
+    entry.summaryFrame.inSummary = false;
+    entry.summaryFrame.summarySeen = true;
+  }
+  if (entry.detailsFrame) {
+    const idx = state.details.lastIndexOf(entry.detailsFrame);
+    if (idx !== -1) state.details.splice(idx, 1);
+  }
+}
+
+function popHtmlThrough(state, index) {
+  while (state.stack.length > index) {
+    popHtmlStackEntry(state, state.stack.pop());
+  }
+}
+
+function closeInScope(state, names, boundaries) {
+  for (let k = state.stack.length - 1; k >= 0; k -= 1) {
+    const entryName = state.stack[k].name;
+    if (names.has(entryName)) {
+      popHtmlThrough(state, k);
+      return true;
+    }
+    if (boundaries.has(entryName)) return false;
+  }
+  return false;
+}
+
+function closeWithSpecialStop(state, names, boundaries) {
+  for (let k = state.stack.length - 1; k >= 0; k -= 1) {
+    const entryName = state.stack[k].name;
+    if (names.has(entryName)) {
+      popHtmlThrough(state, k);
+      return true;
+    }
+    if (boundaries.has(entryName)) return false;
+    if (
+      SPECIAL_ELEMENTS.has(entryName) &&
+      entryName !== 'address' &&
+      entryName !== 'div' &&
+      entryName !== 'p'
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function clearToTableContext(state) {
+  for (let k = state.stack.length - 1; k >= 0; k -= 1) {
+    const entryName = state.stack[k].name;
+    if (entryName === 'table' || TABLE_CONTEXT_KEEP.has(entryName)) {
+      popHtmlThrough(state, k + 1);
+      return;
+    }
+  }
+}
+
+function closeHtmlTagInState(state, name) {
+  const isTableEnd = TABLE_END_TAGS.has(name);
+  const isBlockEnd =
+    BLOCK_END_TAGS.has(name) ||
+    HEADING_TAGS.has(name) ||
+    name === 'li' ||
+    name === 'dt' ||
+    name === 'dd';
+  for (let k = state.stack.length - 1; k >= 0; k -= 1) {
+    const entry = state.stack[k];
+    if (entry.name === name) {
+      popHtmlThrough(state, k);
+      return true;
+    }
+    if (isTableEnd) {
+      if (TABLE_SCOPE_BOUNDARIES.has(entry.name)) return false;
+    } else if (name === 'li') {
+      if (LIST_SCOPE_BOUNDARIES.has(entry.name)) return false;
+    } else if (isBlockEnd) {
+      if (SCOPE_BOUNDARIES.has(entry.name)) return false;
+    } else if (SPECIAL_ELEMENTS.has(entry.name)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function applyImpliedStartCloses(state, name) {
+  if (P_CLOSING_START_TAGS.has(name)) {
+    closeInScope(state, new Set(['p']), BUTTON_SCOPE_BOUNDARIES);
+  }
+  if (name === 'li') {
+    closeWithSpecialStop(state, new Set(['li']), LIST_SCOPE_BOUNDARIES);
+  } else if (name === 'dt' || name === 'dd') {
+    closeWithSpecialStop(state, new Set(['dt', 'dd']), SCOPE_BOUNDARIES);
+  } else if (name === 'td' || name === 'th') {
+    clearToTableContext(state);
+    closeInScope(state, new Set(['td', 'th']), TABLE_SCOPE_BOUNDARIES);
+  } else if (name === 'tr') {
+    clearToTableContext(state);
+    closeInScope(state, new Set(['td', 'th']), TABLE_SCOPE_BOUNDARIES);
+    closeInScope(state, new Set(['tr']), TABLE_SCOPE_BOUNDARIES);
+  } else if (name === 'tbody' || name === 'thead' || name === 'tfoot') {
+    clearToTableContext(state);
+    closeInScope(state, new Set(['td', 'th']), TABLE_SCOPE_BOUNDARIES);
+    closeInScope(state, new Set(['tr']), TABLE_SCOPE_BOUNDARIES);
+    closeInScope(
+      state,
+      new Set(['tbody', 'thead', 'tfoot']),
+      TABLE_SCOPE_BOUNDARIES,
+    );
+  }
+  if (HEADING_TAGS.has(name)) {
+    const top = state.stack[state.stack.length - 1];
+    if (top && HEADING_TAGS.has(top.name)) {
+      popHtmlThrough(state, state.stack.length - 1);
+    }
+  }
+  if (name === 'option') {
+    closeInScope(
+      state,
+      new Set(['option']),
+      new Set([...SCOPE_BOUNDARIES, 'optgroup', 'select']),
+    );
+  } else if (name === 'optgroup') {
+    closeInScope(
+      state,
+      new Set(['option', 'optgroup']),
+      new Set([...SCOPE_BOUNDARIES, 'select']),
+    );
+  }
+}
+
+function isRawTextClose(name, html, from) {
+  const match = new RegExp(`</${name}(?=[\\s/>])[^>]*>`, 'i').exec(
+    html.slice(from),
+  );
+  return match ? { index: from + match.index, length: match[0].length } : null;
+}
+
 /**
  * Walks raw HTML with a small HTML tokenizer instead of regexes: quoted
  * attribute values are opaque (a `<details>` inside `title="..."` is text, not
  * a tag), raw-text elements hide their content, comments are skipped, and
- * `<details>` state is tracked per element. Text is reported one source line
- * at a time with its visibility so callers can attribute fold depth to the
- * exact interior line. Emits `onText(segment, line, hidden)` for text and
- * `onBoundary(line, hidden)` at each tag so visible runs keep word boundaries.
+ * `<details>` state is tracked per element with HTML implied start/end-tag
+ * closure and scope boundaries. Text is reported one source line at a time
+ * with its visibility so callers can attribute fold depth to the exact
+ * interior line. Emits `onText(segment, line, hidden)` for text and
+ * `onBoundary(line, hidden)` at each block-level tag so visible runs keep word
+ * boundaries.
  */
 function scanHtml(
   html,
   startLine,
   state,
-  { onText = () => {}, onBoundary = () => {} } = {},
+  { onText = () => {}, onBoundary = () => {}, inline = false } = {},
 ) {
   const lineStarts = [0];
   for (let i = 0; i < html.length; i += 1) {
@@ -110,16 +602,14 @@ function scanHtml(
     const after = html[lt + 1] ?? '';
     if (html.startsWith('<!--', lt)) {
       emitText(textStart, lt);
-      let end;
-      if (html.startsWith('<!-->', lt)) end = lt + 5;
-      else if (html.startsWith('<!--->', lt)) end = lt + 6;
-      else {
-        const close = html.indexOf('-->', lt + 4);
-        end = close === -1 ? html.length : close + 3;
+      const end = htmlCommentEnd(html, lt);
+      if (end === -1) {
+        i = html.length;
+        textStart = html.length;
+        break;
       }
       i = end;
       textStart = end;
-      boundary(lineAt(lt));
       continue;
     }
     if (after === '!' || after === '?') {
@@ -127,7 +617,6 @@ function scanHtml(
       const close = html.indexOf('>', lt + 2);
       i = close === -1 ? html.length : close + 1;
       textStart = i;
-      boundary(lineAt(lt));
       continue;
     }
     if (after === '/' && isAsciiAlpha(html[lt + 2] ?? '')) {
@@ -141,109 +630,88 @@ function scanHtml(
         textStart = html.length;
         break;
       }
-      if (name === 'summary') {
-        const frame = state.details[state.details.length - 1];
-        if (frame && frame.inSummary) {
-          frame.inSummary = false;
-          frame.summarySeen = true;
-        }
-      } else if (name === 'details') {
-        state.details.pop();
-      }
+      closeHtmlTagInState(state, name);
       i = close + 1;
       textStart = i;
-      boundary(lineAt(lt));
+      if (BLOCK_BOUNDARY_ELEMENTS.has(name)) boundary(lineAt(lt));
       continue;
     }
     if (!isAsciiAlpha(after)) {
       i = lt + 1;
       continue;
     }
-    let j = lt + 1;
-    while (j < html.length && isTagNameChar(html[j])) j += 1;
-    const name = html.slice(lt + 1, j).toLowerCase();
-    const attrs = new Set();
-    let selfClosing = false;
-    let tagClosed = false;
-    while (j < html.length) {
-      const ch = html[j];
-      if (ch === '>') {
-        j += 1;
-        tagClosed = true;
-        break;
-      }
-      if (ch === '/') {
-        if (html[j + 1] === '>') {
-          selfClosing = true;
-          j += 2;
-          tagClosed = true;
-          break;
-        }
-        j += 1;
-        continue;
-      }
-      if (/\s/.test(ch)) {
-        j += 1;
-        continue;
-      }
-      let nameEnd = j;
-      while (nameEnd < html.length && !/[\s=/>]/.test(html[nameEnd])) {
-        nameEnd += 1;
-      }
-      const attrName = html.slice(j, nameEnd).toLowerCase();
-      if (attrName !== '') attrs.add(attrName);
-      j = nameEnd;
-      while (j < html.length && /\s/.test(html[j])) j += 1;
-      if (html[j] === '=') {
-        j += 1;
-        while (j < html.length && /\s/.test(html[j])) j += 1;
-        if (html[j] === '"' || html[j] === "'") {
-          const quote = html[j];
-          j += 1;
-          const close = html.indexOf(quote, j);
-          j = close === -1 ? html.length : close + 1;
-        } else {
-          while (j < html.length && !/[\s>]/.test(html[j])) j += 1;
-        }
-      }
-    }
+    const tag = parseHtmlStartTag(html, lt);
     emitText(textStart, lt);
-    if (!tagClosed) {
+    if (!tag) {
       i = html.length;
       textStart = html.length;
       break;
     }
+    const { name, attrs, selfClosing, end: tagEnd } = tag;
     const tagLine = lineAt(lt);
+    if (
+      TABLE_STRUCTURAL_START_TAGS.has(name) &&
+      !state.stack.some((entry) => entry.name === 'table')
+    ) {
+      i = tagEnd;
+      textStart = tagEnd;
+      continue;
+    }
+    applyImpliedStartCloses(state, name);
     if (name === 'details') {
       // A single-line `<details>...</details>` is a true inline fold (its body
       // stays hidden); text on the opening line of a multi-line fold is the
       // only label GitHub gives before the synthesized summary, so keep it
-      // visible rather than dropping a blocker it carries.
-      const lineEnd = html.indexOf('\n', j);
-      const restOfLine = html.slice(j, lineEnd === -1 ? html.length : lineEnd);
+      // visible rather than dropping a blocker it carries — only when the open
+      // tag starts its line (an inline `<details>` mid-line is a true fold).
+      const lineEnd = html.indexOf('\n', tagEnd);
+      const restOfLine = html.slice(
+        tagEnd,
+        lineEnd === -1 ? html.length : lineEnd,
+      );
       const closesSameLine = /<\/details\s*>/i.test(restOfLine);
-      state.details.push({
+      const lineStartIdx = html.lastIndexOf('\n', lt - 1) + 1;
+      const atLineStart = !inline && /^\s*$/.test(html.slice(lineStartIdx, lt));
+      const frame = {
         open: attrs.has('open'),
         summarySeen: false,
         inSummary: false,
-        openLine: closesSameLine ? -1 : tagLine,
-      });
+        openLine: closesSameLine || !atLineStart ? -1 : tagLine,
+        entry: null,
+      };
+      const entry = { name: 'details', detailsFrame: frame };
+      frame.entry = entry;
+      state.details.push(frame);
+      state.stack.push(entry);
     } else if (name === 'summary') {
-      const frame = state.details[state.details.length - 1];
-      if (frame && !frame.inSummary && !frame.summarySeen) {
-        frame.inSummary = true;
+      const top = state.stack[state.stack.length - 1];
+      if (
+        top &&
+        top.name === 'details' &&
+        top.detailsFrame &&
+        !top.detailsFrame.inSummary &&
+        !top.detailsFrame.summarySeen
+      ) {
+        top.detailsFrame.inSummary = true;
+        state.stack.push({
+          name: 'summary',
+          detailsFrame: null,
+          summaryFrame: top.detailsFrame,
+        });
+      } else if (!selfClosing) {
+        state.stack.push({ name: 'summary', summaryFrame: null });
       }
+    } else if (!VOID_ELEMENTS.has(name) && !RAW_TEXT_ELEMENTS.has(name)) {
+      state.stack.push({ name });
     }
-    i = j;
-    textStart = j;
-    boundary(tagLine);
+    i = tagEnd;
+    textStart = tagEnd;
+    if (BLOCK_BOUNDARY_ELEMENTS.has(name)) boundary(tagLine);
     if (RAW_TEXT_ELEMENTS.has(name) && !selfClosing) {
-      const closeMatch = new RegExp(`</${name}\\s*>`, 'i').exec(html.slice(j));
-      const contentEnd = closeMatch ? j + closeMatch.index : html.length;
-      emitText(j, contentEnd, true);
-      i = closeMatch
-        ? j + closeMatch.index + closeMatch[0].length
-        : html.length;
+      const closeMatch = isRawTextClose(name, html, tagEnd);
+      const contentEnd = closeMatch ? closeMatch.index : html.length;
+      emitText(tagEnd, contentEnd, true);
+      i = closeMatch ? closeMatch.index + closeMatch.length : html.length;
       textStart = i;
     }
   }
@@ -321,14 +789,140 @@ function skipNextCodeSpan(text, from, limit) {
   return from;
 }
 
+function htmlBlockContentToSourceMapping(content, token, norm, lineStarts) {
+  const contentLines = content.split('\n');
+  const mapping = [];
+  let offset = 0;
+  for (let k = 0; k < contentLines.length; k += 1) {
+    const line = contentLines[k];
+    const origIdx = token.map[0] + k;
+    let sourceStart = norm.length;
+    let baseCol = 0;
+    if (lineStarts[origIdx] !== undefined) {
+      sourceStart = lineStarts[origIdx];
+      const origEnd =
+        lineStarts[origIdx + 1] !== undefined
+          ? lineStarts[origIdx + 1] - 1
+          : norm.length;
+      const origText = norm.slice(sourceStart, origEnd);
+      if (origText.endsWith(line)) {
+        baseCol = origText.length - line.length;
+      } else {
+        const idx = origText.indexOf(line);
+        baseCol = idx !== -1 ? idx : 0;
+      }
+    }
+    mapping.push({
+      contentStart: offset,
+      contentEnd: offset + line.length,
+      sourceStart,
+      baseCol,
+      len: line.length,
+    });
+    offset += line.length + 1;
+  }
+  return mapping;
+}
+
+function mapHtmlBlockSpan(start, end, mapping) {
+  const cuts = [];
+  if (mapping.length === 0) return cuts;
+  let lo = 0;
+  let hi = mapping.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (mapping[mid].contentEnd < start) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo; i < mapping.length; i += 1) {
+    const m = mapping[i];
+    if (m.contentStart >= end) break;
+    const s = Math.max(start, m.contentStart);
+    const e = Math.min(end, m.contentEnd);
+    if (e > s) {
+      cuts.push([
+        m.sourceStart + m.baseCol + (s - m.contentStart),
+        m.sourceStart + m.baseCol + (e - m.contentStart),
+      ]);
+    }
+  }
+  if (cuts.length === 0) {
+    const toSource = (pos) => {
+      for (const m of mapping) {
+        if (pos <= m.contentEnd) {
+          const col = Math.max(0, Math.min(pos - m.contentStart, m.len));
+          return m.sourceStart + m.baseCol + col;
+        }
+      }
+      return mapping.length > 0
+        ? mapping[mapping.length - 1].sourceStart +
+            mapping[mapping.length - 1].baseCol +
+            mapping[mapping.length - 1].len
+        : 0;
+    };
+    const s = toSource(start);
+    const e = toSource(end);
+    if (e > s) cuts.push([s, e]);
+  }
+  return cuts;
+}
+
+function htmlCommentSpans(content) {
+  const cuts = [];
+  let truncate = -1;
+  let i = 0;
+  while (i < content.length) {
+    const lt = content.indexOf('<', i);
+    if (lt === -1) break;
+    const after = content[lt + 1] ?? '';
+    if (content.startsWith('<!--', lt)) {
+      const end = htmlCommentEnd(content, lt);
+      if (end === -1) {
+        truncate = lt;
+        break;
+      }
+      cuts.push([lt, end]);
+      i = end;
+      continue;
+    }
+    if (after === '!' || after === '?') {
+      const close = content.indexOf('>', lt + 2);
+      i = close === -1 ? content.length : close + 1;
+      continue;
+    }
+    if (after === '/' && isAsciiAlpha(content[lt + 2] ?? '')) {
+      const close = content.indexOf('>', lt + 2);
+      i = close === -1 ? content.length : close + 1;
+      continue;
+    }
+    if (!isAsciiAlpha(after)) {
+      i = lt + 1;
+      continue;
+    }
+    const tag = parseHtmlStartTag(content, lt);
+    if (!tag) break;
+    i = tag.end;
+    if (RAW_TEXT_ELEMENTS.has(tag.name) && !tag.selfClosing) {
+      const closeMatch = new RegExp(`</${tag.name}(?=[\\s/>])[^>]*>`, 'i').exec(
+        content.slice(tag.end),
+      );
+      i = closeMatch
+        ? tag.end + closeMatch.index + closeMatch[0].length
+        : content.length;
+    }
+  }
+  return { cuts, truncate };
+}
+
 /**
- * Blanks HTML comments using the parser's own CommonMark classification instead
- * of a hand-rolled scanner: `markdown-it` already decides which `<!--` opens an
- * HTML block (type 2), which is a terminated inline comment, and which is mere
- * text inside a code span, a fence, or mid-sentence. A block-level unterminated
- * opener hides the rest of the document exactly as GitHub renders it, while a
- * mid-sentence opener is literal text and hides nothing. Newlines are preserved
- * so per-line maps never drift.
+ * Blanks HTML comments using the parser's own CommonMark classification for
+ * block/inline boundaries (`markdown-it` decides which `<!--` opens an HTML
+ * block or inline comment, and which is mere text inside a code span, a fence,
+ * or mid-sentence), then scans HTML-block content lexically so `<!--` inside a
+ * quoted attribute or raw-text element is not a comment and both `-->` and
+ * `--!>` close one. A block-level unterminated opener hides the rest of the
+ * document exactly as GitHub renders it, while a mid-sentence opener is literal
+ * text and hides nothing. Newlines are preserved so per-line maps never drift.
  */
 export function stripComments(src) {
   if (typeof src !== 'string' || src === '') return '';
@@ -337,31 +931,30 @@ export function stripComments(src) {
   for (let i = 0; i < norm.length; i++) {
     if (norm[i] === '\n') lineStarts.push(i + 1);
   }
-  const commentEnd = (text, from) => {
-    if (text.startsWith('<!-->', from)) return from + 5;
-    if (text.startsWith('<!--->', from)) return from + 6;
-    const close = text.indexOf('-->', from + 4);
-    return close === -1 ? -1 : close + 3;
-  };
-
   const cuts = [];
   let truncateFrom = -1;
   for (const t of md.parse(norm, {})) {
     if (t.type === 'html_block' && t.map) {
-      const base = lineStarts[t.map[0]] ?? 0;
-      let pos = 0;
-      for (;;) {
-        const open = t.content.indexOf('<!--', pos);
-        if (open === -1) break;
-        const end = commentEnd(t.content, open);
-        if (end === -1) {
-          truncateFrom = base + open;
-          break;
-        }
-        cuts.push([base + open, base + end]);
-        pos = end;
+      const { cuts: blockCuts, truncate } = htmlCommentSpans(t.content);
+      const mapping = htmlBlockContentToSourceMapping(
+        t.content,
+        t,
+        norm,
+        lineStarts,
+      );
+      for (const [start, end] of blockCuts) {
+        cuts.push(...mapHtmlBlockSpan(start, end, mapping));
       }
-      if (truncateFrom !== -1) break;
+      if (truncate !== -1) {
+        const first = mapping.find((m) => truncate <= m.contentEnd);
+        truncateFrom =
+          first !== undefined
+            ? first.sourceStart +
+              first.baseCol +
+              Math.max(0, Math.min(truncate - first.contentStart, first.len))
+            : (lineStarts[t.map[0]] ?? 0);
+        break;
+      }
     } else if (t.type === 'inline' && t.children && t.map) {
       const from = lineStarts[t.map[0]] ?? 0;
       const to = lineStarts[t.map[1]] ?? norm.length;
@@ -372,8 +965,23 @@ export function stripComments(src) {
           continue;
         }
         if (c.type !== 'html_inline' || !c.content.startsWith('<!--')) continue;
-        const at = norm.indexOf(c.content, cursor);
-        if (at === -1 || at >= to) continue;
+        let at = -1;
+        let searchFrom = cursor;
+        for (;;) {
+          const found = norm.indexOf(c.content, searchFrom);
+          if (found === -1 || found >= to) break;
+          let backslashes = 0;
+          for (let k = found - 1; k >= cursor && norm[k] === '\\'; k -= 1) {
+            backslashes += 1;
+          }
+          if (backslashes % 2 === 1) {
+            searchFrom = found + 1;
+            continue;
+          }
+          at = found;
+          break;
+        }
+        if (at === -1) continue;
         cuts.push([at, at + c.content.length]);
         cursor = at + c.content.length;
       }
@@ -453,6 +1061,7 @@ function projectInlineChildren(
           if (!hidden) out += seg;
           mark(l, hidden, seg);
         },
+        inline: true,
       });
       line += countNewlines(c.content);
       continue;
@@ -519,6 +1128,57 @@ function projectInlineChildren(
   return { text: out };
 }
 
+// Markdown block containers render as HTML elements with real start/end
+// tags. Push their element entries on the shared HTML stack so HTML implied
+// end-tag closures and scope boundaries apply exactly as in the rendered DOM:
+// a fold opened inside a blockquote/list item/cell/heading closes with it, and
+// a `</details>` inside a markdown table cell cannot close an outer fold.
+const CONTAINER_OPEN_TAGS = new Map([
+  ['blockquote_open', 'blockquote'],
+  ['list_item_open', 'li'],
+  ['bullet_list_open', 'ul'],
+  ['ordered_list_open', 'ol'],
+  ['table_open', 'table'],
+  ['thead_open', 'thead'],
+  ['tbody_open', 'tbody'],
+  ['tr_open', 'tr'],
+  ['th_open', 'th'],
+  ['td_open', 'td'],
+  ['paragraph_open', 'p'],
+]);
+const CONTAINER_CLOSE_TAGS = new Map([
+  ['blockquote_close', 'blockquote'],
+  ['list_item_close', 'li'],
+  ['bullet_list_close', 'ul'],
+  ['ordered_list_close', 'ol'],
+  ['table_close', 'table'],
+  ['thead_close', 'thead'],
+  ['tbody_close', 'tbody'],
+  ['tr_close', 'tr'],
+  ['th_close', 'th'],
+  ['td_close', 'td'],
+  ['paragraph_close', 'p'],
+]);
+
+function applyContainerToken(state, token) {
+  if (CONTAINER_OPEN_TAGS.has(token.type)) {
+    state.stack.push({ name: CONTAINER_OPEN_TAGS.get(token.type) });
+    return;
+  }
+  if (CONTAINER_CLOSE_TAGS.has(token.type)) {
+    closeHtmlTagInState(state, CONTAINER_CLOSE_TAGS.get(token.type));
+    return;
+  }
+  if (token.type === 'heading_open') {
+    const tag = HEADING_TAGS.has(token.tag) ? token.tag : 'h1';
+    state.stack.push({ name: tag });
+  } else if (token.type === 'heading_close') {
+    if (HEADING_TAGS.has(token.tag)) {
+      closeHtmlTagInState(state, token.tag);
+    }
+  }
+}
+
 /**
  * Visible prose/headings/tables rendered by CommonMark/GFM outside comments,
  * code blocks, inline code, links, and `<details>` folds (tracking both block
@@ -529,12 +1189,13 @@ export function renderedBlocks(
   { includeCodeInline = false, _fromHtmlTail = false } = {},
 ) {
   if (typeof src !== 'string' || src === '') {
-    return { headings: [], paragraphs: [], tables: [] };
+    return { headings: [], paragraphs: [], tables: [], blocks: [] };
   }
   const tokens = md.parse(_fromHtmlTail ? src : stripComments(src), {});
   const headings = [];
   const paragraphs = [];
   const tables = [];
+  const blocks = [];
   const state = createHtmlState();
   let inHeading = false;
   let inTable = false;
@@ -543,6 +1204,7 @@ export function renderedBlocks(
   let table = null;
 
   for (const t of tokens) {
+    applyContainerToken(state, t);
     if (t.type === 'html_block') {
       const startLine = t.map ? t.map[0] : 0;
       const fragments = collectHtmlFragments(t.content, startLine, state);
@@ -555,6 +1217,7 @@ export function renderedBlocks(
           headings.push(...sub.headings);
           paragraphs.push(...sub.paragraphs);
           tables.push(...sub.tables);
+          blocks.push(...(sub.blocks ?? []));
         }
       }
       continue;
@@ -572,7 +1235,10 @@ export function renderedBlocks(
     else if (t.type === 'thead_close') tableHeader = false;
     else if (t.type === 'tr_open' && inTable && !tableHeader) row = [];
     else if (t.type === 'tr_close' && row) {
-      if (row.some((cell) => cell !== '')) table.push(row);
+      if (row.some((cell) => cell !== '')) {
+        table.push(row);
+        blocks.push({ kind: 'row', cells: [...row] });
+      }
       row = null;
     } else if (t.type === 'inline') {
       const projected = projectInlineChildren(
@@ -586,12 +1252,18 @@ export function renderedBlocks(
         },
       );
       const text = projected.text;
-      if (inTable && row) row.push(text.trim());
-      else if (inHeading && text.trim() !== '') headings.push(text.trim());
-      else if (!inTable && text.trim() !== '') paragraphs.push(text);
+      const trimmed = text.trim();
+      if (inTable && row) row.push(trimmed);
+      else if (inHeading && trimmed !== '') {
+        headings.push(trimmed);
+        blocks.push({ kind: 'heading', text: trimmed });
+      } else if (!inTable && trimmed !== '') {
+        paragraphs.push(text);
+        blocks.push({ kind: 'paragraph', text });
+      }
     }
   }
-  return { headings, paragraphs, tables };
+  return { headings, paragraphs, tables, blocks };
 }
 
 /**
@@ -623,6 +1295,7 @@ export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
   const out = [];
   const state = createHtmlState();
   for (const t of tokens) {
+    applyContainerToken(state, t);
     if (t.type === 'html_block') {
       const startLine = t.map ? t.map[0] : 0;
       const fragments = collectHtmlFragments(t.content, startLine, state);
@@ -686,6 +1359,7 @@ export function lineMap(src) {
   };
 
   for (const t of tokens) {
+    applyContainerToken(state, t);
     if (t.type === 'blockquote_open') {
       quoteDepth++;
       continue;
@@ -914,7 +1588,7 @@ function rowBlocking(row) {
  */
 export function hasBlockingLabel(src) {
   if (typeof src !== 'string' || src.trim() === '') return false;
-  const { headings, paragraphs, tables } = renderedBlocks(src);
+  const { headings, tables, blocks } = renderedBlocks(src);
   if (headings.some((h) => lineHasBlockingLabel(h, { isHeading: true }))) {
     return true;
   }
@@ -931,9 +1605,18 @@ export function hasBlockingLabel(src) {
       !isDischarged(next)
     );
   };
-  for (let pi = 0; pi < paragraphs.length; pi += 1) {
-    const p = paragraphs[pi];
-    const lines = p.split('\n');
+  const orderedBlocks = Array.isArray(blocks) ? blocks : [];
+  for (let bi = 0; bi < orderedBlocks.length; bi += 1) {
+    const block = orderedBlocks[bi];
+    if (block.kind === 'heading') {
+      if (lineHasBlockingLabel(block.text, { isHeading: true })) return true;
+      continue;
+    }
+    if (block.kind === 'row') {
+      if (Array.isArray(block.cells) && rowBlocking(block.cells)) return true;
+      continue;
+    }
+    const lines = block.text.split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (lineHasBlockingLabel(line)) return true;
@@ -946,18 +1629,30 @@ export function hasBlockingLabel(src) {
       }
     }
     // A paragraph that is only a bare label (`**Critical:**`, `P1:`) labels
-    // the next visible paragraph even across a blank line, matching GitHub's
+    // the next visible block even across a blank line, matching GitHub's
     // rendered label-then-description layout.
     const contentLines = lines.filter(
       (l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '',
     );
-    if (contentLines.length === 1 && pi + 1 < paragraphs.length) {
-      if (standaloneLabel(contentLines[0])) {
-        const nextLines = paragraphs[pi + 1].split('\n');
-        const nextLine = nextLines.find(
-          (l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '',
-        );
-        if (nextLine !== undefined && describesDefect(nextLine)) return true;
+    if (contentLines.length === 1 && standaloneLabel(contentLines[0])) {
+      const nextBlock = orderedBlocks[bi + 1];
+      if (nextBlock) {
+        if (nextBlock.kind === 'paragraph') {
+          const nextLine = nextBlock.text
+            .split('\n')
+            .find((l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '');
+          if (nextLine !== undefined && describesDefect(nextLine)) return true;
+        } else if (nextBlock.kind === 'heading') {
+          if (describesDefect(nextBlock.text)) return true;
+        } else if (nextBlock.kind === 'row') {
+          if (
+            Array.isArray(nextBlock.cells) &&
+            (rowBlocking(nextBlock.cells) ||
+              nextBlock.cells.some((cell) => describesDefect(cell)))
+          ) {
+            return true;
+          }
+        }
       }
     }
   }

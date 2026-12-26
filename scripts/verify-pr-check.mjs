@@ -2584,14 +2584,15 @@ function checkReviewCoverage(
           // report citation — so a contradictory reason cannot ride on
           // `resolvedBy` or on `report.md` merely quoting the URL.
           const REASON_OPEN_ADMISSION_RE =
-            /(?:\b(?:not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|does\s+not\s+fix|doesn't\s+fix|did\s+not\s+fix|didn't\s+fix|failed\s+to\s+fix|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?)|only\s+touched\s+unrelated|reverted|rolled\s+back|reintroduced|regressed|is\s+back)\b|未(?:修复|解决)|没有(?:修复|解决)|仍(?:崩溃|失败|存在)|已(?:回滚|还原))/i;
+            /(?:\b(?:not\s+(?:yet|actually|quite|fully|completely)?\s*(?:fixed|resolved|addressed|covered)|not\s+been\s+(?:fixed|resolved|addressed|covered)|unfixed|unresolved|partial(?:ly)?\s+(?:fix|fixed|fixes|resolved|resolution|solve|solved)|still\s+(?!(?:works?|working|passes?|passing|green|valid|stable|correct|clean|good|fine|unchanged|supported|covered|consistent|available|holds?|succeeds?|meets?)\b)\w+|remains?\s+(?:broken|open|unfixed|unresolved|present|reproducible|failing|leaking)|(?:fix|patch|solution|resolution|change|work)\s+(?:is\s+|was\s+|still\s+)?incomplete|(?:was|is|has\s+been)\s+reverted|rolled\s+back|reintroduced|regressed|is\s+back|only\s+touched\s+unrelated|continues?\s+(?:to\s+)?(?:be\s+)?(?:leak|fail|crash|occur|reproduce|persist|break|remain|broken|leaking|failing))\b|(?:did|does|do)(?:n't|\s+not)\s+(?:actually\s+)?(?:fix|resolve|address|cover|prevent|stop|eliminate)\b|(?:fix|patch|change|resolution|solution)\s+(?:does\s+not|doesn't|did\s+not|didn't|will\s+not|won't)\s+(?:work|fix|resolve|address)\b|fail(?:s|ed)?\s+to\s+(?:fix|resolve|address|cover|prevent|stop|eliminate)\b|(?:fix|patch|change|commit|pr)\s+(?:was\s+|has\s+been\s+)?reverted\b|\breverted\s+(?:in|by|at)\b|\breverted\s+(?:the\s+)?(?:fix|race|defect|bug|change|patch)\b|(?:bug|race|issue|defect|leak|failure|error|crash|regression|problem)s?\s+(?:still\s+)?(?:reproduces?|persists?)\b(?!\s+(?:only\s+)?(?:on|in)\s+base\b)|(?<!\bnot\s)(?<!\bnever\s)(?<!\blonger\s)(?<!\bcannot\s)(?<!\bcan't\s)(?<!\bwon't\s)(?<!\bdon't\s)(?<!\bdoesn't\s)(?<!\bdidn't\s)\b(?:reproducible|remains?)\b(?!\s+(?:no\s+more|no\b|0\b|zero\b|valid\b|available\b|works?\b|as\s+designed\b|correct\b|stable\b|passes?\b|passing\b|green\b|clean\b|good\b|fine\b|unchanged\b|supported\b|covered\b|consistent\b|intact\b|(?:[\w-]*-)?compatible\b))|未(?:修复|解决)|未完全(?:修复|解决)|没有(?:完全)?(?:修复|解决)|部分(?:修复|解决)|仍(?:然)?(?:存在|崩溃|失败|未修复|未解决|泄漏|复现|在|可复现)|仍然有(?:问题|缺陷|bug)|依旧(?:存在|有问题|失败|未修复|泄漏|复现)|已(?:回滚|还原))/i;
           const RESOLVING_COMMIT_RE =
             /\b(?:fixed|resolved|addressed|closed|corrected|mitigated|repaired)\s+(?:(?:in|by|at|via|on|with|as\s+of)\s+)?(?:(?:commit|commits|revision|sha|rev)\s+)?([0-9a-f]{7,40})\b|(?:修复|解决)(?:于|在)?\s*(?:commit\s+)?([0-9a-f]{7,40})\b/gi;
           const COMMIT_NEGATION_BEFORE_RE =
             /(?:\b(?:not|never|unfixed|unresolved|unverified|wasn't|isn't|didn't|without|no\s+longer|fail(?:s|ed)?\s+to)\b|未(?:修复|解决|合入)|没有(?:修复|解决))/i;
           const COMMIT_UNRELATED_AFTER_RE =
-            /^\s*[,;:]?\s*(?:only\s+touched|did\s+not|didn't|does\s+not|doesn't|failed\s+to|leaves?|still|unrelated|未修复|未解决|仅修改了无关)/i;
+            /(?:\b(?:only\s+touched|leaves?(?!\s+(?:no|nothing)\b)|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?|reproducible|occurs?|present|happens?|there|exists?|remains?|unfixed|not\s+fixed|leaking|failing|broken|problem)|(?<!\blonger\s)remains?(?!\s+(?:no\s+more\b|no\b|0\b|zero\b|valid\b|available\b|works?\b|as\s+designed\b|correct\b|stable\b|passes?\b|passing\b|green\b|clean\b|good\b|fine\b|unchanged\b|supported\b|covered\b|consistent\b|intact\b|(?:[\w-]*-)?compatible\b))|not\s+(?:yet|actually|quite|fully|completely)?\s*(?:fixed|resolved|addressed|covered)|not\s+been\s+(?:fixed|resolved|addressed|covered)|partial(?:ly)?\s+(?:fix|fixed|fixes|resolved|resolution|solve|solved)|continues?\s+(?:to\s+)?(?:be\s+)?(?:leak|fail|crash|occur|reproduce|persist|break|remain|broken|leaking|failing))\b|(?:did|does|do)(?:n't|\s+not)\s+(?:actually\s+)?(?:fix|resolve|address|cover|prevent|stop|eliminate)\b|fail(?:s|ed)?\s+to\s+(?:fix|resolve|address|cover|prevent|stop|eliminate)\b|(?:fix|patch|change|resolution|solution)\s+(?:does\s+not|doesn't|did\s+not|didn't|will\s+not|won't)\s+(?:work|fix|resolve|address)\b|未修复|未解决|未完全(?:修复|解决)|仅修改了无关|仍(?:然)?(?:存在|崩溃|失败|未修复|未解决|泄漏|复现|在|可复现)|仍然有(?:问题|缺陷|bug)|依旧(?:存在|有问题|失败|未修复|泄漏|复现)|没有(?:完全)?(?:修复|解决)|部分(?:修复|解决))/i;
           const reasonOpenAdmission = REASON_OPEN_ADMISSION_RE.test(reasonText);
+          let clauseContradiction = false;
           if (!reasonOpenAdmission) {
             if (
               typeof entry.resolvedBy === 'string' &&
@@ -2618,14 +2619,19 @@ function checkReviewCoverage(
               if (
                 COMMIT_NEGATION_BEFORE_RE.test(
                   reasonText.slice(clauseStart, matchStart),
-                ) ||
-                COMMIT_UNRELATED_AFTER_RE.test(afterClause)
+                )
               ) {
+                continue;
+              }
+              if (COMMIT_UNRELATED_AFTER_RE.test(afterClause)) {
+                clauseContradiction = true;
                 continue;
               }
               citedOids.push(oid);
             }
           }
+          const reasonSelfContradictory =
+            reasonOpenAdmission || clauseContradiction;
           const hasHostCommitList =
             Array.isArray(prCommitOids) && prCommitOids.length > 0;
           const hasValidCommitOid =
@@ -2636,15 +2642,18 @@ function checkReviewCoverage(
                 )
               : !hasHostContext);
           const citedInReport = reportMentionsReviewUrl(reportText, item.url);
-          if (reasonOpenAdmission || (!hasValidCommitOid && !citedInReport)) {
+          if (
+            reasonSelfContradictory ||
+            (!hasValidCommitOid && !citedInReport)
+          ) {
             const prHint =
               citedOids.length > 0 && hasHostCommitList
                 ? ` (cited OID ${JSON.stringify(citedOids[0])} does not match any commit in host --context)`
                 : citedOids.length > 0 && hasHostContext
                   ? ' (host --context carries no PR commits list to verify the cited OID)'
                   : '';
-            const admissionHint = reasonOpenAdmission
-              ? ' (reason admits the defect is still open or reverted: neither a resolving-commit OID nor a report citation can substantiate a self-contradictory no-defect-claimed row)'
+            const admissionHint = reasonSelfContradictory
+              ? ' (reason admits the defect is still open or reverted, or contradicts its own resolution clause: neither a resolving-commit OID nor a report citation can substantiate a self-contradictory no-defect-claimed row)'
               : '';
             errors.push(
               `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url} as no-defect-claimed without a resolving-commit OID (resolvedBy or commit <7-40 hex> / 40-hex SHA) in reason or a published citation in report.md${prHint}${admissionHint}`,

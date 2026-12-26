@@ -44,6 +44,7 @@ import {
   TERMINAL_BRANCH_CASES,
   assertVerdictHeader,
   publishScript,
+  REVIEW_STUB_SHA,
   rawPreflightWorkflow,
   rawWorkflow,
   verdictMarker,
@@ -535,6 +536,7 @@ describe('verify-verdict real gh terminal gate', () => {
           SKIP_REASON: '',
           PREPARE_FAILURE_PHASE: '',
           VERIFY_HEAD_OID: 'a'.repeat(40),
+          VERIFY_REVIEW_SHA256: REVIEW_STUB_SHA,
           VERIFY_PR_REVIEW_STATE: join(sharedDir, 'review-state-stub.mjs'),
           VERIFY_PR_CHECK: join(
             process.cwd(),
@@ -594,6 +596,7 @@ describe('verify-verdict real gh terminal gate', () => {
         SKIP_REASON: '',
         PREPARE_FAILURE_PHASE: '',
         VERIFY_HEAD_OID: 'a'.repeat(40),
+        VERIFY_REVIEW_SHA256: REVIEW_STUB_SHA,
         VERIFY_PR_REVIEW_STATE: join(sharedDir, 'review-state-stub.mjs'),
         VERIFY_PR_CHECK: join(process.cwd(), 'scripts', 'verify-pr-check.mjs'),
         VERIFY_REPORT_SANITIZER: join(

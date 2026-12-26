@@ -9,6 +9,7 @@
 // both drive the real step script through here, so a new publisher input or a
 // new terminal branch cannot drift between two private copies.
 
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -274,6 +275,7 @@ export const publish = (dir, env) => {
       SKIP_REASON: '',
       PREPARE_FAILURE_PHASE: '',
       VERIFY_PR_REVIEW_STATE: join(dir, 'review-state-stub.mjs'),
+      VERIFY_REVIEW_SHA256: REVIEW_STUB_SHA,
       VERIFY_HEAD_OID: 'a'.repeat(40),
       VERIFY_PR_CHECK: join(process.cwd(), 'scripts', 'verify-pr-check.mjs'),
       VERIFY_REPORT_SANITIZER: join(
@@ -299,6 +301,23 @@ export const RUN_MARK = [
   '<!-- qwen-triage:verify -->',
   '<!-- qwen-triage:verify-run=41 -->',
 ];
+const REVIEW_STUB_SNAPSHOT =
+  JSON.stringify(
+    {
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    },
+    null,
+    2,
+  ) + '\n';
+export const REVIEW_STUB_SHA = createHash('sha256')
+  .update(REVIEW_STUB_SNAPSHOT, 'utf8')
+  .digest('hex');
+
 export const DEFAULT_REPORT =
   '## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n';
 

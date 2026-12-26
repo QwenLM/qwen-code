@@ -10792,6 +10792,155 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
     ).toBe(false);
   });
 
+  it('R19-5: HTML container boundaries, comments in attributes/raw-text, split inline tags, and cross-block labels keep visible blockers', () => {
+    // A <details> opened inside a markdown block container closes with that
+    // container (HTML tree construction), so following headings stay visible.
+    expect(
+      hasBlockingSeverityTag(
+        '> <details> s \n> hidden\n\n## Critical: state machine leaks fd',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '- <details> s\n- hidden\n\nP1: state machine leaks fd',
+      ),
+    ).toBe(true);
+    expect(hasBlockingSeverityTag('# <details> x\n\ntext\n\nP1: leak')).toBe(
+      true,
+    );
+    expect(
+      hasBlockingSeverityTag(
+        '| a |\n| --- |\n| <details> x |\n\nBlocker: leak',
+      ),
+    ).toBe(true);
+    // Raw HTML comments are lexical: `<!--` inside quotes or raw-text elements
+    // is not a comment, and `--!>` closes a comment.
+    expect(
+      hasBlockingSeverityTag(
+        '<div title="<!--">\nlogs\n</div>\n\nP1: state machine leaks fd',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<script>var s="<!--";</script>\n\nP1: leak visible',
+      ),
+    ).toBe(true);
+    expect(hasBlockingSeverityTag('<!-- hidden --!>\n\nP1: leak visible')).toBe(
+      true,
+    );
+    // Inline tags do not split a rendered label.
+    expect(hasBlockingSeverityTag('<div>P<span>1</span>: leak</div>')).toBe(
+      true,
+    );
+    expect(hasBlockingSeverityTag('<p><b>Crit</b>ical: leak</p>')).toBe(true);
+    expect(hasBlockingSeverityTag('<h3>P<span>1</span> title</h3>')).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<table><tr><td>P<span>1</span>: leak</td></tr></table>',
+      ),
+    ).toBe(true);
+    // Only a direct <summary> child is the fold label; a nested one stays hidden.
+    expect(
+      hasBlockingSeverityTag(
+        '<details>\n<div><summary>[P1] nested</summary></div>\nbody\n</details>',
+      ),
+    ).toBe(false);
+    expect(
+      hasBlockingSeverityTag(
+        '<details>\n<summary>[P1] direct</summary>\nbody\n</details>',
+      ),
+    ).toBe(true);
+    // A standalone label also introduces a following heading or table.
+    expect(
+      hasBlockingLabel(
+        '**Critical:**\n\n| Impact | Path |\n| --- | --- |\n| Data loss | writer.ts |',
+      ),
+    ).toBe(true);
+    expect(hasBlockingLabel('**P1:**\n\n## Writer never closes fd')).toBe(true);
+    // Comments inside blockquote/list html_blocks map back to source columns
+    // without hiding visible labels or exposing hidden comment text.
+    expect(hasBlockingLabel('> <div>[P1]<!-- x -->')).toBe(true);
+    expect(hasBlockingLabel('> <div>\n> [P1]\n> <!-- x -->\n> </div>')).toBe(
+      true,
+    );
+    expect(hasBlockingLabel('> > > > <!-- hidden [P1] -->')).toBe(false);
+    expect(hasBlockingLabel('- <div>[P1]<!-- x -->')).toBe(true);
+    // HTML implicit start-tag closure and scope: a new cell closes the previous
+    // cell's fold; an outer open fold survives a scoped </details> in a cell.
+    expect(
+      hasBlockingLabel(
+        '<table><tr><td><details> s hidden<td>P1: visible second cell</td></tr></table>',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<table><tr><td><details> s hidden<tr><td>P1: visible second row</td></tr></table>',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<details open> outer <table><tr><td></details><details> inner hidden</td></tr></table> P1: visible after table',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<details open> outer\n\n| h |\n| --- |\n| </details><details> inner hidden |\n\nP1: visible after table\n',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<p>before <details> s hidden</p>P1: hidden by browser details',
+      ),
+    ).toBe(false);
+    expect(
+      hasBlockingLabel(
+        '<table><details> s x<tr><td>P1: visible in browser</td></tr></table>',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<table><tbody><details> s hidden<tr><td>P1: visible in browser</td></tr></tbody></table>',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<ul><li><details> s hidden<li>P1: hidden by browser</ul>',
+      ),
+    ).toBe(false);
+    expect(
+      hasBlockingLabel(
+        '<h1><details> s hidden<h2>P1: hidden by browser</h2></details></h1>',
+      ),
+    ).toBe(false);
+    expect(
+      hasBlockingLabel(
+        '<dl><dt><details> s hidden<dd>P1: hidden by browser</dl>',
+      ),
+    ).toBe(false);
+    // End tags may carry (ignored) attributes; raw text ends at the end tag.
+    expect(
+      hasBlockingLabel('<div><textarea>x</textarea foo>P1: visible</div>'),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<script>var x=1;</script foo>\n\nP1: visible after script',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel(
+        '<script>var x="</script-x><details>";</script>\n\n[P1] visible',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingLabel('<style></style-x><details></style>\n\n[P1] visible'),
+    ).toBe(true);
+    // An escaped visible `<!--` is not a comment and does not swallow the real
+    // comment later in the line.
+    expect(
+      hasBlockingLabel('See \\<!-- [P1] hidden --> then <!-- [P1] hidden -->'),
+    ).toBe(true);
+  });
+
   it('R18-3: an inline label is discharged only by an anchored resolution assertion, not by a verb anywhere', () => {
     for (const body of [
       'The P1 is in the closed-socket path.',
@@ -10858,10 +11007,48 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
       'not fixed by commit 1234567',
       'Rolled back in commit 1234567',
       // R19-3: a resolution assertion contradicted in the same clause yields
-      // no resolving OID.
+      // no resolving OID; an open-defect admission yields none either.
       'fixed in commit 1234567; does not cover the bwrap lane',
       'fixed in commit 1234567 leaves the parser path broken',
       'fixed in commit 1234567; unrelated socket leak remains',
+      'not fixed by commit 1234567; still leaks fd',
+      'still reproducible on head',
+      'still present in flush',
+      'remains broken on head',
+      'did not resolve the race',
+      'The fix is incomplete',
+      'the race still occurs',
+      'the race reproduces on head',
+      'fixed in commit 1234567, though the race remains',
+      'fixed in commit 1234567, but leaves the parser path broken',
+      'fixed in commit 1234567, and the race remains',
+      'fixed in commit 1234567; continues to leak',
+      'fixed in commit 1234567; not yet fixed',
+      'fixed in commit 1234567; 仍然存在',
+      'fixed in commit 1234567; the bug has not been fixed',
+      'fixed in commit 1234567; continues to be broken',
+      'fixed in commit 1234567; 仍然有问题',
+      'fixed in commit 1234567; 依旧存在',
+      'fixed in commit 1234567; still can be reproduced',
+      'fixed in commit 1234567; still hangs',
+      'fixed in commit 1234567; still overflows',
+      'fixed in commit 1234567; still triggers the crash',
+      'fixed in commit 1234567; not fully resolved',
+      'fixed in commit 1234567; not completely fixed',
+      'fixed in commit 1234567; has not been fixed',
+      'fixed in commit 1234567; failed to resolve',
+      'fixed in commit 1234567; the fix does not work',
+      'fixed in commit 1234567; 没有完全修复',
+      'fixed in commit 1234567; 部分修复',
+      'fixed in commit 1234567; 仍在',
+      'fixed in commit 1234567; not actually fixed',
+      'fixed in commit 1234567; does not actually fix the race',
+      'fixed in commit 1234567; partial fix only',
+      'fixed in commit 1234567; not quite fixed',
+      'fixed in commit 1234567; 仍可复现',
+      'fixed in commit 1234567; 未完全修复',
+      '仍可复现',
+      '未完全修复',
     ]) {
       expect(
         runWith({ url, status: 'no-defect-claimed', reason }).errors.join('\n'),
@@ -10889,8 +11076,156 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
         resolvedBy: '1234567',
         reason: 'addressed on head',
       },
+      // Contradicted clauses only veto the cited OID; phrases that deny the
+      // defect instead of contradicting the fix stay accepted.
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; does not reproduce',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; did not regress',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; does not recur',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; does not leak anymore',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        resolvedBy: '1234567',
+        reason: 'fixed in commit 1234567; reverted debug logging',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason:
+          'fixed in commit 1234567; regression test reproduces the bug on base and passes on head',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; persists no more',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; remains 0 occurrences',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; still works',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason:
+          'fixed in commit 1234567; added test that reproduces the original bug',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason:
+          'fixed in commit 1234567; regression test that reproduces the race was added',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; persists cache entries as designed',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; behavior remains correct',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; state remains stable',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; test still passes',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; all checks still green',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; the race no longer persists',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; the issue no longer remains',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason:
+          'fixed in commit 1234567; incomplete evidence previously, now covered',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason:
+          'fixed in commit 1234567; regression test that reproduces the bug now passes',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: "fixed in commit 1234567; cannot reproduce; won't reproduce",
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; cannot reproduce; won’t reproduce',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; still working as intended',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason: 'fixed in commit 1234567; remains backward-compatible',
+      },
+      {
+        url,
+        status: 'no-defect-claimed',
+        reason:
+          'fixed in commit 1234567; issue reproduces only on base and passes on head',
+      },
     ]) {
       expect(runWith(entry).errors, JSON.stringify(entry)).toEqual([]);
+    }
+    for (const reason of [
+      'still reproducible on head',
+      'still can be reproduced',
+    ]) {
+      expect(
+        runWith({
+          url,
+          status: 'no-defect-claimed',
+          resolvedBy: '1234567',
+          reason,
+        }).errors.join('\n'),
+        reason,
+      ).toMatch(oidError);
     }
     // R19-2: a reason admitting the defect is still open vetoes the
     // report-citation arm too — a published URL cannot substantiate a
@@ -10906,6 +11241,24 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
         citedReport,
       ).errors.join('\n'),
     ).toMatch(oidError);
+    // A clause that contradicts the fix is also self-contradictory for the
+    // citation arm.
+    for (const reason of [
+      'still reproducible on head',
+      'fixed in commit 1234567, though the race remains',
+      'fixed in commit 1234567, but leaves the parser path broken',
+      'fixed in commit 1234567, and the race remains',
+      '仍可复现',
+      '未完全修复',
+    ]) {
+      expect(
+        runWith(
+          { url, status: 'no-defect-claimed', reason },
+          citedReport,
+        ).errors.join('\n'),
+        reason,
+      ).toMatch(oidError);
+    }
     // A genuine denial still discharges through the published citation.
     expect(
       runWith(

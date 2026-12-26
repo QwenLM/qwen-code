@@ -119,11 +119,17 @@
   匹配（如 `vmRootfs.mjs`、`packImage.mjs`、`mkrootfs.sh`、`mkinitramfs.sh`），
   绝不按 basename 子串匹配。任意前缀/后缀/扩展名形态的
   `Dockerfile`/`Containerfile`/`Makefile`（如
-  `scripts/verify-pr-vm-rootfs.Dockerfile`、`Makefile`）与镜像构建工作流
-  YAML（如 `.github/workflows/build-and-publish-image.yml`）均无视脚本扩展名
-  触发，
+  `scripts/verify-pr-vm-rootfs.Dockerfile`、`Makefile`）与镜像构建/发布工作流
+  YAML（如 `.github/workflows/build-and-publish-image.yml`、
+  `.github/workflows/publish-image.yml`）均无视脚本扩展名触发，
+  `docker/`/`sandbox/` 下无扩展名的构建脚本也触发，并识别复数与复合提取形态
+  （`images`、`zip`、`archive`、`decompress`、`create`、`genimage`、`mkdosfs`），
   且镜像构建动词与名词跨分段组合触发（如 `scripts/build_sandbox.js`、
-  `scripts/rootfs/build.go`、`scripts/bake-image.sh`）。publish 车道的元数据拉取
+  `scripts/rootfs/build.go`、`scripts/bake-image.sh`）。通用流水线动词
+  （`prepare`、`publish`、`release`）只在构建目录（含 `.github/workflows`；
+  如 `sandbox/image/prepare.sh`）跨分段生效，绝不在单个 camelCase 标识符内生效，
+  因此无关的 `imagePrepare.ts` 钩子不会触发；裸 `tar`/`tarball` 词元不再误报普通
+  工具。publish 车道的元数据拉取
   发生在发布时刻，而上下文盖的是本轮钉住的 head，因此查询同时请求 `headRefOid`，
   一旦不一致就写 `fidelityTriggerPaths: null` 并省略 `commits`。
 - **`scripts/verify-pr-fidelity-probe.mjs`**：
@@ -203,9 +209,11 @@
       `<table>`、`<h3>`）。注释掩码改由解析器自身的 CommonMark 分类给出而非
       手写扫描器：只有块首未闭合的 `<!--` 才隐藏其后内容，行中或反引号内的
       起始符都是字面文本；`<details>` 的闭合折叠体与 raw-text 元素（`script`、
-      `style` 等）保持不可见，折叠的 `<summary>`（以及多行折叠首行标签）与
-      `open` 折叠仍可见，引号属性值内的 `<details>` 只是文本而非标签，折叠深度由
-      HTML 感知扫描器按源码行归属。强调符串由单一线性字符类匹配而非嵌套量词（星号套
+      `style` 等）保持不可见，折叠的直接 `<summary>` 子级（以及多行折叠首行标签）
+      与 `open` 折叠仍可见，引号属性值内的 `<details>` 只是文本而非标签，HTML 注释
+      按词法解析（引号属性与 raw-text 元素内不产生注释，`--!>` 亦可结束注释），
+      容器结束标签会关闭其内打开的折叠，行内标签不拆词，折叠深度由 HTML 感知扫描器
+      按源码行归属。强调符串由单一线性字符类匹配而非嵌套量词（星号套
       星号会指数回溯，36 字符的 `## P1 ` 加 30 个星号即可挂死 publish 车道判定）。
       标签只有在完整且锚定行尾的零计数或已解决断言下才予豁免
       （`**Critical:** 0`、`**P0:** none`、`Blocker: 无`、`## Critical (0)`、

@@ -6909,7 +6909,31 @@ jobs:
             fi
             node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" ${check_extra_args[@]+"${check_extra_args[@]}"} --publish-lane "$dir" > "$check_log" 2> "$check_log.err" || check_status=$?
             case "${check_status}:$(tail -n 1 "$check_log")" in
-              "0:  ok: verdict=${word} ("*) printf 'ok' ;;
+              "0:  ok: verdict=${word} ("*)
+                # A merge-ready round is bound to the trusted preflight review
+                # snapshot: without a valid preflight review_sha256 the claim
+                # is refused, and when the live snapshot moved since preflight
+                # a fresh round is required even if the live check passes (a
+                # latest-100 window can push an old blocker out while new
+                # comments arrive).
+                if [ "$word" = 'merge-ready' ]; then
+                  if [[ ! "${VERIFY_REVIEW_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+                    echo "::warning::merge-ready cannot be trusted without the preflight review_sha256 snapshot binding." >&2
+                    printf 'refused'
+                    return 0
+                  fi
+                  live_review_sha="$(cat "$pub_ctx_dir/review-threads.sha256" 2>/dev/null | tr -d '[:space:]' || true)"
+                  if [[ ! "$live_review_sha" =~ ^[0-9a-f]{64}$ ]]; then
+                    printf 'refused'
+                    return 0
+                  fi
+                  if [ "$live_review_sha" != "$VERIFY_REVIEW_SHA256" ]; then
+                    printf 'review-state-advanced'
+                    return 0
+                  fi
+                fi
+                printf 'ok'
+                ;;
               '1:  failed: verdict='*)
                 node "$rev_helper" --classify-refusal "$dir" "$check_log" "$pub_ctx_dir" "${VERIFY_REVIEW_SHA256:-}" || printf 'error'
                 ;;
@@ -6993,7 +7017,7 @@ jobs:
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
-              printf '. The PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
+              printf '. The PR review state changed after this round started: a fresh round is required to verify the current review state'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
@@ -7014,7 +7038,7 @@ jobs:
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
-              printf '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮'
+              printf '。本轮开始后 PR 评审状态发生变化：本轮产物基于先前快照，需重新验证一轮'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
@@ -7470,8 +7494,8 @@ jobs:
                ! { [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "${A_FAIL:-0}" != '0' ]; }; then
               case "$ARTIFACT_CHECK" in
                 review-state-advanced)
-                  CHECK_NOTE='the PR review state moved after this round started (new blocking items, or a review/comment window that outgrew the snapshot): its artifacts are consistent, but a fresh round is required'
-                  CHECK_NOTE_ZH='本轮开始后 PR 评审状态发生变化（新增阻塞项，或评审/评论超出快照窗口）：本轮产物本身一致，但需重新验证一轮'
+                  CHECK_NOTE='the PR review state moved after this round started (new review items, a comment changing the snapshot, or a review/comment window that outgrew it): a fresh round is required'
+                  CHECK_NOTE_ZH='本轮开始后 PR 评审状态发生变化（新增评审项、评论致快照变化，或评审/评论超出快照窗口）：需重新验证一轮'
                   ;;
                 refused)
                   CHECK_NOTE='its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'

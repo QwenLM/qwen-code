@@ -16,6 +16,16 @@ import {
 import { isEntryPoint } from './entry-point.js';
 
 const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const TRUSTED_REVIEW_BOT_LOGINS = new Set(['qwen-code-review-bot']);
+
+function isMaintainerReview(entry) {
+  if (MAINTAINER_ASSOCIATIONS.has(entry.authorAssociation)) return true;
+  const login =
+    typeof entry.author?.login === 'string'
+      ? entry.author.login.trim().toLowerCase()
+      : '';
+  return TRUSTED_REVIEW_BOT_LOGINS.has(login);
+}
 
 // Single source of truth shared by verify-pr-prepare.mjs and the CI
 // publish-verify sparse checkout (`scripts/lib/` is materialized without
@@ -114,7 +124,7 @@ export function reviewState(pages) {
     reviewBodies: pulls[0].reviews.nodes
       .filter(
         (review) =>
-          MAINTAINER_ASSOCIATIONS.has(review.authorAssociation) &&
+          isMaintainerReview(review) &&
           typeof review.body === 'string' &&
           review.body.trim() !== '',
       )
@@ -128,11 +138,7 @@ export function reviewState(pages) {
       })),
     issueCommentCount: pulls[0].comments.totalCount ?? null,
     issueComments: pulls[0].comments.nodes
-      .filter(
-        (comment) =>
-          !comment.isMinimized &&
-          MAINTAINER_ASSOCIATIONS.has(comment.authorAssociation),
-      )
+      .filter((comment) => !comment.isMinimized && isMaintainerReview(comment))
       .map((comment) => ({
         ...who(comment),
         createdAt: comment.createdAt ?? null,
@@ -215,9 +221,11 @@ const FIDELITY_TRIGGER_TOKENS = new Set([
   'debugfs',
   'qcow',
   'qcow2',
-  'tar',
-  'tarball',
+  'untar',
   'unzip',
+  'genimage',
+  'mkdosfs',
+  'initcpio',
   'appimage',
 ]);
 const FIDELITY_IMAGE_VERBS = new Set([
@@ -227,6 +235,9 @@ const FIDELITY_IMAGE_VERBS = new Set([
   'repack',
   'unpack',
   'extract',
+  'compress',
+  'decompress',
+  'create',
   'expand',
   'resize',
   'grow',
@@ -243,9 +254,15 @@ const FIDELITY_IMAGE_VERBS = new Set([
 // Generic pipeline verbs only qualify across segments of a build directory
 // (`sandbox/image/prepare.sh`), never inside one camelCase identifier —
 // otherwise an unrelated `imagePrepare.ts` hook would be flagged.
-const FIDELITY_IMAGE_WEAK_VERBS = new Set(['prepare', 'publish', 'release']);
+const FIDELITY_IMAGE_WEAK_VERBS = new Set([
+  'prepare',
+  'publish',
+  'release',
+  'tar',
+]);
 const FIDELITY_IMAGE_NOUNS = new Set([
   'image',
+  'images',
   'rootfs',
   'vm',
   'sandbox',
@@ -254,7 +271,9 @@ const FIDELITY_IMAGE_NOUNS = new Set([
   'disk',
   'fs',
   'filesystem',
-  'tarball',
+  'zip',
+  'archive',
+  'archives',
   'appimage',
   'iso',
   'volume',
@@ -268,7 +287,7 @@ const FIDELITY_IMAGE_NOUNS = new Set([
   'squashfs',
 ]);
 const FIDELITY_TRIGGER_COMPOUND_RE =
-  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build|tools|derive)|(?:image|rootfs|disk)[-_](?:expand|resize|grow|shrink|tools|derive)/i;
+  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build|tools|derive)|(?:image|rootfs|disk)[-_](?:expand|resize|grow|shrink|tools|derive)|(?:extract(?:ion)?|prebake|gen|decompress|compress|create)[-_](?:images?|rootfs|disk)|tar[.-]gz/i;
 // Any Dockerfile, Containerfile, or Makefile (prefix, suffix, or extension
 // form, such as `scripts/verify-pr-vm-rootfs.Dockerfile` or `Makefile`) is an
 // image/build-derivation artifact regardless of extension.
@@ -278,7 +297,10 @@ const FIDELITY_TRIGGER_FILENAME_RE =
 function hasNoExtensionBuildScript(p) {
   const base = p.slice(p.lastIndexOf('/') + 1);
   return (
-    !base.includes('.') && /^(?:scripts|tools|\.github\/scripts)\//i.test(p)
+    !base.includes('.') &&
+    /^(?:scripts|tools|\.github\/scripts|\.github\/workflows|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
+      p,
+    )
   );
 }
 
@@ -296,34 +318,48 @@ function isFidelityTriggerPath(p) {
   ) {
     return false;
   }
+  const inBuildDir =
+    /^(?:scripts|tools|\.github\/scripts|\.github\/workflows|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
+      p,
+    );
   const segments = p.split('/');
-  const allTokens = [];
-  for (const segment of segments) {
+  const strongVerbSegments = [];
+  const weakVerbSegments = [];
+  const nounSegments = [];
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const segment = segments[idx];
     if (FIDELITY_TRIGGER_COMPOUND_RE.test(segment)) return true;
     const toks = segmentTokens(segment);
-    let segHasVerb = false;
-    let segHasNoun = false;
+    const base = segment.replace(/\.[^.]+$/, '');
+    const isCamel = /[a-z0-9][A-Z]|[A-Z]{2}[a-z]/.test(base);
+    let segStrong = false;
+    let segWeak = false;
+    let segNoun = false;
     for (const token of toks) {
       if (FIDELITY_TRIGGER_TOKENS.has(token)) return true;
-      if (FIDELITY_IMAGE_VERBS.has(token)) segHasVerb = true;
-      if (FIDELITY_IMAGE_NOUNS.has(token)) segHasNoun = true;
-      allTokens.push(token);
+      if (FIDELITY_IMAGE_VERBS.has(token)) segStrong = true;
+      if (FIDELITY_IMAGE_WEAK_VERBS.has(token)) segWeak = true;
+      if (FIDELITY_IMAGE_NOUNS.has(token)) segNoun = true;
     }
-    if (segHasVerb && segHasNoun) return true;
+    if (segStrong && segNoun) return true;
+    // Hyphen/underscore workflow and build names (`publish-image.yml`) carry
+    // an image implication; a camelCase identifier (`imagePrepare.ts`) does
+    // not, so weak verbs never pair inside one camelCase token.
+    if (inBuildDir && segWeak && segNoun && !isCamel) return true;
+    if (segStrong) strongVerbSegments.push(idx);
+    if (segWeak && !isCamel) weakVerbSegments.push(idx);
+    if (segNoun) nounSegments.push(idx);
   }
   // Cross-segment verb + noun within build directories (e.g.
   // `scripts/image-tools/expand.mjs`, `docker/build.sh`,
-  // `scripts/sandbox/build.go`, `sandbox/image/prepare.sh`).
-  if (
-    /^(?:scripts|tools|\.github\/scripts|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
-      p,
-    )
-  ) {
-    const hasVerb = allTokens.some(
-      (t) => FIDELITY_IMAGE_VERBS.has(t) || FIDELITY_IMAGE_WEAK_VERBS.has(t),
-    );
-    const hasNoun = allTokens.some((t) => FIDELITY_IMAGE_NOUNS.has(t));
-    if (hasVerb && hasNoun) return true;
+  // `scripts/sandbox/build.go`, `sandbox/image/prepare.sh`). A weak verb must
+  // sit in a different segment from the noun, so `scripts/imagePrepare.ts`
+  // does not trigger while `sandbox/image/prepare.sh` does.
+  if (inBuildDir) {
+    if (strongVerbSegments.length > 0 && nounSegments.length > 0) return true;
+    if (weakVerbSegments.some((v) => nounSegments.some((n) => n !== v))) {
+      return true;
+    }
   }
   return false;
 }

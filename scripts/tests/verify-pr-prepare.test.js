@@ -7040,6 +7040,75 @@ describe('PR #18609 Round-18 detector and diff-range regressions', () => {
     ).toEqual([]);
   });
 
+  it('R19-6: image workflow, plural/compound extraction, and extensionless docker/sandbox builders trigger, while unrelated tar/archive utilities stay untriggered', () => {
+    expect(
+      detectFidelityTriggerPaths([
+        '.github/workflows/publish-image.yml',
+        '.github/workflows/publish-docker-image.yml',
+        '.github/workflows/docker-publish.yml',
+        '.github/workflows/release-image.yml',
+        'scripts/extract-images.sh',
+        'scripts/bake-images.py',
+        'scripts/build-images.sh',
+        'scripts/extract_zip.sh',
+        'scripts/extract-archive.sh',
+        'scripts/decompress-image.sh',
+        'scripts/create-image.sh',
+        'scripts/genimage.sh',
+        'scripts/mkdosfs.sh',
+        'scripts/prebake-image.sh',
+        'scripts/prebake-image.py',
+        'scripts/mkinitcpio.sh',
+        'scripts/gen-image.sh',
+        'scripts/extraction-image.sh',
+        'scripts/tar.gz.sh',
+        'scripts/tar-image.sh',
+        'scripts/tar-archive.sh',
+        'sandbox/build-image',
+        'docker/build-image',
+      ]),
+    ).toEqual(
+      [
+        '.github/workflows/docker-publish.yml',
+        '.github/workflows/publish-docker-image.yml',
+        '.github/workflows/publish-image.yml',
+        '.github/workflows/release-image.yml',
+        'docker/build-image',
+        'sandbox/build-image',
+        'scripts/bake-images.py',
+        'scripts/build-images.sh',
+        'scripts/create-image.sh',
+        'scripts/decompress-image.sh',
+        'scripts/extract-archive.sh',
+        'scripts/extract-images.sh',
+        'scripts/extract_zip.sh',
+        'scripts/genimage.sh',
+        'scripts/mkdosfs.sh',
+        'scripts/prebake-image.py',
+        'scripts/prebake-image.sh',
+        'scripts/mkinitcpio.sh',
+        'scripts/gen-image.sh',
+        'scripts/extraction-image.sh',
+        'scripts/tar.gz.sh',
+        'scripts/tar-image.sh',
+        'scripts/tar-archive.sh',
+      ].sort(),
+    );
+    expect(
+      detectFidelityTriggerPaths([
+        'packages/core/src/utils/tar.ts',
+        'packages/core/src/utils/tarball.ts',
+        'scripts/check-release-tarball-exec-bits.mjs',
+        'packages/core/src/extension/zip-extraction.ts',
+        'packages/core/src/memory/extract.ts',
+        'packages/core/src/utils/session-archive.ts',
+        'packages/core/src/utils/tar-archive.ts',
+        'sandbox/imagePrepare.ts',
+        'scripts/imagePrepare.ts',
+      ]),
+    ).toEqual([]);
+  });
+
   it('R18-6: prepare falls back to the two-dot range when the shallow lane has no merge base', () => {
     const { dir, base, head } = makeRepo();
     // Reproduce the CI shallow shape: both tips are present but neither has
