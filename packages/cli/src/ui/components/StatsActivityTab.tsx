@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { posix, win32 } from 'node:path';
 import type React from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
@@ -15,8 +16,90 @@ import {
 import { fmtTokens, fmtDurationShort, TableRow } from './stats-helpers.js';
 import { HeatmapView } from './StatsHeatmapView.js';
 import type { StatsData } from '../utils/statsDataService.js';
+import {
+  clipToWidth,
+  getCachedStringWidth as widthOf,
+  sanitizeTerminalLine,
+} from '../utils/textUtils.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core';
 import { t } from '../../i18n/index.js';
+
+const PROJECT_LABEL_WIDTH = 18;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+// A shared prefix can hide the only difference between two project names.
+function shortenProjectPart(text: string, width: number): string {
+  if (widthOf(text) <= width) return text;
+
+  let tail = '';
+  for (const { segment } of Array.from(graphemes.segment(text)).reverse()) {
+    if (widthOf(segment + tail) > width / 2) break;
+    tail = segment + tail;
+  }
+  return clipToWidth(text, width - widthOf(tail) - 1) + '…' + tail;
+}
+
+function projectLabels(projects: StatsData['report']['projects']): string[] {
+  const entries = projects.map(({ path }, index) => {
+    const paths = posix.isAbsolute(path) ? posix : win32;
+    const name = sanitizeTerminalLine(paths.basename(path) || path) || '…';
+    const label = clipToWidth(name, PROJECT_LABEL_WIDTH);
+    const parts = path.split(paths === posix ? '/' : /[\\/]/).filter(Boolean);
+    const parents = parts
+      .slice(0, -1)
+      .map((part) => sanitizeTerminalLine(part) || '…');
+    return { path, index, name, label, sep: paths.sep, parents };
+  });
+  const labels = entries.map(({ label }) => label);
+  const used = new Set(
+    labels.filter(
+      (label) => labels.indexOf(label) === labels.lastIndexOf(label),
+    ),
+  );
+
+  // Compare raw paths so even names that sanitize to the same text have a stable order.
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const entry of entries) {
+    const { name, sep, parents } = entry;
+    let peers = entries.filter((p) => p !== entry && p.label === entry.label);
+    if (!peers.length) continue;
+
+    let label = shortenProjectPart(name, PROJECT_LABEL_WIDTH);
+    peers = peers.filter(
+      (p) => shortenProjectPart(p.name, PROJECT_LABEL_WIDTH) === label,
+    );
+    let depth = 0;
+    while (depth < parents.length && (peers.length || used.has(label))) {
+      depth++;
+      const ancestor = parents.at(-depth)!;
+      peers = peers.filter(
+        (p) => p.sep === sep && p.parents.at(-depth) === ancestor,
+      );
+      if (peers.length && depth < parents.length) continue;
+
+      let prefix = parents.slice(-depth).join(sep);
+      const budget = PROJECT_LABEL_WIDTH - 1;
+      const leaf = shortenProjectPart(
+        name,
+        Math.max(PROJECT_LABEL_WIDTH / 2, budget - widthOf(prefix)),
+      );
+      const width = budget - widthOf(leaf);
+      if (widthOf(prefix) > width) {
+        const gap = depth > 1 ? sep + '…' : '';
+        prefix = shortenProjectPart(ancestor, width - widthOf(gap)) + gap;
+      }
+      label = prefix + sep + leaf;
+    }
+
+    // Number only if every available suffix still collides.
+    for (let n = 2; used.has(label); n++) {
+      label = clipToWidth(name, PROJECT_LABEL_WIDTH - 2) + '#' + n;
+    }
+    used.add(label);
+    labels[entry.index] = label;
+  }
+  return labels;
+}
 
 export const ActivityTab: React.FC<{
   data: StatsData;
@@ -29,6 +112,8 @@ export const ActivityTab: React.FC<{
     Math.max(8, Math.floor((bodyWidth - 4) / 2)),
   );
   const col1Width = Math.floor(bodyWidth / 3);
+  const projects = data.report.projects.slice(0, 5);
+  const labels = projectLabels(projects);
 
   let totalTokens = 0;
   for (const m of Object.values(data.report.models)) {
@@ -220,7 +305,7 @@ export const ActivityTab: React.FC<{
       </Box>
 
       {/* Project Ranking */}
-      {data.report.projects.length > 0 && (
+      {projects.length > 0 && (
         <Box flexDirection="column" marginTop={1}>
           <Text bold color={theme.text.primary}>
             {t('Projects')}
@@ -237,15 +322,14 @@ export const ActivityTab: React.FC<{
               { text: t('Duration'), width: 10, color: theme.text.secondary },
             ]}
           />
-          {data.report.projects.slice(0, 5).map((proj) => {
-            const name = proj.path.split('/').pop() || proj.path;
+          {projects.map((proj, index) => {
             const tokens = proj.totalTokens;
             return (
               <TableRow
                 key={proj.path}
                 cells={[
                   {
-                    text: '  ' + name.slice(0, 18),
+                    text: '  ' + labels[index],
                     width: 22,
                     color: theme.text.primary,
                   },
