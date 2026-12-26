@@ -96,10 +96,57 @@ export function normalizeSource(source: string | string[]): string {
   return Array.isArray(source) ? source.join('') : source;
 }
 
-export function parseNotebook(content: string): NotebookContent {
+export type NotebookNumberSources = Map<object, Record<string, string>>;
+
+function needsNumberTracking(content: string): boolean {
+  // Skip escaped quotes and numbers in source text without parsing the
+  // entire notebook with a reviver.
+  const tokens = /\\.|"|[[:,]\s*(-?\d[\d.eE+-]*)/g;
+  let inString = false;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(content)) !== null) {
+    if (match[0] === '"') inString = !inString;
+    const source = match[1];
+    if (!inString && source && source !== String(Number(source))) return true;
+  }
+  return false;
+}
+
+export function parseNotebook(
+  content: string,
+  numberSources?: NotebookNumberSources,
+): NotebookContent {
   const jsonContent =
     content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
-  const parsed = JSON.parse(jsonContent) as unknown;
+  const parsed = JSON.parse(
+    jsonContent,
+    numberSources && needsNumberTracking(jsonContent)
+      ? function (
+          this: object,
+          key: string,
+          value: unknown,
+          context?: { source?: string },
+        ) {
+          const source = context?.source;
+          if (
+            typeof value === 'number' &&
+            source !== undefined &&
+            source !== String(value)
+          ) {
+            // Track the containing object so inserting or deleting cells cannot shift the mapping.
+            let fields = numberSources.get(this);
+            if (!fields) {
+              // Numeric array indices use dense storage. JSON keys such as
+              // "__proto__" must be ordinary own properties.
+              fields = Object.create(null) as Record<string, string>;
+              numberSources.set(this, fields);
+            }
+            fields[key] = source;
+          }
+          return value;
+        }
+      : undefined,
+  ) as unknown;
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Invalid notebook: expected a JSON object');
   }
@@ -132,11 +179,30 @@ export function inferNotebookJsonFormat(content: string): NotebookJsonFormat {
   };
 }
 
+/**
+ * @param numberSources To preserve numeric literals, pass the same map used by
+ * `parseNotebook` and edit the parsed objects in place. Deep copies lose the
+ * object identities used to look up the original literals. Numbers stored
+ * directly in arrays must keep their indices. Cell objects can move freely.
+ */
 export function serializeNotebook(
   notebook: NotebookContent,
   format: NotebookJsonFormat = { indent: 1, trailingNewline: true },
+  numberSources?: NotebookNumberSources,
 ): string {
-  const serialized = JSON.stringify(notebook, null, format.indent);
+  const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown };
+  const serialized = JSON.stringify(
+    notebook,
+    numberSources?.size
+      ? function (this: object, key: string, value: unknown) {
+          const source = numberSources.get(this)?.[key];
+          return source !== undefined && Object.is(value, Number(source))
+            ? rawJSON(source)
+            : value;
+        }
+      : undefined,
+    format.indent,
+  );
   return format.trailingNewline ? `${serialized}\n` : serialized;
 }
 

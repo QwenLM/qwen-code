@@ -457,6 +457,85 @@ describe('NotebookEditTool', () => {
     );
   });
 
+  it.each([CODE_A, cell('code', 'a', 'print("[1.0, -0, 1e400]")')])(
+    'skips number tracking for round-trippable numbers with source $source',
+    (input) => {
+      const raw = JSON.stringify(nb45([input], { samples: [0, -2, 0.125] }));
+      const parse = vi.spyOn(JSON, 'parse');
+      const stringify = vi.spyOn(JSON, 'stringify');
+
+      const { updatedContent } = applyNotebookEdit(raw, {
+        notebook_path: '/tmp/samples.ipynb',
+        cell_id: 'a',
+        new_source: 'x = 2',
+      });
+
+      expect(parse.mock.calls.every(([, fn]) => !fn)).toBe(true);
+      expect(stringify.mock.calls.every(([, fn]) => !fn)).toBe(true);
+      const updated = JSON.parse(updatedContent);
+      expect(updated.cells[0].source).toEqual(
+        Array.isArray(input.source) ? ['x = 2'] : 'x = 2',
+      );
+      expect(updated.metadata.samples).toEqual([0, -2, 0.125]);
+    },
+  );
+
+  it.each([
+    ['insert', ['# Notes', '# Updated']],
+    ['replace', ['# Updated']],
+    ['delete', []],
+  ] as const)(
+    'preserves exact numeric literals in an untouched cell on %s',
+    (edit_mode, headings) => {
+      const raw = `{
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{
+          "id": "notes", "cell_type": "markdown", "source": "# Notes", "metadata": {}
+        }, {
+          "id": "results", "cell_type": "code", "source": "display(samples)",
+          "metadata": {"run_id": 9007199254740993}, "execution_count": 1,
+          "outputs": [{
+            "output_type": "display_data", "metadata": {},
+            "data": {"application/json": [ -0, 0.1234567890123456789 ]}
+          }]
+        }]
+      }`;
+
+      const { updatedContent } = applyNotebookEdit(raw, {
+        notebook_path: '/tmp/measurements.ipynb',
+        edit_mode,
+        cell_id: 'notes',
+        ...(edit_mode === 'delete'
+          ? {}
+          : { cell_type: 'markdown', new_source: '# Updated' }),
+      });
+
+      const cells: Array<{ source: string }> = JSON.parse(updatedContent).cells;
+      expect(cells.map((cell) => cell.source)).toEqual([
+        ...headings,
+        'display(samples)',
+      ]);
+      expect(updatedContent).toMatch(/"run_id":\s*9007199254740993\s*}/);
+      expect(updatedContent).toMatch(
+        /"application\/json":\s*\[\s*-0,\s*0\.1234567890123456789\s*\]/,
+      );
+    },
+  );
+
+  it('does not restore the original execution count after replacing code', () => {
+    const raw = `{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [{
+      "id": "calc", "cell_type": "code", "source": "x = 1", "metadata": {},
+      "execution_count": 1.0, "outputs": []
+    }]}`;
+    const { updatedContent } = applyNotebookEdit(raw, {
+      notebook_path: '/tmp/calc.ipynb',
+      cell_id: 'calc',
+      new_source: 'x = 2',
+    });
+    expect(updatedContent).toMatch(/"execution_count":\s*null/);
+    expect(updatedContent).not.toContain('1.0');
+  });
+
   it('preserves notebook JSON indentation and trailing newline style on edit', () => {
     const raw = JSON.stringify(
       nb45([cell('markdown', 'intro', '# Intro')]),
