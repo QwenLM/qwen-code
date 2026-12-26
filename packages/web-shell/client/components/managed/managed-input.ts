@@ -303,8 +303,18 @@ export function restoreManagedAttachments(
           block.type === 'input_file',
       )
     : [];
-  const directFiles =
-    directFileCount === undefined
+  const hasFileTag =
+    directFileCount === undefined &&
+    Boolean(
+      editor &&
+        [
+          ...(editor.getTags?.() ?? []),
+          ...(editor.getInlineTags?.() ?? []),
+        ].some((tag) => tag.kind === 'file'),
+    );
+  const directFiles = hasFileTag
+    ? []
+    : directFileCount === undefined
       ? fileBlocks
       : fileBlocks.slice(0, Math.max(0, directFileCount));
   const files = directFiles.map((block) => ({

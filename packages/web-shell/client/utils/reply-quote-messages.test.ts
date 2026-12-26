@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { resolve } from 'node:path';
 import { normalizePath } from 'vite';
 import { describe, expect, it } from 'vitest';
@@ -12,14 +11,12 @@ import { TRANSCRIPT_STUBS } from '../../vite.lib.config';
 import { getTranslator } from '../i18n';
 import * as realMessages from './reply-quote-messages';
 import * as stubMessages from './reply-quote-messages.transcript-stub';
-
 const MODULE_PATH = normalizePath(
   resolve(import.meta.dirname, './reply-quote-messages.ts'),
 );
 const STUB_PATH = normalizePath(
   resolve(import.meta.dirname, './reply-quote-messages.transcript-stub.ts'),
 );
-
 describe('reply-quote i18n catalog parity & transcript stub', () => {
   it('defines the exact same keys across all six locale packs', () => {
     const enKeys = Object.keys(realMessages.REPLY_QUOTE_MESSAGES_EN).sort();
@@ -43,7 +40,6 @@ describe('reply-quote i18n catalog parity & transcript stub', () => {
       );
     }
   });
-
   it('keeps one empty transcript stub per export and wires TRANSCRIPT_STUBS', () => {
     expect(Object.keys(stubMessages).sort()).toEqual(
       Object.keys(realMessages).sort(),
@@ -53,7 +49,6 @@ describe('reply-quote i18n catalog parity & transcript stub', () => {
     }
     expect(TRANSCRIPT_STUBS.get(MODULE_PATH)).toBe(STUB_PATH);
   });
-
   it('resolves interactive strings through getTranslator for en, zh-CN, and ja', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');

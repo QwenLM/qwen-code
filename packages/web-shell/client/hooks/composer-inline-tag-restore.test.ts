@@ -4,7 +4,6 @@ import {
   planInlineTagPlacementRestore,
   planInlineTagRestore,
 } from './composer-inline-tag-restore';
-
 const tag: WebShellComposerTag = {
   id: 'file:@a.ts',
   kind: 'file',
@@ -12,7 +11,6 @@ const tag: WebShellComposerTag = {
   serialized: '@a.ts',
 };
 const serialize = (value: WebShellComposerTag) => value.serialized ?? '';
-
 it('restores explicit inline tag placements at the validated range only', () => {
   const text = 'literal @a.ts and @a.ts';
   const second = text.lastIndexOf('@a.ts');
@@ -32,7 +30,6 @@ it('restores explicit inline tag placements at the validated range only', () => 
     planInlineTagPlacementRestore(text, [placement], [placement], serialize),
   ).toEqual([]);
 });
-
 it('does not guess between duplicate legacy inline tag candidates', () => {
   const ambiguous = 'literal @a.ts and @a.ts';
   expect(planInlineTagRestore(ambiguous, [], [tag], serialize)).toEqual([]);
@@ -40,4 +37,10 @@ it('does not guess between duplicate legacy inline tag candidates', () => {
   expect(planInlineTagRestore(unique, [], [tag], serialize)).toEqual([
     { from: 8, to: 13, tag },
   ]);
+});
+it('rejects legacy inline tags embedded in a longer token', () => {
+  const longer = { ...tag, id: 'f', serialized: '@src/app.ts' };
+  expect(
+    planInlineTagRestore('@src/app.tsx explain', [], [longer], serialize),
+  ).toEqual([]);
 });

@@ -57,6 +57,12 @@ export function planInlineTagRestore(
     const second = text.indexOf(serialized, from + serialized.length);
     if (second >= 0) continue;
     const to = from + serialized.length;
+    const boundary = /[A-Za-z0-9_.\-/@#]/u;
+    if (
+      (from > 0 && boundary.test(text[from - 1]!)) ||
+      (to < text.length && boundary.test(text[to]!))
+    )
+      continue;
     const key = placementKey(from, to, tag);
     if (existing.has(key)) continue;
     existing.add(key);

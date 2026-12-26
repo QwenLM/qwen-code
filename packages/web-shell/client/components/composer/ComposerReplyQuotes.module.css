@@ -14,7 +14,7 @@
   max-width: min(260px, 100%);
   height: 24px;
   border-radius: 6px;
-  border: 1px solid var(--chat-editor-border, rgba(128, 128, 128, 0.25));
+  border: 1px solid var(--chat-editor-border-color, rgba(128, 128, 128, 0.25));
   background: var(--muted, rgba(128, 128, 128, 0.1));
   color: var(--chat-editor-text-primary, inherit);
   font-size: var(
@@ -79,7 +79,7 @@
   padding: 0;
   border: 0;
   border-inline-start: 1px solid
-    var(--chat-editor-border, rgba(128, 128, 128, 0.18));
+    var(--chat-editor-border-color, rgba(128, 128, 128, 0.18));
   background: transparent;
   color: var(--chat-editor-text-dimmed, inherit);
   cursor: pointer;

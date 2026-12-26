@@ -166,6 +166,18 @@ describe('Managed composer input snapshots', () => {
       { name: 'a.ts', media_type: 'text/plain', text: 'a' },
     ]);
   });
+  it('skips legacy tag-derived files while file tags exist', () => {
+    const editor = createEditor({
+      getTags: vi.fn(() => [{ id: 'f', kind: 'file' as const }]),
+      getInlineTags: vi.fn(() => []),
+      getFiles: vi.fn(() => []),
+      getImages: vi.fn(() => []),
+    });
+    restoreManagedAttachments(editor, [
+      { type: 'input_file', name: 'a', mime_type: 'text/plain', text: 'a' },
+    ]);
+    expect(editor.restoreFiles).not.toHaveBeenCalled();
+  });
   it('restores missing quote chips without replacing an intact managed draft', () => {
     const quote = replyQuote(
       'assistant-managed-failure',

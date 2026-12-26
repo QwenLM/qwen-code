@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -409,7 +408,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(metadata?.isCurrentDraft?.()).toBe(true);
   });
 });
-
 describe('reply quote editor interoperability', () => {
   afterEach(() => {
     cleanupReact();
@@ -430,6 +428,7 @@ describe('reply quote editor interoperability', () => {
     expect(css).toMatch(
       /\.replyQuoteChip:focus-visible\s*\{[^}]*outline: 2px solid/,
     );
+    expect(css).not.toMatch(/--chat-editor-border\b(?!-color)/);
   });
   const openPromptLink = (
     h: Awaited<ReturnType<typeof mountReplyQuoteHarness>>,
