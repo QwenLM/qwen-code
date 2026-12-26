@@ -5,10 +5,8 @@
  */
 
 import { isRecord, providerHasModel } from './legacy-settings-keys.js';
-import {
-  extractConfiguredModelName,
-  stripJsonc,
-} from './legacy-settings-migration.js';
+import { extractConfiguredModelName } from './legacy-providers.js';
+import { stripJsonc } from './legacy-settings-migration.js';
 
 /**
  * Whether this process runs headless, decided like the kernel's

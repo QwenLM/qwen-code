@@ -2418,9 +2418,13 @@ export function createDaemonSessionActions({
         }
       });
       if (options?.signal?.aborted) {
-        throw (
-          options.signal.reason ?? new DOMException('Aborted', 'AbortError')
-        );
+        const err: unknown =
+          options.signal.reason ?? new DOMException('Aborted', 'AbortError');
+        if (typeof err === 'object' && err !== null) {
+          (err as { admittedPromptId?: string }).admittedPromptId =
+            accepted.promptId;
+        }
+        throw err;
       }
       return { promptId: accepted.promptId };
     },

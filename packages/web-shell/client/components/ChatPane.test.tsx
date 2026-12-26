@@ -6190,6 +6190,8 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
           sessionId: 'pane-sess-1',
           workspaceCwd: '/work/second',
+          failureFallback: 'Could not start /autofix-pr',
+          surfaceFailure: true,
         });
         expect(startInNewSession).not.toHaveBeenCalled();
 

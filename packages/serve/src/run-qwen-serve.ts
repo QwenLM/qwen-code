@@ -138,6 +138,7 @@ import {
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
 import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import { snapshotGeneratedUiModelEnv } from './support/config/generated-ui-settings.js';
 import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
 import {
   createRuntimeEnvironmentExclusions,
@@ -6359,7 +6360,7 @@ async function runQwenServeImpl(
     const persistSettingsFn = (
       workspace: string,
       requestedWrites: WorkspaceSettingsWrites,
-      assertGenerationOpen?: () => void,
+      assertGenerationOpen?: (scope?: SettingScope) => void,
       snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
     ): Promise<void> =>
       withSettingsLock(workspace, async () => {
@@ -9128,6 +9129,7 @@ async function runQwenServeImpl(
       primaryRuntimeEnv,
       daemonEnv: daemonRuntimeBaseEnv,
       modelSelectionBaseEnv: getEnvironmentBeforeLoad() ?? daemonRuntimeBaseEnv,
+      generatedUiModelEnv: snapshotGeneratedUiModelEnv(process.env),
       runtimePlatform: deps.runtimePlatform,
       daemonLog,
       getChannelWorkerSnapshot,

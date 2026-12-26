@@ -19,11 +19,12 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
-  CLI,
+  EXECUTABLE,
   FAKE_MODEL,
   fakeProviderSettings,
   killGroup,
   newSandbox,
+  qwen,
   runQwen,
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
@@ -110,7 +111,8 @@ function touch(sandbox: Sandbox, name: string) {
 }
 
 async function startServe(sandbox: Sandbox, args: string[]) {
-  const child = spawn(process.execPath, [CLI, 'serve', '--port=0', ...args], {
+  const cli = qwen('serve', '--port=0', ...args);
+  const child = spawn(cli.command, cli.args, {
     cwd: sandbox.project,
     env: sandbox.env,
     detached: true,
@@ -157,9 +159,12 @@ describe('qwen serve', () => {
       expect(created.status).toBe(200);
       expect(await created.json()).toMatchObject({ sessionId: ID });
 
-      const home = await fetch(url, { headers: { accept: 'text/html' } });
-      expect(home.status).toBe(200);
-      expect(await home.text()).toContain('<html');
+      // The executable does not embed Web Shell yet.
+      if (!EXECUTABLE) {
+        const home = await fetch(url, { headers: { accept: 'text/html' } });
+        expect(home.status).toBe(200);
+        expect(await home.text()).toContain('<html');
+      }
 
       const abort = new AbortController();
       const events = await fetch(`${url}/session/${ID}/events`, {
@@ -390,7 +395,14 @@ describe('qwen serve', () => {
     expect(root.stdout).toMatch(/^\s+daemon\s+Inspect and control/m);
   });
 
-  it('prints the version of this package', async () => {
+  it.runIf(EXECUTABLE)('prints the version of the executable', async () => {
+    const serve = await runQwen({ args: ['serve', '--version'] });
+    const kernel = await runQwen({ args: ['--version'] });
+    expect(serve.stdout.trim()).toMatch(/^\d/);
+    expect(serve.stdout).toBe(kernel.stdout);
+  });
+
+  it.skipIf(EXECUTABLE)('prints the version of this package', async () => {
     const r = await runQwen({ args: ['serve', '--version'] });
     const { version } = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
@@ -627,8 +639,9 @@ it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
   await expectAllGone(tree);
 });
 
-// V8 writes one coverage file per process, naming every script it loaded.
-it.each([
+// V8 writes one coverage file per process, naming every script it loaded. An
+// executable runs on Bun, which writes none.
+it.skipIf(EXECUTABLE).each([
   ['qwen -p', ['-p', 'hi']],
   ['qwen --acp', ['--acp']],
   ['qwen --version', ['--version']],
