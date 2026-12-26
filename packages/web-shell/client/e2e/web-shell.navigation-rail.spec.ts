@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -8,6 +9,82 @@ import { submitLocalCommand } from './visuals/harness';
 
 const homeColumn = '[data-web-shell-home-column]';
 const railSelector = '[data-web-shell-navigation-rail]';
+
+test('the Chinese New session row keeps its geometry through collapse @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/?language=zh-CN');
+  const row = page
+    .locator(homeColumn)
+    .getByRole('button', { name: '新建会话', exact: true });
+  await expect(row).toBeVisible();
+  const toggle = page
+    .locator(railSelector)
+    .locator('[data-web-shell-sidebar-collapse]');
+  await expect(toggle).toBeVisible();
+  const initial = await toggle.boundingBox();
+  const frames = await row.evaluate(async (button) => {
+    const sidebar = button.closest('aside')!;
+    const size = () => {
+      const { width, height } = button.getBoundingClientRect();
+      return [width, height];
+    };
+    const before = size();
+    sidebar
+      .querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')!
+      .click();
+    await Promise.resolve();
+    const transitions = sidebar
+      .getAnimations({ subtree: true })
+      .filter((a) => a instanceof CSSTransition);
+    for (const animation of transitions) {
+      animation.pause();
+      animation.currentTime = 60;
+    }
+    const during = size();
+    const sidebarWidth = sidebar.offsetWidth;
+    for (const animation of transitions) animation.finish();
+    return { before, during, sidebarWidth };
+  });
+  expect(frames.sidebarWidth).toBeGreaterThan(56);
+  expect(frames.sidebarWidth).toBeLessThan(356);
+  expect(frames.during).toEqual(frames.before);
+  await expect(row).toBeHidden();
+  expect(await toggle.boundingBox()).toEqual(initial);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await toggle.click();
+  await expect(row).toBeVisible();
+  expect(await toggle.boundingBox()).toEqual(initial);
+  expect(
+    await toggle.evaluate(
+      (button) => button.closest('aside')!.getAnimations().length,
+    ),
+  ).toBe(0);
+});
+
+test('a short rail exposes the remaining pages and Settings through More', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 320 });
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.goto('/?language=en-US');
+  const overflow = page.locator('[data-web-shell-rail-overflow-pill]');
+  await expect(overflow).toBeInViewport();
+  await overflow.press('Enter');
+  const items = page.locator('[data-web-shell-rail-overflow-nav] button');
+  await expect(items.first()).toBeVisible();
+  await expect(overflow).toHaveText(`+${await items.count()}`);
+  await expect(page.locator('[data-web-shell-rail-settings]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-web-shell-sidebar-more]')).toBeHidden();
+  await expect(overflow).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(overflow).toHaveCount(0);
+});
 
 test('click opens Home and functional pages while collapse retains the draft @smoke', async ({
   page,
@@ -107,7 +184,7 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await home.click();
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
-  await rail.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',
@@ -131,6 +208,58 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   expect(
     daemon.requests.filter((r) => r.method === 'POST' && r.path === '/session'),
   ).toHaveLength(0);
+});
+
+test('Channels header controls fit inside the desktop sidebar and phone drawer', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/channels?language=en-US');
+    await expect(page.getByTestId('inline-panel')).toBeVisible();
+    if (width === 390) await page.keyboard.press('ControlOrMeta+b');
+    const column = page.locator('[data-web-shell-sidebar-section="channels"]');
+    await expect(
+      column.getByRole('button', { name: 'Search sessions' }),
+    ).toBeInViewport({ ratio: 1 });
+    if (width === 390) {
+      await expect(
+        column.getByRole('button', { name: 'Main navigation' }),
+      ).toBeInViewport({ ratio: 1 });
+    }
+  }
+});
+
+test('the collapsed Home preview scrolls through long session lists', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 360 });
+  const scenario = createWebShellDaemonScenario();
+  for (let i = 0; i < 12; i++) {
+    scenario.sessions.push({
+      ...scenario.sessions[0]!,
+      sessionId: `preview-${i}`,
+      displayName: `Preview ${i}`,
+    });
+  }
+  await installMockDaemon(page, scenario, { baseURL });
+  await page.goto('/?language=en-US');
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  await page.locator('[data-web-shell-home-trigger]').hover();
+  const body = page.locator(
+    '[data-web-shell-home-popover] [data-web-shell-sidebar-body]',
+  );
+  await expect
+    .poll(() =>
+      body.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+        return element.scrollTop;
+      }),
+    )
+    .toBeGreaterThan(0);
 });
 
 test('Home hover supports search and dismissal without persisting expansion', async ({
@@ -228,10 +357,22 @@ test('narrow embedded container uses a contained drawer on a wide viewport', asy
   await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
   await page.goto('/e2e/navigation-rail-harness.html?narrow');
   await expect(page.locator(homeColumn)).toBeHidden();
+  await expect(page.locator('aside[data-compact]')).toHaveCSS(
+    'display',
+    'none',
+  );
   await page.getByRole('button', { name: 'Toggle menu' }).click();
   const drawer = page.getByRole('dialog', { name: 'Workspace sidebar' });
   await expect(drawer).toBeVisible();
   await expect(page.locator(homeColumn)).toBeVisible();
+  await expect(page.locator('aside[data-compact]')).toHaveCSS(
+    'display',
+    'grid',
+  );
+  const rail = await page.locator(railSelector).boundingBox();
+  const column = await page.locator(homeColumn).boundingBox();
+  expect(column!.x).toBeCloseTo(rail!.x + rail!.width);
+  expect(column!.y).toBeCloseTo(rail!.y);
   const brand = page
     .locator(homeColumn)
     .getByText('Qwen Code', { exact: true });
@@ -354,7 +495,7 @@ test('hosts with another item show the navigation rail', async ({
   await expect(page.locator(homeColumn)).toHaveCSS('width', '300px');
   await expect(
     page
-      .locator('[data-web-shell-rail-footer]')
+      .locator('[data-web-shell-rail-top-slot]')
       .getByRole('button', { name: 'Collapse', exact: true }),
   ).toHaveCount(1);
   await expect(
@@ -424,7 +565,7 @@ test('split view keeps the home column and a working collapse control', async ({
   await page.goto('/?language=en-US');
   const rail = page.locator(railSelector);
   await expect(page.locator(homeColumn)).toBeVisible();
-  await rail.getByRole('button', { name: 'More', exact: true }).click();
+  await page.locator('[data-web-shell-rail-more-trigger]').click();
   await page
     .locator('[data-web-shell-sidebar-more]')
     .getByRole('button', { name: 'Split View', exact: true })

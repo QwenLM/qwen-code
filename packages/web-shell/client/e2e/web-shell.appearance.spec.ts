@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page } from './utils/test';
 import { submitLocalCommand } from './visuals/harness';
 import {
@@ -46,7 +47,7 @@ async function openAppearanceSettings(page: Page, baseURL: string | undefined) {
     )
     .first();
   await expect(root).toHaveAttribute('data-web-shell-preset', 'graphite-light');
-  await page.getByRole('button', { name: '设置', exact: true }).first().click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: '设置' })
     .getByRole('button', { name: /界面/ })

@@ -15,6 +15,7 @@ import {
   sidebarSessionPage,
   staticSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
+import styles from './WebShellSidebar.module.css';
 
 const mocks = createSidebarMocks({
   connectionCapabilities: {
@@ -91,7 +92,7 @@ function mountSidebar(
     );
   });
   mounted.push({ root, container });
-  return { container, props };
+  return { container, props, root };
 }
 
 afterEach(() => {
@@ -111,7 +112,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     const rail = container.querySelector('[data-web-shell-navigation-rail]')!;
     expect(rail).not.toBeNull();
     expect(rail.querySelector('button[aria-label="View activity"]')).toBeNull();
-    const firstRailButton = rail.querySelector('button');
+    const firstRailButton = rail.querySelector(`.${styles.railPrimary} button`);
     expect(firstRailButton?.hasAttribute('data-web-shell-home-trigger')).toBe(
       true,
     );
@@ -270,7 +271,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(onMobileClose).toHaveBeenCalledTimes(2);
   });
 
-  it('promotes Settings above More in the rail footer, supports onOpenSettings override, and omits More when no other footer or overflow items exist', () => {
+  it('places Settings at the top of the More popover, supports onOpenSettings override, and opens More when Settings is enabled', () => {
     const onCustomSettings = vi.fn();
     const onOpenSettings = vi.fn();
     const { container } = mountSidebar({
@@ -285,14 +286,21 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
       },
     });
 
-    const settingsBtn = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-rail-settings]',
+    expect(
+      container.querySelector('[data-web-shell-rail-settings]'),
+    ).toBeNull();
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger).not.toBeNull();
+
+    act(() => {
+      moreTrigger.click();
+    });
+    const settingsBtn = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-more] [data-web-shell-rail-settings]',
     )!;
     expect(settingsBtn).not.toBeNull();
-    expect(
-      container.querySelector('[data-web-shell-rail-more-trigger]'),
-    ).toBeNull();
-
     act(() => {
       settingsBtn.click();
     });
@@ -340,7 +348,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         renderContent: () => <div />,
       },
     ];
-    let mockedRailHeight = 350;
+    let primaryHeight = 220;
     const originalClientHeight = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
       'clientHeight',
@@ -348,8 +356,8 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
       configurable: true,
       get() {
-        return this.hasAttribute?.('data-web-shell-navigation-rail')
-          ? mockedRailHeight
+        return this.hasAttribute?.('data-web-shell-rail-primary')
+          ? primaryHeight
           : 0;
       },
     });
@@ -370,18 +378,18 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
       const visibleCustom = rail.querySelectorAll(
         '[data-web-shell-sidebar-custom-item]',
       );
-      // clientHeight=350, fallback paddingY=20 => railHeight=330,
-      // availWithMore = 330 - 40 - (86 + 16) - 6 - 46 = 136 => floor((136 + 6) / 46) = 3.
+      // Home and the overflow control leave room for three items.
       expect(visibleCustom.length).toBe(3);
 
-      const moreTrigger = rail.querySelector<HTMLButtonElement>(
-        '[data-web-shell-rail-more-trigger]',
+      const overflowPill = rail.querySelector<HTMLButtonElement>(
+        '[data-web-shell-rail-overflow-pill]',
       )!;
-      expect(moreTrigger).not.toBeNull();
-      expect(moreTrigger.getAttribute('aria-current')).toBe('page');
+      expect(overflowPill).not.toBeNull();
+      expect(overflowPill.textContent).toBe('+3');
+      expect(overflowPill.getAttribute('aria-current')).toBe('page');
 
       act(() => {
-        moreTrigger.click();
+        overflowPill.click();
       });
       const overflowList = document.querySelector(
         '[data-web-shell-rail-overflow-nav]',
@@ -400,10 +408,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         expect.objectContaining({ id: 'artifacts' }),
       );
 
-      // Height sensitivity check for `- paddingY`: at clientHeight=335,
-      // subtracting paddingY=20 gives availWithMore=121 => floor(127/46)=2,
-      // whereas omitting paddingY would yield availWithMore=141 => floor(147/46)=3.
-      mockedRailHeight = 335;
+      primaryHeight = 180;
       const narrower = mountSidebar({
         activePage: 'custom:artifacts',
         onSelectCustomItem,
@@ -421,9 +426,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         ).length,
       ).toBe(2);
 
-      // With footer={false} and no overflow, omit the rail footer wrapper so no
-      // empty flex item spends the 16px section gap.
-      mockedRailHeight = 600;
+      primaryHeight = 600;
       const noFooter = mountSidebar({
         activePage: 'home',
         onSelectCustomItem,
@@ -453,5 +456,92 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
           .clientHeight;
       }
     }
+  });
+
+  it('keeps legacy footer input mounted while the Home column is hidden', () => {
+    const { root, container, props } = mountSidebar({
+      footer: { render: () => <input aria-label="Filter" /> },
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      '[aria-label="Filter"]',
+    )!;
+    input.value = 'draft';
+    for (const collapsed of [true, false]) {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar {...props} collapsed={collapsed} />
+          </I18nProvider>,
+        );
+      });
+      expect(input.isConnected).toBe(true);
+      expect(Boolean(input.closest('[hidden]'))).toBe(collapsed);
+      expect(input.value).toBe('draft');
+    }
+  });
+
+  it('supports all five structured footer.slots across expanded unified dock and collapsed single-icon rail', () => {
+    const slots = {
+      above: () => <div data-testid="slot-above">Quota</div>,
+      primary: () => <span data-testid="slot-primary">Account</span>,
+      actions: () => (
+        <button type="button" data-testid="slot-actions">
+          Help
+        </button>
+      ),
+      railFooter: () => <span data-testid="slot-rail-footer">AC</span>,
+      moreExtra: () => <div data-testid="slot-more-extra">Diagnostics</div>,
+    };
+    const expanded = mountSidebar({
+      activePage: 'home',
+      footer: {
+        items: ['settings', 'collapse'],
+        slots,
+      },
+    });
+    const dock = expanded.container.querySelector(
+      '[data-web-shell-unified-footer]',
+    )!;
+    expect(dock).not.toBeNull();
+    expect(dock.querySelector('[data-testid="slot-above"]')).not.toBeNull();
+    expect(dock.querySelector('[data-testid="slot-primary"]')).not.toBeNull();
+    expect(dock.querySelector('[data-testid="slot-actions"]')).not.toBeNull();
+    expect(dock.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+
+    const expandedTrigger = dock.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    act(() => {
+      expandedTrigger.click();
+    });
+    const expandedMenu = document.querySelector(
+      '[data-web-shell-sidebar-more]',
+    )!;
+    expect(expandedTrigger.hasAttribute('data-has-overflow')).toBe(false);
+    expect(expandedMenu.querySelector('[role="separator"]')).toBeNull();
+    expect(
+      expandedMenu.querySelector('[data-web-shell-rail-settings]'),
+    ).not.toBeNull();
+    expect(
+      expandedMenu.querySelector('[data-testid="slot-more-extra"]'),
+    ).not.toBeNull();
+
+    const collapsed = mountSidebar({
+      activePage: 'plugins',
+      footer: {
+        items: ['collapse'],
+        slots,
+      },
+    });
+    expect(
+      collapsed.container.querySelector('[data-web-shell-unified-footer]'),
+    ).toBeNull();
+    const railFooter = collapsed.container.querySelector(
+      '[data-web-shell-rail-footer]',
+    )!;
+    expect(railFooter.querySelectorAll('button')).toHaveLength(1);
+    expect(
+      railFooter.querySelector('[data-testid="slot-rail-footer"]'),
+    ).not.toBeNull();
   });
 });

@@ -74,7 +74,7 @@ function stubRailHeight(value: number) {
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
     configurable: true,
     get(this: HTMLElement) {
-      return this.hasAttribute('data-web-shell-navigation-rail') ? value : 0;
+      return this.hasAttribute('data-web-shell-rail-primary') ? value : 0;
     },
   });
 }
@@ -112,17 +112,24 @@ describe('SidebarRail', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the rail settings entry with page activity', () => {
-    const onSettingsClick = vi.fn();
-    mount({ settingsVisible: true, settingsActive: true, onSettingsClick });
-    const settings = host!.querySelector('[data-web-shell-rail-settings]')!;
-    expect(settings.getAttribute('aria-current')).toBe('page');
-    click(settings);
-    expect(onSettingsClick).toHaveBeenCalledTimes(1);
+  it('keeps a single bottom-left trigger with brand mark and marks it active when Settings is active', () => {
+    mount({
+      settingsVisible: true,
+      settingsActive: true,
+      onSettingsClick: vi.fn(),
+    });
+    const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
+    expect(footer.querySelectorAll('button').length).toBe(1);
+    expect(host!.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+    const trigger = footer.querySelector('[data-web-shell-rail-more-trigger]')!;
+    expect(trigger.getAttribute('aria-current')).toBe('page');
+    expect(
+      trigger.querySelector('[data-testid="qwen-brand-mark"]'),
+    ).not.toBeNull();
   });
 
   it('moves overflowing entries into the More popover', () => {
-    stubRailHeight(200);
+    stubRailHeight(130);
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
@@ -204,9 +211,9 @@ describe('SidebarRail', () => {
   });
 
   it('reserves one 38px strip slot per rendered health strip', () => {
-    stubRailHeight(430);
+    stubRailHeight(354);
     // 6 entries fit with one strip (available 270 == total 270) but overflow
-    // with two (available 232 < total 270, showing 5 entries).
+    // with two (available 232, minus 28 for the overflow control).
     mount({
       entries: makeEntries(6),
       healthStripCount: 1,
@@ -240,7 +247,10 @@ describe('SidebarRail', () => {
       host!.querySelectorAll(
         `.${styles.railPrimary} .${styles.primaryNav} button`,
       ).length,
-    ).toBe(5);
+    ).toBe(4);
+    expect(
+      host!.querySelector('[data-web-shell-rail-overflow-pill]')?.textContent,
+    ).toBe('+2');
     expect(
       host!
         .querySelector('[data-web-shell-rail-more-trigger]')!
@@ -280,11 +290,43 @@ describe('SidebarRail', () => {
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   });
 
-  it('renders the collapse control in the rail footer', () => {
+  it('renders the collapse control in the fixed top rail slot', () => {
     mount({ collapseControl: <button data-testid="collapse" /> });
     expect(
       host!.querySelector(
+        `[data-web-shell-rail-top-slot] [data-testid="collapse"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      host!.querySelector(
         `[data-web-shell-rail-footer] [data-testid="collapse"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it('keeps a single More trigger in the expanded footer and stacks readings only while collapsed', () => {
+    mount({
+      expandedFooter: {},
+      hasBaseMoreContent: true,
+      collapsedHeadroom: <div data-testid="rail-headroom" />,
+    });
+    expect(
+      host!.querySelectorAll(
+        '[data-web-shell-unified-footer] [data-web-shell-rail-footer] [data-web-shell-rail-more-trigger]',
+      ),
+    ).toHaveLength(1);
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).toBeNull();
+    act(() => root!.unmount());
+    host!.remove();
+    mount({
+      hasBaseMoreContent: true,
+      collapsedHeadroom: <div data-testid="rail-headroom" />,
+      railFooterSlot: <span data-testid="custom-rail-footer">EY</span>,
+    });
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).not.toBeNull();
+    expect(
+      host!.querySelector(
+        '[data-web-shell-rail-footer] [data-testid="custom-rail-footer"]',
       ),
     ).not.toBeNull();
   });

@@ -13,18 +13,24 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
-import { EllipsisIcon, HouseIcon, SettingsIcon, XIcon } from 'lucide-react';
+import { HouseIcon, SettingsIcon, XIcon } from 'lucide-react';
 import {
   Popover,
   PopoverAnchor,
   PopoverContent,
-  PopoverTrigger,
 } from '../components/ui/popover';
 import { shouldShowRailNavigationHint } from '../components/sidebar/mobile-sidebar-layout';
 import { useI18n } from '../i18n';
+import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import type { SidebarNavEntry } from './contract';
 import { useBrandName } from '../brandContext';
+import {
+  keepPanelOpen,
+  SidebarUnifiedFooter,
+  type ExpandedSidebarFooter,
+  type SidebarUnifiedFooterProps,
+} from './SidebarUnifiedFooter';
 import {
   SidebarThemeButton,
   type SidebarFooterThemeControl,
@@ -97,13 +103,21 @@ export interface SidebarRailHome {
 export interface SidebarRailProps {
   entries: readonly SidebarNavEntry[];
   mobileOpen?: boolean;
+  aboveFooter?: ReactNode;
+  expandedFooter?: ExpandedSidebarFooter;
+  theme?: WebShellTheme;
+  statusLevel?: SidebarUnifiedFooterProps['statusLevel'];
+  /** Custom content for the single collapsed bottom-left menu trigger. */
+  railFooterSlot?: ReactNode;
+  /** Compact vertical resource headroom block rendered above the collapsed bottom trigger. */
+  collapsedHeadroom?: ReactNode;
   settingsActive: boolean;
   home: SidebarRailHome;
-  /** Host-rendered compact health strips above the Home entry. */
+  /** Host-rendered compact warnings near the bottom of the rail. */
   healthStrips?: ReactNode;
   overloadInRail: boolean;
   diskInRail: boolean;
-  /** Exact health-strip count rendered above Home (0–4); falls back to the two legacy booleans. */
+  /** Number of compact warnings to reserve space for in the rail. */
   healthStripCount?: number;
   hasBaseMoreContent: boolean;
   /** Whether the active page belongs to a footer view inside the More menu. */
@@ -117,17 +131,6 @@ export interface SidebarRailProps {
   /** Host controls rendered inside the More popover (portal sources). */
   moreExtras?: ReactNode;
   collapseControl?: ReactNode;
-}
-
-function keepPanelOpen(event: CustomEvent<{ originalEvent: Event }>) {
-  const target = event.detail.originalEvent.composedPath()[0] ?? event.target;
-  if (
-    target instanceof Element &&
-    target.closest(
-      '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
-    )
-  )
-    event.preventDefault();
 }
 
 function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
@@ -327,17 +330,17 @@ export function SidebarNavigationSheet({
 const RAIL_ITEM_HEIGHT = 40;
 const RAIL_ITEM_GAP = 6;
 const RAIL_ITEM_STEP = RAIL_ITEM_HEIGHT + RAIL_ITEM_GAP;
-const RAIL_SECTION_GAP = 16;
+const RAIL_OVERFLOW_HEIGHT = 22 + RAIL_ITEM_GAP;
 
-/**
- * Shared navigation rail: Home entry, overflow-aware primary navigation,
- * keyboard/pointer navigation hints, and the rail footer with the More
- * popover. Entries and all backend-specific affordances are host-supplied;
- * the More open state is controlled so the host can close it on navigation.
- */
 export function SidebarRail({
   entries,
   mobileOpen,
+  aboveFooter,
+  expandedFooter,
+  theme = WebShellThemeId.Dark,
+  statusLevel = 'normal',
+  railFooterSlot,
+  collapsedHeadroom,
   settingsActive,
   home,
   healthStrips,
@@ -349,7 +352,6 @@ export function SidebarRail({
   moreOpen,
   onMoreOpenChange,
   settingsVisible,
-  onSettingsClick,
   moreContent,
   moreExtras,
   collapseControl,
@@ -357,30 +359,18 @@ export function SidebarRail({
   const { t, isRtl } = useI18n();
   const railStripCount =
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
-  const railNavRef = useRef<HTMLElement>(null);
-  const [railHeight, setRailHeight] = useState(0);
+  const primaryRef = useRef<HTMLDivElement>(null);
+  const [primaryHeight, setPrimaryHeight] = useState(0);
   useLayoutEffect(() => {
-    const element = railNavRef.current;
-    if (!element) return;
-    const updateHeight = () => {
-      const computed =
-        typeof window !== 'undefined' &&
-        typeof window.getComputedStyle === 'function'
-          ? window.getComputedStyle(element)
-          : null;
-      const parsedPaddingY =
-        (Number.parseFloat(computed?.paddingTop ?? '') || 0) +
-        (Number.parseFloat(computed?.paddingBottom ?? '') || 0);
-      const paddingY = parsedPaddingY > 0 ? parsedPaddingY : 20;
-      const next = Math.max(0, Math.round(element.clientHeight - paddingY));
-      setRailHeight((current) => (current === next ? current : next));
-    };
+    const primary = primaryRef.current;
+    if (!primary) return;
+    const updateHeight = () => setPrimaryHeight(primary.clientHeight);
     updateHeight();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(updateHeight);
-    observer.observe(element);
+    observer.observe(primary);
     return () => observer.disconnect();
-  }, [mobileOpen]);
+  }, []);
   const [navigationHint, setNavigationHint] =
     useState<HTMLButtonElement | null>(null);
   const railHintDisabled = Boolean(mobileOpen);
@@ -392,54 +382,27 @@ export function SidebarRail({
     }
   });
 
-  const railBaseFooterSlots =
-    (settingsVisible ? 1 : 0) +
-    (hasBaseMoreContent ? 1 : 0) +
-    (collapseControl ? 1 : 0);
-  const railBaseFooterHeight =
-    railBaseFooterSlots > 0
-      ? railBaseFooterSlots * RAIL_ITEM_HEIGHT +
-        (railBaseFooterSlots - 1) * RAIL_ITEM_GAP
-      : 0;
-  const railNavAvailableWithoutExtraMore =
-    railHeight -
-    RAIL_ITEM_HEIGHT -
-    railStripCount * 38 -
-    (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
-    RAIL_ITEM_GAP;
-  const railNavTotalHeight =
-    entries.length > 0 ? entries.length * RAIL_ITEM_STEP - RAIL_ITEM_GAP : 0;
-  const railNavOverflows =
-    railHeight > 0 &&
-    entries.length > 0 &&
-    railNavTotalHeight > railNavAvailableWithoutExtraMore;
-  const railNavVisibleCount = !railNavOverflows
-    ? entries.length
-    : (() => {
-        const extraMoreHeight = hasBaseMoreContent
-          ? 0
-          : railBaseFooterSlots > 0
-            ? RAIL_ITEM_STEP
-            : RAIL_ITEM_HEIGHT + RAIL_SECTION_GAP;
-        const availWithMore =
-          railNavAvailableWithoutExtraMore - extraMoreHeight;
-        return Math.max(
+  // The primary region already excludes the title, status readings and footer.
+  const available = primaryHeight - RAIL_ITEM_STEP - railStripCount * 38;
+  const railNavVisibleCount =
+    primaryHeight && entries.length * RAIL_ITEM_STEP - RAIL_ITEM_GAP > available
+      ? Math.max(
           0,
-          Math.floor((availWithMore + RAIL_ITEM_GAP) / RAIL_ITEM_STEP),
-        );
-      })();
+          Math.floor(
+            (available - RAIL_OVERFLOW_HEIGHT + RAIL_ITEM_GAP) / RAIL_ITEM_STEP,
+          ),
+        )
+      : entries.length;
   const visibleRailNavEntries = entries.slice(0, railNavVisibleCount);
   const overflowRailNavEntries = entries.slice(railNavVisibleCount);
   const hasActiveOverflowNav = overflowRailNavEntries.some(
     (entry) => entry.active,
   );
-  const railMoreButtonVisible =
-    hasBaseMoreContent || overflowRailNavEntries.length > 0;
-  const railFooterVisible =
-    settingsVisible || railMoreButtonVisible || Boolean(collapseControl);
+  const showMenu = hasBaseMoreContent || settingsVisible;
+  const finalMoreVisible = showMenu || overflowRailNavEntries.length > 0;
   useEffect(() => {
-    if (!railMoreButtonVisible) onMoreOpenChange(false);
-  }, [railMoreButtonVisible, onMoreOpenChange]);
+    if (!finalMoreVisible) onMoreOpenChange(false);
+  }, [finalMoreVisible, onMoreOpenChange]);
 
   return (
     <Popover
@@ -452,11 +415,11 @@ export function SidebarRail({
         <PopoverAnchor virtualRef={{ current: navigationHint }} />
       )}
       <nav
-        ref={railNavRef}
         onPointerOver={(event) => {
           const button = (event.target as Element).closest('button');
           const suppressed =
             moreOpen ||
+            Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(button?.hasAttribute('data-web-shell-overload-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-disk-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-host-memory-strip')) ||
@@ -493,6 +456,7 @@ export function SidebarRail({
           const button = event.target.closest('button');
           const suppressed =
             moreOpen ||
+            Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(
               home.previewAvailable &&
                 button?.hasAttribute('data-web-shell-home-trigger'),
@@ -515,8 +479,16 @@ export function SidebarRail({
         aria-label={t('sidebar.navigation')}
         data-web-shell-navigation-rail
       >
-        <div className={styles.railPrimary}>
-          {railStripCount > 0 && healthStrips}
+        {collapseControl && (
+          <div className={styles.railTopSlot} data-web-shell-rail-top-slot>
+            {collapseControl}
+          </div>
+        )}
+        <div
+          ref={primaryRef}
+          className={styles.railPrimary}
+          data-web-shell-rail-primary
+        >
           <button
             type="button"
             className={styles.pluginButton}
@@ -560,70 +532,53 @@ export function SidebarRail({
               ))}
             </div>
           )}
+          {overflowRailNavEntries.length > 0 && (
+            <button
+              type="button"
+              className={styles.railOverflowPill}
+              data-web-shell-rail-overflow-pill
+              aria-label={`${t('sidebar.more')} (+${overflowRailNavEntries.length})`}
+              aria-expanded={moreOpen}
+              aria-current={hasActiveOverflowNav ? 'page' : undefined}
+              onClick={() => onMoreOpenChange(!moreOpen)}
+            >
+              +{overflowRailNavEntries.length}
+            </button>
+          )}
+          {railStripCount > 0 && healthStrips}
         </div>
-        {railFooterVisible && (
-          <div className={styles.footer} data-web-shell-rail-footer>
-            {settingsVisible && (
-              <button
-                className={styles.collapseButton}
-                type="button"
-                data-web-shell-rail-settings
-                aria-label={t('sidebar.settings')}
-                aria-current={settingsActive ? 'page' : undefined}
-                onClick={onSettingsClick}
-              >
-                <span className={`${styles.navIcon} ${styles.settingsIcon}`}>
-                  <SettingsIcon size={16} strokeWidth={1.2} />
-                </span>
-              </button>
-            )}
-            {railMoreButtonVisible && (
-              <Popover open={moreOpen} onOpenChange={onMoreOpenChange}>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    className={styles.collapseButton}
-                    aria-label={t('sidebar.more')}
-                    aria-current={
-                      hasActiveOverflowNav || moreActive ? 'page' : undefined
-                    }
-                    data-web-shell-rail-more-trigger
-                    data-has-overflow={
-                      overflowRailNavEntries.length > 0 ? 'true' : undefined
-                    }
-                  >
-                    <EllipsisIcon size={16} strokeWidth={1.2} />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent
-                  side={isRtl ? 'left' : 'right'}
-                  align="end"
-                  sideOffset={8}
-                  className={styles.moreMenu}
-                  aria-label={t('sidebar.more')}
-                  data-web-shell-sidebar-more
-                  onInteractOutside={keepPanelOpen}
-                >
-                  {overflowRailNavEntries.length > 0 && (
-                    <div
-                      className={styles.moreOverflowNav}
-                      data-web-shell-rail-overflow-nav
-                    >
-                      <NavigationItems entries={overflowRailNavEntries} />
-                    </div>
-                  )}
-                  {overflowRailNavEntries.length > 0 && hasBaseMoreContent && (
-                    <div className={styles.moreMenuDivider} role="separator" />
-                  )}
-                  {hasBaseMoreContent && moreContent}
-                </PopoverContent>
-                {moreExtras}
-              </Popover>
-            )}
-            {collapseControl}
+        {!expandedFooter && collapsedHeadroom && (
+          <div
+            className={styles.railCollapsedHeadroom}
+            data-web-shell-rail-headroom
+          >
+            {collapsedHeadroom}
           </div>
         )}
       </nav>
+      <SidebarUnifiedFooter
+        above={aboveFooter}
+        expanded={expandedFooter}
+        theme={theme}
+        railFooterSlot={railFooterSlot}
+        statusLevel={statusLevel}
+        moreVisible={finalMoreVisible}
+        moreActive={hasActiveOverflowNav || moreActive || settingsActive}
+        moreOpen={moreOpen}
+        onMoreOpenChange={onMoreOpenChange}
+        moreContent={showMenu && moreContent}
+        overflowNav={
+          overflowRailNavEntries.length > 0 && (
+            <div
+              className={styles.moreOverflowNav}
+              data-web-shell-rail-overflow-nav
+            >
+              <NavigationItems entries={overflowRailNavEntries} />
+            </div>
+          )
+        }
+      />
+      {moreExtras}
       <PopoverContent
         role="tooltip"
         side={isRtl ? 'left' : 'right'}

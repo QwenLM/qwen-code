@@ -676,6 +676,8 @@
     [data-web-shell-navigation-rail] button,
     [data-web-shell-home-trigger],
     [data-web-shell-rail-settings],
+    [data-web-shell-rail-more-trigger],
+    [data-web-shell-unified-footer] button,
     [data-web-shell-sidebar-footer] button
   ) {
   min-width: 44px;

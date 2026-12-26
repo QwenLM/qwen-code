@@ -9,14 +9,12 @@
 
 .sidebar {
   position: relative;
-  width: min(
+  --expanded-sidebar-width: min(
     var(--web-shell-sidebar-width, 300px),
     calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
   );
-  min-width: min(
-    var(--web-shell-sidebar-width, 300px),
-    calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
-  );
+  width: var(--expanded-sidebar-width);
+  min-width: var(--expanded-sidebar-width);
   height: 100%;
   min-height: 0;
   display: flex;
@@ -392,6 +390,9 @@
 
 .newChatButton:focus-visible,
 .pluginButton:focus-visible,
+.railOverflowPill:focus-visible,
+.railBrandButton:focus-visible,
+.unifiedPrimaryTrigger:focus-visible,
 .footerButton:focus-visible,
 .projectRow:focus-visible,
 .sessionRow:focus-visible,
@@ -662,12 +663,12 @@
   white-space: nowrap;
 }
 
-.collapsed .topRow {
+.collapsed:not(.railLayout) .topRow {
   width: 100%;
   justify-content: center;
 }
 
-.collapsed .topRow .newChatButton {
+.collapsed:not(.railLayout) .topRow .newChatButton {
   flex: 0 0 auto;
 }
 
@@ -3701,28 +3702,28 @@ button.livePendingSession:hover {
   user-select: text;
 }
 
-.collapsed .newChatButton,
-.collapsed .pluginButton,
-.collapsed .footerButton,
-.collapsed .projectRow {
+.collapsed:not(.railLayout) .newChatButton,
+.collapsed:not(.railLayout) .pluginButton,
+.collapsed:not(.railLayout) .footerButton,
+.collapsed:not(.railLayout) .projectRow {
   width: 32px;
   justify-content: center;
   padding: 0;
 }
 
 @media (hover: none) and (pointer: coarse) {
-  .collapsed .newChatButton {
+  .collapsed:not(.railLayout) .newChatButton {
     width: 44px;
   }
 }
 
-.collapsed .overloadStrip {
+.collapsed:not(.railLayout) .overloadStrip {
   width: 32px;
   justify-content: center;
   padding: 6px 0;
 }
 
-.collapsed .body {
+.collapsed:not(.railLayout) .body {
   align-items: center;
   width: 100%;
   gap: 2px;
@@ -3736,32 +3737,32 @@ button.livePendingSession:hover {
   scrollbar-width: none;
 }
 
-.collapsed .body::-webkit-scrollbar {
+.collapsed:not(.railLayout) .body::-webkit-scrollbar {
   display: none;
 }
 
-.collapsed .newTaskNav {
+.collapsed:not(.railLayout) .newTaskNav {
   justify-content: center;
 }
 
-.collapsed .primaryNav {
+.collapsed:not(.railLayout) .primaryNav {
   align-items: center;
   padding-bottom: 0;
 }
 
-.collapsed .sessionList {
+.collapsed:not(.railLayout) .sessionList {
   align-items: center;
   width: 100%;
   margin-inline-end: 0;
   padding-inline-end: 0;
 }
 
-.collapsed .footer {
+.collapsed:not(.railLayout) .footer {
   flex-direction: column;
 }
 
-.collapsed .footerPrimary,
-.collapsed .footerActions {
+.collapsed:not(.railLayout) .footerPrimary,
+.collapsed:not(.railLayout) .footerActions {
   flex-direction: column;
   margin-inline-start: 0;
 }
@@ -4196,9 +4197,15 @@ button.livePendingSession:hover {
 
 .railLayout {
   border-inline-end: 0;
-  flex-direction: row;
+  flex-direction: column;
   padding: 0;
   align-items: stretch;
+}
+
+.railLayout:is(:not([data-compact]), .mobileOpen):has(> .rail) {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 .railLayout .body {
@@ -4206,29 +4213,174 @@ button.livePendingSession:hover {
 }
 
 .railLayout .rail {
+  position: relative;
   display: flex;
-  flex: 0 0 56px;
+  grid-area: 1 / 1;
   width: 56px;
   min-height: 0;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
-  padding: calc(12px + var(--web-shell-desktop-titlebar-height, 0px)) 6px 8px;
+  gap: 8px;
+  padding: var(--web-shell-desktop-titlebar-height, 0px) 0 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  border-inline-end: 1px solid var(--sidebar-border);
+}
+
+.railLayout .rail::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--sidebar-border);
+  pointer-events: none;
+}
+
+.railLayout.collapsed .rail:has(.railTopSlot)::after {
+  top: calc(var(--web-shell-desktop-titlebar-height, 0px) + 53px);
+}
+
+.railTopSlot {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 53px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid transparent;
+  transition:
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-bottom-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.railLayout.collapsed .railTopSlot {
+  background: var(--background);
+  border-bottom-color: var(--border);
 }
 
 .railLayout .railPrimary,
-.railLayout .primaryNav,
-.railLayout .footer {
+.railLayout .primaryNav {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   width: 100%;
+}
+
+.railLayout .primaryNav {
+  padding-bottom: 0;
+}
+
+.railLayout .railPrimary {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-block: 4px 8px;
+  padding-inline: 6px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.railLayout .railPrimary::-webkit-scrollbar {
+  display: none;
+}
+
+.railPrimary button:focus-visible {
+  outline-offset: -2px;
+}
+
+.railOverflowPill {
+  flex: 0 0 auto;
+  min-width: 34px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: var(--web-shell-text-2xs, 0.6875rem);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.railCollapsedHeadroom {
+  flex: 0 0 auto;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 4px;
+}
+
+.railBrandButton {
+  position: relative;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--sidebar-border);
+  background: color-mix(
+    in srgb,
+    var(--sidebar-foreground) 5%,
+    var(--sidebar-background)
+  );
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.railOverflowPill:focus-visible,
+.railBrandButton:focus-visible,
+.railBrandButton:hover,
+.railBrandButton[aria-current='page'] {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--sidebar-border));
+  background: color-mix(
+    in srgb,
+    var(--sidebar-foreground) 8%,
+    var(--sidebar-background)
+  );
+}
+
+.railBrandMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+}
+
+.railBrandMark svg,
+.railBrandMark img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.railStatusRing {
+  position: absolute;
+  inset-inline-end: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 99px;
+  border: 2px solid var(--sidebar-background);
+  background: var(--success-color, #16a34a);
+}
+
+.railStatusRing[data-level='elevated'],
+.railStatusRing[data-level='warning'] {
+  background: var(--warning-color);
+}
+
+.railStatusRing[data-level='critical'] {
+  background: var(--error-color, var(--destructive));
 }
 
 .railLayout .rail .pluginButton,
@@ -4253,6 +4405,10 @@ button.livePendingSession:hover {
   justify-content: center;
   padding: 0;
   border-radius: 10px;
+}
+
+.railPrimary > :not(.overloadStrip) + .overloadStrip {
+  margin-block-start: auto;
 }
 
 .railLayout .rail .overloadStrip + .overloadStrip {
@@ -4285,24 +4441,190 @@ button.livePendingSession:hover {
   position: relative;
 }
 
-.railLayout .footer {
-  position: static;
-  padding: 0;
-  border: 0;
-  margin-top: auto;
+.unifiedFooter {
+  grid-area: 2 / 1 / 3 / -1;
+  width: var(--expanded-sidebar-width);
+  min-width: 0;
+  border-top: 1px solid var(--sidebar-border);
+  border-inline-end: 1px solid var(--sidebar-border);
+  background: var(--sidebar-background);
 }
+
+.mobileOpen .unifiedFooter {
+  width: auto;
+}
+
+.collapsed .unifiedFooter {
+  width: 56px;
+}
+
+.collapsed .unifiedFooterRow {
+  padding: 0;
+  justify-content: center;
+}
+
+.unifiedFooterWaterline {
+  padding: 6px 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.railLayout .unifiedFooterAbove.homeFooter {
+  padding: 6px 10px 2px;
+}
+
+.unifiedFooterRow {
+  height: 48px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.unifiedFooterActions {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.unifiedPrimaryTrigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--sidebar-foreground);
+  font: inherit;
+  font-size: var(--web-shell-text-sm, 0.8125rem);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+@media (pointer: coarse) {
+  .railBrandButton,
+  .railOverflowPill,
+  .unifiedPrimaryTrigger {
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+  }
+}
+
+.unifiedPrimaryTrigger:focus-visible,
+.unifiedPrimaryTrigger:hover,
+.unifiedPrimaryTrigger[aria-current='page'] {
+  background: color-mix(
+    in srgb,
+    var(--sidebar-foreground) 7%,
+    var(--sidebar-background)
+  );
+}
+
+.dockStatusDot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--success-color, #16a34a);
+}
+
+.dockStatusDot[data-level='elevated'],
+.dockStatusDot[data-level='warning'] {
+  background: var(--warning-color);
+}
+
+.dockStatusDot[data-level='critical'] {
+  background: var(--error-color, var(--destructive));
+}
+
+.dockPrimaryLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.dockVersion {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 0.75rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.dockChevron {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
 .railLayout .homeColumn {
   border-inline-end: 1px solid var(--sidebar-border);
   display: flex;
   flex: 1 1 auto;
+  width: calc(var(--expanded-sidebar-width) - 56px);
   min-width: 0;
   min-height: 0;
   flex-direction: column;
   padding: calc(12px + var(--web-shell-desktop-titlebar-height, 0px)) 12px 12px;
+  transition: opacity 160ms ease;
+}
+
+.railLayout .homeColumn:has(> .topRow, > .sectionHeader) {
+  padding-top: var(--web-shell-desktop-titlebar-height, 0px);
+}
+
+.railLayout .homeColumn > .topRow,
+.railLayout .homeColumn > .sectionHeader {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: 53px;
+  height: 53px;
+  margin: 0 -12px;
+  padding: 0 16px;
+  border-bottom: 0;
 }
 
 .railLayout .homeColumn[hidden] {
   display: none;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 160ms ease,
+    display 180ms allow-discrete;
+}
+
+@starting-style {
+  .railLayout .homeColumn {
+    opacity: 0;
+  }
+}
+
+.sidebar.mobileOpen .homeColumn {
+  width: auto;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .railTopSlot,
+  .railLayout .homeColumn,
+  .railLayout .homeColumn[hidden] {
+    transition: none;
+  }
 }
 
 .railLayout .homeColumn:has(> .selectionActions) {
@@ -4334,8 +4656,10 @@ button.livePendingSession:hover {
 .moreMenu .footerVersion,
 .moreMenu .footerPrimary,
 .moreMenu .footerActions,
+.moreMenu .moreSettingsSection,
 .moreMenu .moreBridgeSection,
-.moreMenu .moreAppearanceSection {
+.moreMenu .moreAppearanceSection,
+.moreMenu .moreExtraSection {
   position: static;
   display: flex;
   flex-direction: column;
@@ -4351,6 +4675,7 @@ button.livePendingSession:hover {
 
 .moreMenu .footerVersion:empty,
 .moreMenu .footerPrimary:empty,
+.moreMenu .moreExtraSection:empty,
 .moreMenu .footerVersion > div:empty,
 .moreMenu .moreBridgeSection > div:empty,
 .moreMenu [data-web-shell-more-section='views'],
@@ -4379,24 +4704,32 @@ button.livePendingSession:hover {
 .moreMenu:not(.navigationSheet)
   .footer
   > :is(
+    [data-web-shell-more-section='settings']:has(button),
     [data-web-shell-more-section='views']:has(button),
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
       button,
       [data-web-shell-font-scale-switcher]
-    )
+    ),
+    [data-web-shell-more-section='extra']:not(:empty)
   )
   ~ :is(
+    [data-web-shell-more-section='views']:has(button),
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
       button,
       [data-web-shell-font-scale-switcher]
     ),
+    [data-web-shell-more-section='extra']:not(:empty),
     [data-web-shell-more-section='meta']:has(.version, button)
   ) {
   margin-top: 4px;
   padding-top: 5px;
   border-top: 1px solid var(--sidebar-border);
+}
+
+.moreSettingsButton {
+  font-weight: 500;
 }
 
 .moreMenu:not(.navigationSheet) .footerVersion {
@@ -4559,7 +4892,8 @@ button.livePendingSession:hover {
   transition: none;
 }
 
-.homePopover .homeColumn {
+.railLayout.homePopover .homeColumn {
+  width: auto;
   padding: 12px;
   border-inline-end: 0;
 }
