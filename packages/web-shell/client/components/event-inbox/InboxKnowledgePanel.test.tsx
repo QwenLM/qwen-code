@@ -184,6 +184,9 @@ it('keeps drafts through failures and reload, clearing them only after save', as
       (screen.getByLabelText('PR model preferences') as HTMLInputElement).value,
     ).toBe(''),
   );
+  expect(document.activeElement).toBe(
+    screen.getByLabelText('PR model preferences'),
+  );
   expect(learning.saveInboxKnowledge).toHaveBeenCalledWith(
     {
       preview: {
@@ -213,12 +216,18 @@ it('keeps an unsaved draft while revoking, distinguishes items and focuses confi
   expect(
     new Set(revokes.map((button) => button.getAttribute('aria-label'))).size,
   ).toBe(2);
+  const revokeLabel = revokes[0]!.getAttribute('aria-label');
   fireEvent.click(revokes[0]!);
   const confirm = await screen.findByRole('button', {
     name: /^Confirm revocation:/,
   });
   expect(document.activeElement).toBe(confirm);
   fireEvent.click(screen.getByText('Cancel'));
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      revokeLabel,
+    ),
+  );
   expect(((await input()) as HTMLInputElement).value).toBe('draft text');
 });
 

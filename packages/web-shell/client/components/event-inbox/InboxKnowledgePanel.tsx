@@ -23,6 +23,8 @@ const signals = [
   'unresolvedThreads',
 ] as const;
 const row = 'flex min-w-0 flex-wrap items-center gap-2';
+const itemKey = (item: DaemonInboxKnowledgePreference) =>
+  `${item.prSignal ?? ''}:${item.routine}:${item.preference}`;
 
 export function InboxKnowledgePanel({
   learning,
@@ -50,10 +52,33 @@ export function InboxKnowledgePanel({
   >('busy');
   const controller = useRef<AbortController | null>(null);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
+  const reloadRef = useRef<HTMLButtonElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const revokeRefs = useRef(new Map<string, HTMLButtonElement>());
+  const revokeKey = useRef('');
+  const pendingFocus = useRef<'confirm' | 'revoke' | 'input' | null>(null);
 
   useEffect(() => {
-    if (revoke) confirmRef.current?.focus();
-  }, [revoke]);
+    const target = pendingFocus.current;
+    if (!target) return;
+    if (target === 'confirm') {
+      if (!revoke || !confirmRef.current) return;
+      confirmRef.current.focus();
+    } else if (target === 'revoke') {
+      const button = revokeRefs.current.get(revokeKey.current);
+      if (!button) return;
+      button.focus();
+    } else {
+      if (status !== 'ready' || !inputRef.current || inputRef.current.disabled)
+        return;
+      inputRef.current.focus();
+    }
+    pendingFocus.current = null;
+  }, [revoke, status, list]);
+
+  useEffect(() => {
+    if (status === 'error') reloadRef.current?.focus();
+  }, [status]);
 
   function reset() {
     controller.current?.abort();
@@ -130,7 +155,11 @@ export function InboxKnowledgePanel({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => void run()}
+          ref={reloadRef}
+          onClick={() => {
+            pendingFocus.current = 'input';
+            void run();
+          }}
         >
           {label('knowledgeReload')}
         </Button>
@@ -177,6 +206,7 @@ export function InboxKnowledgePanel({
           ))}
         </select>
         <Input
+          ref={inputRef}
           className="min-w-0 flex-[1_1_14rem]"
           aria-label={label('knowledgeTitle')}
           autoComplete="off"
@@ -224,7 +254,8 @@ export function InboxKnowledgePanel({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() =>
+                  onClick={() => {
+                    pendingFocus.current = 'input';
                     void run(
                       (signal) =>
                         learning.saveInboxKnowledge(
@@ -232,8 +263,8 @@ export function InboxKnowledgePanel({
                           signal,
                         ),
                       true,
-                    )
-                  }
+                    );
+                  }}
                 >
                   {label('knowledgeSave')}
                 </Button>
@@ -249,7 +280,7 @@ export function InboxKnowledgePanel({
         <p className="text-muted-foreground">{label('knowledgeEmpty')}</p>
       )}
       {items.map((item) => (
-        <div key={`${item.prSignal}:${item.routine}`} className={row}>
+        <div key={itemKey(item)} className={row}>
           <span>
             {signalLabel(item.prSignal)} ·{' '}
             {describe(item.routine, item.preference)}
@@ -262,14 +293,15 @@ export function InboxKnowledgePanel({
                 variant="destructive"
                 ref={confirmRef}
                 aria-label={`${label('knowledgeConfirm')}: ${signalLabel(item.prSignal)} · ${describe(item.routine, item.preference)}`}
-                onClick={() =>
+                onClick={() => {
+                  pendingFocus.current = 'input';
                   void run((signal) =>
                     learning.revokeInboxKnowledge(
                       { item, revision: list.revision, confirmed: true },
                       signal,
                     ),
-                  )
-                }
+                  );
+                }}
               >
                 {label('knowledgeConfirm')}
               </Button>
@@ -278,7 +310,10 @@ export function InboxKnowledgePanel({
                 size="sm"
                 variant="ghost"
                 aria-label={`${label('cancelEdit')}: ${signalLabel(item.prSignal)} · ${describe(item.routine, item.preference)}`}
-                onClick={reset}
+                onClick={() => {
+                  pendingFocus.current = 'revoke';
+                  reset();
+                }}
               >
                 {label('cancelEdit')}
               </Button>
@@ -288,9 +323,15 @@ export function InboxKnowledgePanel({
               type="button"
               size="sm"
               variant="outline"
+              ref={(element) => {
+                if (element) revokeRefs.current.set(itemKey(item), element);
+                else revokeRefs.current.delete(itemKey(item));
+              }}
               aria-label={`${label('knowledgeRevoke')}: ${signalLabel(item.prSignal)} · ${describe(item.routine, item.preference)}`}
               disabled={busy}
               onClick={() => {
+                pendingFocus.current = 'confirm';
+                revokeKey.current = itemKey(item);
                 reset();
                 setRevoke(item);
               }}
