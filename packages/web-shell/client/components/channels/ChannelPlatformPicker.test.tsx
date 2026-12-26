@@ -10,10 +10,13 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import {
   ChannelMethodDetails,
   ChannelPlatformPicker,
 } from './ChannelPlatformPicker';
+import { pickerMessages } from './channel-platform-picker-messages';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const container = document.createElement('div');
@@ -114,9 +117,29 @@ it('never adds filtered methods or enables read-only platforms', () => {
   expect(select).not.toHaveBeenCalled();
 });
 
+it('defines localized picker copy for every Web Shell language', () => {
+  const keys = Object.keys(pickerMessages.en).sort() as Array<
+    keyof typeof pickerMessages.en
+  >;
+  for (const language of WEB_SHELL_LANGUAGES) {
+    const copy = pickerMessages[language];
+    expect(Object.keys(copy).sort()).toEqual(keys);
+    for (const key of keys) {
+      const value = copy[key];
+      expect(value?.trim().length).toBeGreaterThan(0);
+      if (language !== 'en') {
+        expect(value).not.toBe(pickerMessages.en[key]);
+      }
+      if (language === 'zh-TW') {
+        expect(value).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  }
+});
+
 it.each([
   ['dingtalk', 'Stream mode'],
-  ['feishu', 'message event subscription'],
+  ['feishu', 'Long Connection message event subscription'],
   ['wecom', 'API-mode'],
   ['feishu-webhook', 'if signing is enabled'],
   ['dingtalk-webhook', 'signing secret'],

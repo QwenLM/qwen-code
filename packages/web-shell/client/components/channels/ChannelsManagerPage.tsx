@@ -243,6 +243,7 @@ export function ChannelsManagerPage({
   const [methodPlatformType, setMethodPlatformType] = useState<string>();
   const methodTrigger = useRef<HTMLButtonElement | null>(null);
   const platformHeading = useRef<HTMLHeadingElement>(null);
+  const configuredHeading = useRef<HTMLHeadingElement>(null);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
@@ -693,7 +694,12 @@ export function ChannelsManagerPage({
           aria-labelledby="configured-channels"
         >
           <div className={styles.sectionHeader}>
-            <h2 id="configured-channels" className={styles.sectionTitle}>
+            <h2
+              ref={configuredHeading}
+              tabIndex={-1}
+              id="configured-channels"
+              className={styles.sectionTitle}
+            >
               {t('channels.configured')}
             </h2>
             <p className={styles.sectionDescription}>
@@ -970,7 +976,7 @@ export function ChannelsManagerPage({
             if (trigger?.isConnected && !trigger.disabled) {
               trigger.focus();
             } else {
-              platformHeading.current?.focus();
+              (platformHeading.current ?? configuredHeading.current)?.focus();
             }
           }}
         >
