@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,12 +17,15 @@ import {
   deleteCommentJsonProperty,
   getCommentJsonProperty,
   mutateSettingsFile,
+  setCommentJsonProperty,
 } from '@qwen-code/resource';
 import {
-  loadSettings,
-  SettingScope,
-} from '@qwen-code/settings/config/settings.js';
+  getGlobalQwenDirLite,
+  SETTINGS_DIRECTORY_NAME,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
+import { isRecord } from '../../legacy-settings-keys.js';
+import { stripJsonc } from '../../legacy-settings-migration.js';
 
 export interface SessionDirectoryMutationResult {
   readonly failed?: ReadonlyArray<{
@@ -54,6 +57,16 @@ function expandHomeDir(entry: string): string {
   return entry;
 }
 
+function expandEnvVars(entry: string): string {
+  return entry.replace(
+    /\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/g,
+    (match, bare: string | undefined, braced: string | undefined) => {
+      const value = process.env[bare ?? braced ?? ''];
+      return value !== undefined ? value : match;
+    },
+  );
+}
+
 async function resolveDirectoryEntry(
   primaryDirectory: string,
   entry: string,
@@ -76,28 +89,67 @@ async function resolveDirectoryEntry(
   }
 }
 
-function clearShadowingAdditionalDirectories(filePath: string): void {
-  if (!filePath || !existsSync(filePath)) return;
-  try {
-    mutateSettingsFile(filePath, (latest) => {
-      const keyPath = ['permissions', 'additionalDirectories'];
-      if (getCommentJsonProperty(latest, keyPath) === undefined) return false;
-      const deleted = deleteCommentJsonProperty(latest, keyPath);
+async function isWorkspaceSettingsActive(
+  primaryDirectory: string,
+): Promise<boolean> {
+  const homeDir = os.homedir();
+  if (homeDir) {
+    const [canonicalPrimary, canonicalHome] = await Promise.all([
+      resolveDirectoryEntry(primaryDirectory, primaryDirectory),
+      resolveDirectoryEntry(homeDir, homeDir),
+    ]);
+    if (canonicalPrimary === canonicalHome) return false;
+  }
+  const workspaceConfigDir = path.join(
+    primaryDirectory,
+    SETTINGS_DIRECTORY_NAME,
+  );
+  const globalConfigDir = getGlobalQwenDirLite();
+  const [canonicalWsConfig, canonicalGlobalConfig] = await Promise.all([
+    resolveDirectoryEntry(primaryDirectory, workspaceConfigDir),
+    resolveDirectoryEntry(globalConfigDir, globalConfigDir),
+  ]);
+  return canonicalWsConfig !== canonicalGlobalConfig;
+}
+
+function readWorkspaceIncludeDirectories(filePath: string): string[] {
+  if (!existsSync(filePath)) return [];
+  const parsed: unknown = JSON.parse(
+    stripJsonc(readFileSync(filePath, 'utf8')),
+  );
+  if (!isRecord(parsed)) {
+    throw new Error('Workspace settings file is not a JSON object');
+  }
+  const context = parsed['context'];
+  if (!isRecord(context)) return [];
+  const configured = context['includeDirectories'];
+  return Array.isArray(configured)
+    ? configured.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+}
+
+function persistWorkspaceIncludeDirectories(
+  filePath: string,
+  next: readonly string[],
+): void {
+  mutateSettingsFile(filePath, (latest) => {
+    let changed = false;
+    changed =
+      setCommentJsonProperty(
+        latest,
+        ['context', 'includeDirectories'],
+        [...next],
+      ) || changed;
+    const shadowKey = ['permissions', 'additionalDirectories'];
+    if (getCommentJsonProperty(latest, shadowKey) !== undefined) {
+      changed = deleteCommentJsonProperty(latest, shadowKey) || changed;
       const permissions = getCommentJsonProperty(latest, ['permissions']);
-      if (
-        typeof permissions === 'object' &&
-        permissions !== null &&
-        !Array.isArray(permissions) &&
-        Object.keys(permissions).length === 0
-      ) {
+      if (isRecord(permissions) && Object.keys(permissions).length === 0) {
         deleteCommentJsonProperty(latest, ['permissions']);
       }
-      return deleted;
-    });
-  } catch {
-    // Best-effort cleanup so a stale harness key does not shadow 0.28's
-    // context.includeDirectories.
-  }
+    }
+    return changed;
+  });
 }
 
 export async function handleWorkspaceDirectories(
@@ -137,24 +189,26 @@ export async function handleWorkspaceDirectories(
     });
   }
 
-  let workspaceSettings;
-  try {
-    workspaceSettings = loadSettings(primaryDirectory, {
-      skipLoadEnvironment: true,
-      workspaceTrusted: true,
-      preserveInvalidWorkspaceSettings: true,
-    });
-  } catch {
-    throw new RequestError(-32603, 'Failed to reload workspace settings', {
-      errorKind: 'settings_reload_failed',
-    });
-  }
-  if (!workspaceSettings.workspaceSettingsActive) {
+  if (!(await isWorkspaceSettingsActive(primaryDirectory))) {
     throw new RequestError(
       -32004,
       'A workspace rooted at the home directory cannot manage extra directories',
       { errorKind: 'directory_management_unsupported' },
     );
+  }
+
+  const workspaceSettingsPath = path.join(
+    primaryDirectory,
+    SETTINGS_DIRECTORY_NAME,
+    'settings.json',
+  );
+  let existing: string[];
+  try {
+    existing = readWorkspaceIncludeDirectories(workspaceSettingsPath);
+  } catch {
+    throw new RequestError(-32603, 'Failed to reload workspace settings', {
+      errorKind: 'settings_reload_failed',
+    });
   }
 
   let canonicalPath: string;
@@ -194,29 +248,11 @@ export async function handleWorkspaceDirectories(
     );
   }
 
-  const workspaceFile = workspaceSettings.workspace;
-
-  const configured = workspaceFile.originalSettings.context?.includeDirectories;
-  const existing = Array.isArray(configured)
-    ? configured.filter((entry): entry is string => typeof entry === 'string')
-    : [];
-  const resolvedConfigured = workspaceFile.settings.context?.includeDirectories;
-  const mergedResolved = Array.isArray(resolvedConfigured)
-    ? resolvedConfigured.filter(
-        (entry): entry is string => typeof entry === 'string',
-      )
-    : [];
-  const resolvedForExisting =
-    mergedResolved.length >= existing.length
-      ? mergedResolved.slice(mergedResolved.length - existing.length)
-      : existing;
-
   const entries = await Promise.all(
-    existing.map(async (entry, index) => {
-      const resolved = resolvedForExisting[index] ?? entry;
+    existing.map(async (entry) => {
+      const resolved = expandEnvVars(entry);
       return {
         entry,
-        resolved,
         canonical: await resolveDirectoryEntry(primaryDirectory, resolved),
       };
     }),
@@ -234,7 +270,6 @@ export async function handleWorkspaceDirectories(
             ...entries,
             {
               entry: canonicalPath,
-              resolved: canonicalPath,
               canonical: canonicalPath,
             },
           ]
@@ -251,14 +286,7 @@ export async function handleWorkspaceDirectories(
     next.some((entry, index) => entry !== existing[index]);
 
   if (listChanged) {
-    workspaceSettings.setValue(
-      SettingScope.Workspace,
-      'context.includeDirectories',
-      next,
-      undefined,
-      { throwOnWriteFailure: true },
-    );
-    clearShadowingAdditionalDirectories(workspaceFile.path);
+    persistWorkspaceIncludeDirectories(workspaceSettingsPath, next);
   }
 
   const warnings: string[] = [];

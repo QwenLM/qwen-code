@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
   getI18nService,
@@ -17,17 +19,15 @@ import {
   deleteCommentJsonProperty,
   getCommentJsonProperty,
   mutateSettingsFile,
+  setCommentJsonProperty,
 } from '@qwen-code/resource';
 import {
-  loadSettings,
-  SettingScope,
-} from '@qwen-code/settings/config/settings.js';
-import {
-  getLanguageNameFromLocale,
-  resolveSupportedLanguage,
-  SUPPORTED_LANGUAGES,
-} from '@qwen-code/settings/i18n/languages.js';
+  getGlobalQwenDirLite,
+  SETTINGS_DIRECTORY_NAME,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
+import { isRecord, type SettingsRoot } from '../../legacy-settings-keys.js';
+import { stripJsonc } from '../../legacy-settings-migration.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface LanguageOutcome {
@@ -57,10 +57,84 @@ export interface LanguageHost {
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
+interface LanguageEntry {
+  readonly code: string;
+  readonly id: string;
+  readonly fullName: string;
+  readonly nativeName?: string;
+}
+
+// Mirrors OUTPUT_LANGUAGE_TABLE without importing legacy @qwen-code/qwen-code-core.
+const SUPPORTED_LANGUAGES: readonly LanguageEntry[] = [
+  { code: 'en', id: 'en-US', fullName: 'English', nativeName: 'English' },
+  {
+    code: 'zh-TW',
+    id: 'zh-TW',
+    fullName: 'Traditional Chinese',
+    nativeName: '繁體中文',
+  },
+  { code: 'zh', id: 'zh-CN', fullName: 'Chinese', nativeName: '中文' },
+  { code: 'ru', id: 'ru-RU', fullName: 'Russian', nativeName: 'Русский' },
+  { code: 'de', id: 'de-DE', fullName: 'German', nativeName: 'Deutsch' },
+  { code: 'ja', id: 'ja-JP', fullName: 'Japanese', nativeName: '日本語' },
+  { code: 'ko', id: 'ko-KR', fullName: 'Korean', nativeName: '한국어' },
+  { code: 'pt', id: 'pt-BR', fullName: 'Portuguese', nativeName: 'Português' },
+  { code: 'fr', id: 'fr-FR', fullName: 'French', nativeName: 'Français' },
+  { code: 'es', id: 'es-ES', fullName: 'Spanish', nativeName: 'Español' },
+  { code: 'ca', id: 'ca-ES', fullName: 'Catalan', nativeName: 'Català' },
+  { code: 'ar', id: 'ar-SA', fullName: 'Arabic', nativeName: 'العربية' },
+];
+
 const ALLOWED_LANGUAGES: readonly string[] = [
   ...SUPPORTED_LANGUAGES.map((lang) => lang.code),
   'auto',
 ];
+
+function matchesLocaleToken(candidate: string, token: string): boolean {
+  return (
+    candidate === token ||
+    candidate.startsWith(`${token}-`) ||
+    candidate.startsWith(`${token}.`) ||
+    candidate.startsWith(`${token}@`)
+  );
+}
+
+function resolveSupportedLanguage(input: string): string | undefined {
+  const normalized = input.trim().replace(/_/g, '-').toLowerCase();
+  if (!normalized) return undefined;
+
+  let bestMatch: { code: string; tokenLength: number } | undefined;
+  for (const language of SUPPORTED_LANGUAGES) {
+    if (
+      normalized === language.fullName.toLowerCase() ||
+      (language.nativeName && normalized === language.nativeName.toLowerCase())
+    ) {
+      return language.code;
+    }
+    const code = language.code.toLowerCase();
+    const id = language.id.toLowerCase();
+    const tokenLength = matchesLocaleToken(normalized, id)
+      ? id.length
+      : matchesLocaleToken(normalized, code)
+        ? code.length
+        : undefined;
+    if (
+      tokenLength !== undefined &&
+      (!bestMatch || tokenLength > bestMatch.tokenLength)
+    ) {
+      bestMatch = { code: language.code, tokenLength };
+    }
+  }
+  return bestMatch?.code;
+}
+
+function getLanguageNameFromLocale(locale: string): string {
+  const resolved = resolveSupportedLanguage(locale);
+  const lang = resolved
+    ? SUPPORTED_LANGUAGES.find((entry) => entry.code === resolved)
+    : undefined;
+  return lang?.fullName || 'English';
+}
 
 function detectSystemLanguage(
   env: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -154,84 +228,108 @@ function assertAllowedLanguage(value: unknown): string {
   return value;
 }
 
-function clearShadowingHarnessKeys(
-  filePath: string,
-  paths: ReadonlyArray<readonly string[]>,
-): void {
-  if (!filePath || !existsSync(filePath)) return;
+function deleteAndPrune(
+  root: SettingsRoot,
+  keyPath: readonly string[],
+): boolean {
+  if (getCommentJsonProperty(root, keyPath) === undefined) return false;
+  const deleted = deleteCommentJsonProperty(root, keyPath);
+  for (let end = keyPath.length - 1; end > 0; end -= 1) {
+    const parent = keyPath.slice(0, end);
+    const value = getCommentJsonProperty(root, parent);
+    if (isRecord(value) && Object.keys(value).length === 0) {
+      deleteCommentJsonProperty(root, parent);
+    }
+  }
+  return deleted;
+}
+
+function defaultPersistUserSettings(updates: {
+  language: string;
+  outputLanguage?: string;
+}): void {
+  const userSettingsPath = path.join(getGlobalQwenDirLite(), 'settings.json');
+  mutateSettingsFile(userSettingsPath, (latest) => {
+    let changed = false;
+    changed =
+      setCommentJsonProperty(
+        latest,
+        ['general', 'language'],
+        updates.language,
+      ) || changed;
+    changed = deleteAndPrune(latest, ['ui', 'language']) || changed;
+    if (updates.outputLanguage !== undefined) {
+      changed =
+        setCommentJsonProperty(
+          latest,
+          ['general', 'outputLanguage'],
+          updates.outputLanguage,
+        ) || changed;
+      changed = deleteAndPrune(latest, ['language']) || changed;
+    }
+    return changed;
+  });
+}
+
+function canonicalDirSync(dir: string): string {
+  const resolved = path.resolve(dir);
   try {
-    mutateSettingsFile(filePath, (latest) => {
-      let changed = false;
-      for (const keyPath of paths) {
-        if (getCommentJsonProperty(latest, keyPath) === undefined) continue;
-        changed = deleteCommentJsonProperty(latest, keyPath) || changed;
-        for (let end = keyPath.length - 1; end > 0; end -= 1) {
-          const parent = keyPath.slice(0, end);
-          const value = getCommentJsonProperty(latest, parent);
-          if (
-            typeof value === 'object' &&
-            value !== null &&
-            !Array.isArray(value) &&
-            Object.keys(value).length === 0
-          ) {
-            deleteCommentJsonProperty(latest, parent);
-          }
-        }
-      }
-      return changed;
-    });
+    return realpathSync(resolved);
   } catch {
-    // Best-effort cleanup so a stale harness key does not shadow 0.28 keys.
+    return resolved;
   }
 }
 
-function defaultPersistUserSettings(
-  workspaceDir: string,
-  updates: { language: string; outputLanguage?: string },
-): void {
-  const settings = loadSettings(workspaceDir, {
-    skipLoadEnvironment: true,
-    skipWorkspaceSettings: true,
-  });
-  settings.setValue(SettingScope.User, 'general.language', updates.language);
-  const shadowPaths: Array<readonly string[]> = [['ui', 'language']];
-  if (updates.outputLanguage !== undefined) {
-    settings.setValue(
-      SettingScope.User,
-      'general.outputLanguage',
-      updates.outputLanguage,
-    );
-    shadowPaths.push(['language']);
+function isWorkspaceSettingsActive(workspaceDir: string): boolean {
+  const homeDir = os.homedir();
+  if (homeDir && canonicalDirSync(workspaceDir) === canonicalDirSync(homeDir)) {
+    return false;
   }
-  clearShadowingHarnessKeys(settings.user.path, shadowPaths);
+  const workspaceConfigDir = path.join(workspaceDir, SETTINGS_DIRECTORY_NAME);
+  return (
+    canonicalDirSync(workspaceConfigDir) !==
+    canonicalDirSync(getGlobalQwenDirLite())
+  );
+}
+
+function readOutputLanguageFromFile(filePath: string): string | undefined {
+  if (!existsSync(filePath)) return undefined;
+  const parsed: unknown = JSON.parse(
+    stripJsonc(readFileSync(filePath, 'utf8')),
+  );
+  if (!isRecord(parsed)) {
+    throw new Error(`Settings file ${filePath} is not a JSON object`);
+  }
+  const general = parsed['general'];
+  if (!isRecord(general)) return undefined;
+  const value = general['outputLanguage'];
+  return typeof value === 'string' ? value : undefined;
 }
 
 function defaultReadWorkspaceOutputLanguage(
   workspaceDir: string,
   trusted: boolean,
 ): string | undefined {
-  if (!trusted) return undefined;
-  const settings = loadSettings(workspaceDir, {
-    skipLoadEnvironment: true,
-    workspaceTrusted: true,
-    preserveInvalidWorkspaceSettings: true,
-  });
-  const configured = settings.workspace.settings.general?.outputLanguage;
-  return typeof configured === 'string' ? configured : undefined;
+  if (!trusted || !isWorkspaceSettingsActive(workspaceDir)) return undefined;
+  const workspaceSettingsPath = path.join(
+    workspaceDir,
+    SETTINGS_DIRECTORY_NAME,
+    'settings.json',
+  );
+  return readOutputLanguageFromFile(workspaceSettingsPath);
 }
 
 function defaultReadEffectiveOutputLanguage(
   workspaceDir: string,
   trusted: boolean,
 ): string | undefined {
-  const settings = loadSettings(workspaceDir, {
-    skipLoadEnvironment: true,
-    skipWorkspaceSettings: !trusted,
-    workspaceTrusted: trusted,
-    preserveInvalidWorkspaceSettings: true,
-  });
-  const configured = settings.merged.general?.outputLanguage;
-  return typeof configured === 'string' ? configured : undefined;
+  const workspaceValue = defaultReadWorkspaceOutputLanguage(
+    workspaceDir,
+    trusted,
+  );
+  if (workspaceValue !== undefined) return workspaceValue;
+  const userSettingsPath = path.join(getGlobalQwenDirLite(), 'settings.json');
+  return readOutputLanguageFromFile(userSettingsPath);
 }
 
 export function createLanguageHandlers(host: LanguageHost): {
@@ -285,20 +383,16 @@ export function createLanguageHandlers(host: LanguageHost): {
         : undefined;
 
       try {
+        const updates = {
+          language,
+          ...(outputSettingValue !== undefined
+            ? { outputLanguage: outputSettingValue }
+            : {}),
+        };
         if (host.persistUserSettings) {
-          host.persistUserSettings({
-            language,
-            ...(outputSettingValue !== undefined
-              ? { outputLanguage: outputSettingValue }
-              : {}),
-          });
+          host.persistUserSettings(updates);
         } else {
-          defaultPersistUserSettings(host.getPrimaryDirectory(), {
-            language,
-            ...(outputSettingValue !== undefined
-              ? { outputLanguage: outputSettingValue }
-              : {}),
-          });
+          defaultPersistUserSettings(updates);
         }
       } catch {
         // Best-effort persistence: match 0.28 behavior when user settings
