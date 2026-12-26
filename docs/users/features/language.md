@@ -35,6 +35,7 @@ Use the `/language ui` command:
 /language ui fr-FR    # French
 /language ui es-ES    # Spanish
 /language ui ca-ES    # Catalan
+/language ui sv-SE    # Swedish
 ```
 
 Aliases are also supported:
@@ -50,6 +51,7 @@ Aliases are also supported:
 /language ui fr       # French
 /language ui es       # Spanish
 /language ui ca       # Catalan
+/language ui sv       # Swedish
 ```
 
 ### Auto-detection
@@ -85,6 +87,7 @@ On first startup, if no `output-language.md` file exists, Qwen Code automaticall
 - System locale `fr` creates a rule for French responses
 - System locale `es` creates a rule for Spanish responses
 - System locale `ca` creates a rule for Catalan responses
+- System locale `sv` creates a rule for Swedish responses
 
 ### Manual Setting
 
