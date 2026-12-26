@@ -3611,6 +3611,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       ...sessionRegistryConfigStub,
       isInteractive: () => false,
       getQuestion: () => '',
+      getOutputFormat: () => OutputFormat.TEXT,
       getSandbox: () => false,
       getDebugMode: () => false,
       getListExtensions: () => false,
