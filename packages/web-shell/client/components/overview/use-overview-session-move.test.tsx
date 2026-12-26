@@ -78,14 +78,17 @@ describe('useOverviewSessionMove', () => {
       .mockRejectedValue({ body: { code: 'session_busy' } });
     const trackSessionMove = vi.fn(() => vi.fn());
     const onOpenSession = vi.fn();
-    renderWith({
-      moveSession,
+    const client = {};
+    const overrides = {
+      client,
       navigation: { trackSessionMove },
       onOpenSession,
       currentSessionId: CARD.sessionId,
       currentSessionIdentity: '/repo/a\0session-a',
-      t: (key, counts) => (counts ? `${counts.moved}/${counts.failed}` : key),
-    });
+      t: (key: string, counts?: Record<string, string | number>) =>
+        counts ? `${counts.moved}/${counts.failed}` : key,
+    };
+    renderWith({ ...overrides, moveSession });
     act(() => latest.requestMoveCards([CARD, child, parent]));
     await act(() => latest.submitMove('/repo/b'));
     expect(moveSession.mock.calls.map(([id]) => id)).toEqual([
@@ -97,11 +100,17 @@ describe('useOverviewSessionMove', () => {
     expect(latest.moveTarget?.cards).toEqual([child, parent]);
     expect(onOpenSession).not.toHaveBeenCalled();
 
-    moveSession.mockResolvedValue({
-      sessionId: 'parent',
-      workspaceCwd: '/repo/b',
-    });
+    // The panel binds a new moveSession function on every render while the
+    // client object stays stable; a retry must still follow the moved session.
+    const retryMoveSession = vi.fn(
+      async (sessionId: string, options: { targetCwd: string }) => ({
+        sessionId,
+        workspaceCwd: options.targetCwd,
+      }),
+    );
+    renderRaw(makeOptions({ ...overrides, moveSession: retryMoveSession }));
     await act(() => latest.submitMove('/repo/b'));
+    expect(retryMoveSession).toHaveBeenCalled();
     expect(onOpenSession).toHaveBeenCalledWith('session-a', '/repo/b');
   });
 

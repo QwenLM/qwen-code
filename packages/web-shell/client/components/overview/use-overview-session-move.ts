@@ -117,6 +117,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
     navigationRevision?: number;
     historyRevision?: number;
     replaceHistory: boolean;
+    client?: object;
     moveSession?: UseOverviewSessionMoveOptions['moveSession'];
   } | null>(null);
 
@@ -376,6 +377,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               navigationRevision,
               historyRevision,
               replaceHistory: Boolean(releaseSource),
+              client: latestRef.current.client,
               moveSession: latestRef.current.moveSession,
             };
           }
@@ -428,7 +430,9 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         pendingFollowRef.current = null;
         const savedFollow =
           savedFollowRaw &&
-          savedFollowRaw.moveSession === latestRef.current.moveSession
+          (savedFollowRaw.client !== undefined
+            ? savedFollowRaw.client === latestRef.current.client
+            : savedFollowRaw.moveSession === latestRef.current.moveSession)
             ? savedFollowRaw
             : null;
         const followId = savedFollow?.sessionId ?? startingId;
