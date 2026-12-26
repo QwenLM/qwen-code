@@ -47,6 +47,7 @@ import type { InboxEvent } from './events.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
+import { inboxExpectedHeadCurrent } from './expected-head.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
 import {
   createInboxRestrictedRuntime,
@@ -250,6 +251,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let clearCooldown: ((correlationKey: string) => void) | undefined;
   let retainRetry:
     | ((correlationKey: string, sessionId?: string) => void)
     | undefined;
@@ -264,6 +266,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       completedTurn: turns.completedTurn,
     });
     invalidate = evidence.invalidate;
+    clearCooldown = evidence.clearCooldown;
     restrictedRuntime = createInboxRestrictedRuntime({
       registry,
       stateDir,
@@ -325,6 +328,28 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
+    isExpectedHeadCurrent: (caseId, expectedHead) =>
+      inboxExpectedHeadCurrent(
+        store,
+        {
+          livePrAttention: () =>
+            inbox.livePrAttention
+              ? inbox.livePrAttention()
+              : inbox.current().flatMap((e) =>
+                  e.kind === 'pr_attention'
+                    ? [
+                        {
+                          id: e.id,
+                          version: e.version,
+                          headSha: inbox.prBinding(e)?.activity?.headSha,
+                        },
+                      ]
+                    : [],
+                ),
+        },
+        caseId,
+        expectedHead,
+      ),
     captureDecision: learning.recordDecision,
     onDecision(decision) {
       if (decision?.choice === 'retry') {
@@ -384,6 +409,57 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     if (authorization) await authorization.catch(() => undefined);
     if (!closing()) learning.reconcileScope();
     if (mode === 'off' || closing()) return;
+    const resolvedPr = inbox.resolvedPrAttention?.();
+    if (resolvedPr && resolvedPr.size > 0 && inbox.durable?.() !== false) {
+      try {
+        const liveIds = inbox.hasEventRow
+          ? undefined
+          : new Set(inbox.current().map((e) => e.id));
+        const isLiveRow = (id: string) =>
+          inbox.hasEventRow ? inbox.hasEventRow(id) : liveIds!.has(id);
+        const confirmed = new Map<string, string>();
+        for (const [id, version] of resolvedPr) {
+          if (!isLiveRow(id)) confirmed.set(id, version);
+        }
+        const livePrKeys = new Set<string>();
+        if (inbox.livePrAttention) {
+          for (const p of inbox.livePrAttention()) {
+            livePrKeys.add(p.correlationKey);
+          }
+        } else {
+          for (const e of inbox.current()) {
+            if (e.kind !== 'pr_attention' || !e.workspaceId) continue;
+            const source = adapters.resolvePr?.(e);
+            if (source && 'repository' in source) {
+              livePrKeys.add(
+                JSON.stringify([
+                  e.workspaceId,
+                  'pr',
+                  source.repository.toLowerCase(),
+                  source.pr,
+                ]),
+              );
+            }
+          }
+        }
+        const settled = store.resolveByEventRefs(
+          confirmed,
+          'pr_attention_resolved',
+          livePrKeys,
+        );
+        for (const c of settled) clearCooldown?.(c.correlationKey);
+        if (inbox.forgetResolvedPrAttention) {
+          const referenced = store.openEventIds();
+          const staleIds: string[] = [];
+          for (const id of resolvedPr.keys()) {
+            if (!isLiveRow(id) && !referenced.has(id)) staleIds.push(id);
+          }
+          if (staleIds.length > 0) inbox.forgetResolvedPrAttention(staleIds);
+        }
+      } catch {
+        // Keep scheduling loop moving; the next wake re-checks remaining rows.
+      }
+    }
     const cases = new Map(
       [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),
     );
