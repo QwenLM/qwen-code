@@ -24,6 +24,12 @@ import {
   type ProjectedHarnessTranscript,
   type ProjectedPart,
 } from '@qwen-code/acp-protocol/transcript/index.js';
+import {
+  getDisplayablePromptText,
+  isHiddenUserMessageInDefaultHistory,
+  isSyntheticPromptText,
+  SYNTHETIC_MODEL,
+} from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
 
 const STATUS_SCHEMA_VERSION = 1;
@@ -35,13 +41,14 @@ export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
+export const ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET = 65_536;
 
+const ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER =
+  '\n[... truncated for ACP transport ...]\n';
 const TURN_PREVIEW_MAX_CHARS = 160;
 const SKILL_TOOL_NAME = 'Skill';
-const SYNTHETIC_INTERRUPT_TEXTS = new Set([
-  '[Request interrupted by user]',
-  '[Request interrupted by user for tool use]',
-]);
+const MAX_PENDING_TOOL_STARTS = 512;
+const MAX_DISK_TRANSCRIPT_CACHE_ENTRIES = 8;
 const MISSING_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
   'before this tool completed.';
@@ -96,8 +103,11 @@ interface ActiveStreamTiming {
 
 interface SessionRuntimeStatsState {
   sessionStartTimeMs: number;
+  sessionRef?: unknown;
+  activeCommandUuid?: string;
   lastMainModel?: string;
   readonly activeStreams: Map<string, ActiveStreamTiming>;
+  readonly recordedLatencyByStream: Map<string, number>;
   readonly apiLatencyMsByModel: Map<string, number>;
   readonly apiErrorsByModel: Map<string, number>;
   readonly toolDurationMsByName: Map<string, number>;
@@ -108,6 +118,7 @@ interface SessionRuntimeStatsState {
 export interface SessionStatsThreadEvent {
   readonly kind: string;
   readonly state?: string;
+  readonly commandUuid?: string;
   readonly message?: unknown;
 }
 
@@ -119,11 +130,17 @@ export interface SessionStatsThreadEvent {
 export class SessionRuntimeStatsTracker {
   private readonly bySession = new Map<string, SessionRuntimeStatsState>();
 
-  markOpened(sessionId: string, now = Date.now()): void {
+  markOpened(sessionId: string, now = Date.now(), sessionRef?: unknown): void {
     const key = normalizeSessionId(sessionId);
-    if (!this.bySession.has(key)) {
-      this.bySession.set(key, createRuntimeStatsState(now));
-    }
+    this.bySession.set(key, createRuntimeStatsState(now, sessionRef));
+  }
+
+  matchesSession(sessionId: string, sessionRef: unknown): boolean {
+    if (sessionRef === undefined) return false;
+    return (
+      this.bySession.get(normalizeSessionId(sessionId))?.sessionRef ===
+      sessionRef
+    );
   }
 
   onThreadEvent(
@@ -134,18 +151,29 @@ export class SessionRuntimeStatsTracker {
     const state = this.stateFor(sessionId, now);
 
     if (event.kind === 'commandLifecycle') {
+      const commandUuid = nonEmptyString(event.commandUuid);
       if (event.state === 'started') {
+        if (commandUuid) state.activeCommandUuid = commandUuid;
         state.activeStreams.set('', {
           startedAt: now,
           model: state.lastMainModel,
         });
+        state.recordedLatencyByStream.set('', 0);
       } else if (
         event.state === 'completed' ||
         event.state === 'cancelled' ||
         event.state === 'discarded'
       ) {
-        state.activeStreams.clear();
-        state.pendingToolStarts.clear();
+        if (
+          commandUuid &&
+          state.activeCommandUuid !== undefined &&
+          state.activeCommandUuid !== commandUuid
+        ) {
+          return;
+        }
+        state.activeCommandUuid = undefined;
+        state.activeStreams.delete('');
+        state.recordedLatencyByStream.delete('');
       }
       return;
     }
@@ -163,11 +191,17 @@ export class SessionRuntimeStatsTracker {
         const innerMsg = isPlainObject(inner['message'])
           ? inner['message']
           : undefined;
+        const existing = state.activeStreams.get(streamKey);
+        const rawModel = nonEmptyString(innerMsg?.['model']);
         const model =
-          nonEmptyString(innerMsg?.['model']) ??
+          (rawModel && rawModel !== SYNTHETIC_MODEL ? rawModel : undefined) ??
+          existing?.model ??
           (streamKey === '' ? state.lastMainModel : undefined);
         if (streamKey === '' && model) state.lastMainModel = model;
-        state.activeStreams.set(streamKey, { startedAt: now, model });
+        state.activeStreams.set(streamKey, {
+          startedAt: existing?.startedAt ?? now,
+          model,
+        });
       } else if (inner?.['type'] === 'message_stop') {
         const active = state.activeStreams.get(streamKey);
         if (active) {
@@ -175,12 +209,10 @@ export class SessionRuntimeStatsTracker {
           const model =
             active.model ??
             (streamKey === '' ? state.lastMainModel : undefined);
-          if (model) {
-            addMapCount(
-              state.apiLatencyMsByModel,
-              model,
-              Math.max(0, now - active.startedAt),
-            );
+          if (model && model !== SYNTHETIC_MODEL) {
+            const delta = Math.max(0, now - active.startedAt);
+            addMapCount(state.apiLatencyMsByModel, model, delta);
+            addMapCount(state.recordedLatencyByStream, streamKey, delta);
           }
         }
       }
@@ -190,16 +222,22 @@ export class SessionRuntimeStatsTracker {
     if (msg['type'] === 'assistant') {
       const inner = isPlainObject(msg['message']) ? msg['message'] : undefined;
       const active = state.activeStreams.get(streamKey);
+      const rawModel = nonEmptyString(inner?.['model']);
+      const isSynthetic = rawModel === SYNTHETIC_MODEL;
+      const isApiError =
+        msg['isApiErrorMessage'] === true ||
+        msg['error'] !== undefined ||
+        isSynthetic;
       const model =
-        nonEmptyString(inner?.['model']) ??
+        (!isSynthetic ? rawModel : undefined) ??
         active?.model ??
         (streamKey === '' ? state.lastMainModel : undefined);
-      if (model) {
+      if (model && model !== SYNTHETIC_MODEL) {
         if (active) active.model = model;
         if (streamKey === '') state.lastMainModel = model;
       }
 
-      if (msg['isApiErrorMessage'] === true && model) {
+      if (isApiError && model && model !== SYNTHETIC_MODEL) {
         const errorKey =
           nonEmptyString(inner?.['id']) ?? nonEmptyString(msg['uuid']);
         if (!errorKey || !state.seenErrorIds.has(errorKey)) {
@@ -215,6 +253,10 @@ export class SessionRuntimeStatsTracker {
           const id = nonEmptyString(block['id']);
           const name = nonEmptyString(block['name']);
           if (id && name && !state.pendingToolStarts.has(id)) {
+            if (state.pendingToolStarts.size >= MAX_PENDING_TOOL_STARTS) {
+              const oldest = state.pendingToolStarts.keys().next().value;
+              if (oldest !== undefined) state.pendingToolStarts.delete(oldest);
+            }
             state.pendingToolStarts.set(id, { name, startedAt: now });
           }
         }
@@ -250,12 +292,22 @@ export class SessionRuntimeStatsTracker {
         finiteNonNegative(msg['duration_api_ms']) ??
         finiteNonNegative(msg['duration_ms']);
       const active = state.activeStreams.get(streamKey);
+      const recorded = state.recordedLatencyByStream.get(streamKey) ?? 0;
       const model =
         active?.model ?? (streamKey === '' ? state.lastMainModel : undefined);
-      if (durationMs !== undefined && model && active) {
-        addMapCount(state.apiLatencyMsByModel, model, durationMs);
+      if (
+        durationMs !== undefined &&
+        model &&
+        model !== SYNTHETIC_MODEL &&
+        active
+      ) {
+        const delta = Math.max(0, durationMs - recorded);
+        if (delta > 0) {
+          addMapCount(state.apiLatencyMsByModel, model, delta);
+        }
         state.activeStreams.delete(streamKey);
       }
+      state.recordedLatencyByStream.delete(streamKey);
     }
   }
 
@@ -291,10 +343,15 @@ export class SessionRuntimeStatsTracker {
   }
 }
 
-function createRuntimeStatsState(now: number): SessionRuntimeStatsState {
+function createRuntimeStatsState(
+  now: number,
+  sessionRef?: unknown,
+): SessionRuntimeStatsState {
   return {
     sessionStartTimeMs: now,
+    ...(sessionRef !== undefined ? { sessionRef } : {}),
     activeStreams: new Map(),
+    recordedLatencyByStream: new Map(),
     apiLatencyMsByModel: new Map(),
     apiErrorsByModel: new Map(),
     toolDurationMsByName: new Map(),
@@ -383,10 +440,117 @@ function decodeSignedToken(
 
 interface LoadedProjectedTranscript {
   readonly projected: ProjectedHarnessTranscript;
+  readonly rawEntries?: readonly unknown[];
   readonly snapshotSignature: string;
   readonly startTime: string;
   readonly lastUpdated: string;
   readonly source: 'disk' | 'memory';
+}
+
+interface ParsedDiskSignature {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+function parseDiskSignature(sig: string): ParsedDiskSignature | undefined {
+  if (!sig.startsWith('d:')) return undefined;
+  const parts = sig.slice(2).split(':');
+  if (parts.length !== 4) return undefined;
+  const dev = Number(parts[0]);
+  const ino = Number(parts[1]);
+  const size = Number(parts[2]);
+  const mtimeMs = Number(parts[3]);
+  if (
+    !Number.isFinite(dev) ||
+    !Number.isFinite(ino) ||
+    !Number.isFinite(size) ||
+    !Number.isFinite(mtimeMs)
+  ) {
+    return undefined;
+  }
+  return { dev, ino, size, mtimeMs };
+}
+
+/**
+ * Mirrors legacy SessionTranscriptReader append semantics: pure appends
+ * (same dev/ino, size grew) keep issued cursors and snapshots valid, while
+ * identity changes, truncation/shrink, or equal-size rewrites invalidate them.
+ */
+function isSnapshotSignatureCompatible(
+  issued: string,
+  current: string,
+  currentRecords: readonly ProjectedChatRecord[],
+): boolean {
+  if (issued === current) return true;
+  const issDisk = parseDiskSignature(issued);
+  const curDisk = parseDiskSignature(current);
+  if (issDisk && curDisk) {
+    if (curDisk.dev !== issDisk.dev || curDisk.ino !== issDisk.ino) {
+      return false;
+    }
+    if (curDisk.size < issDisk.size) return false;
+    if (curDisk.size === issDisk.size && curDisk.mtimeMs !== issDisk.mtimeMs) {
+      return false;
+    }
+    return true;
+  }
+  if (issued.startsWith('m:') && current.startsWith('m:')) {
+    const firstColon = issued.indexOf(':', 2);
+    if (firstColon < 0) return false;
+    const issCount = Number(issued.slice(2, firstColon));
+    const issLastUuid = issued.slice(firstColon + 1);
+    if (!Number.isSafeInteger(issCount) || issCount < 0) return false;
+    if (currentRecords.length < issCount) return false;
+    if (issCount === 0) return true;
+    return currentRecords[issCount - 1]?.uuid === issLastUuid;
+  }
+  return false;
+}
+
+function parseRawJsonlEntries(text: string): unknown[] {
+  const entries: unknown[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      entries.push(JSON.parse(trimmed));
+    } catch {
+      // Truncated trailing line handled by parseHarnessTranscriptJsonl.
+    }
+  }
+  return entries;
+}
+
+const diskTranscriptCache = new Map<string, LoadedProjectedTranscript>();
+
+function getCachedDiskTranscript(
+  cacheKey: string,
+): LoadedProjectedTranscript | undefined {
+  const cached = diskTranscriptCache.get(cacheKey);
+  if (!cached) return undefined;
+  // Refresh LRU recency.
+  diskTranscriptCache.delete(cacheKey);
+  diskTranscriptCache.set(cacheKey, cached);
+  return cached;
+}
+
+function setCachedDiskTranscript(
+  cacheKey: string,
+  entry: LoadedProjectedTranscript,
+): void {
+  if (diskTranscriptCache.has(cacheKey)) {
+    diskTranscriptCache.delete(cacheKey);
+  } else if (diskTranscriptCache.size >= MAX_DISK_TRANSCRIPT_CACHE_ENTRIES) {
+    const oldest = diskTranscriptCache.keys().next().value;
+    if (oldest !== undefined) diskTranscriptCache.delete(oldest);
+  }
+  diskTranscriptCache.set(cacheKey, entry);
+}
+
+export function clearDiskTranscriptCacheForTest(): void {
+  diskTranscriptCache.clear();
 }
 
 function linkInMemoryMessages(
@@ -411,6 +575,104 @@ function linkInMemoryMessages(
     prevUuid = uuid;
   }
   return linked;
+}
+
+async function readDiskTranscript(
+  sessionId: string,
+  filePath: string,
+  fallbackCwd: string,
+): Promise<LoadedProjectedTranscript | undefined> {
+  let handle: FileHandle | undefined;
+  try {
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    const nonBlock = fsConstants.O_NONBLOCK ?? 0;
+    if (noFollow === 0) {
+      const linkStats = await lstat(filePath);
+      if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
+        throw snapshotUnavailableError(sessionId);
+      }
+    }
+    handle = await open(filePath, fsConstants.O_RDONLY | noFollow | nonBlock);
+    const fileStats = await handle.stat();
+    if (!fileStats.isFile()) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    if (fileStats.size > SESSION_TRANSCRIPT_MAX_FILE_BYTES) {
+      throw new RequestError(
+        -32011,
+        `Transcript for session ${sessionId} exceeds maximum size`,
+        {
+          errorKind: 'transcript_too_large',
+          sessionId,
+          snapshotSize: fileStats.size,
+          maxBytes: SESSION_TRANSCRIPT_MAX_FILE_BYTES,
+        },
+      );
+    }
+
+    const cacheKey = `${filePath}\0${fileStats.dev}:${fileStats.ino}:${fileStats.size}:${fileStats.mtimeMs}:${sessionId}`;
+    const cached = getCachedDiskTranscript(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const text = await handle.readFile('utf8');
+    const lastUpdated = new Date(fileStats.mtimeMs).toISOString();
+    const projected = parseHarnessTranscriptJsonl(text, {
+      fallbackSessionId: sessionId,
+      fallbackCwd,
+      fallbackTimestampIso: lastUpdated,
+    });
+    if (
+      projected.metadata.sessionId &&
+      normalizeSessionId(projected.metadata.sessionId) !== sessionId
+    ) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    for (const record of projected.records) {
+      if (
+        record.sessionId &&
+        normalizeSessionId(record.sessionId) !== sessionId
+      ) {
+        throw snapshotUnavailableError(sessionId);
+      }
+    }
+    const rawEntries = parseRawJsonlEntries(text);
+    for (const entry of rawEntries) {
+      if (!isPlainObject(entry)) continue;
+      const entrySessionId = nonEmptyString(entry['sessionId']);
+      if (entrySessionId && normalizeSessionId(entrySessionId) !== sessionId) {
+        throw snapshotUnavailableError(sessionId);
+      }
+    }
+
+    const startTime =
+      projected.metadata.startTime ??
+      projected.records[0]?.timestamp ??
+      lastUpdated;
+    const snapshotSignature = `d:${fileStats.dev}:${fileStats.ino}:${fileStats.size}:${Math.trunc(fileStats.mtimeMs)}`;
+    const loaded: LoadedProjectedTranscript = {
+      projected,
+      rawEntries,
+      snapshotSignature,
+      startTime,
+      lastUpdated,
+      source: 'disk',
+    };
+    setCachedDiskTranscript(cacheKey, loaded);
+    return loaded;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
+      throw snapshotUnavailableError(sessionId);
+    }
+    if (code !== 'ENOENT') {
+      throw error;
+    }
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 async function loadProjectedTranscript(
@@ -439,68 +701,9 @@ async function loadProjectedTranscript(
     projectRoot;
   const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
 
-  let handle: FileHandle | undefined;
-  try {
-    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
-    const nonBlock = fsConstants.O_NONBLOCK ?? 0;
-    if (noFollow === 0) {
-      const linkStats = await lstat(filePath);
-      if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
-        throw snapshotUnavailableError(sessionId);
-      }
-    }
-    handle = await open(filePath, fsConstants.O_RDONLY | noFollow | nonBlock);
-    const fileStats = await handle.stat();
-    if (!fileStats.isFile()) {
-      throw snapshotUnavailableError(sessionId);
-    }
-    if (fileStats.size > SESSION_TRANSCRIPT_MAX_FILE_BYTES) {
-      throw new RequestError(
-        -32011,
-        `Transcript for session ${sessionId} exceeds maximum size`,
-        {
-          errorKind: 'transcript_too_large',
-          sessionId,
-          snapshotSize: fileStats.size,
-          maxBytes: SESSION_TRANSCRIPT_MAX_FILE_BYTES,
-        },
-      );
-    }
-    const text = await handle.readFile('utf8');
-    const lastUpdated = new Date(fileStats.mtimeMs).toISOString();
-    const projected = parseHarnessTranscriptJsonl(text, {
-      fallbackSessionId: sessionId,
-      fallbackCwd,
-      fallbackTimestampIso: lastUpdated,
-    });
-    if (
-      projected.metadata.sessionId &&
-      normalizeSessionId(projected.metadata.sessionId) !== sessionId
-    ) {
-      throw snapshotUnavailableError(sessionId);
-    }
-    const startTime =
-      projected.metadata.startTime ??
-      projected.records[0]?.timestamp ??
-      lastUpdated;
-    const snapshotSignature = `d:${fileStats.dev}:${fileStats.ino}:${fileStats.size}:${Math.trunc(fileStats.mtimeMs)}`;
-    return {
-      projected,
-      snapshotSignature,
-      startTime,
-      lastUpdated,
-      source: 'disk',
-    };
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ELOOP') {
-      throw snapshotUnavailableError(sessionId);
-    }
-    if (code !== 'ENOENT') {
-      throw error;
-    }
-  } finally {
-    await handle?.close().catch(() => {});
+  const diskLoaded = await readDiskTranscript(sessionId, filePath, fallbackCwd);
+  if (diskLoaded) {
+    return diskLoaded;
   }
 
   if (isLive) {
@@ -520,6 +723,7 @@ async function loadProjectedTranscript(
     const lastUuid = projected.records.at(-1)?.uuid ?? 'empty';
     return {
       projected,
+      rawEntries: liveMessages,
       snapshotSignature: `m:${projected.records.length}:${lastUuid}`,
       startTime,
       lastUpdated: lastRecordTs,
@@ -540,23 +744,87 @@ function toEpochMs(timestamp: string | undefined): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
+  Read: 'read',
+  read_file: 'read',
+  TaskGet: 'read',
+  TaskList: 'read',
+  CronList: 'read',
+  GoalGet: 'read',
+  Edit: 'edit',
+  Write: 'edit',
+  NotebookEdit: 'edit',
+  write_file: 'edit',
+  replace: 'edit',
+  TaskCreate: 'edit',
+  TaskUpdate: 'edit',
+  GoalCreate: 'edit',
+  GoalUpdate: 'edit',
+  Delete: 'delete',
+  DeleteFile: 'delete',
+  delete_file: 'delete',
+  Bash: 'execute',
+  PowerShell: 'execute',
+  run_shell_command: 'execute',
+  CronCreate: 'execute',
+  CronDelete: 'execute',
+  ScheduleWakeup: 'execute',
+  Glob: 'search',
+  Grep: 'search',
+  WebSearch: 'search',
+  glob: 'search',
+  grep_search: 'search',
+  list_directory: 'search',
+  WebFetch: 'fetch',
+  web_fetch: 'fetch',
+  EnterWorktree: 'switch_mode',
+  ExitWorktree: 'switch_mode',
+  EnterPlanMode: 'think',
+  ExitPlanMode: 'think',
+};
+
 function inferToolKind(toolName: string): ToolKind {
-  const lower = toolName.toLowerCase();
-  if (lower === 'read' || lower.includes('read_file')) return 'read';
-  if (lower === 'edit' || lower === 'write' || lower.includes('replace')) {
-    return 'edit';
+  return BUILTIN_TOOL_KINDS[toolName] ?? 'other';
+}
+
+function boundToolResultDisplayText(
+  text: string,
+  maxBytes = ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
+): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const markerBytes = Buffer.byteLength(
+    ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
+    'utf8',
+  );
+  const budget = Math.max(0, maxBytes - markerBytes);
+  let bytes = 0;
+  let cut = 0;
+  while (cut < text.length) {
+    const cp = text.codePointAt(cut)!;
+    const charLen = cp > 0xffff ? 2 : 1;
+    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + utf8Len > budget) break;
+    bytes += utf8Len;
+    cut += charLen;
   }
-  if (lower === 'bash' || lower.includes('shell')) return 'execute';
-  if (
-    lower === 'glob' ||
-    lower === 'grep' ||
-    lower.includes('search') ||
-    lower.includes('find')
-  ) {
-    return 'search';
+  return `${text.slice(0, cut)}${ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER}`;
+}
+
+function allocateUniqueToolCallId(
+  candidate: string,
+  usedCallIds: Set<string>,
+): string {
+  if (!usedCallIds.has(candidate)) {
+    usedCallIds.add(candidate);
+    return candidate;
   }
-  if (lower.includes('fetch') || lower.includes('web')) return 'fetch';
-  return 'other';
+  let suffix = 2;
+  while (usedCallIds.has(`${candidate}:${suffix}`)) {
+    suffix += 1;
+  }
+  const allocated = `${candidate}:${suffix}`;
+  usedCallIds.add(allocated);
+  return allocated;
 }
 
 function buildUpdateEnvelope(
@@ -591,9 +859,15 @@ export function projectRecordsToSessionUpdates(
   },
 ): SessionUpdate[] {
   const updates: SessionUpdate[] = [];
+  const usedCallIds = new Set<string>();
+  const activeAllocatedByRawId = new Map<string, string[]>();
   const pendingTools = new Map<
     string,
-    { readonly toolName: string; readonly record: ProjectedChatRecord }
+    {
+      readonly rawCallId?: string;
+      readonly toolName: string;
+      readonly record: ProjectedChatRecord;
+    }
   >();
 
   for (const record of records) {
@@ -615,7 +889,10 @@ export function projectRecordsToSessionUpdates(
               userExtra,
             ),
           );
-        } else if (part.inlineData) {
+        } else if (
+          part.inlineData &&
+          part.inlineData.mimeType.startsWith('image/')
+        ) {
           updates.push(
             buildUpdateEnvelope(
               {
@@ -638,7 +915,8 @@ export function projectRecordsToSessionUpdates(
 
     if (record.type === 'assistant') {
       const parts = record.message?.parts ?? [];
-      for (const part of parts) {
+      for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+        const part = parts[partIdx]!;
         if (part.thought && typeof part.text === 'string' && part.text.length) {
           updates.push(
             buildUpdateEnvelope(
@@ -666,10 +944,21 @@ export function projectRecordsToSessionUpdates(
             ),
           );
         } else if (part.functionCall) {
-          const callId =
-            part.functionCall.id ?? `${record.uuid}:${part.functionCall.name}`;
+          const rawCallId = part.functionCall.id;
+          const candidate =
+            rawCallId ?? `${record.uuid}:${part.functionCall.name}:${partIdx}`;
+          const callId = allocateUniqueToolCallId(candidate, usedCallIds);
+          if (rawCallId) {
+            const queue = activeAllocatedByRawId.get(rawCallId);
+            if (queue) queue.push(callId);
+            else activeAllocatedByRawId.set(rawCallId, [callId]);
+          }
           const toolName = part.functionCall.name;
-          pendingTools.set(callId, { toolName, record });
+          pendingTools.set(callId, {
+            ...(rawCallId ? { rawCallId } : {}),
+            toolName,
+            record,
+          });
           updates.push(
             buildUpdateEnvelope(
               {
@@ -719,17 +1008,25 @@ export function projectRecordsToSessionUpdates(
       const fnResp = record.message?.parts.find(
         (p) => p.functionResponse !== undefined,
       )?.functionResponse;
-      const callId = record.toolCallResult?.callId ?? fnResp?.id;
-      if (!callId) continue;
+      const rawCallId = record.toolCallResult?.callId ?? fnResp?.id;
+      if (!rawCallId) continue;
+      const queue = activeAllocatedByRawId.get(rawCallId);
+      const callId = queue?.shift() ?? rawCallId;
+      if (queue && queue.length === 0) {
+        activeAllocatedByRawId.delete(rawCallId);
+      }
       const pending = pendingTools.get(callId);
       const toolName = pending?.toolName ?? fnResp?.name ?? 'tool';
       pendingTools.delete(callId);
 
       const isError = record.toolCallResult?.status === 'error';
-      const displayText =
+      const rawDisplayText =
         record.toolCallResult?.resultDisplay ??
         record.toolCallResult?.error?.message ??
         '';
+      const displayText = rawDisplayText
+        ? boundToolResultDisplayText(rawDisplayText)
+        : '';
       updates.push(
         buildUpdateEnvelope(
           {
@@ -755,7 +1052,12 @@ export function projectRecordsToSessionUpdates(
 
   if (options.finalizeDangling) {
     for (const [callId, pending] of pendingTools) {
-      if (options.resolvedCallIds?.has(callId)) continue;
+      if (
+        options.resolvedCallIds?.has(callId) ||
+        (pending.rawCallId && options.resolvedCallIds?.has(pending.rawCallId))
+      ) {
+        continue;
+      }
       updates.push(
         buildUpdateEnvelope(
           {
@@ -931,6 +1233,46 @@ function selectForwardSlice(
   return { start: startIndex, end };
 }
 
+function collectOrphanToolResultCallIds(
+  records: readonly ProjectedChatRecord[],
+  start: number,
+  end: number,
+): Set<string> {
+  const ownedCalls = new Set<string>();
+  const orphanResults = new Set<string>();
+  for (let i = start; i < end; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.type === 'assistant') {
+      for (const part of rec.message?.parts ?? []) {
+        if (part.functionCall?.id) ownedCalls.add(part.functionCall.id);
+      }
+    } else if (rec.type === 'tool_result') {
+      const fnResp = rec.message?.parts.find(
+        (p) => p.functionResponse !== undefined,
+      )?.functionResponse;
+      const callId = rec.toolCallResult?.callId ?? fnResp?.id;
+      if (callId && !ownedCalls.has(callId)) {
+        orphanResults.add(callId);
+      }
+    }
+  }
+  return orphanResults;
+}
+
+function recordOwnsCallIds(
+  record: ProjectedChatRecord,
+  callIds: ReadonlySet<string>,
+): boolean {
+  if (record.type !== 'assistant') return false;
+  for (const part of record.message?.parts ?? []) {
+    if (part.functionCall?.id && callIds.has(part.functionCall.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function selectBackwardSlice(
   records: readonly ProjectedChatRecord[],
   endExclusive: number,
@@ -950,11 +1292,48 @@ function selectBackwardSlice(
     bytes += recBytes;
     start = candidate;
   }
-  // Keep a leading tool_result attached to its preceding assistant tool_call
-  // when doing so stays within a modest expansion budget.
-  while (start > 0 && records[start]?.type === 'tool_result') {
-    start -= 1;
+
+  // If the slice begins with an orphaned tool_result, extend downward (within a
+  // bounded window and byte budget matching legacy SessionTranscriptReader) to
+  // pull in the owning assistant record so tool_call and tool_call_update stay
+  // paired on one page.
+  const orphanCallIds = collectOrphanToolResultCallIds(
+    records,
+    start,
+    endExclusive,
+  );
+  if (orphanCallIds.size > 0 && start > 0) {
+    const remainingOrphans = new Set(orphanCallIds);
+    const pairFloor = Math.max(0, start - limit);
+    let extraBytes = 0;
+    let ownerIndex: number | undefined;
+    for (let candidate = start - 1; candidate >= pairFloor; candidate--) {
+      const rec = records[candidate];
+      if (!rec) break;
+      const matched = recordOwnsCallIds(rec, remainingOrphans);
+      if (matched) {
+        for (const part of rec.message?.parts ?? []) {
+          if (part.functionCall?.id) {
+            remainingOrphans.delete(part.functionCall.id);
+          }
+        }
+        ownerIndex = candidate;
+        if (remainingOrphans.size === 0) break;
+      }
+      // Mirror legacy budget: records between the owner and the original start
+      // count against maxBytes, while the owner itself is exempt.
+      const recBytes = Buffer.byteLength(JSON.stringify(rec), 'utf8');
+      if (extraBytes + recBytes > maxBytes) {
+        ownerIndex = undefined;
+        break;
+      }
+      extraBytes += recBytes;
+    }
+    if (ownerIndex !== undefined && remainingOrphans.size === 0) {
+      start = ownerIndex;
+    }
   }
+
   return { start, end: endExclusive };
 }
 
@@ -993,9 +1372,7 @@ export async function handleSessionTranscript(
 
   const activePromptBeforeRead = host.hasActivePrompt(sessionId);
   const loaded = await loadProjectedTranscript(sessionId, parsed.cwd, host, {
-    flushLive:
-      parsed.direction === 'backward' ||
-      (parsed.cursor === undefined && parsed.snapshot === undefined),
+    flushLive: parsed.direction === 'backward',
   });
   if (!loaded) {
     if (parsed.cursor !== undefined || parsed.snapshot !== undefined) {
@@ -1004,10 +1381,24 @@ export async function handleSessionTranscript(
     throw RequestError.resourceNotFound(`session:${sessionId}`);
   }
 
-  if (decodedCursor && decodedCursor.g !== loaded.snapshotSignature) {
+  if (
+    decodedCursor &&
+    !isSnapshotSignatureCompatible(
+      decodedCursor.g,
+      loaded.snapshotSignature,
+      loaded.projected.records,
+    )
+  ) {
     throw snapshotUnavailableError(sessionId);
   }
-  if (decodedSnapshot && decodedSnapshot.g !== loaded.snapshotSignature) {
+  if (
+    decodedSnapshot &&
+    !isSnapshotSignatureCompatible(
+      decodedSnapshot.g,
+      loaded.snapshotSignature,
+      loaded.projected.records,
+    )
+  ) {
     throw snapshotUnavailableError(sessionId);
   }
 
@@ -1093,12 +1484,11 @@ export async function handleSessionTranscript(
   }
 
   const pageRecords = records.slice(slice.start, slice.end);
-  const hasMore =
+  const rawHasMore =
     nextDirection === 'backward' ? slice.start > 0 : slice.end < records.length;
+  const hasMore = loaded.projected.complete ? rawHasMore : false;
   const finalizeDangling =
-    !activePromptBeforeRead &&
-    !host.hasActivePrompt(sessionId) &&
-    (nextDirection === 'backward' || !hasMore);
+    !activePromptBeforeRead && !host.hasActivePrompt(sessionId);
 
   const resolvedCallIds =
     finalizeDangling && slice.end < records.length
@@ -1173,18 +1563,37 @@ export interface SessionTurnIndexEntry {
   readonly detail?: string;
 }
 
-function summarizeParts(parts: readonly ProjectedPart[] | undefined): string {
+function compactPreviewText(text: string, maxCodePoints: number): string {
+  const compacted = text.replace(/\s+/gu, ' ').trim();
+  let index = 0;
+  let count = 0;
+  let cut = 0;
+  while (index < compacted.length) {
+    if (count === maxCodePoints - 1) cut = index;
+    index += compacted.codePointAt(index)! > 0xffff ? 2 : 1;
+    count += 1;
+    if (count > maxCodePoints) break;
+  }
+  if (count <= maxCodePoints) return compacted;
+  return `${compacted.slice(0, cut)}…`;
+}
+
+function summarizeParts(
+  parts: readonly ProjectedPart[] | undefined,
+  options: { readonly unwrapUserPrompt?: boolean } = {},
+): string {
   if (!parts) return '';
   const texts: string[] = [];
   for (const part of parts) {
     if (!part.thought && typeof part.text === 'string') {
-      const trimmed = part.text.trim();
-      if (trimmed) texts.push(trimmed);
+      const normalized = options.unwrapUserPrompt
+        ? getDisplayablePromptText(part.text)
+        : part.text.trim();
+      if (normalized) texts.push(normalized);
     }
   }
-  const joined = texts.join(' ').replace(/\s+/g, ' ').trim();
-  if (joined.length <= TURN_PREVIEW_MAX_CHARS) return joined;
-  return `${joined.slice(0, TURN_PREVIEW_MAX_CHARS - 1)}…`;
+  const joined = texts.join(' ');
+  return compactPreviewText(joined, TURN_PREVIEW_MAX_CHARS);
 }
 
 export function extractTurnIndexEntries(
@@ -1200,11 +1609,28 @@ export function extractTurnIndexEntries(
 
   for (const record of records) {
     if (record.type === 'user') {
-      const text = summarizeParts(record.message?.parts);
-      const hasImage = (record.message?.parts ?? []).some(
-        (part) => part.inlineData !== undefined,
+      const parts = record.message?.parts ?? [];
+      const hasImage = parts.some(
+        (part) =>
+          part.inlineData !== undefined &&
+          part.inlineData.mimeType.startsWith('image/'),
       );
-      const label = text || (hasImage ? '[Image]' : '');
+      const rawTexts = parts
+        .filter((part) => !part.thought && typeof part.text === 'string')
+        .map((part) => part.text!.trim())
+        .filter((t) => t.length > 0);
+      if (
+        !hasImage &&
+        rawTexts.length > 0 &&
+        isSyntheticPromptText(rawTexts.join('\n'))
+      ) {
+        continue;
+      }
+      const text = summarizeParts(parts, { unwrapUserPrompt: true });
+      if (!text && !hasImage) {
+        continue;
+      }
+      const label = text || '[Image]';
       const promptId = record.daemonPromptId ?? record.uuid;
       turns.push({
         turnId: record.uuid,
@@ -1299,7 +1725,14 @@ export async function handleSessionTurnIndex(
     throw RequestError.resourceNotFound(`session:${sessionId}`);
   }
 
-  if (decodedSnapshot && decodedSnapshot.g !== loaded.snapshotSignature) {
+  if (
+    decodedSnapshot &&
+    !isSnapshotSignatureCompatible(
+      decodedSnapshot.g,
+      loaded.snapshotSignature,
+      loaded.projected.records,
+    )
+  ) {
     throw snapshotUnavailableError(sessionId);
   }
 
@@ -1386,9 +1819,25 @@ export async function handleSessionRewindSnapshots(
     return { snapshots: [] };
   }
 
-  const userTurnIndexById = extractLiveUserPromptIndices(
-    host.getLiveMessages(sessionId),
-  );
+  const loaded = await loadProjectedTranscript(sessionId, undefined, host, {
+    flushLive: false,
+  });
+  const userTurnIndexById = new Map<string, number>();
+  if (loaded) {
+    for (const turn of extractTurnIndexEntries(loaded.projected.records)) {
+      const key = turn.promptId ?? turn.turnId;
+      if (key && !userTurnIndexById.has(key)) {
+        userTurnIndexById.set(key, turn.ordinal);
+      }
+    }
+  }
+  if (userTurnIndexById.size === 0) {
+    for (const [id, ordinal] of extractLiveUserPromptIndices(
+      host.getLiveMessages(sessionId),
+    )) {
+      userTurnIndexById.set(id, ordinal);
+    }
+  }
 
   // Deduplicate by messageId keeping the latest snapshot (matches
   // FileHistoryManager.getDiffStats's `findLast` semantics) while preserving
@@ -1411,14 +1860,7 @@ export async function handleSessionRewindSnapshots(
   const ordered = [...latestByMessageId.values()];
   const snapshots = await Promise.all(
     ordered.map(async (snapshot, idx) => {
-      let stats:
-        | { filesChanged: string[]; insertions: number; deletions: number }
-        | undefined;
-      try {
-        stats = await fileHistory.getDiffStats(snapshot.messageId);
-      } catch {
-        stats = undefined;
-      }
+      const stats = await fileHistory.getDiffStats(snapshot.messageId);
       const turnIndex = userTurnIndexById.get(snapshot.messageId) ?? idx;
       const timestamp =
         snapshot.timestamp instanceof Date &&
@@ -1504,7 +1946,13 @@ function getOrCreateOwn<T>(
   return record[key]!;
 }
 
-function countStructuredPatchLines(value: unknown): {
+function countContentLines(content: string): number {
+  if (content.length === 0) return 0;
+  const lineCount = content.split('\n').length;
+  return content.endsWith('\n') ? lineCount - 1 : lineCount;
+}
+
+function countFileDiffLines(value: unknown): {
   added: number;
   removed: number;
 } {
@@ -1514,17 +1962,43 @@ function countStructuredPatchLines(value: unknown): {
   for (const item of items) {
     if (!isPlainObject(item)) continue;
     const patch = item['structuredPatch'];
-    if (!Array.isArray(patch)) continue;
-    for (const hunk of patch) {
-      if (!isPlainObject(hunk) || !Array.isArray(hunk['lines'])) continue;
-      for (const line of hunk['lines']) {
-        if (typeof line !== 'string') continue;
-        if (line.startsWith('+') && !line.startsWith('+++')) {
-          added += 1;
-        } else if (line.startsWith('-') && !line.startsWith('---')) {
-          removed += 1;
+    if (Array.isArray(patch) && patch.length > 0) {
+      for (const hunk of patch) {
+        if (!isPlainObject(hunk) || !Array.isArray(hunk['lines'])) continue;
+        for (const line of hunk['lines']) {
+          if (typeof line !== 'string') continue;
+          if (line.startsWith('+')) {
+            added += 1;
+          } else if (line.startsWith('-')) {
+            removed += 1;
+          }
         }
       }
+      continue;
+    }
+
+    // Write tool create results carry type:'create', structuredPatch:[],
+    // originalFile:null|'', and the full content string.
+    if (
+      item['type'] === 'create' &&
+      typeof item['content'] === 'string' &&
+      (item['originalFile'] === null ||
+        item['originalFile'] === undefined ||
+        item['originalFile'] === '')
+    ) {
+      added += countContentLines(item['content']);
+      continue;
+    }
+
+    // Compact persisted file-edit results carry { success, additions, deletions }
+    // without structuredPatch after reload from disk.
+    if (
+      !Array.isArray(patch) &&
+      item['success'] === true &&
+      (item['additions'] !== undefined || item['deletions'] !== undefined)
+    ) {
+      added += finiteNonNegative(item['additions']) ?? 0;
+      removed += finiteNonNegative(item['deletions']) ?? 0;
     }
   }
   return { added, removed };
@@ -1572,6 +2046,35 @@ export function buildSessionStatsFromMessages(params: {
     { readonly toolName: string; readonly skillName?: string }
   >();
 
+  let fallbackRealModel: string | undefined;
+  for (const raw of params.messages) {
+    if (!isPlainObject(raw) || raw['type'] !== 'assistant') continue;
+    const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
+    const candidate = nonEmptyString(inner?.['model']);
+    if (candidate && candidate !== SYNTHETIC_MODEL) {
+      fallbackRealModel = candidate;
+      break;
+    }
+  }
+  if (!fallbackRealModel) {
+    for (const model of params.runtimeStats.apiLatencyMsByModel.keys()) {
+      if (model !== SYNTHETIC_MODEL) {
+        fallbackRealModel = model;
+        break;
+      }
+    }
+  }
+  if (!fallbackRealModel) {
+    for (const model of params.runtimeStats.apiErrorsByModel.keys()) {
+      if (model !== SYNTHETIC_MODEL) {
+        fallbackRealModel = model;
+        break;
+      }
+    }
+  }
+
+  let lastRealModel: string | undefined;
+
   for (let i = 0; i < params.messages.length; i++) {
     const raw = params.messages[i];
     if (!isPlainObject(raw)) continue;
@@ -1591,7 +2094,7 @@ export function buildSessionStatsFromMessages(params: {
         promptCount += 1;
       }
 
-      const patchDelta = countStructuredPatchLines(raw['toolUseResult']);
+      const patchDelta = countFileDiffLines(raw['toolUseResult']);
       totalLinesAdded += patchDelta.added;
       totalLinesRemoved += patchDelta.removed;
 
@@ -1637,9 +2140,23 @@ export function buildSessionStatsFromMessages(params: {
     if (raw['type'] === 'assistant') {
       const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
       if (!inner) continue;
-      const model = nonEmptyString(inner['model']) ?? 'unknown';
+      const rawModel = nonEmptyString(inner['model']);
+      const isSynthetic = rawModel === SYNTHETIC_MODEL;
+      const isApiError =
+        raw['isApiErrorMessage'] === true ||
+        raw['error'] !== undefined ||
+        isSynthetic;
+      if (rawModel && !isSynthetic) {
+        lastRealModel = rawModel;
+      }
+      const model =
+        (!isSynthetic ? rawModel : undefined) ??
+        lastRealModel ??
+        fallbackRealModel ??
+        (isSynthetic ? undefined : 'unknown');
       const responseKey =
         nonEmptyString(inner['id']) ??
+        nonEmptyString(raw['responseGroupId']) ??
         nonEmptyString(raw['uuid']) ??
         `assistant:${i}`;
 
@@ -1653,25 +2170,26 @@ export function buildSessionStatsFromMessages(params: {
         finiteNonNegative(usage?.['total_tokens']) ??
         inputTokens + outputTokens + thoughtsTokens;
 
-      const existing = assistantUsageByResponseId.get(responseKey);
-      if (!existing) {
-        assistantUsageByResponseId.set(responseKey, {
-          model,
-          isError: raw['isApiErrorMessage'] === true,
-          prompt: inputTokens,
-          candidates: outputTokens,
-          cached: cachedTokens,
-          thoughts: thoughtsTokens,
-          total: totalTokens,
-        });
-      } else {
-        existing.isError =
-          existing.isError || raw['isApiErrorMessage'] === true;
-        existing.prompt = Math.max(existing.prompt, inputTokens);
-        existing.candidates = Math.max(existing.candidates, outputTokens);
-        existing.cached = Math.max(existing.cached, cachedTokens);
-        existing.thoughts = Math.max(existing.thoughts, thoughtsTokens);
-        existing.total = Math.max(existing.total, totalTokens);
+      if (model) {
+        const existing = assistantUsageByResponseId.get(responseKey);
+        if (!existing) {
+          assistantUsageByResponseId.set(responseKey, {
+            model,
+            isError: isApiError,
+            prompt: inputTokens,
+            candidates: outputTokens,
+            cached: cachedTokens,
+            thoughts: thoughtsTokens,
+            total: totalTokens,
+          });
+        } else {
+          existing.isError = existing.isError || isApiError;
+          existing.prompt = Math.max(existing.prompt, inputTokens);
+          existing.candidates = Math.max(existing.candidates, outputTokens);
+          existing.cached = Math.max(existing.cached, cachedTokens);
+          existing.thoughts = Math.max(existing.thoughts, thoughtsTokens);
+          existing.total = Math.max(existing.total, totalTokens);
+        }
       }
 
       const content = inner['content'];
@@ -1734,24 +2252,27 @@ export function buildSessionStatsFromMessages(params: {
   }
 
   for (const [model, latencyMs] of params.runtimeStats.apiLatencyMsByModel) {
-    if (Object.hasOwn(models, model)) {
-      models[model]!.api.totalLatencyMs += latencyMs;
-    }
+    if (model === SYNTHETIC_MODEL || latencyMs <= 0) continue;
+    const m = getOrCreateOwn(models, model, () => ({
+      api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
+      tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
+    }));
+    m.api.totalLatencyMs += latencyMs;
   }
   for (const [model, errCount] of params.runtimeStats.apiErrorsByModel) {
+    if (model === SYNTHETIC_MODEL || errCount <= 0) continue;
     if (Object.hasOwn(models, model)) {
       const unpersistedErrors = errCount - models[model]!.api.totalErrors;
       if (unpersistedErrors > 0) {
         models[model]!.api.totalErrors += unpersistedErrors;
         models[model]!.api.totalRequests += unpersistedErrors;
       }
-    } else if (errCount > 0) {
+    } else {
       defineOwnProp(models, model, {
         api: {
           totalRequests: errCount,
           totalErrors: errCount,
-          totalLatencyMs:
-            params.runtimeStats.apiLatencyMsByModel.get(model) ?? 0,
+          totalLatencyMs: 0,
         },
         tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
       });
@@ -1761,10 +2282,16 @@ export function buildSessionStatsFromMessages(params: {
   let totalToolDurationMs = 0;
   for (const [toolName, durationMs] of params.runtimeStats
     .toolDurationMsByName) {
-    if (Object.hasOwn(toolsByName, toolName)) {
-      toolsByName[toolName]!.durationMs += durationMs;
-      totalToolDurationMs += durationMs;
-    }
+    if (durationMs <= 0) continue;
+    const toolEntry = getOrCreateOwn(toolsByName, toolName, () => ({
+      count: 0,
+      success: 0,
+      fail: 0,
+      durationMs: 0,
+      decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 0 },
+    }));
+    toolEntry.durationMs += durationMs;
+    totalToolDurationMs += durationMs;
   }
 
   const sessionStartTimeMs =
@@ -1799,12 +2326,35 @@ export function buildSessionStatsFromMessages(params: {
   };
 }
 
-export function handleSessionStats(
+function mergeDiskAndLiveMessages(
+  diskEntries: readonly unknown[] | undefined,
+  liveMessages: readonly unknown[],
+): readonly unknown[] {
+  if (!diskEntries || diskEntries.length === 0) return liveMessages;
+  if (liveMessages.length === 0) return diskEntries;
+  const seenUuids = new Set<string>();
+  for (const entry of diskEntries) {
+    if (!isPlainObject(entry)) continue;
+    const uuid = nonEmptyString(entry['uuid']);
+    if (uuid) seenUuids.add(uuid);
+  }
+  const merged: unknown[] = [...diskEntries];
+  for (const msg of liveMessages) {
+    if (!isPlainObject(msg)) continue;
+    const uuid = nonEmptyString(msg['uuid']);
+    if (uuid && seenUuids.has(uuid)) continue;
+    if (uuid) seenUuids.add(uuid);
+    merged.push(msg);
+  }
+  return merged;
+}
+
+export async function handleSessionStats(
   params: Record<string, unknown>,
   host: SessionDataHost,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const rawSessionId = params['sessionId'];
-  if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
+  if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
   const sessionId = normalizeSessionId(rawSessionId);
@@ -1817,10 +2367,30 @@ export function handleSessionStats(
 
   const workspaceCwd =
     host.getSessionWorkspaceCwd(sessionId) ?? host.getDefaultWorkspaceCwd();
+  const projectRoot =
+    host.getSessionProjectRoot(sessionId) ??
+    host.getSessionWorkspaceCwd(sessionId) ??
+    host.getDefaultWorkspaceCwd();
+  const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
+  let diskEntries: readonly unknown[] | undefined;
+  try {
+    const diskLoaded = await readDiskTranscript(
+      sessionId,
+      filePath,
+      workspaceCwd,
+    );
+    diskEntries = diskLoaded?.rawEntries;
+  } catch {
+    diskEntries = undefined;
+  }
+  const messages = mergeDiskAndLiveMessages(
+    diskEntries,
+    host.getLiveMessages(sessionId),
+  );
   return buildSessionStatsFromMessages({
     sessionId,
     workspaceCwd,
-    messages: host.getLiveMessages(sessionId),
+    messages,
     runtimeStats: host.getSessionRuntimeStats(sessionId),
   });
 }
@@ -1847,15 +2417,18 @@ export async function handleSessionLoadUpdates(
   const loaded = await loadProjectedTranscript(sessionId, cwd, host, {
     flushLive: true,
   });
-  if (!loaded || loaded.projected.records.length === 0) {
+  if (!loaded) {
     return { updates: [] };
   }
 
   const finalizeDangling =
     !activePromptBeforeRead && !host.hasActivePrompt(sessionId);
-  const updates = projectRecordsToSessionUpdates(loaded.projected.records, {
-    finalizeDangling,
-  });
+  const updates =
+    loaded.projected.records.length > 0
+      ? projectRecordsToSessionUpdates(loaded.projected.records, {
+          finalizeDangling,
+        })
+      : [];
 
   return {
     updates,
@@ -1951,35 +2524,62 @@ function isHumanUserPromptMessage(
   raw: unknown,
 ): raw is Record<string, unknown> {
   if (!isPlainObject(raw) || raw['type'] !== 'user') return false;
-  if (raw['isMeta'] === true || raw['isCompactSummary'] === true) return false;
+  if (raw['isCompactSummary'] === true || raw['toolUseResult'] !== undefined) {
+    return false;
+  }
+  const origin = isPlainObject(raw['origin']) ? raw['origin'] : undefined;
+  if (
+    origin &&
+    typeof origin['kind'] === 'string' &&
+    origin['kind'] !== 'human'
+  ) {
+    return false;
+  }
   const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
   if (!inner) return false;
+  if (
+    isHiddenUserMessageInDefaultHistory({
+      isMeta: raw['isMeta'] === true,
+      isVisibleInTranscriptOnly: raw['isVisibleInTranscriptOnly'] === true,
+      message: inner as {
+        content: string | Array<{ type: string; text?: string }>;
+      },
+    } as Parameters<typeof isHiddenUserMessageInDefaultHistory>[0])
+  ) {
+    return false;
+  }
   const content = inner['content'];
   if (typeof content === 'string') {
-    const trimmed = content.trim();
-    return trimmed.length > 0 && !SYNTHETIC_INTERRUPT_TEXTS.has(trimmed);
+    return getDisplayablePromptText(content) !== undefined;
   }
   if (!Array.isArray(content)) return false;
+  if (
+    content.length > 0 &&
+    content.every(
+      (block) => isPlainObject(block) && block['type'] === 'tool_result',
+    )
+  ) {
+    return false;
+  }
   let hasImage = false;
-  const texts: string[] = [];
+  const rawTexts: string[] = [];
   for (const block of content) {
-    if (typeof block === 'string' && block.length > 0) {
-      texts.push(block);
+    if (typeof block === 'string') {
+      const trimmed = block.trim();
+      if (trimmed.length > 0) rawTexts.push(trimmed);
     } else if (isPlainObject(block)) {
-      if (
-        block['type'] === 'text' &&
-        typeof block['text'] === 'string' &&
-        block['text'].length > 0
-      ) {
-        texts.push(block['text']);
+      if (block['type'] === 'text' && typeof block['text'] === 'string') {
+        const trimmed = block['text'].trim();
+        if (trimmed.length > 0) rawTexts.push(trimmed);
       } else if (block['type'] === 'image' && isPlainObject(block['source'])) {
         hasImage = true;
       }
     }
   }
   if (hasImage) return true;
-  if (texts.length === 0) return false;
-  return !SYNTHETIC_INTERRUPT_TEXTS.has(texts.join('\n').trim());
+  if (rawTexts.length === 0) return false;
+  if (isSyntheticPromptText(rawTexts.join('\n'))) return false;
+  return rawTexts.some((t) => getDisplayablePromptText(t) !== undefined);
 }
 
 function invalidCursorError(message: string): RequestError {

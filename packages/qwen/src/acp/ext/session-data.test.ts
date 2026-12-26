@@ -4,20 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
-import {
-  SERVE_STATUS_EXT_METHODS,
-  SESSION_LOAD_UPDATES_METHOD,
-} from '@qwen-code/acp-protocol/child/methods.js';
+import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSessionStatsFromMessages,
   createSessionDataHandlers,
-  extractTurnIndexEntries,
-  projectRecordsToSessionUpdates,
   SessionRuntimeStatsTracker,
   type SessionDataFileHistoryManager,
   type SessionDataHost,
@@ -188,9 +183,9 @@ function makeHost(
     hasActivePrompt: () => false,
     persistSessionCheckpoint,
     getLiveMessages: () => [],
-    getSessionWorkspaceCwd: () => '/repo',
-    getSessionProjectRoot: () => '/repo',
-    getDefaultWorkspaceCwd: () => '/repo',
+    getSessionWorkspaceCwd: () => '/workspace-cwd',
+    getSessionProjectRoot: () => '/project-root',
+    getDefaultWorkspaceCwd: () => '/default-cwd',
     getSessionTranscriptPath: (_projectRoot, sessionId) =>
       path.join(dir, `${sessionId}.jsonl`),
     getFileHistoryManager: () => undefined,
@@ -231,6 +226,16 @@ describe('qwen/status/session/transcript', () => {
       events: [],
       hasMore: false,
     });
+
+    // Non-live flushOnly must not invoke persistSessionCheckpoint (R1-25)
+    persistSessionCheckpoint.mockClear();
+    expect(await handler({ sessionId: SESSION_B, flushOnly: true })).toEqual({
+      v: 1,
+      sessionId: SESSION_B,
+      events: [],
+      hasMore: false,
+    });
+    expect(persistSessionCheckpoint).not.toHaveBeenCalled();
   });
 
   it('paginates forward, backward, beforeRecordId, and atRecordId + snapshot', async () => {
@@ -279,6 +284,17 @@ describe('qwen/status/session/transcript', () => {
       limit: 10,
     })) as unknown as TranscriptPage;
     expect(page2.hasMore).toBe(false);
+    const page1Ids = new Set(
+      page1.events.map(
+        (e) =>
+          (e.data['_meta'] as Record<string, unknown>)?.[META_KEYS.recordId],
+      ),
+    );
+    const page2Ids = page2.events.map(
+      (e) => (e.data['_meta'] as Record<string, unknown>)?.[META_KEYS.recordId],
+    );
+    expect(page1Ids).toEqual(new Set(['prompt-1', 'a-1']));
+    expect(page2Ids.every((id) => !page1Ids.has(id))).toBe(true);
     expect(
       page2.events.some(
         (e) =>
@@ -311,16 +327,26 @@ describe('qwen/status/session/transcript', () => {
       messageId: 'prompt-1',
     });
 
-    // beforeRecordId
+    // beforeRecordId (non-empty, includes prompt-1, and small-limit hasMore)
     const beforeP2 = (await transcript({
       sessionId: SESSION_A,
       beforeRecordId: 'prompt-2',
       limit: 10,
     })) as unknown as TranscriptPage;
     expect(beforeP2.hasMore).toBe(false);
+    expect(beforeP2.events.length).toBeGreaterThan(0);
+    expect(
+      beforeP2.events.some((e) => e.data['messageId'] === 'prompt-1'),
+    ).toBe(true);
     expect(
       beforeP2.events.every((e) => e.data['messageId'] !== 'prompt-2'),
     ).toBe(true);
+    const beforeP2Small = (await transcript({
+      sessionId: SESSION_A,
+      beforeRecordId: 'prompt-2',
+      limit: 1,
+    })) as unknown as TranscriptPage;
+    expect(beforeP2Small.hasMore).toBe(true);
 
     // atRecordId + snapshot from turn_index
     const idx = (await turnIndex({ sessionId: SESSION_A })) as {
@@ -339,29 +365,87 @@ describe('qwen/status/session/transcript', () => {
       messageId: 'prompt-2',
     });
 
-    // Stale snapshot after file changes -> -32010
-    await writeFile(
+    // Pure append keeps issued cursor and snapshot valid (R1-3)
+    await appendFile(
       filePath,
-      [
-        ...makeHarnessEntries(),
-        {
-          sessionId: SESSION_A,
-          cwd: '/repo',
-          type: 'user',
-          uuid: 'prompt-3',
-          parentUuid: 'a-3',
-          timestamp: '2026-04-01T10:02:00.000Z',
-          message: { role: 'user', content: 'Third turn' },
-        },
-      ]
-        .map((e) => JSON.stringify(e))
-        .join('\n') + '\n',
+      JSON.stringify({
+        sessionId: SESSION_A,
+        cwd: '/repo',
+        type: 'user',
+        uuid: 'prompt-3',
+        parentUuid: 'a-3',
+        timestamp: '2026-04-01T10:02:00.000Z',
+        message: { role: 'user', content: 'Third turn' },
+      }) + '\n',
     );
+    const afterAppend = (await transcript({
+      sessionId: SESSION_A,
+      cursor: page1.nextCursor,
+    })) as unknown as TranscriptPage;
+    expect(
+      afterAppend.events.some((e) => e.data['messageId'] === 'prompt-3'),
+    ).toBe(true);
+    const idxAfterAppend = (await turnIndex({
+      sessionId: SESSION_A,
+      snapshot: idx.snapshot,
+      start: 0,
+      limit: 1,
+    })) as unknown as TurnIndexPage;
+    expect(idxAfterAppend.totalTurns).toBe(3);
+
+    // Cross-session snapshot rejected with -32602 (R1-28)
+    await expect(
+      turnIndex({ sessionId: SESSION_B, snapshot: idx.snapshot }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_cursor' },
+    });
+
+    // Stale snapshot after shrink/rewrite -> -32010 on both cursor and snapshot
+    const shrunk =
+      makeHarnessEntries()
+        .slice(0, 2)
+        .map((e) => JSON.stringify(e))
+        .join('\n') + '\n';
+    await writeFile(filePath, shrunk);
+    await utimes(
+      filePath,
+      new Date(Date.now() + 5_000),
+      new Date(Date.now() + 5_000),
+    );
+    await expect(
+      transcript({ sessionId: SESSION_A, cursor: page1.nextCursor }),
+    ).rejects.toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
     await expect(
       transcript({
         sessionId: SESSION_A,
-        cursor: page1.nextCursor,
+        snapshot: idx.snapshot,
+        atRecordId: 'prompt-2',
       }),
+    ).rejects.toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+    await expect(
+      turnIndex({ sessionId: SESSION_A, snapshot: idx.snapshot }),
+    ).rejects.toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+
+    // Missing transcript with issued cursor/snapshot -> -32010 (R1-31)
+    await rm(filePath);
+    await expect(
+      transcript({ sessionId: SESSION_A, cursor: page1.nextCursor }),
+    ).rejects.toMatchObject({
+      code: -32010,
+      data: { errorKind: 'transcript_snapshot_unavailable' },
+    });
+    await expect(
+      turnIndex({ sessionId: SESSION_A, snapshot: idx.snapshot }),
     ).rejects.toMatchObject({
       code: -32010,
       data: { errorKind: 'transcript_snapshot_unavailable' },
@@ -370,40 +454,83 @@ describe('qwen/status/session/transcript', () => {
 
   it('rejects invalid params, tampered cursors, and missing offline transcripts', async () => {
     const dir = await makeTempDir();
+    const filePath = path.join(dir, `${SESSION_A}.jsonl`);
+    await writeFile(
+      filePath,
+      makeHarnessEntries()
+        .map((e) => JSON.stringify(e))
+        .join('\n') + '\n',
+    );
     const { handlers } = makeHost(dir);
     const transcript = handlers.get(
       SERVE_STATUS_EXT_METHODS.sessionTranscript,
     )!;
+    const turnIndex = handlers.get(SERVE_STATUS_EXT_METHODS.sessionTurnIndex)!;
+
+    const validPage = (await transcript({
+      sessionId: SESSION_A,
+      limit: 1,
+    })) as unknown as TranscriptPage;
+    const validIdx = (await turnIndex({ sessionId: SESSION_A })) as {
+      snapshot: string;
+    };
+    const [body, sig] = validPage.nextCursor!.split('.') as [string, string];
+    const sameLenTampered = `${body}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
 
     await expect(transcript({ sessionId: 'bad' })).rejects.toMatchObject({
       code: -32602,
     });
     await expect(
-      transcript({
-        sessionId: SESSION_A,
-        cursor: 'abc.def',
-        direction: 'backward',
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
-    await expect(
-      transcript({
-        sessionId: SESSION_A,
-        cursor: 'tampered.signature',
-      }),
+      transcript({ sessionId: SESSION_A, cursor: 'abc.def' }),
     ).rejects.toMatchObject({
       code: -32602,
       data: { errorKind: 'invalid_transcript_cursor' },
     });
     await expect(
+      transcript({ sessionId: SESSION_A, cursor: sameLenTampered }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_cursor' },
+    });
+    await expect(
+      transcript({ sessionId: SESSION_A, atRecordId: 'prompt-1' }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      transcript({ sessionId: SESSION_A, snapshot: validIdx.snapshot }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
       transcript({
         sessionId: SESSION_A,
-        limit: 9999,
+        cursor: validPage.nextCursor,
+        atRecordId: 'prompt-1',
       }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      transcript({ sessionId: SESSION_A, direction: 'forward' }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      transcript({
+        sessionId: SESSION_A,
+        snapshot: validIdx.snapshot,
+        atRecordId: 'missing-anchor',
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_turn_anchor' },
+    });
+    await expect(
+      transcript({ sessionId: SESSION_A, beforeRecordId: 'missing-anchor' }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_turn_anchor' },
+    });
+    await expect(
+      transcript({ sessionId: SESSION_A, limit: 9999 }),
     ).rejects.toMatchObject({
       code: -32602,
       data: { errorKind: 'invalid_transcript_limit' },
     });
-    await expect(transcript({ sessionId: SESSION_A })).rejects.toMatchObject({
+    await expect(transcript({ sessionId: SESSION_B })).rejects.toMatchObject({
       code: -32002,
     });
   });
@@ -495,35 +622,36 @@ describe('qwen/status/session/turn_index', () => {
     await expect(
       turnIndex({ sessionId: SESSION_A, start: 1 }),
     ).rejects.toMatchObject({ code: -32602 });
-  });
-
-  it('uses [Image] fallback label for image-only user turns', () => {
-    const turns = extractTurnIndexEntries([
-      {
-        uuid: 'img-turn',
-        parentUuid: null,
+    await expect(
+      turnIndex({ sessionId: SESSION_A, limit: 0 }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      turnIndex({ sessionId: SESSION_A, limit: 9999 }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      turnIndex({ sessionId: SESSION_A, snapshot: '', start: 0 }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      turnIndex({
         sessionId: SESSION_A,
-        timestamp: '2026-04-01T10:00:00.000Z',
-        type: 'user',
-        cwd: '/repo',
-        version: '1.0.0',
-        daemonPromptId: 'img-turn',
-        message: {
-          role: 'user',
-          parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
-        },
-      },
-    ]);
-    expect(turns).toEqual([
-      {
-        ordinal: 0,
-        turnId: 'img-turn',
-        kind: 'prompt',
-        promptId: 'img-turn',
-        timestamp: '2026-04-01T10:00:00.000Z',
-        label: '[Image]',
-      },
-    ]);
+        snapshot: tailPage.snapshot,
+        start: -1,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      turnIndex({
+        sessionId: SESSION_A,
+        snapshot: tailPage.snapshot,
+        start: 1.5,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      turnIndex({
+        sessionId: SESSION_A,
+        snapshot: tailPage.snapshot,
+        start: 9,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
   });
 });
 
@@ -593,6 +721,56 @@ describe('qwen/status/session/rewind_snapshots', () => {
     await expect(
       rewindSnapshots({ sessionId: SESSION_B }),
     ).rejects.toMatchObject({ code: -32602 });
+
+    // Non-first surviving snapshot retains its global turnIndex (R1-33) and
+    // getDiffStats rejection propagates like legacy (R1-34).
+    const secondOnlyHistory: SessionDataFileHistoryManager = {
+      getSnapshots: () => [
+        {
+          messageId: 'prompt-2',
+          timestamp: new Date('2026-04-01T10:01:00.000Z'),
+        },
+      ],
+      getDiffStats: vi.fn(async () => ({
+        filesChanged: ['b.ts'],
+        insertions: 1,
+        deletions: 0,
+      })),
+    };
+    const { handlers: h2 } = makeHost(dir, {
+      isLive: (id) => id === SESSION_A,
+      getLiveMessages: () => makeHarnessEntries(),
+      getFileHistoryManager: () => secondOnlyHistory,
+    });
+    expect(
+      await h2.get(SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots)!({
+        sessionId: SESSION_A,
+      }),
+    ).toMatchObject({
+      snapshots: [{ promptId: 'prompt-2', turnIndex: 1 }],
+    });
+
+    const failingHistory: SessionDataFileHistoryManager = {
+      getSnapshots: () => [
+        {
+          messageId: 'prompt-1',
+          timestamp: new Date('2026-04-01T10:00:00.000Z'),
+        },
+      ],
+      getDiffStats: vi.fn(async () => {
+        throw new Error('git diff failed');
+      }),
+    };
+    const { handlers: hFail } = makeHost(dir, {
+      isLive: (id) => id === SESSION_A,
+      getLiveMessages: () => makeHarnessEntries(),
+      getFileHistoryManager: () => failingHistory,
+    });
+    await expect(
+      hFail.get(SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots)!({
+        sessionId: SESSION_A,
+      }),
+    ).rejects.toThrow('git diff failed');
   });
 });
 
@@ -696,7 +874,16 @@ describe('qwen/status/session/stats', () => {
         toolUseResult: [
           {
             structuredPatch: [
-              { lines: [' ctx', '-old1', '+new1', '+new2', '+++ b/a.ts'] },
+              {
+                lines: [
+                  ' ctx',
+                  '-old1',
+                  '----',
+                  '+new1',
+                  '+new2',
+                  '+++ b/a.ts',
+                ],
+              },
             ],
           },
           undefined,
@@ -765,7 +952,7 @@ describe('qwen/status/session/stats', () => {
           },
         },
       },
-      files: { totalLinesAdded: 2, totalLinesRemoved: 1 },
+      files: { totalLinesAdded: 3, totalLinesRemoved: 2 },
       skills: {
         totalCalls: 1,
         totalSuccess: 0,
@@ -784,106 +971,12 @@ describe('qwen/status/session/stats', () => {
     });
     expect(statsB).toMatchObject({
       sessionId: SESSION_B,
+      sessionStartTimeMs: 2_500,
+      durationMs: 0,
       promptCount: 0,
       models: {},
-      tools: { totalCalls: 0 },
+      tools: { totalCalls: 0, totalDurationMs: 0 },
       files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
-    });
-  });
-});
-
-describe('qwen/session/loadUpdates', () => {
-  it('returns empty updates for missing offline session and suppresses dangling finalization during active turns', async () => {
-    const dir = await makeTempDir();
-    const { handlers: offlineHandlers } = makeHost(dir);
-    const loadOffline = offlineHandlers.get(SESSION_LOAD_UPDATES_METHOD)!;
-    expect(await loadOffline({ sessionId: SESSION_A })).toEqual({
-      updates: [],
-    });
-
-    // Write a transcript with a dangling tool_call (no tool_result yet)
-    await writeFile(
-      path.join(dir, `${SESSION_A}.jsonl`),
-      makeHarnessEntries()
-        .slice(0, 2)
-        .map((e) => JSON.stringify(e))
-        .join('\n') + '\n',
-    );
-
-    // Active prompt: dangling tool_call must NOT be finalized as failed
-    const { handlers: activeHandlers } = makeHost(dir, {
-      isLive: () => true,
-      hasActivePrompt: () => true,
-    });
-    const activeReplay = (await activeHandlers.get(
-      SESSION_LOAD_UPDATES_METHOD,
-    )!({
-      sessionId: SESSION_A,
-    })) as { updates: Array<Record<string, unknown>> };
-    expect(
-      activeReplay.updates.some(
-        (u) => u['sessionUpdate'] === 'tool_call_update',
-      ),
-    ).toBe(false);
-
-    // Idle session: dangling tool_call IS finalized as failed
-    const { handlers: idleHandlers } = makeHost(dir, {
-      isLive: () => true,
-      hasActivePrompt: () => false,
-    });
-    const idleReplay = (await idleHandlers.get(SESSION_LOAD_UPDATES_METHOD)!({
-      sessionId: SESSION_A,
-    })) as {
-      updates: Array<Record<string, unknown>>;
-      startTime?: string;
-      lastUpdated?: string;
-    };
-    expect(idleReplay.startTime).toBe('2026-04-01T10:00:00.000Z');
-    expect(idleReplay.lastUpdated).toBeTypeOf('string');
-    expect(
-      idleReplay.updates.some(
-        (u) =>
-          u['sessionUpdate'] === 'tool_call_update' &&
-          u['toolCallId'] === 'call-1' &&
-          u['status'] === 'failed',
-      ),
-    ).toBe(true);
-  });
-
-  it('projects usage metadata frames from assistant records', () => {
-    const updates = projectRecordsToSessionUpdates(
-      [
-        {
-          uuid: 'a-1',
-          parentUuid: null,
-          sessionId: SESSION_A,
-          timestamp: '2026-04-01T10:00:01.000Z',
-          type: 'assistant',
-          cwd: '/repo',
-          version: '1.0.0',
-          message: { role: 'model', parts: [{ text: 'Hello' }] },
-          usageMetadata: {
-            promptTokenCount: 50,
-            candidatesTokenCount: 15,
-            cachedContentTokenCount: 10,
-            totalTokenCount: 65,
-          },
-        },
-      ],
-      { finalizeDangling: true },
-    );
-    expect(updates).toHaveLength(2);
-    expect(updates[1]).toMatchObject({
-      sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: '' },
-      _meta: {
-        usage: {
-          inputTokens: 50,
-          outputTokens: 15,
-          cachedReadTokens: 10,
-          totalTokens: 65,
-        },
-      },
     });
   });
 });

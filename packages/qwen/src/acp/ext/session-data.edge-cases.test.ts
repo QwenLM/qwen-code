@@ -17,6 +17,7 @@ import { QwenAcpServer } from '../qwen-acp-server.js';
 import {
   buildSessionStatsFromMessages,
   createSessionDataHandlers,
+  projectRecordsToSessionUpdates,
   SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
   SessionRuntimeStatsTracker,
   type SessionDataFileHistoryManager,
@@ -24,6 +25,7 @@ import {
 } from './session-data.js';
 
 const SESSION_A = '11111111-1111-4111-8111-11111111111a';
+const SESSION_B = '22222222-2222-4222-8222-22222222222b';
 const TOKEN_SECRET = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
 
 const tempDirs: string[] = [];
@@ -103,7 +105,7 @@ describe('session-data edge cases and regressions', () => {
     );
   });
 
-  it('does not falsely mark a tool call as failed when backward pagination splits tool_use and tool_result', async () => {
+  it('keeps tool_use and tool_result paired on backward page and finalizes truly dangling calls on idle pages', async () => {
     const dir = await makeTempDir();
     const base = {
       sessionId: SESSION_A,
@@ -190,7 +192,8 @@ describe('session-data edge cases and regressions', () => {
       SERVE_STATUS_EXT_METHODS.sessionTranscript,
     )!;
 
-    // Page 1 (newest 2 records): tr-1 + a-3
+    // Page 1 (backward limit=2): owner-aware pair extension pulls a-1 onto
+    // page 1 so call-split has both tool_call and tool_call_update in order (R1-7).
     const page1 = (await getTranscript({
       sessionId: SESSION_A,
       direction: 'backward',
@@ -200,28 +203,66 @@ describe('session-data edge cases and regressions', () => {
       nextCursor?: string;
       hasMore: boolean;
     };
+    const updates1 = page1.events.map((e) => e.data);
+    const callIdx = updates1.findIndex(
+      (u) =>
+        u['sessionUpdate'] === 'tool_call' && u['toolCallId'] === 'call-split',
+    );
+    const updateIdx = updates1.findIndex(
+      (u) =>
+        u['sessionUpdate'] === 'tool_call_update' &&
+        u['toolCallId'] === 'call-split' &&
+        u['status'] === 'completed',
+    );
+    expect(callIdx).toBeGreaterThanOrEqual(0);
+    expect(updateIdx).toBeGreaterThan(callIdx);
     expect(page1.hasMore).toBe(true);
-    expect(page1.nextCursor).toBeTypeOf('string');
 
-    // Page 2 (older records): u-1, a-1 (tool_use call-split), a-2
-    const page2 = (await getTranscript({
+    // Forward pagination splitting tool_use (page 1) and tool_result (page 2):
+    // call-split must NOT be marked failed on page 1, while a genuinely
+    // dangling call IS marked failed (R1-6 / R1-19).
+    const withDangling = [
+      ...entries.slice(0, 2),
+      {
+        ...base,
+        type: 'assistant',
+        uuid: 'a-dangling',
+        parentUuid: 'a-1',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: {
+          id: 'msg-d',
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'call-dangling', name: 'Read', input: {} },
+          ],
+        },
+      },
+      { ...entries[3]!, parentUuid: 'a-dangling' },
+      entries[4]!,
+    ];
+    await writeFile(
+      path.join(dir, `${SESSION_A}.jsonl`),
+      withDangling.map((e) => JSON.stringify(e)).join('\n') + '\n',
+    );
+    const fwd1 = (await getTranscript({
       sessionId: SESSION_A,
-      cursor: page1.nextCursor,
       limit: 3,
     })) as {
       events: Array<{ data: Record<string, unknown> }>;
       hasMore: boolean;
     };
-    const updates2 = page2.events.map((e) => e.data);
+    expect(fwd1.hasMore).toBe(true);
+    const fwdUpdates = fwd1.events.map((e) => e.data);
     expect(
-      updates2.some(
+      fwdUpdates.some(
         (u) =>
-          u['sessionUpdate'] === 'tool_call' &&
-          u['toolCallId'] === 'call-split',
+          u['sessionUpdate'] === 'tool_call_update' &&
+          u['toolCallId'] === 'call-dangling' &&
+          u['status'] === 'failed',
       ),
     ).toBe(true);
     expect(
-      updates2.some(
+      fwdUpdates.some(
         (u) =>
           u['sessionUpdate'] === 'tool_call_update' &&
           u['toolCallId'] === 'call-split' &&
@@ -340,6 +381,24 @@ describe('session-data edge cases and regressions', () => {
     >;
     expect(models['qwen-3.5']!.api.totalErrors).toBe(2);
     expect(models['qwen-3.5']!.api.totalRequests).toBe(3);
+
+    // Error-only model absent from persisted messages creates bucket with
+    // totalRequests === totalErrors (R1-20)
+    const errOnlyStats = buildSessionStatsFromMessages({
+      sessionId: SESSION_A,
+      workspaceCwd: '/repo',
+      messages: [],
+      runtimeStats: tracker.snapshot(SESSION_A),
+      now: 2_000,
+    });
+    const errOnlyModels = errOnlyStats['models'] as Record<
+      string,
+      { api: { totalRequests: number; totalErrors: number } }
+    >;
+    expect(errOnlyModels['qwen-3.5']!.api).toMatchObject({
+      totalRequests: 2,
+      totalErrors: 2,
+    });
   });
 
   it('preserves earlier in-memory turns when a later message carries an unknown parentUuid', async () => {
@@ -468,6 +527,24 @@ describe('session-data edge cases and regressions', () => {
       { promptId: 'p-1', turnIndex: 0 },
       { promptId: 'p-2', turnIndex: 1 },
     ]);
+
+    // turn_index and rewind_snapshots agree on synthetic-interrupt sessions (R1-54)
+    const turnIdx = (await handlers.get(
+      SERVE_STATUS_EXT_METHODS.sessionTurnIndex,
+    )!({
+      sessionId: SESSION_A,
+      limit: 10,
+    })) as {
+      totalTurns: number;
+      turns: Array<{ promptId?: string; ordinal: number }>;
+    };
+    expect(turnIdx.totalTurns).toBe(2);
+    expect(
+      turnIdx.turns.map((t) => ({ promptId: t.promptId, ordinal: t.ordinal })),
+    ).toEqual([
+      { promptId: 'p-1', ordinal: 0 },
+      { promptId: 'p-2', ordinal: 1 },
+    ]);
   });
 
   it('rejects an oversized single transcript record with -32012 transcript_page_too_large', async () => {
@@ -585,13 +662,22 @@ describe('QwenAcpServer Class-E wiring', () => {
         getFileHistoryManager: () => fileHistory,
       }),
     };
+    let managerObserver:
+      | ((event: { type: string; sessionId: string }) => void)
+      | undefined;
+    let live = true;
     const manager = {
       provideHost: vi.fn(),
-      subscribe: vi.fn(() => () => {}),
-      isLive: (id: string) => id === SESSION_A,
-      get: (id: string) => (id === SESSION_A ? session : undefined),
-      requireSession: () => session,
-      getActiveSessionIds: () => [SESSION_A],
+      subscribe: vi.fn(
+        (fn: (event: { type: string; sessionId: string }) => void) => {
+          managerObserver = fn;
+          return () => {};
+        },
+      ),
+      isLive: (id: string) => live && id === SESSION_A,
+      get: (id: string) => (live && id === SESSION_A ? session : undefined),
+      requireSession: vi.fn(() => session),
+      getActiveSessionIds: () => (live ? [SESSION_A] : []),
       close: vi.fn(async () => {}),
       shutdown: vi.fn(async () => {}),
     };
@@ -612,6 +698,45 @@ describe('QwenAcpServer Class-E wiring', () => {
         flushOnly: true,
       }),
     ).toEqual({ v: 1, sessionId: SESSION_A, events: [], hasMore: false });
+    expect(manager.requireSession).toHaveBeenCalledWith(SESSION_A);
+    expect(session.persistSessionCheckpoint).toHaveBeenCalledTimes(1);
+
+    // Emit sessionOpened + thread stream events to exercise server tracker wiring (R1-57)
+    managerObserver?.({ type: 'sessionOpened', sessionId: SESSION_A });
+    const onThreadEvent = (
+      server as unknown as {
+        onThreadEvent: (sessionId: string, event: unknown) => void;
+      }
+    ).onThreadEvent.bind(server);
+    onThreadEvent(SESSION_A, {
+      kind: 'threadMessage',
+      message: {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { model: 'qwen-3.5' } },
+      },
+    });
+    onThreadEvent(SESSION_A, {
+      kind: 'threadMessage',
+      message: { type: 'stream_event', event: { type: 'message_stop' } },
+    });
+
+    // Late sessionClosed while session is still live must NOT wipe stats (R1-18)
+    managerObserver?.({ type: 'sessionClosed', sessionId: SESSION_A });
+    expect(
+      await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionStats, {
+        sessionId: SESSION_A,
+      }),
+    ).toMatchObject({
+      v: 1,
+      sessionId: SESSION_A,
+      promptCount: 2,
+      tools: { totalCalls: 1, totalSuccess: 1, totalFail: 0 },
+    });
+
+    // Real close clears stats
+    live = false;
+    managerObserver?.({ type: 'sessionClosed', sessionId: SESSION_A });
+    live = true;
 
     expect(
       await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionTurnIndex, {
@@ -663,5 +788,189 @@ describe('QwenAcpServer Class-E wiring', () => {
         sessionId: SESSION_A,
       }),
     ).rejects.toMatchObject({ code: -32601 });
+  });
+});
+
+describe('qwen/session/loadUpdates & handleSessionStats guards', () => {
+  it('handles offline missing/disk replay, active-turn pre-read race, idle finalization, usage frames, and stats guards', async () => {
+    const dir = await makeTempDir();
+    const offlineHandlers = makeHost(dir, {
+      getDefaultWorkspaceCwd: () => '/default-cwd',
+      getSessionWorkspaceCwd: () => '/workspace-cwd',
+      getSessionProjectRoot: () => '/project-root',
+      getSessionTranscriptPath: (_root, id) => path.join(dir, `${id}.jsonl`),
+    });
+    const loadOffline = offlineHandlers.get(SESSION_LOAD_UPDATES_METHOD)!;
+    await expect(loadOffline({ sessionId: 'bad' })).rejects.toMatchObject({
+      code: -32602,
+    });
+    expect(await loadOffline({ sessionId: SESSION_A })).toEqual({
+      updates: [],
+    });
+
+    const danglingEntries = [
+      {
+        sessionId: SESSION_A,
+        cwd: '/repo',
+        version: '1.0.0',
+        type: 'user',
+        uuid: 'prompt-1',
+        parentUuid: null,
+        timestamp: '2026-04-01T10:00:00.000Z',
+        message: { role: 'user', content: 'Inspect' },
+      },
+      {
+        sessionId: SESSION_A,
+        cwd: '/repo',
+        version: '1.0.0',
+        type: 'assistant',
+        uuid: 'a-1',
+        parentUuid: 'prompt-1',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: {
+          id: 'm-1',
+          role: 'assistant',
+          model: 'qwen-3.5',
+          content: [
+            { type: 'tool_use', id: 'call-1', name: 'Read', input: {} },
+          ],
+        },
+      },
+    ];
+    await writeFile(
+      path.join(dir, `${SESSION_A}.jsonl`),
+      danglingEntries.map((e) => JSON.stringify(e)).join('\n') + '\n',
+    );
+
+    const offlineDisk = (await loadOffline({ sessionId: SESSION_A })) as {
+      updates: Array<Record<string, unknown>>;
+    };
+    expect(
+      offlineDisk.updates.some(
+        (u) =>
+          u['sessionUpdate'] === 'tool_call_update' &&
+          u['toolCallId'] === 'call-1' &&
+          u['status'] === 'failed',
+      ),
+    ).toBe(true);
+
+    const activeStates = [true, false];
+    const activeHandlers = makeHost(dir, {
+      isLive: () => true,
+      hasActivePrompt: () => activeStates.shift() ?? false,
+    });
+    const activeReplay = (await activeHandlers.get(
+      SESSION_LOAD_UPDATES_METHOD,
+    )!({ sessionId: SESSION_A })) as {
+      updates: Array<Record<string, unknown>>;
+    };
+    expect(
+      activeReplay.updates.some(
+        (u) =>
+          u['sessionUpdate'] === 'tool_call' && u['toolCallId'] === 'call-1',
+      ),
+    ).toBe(true);
+    expect(
+      activeReplay.updates.some(
+        (u) => u['sessionUpdate'] === 'tool_call_update',
+      ),
+    ).toBe(false);
+
+    const idleReplay = (await makeHost(dir, {
+      isLive: () => true,
+      hasActivePrompt: () => false,
+    }).get(SESSION_LOAD_UPDATES_METHOD)!({ sessionId: SESSION_A })) as {
+      updates: Array<Record<string, unknown>>;
+      startTime?: string;
+      lastUpdated?: string;
+    };
+    expect(idleReplay.startTime).toBe('2026-04-01T10:00:00.000Z');
+    expect(idleReplay.lastUpdated).toBeTypeOf('string');
+    expect(
+      idleReplay.updates.some(
+        (u) =>
+          u['sessionUpdate'] === 'tool_call_update' &&
+          u['toolCallId'] === 'call-1' &&
+          u['status'] === 'failed',
+      ),
+    ).toBe(true);
+
+    const usageUpdates = projectRecordsToSessionUpdates(
+      [
+        {
+          uuid: 'a-1',
+          parentUuid: null,
+          sessionId: SESSION_A,
+          timestamp: '2026-04-01T10:00:01.000Z',
+          type: 'assistant',
+          cwd: '/repo',
+          version: '1.0.0',
+          message: { role: 'model', parts: [{ text: 'Hello' }] },
+          usageMetadata: {
+            promptTokenCount: 50,
+            candidatesTokenCount: 15,
+            cachedContentTokenCount: 10,
+            totalTokenCount: 65,
+          },
+        },
+      ],
+      { finalizeDangling: true },
+    );
+    expect(usageUpdates[1]).toMatchObject({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '' },
+      _meta: {
+        usage: {
+          inputTokens: 50,
+          outputTokens: 15,
+          cachedReadTokens: 10,
+          totalTokens: 65,
+        },
+      },
+    });
+
+    const tracker = new SessionRuntimeStatsTracker();
+    tracker.markOpened(SESSION_A, 1_000);
+    tracker.onThreadEvent(
+      SESSION_A,
+      {
+        kind: 'threadMessage',
+        message: {
+          type: 'stream_event',
+          event: { type: 'message_start', message: { model: 'qwen-3.5' } },
+        },
+      },
+      1_100,
+    );
+    tracker.onThreadEvent(
+      SESSION_A,
+      {
+        kind: 'threadMessage',
+        message: { type: 'stream_event', event: { type: 'message_stop' } },
+      },
+      1_350,
+    );
+    const statsHandlers = makeHost(dir, {
+      isLive: (id) => id === SESSION_A,
+      getLiveMessages: () => danglingEntries,
+      getSessionWorkspaceCwd: () => undefined,
+      getDefaultWorkspaceCwd: () => '/default-cwd',
+      getSessionTranscriptPath: (_r, id) => path.join(dir, `${id}.jsonl`),
+      getSessionRuntimeStats: (id) => tracker.snapshot(id),
+    });
+    const statsHandler = statsHandlers.get(
+      SERVE_STATUS_EXT_METHODS.sessionStats,
+    )!;
+    await expect(statsHandler({ sessionId: 'bad' })).rejects.toMatchObject({
+      code: -32602,
+    });
+    await expect(statsHandler({ sessionId: SESSION_B })).rejects.toMatchObject({
+      code: -32602,
+    });
+    expect(await statsHandler({ sessionId: SESSION_A })).toMatchObject({
+      workspaceCwd: '/default-cwd',
+      sessionStartTimeMs: 1_000,
+      models: { 'qwen-3.5': { api: { totalLatencyMs: 250 } } },
+    });
   });
 });

@@ -138,7 +138,11 @@ export class QwenAcpServer extends AcpServer {
     coreEvents.on(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
-        this.sessionStats.markOpened(event.sessionId);
+        this.sessionStats.markOpened(
+          event.sessionId,
+          Date.now(),
+          this.manager.get?.(event.sessionId),
+        );
         this.attachSessionMcpListener(event.sessionId);
         return;
       }
@@ -886,6 +890,12 @@ export class QwenAcpServer extends AcpServer {
 
   private cleanupSession(sessionId: string): void {
     const key = normalizeSessionId(sessionId);
+    if (
+      this.manager.isLive(sessionId) &&
+      this.sessionStats.matchesSession(sessionId, this.manager.get?.(sessionId))
+    ) {
+      return;
+    }
     this.reportedModels.delete(key);
     this.reportedTitles.delete(key);
     this.titleSources.delete(key);
