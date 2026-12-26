@@ -15,6 +15,7 @@ import {
   expandPromptWithReplyQuotes,
 } from '../../utils/reply-quote';
 import { titleFromPrompt } from '../../utils/sessionTitleFromPrompt';
+import { replyQuote } from '../../test/replyQuoteHelper';
 import { MessageItem } from '../MessageItem';
 import { SystemMessage } from './SystemMessage';
 import { UserMessage } from './UserMessage';
@@ -41,6 +42,24 @@ describe('UserMessage reply quote chips', () => {
     root = createRoot(container);
     act(() => root!.render(<I18nProvider language="en">{node}</I18nProvider>));
     return container;
+  }
+
+  function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set?.call(textarea, value);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  function clickSend(el: HTMLElement) {
+    const button = Array.from(el.querySelectorAll('button')).find(
+      (btn) =>
+        btn.textContent === 'Send' || btn.className.includes('editSubmit'),
+    )!;
+    act(() => button.click());
   }
 
   it('renders valid leading quotes as compact clickable chips and preserves shifted inputAnnotations', () => {
@@ -103,10 +122,7 @@ describe('UserMessage reply quote chips', () => {
   });
 
   it('renders static non-interactive chips with full-text title in document export mode', () => {
-    const quote = createReplyQuote({
-      messageId: 'assistant-doc',
-      text: 'Exported quoted paragraph.',
-    })!;
+    const quote = replyQuote('assistant-doc', 'Exported quoted paragraph.');
     const el = mount(
       <TranscriptRenderModeProvider value="document">
         <UserMessage
@@ -127,10 +143,7 @@ describe('UserMessage reply quote chips', () => {
 
   it('edits only the follow-up body and preserves leading quote blocks on resubmit', () => {
     const onEditSubmit = vi.fn();
-    const quote = createReplyQuote({
-      messageId: 'assistant-edit',
-      text: 'Original excerpt',
-    })!;
+    const quote = replyQuote('assistant-edit', 'Original excerpt');
     const content = expandPromptWithReplyQuotes([quote], 'Old question');
 
     const el = mount(
@@ -145,19 +158,8 @@ describe('UserMessage reply quote chips', () => {
     const textarea = el.querySelector<HTMLTextAreaElement>('textarea')!;
     expect(textarea.value).toBe('Old question');
 
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(textarea, 'Updated question');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    const submitBtn = Array.from(el.querySelectorAll('button')).find(
-      (btn) =>
-        btn.textContent === 'Send' || btn.className.includes('editSubmit'),
-    )!;
-    act(() => submitBtn.click());
+    setTextareaValue(textarea, 'Updated question');
+    clickSend(el);
 
     expect(onEditSubmit).toHaveBeenCalledWith(
       expandPromptWithReplyQuotes([quote], 'Updated question'),
@@ -165,10 +167,7 @@ describe('UserMessage reply quote chips', () => {
   });
 
   it('blocks in-place edit resubmit when quotes push the expanded text over the limit', () => {
-    const quote = createReplyQuote({
-      messageId: 'assistant-edit-long',
-      text: 'Quoted excerpt',
-    })!;
+    const quote = replyQuote('assistant-edit-long', 'Quoted excerpt');
     const onEditSubmit = vi.fn();
 
     const el = mount(
@@ -181,19 +180,8 @@ describe('UserMessage reply quote chips', () => {
     );
 
     const textarea = el.querySelector<HTMLTextAreaElement>('textarea')!;
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(textarea, 'x'.repeat(60_000));
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    const submitBtn = Array.from(el.querySelectorAll('button')).find(
-      (btn) =>
-        btn.textContent === 'Send' || btn.className.includes('editSubmit'),
-    )!;
-    act(() => submitBtn.click());
+    setTextareaValue(textarea, 'x'.repeat(60_000));
+    clickSend(el);
 
     expect(onEditSubmit).not.toHaveBeenCalled();
     expect(
@@ -204,10 +192,7 @@ describe('UserMessage reply quote chips', () => {
 
   it('makes quote chips interactive on injected mid-turn user messages', () => {
     const onLocateReplyQuote = vi.fn();
-    const quote = createReplyQuote({
-      messageId: 'assistant-mid-turn',
-      text: 'Injected quoted excerpt',
-    })!;
+    const quote = replyQuote('assistant-mid-turn', 'Injected quoted excerpt');
 
     const el = mount(
       <SystemMessage
@@ -231,10 +216,7 @@ describe('UserMessage reply quote chips', () => {
       value: { writeText },
       configurable: true,
     });
-    const quote = createReplyQuote({
-      messageId: 'assistant-copy',
-      text: 'Quoted line',
-    })!;
+    const quote = replyQuote('assistant-copy', 'Quoted line');
     const content = expandPromptWithReplyQuotes([quote], 'Follow up title');
     expect(titleFromPrompt(content)).toBe('Follow up title');
 

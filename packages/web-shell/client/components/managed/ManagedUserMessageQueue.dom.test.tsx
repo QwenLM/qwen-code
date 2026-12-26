@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
 import type { ManagedUserMessageSnapshot } from './use-managed-user-messages';
 import {
-  createReplyQuote,
   expandPromptWithReplyQuotes,
   formatReplyQuoteBlock,
 } from '../../utils/reply-quote';
+import { replyQuote } from '../../test/replyQuoteHelper';
 
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 (
@@ -36,6 +36,14 @@ afterEach(() => {
     container.remove();
   }
 });
+const pinnedResource = {
+  type: 'resource' as const,
+  resource: {
+    uri: 'managed-input:///notes.md',
+    mimeType: 'text/markdown',
+    text: 'pinned content',
+  },
+};
 const snapshot: ManagedUserMessageSnapshot = {
   paused: false,
   messages: [
@@ -44,17 +52,7 @@ const snapshot: ManagedUserMessageSnapshot = {
       sequence: 1,
       revision: 3,
       state: 'queued',
-      input: [
-        { type: 'text', text: 'original' },
-        {
-          type: 'resource',
-          resource: {
-            uri: 'managed-input:///notes.md',
-            mimeType: 'text/markdown',
-            text: 'pinned content',
-          },
-        },
-      ],
+      input: [{ type: 'text', text: 'original' }, pinnedResource],
     },
   ],
 };
@@ -67,27 +65,17 @@ function button(container: HTMLElement, label: string) {
 }
 describe('ManagedUserMessageQueue', () => {
   it('shows attachment names alongside quoted body previews', () => {
-    const quote = createReplyQuote({
-      messageId: 'assistant-queue-attachment',
-      text: 'Quoted attachment excerpt',
-    })!;
+    const quote = replyQuote(
+      'assistant-queue-attachment',
+      'Quoted attachment excerpt',
+    );
     const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
     const { container } = render({
       paused: false,
       messages: [
         {
           ...snapshot.messages[0],
-          input: [
-            { type: 'text', text: rawPrompt },
-            {
-              type: 'resource',
-              resource: {
-                uri: 'managed-input:///notes.md',
-                mimeType: 'text/markdown',
-                text: 'pinned content',
-              },
-            },
-          ],
+          input: [{ type: 'text', text: rawPrompt }, pinnedResource],
         },
       ],
     });
@@ -154,10 +142,7 @@ describe('ManagedUserMessageQueue', () => {
     expect(container.querySelectorAll('button')).toHaveLength(0);
   });
   it('separates quote metadata from editable body and enforces expanded length', async () => {
-    const quote = createReplyQuote({
-      messageId: 'assistant-queued-quote',
-      text: 'Quoted queued excerpt',
-    })!;
+    const quote = replyQuote('assistant-queued-quote', 'Quoted queued excerpt');
     const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
     const { container, command } = render({
       paused: false,

@@ -24,6 +24,24 @@ class FakeHighlight {
   }
 }
 
+const TARGET: LocateFlashTarget = {
+  messageId: 'a1',
+  searchMatch: {
+    snippet: 'Second copy of retry backoff with jitter.',
+    matchStart: 'Second copy of '.length,
+    matchEnd: 'Second copy of retry backoff'.length,
+  },
+};
+
+const ROW = (size = 80): VirtualItem => ({
+  key: 'row-a1',
+  index: 0,
+  start: 0,
+  end: size,
+  size,
+  lane: 0,
+});
+
 describe('useMessageLocate', () => {
   let root: Root | null = null;
   let host: HTMLDivElement;
@@ -62,15 +80,6 @@ describe('useMessageLocate', () => {
     const frozenViewportRef = { current: false };
     let api!: ReturnType<typeof useMessageLocate>;
 
-    const flashOnMountTarget: LocateFlashTarget = {
-      messageId: 'a1',
-      searchMatch: {
-        snippet: 'Second copy of retry backoff with jitter.',
-        matchStart: 'Second copy of '.length,
-        matchEnd: 'Second copy of retry backoff'.length,
-      },
-    };
-
     function FlashOnMount({
       flash,
       clearFlash,
@@ -84,7 +93,7 @@ describe('useMessageLocate', () => {
       useLayoutEffect(() => {
         if (fired.current) return;
         fired.current = true;
-        flash(flashOnMountTarget, 'row-a1', 1, 0);
+        flash(TARGET, 'row-a1', 1, 0);
         if (clearAfterFlash) clearFlash();
       }, [clearAfterFlash, clearFlash, flash]);
       return null;
@@ -160,6 +169,39 @@ describe('useMessageLocate', () => {
 
     return {
       render,
+      renderRow: (
+        opts: {
+          rowEpoch?: number;
+          size?: number;
+          strict?: boolean;
+          flashOnMount?: boolean;
+          flashClearOnMount?: boolean;
+        } = {},
+      ) =>
+        render({
+          showRow: true,
+          rowEpoch: opts.rowEpoch,
+          strict: opts.strict,
+          flashOnMount: opts.flashOnMount,
+          flashClearOnMount: opts.flashClearOnMount,
+          virtualItems: [ROW(opts.size)],
+        }),
+      flash: (
+        opts: {
+          clear?: boolean;
+          generation?: number;
+          advance?: number;
+        } = {},
+      ) => {
+        act(() => {
+          api.flashMessage(TARGET, 'row-a1', 1, 0);
+          if (opts.clear) api.clearFlash();
+          if (opts.generation !== undefined) {
+            scrollGeneration.current = opts.generation;
+          }
+          vi.advanceTimersByTime(opts.advance ?? 20);
+        });
+      },
       getApi: () => api,
       scrollToOffset,
       scrollGeneration,
@@ -176,30 +218,12 @@ describe('useMessageLocate', () => {
     const harness = mountHarness();
     harness.render({ showRow: false, virtualItems: [] });
 
-    const target: LocateFlashTarget = {
-      messageId: 'a1',
-      searchMatch: {
-        snippet: 'Second copy of retry backoff with jitter.',
-        matchStart: 'Second copy of '.length,
-        matchEnd: 'Second copy of retry backoff'.length,
-      },
-    };
-
-    act(() => {
-      harness.getApi().flashMessage(target, 'row-a1', 1, 0);
-      vi.advanceTimersByTime(20);
-    });
+    harness.flash();
     expect(harness.getApi().flashTarget?.messageId).toBe('a1');
     expect(highlightsRegistry.size).toBe(0);
 
     // Virtual row mounts on a later frame.
-    harness.render({
-      showRow: true,
-      rowEpoch: 1,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow();
     act(() => {
       vi.advanceTimersByTime(20);
     });
@@ -218,13 +242,7 @@ describe('useMessageLocate', () => {
     expect(highlightsRegistry.size).toBe(0);
 
     // Remounting the virtualized row must not resurrect the flash or highlight.
-    harness.render({
-      showRow: true,
-      rowEpoch: 2,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 84, size: 84, lane: 0 },
-      ],
-    });
+    harness.renderRow({ rowEpoch: 2, size: 84 });
     act(() => {
       vi.advanceTimersByTime(50);
     });
@@ -234,52 +252,15 @@ describe('useMessageLocate', () => {
 
   it('dismisses highlight on Escape or clearFlash and prevents pending rAF or remount resurrection', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      rowEpoch: 1,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow();
 
     // Clear before the initial flashMessage rAF fires: flash must never appear.
-    act(() => {
-      harness.getApi().flashMessage(
-        {
-          messageId: 'a1',
-          searchMatch: {
-            snippet: 'Second copy of retry backoff with jitter.',
-            matchStart: 'Second copy of '.length,
-            matchEnd: 'Second copy of retry backoff'.length,
-          },
-        },
-        'row-a1',
-        1,
-        0,
-      );
-      harness.getApi().clearFlash();
-      vi.advanceTimersByTime(50);
-    });
+    harness.flash({ clear: true, advance: 50 });
     expect(harness.getApi().flashTarget).toBeNull();
     expect(highlightsRegistry.size).toBe(0);
 
     // Trigger again, let highlight appear, then dismiss with Escape.
-    act(() => {
-      harness.getApi().flashMessage(
-        {
-          messageId: 'a1',
-          searchMatch: {
-            snippet: 'Second copy of retry backoff with jitter.',
-            matchStart: 'Second copy of '.length,
-            matchEnd: 'Second copy of retry backoff'.length,
-          },
-        },
-        'row-a1',
-        1,
-        0,
-      );
-      vi.advanceTimersByTime(20);
-    });
+    harness.flash();
     act(() => {
       vi.advanceTimersByTime(20);
     });
@@ -292,13 +273,7 @@ describe('useMessageLocate', () => {
     expect(highlightsRegistry.size).toBe(0);
 
     // Row remount after Escape dismissal must not resurrect highlight.
-    harness.render({
-      showRow: true,
-      rowEpoch: 2,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 90, size: 90, lane: 0 },
-      ],
-    });
+    harness.renderRow({ rowEpoch: 2, size: 90 });
     act(() => {
       vi.advanceTimersByTime(50);
     });
@@ -308,14 +283,7 @@ describe('useMessageLocate', () => {
 
   it('keeps a flash scheduled by a one-shot child layout effect during StrictMode effect replay', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      strict: true,
-      flashOnMount: true,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow({ strict: true, flashOnMount: true });
     act(() => {
       vi.advanceTimersByTime(20);
     });
@@ -328,14 +296,7 @@ describe('useMessageLocate', () => {
 
   it('does not resurrect a flash cleared in the same layout effect during StrictMode replay', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      strict: true,
-      flashClearOnMount: true,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow({ strict: true, flashClearOnMount: true });
     act(() => {
       vi.advanceTimersByTime(20);
     });
@@ -348,14 +309,7 @@ describe('useMessageLocate', () => {
 
   it('does not leak the first StrictMode frame when clearFlash runs right after mount', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      strict: true,
-      flashOnMount: true,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow({ strict: true, flashOnMount: true });
     act(() => {
       harness.getApi().clearFlash();
       vi.advanceTimersByTime(50);
@@ -366,42 +320,15 @@ describe('useMessageLocate', () => {
 
   it('drops a pending flash when the scroll generation changes before its frame runs', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
-    act(() => {
-      harness.getApi().flashMessage(
-        {
-          messageId: 'a1',
-          searchMatch: {
-            snippet: 'Second copy of retry backoff with jitter.',
-            matchStart: 'Second copy of '.length,
-            matchEnd: 'Second copy of retry backoff'.length,
-          },
-        },
-        'row-a1',
-        1,
-        0,
-      );
-      harness.scrollGeneration.current = 2;
-      vi.advanceTimersByTime(50);
-    });
+    harness.renderRow();
+    harness.flash({ generation: 2, advance: 50 });
     expect(harness.getApi().flashTarget).toBeNull();
     expect(highlightsRegistry.size).toBe(0);
   });
 
   it('cancels a pending flash frame on unmount before the animation frame runs', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      flashOnMount: true,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow({ flashOnMount: true });
     const cancelSpy = vi.spyOn(globalThis, 'cancelAnimationFrame');
     harness.unmount();
     expect(cancelSpy).toHaveBeenCalled();
@@ -413,13 +340,7 @@ describe('useMessageLocate', () => {
 
   it('degrades gracefully without throwing when the quoted text is no longer in the message', () => {
     const harness = mountHarness();
-    harness.render({
-      showRow: true,
-      rowEpoch: 1,
-      virtualItems: [
-        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
-      ],
-    });
+    harness.renderRow();
 
     expect(() => {
       act(() => {

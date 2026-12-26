@@ -8,6 +8,17 @@ import {
 import { extractSelectionQuoteContext } from '../utils/selectionClipboard';
 import { findConversationSearchRange } from './conversation-search-range';
 
+const LONG = Array.from({ length: 40 }, (_, index) => `segment${index}`).join(
+  ' ',
+);
+
+function quoteRange(
+  root: HTMLElement,
+  quote: NonNullable<ReturnType<typeof createReplyQuote>>,
+) {
+  return findConversationSearchRange(root, buildReplyQuoteSearchMatch(quote)!);
+}
+
 it('locates rendered text across inline nodes and skips hidden copies', () => {
   const root = document.createElement('div');
   root.innerHTML =
@@ -136,47 +147,41 @@ it('extracts renderedText, prefix, and suffix around a DOM Range spanning inline
 
 it('extends a truncated rich-text hint to the full rendered selection length', () => {
   const root = document.createElement('div');
-  const rendered = Array.from(
-    { length: 40 },
-    (_, index) => `segment${index}`,
-  ).join(' ');
-  root.innerHTML = `<p>Lead <strong>${rendered}</strong> after.</p>`;
+  root.innerHTML = `<p>Lead <strong>${LONG}</strong> after.</p>`;
   const quote = createReplyQuote({
     messageId: 'assistant-rich',
-    text: `**${rendered}**`,
-    matchText: rendered,
+    text: `**${LONG}**`,
+    matchText: LONG,
     prefix: 'Lead ',
     suffix: ' after.',
   })!;
   const match = buildReplyQuoteSearchMatch(quote)!;
-  expect(match.matchLength).toBe(rendered.length);
-  const range = findConversationSearchRange(root, match);
-  expect(range?.toString()).toBe(rendered);
+  expect(match.matchLength).toBe(LONG.length);
+  expect(findConversationSearchRange(root, match)?.toString()).toBe(LONG);
 });
 
-it('scores the full selection suffix to distinguish duplicate long rich selections', () => {
-  const root = document.createElement('div');
-  const rendered = Array.from(
-    { length: 40 },
-    (_, index) => `segment${index}`,
-  ).join(' ');
-  root.innerHTML = `<p>Lead <strong>${rendered}</strong> first version.</p><p>Lead <strong>${rendered}</strong> second version.</p>`;
-  const quote = createReplyQuote({
-    messageId: 'assistant-second',
-    text: `**${rendered}**`,
-    matchText: rendered,
-    prefix: 'Lead ',
-    suffix: ' second version.',
-  })!;
-  const range = findConversationSearchRange(
-    root,
-    buildReplyQuoteSearchMatch(quote)!,
-  );
-  expect(range?.toString()).toBe(rendered);
-  expect(range?.startContainer.parentElement).toBe(
-    root.children[1]!.querySelector('strong'),
-  );
-});
+it.each([
+  ['plain', LONG, LONG],
+  ['collapsed whitespace', LONG.replace(' ', '\n'), LONG.replace(' ', '\n')],
+])(
+  'scores the full selection suffix to distinguish duplicate long rich selections (%s)',
+  (_label, rendered, expected) => {
+    const root = document.createElement('div');
+    root.innerHTML = `<p>Lead <strong>${rendered}</strong> first version.</p><p>Lead <strong>${rendered}</strong> second version.</p>`;
+    const quote = createReplyQuote({
+      messageId: 'assistant-second',
+      text: `**${LONG}**`,
+      matchText: LONG,
+      prefix: 'Lead ',
+      suffix: ' second version.',
+    })!;
+    const range = quoteRange(root, quote);
+    expect(range?.toString()).toBe(expected);
+    expect(range?.startContainer.parentElement).toBe(
+      root.children[1]!.querySelector('strong'),
+    );
+  },
+);
 
 it('compares duplicate context candidates across newline whitespace before choosing', () => {
   const root = document.createElement('div');
@@ -188,16 +193,15 @@ it('compares duplicate context candidates across newline whitespace before choos
   strong.textContent = 'alpha';
   second.append(strong, '\nbeta in example B.');
   root.append(first, second);
-  const quote = createReplyQuote({
-    messageId: 'assistant-newline-context',
-    text: '**alpha**\nbeta',
-    matchText: 'alpha beta',
-    prefix: 'After: ',
-    suffix: ' in example B.',
-  })!;
-  const range = findConversationSearchRange(
+  const range = quoteRange(
     root,
-    buildReplyQuoteSearchMatch(quote)!,
+    createReplyQuote({
+      messageId: 'assistant-newline-context',
+      text: '**alpha**\nbeta',
+      matchText: 'alpha beta',
+      prefix: 'After: ',
+      suffix: ' in example B.',
+    })!,
   );
   expect(range?.toString()).toBe('alpha\nbeta');
   expect(range?.startContainer.parentElement).toBe(strong);
@@ -207,69 +211,41 @@ it('compares duplicate context candidates across double spaces before choosing',
   const root = document.createElement('div');
   root.innerHTML =
     '<p>Before: alpha beta in example A.</p><p>After: alpha  beta in example B.</p>';
-  const quote = createReplyQuote({
-    messageId: 'assistant-double-space-context',
-    text: '**alpha**  beta',
-    matchText: 'alpha  beta',
-    prefix: 'After: ',
-    suffix: ' in example B.',
-  })!;
-  const range = findConversationSearchRange(
+  const range = quoteRange(
     root,
-    buildReplyQuoteSearchMatch(quote)!,
+    createReplyQuote({
+      messageId: 'assistant-double-space-context',
+      text: '**alpha**  beta',
+      matchText: 'alpha  beta',
+      prefix: 'After: ',
+      suffix: ' in example B.',
+    })!,
   );
   expect(range?.toString()).toBe('alpha  beta');
   expect(range?.startContainer.parentElement).toBe(root.lastElementChild);
 });
 
-it('uses the full selection length when resolving compact cross-block matches', () => {
-  const root = document.createElement('div');
-  const text = `xx${'y'.repeat(103)}`;
-  root.innerHTML = `<p>${text}</p>`;
-  const range = findConversationSearchRange(root, {
-    snippet: 'xx y',
-    matchStart: 0,
-    matchEnd: 4,
-    matchLength: text.length,
-  });
-  expect(range?.toString()).toBe(text);
-});
-
-it('scores compact duplicate matches with the context after the full selection', () => {
-  const root = document.createElement('div');
+it('extends compact cross-block matches using the full selection length and suffix context', () => {
   const base = `xx${'y'.repeat(103)}`;
-  root.innerHTML = `<p>${base} suffix-one</p><p>${base} suffix-two</p>`;
-  const range = findConversationSearchRange(root, {
+  const single = document.createElement('div');
+  single.innerHTML = `<p>${base}</p>`;
+  expect(
+    findConversationSearchRange(single, {
+      snippet: 'xx y',
+      matchStart: 0,
+      matchEnd: 4,
+      matchLength: base.length,
+    })?.toString(),
+  ).toBe(base);
+
+  const duplicate = document.createElement('div');
+  duplicate.innerHTML = `<p>${base} suffix-one</p><p>${base} suffix-two</p>`;
+  const range = findConversationSearchRange(duplicate, {
     snippet: 'xx y suffix-two',
     matchStart: 0,
     matchEnd: 4,
     matchLength: base.length,
   });
   expect(range?.toString()).toBe(base);
-  expect(range?.startContainer.parentElement).toBe(root.children[1]);
-});
-
-it('keeps suffix scoring aligned across collapsed whitespace for long selections', () => {
-  const root = document.createElement('div');
-  const rendered = Array.from(
-    { length: 40 },
-    (_, index) => `segment${index}`,
-  ).join(' ');
-  const multiline = rendered.replace(' ', '\n');
-  root.innerHTML = `<p>Lead <strong>${multiline}</strong> first version.</p><p>Lead <strong>${multiline}</strong> second version.</p>`;
-  const quote = createReplyQuote({
-    messageId: 'assistant-multiline-second',
-    text: `**${rendered}**`,
-    matchText: rendered,
-    prefix: 'Lead ',
-    suffix: ' second version.',
-  })!;
-  const range = findConversationSearchRange(
-    root,
-    buildReplyQuoteSearchMatch(quote)!,
-  );
-  expect(range?.toString()).toBe(multiline);
-  expect(range?.startContainer.parentElement).toBe(
-    root.children[1]!.querySelector('strong'),
-  );
+  expect(range?.startContainer.parentElement).toBe(duplicate.children[1]);
 });

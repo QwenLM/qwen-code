@@ -8,10 +8,8 @@ import {
   restoreManagedDraftText,
 } from './managed-input';
 import type { EditorHandle } from '../../hooks/useComposerCore';
-import {
-  createReplyQuote,
-  expandPromptWithReplyQuotes,
-} from '../../utils/reply-quote';
+import { expandPromptWithReplyQuotes } from '../../utils/reply-quote';
+import { replyQuote } from '../../test/replyQuoteHelper';
 
 function createEditor(overrides: Partial<EditorHandle> = {}): EditorHandle {
   return {
@@ -70,13 +68,23 @@ describe('Managed composer input snapshots', () => {
     ]);
   });
 
-  it('restores files and images independently even when quote chips report attachments', () => {
+  it.each([
+    [
+      'restores files and images independently even when quote chips report attachments',
+      btoa('\x89PNG\r\n\x1a\n'),
+      [],
+    ],
+    [
+      'restores only the missing attachment kind',
+      'cG5n',
+      [{ data: 'cG5n', media_type: 'image/png' }],
+    ],
+  ])('%s', (_label, data, existingImages) => {
     const editor = createEditor({
       hasAttachments: vi.fn(() => true),
-      getImages: vi.fn(() => []),
+      getImages: vi.fn(() => existingImages),
       getFiles: vi.fn(() => []),
     });
-    const data = btoa('\x89PNG\r\n\x1a\n');
     restoreManagedAttachments(editor, [
       { type: 'input_image', mime_type: 'image/png', data },
       {
@@ -86,30 +94,12 @@ describe('Managed composer input snapshots', () => {
         text: 'pinned',
       },
     ]);
-    expect(editor.restoreImages).toHaveBeenCalledWith([
-      { data, media_type: 'image/png' },
-    ]);
-    expect(editor.restoreFiles).toHaveBeenCalledWith([
-      { name: 'notes.md', media_type: 'text/markdown', text: 'pinned' },
-    ]);
-  });
-
-  it('restores only the missing attachment kind', () => {
-    const editor = createEditor({
-      hasAttachments: vi.fn(() => true),
-      getImages: vi.fn(() => [{ data: 'cG5n', media_type: 'image/png' }]),
-      getFiles: vi.fn(() => []),
-    });
-    restoreManagedAttachments(editor, [
-      { type: 'input_image', mime_type: 'image/png', data: 'cG5n' },
-      {
-        type: 'input_file',
-        name: 'notes.md',
-        mime_type: 'text/markdown',
-        text: 'pinned',
-      },
-    ]);
-    expect(editor.restoreImages).not.toHaveBeenCalled();
+    const expectedImage = [{ data, media_type: 'image/png' }];
+    if (existingImages.length === 0) {
+      expect(editor.restoreImages).toHaveBeenCalledWith(expectedImage);
+    } else {
+      expect(editor.restoreImages).not.toHaveBeenCalled();
+    }
     expect(editor.restoreFiles).toHaveBeenCalledWith([
       { name: 'notes.md', media_type: 'text/markdown', text: 'pinned' },
     ]);
@@ -132,10 +122,7 @@ describe('Managed composer input snapshots', () => {
   });
 
   it('restores the draft body without tag prefixes when quote decoding is supported', () => {
-    const quote = createReplyQuote({
-      messageId: 'assistant-touch-pending',
-      text: 'Quoted excerpt',
-    })!;
+    const quote = replyQuote('assistant-touch-pending', 'Quoted excerpt');
     const expanded = expandPromptWithReplyQuotes([quote], '@a.ts\n\nExplain');
     const editor = createEditor({
       getText: vi.fn(() => '@a.ts\n\nExplain'),
@@ -182,10 +169,10 @@ describe('Managed composer input snapshots', () => {
   });
 
   it('restores missing quote chips without replacing an intact managed draft', () => {
-    const quote = createReplyQuote({
-      messageId: 'assistant-managed-failure',
-      text: 'Quoted managed excerpt',
-    })!;
+    const quote = replyQuote(
+      'assistant-managed-failure',
+      'Quoted managed excerpt',
+    );
     const editor = createEditor({
       getText: vi.fn(() => 'Why?'),
       getReplyQuotes: vi.fn(() => []),

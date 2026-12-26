@@ -59,8 +59,18 @@ vi.mock('../i18n.js', () => ({
 
 import { ChatSurface } from './ChatSurface.js';
 import { cleanupReact, mountReact } from '../test/reactHarness.js';
+import { replyQuote } from '../test/replyQuoteHelper.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const transcriptQuote = () =>
+  captured.transcript?.onQuoteReply as ((q: ReplyQuote) => void) | undefined;
+const transcriptLocate = () =>
+  captured.transcript?.onLocateReplyQuote as
+    | ((q: ReplyQuote) => void)
+    | undefined;
+const editorLocate = () =>
+  captured.editor?.onLocateReplyQuote as ((q: ReplyQuote) => void) | undefined;
 
 function fakeController(): SessionChatController {
   return {
@@ -125,16 +135,12 @@ describe('ChatSurface reply-quote wiring', () => {
     );
     expect(composerRef.current?.addReplyQuote).toBe(captured.addReplyQuote);
 
-    const onQuoteReply = captured.transcript?.onQuoteReply as
-      | ((q: ReplyQuote) => void)
-      | undefined;
+    const onQuoteReply = transcriptQuote();
     expect(onQuoteReply).toBeTypeOf('function');
     onQuoteReply!(quote);
     expect(captured.addReplyQuote).toHaveBeenCalledWith(quote);
 
-    const onLocateFromEditor = captured.editor?.onLocateReplyQuote as
-      | ((q: ReplyQuote) => void)
-      | undefined;
+    const onLocateFromEditor = editorLocate();
     expect(onLocateFromEditor).toBeTypeOf('function');
     onLocateFromEditor!(quote);
     expect(captured.scrollToMessage).toHaveBeenCalledWith(
@@ -147,9 +153,7 @@ describe('ChatSurface reply-quote wiring', () => {
 
     // Missing source message degrades gracefully with warning notice and no throw.
     captured.scrollToMessage.mockReturnValueOnce(false);
-    const onLocateFromTranscript = captured.transcript?.onLocateReplyQuote as
-      | ((q: ReplyQuote) => void)
-      | undefined;
+    const onLocateFromTranscript = transcriptLocate();
     expect(() => onLocateFromTranscript!(quote)).not.toThrow();
     expect(onNotice).toHaveBeenCalledWith(
       'warning',
@@ -182,10 +186,7 @@ describe('ChatSurface reply-quote wiring', () => {
   it('bridges selection quoting and locate across custom transcriptContent (App.tsx shape)', () => {
     const customScroll = vi.fn(() => true);
     let bridgedQuoteFn: ((q: ReplyQuote) => void) | undefined;
-    const quote = createReplyQuote({
-      messageId: 'assistant-custom',
-      text: 'Bridged excerpt',
-    })!;
+    const quote = replyQuote('assistant-custom', 'Bridged excerpt');
 
     function CustomMessageListConsumer() {
       const { effectiveOnQuoteReply } = useReplyQuoteMessageListBridge(
@@ -208,9 +209,7 @@ describe('ChatSurface reply-quote wiring', () => {
     bridgedQuoteFn!(quote);
     expect(captured.addReplyQuote).toHaveBeenCalledWith(quote);
 
-    const onLocateFromEditor = captured.editor?.onLocateReplyQuote as
-      | ((q: ReplyQuote) => void)
-      | undefined;
+    const onLocateFromEditor = editorLocate();
     expect(onLocateFromEditor).toBeTypeOf('function');
     onLocateFromEditor!(quote);
     expect(customScroll).toHaveBeenCalledWith(

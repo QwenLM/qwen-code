@@ -6,178 +6,36 @@
  */
 
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
-import {
-  createReplyQuote,
-  expandPromptWithReplyQuotes,
-} from '../../utils/reply-quote';
-import type {
-  WebShellComposerInput,
-  WebShellComposerTag,
-} from '../../customization';
-import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
-import { ArrowKeyHistoryContext } from '../../WebShellContexts';
+import { expandPromptWithReplyQuotes } from '../../utils/reply-quote';
+import { replyQuote } from '../../test/replyQuoteHelper';
+import type { WebShellComposerTag } from '../../customization';
 import { getPromptHistoryStorageKey } from '../../hooks/useInputHistory';
+import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
 import {
-  getComposerDraftStorageKey,
-  useComposerCore,
-  type UseComposerCoreReturn,
-} from '../../hooks/useComposerCore';
+  mountReplyQuoteHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from '../../test/composerHarness';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const originalMatchMedia = window.matchMedia;
-const originalMaxTouchPoints = Object.getOwnPropertyDescriptor(
-  Navigator.prototype,
-  'maxTouchPoints',
-);
-
-function setTouchMode(enabled: boolean) {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: enabled && query === TOUCH_COMPOSER_QUERY,
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => true,
-  })) as unknown as typeof window.matchMedia;
-  Object.defineProperty(navigator, 'maxTouchPoints', {
-    value: enabled ? 5 : 0,
-    configurable: true,
-  });
-}
-
 describe('useComposerCore & ChatEditor reply quotes', () => {
-  let root: Root | null = null;
-  let container: HTMLDivElement | null = null;
-
   afterEach(() => {
-    if (root) {
-      act(() => root!.unmount());
-      root = null;
-    }
-    container?.remove();
-    container = null;
-    window.matchMedia = originalMatchMedia;
-    if (originalMaxTouchPoints) {
-      Object.defineProperty(
-        Navigator.prototype,
-        'maxTouchPoints',
-        originalMaxTouchPoints,
-      );
-    }
+    unmountComposerMount();
+    restoreComposerPointerDevice();
     vi.restoreAllMocks();
   });
 
-  function mountCore(
-    options: {
-      sessionId?: string;
-      touch?: boolean;
-      disabled?: boolean;
-      composerInputText?: string;
-      composerInput?: WebShellComposerInput;
-      composerInputVersion?: number;
-      arrowKeyHistoryEnabled?: boolean;
-      onSubmit?: ReturnType<typeof vi.fn>;
-      onNotice?: ReturnType<typeof vi.fn>;
-    } = {},
-  ) {
-    setTouchMode(Boolean(options.touch));
-    const onSubmit = options.onSubmit ?? vi.fn(() => true);
-    const onNotice = options.onNotice ?? vi.fn();
-    let latest!: UseComposerCoreReturn;
-    let currentSessionId = options.sessionId ?? 'sess-a';
-    let currentComposerInput =
-      options.composerInput ??
-      (options.composerInputText !== undefined
-        ? { text: options.composerInputText }
-        : undefined);
-    let currentComposerInputVersion = options.composerInputVersion ?? 1;
-    let currentArrowKeyHistoryEnabled = options.arrowKeyHistoryEnabled;
-
-    function Inner() {
-      latest = useComposerCore({
-        sessionId: currentSessionId,
-        commands: [],
-        onSubmit,
-        disabled: options.disabled,
-        composerInput: currentComposerInput,
-        composerInputVersion: currentComposerInputVersion,
-        onImageIngestionNotice: onNotice,
-      });
-      return options.touch ? (
-        <textarea
-          ref={latest.mobileComposer?.textareaRef}
-          value={latest.mobileComposer?.value ?? ''}
-          onChange={latest.mobileComposer?.onChange}
-        />
-      ) : (
-        <div ref={latest.containerRef} />
-      );
-    }
-
-    function Harness() {
-      return (
-        <ArrowKeyHistoryContext.Provider
-          value={{ enabled: currentArrowKeyHistoryEnabled ?? true }}
-        >
-          <Inner />
-        </ArrowKeyHistoryContext.Provider>
-      );
-    }
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    const render = (sessionId?: string) => {
-      if (sessionId !== undefined) currentSessionId = sessionId;
-      act(() => {
-        root!.render(
-          <I18nProvider language="en">
-            <Harness />
-          </I18nProvider>,
-        );
-      });
-    };
-    render();
-    return {
-      getLatest: () => latest,
-      render,
-      setComposerInput: (input: WebShellComposerInput | undefined) => {
-        currentComposerInput = input;
-        currentComposerInputVersion += 1;
-        render();
-      },
-      setArrowKeyHistoryEnabled: (enabled: boolean) => {
-        currentArrowKeyHistoryEnabled = enabled;
-        render();
-      },
-      onSubmit,
-      onNotice,
-      container,
-      unmount: () => {
-        act(() => root!.unmount());
-        root = null;
-      },
-    };
-  }
-
-  it('keeps the saved draft quotes while browsing prompt history and persists them after an edit', () => {
+  it('keeps the saved draft quotes while browsing prompt history and persists them after an edit', async () => {
     const promptKey = getPromptHistoryStorageKey();
     const sessionId = 'sess-browse-draft-quotes';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const draftQuote = createReplyQuote({
-      messageId: 'assistant-draft-kept',
-      text: 'Draft kept quote',
-    })!;
-    const historyQuote = createReplyQuote({
-      messageId: 'assistant-history-recalled',
-      text: 'History recalled quote',
-    })!;
+    const draftQuote = replyQuote('assistant-draft-kept', 'Draft kept quote');
+    const historyQuote = replyQuote(
+      'assistant-history-recalled',
+      'History recalled quote',
+    );
     localStorage.removeItem(promptKey);
     localStorage.setItem(
       promptKey,
@@ -185,7 +43,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         expandPromptWithReplyQuotes([historyQuote], 'History body'),
       ]),
     );
-    const h = mountCore({ touch: true, sessionId });
+    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     try {
       act(() => {
         h.getLatest().handle.addReplyQuote?.(draftQuote);
@@ -229,17 +87,17 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('keeps saved draft quotes when recalling a prompt-history entry without quotes', () => {
+  it('keeps saved draft quotes when recalling a prompt-history entry without quotes', async () => {
     const promptKey = getPromptHistoryStorageKey();
     const sessionId = 'sess-browse-no-quote';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const draftQuote = createReplyQuote({
-      messageId: 'assistant-draft-no-quote',
-      text: 'Draft quote stays stored',
-    })!;
+    const draftQuote = replyQuote(
+      'assistant-draft-no-quote',
+      'Draft quote stays stored',
+    );
     localStorage.removeItem(promptKey);
     localStorage.setItem(promptKey, JSON.stringify(['Plain prompt']));
-    const h = mountCore({ touch: true, sessionId });
+    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     try {
       act(() => {
         h.getLatest().handle.addReplyQuote?.(draftQuote);
@@ -261,12 +119,12 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('expands quotes for prompts that start with an absolute path', () => {
-    const h = mountCore({ touch: true, sessionId: 'sess-absolute-path' });
-    const quote = createReplyQuote({
-      messageId: 'assistant-abs-path',
-      text: 'Path prompt excerpt',
-    })!;
+  it('expands quotes for prompts that start with an absolute path', async () => {
+    const h = await mountReplyQuoteHarness({
+      touch: true,
+      sessionId: 'sess-absolute-path',
+    });
+    const quote = replyQuote('assistant-abs-path', 'Path prompt excerpt');
     act(() => {
       h.getLatest().handle.addReplyQuote?.(quote);
       h.getLatest().handle.setText('/tmp/demo.txt please explain');
@@ -278,13 +136,13 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     );
   });
 
-  it('preserves draft quotes after a slash command is accepted', () => {
+  it('preserves draft quotes after a slash command is accepted', async () => {
     const sessionId = 'sess-slash-preserve-quote';
-    const quote = createReplyQuote({
-      messageId: 'assistant-slash-keep',
-      text: 'Slash command keeps quote',
-    })!;
-    const h = mountCore({ touch: true, sessionId });
+    const quote = replyQuote(
+      'assistant-slash-keep',
+      'Slash command keeps quote',
+    );
+    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     act(() => {
       h.getLatest().handle.addReplyQuote?.(quote);
       h.getLatest().handle.setText('/help');
@@ -295,17 +153,17 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
   });
 
-  it('restores the parked draft quotes when arrow history is disabled while browsing', () => {
+  it('restores the parked draft quotes when arrow history is disabled while browsing', async () => {
     const promptKey = getPromptHistoryStorageKey();
     const sessionId = 'sess-disable-arrow-browse';
-    const draftQuote = createReplyQuote({
-      messageId: 'assistant-parked-draft',
-      text: 'Parked draft quote',
-    })!;
-    const historyQuote = createReplyQuote({
-      messageId: 'assistant-browsed-history',
-      text: 'Browsed history quote',
-    })!;
+    const draftQuote = replyQuote(
+      'assistant-parked-draft',
+      'Parked draft quote',
+    );
+    const historyQuote = replyQuote(
+      'assistant-browsed-history',
+      'Browsed history quote',
+    );
     localStorage.removeItem(promptKey);
     localStorage.setItem(
       promptKey,
@@ -313,7 +171,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         expandPromptWithReplyQuotes([historyQuote], 'History body'),
       ]),
     );
-    const h = mountCore({
+    const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId,
       arrowKeyHistoryEnabled: true,
@@ -340,7 +198,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('preserves original session quotes when an async shell submit is accepted after switching sessions', () => {
+  it('preserves original session quotes when an async shell submit is accepted after switching sessions', async () => {
     let commit: (() => void) | undefined;
     const onSubmit = vi.fn(
       (
@@ -355,11 +213,15 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     );
     const sessionId = 'sess-async-cross-shell';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const quote = createReplyQuote({
-      messageId: 'assistant-cross-shell',
-      text: 'Cross-session shell quote',
-    })!;
-    const h = mountCore({ touch: true, sessionId, onSubmit });
+    const quote = replyQuote(
+      'assistant-cross-shell',
+      'Cross-session shell quote',
+    );
+    const h = await mountReplyQuoteHarness({
+      touch: true,
+      sessionId,
+      onSubmit,
+    });
     try {
       act(() => {
         h.getLatest().handle.addReplyQuote?.(quote);
@@ -390,15 +252,15 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('saves a quote-only draft to prompt history before editing a shell command', () => {
+  it('saves a quote-only draft to prompt history before editing a shell command', async () => {
     const promptKey = getPromptHistoryStorageKey();
     const sessionId = 'sess-quote-only-history';
-    const quote = createReplyQuote({
-      messageId: 'assistant-quote-only-history',
-      text: 'Quote-only draft excerpt',
-    })!;
+    const quote = replyQuote(
+      'assistant-quote-only-history',
+      'Quote-only draft excerpt',
+    );
     localStorage.removeItem(promptKey);
-    const h = mountCore({ touch: true, sessionId });
+    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     try {
       act(() => h.getLatest().handle.addReplyQuote?.(quote));
       act(() => h.getLatest().handle.editShellCommand('echo hi'));
@@ -414,8 +276,8 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     }
   });
 
-  it('restores inline draft tag decorations from captured tags', () => {
-    const h = mountCore({
+  it('restores inline draft tag decorations from captured tags', async () => {
+    const h = await mountReplyQuoteHarness({
       touch: false,
       sessionId: 'sess-restore-inline-tags',
     });
@@ -445,18 +307,18 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.getLatest().handle.getInlineTags?.()).toHaveLength(1);
   });
 
-  it('clears old draft quotes when composerInput clears attachments before decoding the new input', () => {
+  it('clears old draft quotes when composerInput clears attachments before decoding the new input', async () => {
     const sessionId = 'sess-clear-attachments-quotes';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const oldQuote = createReplyQuote({
-      messageId: 'assistant-old-attach-quote',
-      text: 'Old attachment quote',
-    })!;
-    const newQuote = createReplyQuote({
-      messageId: 'assistant-new-attach-quote',
-      text: 'New attachment quote',
-    })!;
-    const h = mountCore({ touch: true, sessionId });
+    const oldQuote = replyQuote(
+      'assistant-old-attach-quote',
+      'Old attachment quote',
+    );
+    const newQuote = replyQuote(
+      'assistant-new-attach-quote',
+      'New attachment quote',
+    );
+    const h = await mountReplyQuoteHarness({ touch: true, sessionId });
     try {
       act(() => {
         h.getLatest().handle.addReplyQuote?.(oldQuote);
@@ -498,16 +360,16 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
 
   it.each([false, true])(
     'preserves leading blank lines and parked quotes across history navigation (touch=%s)',
-    (touch) => {
+    async (touch) => {
       const promptKey = getPromptHistoryStorageKey();
       localStorage.removeItem(promptKey);
       localStorage.setItem(promptKey, JSON.stringify(['History entry']));
       const sessionId = `sess-leading-blank-${touch ? 'touch' : 'desktop'}`;
-      const quote = createReplyQuote({
-        messageId: 'assistant-leading-blank',
-        text: 'Leading blank quote',
-      })!;
-      const h = mountCore({
+      const quote = replyQuote(
+        'assistant-leading-blank',
+        'Leading blank quote',
+      );
+      const h = await mountReplyQuoteHarness({
         touch,
         sessionId,
         arrowKeyHistoryEnabled: true,
@@ -557,13 +419,10 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     async (touch) => {
       const sessionId = `sess-auto-quote-${touch ? 'touch' : 'desktop'}`;
       const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-      const quote = createReplyQuote({
-        messageId: 'assistant-auto-submit',
-        text: 'Auto-submit quote',
-      })!;
+      const quote = replyQuote('assistant-auto-submit', 'Auto-submit quote');
       const expanded = expandPromptWithReplyQuotes([quote], 'First body');
       const onSubmit = vi.fn(() => true);
-      const h = mountCore({
+      const h = await mountReplyQuoteHarness({
         touch,
         sessionId,
         onSubmit,
@@ -597,10 +456,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     async (touch) => {
       const sessionId = `sess-auto-long-${touch ? 'touch' : 'desktop'}`;
       const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-      const quote = createReplyQuote({
-        messageId: 'assistant-auto-long',
-        text: 'q'.repeat(8000),
-      })!;
+      const quote = replyQuote('assistant-auto-long', 'q'.repeat(8000));
       const base = expandPromptWithReplyQuotes([quote], '');
       const full = expandPromptWithReplyQuotes(
         [quote],
@@ -609,7 +465,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect(full.length).toBeGreaterThan(60000);
       const onSubmit = vi.fn(() => true);
       const onNotice = vi.fn();
-      const h = mountCore({
+      const h = await mountReplyQuoteHarness({
         touch,
         sessionId,
         onSubmit,
@@ -637,15 +493,12 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
 
   it.each([false, true])(
     'does not offer continued-session input while quotes are attached (touch=%s)',
-    (touch) => {
-      const h = mountCore({
+    async (touch) => {
+      const h = await mountReplyQuoteHarness({
         touch,
         sessionId: `sess-continuation-${touch ? 'touch' : 'desktop'}`,
       });
-      const quote = createReplyQuote({
-        messageId: 'assistant-continuation',
-        text: 'Continuation quote',
-      })!;
+      const quote = replyQuote('assistant-continuation', 'Continuation quote');
       act(() => {
         h.getLatest().handle.addReplyQuote?.(quote);
         h.getLatest().handle.setText('Continue this work');
@@ -655,15 +508,15 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     },
   );
 
-  it('ignores quote removal while the composer is disabled', () => {
+  it('ignores quote removal while the composer is disabled', async () => {
     const sessionId = 'sess-disabled-remove-quote';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
-    const quote = createReplyQuote({
-      messageId: 'assistant-disabled-remove',
-      text: 'Locked pending quote',
-    })!;
+    const quote = replyQuote(
+      'assistant-disabled-remove',
+      'Locked pending quote',
+    );
     localStorage.setItem(`${draftKey}:reply-quotes`, JSON.stringify([quote]));
-    const h = mountCore({
+    const h = await mountReplyQuoteHarness({
       touch: true,
       sessionId,
       disabled: true,

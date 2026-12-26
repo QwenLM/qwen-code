@@ -22,6 +22,11 @@ function mount(
   enabled = true,
   content = 'reply',
   language: 'en' | 'zh-CN' = 'en',
+  quote?: {
+    messageId: string;
+    recordId?: string;
+    onQuote: ReturnType<typeof vi.fn>;
+  },
 ) {
   if (!container) container = document.createElement('div');
   if (!portal) portal = document.createElement('div');
@@ -36,6 +41,9 @@ function mount(
               className="reply-body"
               content={value}
               enabled={enabled}
+              messageId={quote?.messageId}
+              recordId={quote?.recordId}
+              onQuote={quote?.onQuote}
             >
               <p>
                 Before <strong>bold text</strong> after
@@ -466,30 +474,11 @@ describe('SelectionCopyMenu', () => {
 
   it('quotes selected assistant text on desktop, clears selection, and includes surrounding context', async () => {
     const onQuote = vi.fn();
-    container = document.createElement('div');
-    portal = document.createElement('div');
-    document.body.append(container, portal);
-    root = createRoot(container);
-    act(() =>
-      root.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portal}>
-            <SelectionCopyMenu
-              className="reply-body"
-              content="reply"
-              enabled
-              messageId="assistant-42"
-              recordId="rec-9"
-              onQuote={onQuote}
-            >
-              <p>
-                Before <strong>bold text</strong> after
-              </p>
-            </SelectionCopyMenu>
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      ),
-    );
+    mount(true, 'reply', 'en', {
+      messageId: 'assistant-42',
+      recordId: 'rec-9',
+      onQuote,
+    });
     await choose('mouse');
     const quoteButton = portal.querySelector<HTMLButtonElement>(
       'button[data-selection-quote-action]',
@@ -514,29 +503,7 @@ describe('SelectionCopyMenu', () => {
 
   it('shows a single compact Quote button below the selection for touch and pen when quoting is enabled', async () => {
     const onQuote = vi.fn();
-    container = document.createElement('div');
-    portal = document.createElement('div');
-    document.body.append(container, portal);
-    root = createRoot(container);
-    act(() =>
-      root.render(
-        <I18nProvider language="zh-CN">
-          <WebShellPortalRootContext.Provider value={portal}>
-            <SelectionCopyMenu
-              className="reply-body"
-              content="reply"
-              enabled
-              messageId="assistant-7"
-              onQuote={onQuote}
-            >
-              <p>
-                Before <strong>bold text</strong> after
-              </p>
-            </SelectionCopyMenu>
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      ),
-    );
+    mount(true, 'reply', 'zh-CN', { messageId: 'assistant-7', onQuote });
     await choose('touch');
     const popover = portal.querySelector('[data-slot="popover-content"]');
     expect(popover).not.toBeNull();
@@ -572,29 +539,7 @@ describe('SelectionCopyMenu', () => {
 
   it('supports touch long-press selection after pointercancel via selectionchange', async () => {
     const onQuote = vi.fn();
-    container = document.createElement('div');
-    portal = document.createElement('div');
-    document.body.append(container, portal);
-    root = createRoot(container);
-    act(() =>
-      root.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portal}>
-            <SelectionCopyMenu
-              className="reply-body"
-              content="reply"
-              enabled
-              messageId="assistant-8"
-              onQuote={onQuote}
-            >
-              <p>
-                Before <strong>bold text</strong> after
-              </p>
-            </SelectionCopyMenu>
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      ),
-    );
+    mount(true, 'reply', 'en', { messageId: 'assistant-8', onQuote });
     const strong = container.querySelector('strong')!;
     const down = new MouseEvent('pointerdown', { bubbles: true, button: 0 });
     Object.defineProperty(down, 'pointerType', { value: 'touch' });

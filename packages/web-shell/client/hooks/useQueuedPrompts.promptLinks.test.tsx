@@ -14,10 +14,8 @@ import {
 } from './useQueuedPrompts';
 import type { DaemonStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { getTranslator } from '../i18n';
-import {
-  createReplyQuote,
-  expandPromptWithReplyQuotes,
-} from '../utils/reply-quote';
+import { expandPromptWithReplyQuotes } from '../utils/reply-quote';
+import { replyQuote } from '../test/replyQuoteHelper';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -211,6 +209,45 @@ const promptLink = {
   promptLinkEdited: true,
 };
 
+type EnqueueArgs = Parameters<UseQueuedPromptsResult['enqueuePrompt']>;
+
+async function renderIdleWithQueuedPrompt(
+  harness: ReturnType<typeof createHarness>,
+  rawPrompt: string,
+  images?: EnqueueArgs[1],
+  files?: EnqueueArgs[2],
+) {
+  await harness.render({
+    streamingState: 'idle',
+    sessionHasActivePrompt: false,
+    holdQueuedPromptsLocally: true,
+  });
+  await act(async () => {
+    harness.result().enqueuePrompt(rawPrompt, images, files);
+    await Promise.resolve();
+  });
+}
+
+async function editQueued(
+  harness: ReturnType<typeof createHarness>,
+  row: { id: number },
+) {
+  await act(async () => {
+    await harness.result().editQueuedPrompt(row.id);
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  });
+}
+
+async function enqueueAndEdit(
+  harness: ReturnType<typeof createHarness>,
+  rawPrompt: string,
+  images?: EnqueueArgs[1],
+  files?: EnqueueArgs[2],
+) {
+  await renderIdleWithQueuedPrompt(harness, rawPrompt, images, files);
+  await editQueued(harness, harness.result().queuedPrompts[0]!);
+}
+
 describe('useQueuedPrompts prompt-link attribution', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -402,26 +439,10 @@ describe('useQueuedPrompts prompt-link attribution', () => {
 
   it('restores quoted queued prompts as body text plus compact quote chips', async () => {
     const harness = createHarness();
-    const quote = createReplyQuote({
-      messageId: 'assistant-queued',
-      text: 'Queued quoted reply',
-    })!;
+    const quote = replyQuote('assistant-queued', 'Queued quoted reply');
     const rawPrompt = expandPromptWithReplyQuotes([quote], 'Follow up queued');
     try {
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-        holdQueuedPromptsLocally: true,
-      });
-      await act(async () => {
-        harness.result().enqueuePrompt(rawPrompt);
-        await Promise.resolve();
-      });
-      const row = harness.result().queuedPrompts[0];
-      await act(async () => {
-        await harness.result().editQueuedPrompt(row!.id);
-        for (let i = 0; i < 4; i += 1) await Promise.resolve();
-      });
+      await enqueueAndEdit(harness, rawPrompt);
       expect(harness.editor.setText).toHaveBeenCalledWith('Follow up queued');
       expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
       expect(harness.editor.addReplyQuote).not.toHaveBeenCalled();
@@ -432,10 +453,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
 
   it('restores missing queue images on explicit edit even when the draft body already matches', async () => {
     const harness = createHarness();
-    const quote = createReplyQuote({
-      messageId: 'assistant-image-queue',
-      text: 'Quoted image context',
-    })!;
+    const quote = replyQuote('assistant-image-queue', 'Quoted image context');
     const rawPrompt = expandPromptWithReplyQuotes([quote], 'Why?');
     const image = { data: 'cG5n', media_type: 'image/png' };
     const extraImage = { data: 'anBuZw==', media_type: 'image/png' };
@@ -455,20 +473,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     harness.editor.getImages.mockReturnValue([]);
     harness.editor.getFiles.mockReturnValue([]);
     try {
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-        holdQueuedPromptsLocally: true,
-      });
-      await act(async () => {
-        harness.result().enqueuePrompt(rawPrompt, [image], [file]);
-        await Promise.resolve();
-      });
-      const row = harness.result().queuedPrompts[0];
-      await act(async () => {
-        await harness.result().editQueuedPrompt(row!.id);
-        for (let i = 0; i < 4; i += 1) await Promise.resolve();
-      });
+      await enqueueAndEdit(harness, rawPrompt, [image], [file]);
       expect(harness.result().queuedPrompts).toHaveLength(0);
       expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
@@ -480,22 +485,12 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       secondHarness.editor.getImages.mockReturnValue([image]);
       secondHarness.editor.getFiles.mockReturnValue([file]);
       try {
-        await secondHarness.render({
-          streamingState: 'idle',
-          sessionHasActivePrompt: false,
-          holdQueuedPromptsLocally: true,
-        });
-        await act(async () => {
-          secondHarness
-            .result()
-            .enqueuePrompt(rawPrompt, [image, extraImage], [file, extraFile]);
-          await Promise.resolve();
-        });
-        const secondRow = secondHarness.result().queuedPrompts[0];
-        await act(async () => {
-          await secondHarness.result().editQueuedPrompt(secondRow!.id);
-          for (let i = 0; i < 4; i += 1) await Promise.resolve();
-        });
+        await enqueueAndEdit(
+          secondHarness,
+          rawPrompt,
+          [image, extraImage],
+          [file, extraFile],
+        );
         expect(secondHarness.editor.restoreImages).toHaveBeenCalledWith([
           extraImage,
         ]);
@@ -516,15 +511,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     harness.editor.getText.mockReturnValue('Why?');
     harness.editor.getImages.mockReturnValue([]);
     try {
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-        holdQueuedPromptsLocally: true,
-      });
-      await act(async () => {
-        harness.result().enqueuePrompt('Why?', [image]);
-        await Promise.resolve();
-      });
+      await renderIdleWithQueuedPrompt(harness, 'Why?', [image]);
       await act(async () => {
         expect(harness.result().editLastQueuedPrompt()).toBe(true);
         for (let i = 0; i < 4; i += 1) await Promise.resolve();
@@ -539,38 +526,22 @@ describe('useQueuedPrompts prompt-link attribution', () => {
 
   it('keeps a quoted queued prompt when the draft already holds the quote capacity', async () => {
     const harness = createHarness();
-    const draftQuotes = Array.from(
-      { length: 10 },
-      (_, index) =>
-        createReplyQuote({
-          messageId: `assistant-draft-${index}`,
-          text: `Draft quote ${index}`,
-        })!,
+    const draftQuotes = Array.from({ length: 10 }, (_, index) =>
+      replyQuote(`assistant-draft-${index}`, `Draft quote ${index}`),
     );
-    const newQuote = createReplyQuote({
-      messageId: 'assistant-queued-full',
-      text: 'Queued quote beyond capacity',
-    })!;
+    const newQuote = replyQuote(
+      'assistant-queued-full',
+      'Queued quote beyond capacity',
+    );
     const rawPrompt = expandPromptWithReplyQuotes(
       [newQuote],
       'Queued follow up',
     );
     harness.editor.getReplyQuotes.mockReturnValue(draftQuotes);
     try {
-      await harness.render({
-        streamingState: 'idle',
-        sessionHasActivePrompt: false,
-        holdQueuedPromptsLocally: true,
-      });
-      await act(async () => {
-        harness.result().enqueuePrompt(rawPrompt);
-        await Promise.resolve();
-      });
-      const row = harness.result().queuedPrompts[0];
-      await act(async () => {
-        await harness.result().editQueuedPrompt(row!.id);
-        for (let i = 0; i < 4; i += 1) await Promise.resolve();
-      });
+      await renderIdleWithQueuedPrompt(harness, rawPrompt);
+      const row = harness.result().queuedPrompts[0]!;
+      await editQueued(harness, row);
       expect(harness.result().queuedPrompts).toHaveLength(1);
       expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.addReplyQuote).not.toHaveBeenCalled();
@@ -581,10 +552,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       );
 
       harness.editor.getReplyQuotes.mockReturnValue(draftQuotes.slice(0, 9));
-      await act(async () => {
-        await harness.result().editQueuedPrompt(row!.id);
-        for (let i = 0; i < 4; i += 1) await Promise.resolve();
-      });
+      await editQueued(harness, row);
       expect(harness.result().queuedPrompts).toHaveLength(0);
       expect(harness.editor.setText).toHaveBeenCalledWith('Queued follow up');
       expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([

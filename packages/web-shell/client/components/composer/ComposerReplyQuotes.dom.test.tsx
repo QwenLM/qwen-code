@@ -1,55 +1,34 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { createReplyQuote } from '../../utils/reply-quote';
+import { cleanupReact, mountReact } from '../../test/reactHarness';
+import { replyQuote } from '../../test/replyQuoteHelper';
 import { ComposerReplyQuotes } from './ComposerReplyQuotes';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-let container: HTMLDivElement | null = null;
-let root: Root | null = null;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  container?.remove();
-  root = null;
-  container = null;
+  cleanupReact();
+  vi.restoreAllMocks();
 });
-
-function render(disabled: boolean) {
-  const quote = createReplyQuote({
-    messageId: 'assistant-chip-lock',
-    text: 'Locked quote',
-  })!;
-  const onRemove = vi.fn();
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-  act(() => {
-    root!.render(
-      createElement(
-        I18nProvider,
-        { language: 'en' },
-        createElement(ComposerReplyQuotes, {
-          quotes: [quote],
-          disabled,
-          onRemove,
-        }),
-      ),
-    );
-  });
-  return { onRemove };
-}
 
 describe('ComposerReplyQuotes', () => {
   it('disables quote removal while the composer is locked', () => {
-    const { onRemove } = render(true);
-    const remove = container!.querySelectorAll('button')[1]!;
-    expect((remove as HTMLButtonElement).disabled).toBe(true);
-    act(() => (remove as HTMLButtonElement).click());
+    const onRemove = vi.fn();
+    const container = mountReact(
+      <I18nProvider language="en">
+        <ComposerReplyQuotes
+          quotes={[replyQuote('assistant-chip-lock', 'Locked quote')]}
+          disabled
+          onRemove={onRemove}
+        />
+      </I18nProvider>,
+    );
+    const remove = container.querySelectorAll<HTMLButtonElement>('button')[1]!;
+    expect(remove.disabled).toBe(true);
+    act(() => remove.click());
     expect(onRemove).not.toHaveBeenCalled();
   });
 });
