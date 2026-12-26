@@ -15985,7 +15985,6 @@ export function createSessionControlPlane(
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
       const apply = async (track: (call: Promise<unknown>) => void) => {
-        entry.modelBoundary.clearPending(entry);
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
         // owns the change. Publish the authoritative model_switched INSIDE
@@ -16074,6 +16073,7 @@ export function createSessionControlPlane(
         // throws (see `publishModelSwitched`), so no wrapper.
         if (modelSwitch.isModelSwitchGuardRefusal(err)) {
           entry.modelBoundary.settleSwitch(entry, held, true);
+          entry.modelBoundary.drain(entry);
         } else {
           entry.events.publish({
             type: 'model_switch_failed',
