@@ -4,23 +4,37 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
-import { chartSample } from './chart-data';
+import { chartSample, sameSample, type ChartSample } from './chart-data';
+import { ChartPoint } from './ChartPoint';
 import { chartMessages } from './messages';
 
-export function TableChart({ selection }: { selection: TableSelection }) {
+export function TableChart({
+  selection,
+  onAdd,
+  children,
+}: {
+  selection: TableSelection;
+  onAdd?: (point: TableSelection) => boolean | 'unavailable';
+  children?: (chart: ReactNode, sample: ChartSample) => ReactNode;
+}) {
   const { language } = useI18n();
   const m = chartMessages[language];
-  const { rows, columns, measures, best } = useMemo(
-    () => chartSample(selection),
-    [selection],
-  );
+  const sample = useMemo(() => chartSample(selection), [selection]);
+  const { rows, columns, measures, best } = sample;
+  const [point, setPoint] = useState<{ index: number; sample: ChartSample }>();
   const [line, setLine] = useState(false);
   const [measureId, setMeasureId] = useState<number>();
   const [dimensionId, setDimensionId] = useState<number>();
+  const [cursor, setCursor] = useState(0);
+  const select = (index: number) => {
+    setCursor(index);
+    setPoint({ index, sample });
+  };
+  if (point && !sameSample(point.sample, sample)) setPoint(undefined);
   const measure = measures.find((c) => c.index === measureId) ?? best;
   const dimensions = columns.filter((c) => c !== measure);
   const dimension =
@@ -31,6 +45,8 @@ export function TableChart({ selection }: { selection: TableSelection }) {
   const invalid = rows.length - (measure?.count ?? 0);
   const numbers = measure?.numbers ?? [];
   const valid = numbers.filter((n) => n !== null);
+  const first = numbers.findIndex((n) => n !== null);
+  const tabStop = numbers[cursor] != null ? cursor : first;
   const min = Math.min(0, ...valid);
   const max = Math.max(0, ...valid);
   const x = (i: number) => `${((i + 0.5) / rows.length) * 100}%`;
@@ -40,7 +56,7 @@ export function TableChart({ selection }: { selection: TableSelection }) {
   const selectClass =
     'h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm text-foreground';
 
-  return (
+  const chart = (
     <div
       data-web-shell-table-chart=""
       className="grid min-w-0 grid-cols-1 gap-3 tabular-nums"
@@ -103,7 +119,10 @@ export function TableChart({ selection }: { selection: TableSelection }) {
                   className={selectClass}
                   value={dimension?.index ?? ''}
                   disabled={!dimension}
-                  onChange={(e) => setDimensionId(Number(e.target.value))}
+                  onChange={(e) => {
+                    setPoint(undefined);
+                    setDimensionId(Number(e.target.value));
+                  }}
                 >
                   {!dimension && <option value="">{rowLabel}</option>}
                   {dimensions.map((c) => (
@@ -118,7 +137,10 @@ export function TableChart({ selection }: { selection: TableSelection }) {
                 <select
                   className={selectClass}
                   value={measure.index}
-                  onChange={(e) => setMeasureId(Number(e.target.value))}
+                  onChange={(e) => {
+                    setPoint(undefined);
+                    setMeasureId(Number(e.target.value));
+                  }}
                 >
                   {measures.map((c) => (
                     <option key={c.index} value={c.index}>
@@ -153,36 +175,54 @@ export function TableChart({ selection }: { selection: TableSelection }) {
                   if (n === null) return null;
                   const previous = numbers[index - 1];
                   return (
-                    <g
-                      key={index}
-                      data-selection-index={index}
-                      data-source-row={rows[index]}
-                      fill="currentColor"
-                    >
-                      {line ? (
-                        <>
-                          {previous != null && (
-                            <line
-                              x1={x(index - 1)}
-                              x2={x(index)}
-                              y1={y(previous)}
-                              y2={y(n)}
-                              stroke="currentColor"
-                              strokeWidth={2}
-                            />
-                          )}
-                          <circle cx={x(index)} cy={y(n)} r={4} />
-                        </>
-                      ) : (
-                        <rect
-                          x={`${((index + 0.22) / rows.length) * 100}%`}
-                          width={`${56 / rows.length}%`}
-                          y={n < 0 ? zero : y(n)}
-                          height={`${(Math.abs(n) / span) * 90}%`}
-                          rx={2}
+                    <Fragment key={index}>
+                      {line && previous != null && (
+                        <line
+                          x1={x(index - 1)}
+                          x2={x(index)}
+                          y1={y(previous)}
+                          y2={y(n)}
+                          stroke="currentColor"
+                          strokeWidth={2}
+                          pointerEvents="none"
                         />
                       )}
-                    </g>
+                      <g
+                        data-selection-index={index}
+                        data-source-row={rows[index]}
+                        className="cursor-pointer"
+                        fill={
+                          point?.index === index
+                            ? 'var(--foreground)'
+                            : 'currentColor'
+                        }
+                        onClick={() => select(index)}
+                      >
+                        <ellipse
+                          cx={x(index)}
+                          cy={y(n)}
+                          rx={21}
+                          ry={21}
+                          fill="transparent"
+                        />
+                        {(line || n === 0) && (
+                          <circle
+                            cx={x(index)}
+                            cy={y(n)}
+                            r={point?.index === index ? 6 : 4}
+                          />
+                        )}
+                        {!line && (
+                          <rect
+                            x={`${((index + 0.22) / rows.length) * 100}%`}
+                            width={`${56 / rows.length}%`}
+                            y={n < 0 ? zero : y(n)}
+                            height={`${(Math.abs(n) / span) * 90}%`}
+                            rx={2}
+                          />
+                        )}
+                      </g>
+                    </Fragment>
                   );
                 })}
               </svg>
@@ -190,40 +230,85 @@ export function TableChart({ selection }: { selection: TableSelection }) {
                 role="list"
                 className="flex text-center text-xs"
                 aria-label={rowLabel}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey) return;
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      'button:enabled',
+                    ),
+                  );
+                  const i = buttons.findIndex((b) => b === event.target);
+                  if (i < 0) return;
+                  const next =
+                    event.key === 'ArrowRight'
+                      ? i + 1
+                      : event.key === 'ArrowLeft'
+                        ? i - 1
+                        : event.key === 'Home'
+                          ? 0
+                          : event.key === 'End'
+                            ? buttons.length - 1
+                            : undefined;
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  buttons[next]?.focus();
+                }}
               >
                 {rows.map((row, i) => (
-                  <div
-                    role="listitem"
-                    key={i}
-                    className="flex min-w-0 flex-1 flex-col gap-0.5 px-0.5"
-                  >
-                    <strong
-                      className="line-clamp-3 [overflow-wrap:anywhere]"
-                      title={measure.cells[i]}
+                  <div role="listitem" key={i} className="flex min-w-0 flex-1">
+                    <button
+                      type="button"
+                      data-web-shell-chart-point={i}
+                      disabled={numbers[i] === null}
+                      aria-pressed={point?.index === i}
+                      tabIndex={i === tabStop ? 0 : -1}
+                      onFocus={() => setCursor(i)}
+                      onClick={() => select(i)}
+                      className="flex w-full min-w-0 flex-col items-center gap-0.5 rounded px-0.5 py-1 text-xs enabled:cursor-pointer enabled:aria-[pressed=false]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground"
                     >
-                      {numbers[i] === null ? (
-                        <span aria-label={m.invalid}>—</span>
-                      ) : (
-                        measure.cells[i]
-                      )}
-                    </strong>
-                    {dimension && (
-                      <bdi
-                        className="line-clamp-2 [overflow-wrap:anywhere]"
-                        title={dimension.cells[i]}
+                      <span
+                        className="line-clamp-3 font-bold [overflow-wrap:anywhere]"
+                        title={measure.cells[i]}
                       >
-                        {dimension.cells[i] || '—'}
-                      </bdi>
-                    )}
-                    <span className="text-muted-foreground">#{row}</span>
+                        {numbers[i] === null ? (
+                          <span aria-label={m.invalid}>—</span>
+                        ) : (
+                          measure.cells[i]
+                        )}
+                      </span>
+                      {dimension && (
+                        <bdi
+                          className="line-clamp-2 [overflow-wrap:anywhere]"
+                          title={dimension.cells[i]}
+                        >
+                          {dimension.cells[i] || '—'}
+                        </bdi>
+                      )}
+                      <span>#{row}</span>
+                    </button>
                   </div>
                 ))}
               </div>
             </div>
           </div>
-          <span className="text-xs text-muted-foreground"># {rowLabel}</span>
+          {point ? (
+            <ChartPoint
+              key={point.index}
+              selection={selection}
+              sample={sample}
+              index={point.index}
+              dimension={dimension}
+              measure={measure}
+              onAdd={onAdd}
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              # {rowLabel} · {m.select}
+            </span>
+          )}
         </>
       )}
     </div>
   );
+  return children ? children(chart, sample) : chart;
 }

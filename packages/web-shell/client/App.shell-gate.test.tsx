@@ -63,6 +63,36 @@ describe('App daemon shell capability gating', () => {
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     enabled.unmount();
   });
+  it('routes full-width bang submissions to shell commands when the capability is advertised', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('！pwd');
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith('pwd');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      mockSessionActions.sendShellCommand.mockClear();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('！git\nstatus');
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '！git\nstatus',
+        expect.anything(),
+      );
+    } finally {
+      unmount();
+    }
+  });
   it('keeps bang-prefixed text on the ordinary prompt path without the capability', async () => {
     const { unmount } = renderApp();
     await flush();

@@ -229,12 +229,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public Map<String, Object> runContextCompression(String tenantId, String sessionId,
-            Map<String, Object> body) {
-        return call(() -> delegate.runContextCompression(tenantId, sessionId, body));
-    }
-
-    @Override
     public Map<String, Object> readContextCompression(String tenantId, String sessionId,
             String operationId) {
         return call(() -> delegate.readContextCompression(tenantId, sessionId, operationId));
@@ -567,11 +561,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public String writerIdentity() {
         return call(delegate::writerIdentity);
-    }
-
-    @Override
-    public boolean activateForWake(String tenantId, String sessionId) {
-        return call(() -> delegate.activateForWake(tenantId, sessionId));
     }
 
     @Override
