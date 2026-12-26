@@ -13,7 +13,9 @@ const WEB_SHELL_SMOKE_PREFIXES = [
   'packages/acp-bridge/',
   'packages/acp-protocol/',
   'packages/sdk-typescript/',
-  'packages/channels/',
+  'packages/channels/base/',
+  'packages/channels/email/',
+  'packages/channels/github/',
   'packages/serve/',
   'packages/cli/src/ui/utils/export/',
   'integration-tests/fixtures/chat-transcript-contract/',
@@ -52,9 +54,21 @@ const WEB_SHELL_SMOKE_EXACT_FILES = new Set([
   '.github/scripts/ecs-runner/check-font-baseline.sh',
 ]);
 
+function isNonBrowserUnitTest(normalized) {
+  if (normalized.startsWith('packages/web-shell/client/e2e/')) return false;
+  if (normalized === 'integration-tests/chat-transcript-document.test.ts') {
+    return false;
+  }
+  return (
+    /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(normalized) ||
+    /(?:^|\/)(?:__tests__|__snapshots__)\//.test(normalized)
+  );
+}
+
 function matchesWebShellSmoke(file) {
   const normalized = file.replace(/\\/g, '/');
   if (WEB_SHELL_SMOKE_EXACT_FILES.has(normalized)) return true;
+  if (isNonBrowserUnitTest(normalized)) return false;
   if (/^tsconfig(?:\.[^/]+)?\.json$/.test(normalized)) return true;
   return WEB_SHELL_SMOKE_PREFIXES.some((prefix) =>
     normalized.startsWith(prefix),

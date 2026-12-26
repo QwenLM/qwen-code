@@ -30,6 +30,7 @@ import { NodeSDK } from '@opentelemetry/sdk-node';
 import { SemanticResourceAttributes } from '@opentelemetry/semantic-conventions';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
+  AlwaysOffSampler,
   BatchSpanProcessor,
   type ReadableSpan,
   type Span as SdkSpan,
@@ -47,6 +48,11 @@ import type { TelemetryRuntimeConfig } from './runtime-config.js';
 import { SERVICE_NAME } from './constants.js';
 import { setDaemonFallbackPropagator } from './daemon-tracing.js';
 import { configureContextUsageAttributeLengthLimit } from './context-usage.js';
+import {
+  createEnvConfiguredOtelSampler,
+  LocalLlmRecordingSampler,
+  LocalSessionLlmSpanProcessor,
+} from './local-session-llm-exporter.js';
 import {
   FileLogExporter,
   FileMetricExporter,
@@ -156,6 +162,7 @@ class SessionIdSpanProcessor implements SpanProcessor {
 export interface StartedTelemetrySdk {
   sdk: NodeSDK;
   metricReader: PeriodicExportingMetricReader | undefined;
+  localSpanProcessor?: SpanProcessor;
 }
 
 /**
@@ -220,16 +227,36 @@ export async function startTelemetrySdk(
     }
   }
 
-  const otlpEndpoint = config.getTelemetryOtlpEndpoint();
+  const externalTelemetryEnabled = config.getTelemetryEnabled();
+  const localSessionTraceDir =
+    config.getLocalSessionTraceDir?.()?.trim() || undefined;
+  if (!externalTelemetryEnabled && !localSessionTraceDir) {
+    return undefined;
+  }
+
+  const localSpanProcessor = localSessionTraceDir
+    ? new LocalSessionLlmSpanProcessor(localSessionTraceDir)
+    : undefined;
+
+  const otlpEndpoint = externalTelemetryEnabled
+    ? config.getTelemetryOtlpEndpoint()
+    : undefined;
   const otlpProtocol = config.getTelemetryOtlpProtocol();
-  const parsedEndpoint = parseOtlpEndpoint(otlpEndpoint, otlpProtocol);
-  const telemetryOutfile = config.getTelemetryOutfile();
+  const parsedEndpoint = externalTelemetryEnabled
+    ? parseOtlpEndpoint(otlpEndpoint, otlpProtocol)
+    : undefined;
+  const telemetryOutfile = externalTelemetryEnabled
+    ? config.getTelemetryOutfile()
+    : undefined;
   const hasPerSignalEndpoint =
-    !!config.getTelemetryOtlpTracesEndpoint() ||
-    !!config.getTelemetryOtlpLogsEndpoint() ||
-    !!config.getTelemetryOtlpMetricsEndpoint();
+    externalTelemetryEnabled &&
+    (!!config.getTelemetryOtlpTracesEndpoint() ||
+      !!config.getTelemetryOtlpLogsEndpoint() ||
+      !!config.getTelemetryOtlpMetricsEndpoint());
   const useOtlp =
-    (!!parsedEndpoint || hasPerSignalEndpoint) && !telemetryOutfile;
+    externalTelemetryEnabled &&
+    (!!parsedEndpoint || hasPerSignalEndpoint) &&
+    !telemetryOutfile;
 
   let spanExporter: SpanExporter | undefined;
   let logExporter: LogRecordExporter | undefined;
@@ -300,9 +327,17 @@ export async function startTelemetrySdk(
           'Per-signal OTLP endpoints are only supported with HTTP protocol. ' +
           'Set otlpProtocol to "http" or provide a base otlpEndpoint for gRPC. ' +
           'Telemetry SDK startup was skipped because no supported gRPC endpoint was configured.';
-        diag.warn(warning);
-        debugLogger.warn(warning);
-        return undefined;
+        if (!localSpanProcessor) {
+          diag.warn(warning);
+          debugLogger.warn(warning);
+          return undefined;
+        }
+        const externalSkippedWarning =
+          'Per-signal OTLP endpoints are only supported with HTTP protocol. ' +
+          'Set otlpProtocol to "http" or provide a base otlpEndpoint for gRPC. ' +
+          'External OTLP export was skipped because no supported gRPC endpoint was configured; local session capture continues.';
+        diag.warn(externalSkippedWarning);
+        debugLogger.warn(externalSkippedWarning);
       } else {
         // The gRPC chain (@grpc/grpc-js + protobufjs) loads only after the
         // endpoint check above — a misconfigured gRPC setup imports nothing.
@@ -322,6 +357,9 @@ export async function startTelemetrySdk(
     });
   }
   // If no exporter is configured for a signal, it is silently skipped.
+  const hasExternalExporter = Boolean(
+    spanExporter || logExporter || metricReader,
+  );
 
   // Build OTLP exporter URL prefixes once. Both HttpInstrumentation (which
   // patches Node's built-in `http`/`https` — used by the OTLP HTTP exporter)
@@ -423,6 +461,24 @@ export async function startTelemetrySdk(
     Infinity;
   configureContextUsageAttributeLengthLimit(spanAttributeValueLengthLimit);
 
+  const spanProcessors: SpanProcessor[] = [];
+  if (spanExporter || localSpanProcessor) {
+    spanProcessors.push(new SessionIdSpanProcessor());
+  }
+  if (spanExporter) {
+    spanProcessors.push(new BatchSpanProcessor(spanExporter));
+  }
+  if (localSpanProcessor) {
+    spanProcessors.push(localSpanProcessor);
+  }
+  const sampler = localSpanProcessor
+    ? new LocalLlmRecordingSampler(
+        hasExternalExporter
+          ? createEnvConfiguredOtelSampler()
+          : new AlwaysOffSampler(),
+      )
+    : undefined;
+
   const sdk = new NodeSDK({
     resource,
     // Disable async host/process/env resource detectors: they leave attributes
@@ -430,12 +486,11 @@ export async function startTelemetrySdk(
     // before the detectors settle (e.g. during HttpInstrumentation span creation).
     autoDetectResources: false,
     ...(textMapPropagator && { textMapPropagator }),
+    ...(sampler && { sampler }),
     spanLimits: {
       attributeValueLengthLimit: spanAttributeValueLengthLimit,
     },
-    spanProcessors: spanExporter
-      ? [new SessionIdSpanProcessor(), new BatchSpanProcessor(spanExporter)]
-      : [],
+    spanProcessors,
     logRecordProcessors: logExporter
       ? [new BatchLogRecordProcessor({ exporter: logExporter })]
       : logToSpanProcessor
@@ -445,93 +500,98 @@ export async function startTelemetrySdk(
     // fallback. An explicit empty array keeps metrics disabled when qwen-code
     // has no configured reader, before the start() env scrub can take effect.
     metricReaders: metricReader ? [metricReader] : [],
-    instrumentations: [
-      new HttpInstrumentation({
-        // In-memory pull-mode local dispatch already runs through
-        // `daemonTelemetryMiddleware` (`qwen-code.daemon.request`); skip the
-        // synthetic node:http pair so it does not emit duplicate detached spans.
-        ignoreIncomingRequestHook: (req) =>
-          req.headers['x-qwen-local-dispatch'] === '1',
-        // OTLP HTTP exporter uses node:http (patched here, not by undici).
-        // Without this, every OTLP upload batch creates a parasitic client
-        // span that itself gets exported → feedback loop.
-        ignoreOutgoingRequestHook: (req) => {
-          const reqHeaders = req.headers;
-          if (
-            reqHeaders &&
-            !Array.isArray(reqHeaders) &&
-            (reqHeaders as Record<string, unknown>)['x-qwen-local-dispatch'] ===
-              '1'
-          ) {
-            return true;
-          }
-          if (otlpUrlPrefixes.length === 0) return false;
-          // Protocol must be known to compare reliably. The previous
-          // `|| 'http'` fallback silently mis-bucketed HTTPS requests as
-          // HTTP when `req.protocol` was unset, so HTTPS OTLP endpoints
-          // wouldn't match their prefix → guard bypassed → feedback loop.
-          // Now: when proto can't be determined, fail open (return false →
-          // request gets instrumented). Worst case is a parasitic client
-          // span for an OTLP request — observable and recoverable, vs. the
-          // unbounded feedback loop the previous default produced.
-          const proto = req.protocol
-            ? String(req.protocol).replace(/:$/, '')
-            : undefined;
-          if (!proto) return false;
-          // `req.host` may already include `:port` (e.g. `"collector:4318"`).
-          // Naively concatenating `:${req.port}` below would yield
-          // `"http://collector:4318:4318"`, which `new URL()` rejects → catch
-          // returns false → silent guard bypass. Currently unreachable because
-          // `@opentelemetry/otlp-exporter-base` always sets `hostname`, but
-          // the fallback exists and must be correct. Strip the port — IPv6
-          // literals like `"[::1]:443"` keep their bracketed host.
-          let host = req.hostname || '';
-          if (!host && req.host) {
-            const h = String(req.host);
-            const bracketEnd = h.indexOf(']');
-            const portIdx =
-              bracketEnd !== -1 ? h.indexOf(':', bracketEnd) : h.indexOf(':');
-            host = portIdx !== -1 ? h.slice(0, portIdx) : h;
-          }
-          const portPart =
-            req.port !== undefined && req.port !== null && String(req.port)
-              ? `:${req.port}`
-              : '';
-          // Route through `URL` so the reconstructed origin gets the same
-          // default-port stripping (`:80` for http, `:443` for https) that
-          // `normalizeOtlpPrefix` applies via `URL.origin`. Without this,
-          // prefix `http://collector` (no explicit port) wouldn't match a
-          // request to `http://collector:80/v1/traces` because `prefix.origin`
-          // strips `:80` while the manually built string keeps it.
-          let origin: string;
-          try {
-            origin = new URL(`${proto}://${host}${portPart}`).origin;
-          } catch {
-            return false;
-          }
-          const path =
-            typeof req.path === 'string' ? stripPathSuffix(req.path) : '';
-          return matchesOtlpPrefix(origin, path);
-        },
-      }),
-      // Modern fetch (`globalThis.fetch` / undici) is the HTTP layer used by
-      // `openai`, `@google/genai`, and `@anthropic-ai/sdk`. Without this
-      // instrumentation, outbound LLM requests carry no `traceparent` header
-      // and the trace tree terminates at the qwen-code process boundary.
-      new UndiciInstrumentation({
-        ignoreRequestHook: (request) => {
-          const path =
-            typeof request.path === 'string'
-              ? stripPathSuffix(request.path)
-              : '';
-          if (path === '/internal/managed-harness-work/v1/poll') {
-            return true;
-          }
-          if (otlpUrlPrefixes.length === 0) return false;
-          return matchesOtlpPrefix(request.origin, path);
-        },
-      }),
-    ],
+    instrumentations: hasExternalExporter
+      ? [
+          new HttpInstrumentation({
+            // In-memory pull-mode local dispatch already runs through
+            // `daemonTelemetryMiddleware` (`qwen-code.daemon.request`); skip the
+            // synthetic node:http pair so it does not emit duplicate detached spans.
+            ignoreIncomingRequestHook: (req) =>
+              req.headers['x-qwen-local-dispatch'] === '1',
+            // OTLP HTTP exporter uses node:http (patched here, not by undici).
+            // Without this, every OTLP upload batch creates a parasitic client
+            // span that itself gets exported → feedback loop.
+            ignoreOutgoingRequestHook: (req) => {
+              const reqHeaders = req.headers;
+              if (
+                reqHeaders &&
+                !Array.isArray(reqHeaders) &&
+                (reqHeaders as Record<string, unknown>)[
+                  'x-qwen-local-dispatch'
+                ] === '1'
+              ) {
+                return true;
+              }
+              if (otlpUrlPrefixes.length === 0) return false;
+              // Protocol must be known to compare reliably. The previous
+              // `|| 'http'` fallback silently mis-bucketed HTTPS requests as
+              // HTTP when `req.protocol` was unset, so HTTPS OTLP endpoints
+              // wouldn't match their prefix → guard bypassed → feedback loop.
+              // Now: when proto can't be determined, fail open (return false →
+              // request gets instrumented). Worst case is a parasitic client
+              // span for an OTLP request — observable and recoverable, vs. the
+              // unbounded feedback loop the previous default produced.
+              const proto = req.protocol
+                ? String(req.protocol).replace(/:$/, '')
+                : undefined;
+              if (!proto) return false;
+              // `req.host` may already include `:port` (e.g. `"collector:4318"`).
+              // Naively concatenating `:${req.port}` below would yield
+              // `"http://collector:4318:4318"`, which `new URL()` rejects → catch
+              // returns false → silent guard bypass. Currently unreachable because
+              // `@opentelemetry/otlp-exporter-base` always sets `hostname`, but
+              // the fallback exists and must be correct. Strip the port — IPv6
+              // literals like `"[::1]:443"` keep their bracketed host.
+              let host = req.hostname || '';
+              if (!host && req.host) {
+                const h = String(req.host);
+                const bracketEnd = h.indexOf(']');
+                const portIdx =
+                  bracketEnd !== -1
+                    ? h.indexOf(':', bracketEnd)
+                    : h.indexOf(':');
+                host = portIdx !== -1 ? h.slice(0, portIdx) : h;
+              }
+              const portPart =
+                req.port !== undefined && req.port !== null && String(req.port)
+                  ? `:${req.port}`
+                  : '';
+              // Route through `URL` so the reconstructed origin gets the same
+              // default-port stripping (`:80` for http, `:443` for https) that
+              // `normalizeOtlpPrefix` applies via `URL.origin`. Without this,
+              // prefix `http://collector` (no explicit port) wouldn't match a
+              // request to `http://collector:80/v1/traces` because `prefix.origin`
+              // strips `:80` while the manually built string keeps it.
+              let origin: string;
+              try {
+                origin = new URL(`${proto}://${host}${portPart}`).origin;
+              } catch {
+                return false;
+              }
+              const path =
+                typeof req.path === 'string' ? stripPathSuffix(req.path) : '';
+              return matchesOtlpPrefix(origin, path);
+            },
+          }),
+          // Modern fetch (`globalThis.fetch` / undici) is the HTTP layer used by
+          // `openai`, `@google/genai`, and `@anthropic-ai/sdk`. Without this
+          // instrumentation, outbound LLM requests carry no `traceparent` header
+          // and the trace tree terminates at the qwen-code process boundary.
+          new UndiciInstrumentation({
+            ignoreRequestHook: (request) => {
+              const path =
+                typeof request.path === 'string'
+                  ? stripPathSuffix(request.path)
+                  : '';
+              if (path === '/internal/managed-harness-work/v1/poll') {
+                return true;
+              }
+              if (otlpUrlPrefixes.length === 0) return false;
+              return matchesOtlpPrefix(request.origin, path);
+            },
+          }),
+        ]
+      : [],
   });
 
   // Construct the daemon fallback W3C propagator here rather than in
@@ -544,5 +604,5 @@ export async function startTelemetrySdk(
   // telemetry-off state.
   setDaemonFallbackPropagator(new W3CTraceContextPropagator());
 
-  return { sdk, metricReader };
+  return { sdk, metricReader, localSpanProcessor };
 }

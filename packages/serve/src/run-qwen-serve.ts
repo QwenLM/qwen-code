@@ -35,6 +35,7 @@ import {
   resolveSessionRuntimeBaseDir,
 } from './session-runtime-base-dir.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
+import { MANAGED_LOCAL_TELEMETRY_DIR_ENV } from './managed-local-telemetry.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
 import * as path from 'node:path';
@@ -75,10 +76,13 @@ import {
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import {
   assertServeHostnameNotPortSyntax,
+  createRestartWorkspaceValidator,
+  isReservedConversationWorkspacePath,
   normalizeServeListenHostname,
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
+  WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
@@ -447,6 +451,7 @@ import {
   daemonDiscoveryUrl,
   discoveryWorkspaceCwds,
   resolveDaemonDiscoveryDir,
+  startupWorkspaceCwds,
 } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 
@@ -796,13 +801,23 @@ function hasChromeExtensionOrigin(origins: readonly string[] | undefined) {
   );
 }
 
-function createDaemonTelemetryRuntimeConfig(
+export function resolveDaemonLocalSessionTraceDir(
+  profile: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  return profile === 'hosted-harness'
+    ? env[MANAGED_LOCAL_TELEMETRY_DIR_ENV]?.trim() || undefined
+    : undefined;
+}
+
+export function createDaemonTelemetryRuntimeConfig(
   telemetry: TelemetrySettings,
   cliVersion: string,
   daemonSessionId: string,
   defaults: {
     otlpEndpoint: string;
     telemetryTarget: NonNullable<TelemetrySettings['target']>;
+    localSessionTraceDir?: string;
   },
 ): TelemetryRuntimeConfig {
   return {
@@ -829,6 +844,7 @@ function createDaemonTelemetryRuntimeConfig(
     getSessionId: () => daemonSessionId,
     isInteractive: () => false,
     getOutboundCorrelationPropagateTraceContext: () => false,
+    getLocalSessionTraceDir: () => defaults.localSessionTraceDir,
   };
 }
 
@@ -1733,6 +1749,10 @@ export interface RunHandle {
   runtimeReady: Promise<void>;
   /** Current primary runtime for callers that must inherit its trust lifetime. */
   getPrimaryWorkspaceRuntime(): WorkspaceRuntime | undefined;
+  /** Live startup workspaces currently registered (primary first). */
+  getStartupWorkspaces?(): readonly string[];
+  /** Reserved Conversations root resolved for this daemon. */
+  getConversationsRootPath?(): string;
   /**
    * The Local Control service, once the runtime app exists.
    *
@@ -2313,6 +2333,7 @@ function createBootstrapCapabilities(input: {
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
+    sessionCloseRequireIdle: true,
     protocolVersions: getServeProtocolVersions(),
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }
@@ -2677,6 +2698,9 @@ export function createBootstrapServeApp(input: {
     // this route never waits for it, so this is the only response that can
     // carry them during the cold window.
     pushChannelRestoreIssues(issues, getChannelRestoreFailures());
+    if (remoteOAuth) {
+      issues.push(...remoteOAuth.alertMonitor.toDaemonIssues());
+    }
     if (daemonLogStatus.health === 'degraded') {
       issues.push({
         code: 'daemon_log_degraded',
@@ -3108,7 +3132,7 @@ export function validateAndCanonicalizeWorkspaceInput(
   try {
     const stats = fs.statSync(workspace);
     if (!stats.isDirectory()) {
-      throw new Error(
+      throw new WorkspaceDirectoryUnavailableError(
         `Invalid --workspace "${workspace}": exists but is not a directory.`,
       );
     }
@@ -3116,7 +3140,7 @@ export function validateAndCanonicalizeWorkspaceInput(
     if (err && typeof err === 'object' && 'code' in err) {
       const code = (err as { code?: unknown }).code;
       if (code === 'ENOENT') {
-        throw new Error(
+        throw new WorkspaceDirectoryUnavailableError(
           `Invalid --workspace "${workspace}": directory does not exist.`,
         );
       }
@@ -3665,22 +3689,11 @@ async function runQwenServeImpl(
   // Resolve the bound workspace list. The first explicit workspace remains the
   // primary workspace for legacy APIs; later workspaces are isolated secondary
   // runtimes.
-  const isReservedConversationWorkspace = (candidate: string): boolean => {
-    const resolvedCandidate = path.resolve(candidate);
-    const resolvedRoot = path.resolve(liveConversationWorkspace.rootPath);
-    let canonicalRoot = resolvedRoot;
-    try {
-      canonicalRoot = fs.realpathSync.native(resolvedRoot);
-    } catch {
-      // The reserved root is intentionally not materialized during startup.
-    }
-    return (
-      resolvedCandidate === resolvedRoot ||
-      isWithinRoot(resolvedCandidate, resolvedRoot) ||
-      resolvedCandidate === canonicalRoot ||
-      isWithinRoot(resolvedCandidate, canonicalRoot)
+  const isReservedConversationWorkspace = (candidate: string): boolean =>
+    isReservedConversationWorkspacePath(
+      candidate,
+      liveConversationWorkspace.rootPath,
     );
-  };
   const reservedRawWorkspace = rawWorkspaces.find((workspace) =>
     isReservedConversationWorkspace(workspace),
   );
@@ -4646,6 +4659,13 @@ async function runQwenServeImpl(
   // restarted timer re-adopts it and no second process can overlap.
   let stopPrWatchOnShutdown: (() => Promise<void>) | undefined;
   let diskRegistry: WorkspaceRegistry | undefined;
+  const getCurrentStartupWorkspaces = (): string[] => {
+    const registry =
+      (runtimeApp?.locals?.['workspaceRegistry'] as
+        | WorkspaceRegistry
+        | undefined) ?? diskRegistry;
+    return registry ? startupWorkspaceCwds(registry) : [];
+  };
   const diskSpace = createManagedDiskSpaceSource(
     deps.getDiskSpaceSnapshot,
     boundWorkspace,
@@ -5451,10 +5471,11 @@ async function runQwenServeImpl(
       envFileReadFailures: [...runtimeEnvSnapshot.envFileReadFailures],
     };
     const daemonWorkspaceHash = core.hashDaemonWorkspace(boundWorkspace);
+    const telemetryEnv = process.env;
     let daemonTelemetrySettings: TelemetrySettings;
     try {
       daemonTelemetrySettings = await core.resolveTelemetrySettings({
-        env: process.env,
+        env: telemetryEnv,
         settings: runtimeBootSettings?.merged.telemetry,
       });
     } catch (err) {
@@ -5468,6 +5489,10 @@ async function runQwenServeImpl(
     // Must settle before initializeDaemonMetrics(): metrics.getMeter() caches
     // a noop meter permanently if called before the SDK registers the global
     // MeterProvider. This runs in the deferred runtime load, off the fast path.
+    const localSessionTraceDir = resolveDaemonLocalSessionTraceDir(
+      opts.profile,
+      telemetryEnv,
+    );
     await core.initializeTelemetry(
       createDaemonTelemetryRuntimeConfig(
         daemonTelemetrySettings,
@@ -5476,6 +5501,7 @@ async function runQwenServeImpl(
         {
           otlpEndpoint: core.DEFAULT_OTLP_ENDPOINT,
           telemetryTarget: core.DEFAULT_TELEMETRY_TARGET,
+          localSessionTraceDir,
         },
       ),
     );
@@ -6838,8 +6864,8 @@ async function runQwenServeImpl(
         ),
       queryWorkspaceStatus: (method, idle, params) =>
         bridge.queryWorkspaceStatus(method, idle, params),
-      invokeWorkspaceCommand: (method, params, invokeOpts) =>
-        bridge.invokeWorkspaceCommand(method, params, invokeOpts),
+      invokeWorkspaceCommand: (method, ...args) =>
+        bridge.invokeWorkspaceCommand(method, ...args),
       refreshExtensionsForAllSessions: (sessionIds) =>
         sessionIds === undefined
           ? bridge.refreshExtensionsForAllSessions()
@@ -7522,8 +7548,8 @@ async function runQwenServeImpl(
           ),
         queryWorkspaceStatus: (method, idle, params) =>
           secondaryBridge.queryWorkspaceStatus(method, idle, params),
-        invokeWorkspaceCommand: (method, params, invokeOpts) =>
-          secondaryBridge.invokeWorkspaceCommand(method, params, invokeOpts),
+        invokeWorkspaceCommand: (method, ...args) =>
+          secondaryBridge.invokeWorkspaceCommand(method, ...args),
         refreshExtensionsForAllSessions: (sessionIds) =>
           sessionIds === undefined
             ? secondaryBridge.refreshExtensionsForAllSessions()
@@ -7824,6 +7850,12 @@ async function runQwenServeImpl(
               processStartedAt:
                 inheritedProcessStartedAt ?? startup.processStartedAt,
               getPort: () => actualPort,
+              getStartupWorkspaces: getCurrentStartupWorkspaces,
+              validateWorkspace: createRestartWorkspaceValidator(
+                validateAndCanonicalizeWorkspaceInput,
+                liveConversationWorkspace.rootPath,
+              ),
+              logWarning: writeStderrLine,
               close: () =>
                 closeDaemonForUpdateRestart({
                   lifecycle: serveAppLifecycle,
@@ -8347,8 +8379,8 @@ async function runQwenServeImpl(
             ),
           queryWorkspaceStatus: (method, idle, params) =>
             wsBridge.queryWorkspaceStatus(method, idle, params),
-          invokeWorkspaceCommand: (method, params, invokeOpts) =>
-            wsBridge.invokeWorkspaceCommand(method, params, invokeOpts),
+          invokeWorkspaceCommand: (method, ...args) =>
+            wsBridge.invokeWorkspaceCommand(method, ...args),
           refreshExtensionsForAllSessions: (sessionIds) =>
             sessionIds === undefined
               ? wsBridge.refreshExtensionsForAllSessions()
@@ -11220,6 +11252,8 @@ async function runQwenServeImpl(
           const entry = registry?.primaryEntry;
           return entry?.state === 'active' ? entry.current?.runtime : undefined;
         },
+        getStartupWorkspaces: getCurrentStartupWorkspaces,
+        getConversationsRootPath: () => liveConversationWorkspace.rootPath,
         getLocalControl: () =>
           (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
             'localControlService'

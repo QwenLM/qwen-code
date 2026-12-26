@@ -5106,6 +5106,9 @@ ${v.url}`
   'sources.attachmentsLoadFailed': (v) =>
     `アップロードされたファイルの読み込みに失敗しました: ${v?.error ?? '不明なエラー'}`,
   'sources.openOriginal': 'オリジナルを開く',
+  'sources.openSession': 'セッションを開く',
+  'sources.displayOnly': '表示のみ',
+  'sources.details': 'ソースの詳細',
   'sources.unavailable':
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',
@@ -5186,6 +5189,7 @@ ${v.url}`
   'tasks.failed': '失敗',
   'tasks.cancelled': '停止済み',
   'tasks.paused': '一時停止中',
+  'tasks.starting': '起動中',
   'tasks.kind.shell': 'シェル',
   'tasks.kind.monitor': 'モニター',
   'tasks.kind.mcpEvents': 'MCP イベント',

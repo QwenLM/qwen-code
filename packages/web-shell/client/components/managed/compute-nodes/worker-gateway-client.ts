@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export function isPairingLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+      hostname,
+    )
+  );
+}
+
 export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
 export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
 export type WorkspaceIsolationClass = 'session' | 'workspace';
@@ -68,6 +79,7 @@ export interface DeviceCodeDenyResponse {
 }
 
 export interface EnrollmentTokenResponse {
+  readonly gatewayOrigin?: string;
   readonly pairingId: string;
   readonly enrollmentToken: string;
   readonly displayName: string;
@@ -182,6 +194,10 @@ export interface WorkerGatewayClient {
     includeRevoked?: boolean;
     signal?: AbortSignal;
   }): Promise<ListNodesResult>;
+  getPairingNode(
+    pairingId: string,
+    signal: AbortSignal,
+  ): Promise<WorkerGatewayNode | null>;
   getNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   renameNode(
     nodeId: string,
@@ -475,15 +491,38 @@ export function formatCountdownMmSs(expiresAt: number, now: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+const WINDOWS_ROOT_PATTERN = /^(?:[a-z]:[\\/]|\\\\)/i;
+
+export function hasWindowsEnrollShellSpecials(
+  root: string,
+  server?: string,
+): boolean {
+  if (!WINDOWS_ROOT_PATTERN.test(root)) return false;
+  const special = /["$%`]/;
+  return special.test(root) || (server !== undefined && special.test(server));
+}
+
 export function buildWorkerEnrollCommand(
   enrollmentToken: string,
-  gatewayOrigin?: string,
+  gatewayOrigin: string,
+  root: string,
 ): string {
-  const cleanOrigin = normalizeBaseUrl(gatewayOrigin);
-  if (cleanOrigin) {
-    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --root <path> --start`;
+  const quote = (arg: string) =>
+    /^[a-zA-Z0-9_./:@-]+$/.test(arg)
+      ? arg
+      : `'${arg.replaceAll("'", `'"'"'`)}'`;
+  if (WINDOWS_ROOT_PATTERN.test(root)) {
+    if (hasWindowsEnrollShellSpecials(root, gatewayOrigin)) {
+      throw new Error(
+        'Windows enrollment arguments cannot contain quotes, $, % or backtick characters',
+      );
+    }
+    const quoteWindows = (arg: string) =>
+      `"${arg.replace(/\\+$/, (m) => m.repeat(2)).replaceAll('"', '\\"')}"`;
+    const serverArg = quoteWindows(normalizeBaseUrl(gatewayOrigin));
+    return `qwen worker connect --server ${serverArg} --token ${quote(enrollmentToken)} --root ${quoteWindows(root)} --start`;
   }
-  return `qwen worker connect --token ${enrollmentToken} --root <path> --start`;
+  return `qwen worker connect --server ${quote(normalizeBaseUrl(gatewayOrigin))} --token ${quote(enrollmentToken)} --root ${quote(root)} --start`;
 }
 
 export function createWorkerGatewayClient(
@@ -605,7 +644,47 @@ export function createWorkerGatewayClient(
     },
 
     async createEnrollmentToken(displayName, signal) {
-      return requestJson<EnrollmentTokenResponse>(
+      let gatewayOrigin: string | undefined;
+      if (options.request && !baseUrl) {
+        let status: {
+          workerGateway?: { enabled: boolean; publicUrl: string };
+        } | null = null;
+        try {
+          status = await requestJson<{
+            workerGateway?: { enabled: boolean; publicUrl: string };
+          }>('/managed/local/ops/status', { method: 'GET', signal });
+        } catch (error) {
+          if (
+            !(error instanceof WorkerGatewayClientError) ||
+            ![404, 405, 501].includes(error.status)
+          ) {
+            throw error;
+          }
+        }
+        const gateway = status?.workerGateway;
+        if (gateway?.enabled) {
+          const url = URL.canParse(gateway.publicUrl)
+            ? new URL(gateway.publicUrl)
+            : null;
+          if (
+            !url ||
+            (url.protocol !== 'https:' &&
+              !(
+                url.protocol === 'http:' && isPairingLoopbackHost(url.hostname)
+              )) ||
+            !/^[\w.:[\]-]+$/.test(url.host) ||
+            url.username ||
+            url.password ||
+            url.search ||
+            url.hash ||
+            url.pathname !== '/'
+          ) {
+            throw new Error('Worker gateway address unavailable');
+          }
+          gatewayOrigin = url.origin;
+        }
+      }
+      const issued = await requestJson<EnrollmentTokenResponse>(
         `${API_BASE_PATH}/enrollment-tokens`,
         {
           method: 'POST',
@@ -613,6 +692,7 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      return { ...issued, gatewayOrigin };
     },
 
     async listNodes(listOptions = {}) {
@@ -642,6 +722,16 @@ export function createWorkerGatewayClient(
           .filter((item) => typeof item['nodeId'] === 'string')
           .map(normalizeWorkerNode),
       };
+    },
+
+    async getPairingNode(pairingId, signal) {
+      const payload = await requestJson<unknown>(
+        `${API_BASE_PATH}/pairings/${encodeURIComponent(pairingId)}/node`,
+        { method: 'GET', signal },
+      );
+      return isRecord(payload) && payload['node'] === null
+        ? null
+        : unwrapNodePayload(payload);
     },
 
     async getNode(nodeId, signal) {

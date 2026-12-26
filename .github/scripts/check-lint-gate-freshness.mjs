@@ -120,6 +120,54 @@ export const GATE_FILES = [
   '.github/scripts/check-lint-gate-freshness.mjs',
 ];
 
+// GitHub Actions loads workflow files from the PR head SHA before the runner
+// starts, so trial-merging the base tip into the working tree never updates
+// the active workflow definition. All other gate files are read from disk
+// after `Merge latest base branch into checkout` runs.
+export const WORKFLOW_GATE_FILES = new Set(['.github/workflows/ci.yml']);
+
+const SHA_RE = /^[0-9a-f]{40}$/;
+
+async function execGit(...args) {
+  const { stdout } = await execFileAsync('git', args, {
+    maxBuffer: 1024 * 1024,
+    timeout: 15_000,
+  });
+  return stdout;
+}
+
+/**
+ * Return the base-tip SHA trial-merged into the local checkout by
+ * `.github/scripts/ci/merge-base-tip.sh`, or null when HEAD is not a
+ * synthetic trial-merge commit on top of `headSha`.
+ */
+export async function detectTrialMergeBaseTip(headSha, runGit = execGit) {
+  if (typeof headSha !== 'string' || !SHA_RE.test(headSha)) return null;
+  try {
+    const out = (
+      await runGit('log', '-1', '--format=%H%n%P%n%s', 'HEAD')
+    ).replace(/\r?\n$/, '');
+    const [head = '', parentsLine = '', subject = ''] = out.split('\n');
+    const parents = parentsLine.trim().split(/\s+/).filter(Boolean);
+    if (
+      !SHA_RE.test(head) ||
+      head === headSha ||
+      parents.length !== 2 ||
+      parents[0] !== headSha ||
+      !SHA_RE.test(parents[1])
+    ) {
+      return null;
+    }
+    const baseTipSha = parents[1];
+    if (subject !== `CI trial merge ${baseTipSha} into ${headSha}`) {
+      return null;
+    }
+    return baseTipSha;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * curl honours HTTPS_PROXY/NO_PROXY on the ECS runners' squid egress;
  * node's global fetch does not (undici needs a ProxyAgent that builtins
@@ -635,7 +683,13 @@ export async function findStaleGateFiles({
   baseRef,
   headSha,
   gateFiles = GATE_FILES,
+  trialMergeBaseTipSha = null,
 }) {
+  const activeTrialMergeTip =
+    typeof trialMergeBaseTipSha === 'string' &&
+    SHA_RE.test(trialMergeBaseTipSha)
+      ? trialMergeBaseTipSha
+      : null;
   const latest = await Promise.all(
     gateFiles.map(async (file) => {
       const commits = await fetchJson(
@@ -661,8 +715,25 @@ export async function findStaleGateFiles({
   // than on them, because the verdict shape is what the report renders and the
   // tests assert. Passing it along means no narrowing pays a second compare.
   const mergeBases = new Map();
+  // Working-tree gate files checked against the trial-merged base tip rather
+  // than headSha; kept beside the verdicts for the same reason.
+  const checkedAgainstTrialMerge = new Set();
   const verdicts = await Promise.all(
     candidates.map(async (candidate) => {
+      if (activeTrialMergeTip && !WORKFLOW_GATE_FILES.has(candidate.file)) {
+        checkedAgainstTrialMerge.add(candidate.file);
+        if (candidate.sha === activeTrialMergeTip) {
+          return { ...candidate, contained: true };
+        }
+        const comparison = await fetchJson(
+          `/repos/${repo}/compare/${candidate.sha}...${activeTrialMergeTip}`,
+        );
+        return {
+          ...candidate,
+          contained:
+            comparison.status === 'ahead' || comparison.status === 'identical',
+        };
+      }
       const comparison = await fetchJson(
         `/repos/${repo}/compare/${candidate.sha}...${headSha}`,
       );
@@ -677,6 +748,10 @@ export async function findStaleGateFiles({
   const stale = verdicts.filter((verdict) => !verdict.contained);
   const narrowed = await Promise.all(
     stale.map(async (verdict) => {
+      // When a working-tree gate file moved on the base after classify_pr
+      // pinned the trial-merge base tip, headSha no longer describes the file
+      // on disk; fail closed so a re-run picks up the newer base tip.
+      if (checkedAgainstTrialMerge.has(verdict.file)) return verdict;
       const narrow = NARROWINGS[verdict.file] ?? sameRegularBlob;
       const args = {
         fetchJson,
@@ -740,19 +815,24 @@ async function main() {
   try {
     const fetchJson = (path) => curlJson(path, GITHUB_TOKEN);
     const fetchText = (path) => curlText(path, GITHUB_TOKEN);
+    const trialMergeBaseTipSha = await detectTrialMergeBaseTip(HEAD_SHA);
     const stale = await findStaleGateFiles({
       fetchJson,
       fetchText,
       repo: GITHUB_REPOSITORY,
       baseRef: BASE_REF,
       headSha: HEAD_SHA,
+      trialMergeBaseTipSha,
     });
     if (stale.length === 0) {
       // Not "contains every change": the ignores narrowing can pass a branch
       // that lacks a base-side addition, because that addition cannot
       // invalidate it.
+      const trialNote = trialMergeBaseTipSha
+        ? ` (trial-merged base ${trialMergeBaseTipSha.slice(0, 12)})`
+        : '';
       console.log(
-        `Lint gate freshness OK: no '${BASE_REF}' change to the ` +
+        `Lint gate freshness OK${trialNote}: no '${BASE_REF}' change to the ` +
           `${GATE_FILES.length} gate files invalidates this branch.`,
       );
       return;
