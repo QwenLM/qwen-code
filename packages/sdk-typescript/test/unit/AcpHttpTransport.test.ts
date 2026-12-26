@@ -901,7 +901,7 @@ describe('AcpHttpTransport — subscribeEvents (session-scoped /acp stream)', ()
     expect(calls.some((c) => c.url.includes('/session/'))).toBe(false);
   });
 
-  it('yields a session/update notification as a DaemonEvent stamped with the bus id from the `id:` line', async () => {
+  it.each(['\n', '\r'])('keeps the bus id with %j', async (eol) => {
     const { fetch } = sessionStreamFetch([
       frame(42, {
         jsonrpc: '2.0',
@@ -910,7 +910,7 @@ describe('AcpHttpTransport — subscribeEvents (session-scoped /acp stream)', ()
           sessionId: 'sess-1',
           update: { sessionUpdate: 'agent_message_chunk', text: 'hi' },
         },
-      }),
+      }).replaceAll('\n', eol),
     ]);
     const t = new AcpHttpTransport('http://d', undefined, fetch);
     const events = await collect(t, 'sess-1');
