@@ -144,7 +144,7 @@ export function assertGitHubCloneSourceIsRepositoryRoot(source: string): void {
   }
 
   if (
-    parsedUrl.protocol !== 'https:' ||
+    (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
     parsedUrl.hostname !== 'github.com' ||
     !/^\/[^/]+\/[^/]+\/(tree|blob|commit|pull|pulls)(\/|$)/.test(
       parsedUrl.pathname,
@@ -155,7 +155,8 @@ export function assertGitHubCloneSourceIsRepositoryRoot(source: string): void {
 
   throw new GitHubWebUrlError(
     `GitHub folder and web URLs are not supported for direct clone. ` +
-      `Use owner/repo:plugin-name to install a plugin from the repository, ` +
+      `Use the repository-root URL (https://github.com/owner/repo or owner/repo), ` +
+      `use owner/repo:plugin-name for repositories with .claude-plugin/marketplace.json, ` +
       `or clone the repository locally and install from its local path.`,
   );
 }

@@ -174,7 +174,27 @@ describe('parseInstallSource', () => {
           'https://github.com/owner/repo/tree/main/plugins/my-plugin',
         ),
       ).rejects.toThrow(
-        'Use owner/repo:plugin-name to install a plugin from the repository, or clone the repository locally and install from its local path.',
+        'Use the repository-root URL (https://github.com/owner/repo or owner/repo), use owner/repo:plugin-name for repositories with .claude-plugin/marketplace.json, or clone the repository locally and install from its local path.',
+      );
+    });
+
+    it('rejects http://github.com web folder URLs with GitHubWebUrlError', async () => {
+      await expect(
+        parseInstallSource('http://github.com/owner/repo/tree/main/path'),
+      ).rejects.toBeInstanceOf(GitHubWebUrlError);
+    });
+
+    it('still parses non-GitHub hosts with /tree/ paths as git sources', async () => {
+      statMissing();
+      await expect(
+        parseInstallSource(
+          'https://gitlab.example.com/owner/repo/tree/main/plugins/x',
+        ),
+      ).resolves.toEqual(
+        expect.objectContaining({
+          source: 'https://gitlab.example.com/owner/repo/tree/main/plugins/x',
+          type: 'git',
+        }),
       );
     });
 
