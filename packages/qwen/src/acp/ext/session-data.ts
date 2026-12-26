@@ -5,7 +5,8 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, type FileHandle } from 'node:fs/promises';
 import {
   RequestError,
   type SessionUpdate,
@@ -33,9 +34,14 @@ export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
+export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
 
 const TURN_PREVIEW_MAX_CHARS = 160;
 const SKILL_TOOL_NAME = 'Skill';
+const SYNTHETIC_INTERRUPT_TEXTS = new Set([
+  '[Request interrupted by user]',
+  '[Request interrupted by user for tool use]',
+]);
 const MISSING_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
   'before this tool completed.';
@@ -83,10 +89,15 @@ export interface SessionDataHost {
   tokenSecret?: Buffer;
 }
 
+interface ActiveStreamTiming {
+  startedAt: number;
+  model?: string;
+}
+
 interface SessionRuntimeStatsState {
   sessionStartTimeMs: number;
-  roundStartedAt?: number;
-  activeModel?: string;
+  lastMainModel?: string;
+  readonly activeStreams: Map<string, ActiveStreamTiming>;
   readonly apiLatencyMsByModel: Map<string, number>;
   readonly apiErrorsByModel: Map<string, number>;
   readonly toolDurationMsByName: Map<string, number>;
@@ -124,12 +135,16 @@ export class SessionRuntimeStatsTracker {
 
     if (event.kind === 'commandLifecycle') {
       if (event.state === 'started') {
-        state.roundStartedAt = now;
+        state.activeStreams.set('', {
+          startedAt: now,
+          model: state.lastMainModel,
+        });
       } else if (
         event.state === 'completed' ||
         event.state === 'cancelled' ||
         event.state === 'discarded'
       ) {
+        state.activeStreams.clear();
         state.pendingToolStarts.clear();
       }
       return;
@@ -140,32 +155,49 @@ export class SessionRuntimeStatsTracker {
     const msg = isPlainObject(event.message) ? event.message : undefined;
     if (!msg) return;
 
+    const streamKey = nonEmptyString(msg['parent_tool_use_id']) ?? '';
+
     if (msg['type'] === 'stream_event') {
       const inner = isPlainObject(msg['event']) ? msg['event'] : undefined;
       if (inner?.['type'] === 'message_start') {
-        state.roundStartedAt = now;
         const innerMsg = isPlainObject(inner['message'])
           ? inner['message']
           : undefined;
-        const model = nonEmptyString(innerMsg?.['model']);
-        if (model) state.activeModel = model;
+        const model =
+          nonEmptyString(innerMsg?.['model']) ??
+          (streamKey === '' ? state.lastMainModel : undefined);
+        if (streamKey === '' && model) state.lastMainModel = model;
+        state.activeStreams.set(streamKey, { startedAt: now, model });
       } else if (inner?.['type'] === 'message_stop') {
-        if (state.roundStartedAt !== undefined && state.activeModel) {
-          addMapCount(
-            state.apiLatencyMsByModel,
-            state.activeModel,
-            Math.max(0, now - state.roundStartedAt),
-          );
+        const active = state.activeStreams.get(streamKey);
+        if (active) {
+          state.activeStreams.delete(streamKey);
+          const model =
+            active.model ??
+            (streamKey === '' ? state.lastMainModel : undefined);
+          if (model) {
+            addMapCount(
+              state.apiLatencyMsByModel,
+              model,
+              Math.max(0, now - active.startedAt),
+            );
+          }
         }
-        state.roundStartedAt = undefined;
       }
       return;
     }
 
     if (msg['type'] === 'assistant') {
       const inner = isPlainObject(msg['message']) ? msg['message'] : undefined;
-      const model = nonEmptyString(inner?.['model']) ?? state.activeModel;
-      if (model) state.activeModel = model;
+      const active = state.activeStreams.get(streamKey);
+      const model =
+        nonEmptyString(inner?.['model']) ??
+        active?.model ??
+        (streamKey === '' ? state.lastMainModel : undefined);
+      if (model) {
+        if (active) active.model = model;
+        if (streamKey === '') state.lastMainModel = model;
+      }
 
       if (msg['isApiErrorMessage'] === true && model) {
         const errorKey =
@@ -217,13 +249,12 @@ export class SessionRuntimeStatsTracker {
       const durationMs =
         finiteNonNegative(msg['duration_api_ms']) ??
         finiteNonNegative(msg['duration_ms']);
-      if (
-        durationMs !== undefined &&
-        state.activeModel &&
-        state.roundStartedAt !== undefined
-      ) {
-        addMapCount(state.apiLatencyMsByModel, state.activeModel, durationMs);
-        state.roundStartedAt = undefined;
+      const active = state.activeStreams.get(streamKey);
+      const model =
+        active?.model ?? (streamKey === '' ? state.lastMainModel : undefined);
+      if (durationMs !== undefined && model && active) {
+        addMapCount(state.apiLatencyMsByModel, model, durationMs);
+        state.activeStreams.delete(streamKey);
       }
     }
   }
@@ -263,6 +294,7 @@ export class SessionRuntimeStatsTracker {
 function createRuntimeStatsState(now: number): SessionRuntimeStatsState {
   return {
     sessionStartTimeMs: now,
+    activeStreams: new Map(),
     apiLatencyMsByModel: new Map(),
     apiErrorsByModel: new Map(),
     toolDurationMsByName: new Map(),
@@ -361,6 +393,7 @@ function linkInMemoryMessages(
   messages: readonly unknown[],
 ): Array<Record<string, unknown>> {
   const linked: Array<Record<string, unknown>> = [];
+  const seenUuids = new Set<string>();
   let prevUuid: string | null = null;
   for (let i = 0; i < messages.length; i++) {
     const raw = messages[i];
@@ -368,10 +401,13 @@ function linkInMemoryMessages(
     const uuid = nonEmptyString(raw['uuid']) ?? `live-${i}`;
     const existingParent = raw['parentUuid'];
     const parentUuid =
-      typeof existingParent === 'string' && existingParent.length > 0
+      typeof existingParent === 'string' &&
+      existingParent.length > 0 &&
+      seenUuids.has(existingParent)
         ? existingParent
         : prevUuid;
     linked.push({ ...raw, uuid, parentUuid });
+    seenUuids.add(uuid);
     prevUuid = uuid;
   }
   return linked;
@@ -403,8 +439,18 @@ async function loadProjectedTranscript(
     projectRoot;
   const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
 
+  let handle: FileHandle | undefined;
   try {
-    const fileStats = await stat(filePath);
+    const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+    const nonBlock = fsConstants.O_NONBLOCK ?? 0;
+    if (noFollow === 0) {
+      const linkStats = await lstat(filePath);
+      if (linkStats.isSymbolicLink() || !linkStats.isFile()) {
+        throw snapshotUnavailableError(sessionId);
+      }
+    }
+    handle = await open(filePath, fsConstants.O_RDONLY | noFollow | nonBlock);
+    const fileStats = await handle.stat();
     if (!fileStats.isFile()) {
       throw snapshotUnavailableError(sessionId);
     }
@@ -420,7 +466,7 @@ async function loadProjectedTranscript(
         },
       );
     }
-    const text = await readFile(filePath, 'utf8');
+    const text = await handle.readFile('utf8');
     const lastUpdated = new Date(fileStats.mtimeMs).toISOString();
     const projected = parseHarnessTranscriptJsonl(text, {
       fallbackSessionId: sessionId,
@@ -446,9 +492,15 @@ async function loadProjectedTranscript(
       source: 'disk',
     };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
+      throw snapshotUnavailableError(sessionId);
+    }
+    if (code !== 'ENOENT') {
       throw error;
     }
+  } finally {
+    await handle?.close().catch(() => {});
   }
 
   if (isLive) {
@@ -533,7 +585,10 @@ function buildUpdateEnvelope(
  */
 export function projectRecordsToSessionUpdates(
   records: readonly ProjectedChatRecord[],
-  options: { readonly finalizeDangling: boolean },
+  options: {
+    readonly finalizeDangling: boolean;
+    readonly resolvedCallIds?: ReadonlySet<string>;
+  },
 ): SessionUpdate[] {
   const updates: SessionUpdate[] = [];
   const pendingTools = new Map<
@@ -700,6 +755,7 @@ export function projectRecordsToSessionUpdates(
 
   if (options.finalizeDangling) {
     for (const [callId, pending] of pendingTools) {
+      if (options.resolvedCallIds?.has(callId)) continue;
       updates.push(
         buildUpdateEnvelope(
           {
@@ -1044,9 +1100,34 @@ export async function handleSessionTranscript(
     !host.hasActivePrompt(sessionId) &&
     (nextDirection === 'backward' || !hasMore);
 
+  const resolvedCallIds =
+    finalizeDangling && slice.end < records.length
+      ? collectResolvedToolCallIds(records, slice.end)
+      : undefined;
+
   const updates = projectRecordsToSessionUpdates(pageRecords, {
     finalizeDangling,
+    ...(resolvedCallIds ? { resolvedCallIds } : {}),
   });
+
+  const events = updates.map((update) => ({
+    v: STATUS_SCHEMA_VERSION,
+    type: 'session_update',
+    data: update,
+  }));
+  const pageBytes = Buffer.byteLength(JSON.stringify(events), 'utf8');
+  if (pageBytes > SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES) {
+    throw new RequestError(
+      -32012,
+      `Transcript page for session ${sessionId} exceeds maximum size`,
+      {
+        errorKind: 'transcript_page_too_large',
+        sessionId,
+        pageBytes,
+        maxBytes: SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
+      },
+    );
+  }
 
   const nextCursor = hasMore
     ? encodeSignedToken(
@@ -1065,11 +1146,7 @@ export async function handleSessionTranscript(
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
-    events: updates.map((update) => ({
-      v: STATUS_SCHEMA_VERSION,
-      type: 'session_update',
-      data: update,
-    })),
+    events,
     ...(nextCursor !== undefined ? { nextCursor } : {}),
     hasMore,
     startTime: loaded.startTime,
@@ -1273,10 +1350,7 @@ function extractLiveUserPromptIndices(
   const indexByMessageId = new Map<string, number>();
   let turnIndex = 0;
   for (const raw of messages) {
-    if (!isPlainObject(raw) || raw['type'] !== 'user') continue;
-    if (raw['isMeta'] === true || raw['isCompactSummary'] === true) continue;
-    const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
-    if (!inner || !hasVisibleUserContent(inner['content'])) continue;
+    if (!isHumanUserPromptMessage(raw)) continue;
     const uuid = nonEmptyString(raw['uuid']);
     if (uuid && !indexByMessageId.has(uuid)) {
       indexByMessageId.set(uuid, turnIndex);
@@ -1513,11 +1587,7 @@ export function buildSessionStatsFromMessages(params: {
     if (raw['type'] === 'user') {
       const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
       const content = inner?.['content'];
-      if (
-        raw['isMeta'] !== true &&
-        raw['isCompactSummary'] !== true &&
-        hasVisibleUserContent(content)
-      ) {
+      if (isHumanUserPromptMessage(raw)) {
         promptCount += 1;
       }
 
@@ -1670,10 +1740,11 @@ export function buildSessionStatsFromMessages(params: {
   }
   for (const [model, errCount] of params.runtimeStats.apiErrorsByModel) {
     if (Object.hasOwn(models, model)) {
-      models[model]!.api.totalErrors = Math.max(
-        models[model]!.api.totalErrors,
-        errCount,
-      );
+      const unpersistedErrors = errCount - models[model]!.api.totalErrors;
+      if (unpersistedErrors > 0) {
+        models[model]!.api.totalErrors += unpersistedErrors;
+        models[model]!.api.totalRequests += unpersistedErrors;
+      }
     } else if (errCount > 0) {
       defineOwnProp(models, model, {
         api: {
@@ -1859,24 +1930,56 @@ function addMapCount(
   map.set(key, (map.get(key) ?? 0) + delta);
 }
 
-function hasVisibleUserContent(content: unknown): boolean {
-  if (typeof content === 'string') return content.length > 0;
+function collectResolvedToolCallIds(
+  records: readonly ProjectedChatRecord[],
+  fromIndex: number,
+): Set<string> {
+  const resolved = new Set<string>();
+  for (let i = fromIndex; i < records.length; i++) {
+    const record = records[i];
+    if (record?.type !== 'tool_result') continue;
+    const fnResp = record.message?.parts.find(
+      (p) => p.functionResponse !== undefined,
+    )?.functionResponse;
+    const callId = record.toolCallResult?.callId ?? fnResp?.id;
+    if (callId) resolved.add(callId);
+  }
+  return resolved;
+}
+
+function isHumanUserPromptMessage(
+  raw: unknown,
+): raw is Record<string, unknown> {
+  if (!isPlainObject(raw) || raw['type'] !== 'user') return false;
+  if (raw['isMeta'] === true || raw['isCompactSummary'] === true) return false;
+  const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
+  if (!inner) return false;
+  const content = inner['content'];
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    return trimmed.length > 0 && !SYNTHETIC_INTERRUPT_TEXTS.has(trimmed);
+  }
   if (!Array.isArray(content)) return false;
+  let hasImage = false;
+  const texts: string[] = [];
   for (const block of content) {
-    if (typeof block === 'string' && block.length > 0) return true;
-    if (!isPlainObject(block)) continue;
-    if (
-      block['type'] === 'text' &&
-      typeof block['text'] === 'string' &&
-      block['text'].length > 0
-    ) {
-      return true;
-    }
-    if (block['type'] === 'image' && isPlainObject(block['source'])) {
-      return true;
+    if (typeof block === 'string' && block.length > 0) {
+      texts.push(block);
+    } else if (isPlainObject(block)) {
+      if (
+        block['type'] === 'text' &&
+        typeof block['text'] === 'string' &&
+        block['text'].length > 0
+      ) {
+        texts.push(block['text']);
+      } else if (block['type'] === 'image' && isPlainObject(block['source'])) {
+        hasImage = true;
+      }
     }
   }
-  return false;
+  if (hasImage) return true;
+  if (texts.length === 0) return false;
+  return !SYNTHETIC_INTERRUPT_TEXTS.has(texts.join('\n').trim());
 }
 
 function invalidCursorError(message: string): RequestError {

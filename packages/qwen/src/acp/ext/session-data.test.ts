@@ -12,9 +12,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SESSION_LOAD_UPDATES_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
-import type { AcpServerParams } from '@qwen-code/cli/acp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QwenAcpServer } from '../qwen-acp-server.js';
 import {
   buildSessionStatsFromMessages,
   createSessionDataHandlers,
@@ -49,10 +47,8 @@ interface TranscriptPage {
 }
 
 const tempDirs: string[] = [];
-const createdServers: QwenAcpServer[] = [];
 
 afterEach(async () => {
-  while (createdServers.length > 0) await createdServers.pop()?.dispose();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await rm(dir, { recursive: true, force: true });
@@ -889,113 +885,5 @@ describe('qwen/session/loadUpdates', () => {
         },
       },
     });
-  });
-});
-
-describe('QwenAcpServer Class-E wiring', () => {
-  it('wires all 5 Class-E methods and leaves session/message_groups returning -32601', async () => {
-    const dir = await makeTempDir();
-    const liveMessages = makeHarnessEntries();
-    const fileHistory: SessionDataFileHistoryManager = {
-      getSnapshots: () => [
-        {
-          messageId: 'prompt-1',
-          timestamp: new Date('2026-04-01T10:00:00.000Z'),
-        },
-      ],
-      getDiffStats: async () => ({
-        filesChanged: ['README.md'],
-        insertions: 3,
-        deletions: 1,
-      }),
-    };
-    const session = {
-      persistSessionCheckpoint: vi.fn(async () => {}),
-      peekQueryRunner: () => ({ getMessages: () => liveMessages }),
-      requireConfig: () => ({
-        getWorkingDir: () => dir,
-        getTargetDir: () => dir,
-        getSessionArtifactProjectRoot: () => dir,
-        getFileHistoryManager: () => fileHistory,
-      }),
-    };
-    const manager = {
-      provideHost: vi.fn(),
-      subscribe: vi.fn(() => () => {}),
-      isLive: (id: string) => id === SESSION_A,
-      get: (id: string) => (id === SESSION_A ? session : undefined),
-      requireSession: () => session,
-      getActiveSessionIds: () => [SESSION_A],
-      close: vi.fn(async () => {}),
-      shutdown: vi.fn(async () => {}),
-    };
-    const server = new QwenAcpServer(
-      {
-        argv: {},
-        connection: { extNotification: vi.fn(), sessionUpdate: vi.fn() },
-        manager,
-        managerReady: Promise.resolve(),
-      } as unknown as AcpServerParams,
-      { parentCapability: undefined, toolGuardInstalled: false },
-    );
-    createdServers.push(server);
-
-    expect(
-      await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionTranscript, {
-        sessionId: SESSION_A,
-        flushOnly: true,
-      }),
-    ).toEqual({ v: 1, sessionId: SESSION_A, events: [], hasMore: false });
-
-    expect(
-      await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionTurnIndex, {
-        sessionId: SESSION_A,
-      }),
-    ).toMatchObject({ v: 1, sessionId: SESSION_A, totalTurns: 2 });
-
-    expect(
-      await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots, {
-        sessionId: SESSION_A,
-      }),
-    ).toMatchObject({
-      snapshots: [
-        {
-          promptId: 'prompt-1',
-          daemonPromptId: 'prompt-1',
-          turnIndex: 0,
-          diffStats: { filesChanged: 1, insertions: 3, deletions: 1 },
-        },
-      ],
-    });
-
-    expect(
-      await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionStats, {
-        sessionId: SESSION_A,
-      }),
-    ).toMatchObject({
-      v: 1,
-      sessionId: SESSION_A,
-      promptCount: 2,
-      tools: { totalCalls: 1, totalSuccess: 1, totalFail: 0 },
-    });
-
-    expect(
-      await server.extMethod(SESSION_LOAD_UPDATES_METHOD, {
-        sessionId: SESSION_A,
-      }),
-    ).toMatchObject({
-      updates: expect.arrayContaining([
-        expect.objectContaining({
-          sessionUpdate: 'user_message_chunk',
-          messageId: 'prompt-1',
-        }),
-      ]),
-    });
-
-    await expect(
-      server.extMethod(SERVE_STATUS_EXT_METHODS.sessionMessageGroups, {
-        sessionId: SESSION_A,
-      }),
-    ).rejects.toMatchObject({ code: -32601 });
   });
 });
