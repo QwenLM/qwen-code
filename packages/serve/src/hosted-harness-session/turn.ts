@@ -20,6 +20,7 @@ import {
   type ManagedSessionEvent,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
@@ -1473,6 +1474,7 @@ export async function executeHostedTurn(
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
         onTurnResult?.(turnResult);
+        await forceFlushTraces(500).catch(() => undefined);
         await session.managed.sink.write(turnResult);
         session.eventIngests?.get(promptId)?.wake();
         try {
@@ -2200,6 +2202,7 @@ export function registerHostedPromptRoute({
               ? namedStoreFailure(cause)
               : undefined;
           try {
+            await forceFlushTraces(500).catch(() => undefined);
             await session.managed.sink.write(
               turnResult ??
                 turnResultRecord(

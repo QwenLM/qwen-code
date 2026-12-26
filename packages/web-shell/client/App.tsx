@@ -28482,6 +28482,7 @@ export function App({
       case 'status':
         return (
           <DaemonStatusDialog
+            usageWorkspaceCwd={managedMode ? undefined : activeWorkspaceCwd}
             initialTab={daemonStatusTabRequest.tab}
             tabRequestKey={daemonStatusTabRequest.key}
             overloadHint={
@@ -30303,6 +30304,9 @@ export function App({
                       )}
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
+                      )}
+                      webhooksAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_webhooks',
                       )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}

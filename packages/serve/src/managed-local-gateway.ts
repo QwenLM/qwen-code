@@ -44,6 +44,7 @@ import {
   isLoopbackBind,
 } from './loopback-binds.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
+import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
 import {
   forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
@@ -426,6 +427,9 @@ export async function startManagedLocalGateway(
 
   // process-global: read-only local Managed diagnostics (/managed/local/ops/status, /managed/local/ops/logs)
   mountManagedLocalDiagnostics(app, managedWebOptions);
+
+  // process-global: read-only local Managed OTel per-request telemetry (/managed/local/telemetry/sessions/:sessionId)
+  mountManagedLocalTelemetry(app, managedWebOptions);
 
   // process-global: catch-all JSON 404 (no legacy daemon routes exist)
   app.use((_req, res) => {
