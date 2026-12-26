@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +35,7 @@ import {
 import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
 import { useStatusTail, type StatusTailPrHost } from './StatusTail';
 import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
-import { usePrSuggestions } from './PrSuggestions';
+import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
 function btn(root: ParentNode, selector: string): HTMLButtonElement {
   const el = root.querySelector<HTMLButtonElement>(selector);
@@ -153,15 +159,7 @@ function TailHarness({
   watch?: AutofixPrContextValue | null;
   settings?: Array<{ key: string; values: { effective?: unknown } }>;
   onFill?: (prompt: string) => boolean;
-  fillRecord?: (record: {
-    owner: string;
-    key: string;
-    kind: 'ci' | 'conflict' | 'changes' | 'review' | 'verify' | 'analyze';
-    prompt: string;
-    workspaceCwd: string;
-    sessionId: string;
-    prUrl?: string;
-  }) => boolean;
+  fillRecord?: PrSuggestionOptions['fillRecord'];
 }) {
   const { prBar } = useStatusTail({
     language: 'en',
@@ -715,12 +713,12 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
     // 3. Rerunning failed CI directly syncs Event Inbox ack.
     writeInboxAckMap({});
     resetPrSuggestionDismissForTests();
-    const workspaceJsonRequest = vi.fn(async () => ({
+    const workspaceJsonRequest = vi.fn().mockResolvedValue({
       headSha: HEAD_SHA,
       rerunRunIds: ['901'],
       skippedRunIds: [],
       failedRuns: [],
-    }));
+    });
     const prHost: StatusTailPrHost = {
       workspaces: TRUSTED_WS,
       workspaceCapabilities: { workspaceCwd: '/repo', workspaces: TRUSTED_WS },
@@ -1021,23 +1019,6 @@ function HookHarness({
   );
 }
 
-function admMountStage() {
-  const host = document.createElement('div');
-  const portalRoot = document.createElement('div');
-  document.body.append(host, portalRoot);
-  const root = createRoot(host);
-  return {
-    host,
-    portalRoot,
-    render: (node: ReactNode) => act(() => root.render(node)),
-    cleanup: () => {
-      act(() => root.unmount());
-      host.remove();
-      portalRoot.remove();
-    },
-  };
-}
-
 function createInboxClient(cases: Array<Record<string, unknown>>) {
   const decideInboxCase = vi.fn().mockImplementation(async (id: string) => ({
     ...cases.find((c) => c.id === id),
@@ -1070,25 +1051,16 @@ function readyWatch(): AutofixPrContextValue {
 
 type HarnessProps = Parameters<typeof HookHarness>[0];
 
-function clickCi(stage: ReturnType<typeof admMountStage>) {
-  const button = admBtn(
-    stage.host,
-    '[data-web-shell-pr-suggestion-action="ci"]',
-  );
+function clickCi(stage: ReturnType<typeof mountStage>) {
+  const button = btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]');
   expect(button).not.toBeNull();
   act(() => button!.click());
 }
 
-function admBtn(root: ParentNode, selector: string): HTMLButtonElement {
-  const el = root.querySelector<HTMLButtonElement>(selector);
-  expect(el).not.toBeNull();
-  return el!;
-}
-
 async function withStage(
-  run: (stage: ReturnType<typeof admMountStage>) => Promise<void>,
+  run: (stage: ReturnType<typeof mountStage>) => Promise<void>,
 ) {
-  const stage = admMountStage();
+  const stage = mountStage();
   try {
     await run(stage);
   } finally {
@@ -1097,7 +1069,7 @@ async function withStage(
 }
 
 function renderHarness(
-  stage: ReturnType<typeof admMountStage>,
+  stage: ReturnType<typeof mountStage>,
   session: DaemonSessionSummary,
   tracker: PrSuggestionFillTracker,
   editor: HarnessProps['editor'],
@@ -1173,7 +1145,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     ],
   ])('ignores a retargeted %s after a draft and reload', (_, template) => {
     const tracker = createPrSuggestionFillTracker();
-    const stage = admMountStage();
+    const stage = mountStage();
     const session = makeSession('s1', admMakePr(123, PR_A_URL, HEAD_A));
     let draft = 'Keep the patch minimal for issue #53.';
     try {
@@ -1197,7 +1169,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
           }
         />,
       );
-      const button = admBtn(
+      const button = btn(
         stage.host,
         '[data-web-shell-pr-suggestion-action="ci"]',
       );
@@ -1345,10 +1317,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         client,
       );
       act(() => {
-        admBtn(
-          stage.host,
-          '[data-web-shell-pr-suggestion-action="ci"]',
-        ).click();
+        btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]').click();
       });
       // Switch to another workspace with the SAME sessionId and PR head.
       renderHarness(
@@ -1400,7 +1369,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       });
       // 1) Edit URL to another PR (#999) and send from details.
       act(() => {
-        admBtn(stage.host, '[data-web-shell-followup-edit]').click();
+        btn(stage.host, '[data-web-shell-followup-edit]').click();
       });
       let area = document.querySelector('textarea')!;
       const retargeted = area.value.replaceAll(PR_A_URL, PR_B_URL);
@@ -1420,7 +1389,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       // 2) Send the intact details prompt: editor commit ran and cleared the
       // tracked record, but no sync happens until admission commit runs.
       act(() => {
-        admBtn(stage.host, '[data-web-shell-followup-edit]').click();
+        btn(stage.host, '[data-web-shell-followup-edit]').click();
       });
       area = document.querySelector('textarea')!;
       act(() => {
@@ -1449,10 +1418,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     await withStage(async (stage) => {
       renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
       act(() => {
-        admBtn(
-          stage.host,
-          '[data-web-shell-pr-suggestion-action="ci"]',
-        ).click();
+        btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]').click();
       });
       const previous = tracker.getLastFill()!;
       expect(previous).not.toBeNull();
@@ -1462,7 +1428,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         submit,
       });
       act(() => {
-        admBtn(stage.host, '[data-web-shell-followup-edit]').click();
+        btn(stage.host, '[data-web-shell-followup-edit]').click();
       });
       const area = document.querySelector('textarea')!;
       act(() => {
@@ -1543,7 +1509,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       prHeadSha: HEAD_A,
     } as Parameters<PrSuggestionFillTracker['fill']>[1];
     const editor = makeDraftEditor().editor;
-    const stage = admMountStage();
+    const stage = mountStage();
     const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
     try {
       expect(tracker.fill(editor, commentRecord)).toBe(true);

@@ -784,28 +784,58 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     },
   );
 
+  it('keeps pre-start removal after the display history rolls over', async () => {
+    const post = deferredPromise<PromptIdReply>();
+    sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
+    await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted));
+      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledOnce();
+      await actPump(() => sdkMock.publishPendingEvents([removedEvent('p')]));
+      const later = Array.from({ length: 200 }, (_, i) =>
+        removedEvent(`p-${i}`),
+      );
+      await actPump(() => sdkMock.publishPendingEvents(later));
+      await actPump(() => post.resolve({ promptId: 'p' }));
+      expect(onAdmitted).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
-    ['started', 1],
-    ['never-started', 0],
+    ['direct', true],
+    ['direct', false],
+    ['idle fallback', true],
+    ['idle fallback', false],
   ] as const)(
-    'honors recorded start on ordinary %s prompt stopped before late 202',
-    async (mode, expected) => {
-      const { promise: sp, resolve: release } =
-        deferredPromise<PromptIdReply>();
-      sdkMock.actions.submitPrompt.mockImplementationOnce(() => sp);
-      await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
-        await actPump(() => send(harness.result(), onAdmitted), 2);
+    'honors recorded start on %s prompt stopped before late 202 (started=%s)',
+    async (path, started) => {
+      const fallback = path === 'idle fallback';
+      if (fallback) {
+        sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+          async (_text: string, opts: { onAdmissionStarted: () => void }) => {
+            opts.onAdmissionStarted();
+            return { accepted: false, reason: 'session_idle' };
+          },
+        );
+      }
+      const post = deferredPromise<PromptIdReply>();
+      sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
+      const opts = fallback ? RESP_OPTS : IDLE_OPTS;
+      await withAdmissionHarness(opts, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted));
+        expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(
+          fallback ? 1 : 0,
+        );
+        expect(sdkMock.actions.submitPrompt).toHaveBeenCalledOnce();
         const pid = 'p-ord';
-        if (mode === 'started') {
-          await actPump(
-            () => sdkMock.publishPendingEvents([startedEvent(pid)]),
-            4,
+        if (started) {
+          await actPump(() =>
+            sdkMock.publishPendingEvents([startedEvent(pid)]),
           );
         }
         await actPump(() => sdkMock.publishPendingEvents([removedEvent(pid)]));
         await actPump(() => sdkMock.publishPendingEvents([turnCancel(pid)]));
-        await actPump(() => release({ promptId: pid }), 8);
-        expect(onAdmitted).toHaveBeenCalledTimes(expected);
+        await actPump(() => post.resolve({ promptId: pid }));
+        expect(onAdmitted).toHaveBeenCalledTimes(started ? 1 : 0);
       });
     },
   );
