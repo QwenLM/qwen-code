@@ -45,7 +45,7 @@ interface WorkspaceGitEntry {
   status?: GitWorkingTreeStatus;
   statusComputedAt?: number;
   /** In-flight working-tree computation, shared by all callers. */
-  statusPromise?: Promise<void>;
+  statusPromise?: Promise<GitWorkingTreeStatus | undefined>;
   /** Last time a computation was kicked, for background-refresh throttling. */
   refreshStartedAt?: number;
   /** Set on dispose: a late-finishing refresh must not publish. */
@@ -120,12 +120,11 @@ export class WorkspaceGitState {
     opts?: { wait?: boolean },
   ): Promise<WorkspaceGitStatus> {
     const entry = await this.getOrCreateEntry(workspaceCwd, bridge);
-    if (opts?.wait) {
-      await this.startRefresh(workspaceCwd, entry, bridge, true);
-    } else {
-      void this.startRefresh(workspaceCwd, entry, bridge, false);
-    }
-    return this.materialize(workspaceCwd, entry);
+    const wait = opts?.wait === true;
+    const refresh = this.startRefresh(workspaceCwd, entry, bridge, wait);
+    // A failed refresh leaves the last-known summary for fast reads only.
+    const status = wait ? await refresh : entry.status;
+    return this.materialize(workspaceCwd, entry, status);
   }
 
   dispose(): void {
@@ -155,8 +154,8 @@ export class WorkspaceGitState {
   private materialize(
     workspaceCwd: string,
     entry: WorkspaceGitEntry,
+    status: GitWorkingTreeStatus | undefined,
   ): WorkspaceGitStatus {
-    const status = entry.status;
     // The watcher keeps `entry.branch` live between refreshes; prefer it over
     // the (possibly stale) summary branch. A missing summary yields the
     // branch-only shape with no `computedAt`, which clients distinguish from
@@ -210,7 +209,7 @@ export class WorkspaceGitState {
     entry: WorkspaceGitEntry,
     bridge: WorkspaceEventPublisher,
     force: boolean,
-  ): Promise<void> | undefined {
+  ): Promise<GitWorkingTreeStatus | undefined> | undefined {
     if (entry.statusPromise) return entry.statusPromise;
     if (
       !force &&
@@ -238,13 +237,14 @@ export class WorkspaceGitState {
         try {
           bridge.publishWorkspaceEvent({
             type: 'git_status_changed',
-            data: this.materialize(workspaceCwd, entry),
+            data: this.materialize(workspaceCwd, entry, status),
           });
         } catch {
           // SSE fan-out is a side effect — it must not reject the refresh
           // (an awaited wait:true call would 500 the route) or drop the cache.
         }
       }
+      return status;
     })();
     entry.statusPromise = run;
     void run.finally(() => {
