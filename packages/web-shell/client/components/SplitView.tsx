@@ -1248,6 +1248,7 @@ export function SplitView({
                       isActive={activeId === sessionId}
                       onApprovalChange={handleApprovalChange}
                       onStatusChange={handlePaneStatusChange}
+                      onOpenSessionInChat={onOpenSessionInChat}
                       onOpenInChat={
                         onOpenSessionInChat
                           ? () =>

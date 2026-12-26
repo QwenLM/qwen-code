@@ -109,6 +109,7 @@ import {
 } from './session/workflow-ancestor-trust.js';
 import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
 import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
+import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
   isActiveDesktopProjectPrompt,
   prepareDesktopProjectPermission,
@@ -817,6 +818,8 @@ export interface BridgeClientSessionEntry {
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
   currentApprovalMode?: string;
+  planExecutionMode?: string;
+  approvalModePublishGeneration?: number;
   /**
    * Set while the session's channel is quarantined for a missing workspace
    * change that tightened permissions: permission requests are refused.
@@ -1141,6 +1144,9 @@ export class BridgeClient implements Client {
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
+  private readonly planApprovals = new PlanSubSessionApprovals((id) =>
+    this.resolveEntry(id),
+  );
 
   async requestPermission(
     params: RequestPermissionRequest,
@@ -1270,7 +1276,21 @@ export class BridgeClient implements Client {
       );
       params = desktopProject.params;
     }
-    const options = Array.isArray(params.options) ? params.options : [];
+    const requestId = randomUUID();
+    const { options, plan } = this.planApprovals.offer(
+      Array.isArray(params.options) ? params.options : [],
+      !!(
+        this.onCreateSubSession &&
+        this.mediator.policy !== 'consensus' &&
+        !goalTurnId &&
+        !backgroundTurn &&
+        permissionPromptId
+      ),
+      params.toolCall,
+      entry,
+      permissionPromptId,
+      requestId,
+    );
     const allowedOptionIds = new Set(
       options.map((o: { optionId?: unknown }) => String(o.optionId ?? '')),
     );
@@ -1281,7 +1301,6 @@ export class BridgeClient implements Client {
     // defensively at issue time, but if we publish first and the
     // mediator throws, SSE subscribers see an orphan event with no
     // resolution.
-    const requestId = randomUUID();
     if (allowedOptionIds.has(CANCEL_VOTE_SENTINEL)) {
       throw new CancelSentinelCollisionError(requestId, CANCEL_VOTE_SENTINEL);
     }
@@ -1348,6 +1367,18 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
+      const vote = this.planApprovals.finish(
+        entry,
+        plan,
+        resolution,
+        requestId,
+      );
+      if (vote === 'cancel') {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      if (vote !== 'skip') {
+        return { ...resolutionToAcpResponse(resolution), _meta: vote };
+      }
       if (
         desktopProject &&
         resolution.kind === 'option' &&
@@ -2698,6 +2729,8 @@ export class BridgeClient implements Client {
       );
     }
     const callerSessionId = this.requireCallerSessionId(params);
+    const launch = this.planApprovals.consume(params, callerSessionId);
+    if (launch) return { ...(await this.onCreateSubSession(launch)) };
     const workspace = params['workspace'];
     const workspaceGeneration = params['workspaceGeneration'];
     const requiresYolo = params['requiresYolo'];

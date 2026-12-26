@@ -11,6 +11,11 @@ import { subSessionCreateParams } from './sub-session-request.js';
 const base: SubSessionSpawnRequest = { prompt: 'edit', completion: 'sent' };
 
 describe('subSessionCreateParams', () => {
+  it('passes a plan approval without a client-selected mode or model', () => {
+    const approved = { ...base, planApprovalId: 'req' };
+    expect(subSessionCreateParams(approved)).toEqual(approved);
+  });
+
   it('omits the stack parameters when unset', () => {
     expect(subSessionCreateParams(base)).toEqual({
       prompt: 'edit',

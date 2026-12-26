@@ -4439,7 +4439,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.on': 'Plan before executing',
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
+  'toolName.exit_plan_mode': 'Confirm plan execution',
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `Run in this session · ${v?.mode}`,
+  'approval.planSubSessionFailed':
+    'Could not confirm the sub-session launch. Check the tool result before retrying.',
+  'approval.option.executeInSubSession': (v) =>
+    `Run in new sub-session (plan only) · ${v?.mode}`,
   'mode.label.plan': 'Plan',
   'mode.label.default': 'Ask Approval',
   'mode.label.auto-edit': 'Auto Edit',

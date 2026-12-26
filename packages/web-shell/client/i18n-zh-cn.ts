@@ -868,7 +868,7 @@ export const ZH: Messages = {
   'toolName.advisor': '审查模型',
   'toolName.skill': '查看技能',
   'toolName.enter_plan_mode': '进入计划模式',
-  'toolName.exit_plan_mode': '退出计划模式',
+  'toolName.exit_plan_mode': '确认执行计划',
   'toolName.web_fetch': '网络搜索',
   'toolName.webfetch': '网络搜索',
   'toolName.fetch': '网络搜索',
@@ -4192,6 +4192,11 @@ export const ZH: Messages = {
   'plan.toggle.on': '执行前先制定计划',
   'plan.toggle.off': (v) => `规划中，批准后按${v?.mode}执行。点击退出规划。`,
   'approval.option.executePlan': (v) => `批准并执行 · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `在当前会话执行 · ${v?.mode}`,
+  'approval.planSubSessionFailed':
+    '未能确认子会话是否启动。请查看工具结果后再重试。',
+  'approval.option.executeInSubSession': (v) =>
+    `在新子会话执行（仅带入计划） · ${v?.mode}`,
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
   'mode.label.auto-edit': '自动编辑',

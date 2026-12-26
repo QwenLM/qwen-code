@@ -404,6 +404,7 @@ export async function runAcpToolBatch(
     let outcome: ToolConfirmationOutcome;
     let resolvedAnswers: Record<string, string> | undefined;
     let expectedPlanExecutionMode: string | undefined;
+    let planApprovalId: string | undefined;
     let responseMeta: Record<string, unknown> | null | undefined;
     try {
       const elicitationResult =
@@ -434,11 +435,11 @@ export async function runAcpToolBatch(
           answers?: Record<string, string>;
           expectedPlanExecutionMode?: string;
         };
-        ({ outcome, answers: resolvedAnswers } = resolvePermissionOutcome(
-          output,
-          offeredOptions,
-          details,
-        ));
+        ({
+          outcome,
+          answers: resolvedAnswers,
+          planApprovalId,
+        } = resolvePermissionOutcome(output, offeredOptions, details));
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
         responseMeta = output._meta;
       }
@@ -502,6 +503,7 @@ export async function runAcpToolBatch(
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
       answers: resolvedAnswers,
+      ...(planApprovalId ? { planApprovalId } : {}),
       ...(request.name === CREATE_PROJECT_TOOL_NAME
         ? { hostResult: responseMeta?.[DESKTOP_PROJECT_RESULT_META_KEY] }
         : {}),

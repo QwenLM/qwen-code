@@ -3779,8 +3779,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'plan.toggle.on': 'التخطيط قبل التنفيذ',
   'plan.toggle.off': (v) =>
     `جارٍ التخطيط؛ التنفيذ بوضع ${v?.['mode'] ?? ''} بعد الموافقة. انقر للخروج من التخطيط.`,
+  'toolName.exit_plan_mode': 'تأكيد تنفيذ الخطة',
   'approval.option.executePlan': (v) =>
     `الموافقة والتنفيذ · ${v?.['mode'] ?? ''}`,
+  'approval.option.executeHere': (v) =>
+    `التنفيذ في هذه الجلسة · ${v?.['mode'] ?? ''}`,
+  'approval.planSubSessionFailed':
+    'تعذّر تأكيد بدء الجلسة الفرعية. تحقّق من نتيجة الأداة قبل إعادة المحاولة.',
+  'approval.option.executeInSubSession': (v) =>
+    `التنفيذ في جلسة فرعية جديدة (الخطة فقط) · ${v?.['mode'] ?? ''}`,
   'mode.label.plan': 'التخطيط',
   'mode.label.default': 'طلب الموافقة',
   'mode.label.auto-edit': 'تعديل تلقائي',

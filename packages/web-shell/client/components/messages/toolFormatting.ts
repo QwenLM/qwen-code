@@ -928,6 +928,12 @@ function stableToolNameHash(name: string): string {
   return (hash >>> 0).toString(36).padStart(7, '0');
 }
 
+export function isPlanTitlePlaceholder(toolName?: string, title?: string) {
+  return (
+    toolName === 'exit_plan_mode' && (title === 'Plan:' || title === toolName)
+  );
+}
+
 function getDescriptionFromTitle(
   tool: ACPToolCall,
   workspaceCwd?: string,
@@ -948,10 +954,9 @@ function getDescriptionFromTitle(
   }
   if (title === tool.toolName || title === displayName) return null;
 
-  return formatDescriptionPaths(
-    stripToolTitlePrefix(tool.toolName, title) ?? title,
-    workspaceCwd,
-  );
+  const description = stripToolTitlePrefix(tool.toolName, title) ?? title;
+  if (isPlanTitlePlaceholder(tool.toolName, description)) return null;
+  return formatDescriptionPaths(description, workspaceCwd);
 }
 
 function stripToolTitlePrefix(toolName: string, title: string): string | null {
