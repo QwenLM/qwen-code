@@ -53,6 +53,8 @@ export interface RunOptions {
   model?: Step[];
   /** Merged into the sandbox's user settings. */
   settings?: Record<string, unknown>;
+  /** Run with the user settings that the sandbox already has. */
+  keepSettings?: boolean;
   /** Reuse a sandbox across runs; otherwise a fresh one is removed when the test ends. */
   sandbox?: Sandbox;
 }
@@ -122,7 +124,9 @@ export async function runQwen(options: RunOptions): Promise<Observation> {
       env['OPENAI_BASE_URL'] = fake.baseUrl;
       env['OPENAI_MODEL'] = FAKE_MODEL;
     }
-    await sandbox.writeUserSettings(merge(settings, options.settings ?? {}));
+    if (!options.keepSettings) {
+      await sandbox.writeUserSettings(merge(settings, options.settings ?? {}));
+    }
 
     const result = await spawnCli(
       options.args,
