@@ -137,6 +137,7 @@ qwen serve --managed --managed-only --open
 ```
 
 - **路径选择**：`--workspace` 拒绝首尾含空白的路径，也拒绝跨符号链接折叠 `..` 后会指向其他目录的路径。路径中间可以有空格，例如 `--workspace "/projects/my repo"`。
+- **原地更新**：启动器会在停止当前服务前重新检查所有显式目录。若目录已移动，可恢复原路径后重试更新，或用新路径手动启动。
 - **复用范围**：使用同一本地数据目录时，重复传入规范路径相同的 `--workspace` 会复用 CLI 注册的工作区。Web Shell 单独创建的工作区即使指向同一目录，也可以有独立的 ID。
 - **适用场景**：适合希望获得单轨纯 Managed WebShell、降低内存占用，且不需要启动旧
   `WorkspaceRegistry`、旧 ACP bridge 或扫描 `~/.qwen/projects` JSONL 历史的用户。

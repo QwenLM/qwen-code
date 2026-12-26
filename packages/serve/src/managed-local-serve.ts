@@ -486,30 +486,33 @@ export async function runManagedLocalServe(
   const workspaceEntries = Array.isArray(validated.workspace)
     ? validated.workspace
     : [validated.workspace];
-  const canonicalWorkspaces = workspaceEntries.map((entry) => {
-    const canonical = validateAndCanonicalizeWorkspaceInput(entry);
-    if (!options.managedOnly) return canonical;
-    const requested = translateWindowsWorkspaceForPosixSandbox(entry);
-    const resolved = path.resolve(requested);
-    // The legacy canonicalizer collapses '..' before following symlinks.
-    if (
-      requested !== resolved &&
-      realpathSync.native(requested) !== canonical
-    ) {
-      throw new Error(
-        `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
-      );
-    }
-    // Java rejects a final symlink, which realpath would otherwise hide.
-    if (lstatSync(resolved).isSymbolicLink()) {
-      throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
-    }
-    return canonical;
-  });
-  const imports = options.managedOnly ? [...new Set(canonicalWorkspaces)] : [];
-  validateDistinctNonNestedWorkspaces(
-    options.managedOnly ? imports : canonicalWorkspaces,
-  );
+  const validateWorkspaces = () => {
+    const paths = workspaceEntries.map((entry) => {
+      const canonical = validateAndCanonicalizeWorkspaceInput(entry);
+      if (!options.managedOnly) return canonical;
+      const requested = translateWindowsWorkspaceForPosixSandbox(entry);
+      const resolved = path.resolve(requested);
+      // The legacy canonicalizer collapses '..' before following symlinks.
+      if (
+        requested !== resolved &&
+        realpathSync.native(requested) !== canonical
+      ) {
+        throw new Error(
+          `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
+        );
+      }
+      // Java rejects a final symlink, which realpath would otherwise hide.
+      if (lstatSync(resolved).isSymbolicLink()) {
+        throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
+      }
+      return canonical;
+    });
+    const workspaces = options.managedOnly ? [...new Set(paths)] : paths;
+    validateDistinctNonNestedWorkspaces(workspaces);
+    return workspaces;
+  };
+  const canonicalWorkspaces = validateWorkspaces();
+  const imports = options.managedOnly ? canonicalWorkspaces : [];
   const channelConfigCwd = options.managedOnly
     ? fallbackCwd
     : (canonicalWorkspaces[0] ?? fallbackCwd);
@@ -1616,6 +1619,8 @@ export async function runManagedLocalServe(
           if (closing) {
             throw new Error('Managed server is already shutting down');
           }
+          // Managed-only replays every explicit path; none can be dropped as a secondary.
+          if (options.managedOnly) validateWorkspaces();
           await shutdown(0, {
             finishProcess: false,
             abortOnFrontDoorCloseError: true,
