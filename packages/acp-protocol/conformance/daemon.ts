@@ -169,6 +169,7 @@ export async function startDaemon(
     if (inflight.length === 0) return inflight;
     const sessions = new Set<string>();
     for (const [pending, sessionId] of inflight) {
+      inFlightPrompts.delete(pending);
       void pending.catch(() => {});
       sessions.add(sessionId);
     }

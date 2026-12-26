@@ -159,3 +159,46 @@ it.each(['reset', 'stop'] as const)(
     );
   },
 );
+
+it('stops re-waiting on a timed-out prompt in subsequent resets and absorbs its exit rejection', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  onTestFinished(() => {
+    process.off('unhandledRejection', onUnhandled);
+  });
+
+  const sandbox = await createSandbox();
+  onTestFinished(() => sandbox.cleanup());
+  const daemon = await startDaemon(
+    {
+      name: 'ignoring-cancel-child',
+      launch: ({ env }) => ({
+        command: process.execPath,
+        args: ['-e', hangingPromptChild, 'ignore-cancel'],
+        env,
+      }),
+      toolCalls: {},
+      unsupported: {},
+      waitMs: 150,
+    },
+    sandbox,
+    '',
+    new AbortController().signal,
+  );
+  onTestFinished(() => daemon.stop());
+  await daemon.handshake;
+
+  const turn = daemon.prompt('s-stuck', 'hang');
+  await daemon.reset();
+
+  const startedAt = Date.now();
+  await daemon.reset();
+  expect(Date.now() - startedAt).toBeLessThan(100);
+
+  await daemon.stop();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(unhandled).toEqual([]);
+  await expect(turn).rejects.toThrow('the child exited');
+});
