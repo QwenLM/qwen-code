@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { renderToString } from 'ink';
 import { expect, it } from 'vitest';
 import type { StatsData } from '../utils/statsDataService.js';
-import { getCachedStringWidth } from '../utils/textUtils.js';
+import { clipToWidth, getCachedStringWidth } from '../utils/textUtils.js';
 import { ActivityTab } from './StatsActivityTab.js';
 
 function projectRows(paths: string[]) {
@@ -64,11 +64,35 @@ function projectRows(paths: string[]) {
 
 function projectNames(paths: string[]) {
   return projectRows(paths).map((row) => {
-    const name = row.trim().split(/\s{2,}/)[0]!;
+    // Read the full 22-column cell, including padding, so overflow stays visible.
+    const name = clipToWidth(row, 22).trim();
     expect(getCachedStringWidth(name)).toBeLessThanOrEqual(18);
     return name;
   });
 }
+
+it('preserves consecutive spaces inside a full-width project label', () => {
+  expect(projectNames(['/work/项目  data science'])).toEqual([
+    '项目  data science',
+  ]);
+});
+
+it('shows an ellipsis for names and parent directories sanitized to empty text', () => {
+  expect(projectNames(['/work/\u202e', '/\u2066/app', '/other/app'])).toEqual([
+    '…',
+    '…/app',
+    'other/app',
+  ]);
+});
+
+it('reserves two columns for the number when long labels still collide', () => {
+  const labels = projectNames([
+    '/common-prefix-one-same-tail/项目abcdefghijklmnop',
+    '/common-prefix-two-same-tail/项目abcdefghijklmnop',
+  ]);
+  expect(labels[1]).toBe('项目abcdefghijkl#2');
+  expect(getCachedStringWidth(labels[1]!)).toBe(18);
+});
 
 it('takes project names before truncating the top five Activity rows', () => {
   const rows = projectRows([
