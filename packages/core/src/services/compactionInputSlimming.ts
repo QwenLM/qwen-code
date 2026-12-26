@@ -125,6 +125,34 @@ export const DEFAULT_MAX_RECENT_IMAGES = 3;
 export const DEFAULT_SCREENSHOT_TRIGGER_ENABLED = true;
 export const DEFAULT_SCREENSHOT_TRIGGER_THRESHOLD = 20;
 export const DEFAULT_IMAGE_PAYLOAD_THRESHOLD = 20;
+/** Staged compaction chunk size: 0 = sized from the receiving window. */
+export const DEFAULT_COMPACTION_CHUNK_TOKENS = 0;
+
+/**
+ * `chunkTokens` in priority order env > settings > default. `-1` turns staged
+ * compaction off; `0` (the default) sizes chunks from the window; any other
+ * value is a non-negative integer chunk size.
+ */
+function resolveChunkTokens(
+  envValue: string | undefined,
+  settingsValue: number | undefined,
+): number {
+  if (
+    envValue?.trim() === '-1' ||
+    (!envValue?.trim() && settingsValue === -1)
+  ) {
+    return -1;
+  }
+  return resolveNumber(
+    envValue,
+    settingsValue,
+    DEFAULT_COMPACTION_CHUNK_TOKENS,
+    {
+      integer: true,
+      minInclusive: 0,
+    },
+  );
+}
 
 export interface ResolvedCompactionTuning {
   /** Recent files restored after compaction (0 = restore none). */
@@ -141,6 +169,11 @@ export interface ResolvedCompactionTuning {
    * reattached. Below this threshold images stay in-place untouched.
    */
   imagePayloadThreshold: number;
+  /**
+   * Chunk size for staged compaction: 0 = sized from the receiving model's
+   * window, -1 = staged compaction off. See `ChatCompressionSettings.chunkTokens`.
+   */
+  chunkTokens: number;
 }
 
 /**
@@ -188,6 +221,10 @@ export function resolveCompactionTuning(
       settings?.imagePayloadThreshold,
       DEFAULT_IMAGE_PAYLOAD_THRESHOLD,
       { integer: true, minInclusive: 1 },
+    ),
+    chunkTokens: resolveChunkTokens(
+      process.env['QWEN_COMPACT_CHUNK_TOKENS'],
+      settings?.chunkTokens,
     ),
   };
 }

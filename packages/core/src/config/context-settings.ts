@@ -47,6 +47,17 @@ export interface ChatCompressionSettings {
    * Env override: `QWEN_IMAGE_PAYLOAD_THRESHOLD`.
    */
   imagePayloadThreshold?: number;
+  /**
+   * Staged (chunked) compaction. When a one-pass compression request would
+   * not fit the receiving model's window (the main model, or a distinct
+   * `compactionModel` too small for the history), the history is condensed
+   * in stages instead of being truncated: notes for each chunk of whole
+   * turns, then one state snapshot from those notes plus a small verbatim
+   * tail of the most recent turns. This sets the chunk size in estimated
+   * tokens: 0 (default) = half the window, at most 100K; -1 = off.
+   * Env override: `QWEN_COMPACT_CHUNK_TOKENS`.
+   */
+  chunkTokens?: number;
 }
 
 /**
