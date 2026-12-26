@@ -920,7 +920,8 @@ export function WorkspaceBindingCreator({
     if (
       attempt?.modelId !== undefined &&
       !attempt.sessionId &&
-      currentOptions?.modelSelectionSupported !== true
+      currentOptions?.modelSelectionSupported !== true &&
+      !optionsUnsupported
     )
       return;
     if (attempt?.worktree && !attempt.sessionId && !provider.sessionWorktrees)

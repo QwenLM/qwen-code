@@ -908,6 +908,50 @@ describe('Managed creation defaults', () => {
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
   });
 
+  it('retries a pending host-pinned preset on a legacy server', async () => {
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        modelPresets: [
+          { agentId: 'qwen-code', modelId: 'pinned', label: 'Pinned' },
+        ],
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions: vi.fn().mockRejectedValue(
+          Object.assign(new Error('missing'), {
+            status: 404,
+            code: 'not_found',
+          }),
+        ),
+      },
+    };
+    getSession.mockResolvedValue({
+      sessionId: 'session',
+      agentId: 'qwen-code',
+      initialApprovalMode: 'default',
+      modelSelection: { modelId: 'pinned' },
+      workspace: { workspaceId: 'one', cwdRelative: '.' },
+    });
+    create.mockRejectedValueOnce(new Error('network'));
+    await render('one', true, host);
+    await flush();
+    await send();
+    expect(create).toHaveBeenCalledTimes(1);
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Retry the same request',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    await flush();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0]);
+    expect(onCreated).toHaveBeenCalledWith('session', 'one');
+  });
+
   it('applies workspace defaults when approval options lack supported modes', async () => {
     const getSessionOptions = vi.fn().mockResolvedValue({
       approvalMode: 'default',
