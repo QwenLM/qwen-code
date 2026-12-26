@@ -19,9 +19,13 @@ vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => debugLoggerMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core/utils/ripgrepUtils.js', () => ({
-  canUseRipgrep: vi.fn(),
-}));
+vi.mock(
+  import('@qwen-code/qwen-code-core/utils/ripgrepUtils.js'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    canUseRipgrep: vi.fn(),
+  }),
+);
 
 describe('getUserStartupWarnings', () => {
   let testRootDir: string;

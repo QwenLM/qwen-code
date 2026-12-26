@@ -177,6 +177,33 @@ describe('DaemonWorkspaceService — daemon-host status provider integration', (
     expect(queryCount).toBe(0);
   });
 
+  it('logs a changed probe error and a recurrence after recovery independently per provider', async () => {
+    const daemonLog = { error: vi.fn() };
+    const first = createDaemonStatusProvider({ daemonLog });
+    const second = createDaemonStatusProvider({ daemonLog });
+    const denied = Object.assign(new Error('rg failed'), { code: 'EACCES' });
+    const missing = Object.assign(new Error('rg failed'), { code: 'ENOENT' });
+    const probe = vi
+      .spyOn(ripgrep, 'canUseRipgrep')
+      .mockRejectedValueOnce(denied)
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(missing);
+    try {
+      await first.getDaemonPreflightCells(WS_A);
+      await first.getDaemonPreflightCells(WS_A);
+      await second.getDaemonPreflightCells(WS_A);
+      await first.getDaemonPreflightCells(WS_A);
+      await first.getDaemonPreflightCells(WS_A);
+      expect(daemonLog.error.mock.calls.map(([, error]) => error.code)).toEqual(
+        ['EACCES', 'ENOENT', 'ENOENT', 'ENOENT'],
+      );
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it.each([true, false])(
     'keeps ripgrep diagnostics out of preflight and logs them when available (logger: %s)',
     async (hasLog) => {
@@ -206,8 +233,8 @@ describe('DaemonWorkspaceService — daemon-host status provider integration', (
           locality: 'daemon',
           error: 'Ripgrep could not run.',
           hint: hasLog
-            ? 'Install a working rg on PATH. See the daemon log for details.'
-            : 'Install a working rg on PATH.',
+            ? 'Install a working rg on PATH for faster searches. See the daemon log for details.'
+            : 'Install a working rg on PATH for faster searches.',
         });
         expect(JSON.stringify(status)).not.toContain('probe stderr');
       } finally {

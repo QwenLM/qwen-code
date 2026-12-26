@@ -19,7 +19,10 @@
 
 import { promises as fs } from 'node:fs';
 import { resolve } from 'node:path';
-import { canUseRipgrep } from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
+import {
+  canUseRipgrep,
+  RIPGREP_PROBE_FAILURE,
+} from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   type DaemonStatusProvider,
@@ -40,10 +43,8 @@ const REQUIRED_NODE_MAJOR = 22;
 
 /**
  * Construct the production `DaemonStatusProvider` for `qwen serve`.
- * Returns a fresh provider per call; provider is stateless so callers
- * can cache if hot-path overhead matters (currently both methods are
- * called only from the route handlers, so per-request allocation is
- * fine).
+ * Reuse the provider across preflight polls so repeated failures log only
+ * once until the probe recovers or reports a different failure.
  */
 export function createDaemonStatusProvider(
   options: {
@@ -52,6 +53,43 @@ export function createDaemonStatusProvider(
   } = {},
 ): DaemonStatusProvider {
   const readEnv = () => options.env ?? snapshotProcessEnv();
+  let lastRipgrepFailure: string | undefined;
+  async function checkRipgrep(): Promise<ServePreflightCell> {
+    const cell = { kind: 'ripgrep', locality: 'daemon' } as const;
+    try {
+      // Match Config.useBuiltinRipgrep: try PATH first, then the bundled rg.
+      const available = await canUseRipgrep(true);
+      lastRipgrepFailure = undefined;
+      return available
+        ? { ...cell, status: 'ok' }
+        : {
+            ...cell,
+            status: 'warning',
+            hint: 'Install ripgrep for faster grep tool execution.',
+          };
+    } catch (err) {
+      const { message, hint, log } = RIPGREP_PROBE_FAILURE;
+      const errorKind = mapDomainErrorToErrorKind(err);
+      if (options.daemonLog) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        const key = `${(error as NodeJS.ErrnoException).code ?? error.name}:${error.message}`;
+        if (key !== lastRipgrepFailure) {
+          options.daemonLog.error(log, error);
+          lastRipgrepFailure = key;
+        }
+      }
+      return {
+        ...cell,
+        status: 'error',
+        ...(errorKind ? { errorKind } : {}),
+        error: message,
+        hint: options.daemonLog
+          ? `${hint} See the daemon log for details.`
+          : hint,
+      };
+    }
+  }
+
   return {
     async getEnvStatus(
       boundWorkspace: string,
@@ -67,11 +105,7 @@ export function createDaemonStatusProvider(
     async getDaemonPreflightCells(
       boundWorkspace: string,
     ): Promise<ServePreflightCell[]> {
-      return buildDaemonPreflightCells(
-        boundWorkspace,
-        readEnv(),
-        options.daemonLog,
-      );
+      return buildDaemonPreflightCells(boundWorkspace, readEnv(), checkRipgrep);
     },
   };
 }
@@ -92,7 +126,7 @@ export function createDaemonStatusProvider(
 async function buildDaemonPreflightCells(
   boundWorkspace: string,
   env: Readonly<Record<string, string | undefined>>,
-  daemonLog?: PreflightLogger,
+  checkRipgrep: () => Promise<ServePreflightCell>,
 ): Promise<ServePreflightCell[]> {
   // Each builder returns (or eventually returns) one cell. We run them via
   // `Promise.allSettled` after wrapping every call in `Promise.resolve().then`
@@ -236,28 +270,7 @@ async function buildDaemonPreflightCells(
     { kind: 'node_version', run: nodeVersionCell },
     { kind: 'cli_entry', run: cliEntryCell },
     { kind: 'workspace_dir', run: workspaceDirCell },
-    {
-      kind: 'ripgrep',
-      run: () =>
-        safeCheck(
-          'ripgrep',
-          async () => {
-            // Mirror runtime behavior: `Config.useBuiltinRipgrep` defaults to
-            // `true`, so `canUseRipgrep(true)` prefers PATH `rg` and still
-            // reports the bundled binary when no system `rg` is installed.
-            // Passing `false` here would tell users "ripgrep missing" while
-            // the runtime can still use the bundled one — a misleading warning.
-            const ok = await canUseRipgrep(true);
-            return ok
-              ? { status: 'ok' as const }
-              : {
-                  status: 'warning' as const,
-                  hint: 'Install ripgrep for faster grep tool execution.',
-                };
-          },
-          daemonLog,
-        ),
-    },
+    { kind: 'ripgrep', run: checkRipgrep },
     {
       kind: 'git',
       run: () =>
@@ -301,13 +314,12 @@ async function buildDaemonPreflightCells(
 }
 
 async function safeCheck(
-  kind: 'ripgrep' | 'git' | 'npm',
+  kind: 'git' | 'npm',
   body: () => Promise<{
     status: 'ok' | 'warning';
     detail?: Record<string, unknown>;
     hint?: string;
   }>,
-  daemonLog?: PreflightLogger,
 ): Promise<ServePreflightCell> {
   try {
     const r = await body();
@@ -321,32 +333,17 @@ async function safeCheck(
   } catch (err) {
     // Classify so SDK consumers can render structured remediation
     // (`missing_binary` for ENOENT, `missing_file` for EACCES, etc.).
-    // Without this tag, the rg/git/npm catch path differs from the
+    // Without this tag, the git/npm catch path differs from the
     // sync-builder catch paths above, which all classify their own
     // errors. The outer `Promise.allSettled` catch in
     // `buildDaemonPreflightCells` is unreachable for slots whose `run`
     // is `() => safeCheck(...)`, because `safeCheck` always resolves
     // (its own try/catch swallows). So this is the only place to tag.
     const errorKind = mapDomainErrorToErrorKind(err);
-    // Preflight runs outside a CLI session. Keep multi-line probe diagnostics
-    // in the daemon log and return a short, actionable message to clients.
-    if (kind === 'ripgrep') {
-      daemonLog?.error(
-        'Ripgrep availability check failed',
-        err instanceof Error ? err : new Error(String(err)),
-      );
-    }
     return {
       kind,
       status: 'error',
-      ...(kind === 'ripgrep'
-        ? {
-            error: 'Ripgrep could not run.',
-            hint: daemonLog
-              ? 'Install a working rg on PATH. See the daemon log for details.'
-              : 'Install a working rg on PATH.',
-          }
-        : { error: err instanceof Error ? err.message : String(err) }),
+      error: err instanceof Error ? err.message : String(err),
       locality: 'daemon',
       ...(errorKind ? { errorKind } : {}),
     };

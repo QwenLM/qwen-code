@@ -7,7 +7,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { canUseRipgrep } from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
+import {
+  canUseRipgrep,
+  RIPGREP_PROBE_FAILURE,
+} from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 
 const debugLogger = createDebugLogger('STARTUP_WARNINGS');
 
@@ -57,8 +60,9 @@ const ripgrepAvailabilityCheck: WarningCheck = {
       }
       return null;
     } catch (error) {
-      debugLogger.debug('Ripgrep availability check failed', error);
-      return 'Ripgrep could not run. Falling back to built-in grep. Install a working rg on PATH for faster searches. Run with --debug for details.';
+      const { message, hint, log } = RIPGREP_PROBE_FAILURE;
+      debugLogger.debug(log, error);
+      return `${message} Falling back to built-in grep. ${hint} Run with --debug for details.`;
     }
   },
 };
