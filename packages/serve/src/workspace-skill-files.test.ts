@@ -727,20 +727,64 @@ describe('workspace-skill-files', () => {
         'utf8',
       ),
     ).toBe('new');
+
+    const attempts = [
+      {
+        content: 'from-A',
+        promise: writeWorkspaceSkillFile(
+          workspace,
+          descriptor,
+          'workspace',
+          'race.md',
+          'from-A',
+          undefined,
+          { createOnly: true },
+        ),
+      },
+      {
+        content: 'from-B',
+        promise: writeWorkspaceSkillFile(
+          workspace,
+          descriptor,
+          'workspace',
+          'race.md',
+          'from-B',
+          undefined,
+          { createOnly: true },
+        ),
+      },
+    ];
+    const settled = await Promise.allSettled(attempts.map((a) => a.promise));
+    const winnerIndex = settled.findIndex((s) => s.status === 'fulfilled');
+    const loser = settled.find((s) => s.status === 'rejected');
+    expect(winnerIndex).toBeGreaterThanOrEqual(0);
+    expect(loser).toMatchObject({
+      status: 'rejected',
+      reason: { code: 'skill_file_exists', statusCode: 409 },
+    });
+    expect(
+      await fs.readFile(
+        path.join(path.dirname(created.installedPath!), 'race.md'),
+        'utf8',
+      ),
+    ).toBe(attempts[winnerIndex]!.content);
   });
 
-  it('rejects GitHub source URLs that embed credentials', async () => {
+  it('rejects GitHub source URLs that embed credentials or query secrets', async () => {
     const workspace = await makeTempDir('qwen-skill-credential-url-');
-    await expect(
-      installWorkspaceSkill(workspace, {
-        name: 'credential-skill',
-        scope: 'workspace',
-        source: {
-          type: 'github',
-          url: 'https://user:secret@github.com/example/skills/blob/main/SKILL.md',
-        },
-      }),
-    ).rejects.toMatchObject({ code: 'invalid_skill_source' });
+    for (const url of [
+      'https://user:secret@github.com/example/skills/blob/main/SKILL.md',
+      'https://raw.githubusercontent.com/example/skills/main/demo/SKILL.md?token=secret',
+      'https://raw.githubusercontent.com/example/skills/main/demo/SKILL.md#secret',
+    ]) {
+      await expect(
+        installWorkspaceSkill(workspace, {
+          name: 'credential-skill',
+          scope: 'workspace',
+          source: { type: 'github', url },
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_skill_source' });
+    }
     expect(
       await fs
         .stat(path.join(workspace, '.qwen', 'skills', 'credential-skill'))

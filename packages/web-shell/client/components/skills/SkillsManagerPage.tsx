@@ -25,6 +25,10 @@ import {
   type DaemonWorkspaceSkillStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import {
+  continueGuardedNavigation,
+  registerUnsavedNavigationGuard,
+} from '../../unsaved-navigation-guard';
 import type {
   DaemonSkillCreateRequest,
   DaemonSkillMutationResult,
@@ -106,6 +110,12 @@ interface SkillsManagerPageProps {
   workspaceCwd?: string;
   workspaceControl?: ReactNode;
 }
+
+type LeaveAction = 'list' | 'close' | 'embedded-back' | 'run';
+
+type PendingLeaveAction =
+  | { type: 'internal'; action: LeaveAction }
+  | { type: 'external'; proceed: () => void };
 
 function skillLevelLabel(
   skill: DaemonWorkspaceSkillStatus,
@@ -243,9 +253,8 @@ export function SkillsManagerPage({
     scope?: DaemonSkillScope;
     source?: DaemonSkillSourceMetadata;
   } | null>(null);
-  const [pendingLeaveAction, setPendingLeaveAction] = useState<
-    'list' | 'close' | 'embedded-back' | 'run' | null
-  >(null);
+  const [pendingLeaveAction, setPendingLeaveAction] =
+    useState<PendingLeaveAction | null>(null);
   const pendingCreatedSkillRef = useRef<{
     name: string;
     level: 'project' | 'user';
@@ -518,20 +527,16 @@ export function SkillsManagerPage({
     void reload();
   }
 
-  function requestNavigation(
-    action: 'list' | 'close' | 'embedded-back' | 'run',
-  ): void {
+  function requestNavigation(action: LeaveAction): void {
     if (selectedSkill && editorBusy) return;
     if (selectedSkill && editorDirty) {
-      setPendingLeaveAction(action);
+      setPendingLeaveAction({ type: 'internal', action });
       return;
     }
     executeNavigation(action);
   }
 
-  function executeNavigation(
-    action: 'list' | 'close' | 'embedded-back' | 'run',
-  ): void {
+  function executeNavigation(action: LeaveAction): void {
     setEditorDirty(false);
     if (action === 'list') {
       returnToList();
@@ -544,6 +549,16 @@ export function SkillsManagerPage({
       onUseSkill(selectedSkill.name);
     }
   }
+
+  useEffect(() => {
+    if (!selectedSkill || (!editorDirty && !editorBusy)) return;
+    return registerUnsavedNavigationGuard((proceed) => {
+      if (editorBusy) return;
+      setPendingLeaveAction(
+        (current) => current ?? { type: 'external', proceed },
+      );
+    });
+  }, [selectedSkill, editorDirty, editorBusy]);
 
   const toggleNotice =
     notice && (!selectedSkill || notice.skillName === selectedSkill.name) ? (
@@ -846,9 +861,14 @@ export function SkillsManagerPage({
                 <AlertDialogAction
                   variant="destructive"
                   onClick={() => {
-                    const action = pendingLeaveAction;
+                    const pending = pendingLeaveAction;
                     setPendingLeaveAction(null);
-                    if (action) executeNavigation(action);
+                    if (!pending) return;
+                    if (pending.type === 'external') {
+                      continueGuardedNavigation(pending.proceed);
+                    } else {
+                      executeNavigation(pending.action);
+                    }
                   }}
                 >
                   {t('skills.files.unsavedDiscard')}

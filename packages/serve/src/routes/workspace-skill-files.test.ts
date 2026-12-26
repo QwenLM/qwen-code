@@ -314,6 +314,43 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(qualifiedWrongScope.body.code).toBe(
       'global_scope_requires_singular_owner',
     );
+    const qualifiedPutGlobal = await request(harness.app)
+      .put(`/workspaces/${encodedSecondary}/config/skills/sys-skill/file`)
+      .send({ scope: 'global', path: 'x.md', content: 'no' });
+    expect(qualifiedPutGlobal.status).toBe(400);
+    expect(qualifiedPutGlobal.body.code).toBe(
+      'global_scope_requires_singular_owner',
+    );
+    const qualifiedDeleteGlobal = await request(harness.app).delete(
+      `/workspaces/${encodedSecondary}/config/skills/sys-skill/file?scope=global&path=x.md`,
+    );
+    expect(qualifiedDeleteGlobal.status).toBe(400);
+    expect(qualifiedDeleteGlobal.body.code).toBe(
+      'global_scope_requires_singular_owner',
+    );
+    const qualifiedRefreshGlobal = await request(harness.app)
+      .post(
+        `/workspaces/${encodedSecondary}/config/skills/sys-skill/refresh-source`,
+      )
+      .send({ scope: 'global' });
+    expect(qualifiedRefreshGlobal.status).toBe(400);
+    expect(qualifiedRefreshGlobal.body.code).toBe(
+      'global_scope_requires_singular_owner',
+    );
+    const singularPutWorkspace = await request(harness.app)
+      .put('/workspace/config/skills/foo/file')
+      .send({ scope: 'workspace', path: 'x.md', content: 'no' });
+    expect(singularPutWorkspace.status).toBe(400);
+    expect(singularPutWorkspace.body.code).toBe(
+      'workspace_scope_requires_qualified_workspace',
+    );
+    const singularRefreshWorkspace = await request(harness.app)
+      .post('/workspace/config/skills/foo/refresh-source')
+      .send({ scope: 'workspace' });
+    expect(singularRefreshWorkspace.status).toBe(400);
+    expect(singularRefreshWorkspace.body.code).toBe(
+      'workspace_scope_requires_qualified_workspace',
+    );
 
     // Bundled skill is readable but rejects edits with 403 skill_read_only.
     const bundledRead = await request(harness.app).get(

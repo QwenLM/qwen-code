@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceSkillStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -357,5 +358,49 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector('[data-testid="skill-file-editor-textarea"]'),
     ).toBeNull();
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards app-level navigation while the editor is dirty', async () => {
+    skillsState.current.listFiles.mockResolvedValue({
+      skillName: 'gh-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 30 }],
+    });
+    skillsState.current.readFile.mockResolvedValue({
+      skillName: 'gh-skill',
+      path: 'SKILL.md',
+      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
+      size: 40,
+      writable: true,
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nunsaved sidebar navigation`);
+    });
+    const proceed = vi.fn();
+    await act(async () => {
+      expect(runNavigationWithGuard(proceed)).toBe(true);
+    });
+    expect(proceed).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    await act(async () => {
+      findButton('Discard changes')!.click();
+    });
+    expect(proceed).toHaveBeenCalledTimes(1);
   });
 });

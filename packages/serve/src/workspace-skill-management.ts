@@ -662,6 +662,12 @@ export function resolveGitHubSkill(sourceUrl: string): GitHubSkillPlan {
       'GitHub Skill URLs must not include credentials',
     );
   }
+  if (url.search || url.hash) {
+    skillError(
+      'invalid_skill_source',
+      'GitHub Skill URLs must not include query parameters or fragments',
+    );
+  }
   if (url.hostname === 'raw.githubusercontent.com') {
     if (!url.pathname.endsWith('/SKILL.md')) {
       skillError('invalid_skill_source', 'GitHub URL must point to SKILL.md');

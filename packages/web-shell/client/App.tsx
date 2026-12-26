@@ -51,6 +51,7 @@ import {
   useWebShellNavigation,
   type WebShellSettingsRouteOptions,
 } from './navigation';
+import { runNavigationWithGuard } from './unsaved-navigation-guard';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -12051,23 +12052,25 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      pendingCustomPanelRef.current = null;
-      splitClassificationGenerationRef.current += 1;
-      const currentNavigation = navigationRef.current;
-      const page = getInlinePagePanel(panel)?.urlPage;
-      if (currentNavigation && page) setMainView('chat');
-      else showChat();
-      setActivePanel(panel);
-      if (page) {
-        currentNavigation?.openPage(page, settingsOptions);
-      } else if (currentNavigation) {
-        reconcileNonUrlPanelNavigation(
-          panel,
-          currentNavigation,
-          navigationAppliedRef.current,
-          pendingCustomPanelRef,
-        );
-      }
+      runNavigationWithGuard(() => {
+        pendingCustomPanelRef.current = null;
+        splitClassificationGenerationRef.current += 1;
+        const currentNavigation = navigationRef.current;
+        const page = getInlinePagePanel(panel)?.urlPage;
+        if (currentNavigation && page) setMainView('chat');
+        else showChat();
+        setActivePanel(panel);
+        if (page) {
+          currentNavigation?.openPage(page, settingsOptions);
+        } else if (currentNavigation) {
+          reconcileNonUrlPanelNavigation(
+            panel,
+            currentNavigation,
+            navigationAppliedRef.current,
+            pendingCustomPanelRef,
+          );
+        }
+      });
     },
     [showChat],
   );

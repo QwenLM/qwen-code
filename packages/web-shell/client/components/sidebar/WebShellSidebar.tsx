@@ -117,6 +117,7 @@ import { SidebarSessionSurface } from './SidebarSessionSurface';
 import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
+import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
 import { useWebShellNavigation } from '../../navigation';
 import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
 import {
@@ -1172,7 +1173,7 @@ export function WebShellSidebar({
       setHomePreviewOpen(false);
       if (restoresColumn && collapsed) onCollapsedChange(false);
     }
-    open?.();
+    if (open) runNavigationWithGuard(open);
   };
   const handleLoadStandaloneSession = useMemo(
     () =>
@@ -4357,49 +4358,52 @@ export function WebShellSidebar({
         workspaceCwd || primaryWorkspaceCwd,
       );
       if (sessionIdentity === currentSessionIdentity) {
-        onSelectCurrentSession?.();
+        runNavigationWithGuard(() => onSelectCurrentSession?.());
         return;
       }
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
-      setCompletedUnreadIds((current) => {
-        if (!current.has(sessionIdentity)) return current;
-        const next = new Set(current);
-        next.delete(sessionIdentity);
-        return next;
-      });
-      setSessionBusy(sessionId, true, workspaceCwd);
-      void (async () => {
-        try {
-          // Preserve the two-argument call shape when no count is known:
-          // embedders (and their tests) pin the exact argument list, and an
-          // explicit undefined third argument is a different call.
-          if (historyMode) {
-            await onLoadSession(
-              sessionId,
-              workspaceCwd,
-              artifactCount,
-              historyMode,
-            );
-          } else if (artifactCount !== undefined) {
-            await onLoadSession(sessionId, workspaceCwd, artifactCount);
-          } else {
-            await onLoadSession(sessionId, workspaceCwd);
+      const beginLoad = () => {
+        setCompletedUnreadIds((current) => {
+          if (!current.has(sessionIdentity)) return current;
+          const next = new Set(current);
+          next.delete(sessionIdentity);
+          return next;
+        });
+        setSessionBusy(sessionId, true, workspaceCwd);
+        void (async () => {
+          try {
+            // Preserve the two-argument call shape when no count is known:
+            // embedders (and their tests) pin the exact argument list, and an
+            // explicit undefined third argument is a different call.
+            if (historyMode) {
+              await onLoadSession(
+                sessionId,
+                workspaceCwd,
+                artifactCount,
+                historyMode,
+              );
+            } else if (artifactCount !== undefined) {
+              await onLoadSession(sessionId, workspaceCwd, artifactCount);
+            } else {
+              await onLoadSession(sessionId, workspaceCwd);
+            }
+          } catch (err) {
+            if (isPermanentlyMissingSessionError(err)) {
+              markSessionCatalogDeleted(
+                workspace.client,
+                [sessionId],
+                workspaceCwd ?? primaryWorkspaceCwd,
+              );
+            }
+            if (!isAbortError(err)) {
+              onError(err, t('sidebar.switchFailed'));
+            }
+          } finally {
+            setSessionBusy(sessionId, false, workspaceCwd);
           }
-        } catch (err) {
-          if (isPermanentlyMissingSessionError(err)) {
-            markSessionCatalogDeleted(
-              workspace.client,
-              [sessionId],
-              workspaceCwd ?? primaryWorkspaceCwd,
-            );
-          }
-          if (!isAbortError(err)) {
-            onError(err, t('sidebar.switchFailed'));
-          }
-        } finally {
-          setSessionBusy(sessionId, false, workspaceCwd);
-        }
-      })();
+        })();
+      };
+      runNavigationWithGuard(beginLoad);
     },
     [
       currentSessionIdentity,
@@ -8717,7 +8721,10 @@ export function WebShellSidebar({
     {
       onNewSession,
       overloadPaused,
-      onSelectWorkspace,
+      onSelectWorkspace: onSelectWorkspace
+        ? (workspaceCwd) =>
+            runNavigationWithGuard(() => onSelectWorkspace(workspaceCwd))
+        : undefined,
       selectedWorkspaceCwd: workflowWorkspaceCwd,
       onOpenSettings: customSettingsHandler ?? onOpenSettings,
       onOpenPlugins,
