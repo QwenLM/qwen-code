@@ -79,13 +79,17 @@ export function useRestorePendingDraft(
   canRestore: boolean,
   composerRef: MutableRefObject<EditorHandle | null>,
   setText: (text: string) => void,
+  restoreSnapshotsRef?: MutableRefObject<boolean>,
 ) {
   const restoredKeyRef = useRef<string | undefined>(undefined);
   const restorePendingDraft = useCallback(
     (current: PendingPrompt) => {
       setText(restoreManagedPendingDraft(composerRef.current, current));
+      if (restoreSnapshotsRef?.current) {
+        restorePendingSnapshots(composerRef.current, current);
+      }
     },
-    [composerRef, setText],
+    [composerRef, setText, restoreSnapshotsRef],
   );
   useEffect(() => {
     if (!pendingHere) {

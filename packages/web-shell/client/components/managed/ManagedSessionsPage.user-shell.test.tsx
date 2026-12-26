@@ -493,6 +493,7 @@ describe('ManagedSessionsPage', () => {
       await act(async () => mocks.messageListProps!.onRetryClick!());
       expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
     }
+    mocks.addTags.mockClear();
     const discard = () =>
       [...container.querySelectorAll('button')]
         .find((button) => button.textContent === 'Discard this request')!
@@ -521,6 +522,49 @@ describe('ManagedSessionsPage', () => {
     expect(container.querySelector('textarea')?.value).toBe(body);
     if (revoked) expect(mocks.addTags).not.toHaveBeenCalled();
     else expect(mocks.addTags).toHaveBeenCalledWith(tags, { placement: 'top' });
+  });
+
+  it('restores table snapshot tags when a pending Managed prompt is reopened', async () => {
+    const tag = selectionTag(
+      {
+        source: 'data-result/v1',
+        result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+        rowCount: 2,
+        columns: [0],
+        heading: () => 'sales',
+        sourceRow: (i) => i + 1,
+        value: (i) => i,
+      },
+      'en',
+    );
+    const body = 'compare these';
+    const text = buildComposerPrompt(body, [tag]);
+    mocks.restoreEditorDraft.mockReturnValueOnce(body);
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new TypeError('Network failed'),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        text,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          draftText: body,
+          draftTags: [tag],
+          inputAnnotations: createInputAnnotationsFromComposerTags(text, [tag]),
+        },
+      );
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    await act(async () => root.unmount());
+    mocks.addTags.mockClear();
+    root = createRoot(container);
+    await render('s1');
+    expect(container.querySelector('textarea')?.value).toBe(body);
+    expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
   });
 
   it('refuses a table reference carried into shell mode without committing the draft', async () => {

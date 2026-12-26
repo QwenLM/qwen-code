@@ -208,7 +208,6 @@ import {
 } from './managed-composer-status';
 import {
   clearAcceptedManagedDraft,
-  restorePendingSnapshots,
   submitRetriedTurn,
   useRestorePendingDraft,
   type ManagedComposerSubmit,
@@ -2970,8 +2969,6 @@ function ManagedSessionsContent({
     composerCommit.current = undefined;
     if (selection.current !== sessionId) return true;
     restorePendingDraft(current);
-    if (restoreSnapshotsRef.current)
-      restorePendingSnapshots(composerRef.current, current);
     setError(undefined);
     // A create that committed server-side before an unconfirmed failure is
     // otherwise invisible until the user happens to press Refresh.
@@ -3377,6 +3374,7 @@ function ManagedSessionsContent({
       composerVisible,
     composerRef,
     setText,
+    restoreSnapshotsRef,
   );
   const runUserShellCommandRef = useRef(runUserShellCommand);
   runUserShellCommandRef.current = runUserShellCommand;
