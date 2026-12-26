@@ -383,6 +383,121 @@ describe('ChannelsManagerPage', () => {
     expect(inputByLabel('Client ID (AppKey)')).toBeNull();
   });
 
+  it('returns focus to the platform heading when authority is revoked', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    workspaceState.current.token = '';
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(trigger.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+    workspaceState.current.token = 'secret';
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('returns focus to the triggering platform when the method dialog is dismissed', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    const close = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Close')!;
+    expect(close).toBeDefined();
+    await act(async () => close.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('closes the method dialog and moves focus when the snapshot disappears', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    channelState.current.snapshot = undefined;
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('keeps focus inside the editor after choosing a method', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    const method = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.includes('Application bot'))!;
+    await act(async () => method.click());
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain('Access control');
+      expect(dialog?.contains(document.activeElement)).toBe(true);
+    });
+  });
+
+  it('resets the platform search when switching workspaces', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => setInputValue(input, 'Git'));
+    expect(input.value).toBe('Git');
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('');
+  });
+
   it('removes unavailable methods from an open chooser when the host changes the filter', async () => {
     channelState.current.catalog.push(webhookType);
     await renderPage();
@@ -401,6 +516,11 @@ describe('ChannelsManagerPage', () => {
 
     await renderPage('en', { channelSetupTypes: [] });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
     await renderPage();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
