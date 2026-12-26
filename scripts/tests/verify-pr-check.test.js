@@ -8988,6 +8988,7 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         { kind: 'review-thread', resolved: false, url: uResLaterMaint },
         { kind: 'change-request', resolved: false, url: uCr },
         { kind: 'review-body', resolved: false, url: uBodyBilingual },
+        { kind: 'review-body', resolved: false, url: uBodyBilingual },
         { kind: 'issue-comment', resolved: false, url: uCommentBot },
       ]);
 
@@ -9050,6 +9051,62 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(reportMentionsReviewUrl(`\`\`\`\n${url}\n\`\`\``, url)).toBe(
         false,
       );
+      expect(reportMentionsReviewUrl(`We did not review ${url}`, url)).toBe(
+        false,
+      );
+      expect(reportMentionsReviewUrl(`Not verified ${url}.`, url)).toBe(false);
+      expect(reportMentionsReviewUrl(`Unable to verify <${url}>.`, url)).toBe(
+        false,
+      );
+      expect(
+        reportMentionsReviewUrl(
+          `We haven't actually verified <${url}> yet.`,
+          url,
+        ),
+      ).toBe(false);
+      expect(
+        reportMentionsReviewUrl(
+          `The report does not restate findings 1 and 2 of <${url}>.`,
+          url,
+        ),
+      ).toBe(false);
+      expect(
+        reportMentionsReviewUrl(`Not a regression — verified ${url}.`, url),
+      ).toBe(true);
+      expect(
+        reportMentionsReviewUrl(
+          `We did not find issues when we reviewed ${url}.`,
+          url,
+        ),
+      ).toBe(true);
+      expect(reportMentionsReviewUrl(`未能复现，但已验证 ${url}。`, url)).toBe(
+        true,
+      );
+      expect(
+        reportMentionsReviewUrl(`We have not\nverified ${url}.`, url),
+      ).toBe(false);
+      expect(
+        reportMentionsReviewUrl(
+          `We reviewed ${url} but did not verify it.`,
+          url,
+        ),
+      ).toBe(false);
+      expect(reportMentionsReviewUrl(`Unverified ${url}`, url)).toBe(false);
+      expect(reportMentionsReviewUrl(`未对 ${url} 进行验证。`, url)).toBe(
+        false,
+      );
+      expect(
+        reportMentionsReviewUrl(
+          `[We did not verify this finding](${url})`,
+          url,
+        ),
+      ).toBe(false);
+      expect(
+        reportMentionsReviewUrl(
+          `Verified ${url}; the flaky test was not reviewed.`,
+          url,
+        ),
+      ).toBe(true);
     });
 
     it('enforces reviewCoverage statuses, resolving-commit OID verification, report/comment citations, and window/hard truncations', () => {
@@ -10135,6 +10192,9 @@ describe('PR #18609 Round-17/18 review and fidelity regressions', () => {
     expect(hasBlockingSeverityTag('No P1 remaining after the fix.')).toBe(
       false,
     );
+    expect(
+      hasBlockingSeverityTag('A [P1 auth bypass](https://x.invalid) is open'),
+    ).toBe(true);
     expect(hasBlockingSeverityTag('Fixed P1 in commit abc1234.')).toBe(false);
     expect(
       hasBlockingSeverityTag('Fixed P1 in abc1234, but still leaks fd.'),

@@ -47,6 +47,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isEntryPoint } from './lib/entry-point.js';
 import {
+  countBlockingLabels,
   hasBlockingLabel,
   htmlBlocks,
   lineMap,
@@ -2387,13 +2388,16 @@ export function extractBlockingReviewItems(
       const canon = parseReviewUrl(url)?.canonical ?? url;
       if (!seenItemUrls.has(canon)) {
         seenItemUrls.add(canon);
-        items.push({
-          kind,
-          resolved: false,
-          url,
-          author: entry.author ?? null,
-          excerpt: firstNonEmptyLine(entry.body),
-        });
+        const blockerCount = Math.max(1, countBlockingLabels(entry.body));
+        for (let ordinal = 0; ordinal < blockerCount; ordinal += 1) {
+          items.push({
+            kind,
+            resolved: false,
+            url,
+            author: entry.author ?? null,
+            excerpt: firstNonEmptyLine(entry.body),
+          });
+        }
       }
     }
   };
@@ -2426,29 +2430,166 @@ export function checkReviewThreads(
   return extractBlockingReviewItems(parsed, { coordinates });
 }
 
+const CITATION_DENIAL_NEG = String.raw`\b(?:not|never|no|without|unable\s+to|cannot|can't|can\s+not|couldn't|could\s+not|wouldn't|would\s+not|shouldn't|should\s+not|won't|won\s+not|wasn't|was\s+not|weren't|were\s+not|isn't|is\s+not|aren't|are\s+not|haven't|hasn't|hadn't|have\s+not|has\s+not|had\s+not|didn't|doesn't|don't|did\s+not|does\s+not|do\s+not|failed\s+to|fails?\s+to|yet\s+to|skipped|skip|skipping)\b`;
+const CITATION_DENIAL_VERB = String.raw`(?:verify|verified|verifying|review|reviewed|reviewing|restate|restates|restating|cite|cited|citing|mention|mentioned|mentioning|reference|referenced|referencing|confirm|confirmed|confirming|verification|confirmation|reproduce|reproduced|reproducing|reproduction)`;
+const CITATION_DENIAL_FILLER = String.raw`(?:\s+(?:yet|actually|really|fully|properly|directly|independently|truly|be|been|get|being|successfully|manually|automatically|able\s+to|able\s+to\s+be|a|an|the|thorough|comprehensive|full|previously|previous|once))*`;
+const CITATION_TARGET_TOKEN = String.raw`(?:the|this|that|these|those|any|all|each|every|finding|findings|issue|issues|comment|comments|thread|threads|review|reviews|verification|evidence|change|changes|code|diff|item|items|bug|bugs|fix|fixes|pr|pull|request|url|citation|link|anchor|report|result|results|1|2|3|4|5|6|7|8|9|10|and|of|at|in|on|by|for|to|from|with|about|against|e\.g\.|i\.e\.)`;
+const CITATION_TRAILING = String.raw`(?:\s+${CITATION_TARGET_TOKEN})*\s*$`;
+const CITATION_DENIAL_LEAD_RE = new RegExp(
+  `${CITATION_DENIAL_NEG}${CITATION_DENIAL_FILLER}\\s+${CITATION_DENIAL_VERB}${CITATION_TRAILING}`,
+  'i',
+);
+const CITATION_DENIAL_INVERTED_LEFT_RE =
+  /\b(?:never|not\s+once)\s+(?:was|is|were|are)\s*$/i;
+const CITATION_UNVERIFIED_RE =
+  /\b(?:unverified|unreviewed|unconfirmed)\b[\s:：—–-]*$/i;
+const CITATION_DENIAL_CN_NEG = '(?:从未|没有|未曾|无法|未能|尚未|未|不曾|没)';
+const CITATION_DENIAL_CN_VERB =
+  '(?:验证|核实|确认|审阅|审查|引用|提及|复现|重现)';
+const CITATION_DENIAL_CN_TOKENS =
+  '(?:的|之|该|此|这个|那个|问题|缺陷|项|内容|代码|提交|结果|证据|文件|报告|pr|url|在|中|里|上|经过|经|予以|进行过?|对|独立|重新|充分|完全|实际|严格|彻底|再次)';
+const CITATION_DENIAL_CN_RE = new RegExp(
+  `${CITATION_DENIAL_CN_NEG}(?:\\s*${CITATION_DENIAL_CN_TOKENS}){0,2}\\s*${CITATION_DENIAL_CN_VERB}(?:\\s*(?:的|之|该|此|这个|那个|问题|缺陷|项|内容|代码|提交|结果|证据|文件|报告|pr|url|在|中|里|上))*\\s*$`,
+  'u',
+);
+const CITATION_DENIAL_CN_LEFT_RE =
+  /(?:从未|没有|未曾|无法|未能|尚未|未|不曾|没)(?:对|针对|在)?\s*$/u;
+const CITATION_DENIAL_CN_RIGHT_VERB_RE =
+  /^\s*(?:进行过?|予以|做|经过|经|中)?\s*(?:验证|核实|确认|审阅|审查|引用|提及|复现|重现)/u;
+const CITATION_RIGHT_SUBJECT = String.raw`(?:we|i|they|it|this|that|the\s+(?:finding|issue|comment|thread|review|url|citation|item|link|anchor|report|result))`;
+const CITATION_RIGHT_PREFIX = String.raw`^\s*(?:(?:[,.:—–-]|\b(?:but|however|although|though|and)\b)\s*)*(?:(?:was|is|are|were|has|have|had|did|do|does|could|can|would|should)\s+)?(?:${CITATION_RIGHT_SUBJECT}\s+)?`;
+const CITATION_DENIAL_RIGHT_RE = new RegExp(
+  `${CITATION_RIGHT_PREFIX}${CITATION_DENIAL_NEG}${CITATION_DENIAL_FILLER}\\s+${CITATION_DENIAL_VERB}\\b`,
+  'i',
+);
+const CITATION_DENIAL_RIGHT_UNVERIFIED_RE = new RegExp(
+  `${CITATION_RIGHT_PREFIX}(?:unverified|unreviewed|unconfirmed)\\b`,
+  'i',
+);
+const CITATION_DENIAL_RIGHT_CN_RE = new RegExp(
+  `^\\s*(?:[,，:：—–-]\\s*)*${CITATION_DENIAL_CN_NEG}(?:\\s*${CITATION_DENIAL_CN_TOKENS}){0,2}\\s*${CITATION_DENIAL_CN_VERB}`,
+  'u',
+);
+
+function isDeniedCitationContext(prose, start, end) {
+  const left = prose.slice(Math.max(0, start - 160), start);
+  let boundary = -1;
+  for (let i = left.length - 1; i >= 0; i -= 1) {
+    const ch = left[i];
+    if (ch === '.') {
+      if (i + 1 < left.length && !/\s/.test(left[i + 1])) continue;
+      const tail = left.slice(Math.max(0, i - 4), i + 1).toLowerCase();
+      if (/(?:^|[^a-z])(?:e\.g|i\.e|etc)\.$/.test(tail)) continue;
+    }
+    if ('.!?;。！？；'.includes(ch)) {
+      boundary = i;
+      break;
+    }
+  }
+  const clause = left.slice(boundary + 1).trimEnd();
+  const contrastRe =
+    /(?:,\s*(?:but|however|yet|and)\s+|\s(?:but|however|while|whereas|although|though)\s+|,\s*(?:we|i|they|he|she|it|the|this|that|these|those|another|other|a|an)\b|但是|但|不过|然而|同时|而)/gi;
+  let governingClause = clause;
+  for (const match of clause.matchAll(contrastRe)) {
+    governingClause = clause.slice(match.index + match[0].length).trimStart();
+  }
+  const rightRaw = prose.slice(end, end + 100).trimStart();
+  if (
+    CITATION_DENIAL_LEAD_RE.test(governingClause) ||
+    CITATION_UNVERIFIED_RE.test(governingClause) ||
+    CITATION_DENIAL_CN_RE.test(governingClause)
+  ) {
+    return true;
+  }
+  if (
+    CITATION_DENIAL_INVERTED_LEFT_RE.test(governingClause) &&
+    new RegExp(`^${CITATION_DENIAL_VERB}\\b`, 'i').test(rightRaw)
+  ) {
+    return true;
+  }
+  const right = rightRaw.split(
+    /[;；.!?。！？\n]|\band\s+(?!(?:we|i|they|it|did|do|does|have|has|had|was|were|is|are|could|can|would|should|not|never)\b)/i,
+  )[0];
+  if (
+    CITATION_DENIAL_CN_LEFT_RE.test(governingClause) &&
+    CITATION_DENIAL_CN_RIGHT_VERB_RE.test(right)
+  ) {
+    return true;
+  }
+  return (
+    CITATION_DENIAL_RIGHT_RE.test(right) ||
+    CITATION_DENIAL_RIGHT_UNVERIFIED_RE.test(right) ||
+    CITATION_DENIAL_RIGHT_CN_RE.test(right)
+  );
+}
+
 /**
- * Pure deterministic URL/anchor presence check on comment-, code-fence-, and
+ * Deterministic URL/anchor presence check on comment-, code-fence-, and
  * fold-stripped text that retains Markdown link destinations (`[text](url)`,
- * `<url>`) and inline-code anchors. Authoritative disposition lives in
- * structured `assertions.json reviewCoverage`, never in free-prose negation
- * regexes.
+ * `<url>`) and inline-code anchors. Citations whose governing context denies
+ * verification/review (`We have not verified <url>`) do not count.
  */
 export function reportMentionsReviewUrl(reportText, url) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
-  const prose = visibleTextWithLinks(reportText).toLowerCase();
+  const prose = visibleTextWithLinks(reportText)
+    .toLowerCase()
+    .replace(/\u2019/g, "'");
   const parsed = parseReviewUrl(url);
   if (parsed) {
-    const escapedUrl = parsed.canonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const escapedAnchor = parsed.anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return (
-      new RegExp(`${escapedUrl}(?!\\d)`, 'i').test(prose) ||
-      new RegExp(`${escapedAnchor}(?!\\d)`, 'i').test(prose)
+    const urlPattern = new RegExp(
+      `${parsed.canonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`,
+      'gi',
     );
+    const anchorPattern = new RegExp(
+      `${parsed.anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`,
+      'gi',
+    );
+    const urlMatches = [];
+    for (const match of prose.matchAll(urlPattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      const previous = urlMatches[urlMatches.length - 1];
+      if (previous && prose.slice(previous.end, start).trim() === '') {
+        previous.end = end;
+      } else {
+        urlMatches.push({ index: start, end });
+      }
+    }
+    for (const match of urlMatches) {
+      if (!isDeniedCitationContext(prose, match.index, match.end)) {
+        return true;
+      }
+    }
+    for (const match of prose.matchAll(anchorPattern)) {
+      const insideUrl = urlMatches.some(
+        (urlMatch) =>
+          match.index >= urlMatch.index &&
+          match.index + match[0].length <= urlMatch.end,
+      );
+      if (insideUrl) continue;
+      if (
+        !isDeniedCitationContext(
+          prose,
+          match.index,
+          match.index + match[0].length,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
   const trimmed = String(url ?? '')
     .trim()
     .toLowerCase();
-  return trimmed !== '' && prose.includes(trimmed);
+  if (trimmed === '') return false;
+  let from = 0;
+  for (;;) {
+    const at = prose.indexOf(trimmed, from);
+    if (at === -1) return false;
+    if (!isDeniedCitationContext(prose, at, at + trimmed.length)) return true;
+    from = at + trimmed.length;
+  }
 }
 
 function checkReviewCoverage(

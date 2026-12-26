@@ -65,8 +65,9 @@
 
 ### 非目标
 
-- 不在 `verify-pr-check.mjs` 中实现自然语言否定句语法分析、完整 CommonMark/GFM
-  状态表推理或中英双语翻译配对启发式：结构化 `assertions.json` 字段（`transform`、
+- 不在 `verify-pr-check.mjs` 中实现完整自然语言否定句语法分析、完整 CommonMark/GFM
+  状态表推理或中英双语翻译配对启发式（仅做下文有界的引用否认语境检查）：
+  结构化 `assertions.json` 字段（`transform`、
   `transformRecord`、`fidelityAxes`、`reviewCoverage`、`notCovered`）是唯一权威
   契约，保证门禁确定且精炼。
 - 不把 `uid=0` 设为非 `merge-ready` 轮次的无条件硬错误：确实需要以 root 装包的
@@ -74,10 +75,10 @@
   阻断仅凭 root 跑测把非 root 权限路径签发为 `merge-ready`。
 - 不自动排除 PR 作者本人的顶层评论：维护者经常用与提 PR 相同的账号发表独立复评
   （如 `#18581` 的 `7239376491` 与 `7239998370`）。
-- 不从处置声称中读出意图：`reviewCoverage.evidence` 与已发布引用只校验结构、非空
-  与 URL 存在性，因此点名该 URL 的否认句（例如 `We have not verified <url>`）与
-  肯定句一样满足引用要求。区分二者正是第一条非目标所禁止的散文否定句语法分析；
-  该声称仍由轮次作者负责。
+- 不从散文推断完整处置：`reviewCoverage.evidence` 与结构化 `reviewCoverage` 字段
+  仍是权威；已发布引用检查限定为 URL/锚点存在性，并拒绝其支配子句否认验证、审阅或
+  引用的引用（例如 `We have not verified <url>` 或
+  `does not restate findings ... of <url>`），不做通用自然语言否定句语法分析。
 - 不声称 `metadata` 轴在两棵树都归构建者所有的车道上见证了跨属主保留：非 root
   进程无法创建属主为其他 uid 的条目，而 `uid=0` 探针被拒付，因此 `uid`/`gid` 比对
   可以在零属主差异下通过。闭合它需要由具备 root 能力的准备步骤植入属主、再降权到
@@ -268,8 +269,8 @@
       - 遗漏任意阻塞项，或标为 `reproduced`/`not-measured` 时拒绝 `merge-ready`。
       - 开放阻塞项拒绝 `no-defect-claimed`；须以非空 `evidence` 标为
         `not-reproduced`，且 `report.md` 与 `comment.md`（若存在）均通过确定性 URL/
-        锚点存在检查（`reportMentionsReviewUrl`，强制 `(?!\d)` 数字边界并忽略 HTML
-        注释与围栏代码块）。
+        锚点存在检查（`reportMentionsReviewUrl`，强制 `(?!\d)` 数字边界、忽略 HTML
+        注释与围栏代码块，并拒绝否认验证/审阅/引用的支配子句）。
       - 已解决的维护者阻塞线程可标为 `not-reproduced`（附引用），或标为结构化
         `no-defect-claimed`：要求 `resolvedBy`（7-40 位十六进制提交 OID，并经宿主
         `context.json` `commits` 校验；宿主无提交列表时 fail closed）与等于已验证
@@ -295,15 +296,17 @@
   对抗探针（含门控假阴性反例）与新增变异。
 - **范围选择**：新增按 diff 触发的五轴**解包重打包与保真变换**对抗验证协议。
 - **方法与报告第 4 项**：补充代理信号门控假阴性攻击、假二进制修复的真实二进制复
-  测，以及 1 URL = 1 项的 `assertions.json` `reviewCoverage` 结构化契约。
+  测，以及每个可见阻塞标签按规范 GitHub URL 独立计项的 `assertions.json`
+  `reviewCoverage` 结构化契约。
 
 ## 设计决策与权衡
 
 - **以纯结构化契约替代自然语言散文启发式**：早期迭代尝试从自由散文中解析中英否定
   语法、GFM 状态表与双语译文配对，导致校验器膨胀至约 9,700 行且反复引入边界回归。
   收敛为由宿主摘要（`reviewSha256`、`fidelityTriggerPaths`、`commits`、
-  `manifestSha256`）背书的确定性 1 URL = 1 项结构化契约后，体量减半且全部安全与保
-  真边界保持严格 fail-closed。
+  `manifestSha256`）背书的确定性结构化契约（每个可见阻塞标签按规范 GitHub URL
+  独立计项，隐藏双语镜像不重复）后，体量减半且全部安全与保真边界保持严格
+  fail-closed。
 - **对每条开放阻塞项要求实时证据而非作者豁免**：维护者常使用 PR 作者本人的 GitHub
   账号发表独立评审，因此开放阻塞项绝不接受 `no-defect-claimed`。bot 生命周期头豁免
   绑定到 bot 作者；`/verify-pr` 报告（带验证头或末行精确署名脚注）按类排除，使历
@@ -343,8 +346,9 @@
    `sparse-layout`）、`manifestSha256`、`uid=0` 拒付以及 CLI 摘要与植入文件拦截。
 3. `scripts/tests/verify-pr-check.test.js`：验证 `uid=0` 告警与 `root-only` 互斥、
    `transform` + `fidelityTriggerPaths`、纯结构化 `hasBlockingSeverityTag()`、
-   1 URL = 1 项 `extractBlockingReviewItems()`、`reportMentionsReviewUrl()`、
-   `reviewCoverage`、硬/软窗口截断及完整 CLI 宿主信任边界校验。
+   每个可见阻塞标签独立计项的 `extractBlockingReviewItems()`、
+   `reportMentionsReviewUrl()`、`reviewCoverage`、硬/软窗口截断及完整 CLI
+   宿主信任边界校验。
 4. `scripts/tests/verify-pr-model-proxy.test.js`、
    `scripts/tests/qwen-triage-workflow.test.js`、`scripts/tests/verify-pr-vm-*.test.js`、
    `.github/scripts/qwen-triage-workflow.test.mjs`、ESLint、Prettier、`actionlint`

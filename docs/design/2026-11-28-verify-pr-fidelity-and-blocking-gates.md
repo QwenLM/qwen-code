@@ -59,9 +59,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
 - Bind `review-threads.json` with a SHA-256 digest (`reviewSha256` inside host
   `pr.json`, printed as `review-sha256` by `verify-pr-prepare.mjs`) and enforce
   blocking review coverage mechanically in `verify-pr-check.mjs` through a
-  **pure structural contract** (`1 canonical GitHub URL = 1 blocking item`,
-  authoritative disposition in structured `assertions.json reviewCoverage`, and
-  deterministic URL/anchor checks in `report.md` / `comment.md`).
+  **pure structural contract** (each visible blocking label is one blocking
+  item keyed by canonical GitHub URL, authoritative disposition in structured
+  `assertions.json reviewCoverage`, and deterministic URL/anchor checks in
+  `report.md` / `comment.md`).
 - Extend `.qwen/skills/verify-pr/SKILL.md` with:
   - a diff-triggered five-axis adversarial protocol for extract-repack and
     fidelity-preserving transform diffs,
@@ -74,9 +75,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
 
 ### Non-Goals
 
-- Do not implement natural-language prose negation parsers, full CommonMark/GFM
-  status-table reasoning, or bilingual translation-pairing heuristics inside
-  `verify-pr-check.mjs`: structured `assertions.json` fields (`transform`,
+- Do not implement full natural-language prose negation parsers, full
+  CommonMark/GFM status-table reasoning, or bilingual translation-pairing
+  heuristics inside `verify-pr-check.mjs` (only the bounded citation-context
+  denial check below): structured `assertions.json` fields (`transform`,
   `transformRecord`, `fidelityAxes`, `reviewCoverage`, `notCovered`) are the
   sole authoritative contract, keeping the gate deterministic and compact.
 - Do not make `uid=0` an unconditional error on non-`merge-ready` rounds:
@@ -87,13 +89,12 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   maintainers frequently post independent review comments under the same account
   that opened the PR (as occurred on `#18581` comments `7239376491` and
   `7239998370`).
-- Do not read intent out of a disposition attestation:
-  `reviewCoverage.evidence` and the published citation are checked for
-  structure, non-emptiness and URL presence, so a denial-shaped sentence
-  naming the URL (for example `We have not verified <url>`) satisfies the
-  citation requirement exactly as an affirmative one does. Distinguishing
-  them is the prose negation parsing the first Non-Goal forbids; the
-  attestation remains the round author's responsibility.
+- Do not infer the whole disposition from prose: `reviewCoverage.evidence` and
+  the structured `reviewCoverage` fields stay authoritative, while the
+  published citation check is bounded to URL/anchor presence and rejects a
+  governing clause that denies verification, review, or citation (for example
+  `We have not verified <url>` or `does not restate findings ... of <url>`).
+  It does not implement general natural-language negation parsing.
 - Do not claim the `metadata` axis witnesses cross-owner preservation on a
   lane where both trees are builder-owned: a non-root process cannot create
   an entry owned by another uid, and a `uid=0` probe is refused, so
@@ -319,9 +320,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       (`**Critical:**` then `The collector leaks one fd per round.`); both reuse
       the same label rules and discharges, and a following line that is itself
       a label is a separate entry, not a description.
-    - `extractBlockingReviewItems` enforces PR URL coordinate binding and maps
-      review signals **1-to-1 by canonical GitHub URL** (zero bilingual
-      duplication and zero prose state-table inference):
+    - `extractBlockingReviewItems` enforces PR URL coordinate binding and
+      counts each visible blocking label as its own item keyed by canonical
+      GitHub URL (hidden bilingual mirrors do not duplicate items and no prose
+      state-table inference is used):
       - every unresolved review thread (`resolved: false`),
       - every resolved review thread carrying a maintainer or trusted-bot
         blocking tag (`resolved: true`, except threads tied to a standing
@@ -330,8 +332,9 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         `resolved: false`),
       - every standing `CHANGES_REQUESTED` review (`resolved: false`),
       - every non-`DISMISSED` maintainer or trusted-bot `reviewBody` or
-        `issueComment` carrying an explicit blocking tag (`resolved: false`,
-        deduplicated by canonical URL).
+        `issueComment` carrying explicit blocking tags (`resolved: false`, one
+        item per visible blocking label, deduplicated by canonical URL across
+        entries).
     - Refuse `merge-ready` on missing/null/legacy `reviewSha256`, omitted
       `--review-threads` when `reviewSha256` is present, a thread whose
       `comments` array is empty (its body was never fetched, so it cannot
@@ -350,9 +353,9 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         refuses `merge-ready`.
       - Open blocking items refuse `no-defect-claimed`; only `not-reproduced`
         with non-empty `evidence` and deterministic URL/anchor presence
-        (`reportMentionsReviewUrl`, honoring `(?!\d)` boundary and ignoring
-        HTML comments/code fences) in both `report.md` and `comment.md` (when
-        present) discharges them.
+        (`reportMentionsReviewUrl`, honoring `(?!\d)` boundary, ignoring
+        HTML comments/code fences, and rejecting denial-governed citations) in
+        both `report.md` and `comment.md` (when present) discharges them.
       - Resolved maintainer blocking threads accept either `not-reproduced`
         (with citations) or a structured `no-defect-claimed` disposition:
         `resolvedBy` (a 7-40 hex commit OID matching host `context.json`

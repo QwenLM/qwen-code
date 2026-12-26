@@ -1163,9 +1163,7 @@ function projectInlineChildren(
       continue;
     }
     if (c.type === 'softbreak' || c.type === 'hardbreak') {
-      if (includeLinks || linkDepth === 0) {
-        if (!isHtmlHidden(state, line)) out += '\n';
-      }
+      if (!isHtmlHidden(state, line)) out += '\n';
       line += 1;
       continue;
     }
@@ -1175,7 +1173,7 @@ function projectInlineChildren(
         const l = line + k;
         const hidden = isHtmlHidden(state, l);
         const seg = parts[k];
-        if (seg !== '' && !hidden && (includeLinks || linkDepth === 0)) {
+        if (seg !== '' && !hidden) {
           out += seg;
         }
         mark(l, hidden, seg);
@@ -1186,7 +1184,7 @@ function projectInlineChildren(
     if (c.type === 'code_inline') {
       const hidden = isHtmlHidden(state, line);
       mark(line, hidden, c.content);
-      if (!hidden && (includeLinks || linkDepth === 0) && includeCodeInline) {
+      if (!hidden && includeCodeInline) {
         if (keepTransformEmphasis && /\*\*Transform/i.test(c.content)) {
           out += ' ';
         } else {
@@ -1265,8 +1263,8 @@ function applyContainerToken(state, token) {
 
 /**
  * Visible prose/headings/tables rendered by CommonMark/GFM outside comments,
- * code blocks, inline code, links, and `<details>` folds (tracking both block
- * and inline `<details>` / `</details>` tokens).
+ * code blocks, inline code, link destinations, and `<details>` folds (tracking
+ * both block and inline `<details>` / `</details>` tokens).
  */
 export function renderedBlocks(
   src,
@@ -1356,8 +1354,8 @@ export function renderedBlocks(
 }
 
 /**
- * Plain visible text outside comments, code blocks, links, and `<details>`
- * folds (retaining inline code spans for lead-line inspection).
+ * Plain visible text outside comments, code blocks, link destinations, and
+ * `<details>` folds (retaining inline code spans for lead-line inspection).
  */
 export function visibleText(src) {
   if (typeof src !== 'string' || src === '') return '';
@@ -1547,7 +1545,27 @@ export function lineMap(src) {
 
 const DECORATION_PREFIX_RE =
   /^(?:(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+|\([ \t]*\)|\[[ xX]\])[ \t]*/u;
-const DECORATION_SUFFIX_RE = /(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u;
+const DECORATION_CHAR_RE = /^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)$/u;
+const decorationSuffixStart = (s) => {
+  let end = s.length;
+  while (end > 0) {
+    let cp = s.codePointAt(end - 1);
+    let width = 1;
+    if (cp >= 0xdc00 && cp <= 0xdfff && end >= 2) {
+      const high = s.codePointAt(end - 2);
+      if (high >= 0x10000) {
+        cp = high;
+        width = 2;
+      }
+    }
+    const ch = s.slice(end - width, end);
+    if (!DECORATION_CHAR_RE.test(ch)) {
+      return end === s.length ? -1 : end;
+    }
+    end -= width;
+  }
+  return 0;
+};
 const STRIP_EDGE_DECORATION = (s) => {
   let out = s.trim();
   for (let i = 0; i < 8; i++) {
@@ -1556,7 +1574,9 @@ const STRIP_EDGE_DECORATION = (s) => {
     out = next;
   }
   for (let i = 0; i < 8; i++) {
-    const next = out.replace(DECORATION_SUFFIX_RE, '').trim();
+    const start = decorationSuffixStart(out);
+    if (start < 0) break;
+    const next = out.slice(0, start).trim();
     if (next === out) break;
     out = next;
   }
@@ -1587,6 +1607,7 @@ const BRACKET_TAG_RE = new RegExp(
   `(?:\\[${SEV}\\]|【${SEV}】)(?!\\s*\\()`,
   'i',
 );
+const BRACKET_TAG_GLOBAL_RE = new RegExp(BRACKET_TAG_RE.source, 'gi');
 const LINE_LABEL_RE = new RegExp(
   `^${SEV}(?:\\s*[:：]|\\s+[—–-](?=\\s)|\\s*\\((?!\\s*0\\b))`,
   'i',
@@ -1727,7 +1748,7 @@ function rowBlocking(row) {
 /**
  * Returns true when a review body carries a visible blocking severity label
  * (P0, P1, Critical, Blocker) in a rendered heading, paragraph, list item,
- * blockquote, or GFM table row — never inside comments, code, links, or
+ * blockquote, or GFM table row — never inside comments, code, or
  * `<details>` folds.
  */
 export function hasBlockingLabel(src) {
@@ -1801,4 +1822,93 @@ export function hasBlockingLabel(src) {
     }
   }
   return tables.some((t) => t.some(rowBlocking));
+}
+
+/**
+ * Counts visible blocking labels in a review body, one per labelled line or
+ * explicit bracket tag, while ignoring hidden folds/comments/code.
+ */
+export function countBlockingLabels(src) {
+  if (typeof src !== 'string' || src.trim() === '') return 0;
+  const { blocks } = renderedBlocks(src);
+  const orderedBlocks = Array.isArray(blocks) ? blocks : [];
+  const standaloneLabel = (line) =>
+    STANDALONE_LABEL_RE.test(STRIP_EDGE_DECORATION(FULLWIDTH_MAP(line)));
+  const describesDefect = (rawNext) => {
+    const next = STRIP_EDGE_DECORATION(FULLWIDTH_MAP(rawNext));
+    return (
+      next !== '' &&
+      !STANDALONE_LABEL_RE.test(next) &&
+      !LINE_LABEL_RE.test(next) &&
+      !isDischarged(next)
+    );
+  };
+  const nextBlockDescribesDefect = (nextBlock) => {
+    if (!nextBlock) return false;
+    if (nextBlock.kind === 'paragraph') {
+      const nextLine = nextBlock.text
+        .split('\n')
+        .find((l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '');
+      return nextLine !== undefined && describesDefect(nextLine);
+    }
+    if (nextBlock.kind === 'heading') return describesDefect(nextBlock.text);
+    if (nextBlock.kind === 'row' && Array.isArray(nextBlock.cells)) {
+      return (
+        rowBlocking(nextBlock.cells) ||
+        nextBlock.cells.some((cell) => describesDefect(cell))
+      );
+    }
+    return false;
+  };
+  const lineHits = (line, isHeading = false) => {
+    if (!lineHasBlockingLabel(line, { isHeading })) return 0;
+    const bracketTags = line.match(BRACKET_TAG_GLOBAL_RE);
+    return bracketTags ? Math.max(1, bracketTags.length) : 1;
+  };
+  let count = 0;
+  for (let bi = 0; bi < orderedBlocks.length; bi += 1) {
+    const block = orderedBlocks[bi];
+    if (block.kind === 'heading') {
+      count += lineHits(block.text, true);
+      continue;
+    }
+    if (block.kind === 'row') {
+      if (Array.isArray(block.cells) && rowBlocking(block.cells)) {
+        const joined = block.cells.join(' ');
+        const bracketTags = joined.match(BRACKET_TAG_GLOBAL_RE);
+        count += bracketTags ? Math.max(1, bracketTags.length) : 1;
+      }
+      continue;
+    }
+    const lines = block.text.split('\n');
+    let blockHits = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const hits = lineHits(lines[i]);
+      if (hits > 0) {
+        count += hits;
+        blockHits += hits;
+        continue;
+      }
+      if (
+        standaloneLabel(lines[i]) &&
+        i + 1 < lines.length &&
+        describesDefect(lines[i + 1])
+      ) {
+        count += 1;
+        blockHits += 1;
+      }
+    }
+    const contentLines = lines.filter(
+      (l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '',
+    );
+    if (
+      blockHits === 0 &&
+      contentLines.length === 1 &&
+      standaloneLabel(contentLines[0]) &&
+      nextBlockDescribesDefect(orderedBlocks[bi + 1])
+    ) {
+      count += 1;
+    }
+  }
+  return count;
 }
