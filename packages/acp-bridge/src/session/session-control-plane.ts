@@ -12429,8 +12429,7 @@ export function createSessionControlPlane(
                 })();
                 await entry.modelBoundary.waitForApplyingAndRecheck(
                   sessionId,
-                  isClosingOrAuthorizingClose(entry),
-                  pendingAbort.signal,
+                  () => isClosingOrAuthorizingClose(entry),
                   assertLivePromptEntry,
                   entry,
                 );

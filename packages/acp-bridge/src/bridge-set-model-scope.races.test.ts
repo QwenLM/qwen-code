@@ -7,6 +7,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   MODEL_SWITCH_GUARD_META_KEY,
+  PROMPT_CANCEL_METHOD,
+  PROMPT_CANCEL_REASON_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
@@ -63,7 +65,7 @@ function boundaryMeta(extra: Record<string, unknown> = {}) {
 }
 
 describe('bridge session/set_model turn-boundary races', () => {
-  it('does not dispatch a queued prompt cancelled while waiting for a model switch', async () => {
+  it('preserves pre-dispatch cancellation intent while waiting for a model switch', async () => {
     let finishFirst!: () => void;
     const firstTurn = new Promise<void>((resolve) => {
       finishFirst = resolve;
@@ -142,9 +144,19 @@ describe('bridge session/set_model turn-boundary races', () => {
       ).toEqual({ removed: true });
       releaseApply();
       await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-      await expect(second).rejects.toMatchObject({ name: 'AbortError' });
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(handle.agent.promptCalls).toHaveLength(1);
+      // A cancellation that lands before forward still reaches the child:
+      // the prompt is forwarded and the cancel handshake carries the intent.
+      void second.catch(() => {});
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(2));
+      await vi.waitFor(() =>
+        expect(handle.agent.extMethodCalls).toContainEqual({
+          method: PROMPT_CANCEL_METHOD,
+          params: {
+            sessionId: session.sessionId,
+            _meta: { [PROMPT_CANCEL_REASON_META_KEY]: 'user' },
+          },
+        }),
+      );
     } finally {
       releaseApply();
       finishFirst();
@@ -292,7 +304,7 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it('does not dispatch a queued prompt whose deadline expired while waiting for a model switch', async () => {
+  it('keeps deadline settlement while a queued prompt waits for a model switch', async () => {
     let finishFirst!: () => void;
     const firstTurn = new Promise<void>((resolve) => {
       finishFirst = resolve;
@@ -352,8 +364,7 @@ describe('bridge session/set_model turn-boundary races', () => {
       await expect(second).rejects.toMatchObject({
         name: 'PromptDeadlineExceededError',
       });
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(handle.agent.promptCalls).toHaveLength(1);
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(2));
     } finally {
       releaseApply();
       finishFirst();

@@ -4,10 +4,7 @@ import {
   type SetSessionModelRequest,
   type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
-import {
-  PromptDeadlineExceededError,
-  SessionNotFoundError,
-} from '../bridgeErrors.js';
+import { SessionNotFoundError } from '../bridgeErrors.js';
 import type { EventBus } from '../eventBus.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { hasModelSwitchGuard } from './model-switch-guard.js';
@@ -217,14 +214,13 @@ export class ModelTurnBoundary {
 
   async waitForApplyingAndRecheck<T extends ModelTurnBoundaryOwner>(
     sessionId: string,
-    closing: boolean,
-    signal: AbortSignal,
+    isClosing: () => boolean,
     assertLive: (sessionId: string, entry: T) => void,
     owner: T,
   ) {
     await this.waitForApplying();
     assertLive(sessionId, owner);
-    throwIfPromptBoundaryRefused(sessionId, closing, signal);
+    if (isClosing()) throw new SessionNotFoundError(sessionId);
   }
 
   withSnapshot<T extends { state: Record<string, unknown> }>(status: T) {
@@ -316,20 +312,6 @@ export function classifyModelSwitchRequest(req: SetSessionModelRequest) {
     );
   }
   return { boundaryRequested, guardedSwitch };
-}
-
-export function throwIfPromptBoundaryRefused(
-  sessionId: string,
-  closing: boolean,
-  signal: AbortSignal,
-) {
-  if (closing) throw new SessionNotFoundError(sessionId);
-  if (signal.aborted) {
-    if (signal.reason instanceof PromptDeadlineExceededError) {
-      throw signal.reason;
-    }
-    throw new DOMException('Prompt aborted', 'AbortError');
-  }
 }
 
 export function getCanonicalModelId(
