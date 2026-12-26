@@ -268,14 +268,11 @@ import {
 import {
   registerWorkspaceQualifiedRuntimeRoutes,
   registerWorkspaceRuntimeRoutes,
-  type StandbyPrimaryReadinessProvider,
 } from './routes/workspace-runtime.js';
 import {
-  registerStandbyControlRoutes,
-  type PendingDirectBindRequest,
-  type StandbyBindStateReader,
-} from './routes/standby-control.js';
-import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
+  createServerStandbyWiring,
+  type ServeAppStandbyDeps,
+} from './standby/server-standby-wiring.js';
 import {
   createDaemonWorkspaceService,
   type DaemonWorkspaceService,
@@ -659,7 +656,9 @@ function getRuntimeEffectiveEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-export interface ServeAppDeps extends ServeHealthMonitorDeps {
+export interface ServeAppDeps
+  extends ServeHealthMonitorDeps,
+    ServeAppStandbyDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -916,15 +915,6 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     cwd: string,
     options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
   ) => Promise<WorkspaceRuntime>;
-  disposeUnpublishedWorkspaceRuntime?: (
-    runtime: WorkspaceRuntime,
-  ) => Promise<void>;
-  standbyPool?: StandbyChannelPool;
-  registerPendingDirectBind?: (
-    canonicalWorkspaceCwd: string,
-    request: PendingDirectBindRequest,
-  ) => () => void;
-  onStandbyBindStateReady?: (reader: StandbyBindStateReader) => void;
   managedScratchRoot?: ManagedScratchRoot;
   validateWorkspaceRuntimeForPublication?: (
     runtime: WorkspaceRuntime,
@@ -3427,19 +3417,19 @@ export function createServeApp(
       daemonEnv,
     });
   }
-  const standbyBindStateRef: { current?: StandbyBindStateReader } = {};
-  const isStandbyBoundWorkspace = (workspaceCwd: string): boolean =>
-    standbyBindStateRef.current?.isBoundWorkspaceCwd(workspaceCwd) === true;
-  const isStandbyPinnedWorkspace = (workspaceCwd: string): boolean =>
-    standbyBindStateRef.current?.isPinnedWorkspaceCwd(workspaceCwd) === true;
-
+  const standby = createServerStandbyWiring({
+    enabled: opts.standbyOnly === true,
+    deps,
+    workspaceRegistry,
+    isClosing: () => runtimeStopsClosing,
+    daemonLog,
+  });
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     hostedHarness,
     generatedUiRoutesMounted,
     executionSandboxEnabled: sandboxed,
-    standbyOnly: opts.standbyOnly === true,
-    isStandbyBoundWorkspace: isStandbyPinnedWorkspace,
+    ...standby.capabilitiesRouteOptions,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -3616,108 +3606,15 @@ export function createServeApp(
         )?.(runtime);
     },
   });
-  const isStandbyPrimaryReady = (): boolean =>
-    standbyBindStateRef.current?.isBound() === true ||
-    deps.standbyPool?.snapshot().state === 'ready' ||
-    standbyBindStateRef.current?.isBindingFromReadyPool() === true;
-  const standbyPrimaryReadiness: StandbyPrimaryReadinessProvider | undefined =
-    opts.standbyOnly === true
-      ? {
-          isReady: isStandbyPrimaryReady,
-          waitForReady: async (timeoutMs: number) => {
-            if (isStandbyPrimaryReady()) return true;
-            const ac = new AbortController();
-            let bindTimer: NodeJS.Timeout | undefined;
-            const waiters: Array<Promise<boolean>> = [];
-            if (deps.standbyPool) {
-              waiters.push(deps.standbyPool.waitForReady(timeoutMs, ac.signal));
-            }
-            if (standbyBindStateRef.current?.isBinding() === true) {
-              waiters.push(
-                new Promise<boolean>((resolve) => {
-                  const onAbort = () => {
-                    clearTimeout(bindTimer);
-                    resolve(false);
-                  };
-                  ac.signal.addEventListener('abort', onAbort, { once: true });
-                  bindTimer = setTimeout(() => {
-                    ac.signal.removeEventListener('abort', onAbort);
-                    resolve(false);
-                  }, timeoutMs);
-                  bindTimer.unref();
-                  void standbyBindStateRef.current?.waitForInFlightBind().then(
-                    (bound) => {
-                      clearTimeout(bindTimer);
-                      ac.signal.removeEventListener('abort', onAbort);
-                      resolve(bound);
-                    },
-                    () => {
-                      clearTimeout(bindTimer);
-                      ac.signal.removeEventListener('abort', onAbort);
-                      resolve(false);
-                    },
-                  );
-                }),
-              );
-            }
-            if (waiters.length === 0) return isStandbyPrimaryReady();
-            try {
-              if (waiters.length === 1) {
-                const ready = await waiters[0]!;
-                return ready || isStandbyPrimaryReady();
-              }
-              const ready = await new Promise<boolean>((resolve) => {
-                let remaining = waiters.length;
-                let settled = false;
-                for (const waiter of waiters) {
-                  void waiter.then(
-                    (ok) => {
-                      if (settled) return;
-                      if (ok || isStandbyPrimaryReady()) {
-                        settled = true;
-                        resolve(true);
-                        return;
-                      }
-                      remaining -= 1;
-                      if (remaining === 0) {
-                        settled = true;
-                        resolve(isStandbyPrimaryReady());
-                      }
-                    },
-                    () => {
-                      if (settled) return;
-                      remaining -= 1;
-                      if (remaining === 0) {
-                        settled = true;
-                        resolve(isStandbyPrimaryReady());
-                      }
-                    },
-                  );
-                }
-              });
-              return ready || isStandbyPrimaryReady();
-            } finally {
-              ac.abort();
-              clearTimeout(bindTimer);
-            }
-          },
-        }
-      : undefined;
-
-  registerWorkspaceRuntimeRoutes(app, {
+  const runtimeRouteDeps = {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
-    ...(standbyPrimaryReadiness ? { standbyPrimaryReadiness } : {}),
-  });
-  registerWorkspaceQualifiedRuntimeRoutes(app, {
-    workspaceRegistry,
-    mutate,
-    safeBody,
-    sendBridgeError,
-    ...(standbyPrimaryReadiness ? { standbyPrimaryReadiness } : {}),
-  });
+    ...standby.runtimeRouteOptions,
+  };
+  registerWorkspaceRuntimeRoutes(app, runtimeRouteDeps);
+  registerWorkspaceQualifiedRuntimeRoutes(app, runtimeRouteDeps);
   if (generatedUiRoutesMounted) {
     mountGeneratedUiRoutes(app, {
       workspaceRegistry,
@@ -4073,7 +3970,7 @@ export function createServeApp(
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     workspaceRegistry,
-    isStandbyBoundWorkspace: isStandbyPinnedWorkspace,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     workspaceTrustHotReloadAvailable:
       deps.workspaceTrustHotReloadAvailable === true,
     ...(deps.getWorkspaceTrustPolicySnapshot
@@ -4088,7 +3985,7 @@ export function createServeApp(
   });
   registerWorkspaceQualifiedTrustRoutes(app, {
     workspaceRegistry,
-    isStandbyBoundWorkspace: isStandbyPinnedWorkspace,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     workspaceTrustHotReloadAvailable:
       deps.workspaceTrustHotReloadAvailable === true,
     ...(deps.getWorkspaceTrustPolicySnapshot
@@ -4112,7 +4009,7 @@ export function createServeApp(
     historyRoot: historyScope?.runtimeBaseDir,
     maxRegisteredWorkspaces,
     workspaceRegistry,
-    isStandbyBoundWorkspace: isStandbyPinnedWorkspace,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     mutate,
     safeBody,
     createWorkspaceRuntime: deps.createWorkspaceRuntime,
@@ -4135,43 +4032,7 @@ export function createServeApp(
   (
     app.locals as { workspaceManagementHandle?: WorkspaceManagementHandle }
   ).workspaceManagementHandle = workspaceManagementHandle;
-  const standbyBindState =
-    opts.standbyOnly === true
-      ? registerStandbyControlRoutes(app, {
-          workspaceRegistry,
-          safeBody,
-          ...(deps.liveConversationWorkspace
-            ? {
-                reservedWorkspaceRoots: [
-                  deps.liveConversationWorkspace.rootPath,
-                ],
-              }
-            : {}),
-          isClosing: () => runtimeStopsClosing,
-          isStandbyPoolReady: () =>
-            deps.standbyPool?.snapshot().state === 'ready',
-          onDiagnosticLine: (line) => {
-            if (daemonLog) {
-              daemonLog.error(line);
-            } else {
-              writeStderrLine(line);
-            }
-          },
-          createWorkspaceRuntime: deps.createWorkspaceRuntime,
-          disposeUnpublishedRuntime: deps.disposeUnpublishedWorkspaceRuntime,
-          publishStandbyBoundRuntime:
-            workspaceManagementHandle.publishStandbyBoundRuntime,
-          registerPendingDirectBind: deps.registerPendingDirectBind,
-        })
-      : undefined;
-  if (standbyBindState) {
-    standbyBindStateRef.current = standbyBindState;
-    serveAppLifecycle.addAppDrain(() => standbyBindState.sealAndWait());
-    (
-      app.locals as { standbyBindHandle?: StandbyBindStateReader }
-    ).standbyBindHandle = standbyBindState;
-    deps.onStandbyBindStateReady?.(standbyBindState);
-  }
+  standby.mountControl(app, workspaceManagementHandle, serveAppLifecycle);
   (
     app.locals as {
       workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
@@ -4740,21 +4601,6 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
     conversationRuntimeActivity,
   });
-  const beforePrimaryChildReload =
-    opts.standbyOnly === true
-      ? async (runtime: WorkspaceRuntime) => {
-          if (
-            !runtime.primary ||
-            (runtime.bridge.isWorkspaceControlLive?.() ??
-              runtime.bridge.isChannelLive?.()) === true
-          ) {
-            return;
-          }
-          await standbyBindStateRef.current?.bindPrimaryWorkspaceLazily(
-            runtime,
-          );
-        }
-      : undefined;
   registerWorkspaceLifecycleRoutes(app, {
     workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
@@ -4767,7 +4613,7 @@ export function createServeApp(
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
     parseAndValidateClientId: (req, res) =>
       parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-    ...(beforePrimaryChildReload ? { beforePrimaryChildReload } : {}),
+    ...standby.lifecycleRouteOptions,
   });
   registerWorkspaceQualifiedLifecycleRoutes(app, {
     workspaceRegistry,
@@ -4775,7 +4621,7 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
     invalidateServeFeaturesCache,
-    ...(beforePrimaryChildReload ? { beforePrimaryChildReload } : {}),
+    ...standby.lifecycleRouteOptions,
   });
   registerWorkspaceToolsRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
@@ -4820,7 +4666,7 @@ export function createServeApp(
         getWorkspaceTrustPolicySnapshot: deps.getWorkspaceTrustPolicySnapshot,
         workspaceRuntime: primaryRuntime,
         workspaceRegistry,
-        isStandbyBoundWorkspace,
+        isStandbyBoundWorkspace: standby.isBoundWorkspace,
         mutate,
         safeBody,
         sendBridgeError,
@@ -4862,7 +4708,7 @@ export function createServeApp(
       registerWorkspaceQualifiedSkillsRoutes(router, {
         archiveInstalls,
         getWorkspaceTrustPolicySnapshot: deps.getWorkspaceTrustPolicySnapshot,
-        isStandbyBoundWorkspace,
+        isStandbyBoundWorkspace: standby.isBoundWorkspace,
         getSkillsSnapshot: (workspaceCwd) =>
           trustedSkillsConfigStatus.snapshot(workspaceCwd),
         workspaceRegistry,
@@ -5170,13 +5016,7 @@ export function createServeApp(
       initialDelayMs = 0,
     ) => {
       if (runtimeStopsClosing) return;
-      if (
-        opts.standbyOnly === true &&
-        runtime.primary &&
-        !standbyBindStateRef.current?.isBoundWorkspaceCwd(runtime.workspaceCwd)
-      ) {
-        return;
-      }
+      if (standby.shouldSkipScheduledKeepalive(runtime)) return;
       const trusted = runtime.primary
         ? isPrimaryWorkspaceTrusted()
         : runtime.trusted;
@@ -5307,7 +5147,7 @@ export function createServeApp(
     workspaceRememberLane,
     isLiveSessionActive: (sessionId) =>
       liveCoordinator.isActiveSession(sessionId),
-    isStandbyBoundWorkspace: isStandbyPinnedWorkspace,
+    isStandbyBoundWorkspace: standby.isPinnedWorkspace,
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {
@@ -5649,7 +5489,7 @@ export function createServeApp(
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
-        standbyBindState?.sealAndWait() ?? Promise.resolve(),
+        standby.sealAndWait(),
         workspaceManagementHandle.sealAndWait(),
         (
           app.locals as {

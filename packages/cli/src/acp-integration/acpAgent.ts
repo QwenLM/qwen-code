@@ -377,10 +377,12 @@ import {
   type PoolSnapshotByNameRow,
 } from './mcp-status-projection.js';
 import { recomputeMcpGating } from '../config/hot-reload.js';
+import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
-  applyHooksReloadToConfigs,
-  startAcpHooksSettingsWatcher,
-} from './hooks-settings-reload.js';
+  createAcpHooksSettingsWatcherLifecycle,
+  ensureStandbyBootstrapSkillManager,
+  type AcpStandbyBootstrapOptions,
+} from './standby/bootstrap-watchers.js';
 import {
   buildSessionHooksStatus,
   buildWorkspaceHooksStatus,
@@ -3199,12 +3201,7 @@ export async function runAcpAgent(
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     externalToolGuardRequired?: boolean;
     externalToolGuardProviderAttached?: boolean;
-    settingsWatcher?: import('../config/settingsWatcher.js').SettingsWatcher;
-    standbyOnlyLightweightBootstrap?: boolean;
-    onPostInitialize?: () =>
-      | import('../config/settingsWatcher.js').SettingsWatcher
-      | undefined;
-  },
+  } & AcpStandbyBootstrapOptions,
 ) {
   // Conversations-runtime provenance, accepted by the CLI entry point only in
   // ACP mode with the private parent capability present. Frozen for the
@@ -3300,9 +3297,13 @@ export async function runAcpAgent(
   let agentInstance: QwenAgent | undefined;
   let connection: AgentSideConnection;
   let output: ReturnType<typeof createAcpOutput>;
-  let stopHooksSettingsWatcher: () => void = () => {};
-  let postInitializeWatchersStarted = false;
-  let acpClosing = false;
+  const hooksSettingsWatcher = createAcpHooksSettingsWatcherLifecycle({
+    config,
+    settings,
+    getAgent: () => agentInstance,
+    options,
+    debugLogger,
+  });
   markAcpStartup('transportSetupStart');
   try {
     output = createAcpOutput(process.stdout);
@@ -3376,31 +3377,7 @@ export async function runAcpAgent(
           void initializeTelemetry(config).then(() => {
             registerAcpEventLoopLagGauge(() => eventLoopMonitor.snapshot());
           });
-          if (
-            options?.standbyOnlyLightweightBootstrap === true &&
-            !postInitializeWatchersStarted &&
-            !acpClosing &&
-            !config.getShellExecutionSandbox?.()
-          ) {
-            postInitializeWatchersStarted = true;
-            try {
-              const deferredWatcher = options.onPostInitialize?.();
-              stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
-                settings,
-                () =>
-                  agentInstance
-                    ? agentInstance.applyHooksReloadToKnownConfigs(true)
-                    : Promise.resolve(),
-                deferredWatcher ?? options.settingsWatcher,
-              );
-            } catch (err) {
-              debugLogger.warn(
-                `[ACP] Deferred settings watcher startup failed: ${
-                  err instanceof Error ? err.message : String(err)
-                }`,
-              );
-            }
-          }
+          hooksSettingsWatcher.onInitializeResponse();
         }
       },
     });
@@ -3440,20 +3417,8 @@ export async function runAcpAgent(
     throw err;
   }
 
-  if (
-    !config.getShellExecutionSandbox?.() &&
-    options?.standbyOnlyLightweightBootstrap !== true
-  ) {
-    stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
-      settings,
-      () =>
-        agentInstance
-          ? agentInstance.applyHooksReloadToKnownConfigs(true)
-          : Promise.resolve(),
-      options?.settingsWatcher,
-    );
-  }
-  registerCleanup(() => stopHooksSettingsWatcher());
+  hooksSettingsWatcher.startImmediateIfEnabled();
+  registerCleanup(() => hooksSettingsWatcher.stop());
 
   // Both the SIGTERM handler and the IDE-initiated close path need
   // to drain the MCP pool before runExitCleanup. Single helper
@@ -3587,7 +3552,7 @@ export async function runAcpAgent(
       );
     }
     const terminal = agent.beginManagedShutdown();
-    stopHooksSettingsWatcher();
+    hooksSettingsWatcher.stop();
     managedShutdownPromise = (async () => {
       const failures: unknown[] = [];
       try {
@@ -3651,7 +3616,7 @@ export async function runAcpAgent(
   const shutdownHandler = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    acpClosing = true;
+    hooksSettingsWatcher.markClosing();
     prepareFileWatchersForProcessExit();
     debugLogger.debug('[ACP] Shutdown signal received, closing streams');
 
@@ -3663,7 +3628,7 @@ export async function runAcpAgent(
         exitCode = 1;
         debugLogger.error('[ACP] Managed shutdown error:', err);
       } finally {
-        stopHooksSettingsWatcher();
+        hooksSettingsWatcher.stop();
         eventLoopMonitor.dispose();
       }
       try {
@@ -3716,7 +3681,7 @@ export async function runAcpAgent(
   const shutdownFailures: unknown[] = [];
   try {
     await connection.closed;
-    acpClosing = true;
+    hooksSettingsWatcher.markClosing();
     prepareFileWatchersForProcessExit();
     if (agentInstance?.isTrustedManagedParent()) {
       try {
@@ -3739,7 +3704,7 @@ export async function runAcpAgent(
   } catch (error) {
     shutdownFailures.push(error);
   } finally {
-    acpClosing = true;
+    hooksSettingsWatcher.markClosing();
     try {
       if (!shuttingDown) await output.close();
     } catch (error) {
@@ -3747,7 +3712,7 @@ export async function runAcpAgent(
     }
     process.off('SIGTERM', shutdownHandler);
     process.off('SIGINT', shutdownHandler);
-    stopHooksSettingsWatcher();
+    hooksSettingsWatcher.stop();
     eventLoopMonitor.dispose();
   }
   if (shutdownFailures.length === 1) throw shutdownFailures[0];
@@ -9414,14 +9379,12 @@ class QwenAgent implements Agent {
     }
   }
 
-  private async ensureBootstrapSkillManager(config: Config): Promise<void> {
-    if (
-      this.standbyOnlyLightweightBootstrap &&
-      config === this.config &&
-      !config.getSkillManager()
-    ) {
-      await config.ensureSkillManagerInitialized?.();
-    }
+  private ensureBootstrapSkillManager(config: Config): Promise<void> {
+    return ensureStandbyBootstrapSkillManager(
+      this.standbyOnlyLightweightBootstrap,
+      this.config,
+      config,
+    );
   }
 
   private async buildWorkspaceSkillsStatus(

@@ -81,6 +81,12 @@ import {
   type TargetRejection,
   type WorkspaceGitCloner,
 } from '../workspace-git-clone.js';
+import {
+  createStandbyRuntimePublisher,
+  WorkspaceRegistrationRejectedError,
+} from '../standby/publish-standby-runtime.js';
+
+export { WorkspaceRegistrationRejectedError };
 
 // Upper bound on total registered workspaces (startup + dynamic). Each
 // registration allocates a full runtime (bridge, channel factory, sub-session
@@ -307,17 +313,6 @@ class DesktopCommitError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'DesktopCommitError';
-  }
-}
-
-export class WorkspaceRegistrationRejectedError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'WorkspaceRegistrationRejectedError';
   }
 }
 
@@ -795,183 +790,24 @@ export function registerWorkspaceManagementRoutes(
     }
   };
 
-  const publishStandbyBoundRuntime = async (
-    canonicalCwd: string,
-    prepare: () => Promise<WorkspaceRuntime>,
-    disposeUnpublished: (runtime: WorkspaceRuntime) => Promise<void>,
-    isClosing?: () => boolean,
-  ): Promise<WorkspaceRuntime> => {
-    const closing = () => sealed || isClosing?.() === true;
-    if (closing()) {
-      throw new WorkspaceRegistrationRejectedError(
-        503,
-        'daemon_shutting_down',
-        'Daemon is shutting down.',
-      );
-    }
-    if (isReservedWorkspacePath(canonicalCwd)) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'conversation_workspace_reserved',
-        'Workspace path is reserved for Conversations.',
-      );
-    }
-    if (
-      managedScratchRoot &&
-      !isScratchRootCompatible(canonicalCwd, managedScratchRoot.canonicalRoot)
-    ) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'scratch_root_conflict',
-        'Workspace path conflicts with the managed scratch root.',
-      );
-    }
-    const activeOperation = inFlight.get(canonicalCwd);
-    if (
-      activeOperation === 'removal' ||
-      [...committedRemovalRuntimes.values()].some(
-        (candidate) =>
-          canonicalizeIfPresent(candidate.workspaceCwd) === canonicalCwd,
-      )
-    ) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'workspace_removal_in_progress',
-        'Workspace removal is in progress.',
-      );
-    }
-    if (activeOperation) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'workspace_registration_in_progress',
-        'Workspace registration is in progress.',
-      );
-    }
-    if (workspaceRegistry.getManagedEntryByWorkspaceCwd(canonicalCwd)) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'workspace_exists',
-        'Workspace is already registered.',
-      );
-    }
-    const nested =
-      conflictsWithRegisteredWorkspace(canonicalCwd) ||
-      conflictsWithActiveClone(canonicalCwd) ||
-      [...inFlight].some(
-        ([cwd, operation]) =>
-          cwd !== canonicalCwd &&
-          (operation === 'addition' || operation === 'promotion') &&
-          (isWithinRoot(canonicalCwd, cwd) || isWithinRoot(cwd, canonicalCwd)),
-      );
-    if (nested) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'workspace_nested',
-        'Workspace path nests with an existing workspace.',
-      );
-    }
-    if (projectedWorkspaceCount() >= maxRegisteredWorkspaces) {
-      throw new WorkspaceRegistrationRejectedError(
-        409,
-        'workspace_limit_reached',
-        'Workspace registration limit reached.',
-      );
-    }
-    inFlight.set(canonicalCwd, 'addition');
-    operationStarted();
-    let releaseConsumerIntent: WorkspaceSnapshotConsumerIntent | undefined;
-    let runtime: WorkspaceRuntime | undefined;
-    let published = false;
-    try {
-      releaseConsumerIntent = await acquireWorkspaceSnapshotConsumerIntent(
-        workspaceRegistry,
-        canonicalCwd,
-      );
-      if (closing()) {
-        throw new WorkspaceRegistrationRejectedError(
-          503,
-          'daemon_shutting_down',
-          'Daemon is shutting down.',
-        );
-      }
-      runtime = await prepare();
-      const publish = async () => {
-        if (closing()) {
-          throw new WorkspaceRegistrationRejectedError(
-            503,
-            'daemon_shutting_down',
-            'Daemon is shutting down.',
-          );
-        }
-        if (
-          workspaceRegistry.getManagedEntryByWorkspaceCwd(runtime!.workspaceCwd)
-        ) {
-          throw new WorkspaceRegistrationRejectedError(
-            409,
-            'workspace_exists',
-            'Workspace is already registered.',
-          );
-        }
-        if (
-          conflictsWithRegisteredWorkspace(runtime!.workspaceCwd) ||
-          conflictsWithActiveClone(runtime!.workspaceCwd)
-        ) {
-          throw new WorkspaceRegistrationRejectedError(
-            409,
-            'workspace_nested',
-            'Workspace path nests with an existing workspace.',
-          );
-        }
-        if (projectedWorkspaceCount() > maxRegisteredWorkspaces) {
-          throw new WorkspaceRegistrationRejectedError(
-            409,
-            'workspace_limit_reached',
-            'Workspace registration limit reached.',
-          );
-        }
-        await withWorkspaceRegistrationContainment(runtime!.workspaceCwd, () =>
-          withWorkspaceSnapshotConsumerMutation(
-            workspaceRegistry,
-            runtime!,
-            undefined,
-            () => workspaceRegistry.add(runtime!),
-            { registration: true },
-          ),
-        );
-        published = true;
-        await retireForgottenWorkspaceClaims(runtime!);
-        try {
-          await runtimeRemoval?.runtimeAdded?.(runtime!);
-        } catch (err) {
-          try {
-            writeStderrLine(
-              `qwen serve: workspace runtime adapter notification failed after registry add: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
-          } catch {
-            // The runtime is registered; diagnostics are best-effort.
-          }
-        }
-      };
-      if (runWorkspaceTrustOperation) {
-        await runWorkspaceTrustOperation(publish);
-      } else {
-        await publish();
-      }
-      return runtime;
-    } finally {
-      try {
-        if (runtime && !published) {
-          await disposeUnpublished(runtime);
-        }
-      } finally {
-        inFlight.delete(canonicalCwd);
-        operationFinished();
-        releaseConsumerIntent?.();
-      }
-    }
-  };
+  const publishStandbyBoundRuntime = createStandbyRuntimePublisher({
+    isSealed: () => sealed,
+    isReservedWorkspacePath,
+    managedScratchRoot,
+    inFlight,
+    committedRemovalRuntimes,
+    canonicalizeIfPresent,
+    workspaceRegistry,
+    conflictsWithRegisteredWorkspace,
+    conflictsWithActiveClone,
+    projectedWorkspaceCount,
+    maxRegisteredWorkspaces,
+    operationStarted,
+    operationFinished,
+    retireForgottenWorkspaceClaims,
+    runtimeRemoval,
+    runWorkspaceTrustOperation,
+  });
 
   const disposedQuarantines = new WeakSet<WorkspaceRuntime>();
 

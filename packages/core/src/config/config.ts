@@ -201,6 +201,10 @@ import { InputFormat, OutputFormat } from '../output/types.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { SkillManager } from '../skills/skill-manager.js';
+import {
+  collectConfigSkillSettingsWarnings,
+  ensureConfigSkillManagerInitialized,
+} from './skill-manager-init.js';
 import { clearCollectedSkillEntriesCache } from '../tools/skill-utils.js';
 import { maybeRunAutoSkillCurator } from '../skills/skill-curator.js';
 import {
@@ -13794,93 +13798,46 @@ export class Config {
     this.settingsWatcher = watcher;
   }
 
-  private async collectSkillSettingsWarnings(
-    manager: SkillManager,
-  ): Promise<void> {
-    if (!this.skillSettingsListsProvider) {
-      return;
-    }
-    try {
-      const lists = this.skillSettingsListsProvider();
-      const skills = await manager.listSkills();
-      const extensionIdByName = new Map(
-        this.getExtensions().map((extension) => [extension.name, extension.id]),
-      );
-      const defaultOffNames = new Set<string>();
-      for (const skill of skills) {
-        const extensionId = skill.extensionName
-          ? extensionIdByName.get(skill.extensionName)
-          : undefined;
-        if (skill.level !== 'extension' || !extensionId) continue;
-        const state = this.extensionManager.getExtensionSkillState(
-          extensionId,
-          authoredSkillName(skill),
-        );
-        if (state.defaultEnabled === false && !state.workspaceEnabled) {
-          defaultOffNames.add(skill.name.trim().toLowerCase());
-        }
-      }
-      this.warnings.push(
+  private collectSkillSettingsWarnings(manager: SkillManager): Promise<void> {
+    return collectConfigSkillSettingsWarnings({
+      manager,
+      skillSettingsListsProvider: this.skillSettingsListsProvider,
+      getExtensions: () => this.getExtensions(),
+      extensionManager: this.extensionManager,
+      warnings: this.warnings,
+      debugLogger: this.debugLogger,
+      collectGrantWarnings: (lists, skills, defaultOffNames) => [
         ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
         ...bareDisablementBlocksQualifiedGrantWarnings(
           lists,
           this.getDisabledSkillNames(),
           skills,
         ),
-      );
-    } catch (error) {
-      this.debugLogger.warn(
-        `Skill settings migration warning skipped: ${getErrorMessage(error)}`,
-      );
-    }
+      ],
+    });
   }
 
-  /**
-   * Lazily initializes the SkillManager when bootstrap skipped it (e.g.
-   * standby-only lightweight ACP bootstrap) and a later workspace skills RPC
-   * requests it. Deduplicates concurrent calls and starts watching to match
-   * Config.initialize().
-   */
-  async ensureSkillManagerInitialized(): Promise<SkillManager | null> {
-    if (this.shutdownRequested || this.executionEnvironment) {
-      return null;
-    }
-    if (this.skillManager) {
-      return this.skillManager;
-    }
-    this.skillManagerInitPromise ??= (async () => {
-      if (this.shutdownRequested || this.executionEnvironment) {
-        return null;
-      }
-      const manager = new SkillManager(
-        this,
-        this.workspaceSessionCache?.acquireSkillWatcher,
-      );
-      try {
-        if (
-          this.shellExecutionSandbox ||
-          this.getBareMode() ||
-          this.isSafeMode()
-        ) {
-          await manager.refreshCache();
-        } else {
-          await manager.startWatching();
-        }
-      } catch (error) {
-        manager.stopWatching();
-        throw error;
-      }
-      if (this.shutdownRequested) {
-        manager.stopWatching();
-        return null;
-      }
-      this.skillManager = manager;
-      await this.collectSkillSettingsWarnings(manager);
-      return manager;
-    })().finally(() => {
-      this.skillManagerInitPromise = null;
+  ensureSkillManagerInitialized(): Promise<SkillManager | null> {
+    return ensureConfigSkillManagerInitialized({
+      config: this,
+      isUnavailable: () =>
+        this.shutdownRequested || Boolean(this.executionEnvironment),
+      isShutdownRequested: () => this.shutdownRequested,
+      refreshOnly:
+        Boolean(this.shellExecutionSandbox) ||
+        this.getBareMode() ||
+        this.isSafeMode(),
+      acquireSkillWatcher: this.workspaceSessionCache?.acquireSkillWatcher,
+      getCurrent: () => this.skillManager,
+      setCurrent: (manager) => {
+        this.skillManager = manager;
+      },
+      getInFlight: () => this.skillManagerInitPromise,
+      setInFlight: (promise) => {
+        this.skillManagerInitPromise = promise;
+      },
+      onInitialized: (manager) => this.collectSkillSettingsWarnings(manager),
     });
-    return this.skillManagerInitPromise;
   }
 
   /**
