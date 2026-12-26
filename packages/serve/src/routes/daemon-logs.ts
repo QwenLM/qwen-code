@@ -1280,10 +1280,10 @@ function collectEscapedOpenSpans(
   return spans;
 }
 
-function enclosingEscapedQuoteInSpans(
+function enclosingEscapedSpanInSpans(
   spans: EscapedOpenSpan[],
   position: number,
-): { run: number; unicode: boolean; char: string } | null {
+): EscapedOpenSpan | null {
   let lo = 0;
   let hi = spans.length - 1;
   let candidate: EscapedOpenSpan | null = null;
@@ -1296,8 +1296,16 @@ function enclosingEscapedQuoteInSpans(
       hi = mid - 1;
     }
   }
-  return candidate !== null && position <= candidate.end
-    ? { run: candidate.run, unicode: candidate.unicode, char: candidate.char }
+  return candidate !== null && position <= candidate.end ? candidate : null;
+}
+
+function enclosingEscapedQuoteInSpans(
+  spans: EscapedOpenSpan[],
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  const span = enclosingEscapedSpanInSpans(spans, position);
+  return span
+    ? { run: span.run, unicode: span.unicode, char: span.char }
     : null;
 }
 
@@ -2065,6 +2073,7 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
   let cursor = 0;
   let spans: PlainQuoteSpan[] | null = null;
   let spanIndex = 0;
+  let escapedSpans: EscapedOpenSpan[] | null = null;
   let safeClosers: { '"': number[]; "'": number[] } | null = null;
   const tailMemo = new Map<number, boolean>();
   const getSafeClosers = (): { '"': number[]; "'": number[] } => {
@@ -2110,6 +2119,19 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
           ? firstPositionAtOrAfter(getSafeClosers()[openChar], match.index + 1)
           : -1;
       end = chosen >= 0 ? chosen : enclosingSpan.close;
+    }
+    if (escapedSpans === null) {
+      escapedSpans = collectEscapedOpenSpans(collectEscapedQuoteTokens(line));
+    }
+    const enclosingEscaped = enclosingEscapedSpanInSpans(
+      escapedSpans,
+      match.index,
+    );
+    if (enclosingEscaped !== null) {
+      const escapedEnd = Number.isFinite(enclosingEscaped.end)
+        ? enclosingEscaped.end
+        : line.length;
+      if (escapedEnd > end) end = escapedEnd;
     }
     if (end <= prefixEnd) end = prefixEnd;
     out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
@@ -2436,6 +2458,9 @@ function trimToFirstLogRecord(text: string): string {
         const scanEnd = text.indexOf('\n', scanStart);
         const scanLineEnd = scanEnd === -1 ? text.length : scanEnd;
         const scanLine = text.slice(scanStart, scanLineEnd).replace(/\r$/, '');
+        if (findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null) {
+          break;
+        }
         if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, scanLine, 0) !== null) {
           skippedUnanchoredEnd = true;
           start = scanEnd === -1 ? text.length : scanEnd + 1;

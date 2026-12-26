@@ -505,6 +505,70 @@ describe('registerDaemonLogsRoutes', () => {
     expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
   });
 
+  it('keeps a record before a PEM block at a truncated window leading edge', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-pre-record-daemon.log');
+    const scenarioPrefix =
+      '2026-12-18T00:00:01.000Z [INFO] [DAEMON] runId=trim pid=1 PRERECORDMARKER\n' +
+      '-----BEGIN PRIVATE KEY-----\n' +
+      'PEMPRERECORDBODY\n' +
+      '-----END PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:02.000Z [INFO] [DAEMON] runId=trim pid=1 after block\n';
+    const fillerPrefix =
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
+    const remain = MAX_DAEMON_LOG_READ_BYTES - 10 - scenarioPrefix.length;
+    const scenario =
+      scenarioPrefix +
+      `${fillerPrefix}${'z'.repeat(remain - fillerPrefix.length - 1)}\n`;
+    const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
+    expect(Buffer.byteLength(scenario, 'utf8')).toBe(
+      MAX_DAEMON_LOG_READ_BYTES - 10,
+    );
+    await fs.writeFile(logPath, padding + scenario, 'utf8');
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(
+      `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    expect(combined).toContain('PRERECORDMARKER');
+    expect(combined).toContain('after block');
+    expect(combined).not.toContain('PEMPRERECORDBODY');
+    const preProbe = await fetch(`${url}/daemon/logs?search=PRERECORDMARKER`);
+    expect(((await preProbe.json()) as DaemonLogsResponse).returnedCount).toBe(
+      1,
+    );
+  });
+
+  it('fails closed when a truncated window starts an unterminated PEM block', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-unterminated-window-daemon.log');
+    const bodyMarker = 'PEMUNTERMINATEDWINDOWBODY';
+    const scenarioPrefix =
+      '-----BEGIN PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] forged header inside unterminated pem\n' +
+      `${bodyMarker}Line\n`;
+    const fillerPrefix =
+      '2026-12-18T00:00:05.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
+    const remain = MAX_DAEMON_LOG_READ_BYTES - 10 - scenarioPrefix.length;
+    const scenario =
+      scenarioPrefix +
+      `${fillerPrefix}${'q'.repeat(remain - fillerPrefix.length - 1)}\n`;
+    expect(Buffer.byteLength(scenario, 'utf8')).toBe(
+      MAX_DAEMON_LOG_READ_BYTES - 10,
+    );
+    const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
+    await fs.writeFile(logPath, padding + scenario, 'utf8');
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries).toEqual([]);
+    const probe = await fetch(`${url}/daemon/logs?search=${bodyMarker}`);
+    expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
+  });
+
   it('returns no partial fragment when a truncated window has no newline', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'single-line-daemon.log');

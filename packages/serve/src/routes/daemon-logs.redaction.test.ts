@@ -1340,6 +1340,27 @@ describe('daemon log redaction escape boundaries', () => {
       ['\\"token\\":[REDACTED]', '\\"status\\":200', 'x.example'],
       ['\\"a\\":1'],
     );
+    for (const escapedContainer of [
+      String.raw`{\"password\":{\"inner\":\"EscapedContainerSecret1\"},\"status\":200}`,
+      String.raw`{\"token\":[{\"inner\":\"EscapedContainerSecret2\"}],\"status\":201}`,
+      String.raw`error="{\"password\":{\"inner\":\"EscapedContainerSecret3\"},\"status\":202}"`,
+      String.raw`{\"password\":{\"nested\":[{\"inner\":\"EscapedContainerSecret4\"}]},\"status\":203}`,
+      String.raw`error="{\"token\":{\"inner\":{\"deep\":\"EscapedContainerSecret5\"}},\"status\":204}"`,
+      String.raw`{\"secret\":{\"inner\":\"EscapedContainerSecret6\"},\"status\":205}`,
+    ]) {
+      const output = redactDaemonLogText(escapedContainer);
+      expect(output).not.toContain('EscapedContainerSecret');
+      expect(output).toContain('[REDACTED]');
+      expect(output).toContain('\\"status\\":20');
+    }
+    expect(redactDaemonLogText('password=a],status=200')).toBe(
+      'password=[REDACTED],status=200',
+    );
+    expect(
+      redactDaemonLogText(
+        String.raw`{\"message\":\"authorization: OAuth realm=\\\"Photos\\\" oauth_signature=DoubleEscapedOAuthSecret\"}`,
+      ),
+    ).toBe(String.raw`{\"message\":\"authorization: [REDACTED]\"}`);
   });
 
   it('keeps closed PEM blocks redacted across header-looking lines', () => {
