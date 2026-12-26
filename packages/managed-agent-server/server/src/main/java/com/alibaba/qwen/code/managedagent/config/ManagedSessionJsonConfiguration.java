@@ -6,9 +6,11 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActionBatchRequest;
 import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Configuration;
@@ -51,6 +53,12 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
                 jackson.registerObjectMappersForType(IngestEventsRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, ingest)));
+                ObjectMapper batch = jackson.getObjectMapper().copy()
+                        .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+                        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+                batch.setConfig(batch.getDeserializationConfig().without(MapperFeature.ALLOW_COERCION_OF_SCALARS));
+                jackson.registerObjectMappersForType(WebShellActionBatchRequest.class,
+                        mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, batch)));
                 // The three pr-watch wire records bind integers exactly (TS
                 // parity): a fractional prNumber/episode must fail body binding
                 // with a 400, never truncate into the route's long fields. The

@@ -252,6 +252,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/actions/query-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read one independent actions/query page per distinct target in order. Preserve actual Action session IDs and expiry timestamps. Continue each cursor with its original target and child scope. No shared snapshot. Unreadable and missing targets both yield session_not_found. Retry page_too_large with a smaller limit or the single query; never interpret an error as an empty page. */
+        post: operations["queryWebShellActionsBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/actions/get": {
         parameters: {
             query?: never;
@@ -2491,6 +2508,11 @@ export interface components {
             /** @default false */
             actions: boolean;
             /**
+             * @description Supports actions/query-batch for this session. Missing or false means use actions/query. Read authorization is checked per target.
+             * @default false
+             */
+            actionQueryBatch?: boolean;
+            /**
              * @description True when the caller may submit later Turns of this Workspace-bound Session: the deployment enables Workspace files, the caller holds the OPERATOR role on a Workspace registry row whose state is ACTIVE and still backs the Session's binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session or a Session pinned to a stored definition (both on the Workspace's frozen execution profile). Cancelling only aborts work already running, so an OPERATOR caller may cancel a running Turn even when this is false; the capability does not gate cancellation. False for every other caller and for unbound Sessions, which do not use it. Shell Sessions also require foregroundShell=true for fresh sending; workspaceTurns may remain true with Shell admission disabled and is not sufficient Shell Turn admission. Manual rename uses the independent rename capability.
              * @default false
              */
@@ -2996,6 +3018,31 @@ export interface components {
             answers: components["schemas"]["WebShellQuestionAnswer"][];
         };
         WebShellOperation: components["schemas"]["WebShellCwdOperation"] | components["schemas"]["WebShellCommandOperation"] | components["schemas"]["WebShellContextCompressionOperation"];
+        WebShellActionBatchRequest: {
+            /** @description Distinct session IDs required. */
+            targets: components["schemas"]["WebShellActionBatchTarget"][];
+            /** @default 20 */
+            limit?: number;
+        };
+        WebShellActionBatchTarget: {
+            /** Format: uuid */
+            sessionId: string;
+            cursor?: string;
+            /** @default false */
+            includeChildren?: boolean;
+        };
+        WebShellActionBatchResponse: {
+            results: ({
+                /** Format: uuid */
+                sessionId: string;
+                page: components["schemas"]["WebShellActionPage"];
+            } | {
+                /** Format: uuid */
+                sessionId: string;
+                /** @enum {string} */
+                error: "session_not_found" | "invalid_cursor" | "unsupported_feature" | "page_too_large";
+            })[];
+        };
         WebShellActionQueryRequest: {
             /** Format: uuid */
             sessionId: string;
@@ -6290,6 +6337,34 @@ export interface operations {
             /** @description Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found). */
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    queryWebShellActionsBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellActionBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description One result per target, at most 256 KiB each in compact UTF-8 JSON. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellActionBatchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             413: components["responses"]["PayloadTooLarge"];
         };
     };

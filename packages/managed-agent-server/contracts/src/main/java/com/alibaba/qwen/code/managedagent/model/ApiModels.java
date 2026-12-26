@@ -187,6 +187,11 @@ public final class ApiModels {
                     childAgents, btw, recap, terminal, userShell, clientFiles, null);
         }
 
+        @JsonProperty("actionQueryBatch")
+        public boolean actionQueryBatch() {
+            return actions;
+        }
+
         @JsonProperty("diagnostics")
         public boolean diagnostics() {
             return tasks;
@@ -1122,6 +1127,24 @@ public final class ApiModels {
             throw context.weirdStringException(kind, PermissionResponse.class, "Invalid Action response fields");
         }
         return node;
+    }
+
+    public record WebShellActionBatchRequest(
+            @NotNull @Size(min = 1, max = 10) List<@NotNull @Valid WebShellActionBatchTarget> targets,
+            @Min(1) @Max(20) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Action batch field");
+        }
+    }
+
+    public record WebShellActionBatchTarget(
+            @NotNull @Pattern(regexp = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}") String sessionId,
+            @Size(max = 512) String cursor, Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Action target field");
+        }
     }
 
     public record WebShellActionQueryRequest(
