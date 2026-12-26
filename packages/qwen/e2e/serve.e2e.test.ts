@@ -604,6 +604,83 @@ describe('messages queued in Web Shell during a turn', () => {
   });
 });
 
+it('serves workspace status endpoints (mcp, skills, tools, providers, hooks, extensions)', async () => {
+  const sandbox = await newSandbox();
+  const fake = await startFakeModel([reply('ok')]);
+  onTestFinished(() => fake.close());
+  const skillDir = path.join(sandbox.project, '.qwen', 'skills', 'demo-skill');
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(
+    path.join(skillDir, 'SKILL.md'),
+    '---\nname: demo-skill\ndescription: Demo skill for workspace status\n---\nHello\n',
+  );
+  await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+  const { url, stop } = await startServe(sandbox, []);
+
+  expect((await createSession(url)).status).toBe(200);
+
+  const [mcpRes, skillsRes, toolsRes, providersRes, hooksRes, extRes] =
+    await Promise.all([
+      fetch(`${url}/workspace/mcp`),
+      fetch(`${url}/workspace/skills`),
+      fetch(`${url}/workspace/tools`),
+      fetch(`${url}/workspace/providers`),
+      fetch(`${url}/workspace/hooks`),
+      fetch(`${url}/workspace/extensions`),
+    ]);
+
+  expect(mcpRes.status).toBe(200);
+  expect(await mcpRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    servers: expect.any(Array),
+  });
+
+  expect(skillsRes.status).toBe(200);
+  const skills = (await skillsRes.json()) as {
+    initialized: boolean;
+    skills: Array<{ name: string; level: string }>;
+  };
+  expect(skills.initialized).toBe(true);
+  expect(skills.skills).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'demo-skill', level: 'project' }),
+    ]),
+  );
+
+  expect(toolsRes.status).toBe(200);
+  const tools = (await toolsRes.json()) as {
+    initialized: boolean;
+    tools: Array<{ name: string; enabled: boolean }>;
+  };
+  expect(tools.initialized).toBe(true);
+  expect(tools.tools.length).toBeGreaterThan(0);
+
+  expect(providersRes.status).toBe(200);
+  expect(await providersRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    providers: expect.any(Array),
+  });
+
+  expect(hooksRes.status).toBe(200);
+  expect(await hooksRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    hooks: expect.any(Array),
+    events: expect.any(Object),
+  });
+
+  expect(extRes.status).toBe(200);
+  expect(await extRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    extensions: expect.any(Array),
+  });
+
+  await stop();
+});
+
 it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
   const sandbox = await newSandbox();
   const settings = fakeProviderSettings('http://127.0.0.1:9/v1');
