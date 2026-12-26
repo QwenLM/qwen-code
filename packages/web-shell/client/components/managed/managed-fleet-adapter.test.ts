@@ -703,6 +703,47 @@ describe('managed-fleet-adapter pure helpers', () => {
 });
 
 describe('fetchManagedFleetSnapshot orchestration', () => {
+  it('keeps action ownership and skips unrelated reads for the inbox', async () => {
+    const unrelated = vi.fn();
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        makeSession({ phase: 'agent_running' }),
+        makeSession({
+          sessionId: 'restricted',
+          capabilities: { canSend: false, canCancel: false },
+        }),
+      ],
+      nextCursor: 'older',
+    }));
+    const provider = makeTestProvider({
+      listSessions,
+      actions: {
+        listPending: async () => [
+          futurePendingAction({ sessionId: 'child', actionId: 'a' }),
+        ],
+      },
+      sessionWorktrees: { list: unrelated, options: unrelated },
+      tasks: { list: unrelated },
+      diagnostics: { listActivity: unrelated },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'client',
+      pendingOnly: true,
+    });
+    expect(listSessions).toHaveBeenCalledExactlyOnceWith({
+      clientId: 'client',
+      archiveState: 'unarchived',
+      limit: 50,
+      signal: undefined,
+    });
+    expect(snapshot.pendingQueue).toMatchObject([
+      { ownerSessionId: 'ms-1', actionSessionId: 'child' },
+    ]);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.partialWarnings).toEqual(['actions']);
+    expect(unrelated).not.toHaveBeenCalled();
+  });
+
   it('aggregates sessions, actions, tasks, activity, worktrees, and fusion local git with bounded fan-out and partial resilience', async () => {
     const listPending = vi.fn(async (sessionId: string) => {
       if (sessionId === 'ms-approval') {
