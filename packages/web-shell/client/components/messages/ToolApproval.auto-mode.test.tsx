@@ -60,6 +60,19 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
           },
           {
             type: 'content',
+            content: {
+              type: 'text',
+              text: 'Classifier timeout',
+              _meta: {
+                autoModeFallback: {
+                  reason: 'classifier_unavailable',
+                  detail: 'timeout',
+                },
+              },
+            },
+          },
+          {
+            type: 'content',
             content: { type: 'text', text: 'Other warning' },
           },
         ],
@@ -69,8 +82,15 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
       updatedAt: 1,
     },
   ])!;
+  expect(adapted.content[1].autoModeFallback).toEqual({
+    reason: 'classifier_unavailable',
+    detail: 'timeout',
+  });
   const { container, setLanguage } = render(adapted);
   expect(container.textContent).toContain('读取工作区外的文件需要手动批准');
+  expect(container.textContent).toContain(
+    '自动模式无法判断此操作是否安全 (timeout)',
+  );
   expect(container.textContent).not.toContain(message);
   expect(container.textContent).toContain('Other warning');
   setLanguage('en');
@@ -78,7 +98,7 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
 });
 
 it('preserves diagnostics and unknown AUTO reasons alongside an exec command', () => {
-  const { container } = render({
+  const { container, setLanguage } = render({
     id: 'exec',
     toolName: 'run_shell_command',
     rawInput: { command: 'rm -rf /tmp/data' },
@@ -104,4 +124,8 @@ it('preserves diagnostics and unknown AUTO reasons alongside an exec command', (
   );
   expect(container.textContent).toContain('Future warning');
   expect(container.textContent).toContain('rm -rf /tmp/data');
+  setLanguage('ar');
+  const warning = container.querySelector('pre[title*="timeout"]');
+  expect(warning?.textContent).toContain('تصنيف هذا الإجراء (timeout)');
+  expect(warning?.getAttribute('dir')).toBe('auto');
 });

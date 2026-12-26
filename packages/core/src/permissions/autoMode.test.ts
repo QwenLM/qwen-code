@@ -944,7 +944,7 @@ describe('applyAutoModeDecision', () => {
       },
       'Unavailable',
     );
-    expect(decorated.autoModeFallback).toEqual({
+    expect(decorated.autoModeFallback).toStrictEqual({
       reason: 'classifier_unavailable',
       message: 'Unavailable',
     });
@@ -961,7 +961,9 @@ describe('applyAutoModeDecision', () => {
       },
       'consecutive_block',
       'Fallback',
+      'protected write',
     );
+    expect(askUserDecorated.autoModeFallback?.detail).toBe('protected write');
     expect('hideAlwaysAllow' in askUserDecorated).toBe(false);
   });
 

@@ -4078,6 +4078,12 @@ describe('Session', () => {
                   text: expect.stringContaining(
                     "Auto Mode couldn't classify this action",
                   ),
+                  _meta: {
+                    autoModeFallback: {
+                      reason: 'classifier_unavailable',
+                      detail: 'Classifier stage 1 unavailable',
+                    },
+                  },
                 }),
               }),
             ]),
