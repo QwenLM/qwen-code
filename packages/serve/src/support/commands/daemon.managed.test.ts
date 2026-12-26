@@ -201,6 +201,14 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
           `${root}/link/../b`,
         ]);
         expect(ambiguous.stderr).toContain('different directory');
+        fs.mkdirSync(path.join(root, 'alias'));
+        fs.symlinkSync(path.join(root, 'alias'), path.join(a, 'alias'));
+        const linked = await runDaemonCli([
+          ...start,
+          '--workspace',
+          `${root}/link/../alias/`,
+        ]);
+        expect(linked.stderr).toContain('symbolic link');
       }
       for (const input of invalidPaths) {
         const invalid = await runDaemonCli([...start, '--workspace', input]);

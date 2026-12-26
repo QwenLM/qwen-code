@@ -478,8 +478,20 @@ export function validateManagedWorkspaces(
         `Invalid --workspace "${entry}": resolves to a different directory.`,
       );
     }
-    // Java rejects a final symlink, which realpath would otherwise hide.
-    if (lstatSync(path.resolve(input)).isSymbolicLink()) {
+    // lstat follows a trailing slash. Keep the original POSIX parent traversal too.
+    const resolved = path.resolve(input);
+    const leaf =
+      process.platform === 'win32'
+        ? resolved
+        : '/' +
+          input
+            .split('/')
+            .filter((part) => part && part !== '.')
+            .join('/');
+    if (
+      lstatSync(resolved).isSymbolicLink() ||
+      (leaf !== resolved && lstatSync(leaf).isSymbolicLink())
+    ) {
       throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
     }
     return cwd;
