@@ -105,6 +105,13 @@ describe('DaemonLogsViewerCard', () => {
       { tailLines: 200 },
       expect.any(AbortSignal),
     );
+    const viewport = container.querySelector('[data-daemon-logs-viewport]');
+    expect(viewport?.getAttribute('tabindex')).toBe('0');
+    expect(viewport?.getAttribute('role')).toBe('region');
+    expect(viewport?.getAttribute('aria-label')).toBe(
+      'Scrollable daemon log entries',
+    );
+    expect(container.querySelector('ul[role="list"]')).not.toBeNull();
     expect(container.textContent).toContain('worker crashed');
     expect(container.textContent).toContain('Showing 2 of 2 matched');
 
@@ -310,6 +317,43 @@ describe('DaemonLogsViewerCard', () => {
       container.querySelector('[data-daemon-logs-state="stderr_only"]'),
     ).not.toBeNull();
     expect(container.textContent).toContain('stderr-only');
+
+    // 3c. Path-safety rejection keeps its dedicated notice
+    const errPath = Object.assign(new Error('Rejected'), {
+      status: 403,
+      body: { code: 'log_path_rejected' },
+    });
+    await render(
+      <DaemonLogsViewerCard
+        client={{ getDaemonLogs: vi.fn().mockRejectedValue(errPath) }}
+      />,
+    );
+    expect(
+      container.querySelector('[data-daemon-logs-state="path-rejected"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('safety verification');
+
+    // 5. log_unavailable structured 200 response
+    await render(
+      <DaemonLogsViewerCard
+        client={{
+          getDaemonLogs: vi.fn().mockResolvedValue(
+            makeResponse({
+              available: false,
+              reason: 'log_unavailable',
+              health: 'degraded',
+              entries: [],
+              totalMatched: 0,
+              returnedCount: 0,
+            }),
+          ),
+        }}
+      />,
+    );
+    expect(
+      container.querySelector('[data-daemon-logs-state="log_unavailable"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('log file is unavailable');
   });
 
   it('disables Copy on refresh error and syncs pending debounced search across collapse/re-expand', async () => {

@@ -166,6 +166,12 @@ import type {
   DaemonLogHealth,
   DaemonLogIssue,
   DaemonLogMode,
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
   DaemonStatusReport,
   DaemonStatusHealthReport,
   DaemonStatusReportDetail,
@@ -710,6 +716,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
+    expectTypeOf<DaemonLogEntry>().toEqualTypeOf<DaemonPublic.DaemonLogEntry>();
+    expectTypeOf<DaemonLogEntryLevel>().toEqualTypeOf<DaemonPublic.DaemonLogEntryLevel>();
+    expectTypeOf<DaemonLogLevelFilter>().toEqualTypeOf<DaemonPublic.DaemonLogLevelFilter>();
+    expectTypeOf<DaemonLogsQuery>().toEqualTypeOf<DaemonPublic.DaemonLogsQuery>();
+    expectTypeOf<DaemonLogsResponse>().toEqualTypeOf<DaemonPublic.DaemonLogsResponse>();
+    expectTypeOf<DaemonLogsUnavailableReason>().toEqualTypeOf<DaemonPublic.DaemonLogsUnavailableReason>();
     expectTypeOf<
       DaemonStatusReport['limits']['compactedReplayMaxBytes']
     >().toEqualTypeOf<number>();

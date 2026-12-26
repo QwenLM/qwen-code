@@ -450,8 +450,11 @@ export function DaemonLogsViewerCard({
               className={styles.logViewport}
               dir="ltr"
               data-daemon-logs-viewport=""
+              tabIndex={0}
+              role="region"
+              aria-label={t('daemon.logsViewer.viewportLabel')}
             >
-              <ul className={styles.logList}>
+              <ul className={styles.logList} role="list">
                 {entries.map((entry, index) => (
                   <li
                     key={`${entry.timestamp ?? 'raw'}-${index}`}

@@ -1084,6 +1084,41 @@ Process-global, primary listener only, regular daemon (not hosted harness). Uses
 
 Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
 
+### `GET /daemon/logs`
+
+Process-global read-only tail of the active daemon log file, independent of the
+selected workspace. Restricted to the primary listener and its daemon runtime
+token (or the explicitly trusted loopback deployment without a token); other
+listeners or missing/wrong credentials return `403
+logs_connection_unsupported`. Responses set `Cache-Control: no-store`.
+
+Query parameters: `tailLines` (integer 1–500, default 200), `level`
+(`INFO`/`WARN`/`ERROR`, case-insensitive), and `search` (literal,
+case-insensitive substring up to 200 characters without control characters).
+Invalid values return `400` with `invalid_tail_lines`, `invalid_log_level`, or
+`invalid_log_search`.
+
+The server reads at most the trailing `512 KiB` of the file. When the file is
+larger, the window fails closed: the partial leading line is discarded and
+parsing starts only at the first complete timestamped record header, so a window
+cut inside a multi-line record (for example a PEM private-key block) never
+serves partial body lines; a single overlong line with no newline yields no
+entries.
+
+Credential redaction runs before search filtering (Bearer/Basic/Token/Digest
+and unknown-scheme Authorization values, generic URI userinfo, sensitive
+key/value pairs, standalone token prefixes, PEM private-key blocks, and
+Cookie/Set-Cookie headers), so callers cannot probe secret values through
+`search`.
+
+`200` responses return `{ available, mode, health, logPath?, truncated,
+totalMatched, returnedCount, fileSizeBytes, generatedAt, entries }` where each
+entry is `{ timestamp, level, message, raw }` (`level` is `UNKNOWN` for
+continuation lines). Unavailable states return `200` with `available: false` and
+`reason: 'stderr_only' | 'log_unavailable'`. An unsafe log path (symlink,
+directory, or non-regular target) returns `403 log_path_rejected` without
+reading target bytes. The TypeScript SDK exposes `DaemonClient.getDaemonLogs`.
+
 ### `GET /daemon/cleanup` and `POST /daemon/cleanup`
 
 Authenticated operator control of the daemon's background disk reclaim,

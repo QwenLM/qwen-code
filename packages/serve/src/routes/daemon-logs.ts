@@ -142,22 +142,34 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
   out += line.slice(lastCopied);
   return out;
 }
-const DIGEST_AUTH_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
-const AUTH_HEADER_UNQUOTED_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|["']|\\+["']|\\+u002[27]|(?:Bearer|Basic|Token|Digest)\s+(?:\[REDACTED\]|["']|\\+["']|\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
+// Prefix-aware header names (`x_authorization`, `http_authorization`,
+// `proxy-authorization`): the literal `authorization` starts the match (fast
+// literal scan), and `_`/`-` before it is accepted as a prefixed-name
+// boundary; any prefix text stays outside the replaced span.
+const AUTH_HEADER_PREFIX_SRC =
+  '(?:(?<![A-Za-z0-9])|(?<=[_-]))((?:proxy-)?authorization\\s*[:=]\\s*)';
+const DIGEST_AUTH_RE = new RegExp(
+  `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
+  'gi',
+);
+const AUTH_HEADER_UNQUOTED_RE = new RegExp(
+  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)\\s+(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\\s+)?([^\\s]+)`,
+  'gi',
+);
 // Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
 // `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
 // scheme branch above stops at whitespace, so consume through end of line.
-const AUTH_HEADER_UNKNOWN_SCHEME_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|["']|\\+["']|\\+u002[27])([A-Za-z0-9!#$%&'*+.^_`|~-]+[ \t]+)([^\r\n]+?)/gi;
+const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
+  `${AUTH_HEADER_PREFIX_SRC}(?!(?:Bearer|Basic|Token|Digest)\\b)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([A-Za-z0-9!#$%&'*+.^_\`|~-]+[ \\t]+)([^\\r\\n]+?)`,
+  'gi',
+);
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields. Space-containing
 // cookie pair names (`api key`, multi-word keys of any length) are handled
 // fail-closed by the Cookie pre-pass before this pattern runs.
-const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
+const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
-  `((?<![A-Za-z0-9])(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27]))(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
@@ -188,7 +200,7 @@ const SENSITIVE_KV_QUOTED_RE = new RegExp(
 // not a string; the lookahead keeps an escaped-quoted value from being split
 // into its leading backslash.
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|\\\\+["']|\\\\+u002[27])([^\\s,;"'&}\\]]+)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([^\\s]+)`,
   'gi',
 );
 // JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
@@ -408,7 +420,13 @@ function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
     }
     const escape = line.slice(index, index + 5).toLowerCase();
     if (escape === 'u0022' || escape === 'u0027') {
-      tokens.push({ start, end: index + 5, run, unicode: true, char: escape });
+      tokens.push({
+        start,
+        end: index + 5,
+        run,
+        unicode: true,
+        char: escape === 'u0022' ? '"' : "'",
+      });
       index += 5;
     }
   }
@@ -467,6 +485,19 @@ function findEscapedValueEnd(
 // regex that could swallow the rest of the line.
 function redactEscapedJsonPairs(line: string): string {
   const tokens = collectEscapedQuoteTokens(line);
+  const closingTokenStarts = new Set<number>();
+  {
+    const openKinds = new Set<string>();
+    for (const token of tokens) {
+      const kind = `${token.run}|${token.unicode ? 'u' : 's'}|${token.char}`;
+      if (openKinds.has(kind)) {
+        openKinds.delete(kind);
+        closingTokenStarts.add(token.start);
+      } else {
+        openKinds.add(kind);
+      }
+    }
+  }
   const bareKeyOpeners = new Set<number>();
   BARE_KEY_BEFORE_ESCAPED_VALUE_RE.lastIndex = 0;
   for (
@@ -474,7 +505,8 @@ function redactEscapedJsonPairs(line: string): string {
     match;
     match = BARE_KEY_BEFORE_ESCAPED_VALUE_RE.exec(line)
   ) {
-    bareKeyOpeners.add(match.index + match[0].length);
+    const opener = match.index + match[0].length;
+    if (!closingTokenStarts.has(opener)) bareKeyOpeners.add(opener);
   }
 
   let out = '';
@@ -681,6 +713,7 @@ function findUnquotedCookieHeaderEnd(
   start: number,
   escapedTokens: EscapedQuoteToken[],
   lastSemicolon: number,
+  enclosingEscaped: { run: number; unicode: boolean; char: string } | null,
 ): { end: number; spacedKey: boolean } {
   let inPlainQuote: string | null = null;
   let openEscaped: EscapedQuoteToken | null = null;
@@ -698,6 +731,15 @@ function findUnquotedCookieHeaderEnd(
     const token = escapedTokens[tokenIndex];
     if (token && token.start === i) {
       if (openEscaped === null) {
+        if (
+          enclosingEscaped !== null &&
+          token.run === enclosingEscaped.run &&
+          token.unicode === enclosingEscaped.unicode &&
+          token.char === enclosingEscaped.char &&
+          (line[token.end] === undefined || ',}])'.includes(line[token.end]!))
+        ) {
+          return { end: token.start, spacedKey: true };
+        }
         openEscaped = token;
       } else if (
         token.run === openEscaped.run &&
@@ -874,7 +916,8 @@ function findLastCookieContinuationSemicolon(
 // field bounds redaction to that field, and a direct header is bounded to its
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
-const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
+const COOKIE_HEADER_PREFIX_RE =
+  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27]))(?:set-)?cookie\s*:\s*)/gi;
 
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
@@ -882,6 +925,7 @@ function redactEscapedCookieHeaders(line: string): string {
   let unescapedQuotes: number[] | null = null;
   let fieldQuoteSpans: FieldQuoteSpan[] | null = null;
   let escapedTokens: EscapedQuoteToken[] | null = null;
+  let escapedOpenSpans: EscapedOpenSpan[] | null = null;
   let hasBackslash: boolean | null = null;
   let hasQuote: boolean | null = null;
   let lastSemicolon: number | null = null;
@@ -912,15 +956,23 @@ function redactEscapedCookieHeaders(line: string): string {
     } else {
       hasBackslash ??= line.includes('\\');
       escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
+      escapedOpenSpans ??= hasBackslash
+        ? collectEscapedOpenSpans(escapedTokens)
+        : [];
       lastSemicolon ??= findLastCookieContinuationSemicolon(
         line,
         escapedTokens,
       );
+      const enclosingEscaped =
+        escapedOpenSpans.length > 0
+          ? enclosingEscapedQuoteInSpans(escapedOpenSpans, match.index)
+          : null;
       const direct = findUnquotedCookieHeaderEnd(
         line,
         end,
         escapedTokens,
         lastSemicolon,
+        enclosingEscaped,
       );
       headerEnd = direct.end;
       spacedKey = direct.spacedKey;
@@ -1086,12 +1138,12 @@ function enclosingPlainQuote(line: string, position: number): string | null {
   return inQuote;
 }
 
-function enclosingEscapedQuote(
-  line: string,
+function enclosingEscapedQuoteFromTokens(
+  tokens: EscapedQuoteToken[],
   position: number,
 ): { run: number; unicode: boolean; char: string } | null {
   let open: EscapedQuoteToken | null = null;
-  for (const token of collectEscapedQuoteTokens(line)) {
+  for (const token of tokens) {
     if (token.start >= position) break;
     if (open === null) {
       open = token;
@@ -1106,6 +1158,80 @@ function enclosingEscapedQuote(
   return open
     ? { run: open.run, unicode: open.unicode, char: open.char }
     : null;
+}
+
+interface EscapedOpenSpan {
+  start: number;
+  end: number;
+  run: number;
+  unicode: boolean;
+  char: string;
+}
+
+function collectEscapedOpenSpans(
+  tokens: EscapedQuoteToken[],
+): EscapedOpenSpan[] {
+  const spans: EscapedOpenSpan[] = [];
+  let open: EscapedQuoteToken | null = null;
+  for (const token of tokens) {
+    if (open === null) {
+      open = token;
+    } else if (
+      open.run === token.run &&
+      open.unicode === token.unicode &&
+      open.char === token.char
+    ) {
+      spans.push({
+        start: open.start,
+        end: token.start,
+        run: open.run,
+        unicode: open.unicode,
+        char: open.char,
+      });
+      open = null;
+    }
+  }
+  if (open !== null) {
+    spans.push({
+      start: open.start,
+      end: Number.POSITIVE_INFINITY,
+      run: open.run,
+      unicode: open.unicode,
+      char: open.char,
+    });
+  }
+  return spans;
+}
+
+function enclosingEscapedQuoteInSpans(
+  spans: EscapedOpenSpan[],
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  let lo = 0;
+  let hi = spans.length - 1;
+  let candidate: EscapedOpenSpan | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid]!.start < position) {
+      candidate = spans[mid]!;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return candidate !== null && position <= candidate.end
+    ? { run: candidate.run, unicode: candidate.unicode, char: candidate.char }
+    : null;
+}
+
+function enclosingEscapedQuote(
+  line: string,
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  return enclosingEscapedQuoteFromTokens(
+    collectEscapedQuoteTokens(line),
+    position,
+  );
 }
 
 function isEscapedCredentialSlot(
@@ -1176,6 +1302,7 @@ function redactAuthorizationQuotedValues(line: string): string {
     char: string;
   } | null = null;
   let lastEscapedTokenEnd = scanStart;
+  const pendingTailMemo = new Map<number, boolean>();
   // Output is assembled from chunks: closing an escaped span truncates the
   // chunk array instead of rebuilding the accumulated string, so a line with
   // many escaped credentials stays linear rather than quadratic.
@@ -1310,6 +1437,33 @@ function redactAuthorizationQuotedValues(line: string): string {
     }
     if (ch === '"' || ch === "'") {
       if (pendingClose !== null && ch === pendingClose) {
+        if (!isSafeStructuredTail(line, i + 1, pendingTailMemo)) {
+          let ambiguousClose = -1;
+          if (i + 1 < line.length && !/\s/.test(line[i + 1]!)) {
+            for (let p = i + 1; p < line.length; p += 1) {
+              if (line[p] === '\\') {
+                p += 1;
+                continue;
+              }
+              if (
+                line[p] === pendingClose &&
+                isSafeStructuredTail(line, p + 1, pendingTailMemo)
+              ) {
+                ambiguousClose = p;
+                break;
+              }
+            }
+          }
+          if (ambiguousClose >= 0) {
+            chunks.length = 1;
+            chunks.push('[REDACTED]');
+            changed = true;
+            chunks.push(pendingClose);
+            i = ambiguousClose + 1;
+            pendingClose = null;
+            continue;
+          }
+        }
         pendingClose = null;
         chunks.push(ch);
         i += 1;
@@ -1484,6 +1638,148 @@ function isSafeFieldTail(
   return result;
 }
 
+function skipStructuredValue(line: string, index: number): number {
+  if (index >= line.length) return -1;
+  const ch = line[index]!;
+  if (ch === '"' || ch === "'") {
+    let i = index + 1;
+    while (i < line.length) {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line[i] === ch) return i + 1;
+      i += 1;
+    }
+    return -1;
+  }
+  let i = index;
+  while (
+    i < line.length &&
+    !/\s/.test(line[i]!) &&
+    line[i] !== ',' &&
+    line[i] !== '}' &&
+    line[i] !== ']' &&
+    line[i] !== ')'
+  ) {
+    if (line[i] === '"' || line[i] === "'") return -1;
+    i += 1;
+  }
+  return i > index ? i : -1;
+}
+
+function parseStructuredField(line: string, index: number): number {
+  let i = index;
+  const ch = line[i];
+  if (ch === '"' || ch === "'") {
+    const quote = ch;
+    let j = i + 1;
+    while (j < line.length) {
+      if (line[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (line[j] === quote) break;
+      j += 1;
+    }
+    if (j >= line.length) return -1;
+    const key = line.slice(i + 1, j);
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) return -1;
+    i = j + 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (line[i] !== ':' && line[i] !== '=') return -1;
+    i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    return skipStructuredValue(line, i);
+  }
+  if (!/[A-Za-z_]/.test(ch ?? '')) return -1;
+  i += 1;
+  while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
+  if (line[i] !== '=') return -1;
+  i += 1;
+  return skipStructuredValue(line, i);
+}
+
+// A structured tail after an unquoted sensitive value begins with a well-formed
+// JSON `"key": value` or bare `key=value` field (optionally after closing
+// braces/brackets/parens). Anything else (bare prose such as `SECRET`) stays
+// inside the redaction, so symbols like `, ; & } ] " '` cannot cut a secret
+// mid-value while JSON siblings such as `"code":401` stay readable.
+function isSafeStructuredTail(
+  line: string,
+  index: number,
+  memo: Map<number, boolean>,
+): boolean {
+  const cached = memo.get(index);
+  if (cached !== undefined) return cached;
+  let i = index;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  let result: boolean;
+  if (i >= line.length) {
+    result = true;
+  } else if ('}])'.includes(line[i]!)) {
+    while (i < line.length && '}])'.includes(line[i]!)) i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    result = i >= line.length || parseStructuredField(line, i) >= 0;
+  } else {
+    result = parseStructuredField(line, i) >= 0;
+  }
+  memo.set(index, result);
+  return result;
+}
+
+function isSafeTailBoundary(
+  line: string,
+  index: number,
+  memo: Map<number, boolean>,
+): boolean {
+  const ch = line[index];
+  if (ch === undefined) return true;
+  if (ch === '"' || ch === "'" || ch === ',' || ch === ';') {
+    return isSafeStructuredTail(line, index + 1, memo);
+  }
+  if (ch === '}' || ch === ']' || ch === ')') {
+    let i = index;
+    while (i < line.length && '}])'.includes(line[i]!)) i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    return i >= line.length || isSafeStructuredTail(line, i, memo);
+  }
+  return false;
+}
+
+function redactUnquotedTailAware(line: string, regex: RegExp): string {
+  const memo = new Map<number, boolean>();
+  regex.lastIndex = 0;
+  const out = line.replace(
+    regex,
+    (match: string, prefix: string, value: string, offset: number) => {
+      const valueStart = offset + match.length - value.length;
+      let cut = value.length;
+      for (let j = 0; j < value.length; j += 1) {
+        const ch = value[j]!;
+        if (ch === '&') continue;
+        if (
+          ch === '"' ||
+          ch === "'" ||
+          ch === ',' ||
+          ch === ';' ||
+          ch === '}' ||
+          ch === ']' ||
+          ch === ')'
+        ) {
+          if (isSafeTailBoundary(line, valueStart + j, memo)) {
+            cut = j;
+            break;
+          }
+        }
+      }
+      return `${prefix}[REDACTED]${value.slice(cut)}`;
+    },
+  );
+  regex.lastIndex = 0;
+  return out;
+}
+
 function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
   const spans: PlainQuoteSpan[] = [];
   const safeTailMemo = new Map<number, boolean>();
@@ -1555,6 +1851,22 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
   let cursor = 0;
   let spans: PlainQuoteSpan[] | null = null;
   let spanIndex = 0;
+  let safeClosers: number[] | null = null;
+  const tailMemo = new Map<number, boolean>();
+  const getSafeClosers = (): number[] => {
+    if (safeClosers === null) {
+      safeClosers = [];
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch !== '"' && ch !== "'") continue;
+        if (countPrecedingBackslashes(line, i) % 2 !== 0) continue;
+        if (isSafeStructuredTail(line, i + 1, tailMemo)) {
+          safeClosers.push(i);
+        }
+      }
+    }
+    return safeClosers;
+  };
   AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = 0;
   for (
     let match = AUTH_HEADER_UNKNOWN_SCHEME_RE.exec(line);
@@ -1568,13 +1880,25 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
       spanIndex += 1;
     }
     let end = line.length;
+    let enclosingSpan: PlainQuoteSpan | null = null;
     for (let index = spanIndex; index < spans.length; index += 1) {
       const candidate = spans[index]!;
       if (candidate.close < match.index) continue;
       if (match.index > candidate.open && match.index < candidate.close) {
-        end = candidate.close;
+        enclosingSpan = candidate;
         break;
       }
+    }
+    if (enclosingSpan !== null) {
+      const openKind = line[enclosingSpan.open]!;
+      let chosen = -1;
+      for (const q of getSafeClosers()) {
+        if (q > match.index && line[q] === openKind) {
+          chosen = q;
+          break;
+        }
+      }
+      end = chosen >= 0 ? chosen : enclosingSpan.close;
     }
     if (end <= prefixEnd) end = prefixEnd;
     out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
@@ -1593,11 +1917,14 @@ function redactSingleLogLine(line: string): string {
         .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@'),
     ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
   );
-  return redactUnknownSchemeAuthHeaders(withAuth)
-    .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
+  let redacted = redactUnquotedTailAware(
+    redactUnknownSchemeAuthHeaders(withAuth),
+    AUTH_HEADER_UNQUOTED_RE,
+  )
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
-    .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
-    .replace(SENSITIVE_KV_UNQUOTED_RE, '$1[REDACTED]')
+    .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"');
+  redacted = redactUnquotedTailAware(redacted, SENSITIVE_KV_UNQUOTED_RE);
+  return redacted
     .replace(SK_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_PAT_RE, '[REDACTED]')
@@ -1827,30 +2154,47 @@ async function readBoundedLogTail(
       totalRead += bytesRead;
     }
 
-    let slice = buffer.subarray(0, totalRead);
+    const slice = buffer.subarray(0, totalRead);
+    let text: string;
     if (offset > 0 && slice.length > 0) {
       const firstNewline = slice.indexOf(0x0a);
-      if (firstNewline >= 0) {
-        slice = slice.subarray(firstNewline + 1);
-      } else {
-        // Single overlong line with no newline in the tail window: drop any
-        // leading UTF-8 continuation bytes so decoding starts on a valid rune.
-        let start = 0;
-        while (start < slice.length && (slice[start]! & 0xc0) === 0x80) {
-          start += 1;
-        }
-        slice = slice.subarray(start);
-      }
+      text =
+        firstNewline >= 0
+          ? trimToFirstLogRecord(
+              slice.subarray(firstNewline + 1).toString('utf8'),
+            )
+          : '';
+    } else {
+      text = slice.toString('utf8');
     }
 
     return {
-      text: slice.toString('utf8'),
+      text,
       fileSizeBytes,
       byteWindowTruncated,
     };
   } finally {
     await handle.close();
   }
+}
+
+// A truncated tail window can start inside a multi-line record (for example a
+// PEM private-key block whose BEGIN line was cut away). Fail closed: drop
+// leading partial lines up to and including the first complete timestamped
+// record header so parsing only ever starts with full record context.
+function trimToFirstLogRecord(text: string): string {
+  let start = 0;
+  while (start < text.length) {
+    const lineEnd = text.indexOf('\n', start);
+    const end = lineEnd === -1 ? text.length : lineEnd;
+    const line = text.slice(start, end).replace(/\r$/, '');
+    if (DAEMON_LOG_HEADER_RE.test(line)) {
+      return text.slice(start);
+    }
+    if (lineEnd === -1) break;
+    start = lineEnd + 1;
+  }
+  return '';
 }
 
 export function parseDaemonLogEntries(text: string): DaemonLogEntry[] {

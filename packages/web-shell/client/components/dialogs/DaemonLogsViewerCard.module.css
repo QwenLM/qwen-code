@@ -260,7 +260,7 @@
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--code-background, var(--background));
+  background: var(--code-block-bg, var(--secondary));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: var(
     --web-shell-text-xs,
@@ -337,6 +337,22 @@
   white-space: pre;
   font-family: inherit;
   font-size: inherit;
+}
+
+.levelChip:focus-visible,
+.logViewport:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .toggleButton,
+  .actionButton,
+  .clearButton,
+  .levelChip {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
 }
 
 @media (max-width: 600px) {

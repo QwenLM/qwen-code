@@ -46,10 +46,10 @@ function expectLinearRedaction(
 }
 
 describe('daemon log redaction escape boundaries', () => {
+  const bs = (n: number) => '\\'.repeat(n);
+  const rq = (run = 1, ch = '"') => `${bs(run)}${ch}`;
+  const uq = (run = 1) => `${bs(run)}u0022`;
   it('redacts deeper-run inner quotes before structural tails and escaped header values', async () => {
-    const bs = (n: number) => '\\'.repeat(n);
-    const rq = (run = 1, ch = '"') => `${bs(run)}${ch}`;
-    const uq = (run = 1) => `${bs(run)}u0022`;
     const boundaryShapes = [
       String.raw`{\"password\":\"prefix${rq(5)}}newBoundaryBraceSecret\",\"user\":\"BENIGN\"}`,
       String.raw`{\"password\":\"prefix${rq(5)}${rq()}newBoundaryQuoteSecret\",\"user\":\"BENIGN\"}`,
@@ -489,6 +489,9 @@ describe('daemon log redaction escape boundaries', () => {
       'authorization="[REDACTED]"http://example.com status=200',
     );
     expect(verifyRound33Fixtures).not.toContain('!! end status=200');
+  });
+
+  it('redacts round-33 fixtures and nested auth quote edges', async () => {
     const m10Fixture = redactDaemonLogText(
       String.raw`message="x \"y\\\"authorization: OAuth m10Secret\" tail status=200"`,
     );
@@ -717,6 +720,9 @@ describe('daemon log redaction escape boundaries', () => {
     expect(jsonSiblingCredentialFixture).toContain(
       String.raw`Bearer \"[REDACTED]\"`,
     );
+  });
+
+  it('redacts escaped JSON sibling credentials and structural boundaries', async () => {
     const jsonStructuralBoundaryFixture = redactDaemonLogText(
       [
         String.raw`{"headers":"Cookie: sid=bracePadSecret=="}"status":502}`,
@@ -1092,7 +1098,9 @@ describe('daemon log redaction escape boundaries', () => {
     ]) {
       expect(redactDaemonLogText(truncated)).not.toContain(secret);
     }
+  });
 
+  it('redacts truncated and writer-encoded daemon log records', async () => {
     const dir = await fs.mkdtemp(
       path.join(os.tmpdir(), 'daemon-logs-redaction-test-'),
     );
@@ -1162,6 +1170,68 @@ describe('daemon log redaction escape boundaries', () => {
       expect(writerOut).toContain('orders.example');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('closes terminator classes, prefixed auth names, inner quotes, and escaper spellings', () => {
+    const cases: Array<[string, string]> = [
+      ['password=Tr0ub4dor&3', 'Tr0ub4dor&3'],
+      ['password=pa;ss', 'pa;ss'],
+      ['x-api-key=abc&def', 'abc&def'],
+      ['authorization: }SEKRITSEKRIT', 'SEKRITSEKRIT'],
+      ['Cookie: state=a=1&sig=SIGNATURESECRET', 'SIGNATURESECRET'],
+      [
+        String.raw`{\"msg\":\"x,token:\",\"password\":\"hunter2SECRET\"}`,
+        'hunter2SECRET',
+      ],
+      [
+        'message="authorization: OAuth realm="Photos" oauth_signature=SIGZZTOKEN" status=502',
+        'SIGZZTOKEN',
+      ],
+      ['x_authorization: OAuth 09d8f7', '09d8f7'],
+      ['http_authorization: Negotiate TlRMTVNTUAAB', 'TlRMTVNTUAAB'],
+      [
+        String.raw`{\u0022headers\u0022:\u0022Cookie: sid=SEKRITVALUE9\u0022}`,
+        'SEKRITVALUE9',
+      ],
+    ];
+    for (const [line, secret] of cases) {
+      expect(redactDaemonLogText(line)).not.toContain(secret);
+    }
+    expect(
+      redactDaemonLogText(
+        'message="authorization: OAuth realm="Photos" oauth_signature=SIGZZTOKEN" status=502',
+      ),
+    ).toContain('status=502');
+
+    const escapedSibling = redactDaemonLogText(
+      String.raw`{\u0022msg\u0022:\u0022authorization: \u0022abc123\u0022 more\u0022,\u0022status\u0022:200}`,
+    );
+    expect(escapedSibling).not.toContain('abc123');
+    expect(escapedSibling).toContain(String.raw`\u0022status\u0022:200`);
+
+    const escapedCookieTail = redactDaemonLogText(
+      String.raw`{\"msg\":\"cookie: a=1\",\"status\":200}`,
+    );
+    expect(escapedCookieTail).toContain('cookie: [REDACTED]');
+    expect(escapedCookieTail).toContain(String.raw`\"status\":200`);
+
+    // Every printable non-whitespace ASCII symbol in value position must stay
+    // inside the redaction for sensitive KV, authorization, and Cookie passes.
+    for (let code = 0x21; code <= 0x7e; code += 1) {
+      const symbol = String.fromCharCode(code);
+      expect(redactDaemonLogText(`password=a${symbol}SECRET`)).not.toContain(
+        'SECRET',
+      );
+      expect(redactDaemonLogText(`password=${symbol}SECRET`)).not.toContain(
+        'SECRET',
+      );
+      expect(
+        redactDaemonLogText(`authorization: a${symbol}SECRET`),
+      ).not.toContain('SECRET');
+      expect(redactDaemonLogText(`Cookie: sid=a${symbol}SECRET`)).not.toContain(
+        'SECRET',
+      );
     }
   });
 });

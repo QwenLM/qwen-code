@@ -247,6 +247,7 @@ describe('serve execution-sandbox guards', () => {
       ['GET', '/workspaces/ws1/model-preferences'],
       ['GET', '/workspace/auth/providers'],
       ['GET', '/workspace/trust'],
+      ['GET', '/daemon/logs'],
       ['POST', '/session'],
       ['POST', '/session/sess-1/prompt'],
       ['POST', '/session/sess-1/permission/req-1'],
@@ -300,6 +301,8 @@ describe('serve execution-sandbox guards', () => {
       ['DELETE', '/workspaces/ws1'],
       ['POST', '/workspace-directory-picker'],
       ['GET', '/image-proxy'],
+      ['GET', '/daemon/logs-extra'],
+      ['GET', '/daemon/logs/extra'],
       ['POST', '/scheduled-tasks'],
       ['GET', '/autofix-pr/watches'],
     ])('blocks %s %s', (method, reqPath) => {
