@@ -768,6 +768,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.filesViewedSummary {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
 .filterRow {
   display: flex;
   align-items: center;
@@ -840,6 +845,19 @@
   border-radius: 6px;
   overflow: hidden;
   min-width: 0;
+  max-width: 100%;
+}
+
+.fileItem {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fileItem:last-child {
+  border-bottom: none;
 }
 
 .fileRow {
@@ -847,17 +865,125 @@
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2));
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.45;
   min-width: 0;
+  transition: opacity 0.15s ease;
 }
 
-.fileRow:last-child {
-  border-bottom: none;
+.fileRowInteractive {
+  padding: 0 6px 0 0;
+  gap: 4px;
+}
+
+.fileToggleBtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.fileToggleBtn:hover {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+}
+
+.fileToggleBtn:focus-visible {
+  outline: 2px solid var(--primary, #3b82f6);
+  outline-offset: -2px;
+}
+
+.fileToggleBtnExpanded {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+}
+
+.fileChevron {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+
+.fileRowViewed .filePath,
+.fileRowViewed .fileDelta,
+.fileRowViewed .fileStatusBadge {
+  opacity: 0.58;
+}
+
+.fileViewedToggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.fileViewedToggle:hover:not(:disabled) .fileViewedBox {
+  border-color: var(--primary, #3b82f6);
+}
+
+.fileViewedToggle:focus-visible {
+  outline: 2px solid var(--primary, #3b82f6);
+  outline-offset: 1px;
+}
+
+.fileViewedToggle:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.fileViewedBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid
+    color-mix(in srgb, var(--muted-foreground, #9ca3af) 65%, transparent);
+  background: var(--background);
+  color: var(--primary-foreground, #ffffff);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.fileViewedToggleChecked .fileViewedBox {
+  border-color: var(--primary, #3b82f6);
+  background: var(--primary, #3b82f6);
+}
+
+.fileDismissedBadge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--warning-color, #d97706);
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
 }
 
 .fileStatusBadge {
@@ -1013,7 +1139,31 @@
     flex-wrap: wrap;
   }
 
+  .fileViewedToggle {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -10px -8px -10px -10px;
+  }
+
+  .fileRowInteractive .fileViewedToggle {
+    margin: 0 0 0 4px;
+  }
+
+  .fileRowInteractive {
+    flex-wrap: nowrap;
+  }
+
+  .fileToggleBtn {
+    min-height: 44px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
   .filePath {
-    flex: 1 1 calc(100% - 36px);
+    flex: 1 1 calc(100% - 72px);
+  }
+
+  .fileToggleBtn .filePath {
+    flex: 1 1 calc(100% - 60px);
   }
 }

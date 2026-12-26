@@ -1191,6 +1191,18 @@ function unsupportedModalityMessage(
 }
 
 /**
+ * The sandbox-mode PDF refusal owned by the read path. `read_file` refuses
+ * PDFs whenever a tool execution sandbox is configured; surfaces that guide
+ * the model about persisted PDFs (web_fetch's binary note and declaration)
+ * derive their wording from here so guidance cannot drift from the refusal.
+ */
+export function pdfSandboxRefusalMessage(config: Config): string | undefined {
+  return config.getShellExecutionSandbox?.()
+    ? 'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.'
+    : undefined;
+}
+
+/**
  * Reads and processes a single file, handling text, images, PDFs, and notebooks.
  * @param filePath Absolute path to the file.
  * @param config Config instance for truncation settings.
@@ -1337,15 +1349,16 @@ export async function processSingleFileContent(
         (bridgePreservesImage
           ? 'image'
           : await detectFileType(filePath, source, signal)));
-    if (fileType === 'pdf' && config.getShellExecutionSandbox?.()) {
-      const message =
-        'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.';
-      return {
-        llmContent: message,
-        returnDisplay: message,
-        error: message,
-        errorType: ToolErrorType.READ_CONTENT_FAILURE,
-      };
+    if (fileType === 'pdf') {
+      const message = pdfSandboxRefusalMessage(config);
+      if (message) {
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: message,
+          errorType: ToolErrorType.READ_CONTENT_FAILURE,
+        };
+      }
     }
     const shouldRenderImageOverview =
       fileType === 'image' && CANONICAL_IMAGE_MIME_TYPES.has(mediaMimeType);

@@ -10,9 +10,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { PrPanelView, type PrPanelViewProps } from './PrPanelView';
+import { createPrPanelDraftStore } from './pr-panel-drafts';
 import type {
   PrCreateCommentResult,
   PrDiscussionResponse,
+  PrReactionMutationResult,
+  PrReviewThreadReplyResult,
+  PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
 import {
   SAMPLE_HEAD_SHA,
@@ -267,6 +271,579 @@ describe('PrPanelView', () => {
     expect(byId('pr-discussion-comment-IC_POSTED')?.textContent).toContain(
       'Ship it!',
     );
+  });
+
+  it('keeps the discussion comment draft when decision canonicalises URL casing', async () => {
+    let resolveDecision!: (
+      value: ReturnType<typeof makeSampleDecisionResponse>,
+    ) => void;
+    workspaceJsonRequest.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDecision = resolve;
+      }),
+    );
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    mount({
+      prUrl: 'https://github.com/org/repo/pull/108',
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+    });
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'draft survives canonical URL casing'));
+
+    await act(async () => {
+      resolveDecision(
+        makeSampleDecisionResponse(
+          {},
+          { url: 'https://github.com/Org/Repo/pull/108' },
+        ),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('draft survives canonical URL casing');
+  });
+
+  it('forwards draftStore keyed by stable PR identity across remounts', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'persisted draft'));
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('persisted draft');
+  });
+
+  it('keeps drafts isolated between workspaces for the same PR number', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+      draftStore,
+    };
+    mount({ ...props, workspaceCwd: '/repo-a' });
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'draft from workspace A'));
+    act(() => root.unmount());
+    container.remove();
+
+    mount({ ...props, workspaceCwd: '/repo-b' });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
+  });
+
+  it('keeps drafts isolated between repositories in the same workspace for the same PR number', async () => {
+    const urlA = 'https://github.com/OrgA/RepoA/pull/108';
+    const urlB = 'https://github.com/OrgB/RepoB/pull/108';
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse({}, { url: urlA }))
+      .mockResolvedValueOnce(makeSampleDecisionResponse({}, { url: urlB }))
+      .mockResolvedValueOnce(makeSampleDecisionResponse({}, { url: urlA }));
+    const fetchDiscussion = vi
+      .fn()
+      .mockImplementation(async () => makeSampleDiscussionResponse());
+    const draftStore = createPrPanelDraftStore();
+    const baseProps = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+      draftStore,
+    };
+    mount({ ...baseProps, repo: 'OrgA/RepoA', prUrl: urlA });
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'Repo A draft'));
+    act(() => root.unmount());
+    container.remove();
+
+    mount({ ...baseProps, repo: 'OrgB/RepoB', prUrl: urlB });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
+    act(() => root.unmount());
+    container.remove();
+
+    mount({ ...baseProps, repo: 'OrgA/RepoA', prUrl: urlA });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('Repo A draft');
+  });
+
+  it('delivers a reply result to the remounted panel after a layout switch', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi.fn().mockResolvedValue(
+      makeSampleDiscussionResponse({
+        reviewThreads: [
+          {
+            id: 'rt-1',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
+            path: 'src/a.ts',
+            line: 12,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-1',
+                author: 'reviewer',
+                createdAt: '2026-12-24T00:00:00Z',
+                body: 'Original review comment',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    let resolveReply!: (value: PrReviewThreadReplyResult) => void;
+    const replyToReviewThread = vi.fn(
+      () =>
+        new Promise<PrReviewThreadReplyResult>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      replyToReviewThread,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await clickId('pr-review-thread-reply-open-rt-1');
+    const input = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    )!;
+    act(() => setControlValue(input, 'reply across layout'));
+    await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
+    expect(replyToReviewThread).toHaveBeenCalledTimes(1);
+    expect(
+      byId<HTMLTextAreaElement>('pr-review-thread-reply-input-rt-1')?.disabled,
+    ).toBe(true);
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    const inputAfter = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    )!;
+    expect(inputAfter.value).toBe('reply across layout');
+    expect(inputAfter.disabled).toBe(true);
+    await act(async () => {
+      resolveReply({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        threadId: 'rt-1',
+        comment: {
+          id: 'rtc-new',
+          author: 'wenshao',
+          createdAt: '2026-12-24T00:01:00Z',
+          body: 'reply across layout',
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-review-thread-reply-form-rt-1')).toBeNull();
+    expect(container.textContent).toContain('reply across layout');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers a comment result to the remounted panel after a layout switch', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    let resolveComment!: (value: PrCreateCommentResult) => void;
+    const createComment = vi.fn(
+      () =>
+        new Promise<PrCreateCommentResult>((resolve) => {
+          resolveComment = resolve;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'comment across layout'));
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+    expect(createComment).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('comment across layout');
+    await act(async () => {
+      resolveComment({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        comment: {
+          id: 'IC_CROSS',
+          author: 'wenshao',
+          createdAt: '2026-12-24T00:02:00Z',
+          body: 'comment across layout',
+          url: `${SAMPLE_PR_URL}#issuecomment-999`,
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
+    expect(container.textContent).toContain('comment across layout');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers reply failure feedback to the remounted panel after a layout switch', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi.fn().mockResolvedValue(
+      makeSampleDiscussionResponse({
+        reviewThreads: [
+          {
+            id: 'rt-1',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
+            path: 'src/a.ts',
+            line: 12,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-1',
+                author: 'reviewer',
+                createdAt: '2026-12-24T00:00:00Z',
+                body: 'Original review comment',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    let rejectReply!: (err: Error) => void;
+    const replyToReviewThread = vi.fn(
+      () =>
+        new Promise<PrReviewThreadReplyResult>((_resolve, reject) => {
+          rejectReply = reject;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      replyToReviewThread,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await clickId('pr-review-thread-reply-open-rt-1');
+    const input = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    )!;
+    act(() => setControlValue(input, 'reply kept after failure'));
+    await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    await act(async () => {
+      rejectReply(new Error('Reply failed after layout switch'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-review-thread-reply-error-rt-1')?.textContent).toContain(
+      'Reply failed after layout switch',
+    );
+    const inputAfter = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    );
+    expect(inputAfter?.value).toBe('reply kept after failure');
+    expect(inputAfter?.disabled).toBe(false);
+  });
+
+  it('delivers thread resolution pending state and result to the remounted panel', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi.fn().mockResolvedValue(
+      makeSampleDiscussionResponse({
+        reviewThreads: [
+          {
+            id: 'rt-1',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
+            path: 'src/a.ts',
+            line: 12,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-1',
+                author: 'reviewer',
+                createdAt: '2026-12-24T00:00:00Z',
+                body: 'Original review comment',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    let resolveThread!: (value: PrReviewThreadResolutionResult) => void;
+    const setReviewThreadResolution = vi.fn(
+      () =>
+        new Promise<PrReviewThreadResolutionResult>((resolve) => {
+          resolveThread = resolve;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      setReviewThreadResolution,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await act(async () => byId('pr-review-thread-resolve-rt-1')!.click());
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    const pendingResolve = byId<HTMLButtonElement>(
+      'pr-review-thread-resolve-rt-1',
+    )!;
+    expect(pendingResolve.disabled).toBe(true);
+    await act(async () => {
+      resolveThread({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        thread: {
+          id: 'rt-1',
+          isResolved: true,
+          viewerCanResolve: false,
+          viewerCanUnresolve: true,
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-review-thread-resolve-rt-1')).toBeNull();
+    expect(byId('pr-review-thread-unresolve-rt-1')).not.toBeNull();
+  });
+
+  it('delivers reaction pending state, results, and failure feedback to the remounted panel', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const discussionResponse = () =>
+      makeSampleDiscussionResponse({
+        comments: [
+          {
+            id: 'IC_NEW',
+            kind: 'issue_comment',
+            author: 'alice',
+            createdAt: '2026-12-24T00:00:00Z',
+            body: 'Newest comment',
+            url: `${SAMPLE_PR_URL}#issuecomment-200`,
+            reactionGroups: [
+              { content: 'THUMBS_UP', count: 1, viewerHasReacted: false },
+            ],
+          },
+        ],
+        commentsHasMore: false,
+      });
+    const fetchDiscussion = vi
+      .fn()
+      .mockImplementation(async () => discussionResponse());
+    let resolveReaction!: (value: PrReactionMutationResult) => void;
+    let rejectReaction!: (err: Error) => void;
+    const toggleReaction = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<PrReactionMutationResult>((resolve) => {
+            resolveReaction = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<PrReactionMutationResult>((_resolve, reject) => {
+            rejectReaction = reject;
+          }),
+      );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      toggleReaction,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    const pendingPill = byId<HTMLButtonElement>(
+      'pr-reaction-pill-IC_NEW-THUMBS_UP',
+    )!;
+    expect(pendingPill.disabled).toBe(true);
+    await act(async () => {
+      resolveReaction({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        subjectId: 'IC_NEW',
+        content: 'THUMBS_UP',
+        viewerHasReacted: true,
+        reactionGroups: [
+          { content: 'THUMBS_UP', count: 2, viewerHasReacted: true },
+        ],
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    const updatedPill = byId<HTMLButtonElement>(
+      'pr-reaction-pill-IC_NEW-THUMBS_UP',
+    )!;
+    expect(updatedPill.textContent).toContain('2');
+    expect(updatedPill.getAttribute('aria-pressed')).toBe('true');
+
+    // A failed reaction after another layout switch surfaces its error.
+    await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
+    act(() => root.unmount());
+    container.remove();
+    mount(props);
+    await flush();
+    await act(async () => {
+      rejectReaction(new Error('Reaction timeout'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-reaction-error-IC_NEW')?.textContent).toContain(
+      'Reaction timeout',
+    );
+    expect(
+      byId<HTMLButtonElement>('pr-reaction-pill-IC_NEW-THUMBS_UP')?.disabled,
+    ).toBe(false);
+  });
+
+  it('keeps the discussion in time order after loading older comments', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          comments: [
+            {
+              id: 'PRR_REVIEW',
+              kind: 'review',
+              author: 'bob',
+              state: 'COMMENTED',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 1200) * 1000,
+              ).toISOString(),
+              body: 'Review submitted before the older comment.',
+            },
+            {
+              id: 'IC_NEW',
+              kind: 'issue_comment',
+              author: 'alice',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 600) * 1000,
+              ).toISOString(),
+              body: 'Newest S2 comment.',
+            },
+          ],
+          commentsHasMore: true,
+          commentsBeforeCursor: 'cursor-1',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          comments: [
+            {
+              id: 'IC_OLD',
+              kind: 'issue_comment',
+              author: 'carol',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 900) * 1000,
+              ).toISOString(),
+              body: 'Older comment, posted after the review.',
+            },
+          ],
+          commentsHasMore: false,
+          commentsBeforeCursor: undefined,
+        }),
+      );
+
+    mount({ discussionSupported: true, fetchDiscussion });
+    await flush();
+    await clickId('pr-discussion-load-older');
+
+    const renderedIds = Array.from(
+      container.querySelectorAll('[data-testid^="pr-discussion-comment-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    expect(renderedIds).toEqual([
+      'pr-discussion-comment-PRR_REVIEW',
+      'pr-discussion-comment-IC_OLD',
+      'pr-discussion-comment-IC_NEW',
+    ]);
   });
 
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
@@ -881,21 +1458,19 @@ describe('PrPanelView', () => {
     );
     remount({
       repo: 'OtherOrg/other-repo',
-      gitCwd: '/repo/wt',
-      gitSessionId: 'sx',
     });
     await flush();
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Frepo',
-      expect.stringContaining('repo=OtherOrg%2Fother-repo'),
+      '/github/prs/108/decision?repo=OtherOrg%2Fother-repo',
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.anything(),
     );
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
       108,
-      '/repo/wt',
-      'sx',
+      undefined,
+      undefined,
       'OtherOrg/other-repo',
     );
 

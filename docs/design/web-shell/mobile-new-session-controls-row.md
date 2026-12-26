@@ -4,7 +4,7 @@
 
 Status: Implemented and verified. Baseline: `origin/main` `7eeb28f931b` (2026-12-09).
 
-> **Update (2026-12-17):** Approval mode is now an icon-only trigger on desktop and mobile. Its visible label and chevron were removed together with `showModeLabel` and the `mode` toolbar measurement entry; hover tooltip and `aria-description` provide the active mode name, and Full Access retains its warning color. The dedicated row and its 44 px touch target are unchanged. Statements below about an approval-mode label describe the original baseline.
+> **Update (2026-12-25)** The standard toolbar shows the approval mode name and chevron when both fit. They collapse together before the model label. The dedicated narrow mobile row keeps its 44 px icon-only approval button. The tooltip, accessible description and Full Access warning color remain available in both layouts. References below to a visible approval label in the dedicated row describe the original design.
 
 ## Problem
 
