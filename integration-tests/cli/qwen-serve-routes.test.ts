@@ -1208,6 +1208,7 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
   it.each([
     { saved: 'none', first: 'picker' },
     { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'persist' },
     { saved: undefined, first: 'command' },
   ] as const)(
     'remembers the last reasoning effort per model with default $saved and $first first',
@@ -1256,15 +1257,17 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
       };
       const choose = async (
         session: Awaited<ReturnType<typeof create>>,
-        entry: 'picker' | 'command',
+        entry: 'picker' | 'persist' | 'command',
         value: 'high' | 'low',
       ) => {
-        if (entry === 'picker') {
+        if (entry === 'picker' || entry === 'persist') {
           const result = await client.setSessionConfigOption(
             session.sessionId,
             'reasoning_effort',
             value,
-            { clientId: session.clientId, persistModelPreference: true },
+            entry === 'picker'
+              ? { clientId: session.clientId, persistModelPreference: true }
+              : { clientId: session.clientId, persist: true },
           );
           expect(result).toMatchObject({
             configOptions: option(value),

@@ -4075,6 +4075,46 @@ async function assertManagedConversationDirectoryIdentity(
   }
 }
 
+function hasEffectiveDisablingRequestOverride(
+  generation: Pick<ContentGeneratorConfig, 'samplingParams' | 'extra_body'>,
+): boolean {
+  // Provider buildRequest spreads extra_body over samplingParams, including
+  // whole nested objects, so only the merged top layer is effective.
+  const override: Record<string, unknown> = {
+    ...(generation.samplingParams ?? {}),
+    ...(generation.extra_body ?? {}),
+  };
+  if (
+    override['enable_thinking'] === false ||
+    override['reasoning_effort'] === 'none'
+  ) {
+    return true;
+  }
+  const reasoning = override['reasoning'];
+  if (reasoning === false) return true;
+  if (
+    isObjectRecord(reasoning) &&
+    (reasoning['enabled'] === false || reasoning['effort'] === 'none')
+  ) {
+    return true;
+  }
+  const thinking = override['thinking'];
+  if (
+    isObjectRecord(thinking) &&
+    (thinking['type'] === 'disabled' || thinking['enabled'] === false)
+  ) {
+    return true;
+  }
+  const chatTemplateKwargs = override['chat_template_kwargs'];
+  if (
+    isObjectRecord(chatTemplateKwargs) &&
+    chatTemplateKwargs['enable_thinking'] === false
+  ) {
+    return true;
+  }
+  return false;
+}
+
 class QwenAgent implements Agent {
   private readonly workspaceSettings: LoadedSettings;
   private emittedConfigWarnings?: Set<string>;
@@ -7930,31 +7970,8 @@ class QwenAgent implements Agent {
                   ? confirmedValue === REASONING_EFFORT_DEFAULT
                   : confirmedValue !== undefined
                 : confirmedValue === selected;
-            const hasDisablingRequestOverride = [
-              generation.extra_body,
-              generation.samplingParams,
-            ].some((layer) => {
-              if (!layer) return false;
-              if (
-                layer['enable_thinking'] === false ||
-                layer['reasoning_effort'] === 'none'
-              ) {
-                return true;
-              }
-              const nested = layer['reasoning'];
-              if (nested === false) return true;
-              if (nested && typeof nested === 'object') {
-                const nestedReasoning = nested as {
-                  enabled?: unknown;
-                  effort?: unknown;
-                };
-                return (
-                  nestedReasoning.enabled === false ||
-                  nestedReasoning.effort === 'none'
-                );
-              }
-              return false;
-            });
+            const hasDisablingRequestOverride =
+              hasEffectiveDisablingRequestOverride(generation);
             if (
               !confirmed ||
               (systemReasoningEnabled &&

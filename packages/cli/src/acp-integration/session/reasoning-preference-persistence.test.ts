@@ -813,5 +813,6 @@ describe('persistModelReasoningPreference', () => {
         [REASONING_SELECTION_PERSISTED_KEY_META_KEY]: 'model.reasoningEffort',
       },
     });
+    expect(session.setSessionReasoningSelection).toHaveBeenCalledWith('high');
   });
 });

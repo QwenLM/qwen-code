@@ -749,6 +749,162 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it.each([
+    {
+      label: 'nested thinking disable',
+      disableField: 'thinking' as const,
+      extraBody: {
+        thinking: { type: 'disabled' },
+      },
+    },
+    {
+      label: 'chat template disable',
+      disableField: 'enable_thinking' as const,
+      extraBody: {
+        chat_template_kwargs: { enable_thinking: false },
+      },
+    },
+  ])(
+    'rejects selections under an enabled system policy when extra_body uses a $label',
+    async ({ disableField, extraBody }) => {
+      const sessionId = `policy-on-${disableField}-disable-session`;
+      const innerConfig = await setupSessionMocks(sessionId);
+      const route = `openai/custom-policy-${disableField}#policy-on`;
+      const generation: {
+        model: string;
+        reasoning?: false | { effort?: string };
+        extra_body?: Record<string, unknown>;
+      } = {
+        model: `custom-policy-${disableField}`,
+        reasoning: { effort: 'high' },
+        extra_body: structuredClone(extraBody),
+      };
+      const settings = Object.assign(makeSessionSettings({ mcpServers: {} }), {
+        system: {
+          settings: {
+            model: {
+              preferences: { [route]: { reasoning: { enabled: true } } },
+            },
+          },
+        },
+      });
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      innerConfig.getModel = vi.fn(() => generation.model);
+      innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+      Object.assign(innerConfig, {
+        getModelPreferenceKey: vi.fn(() => route),
+        getResolvedModelConfig: vi.fn(() => ({
+          generationConfig: {},
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              disableField,
+              efforts: ['low', 'high'],
+              defaultEffort: 'high',
+            },
+          },
+        })),
+      });
+      innerConfig.getReasoningEffort = vi.fn(() =>
+        generation.reasoning ? generation.reasoning.effort : undefined,
+      );
+
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        lastSessionMock!.getSettings.mockReturnValue(settings);
+
+        for (const value of ['high', 'default']) {
+          await expect(
+            agent.setSessionConfigOption({
+              sessionId,
+              configId: 'reasoning_effort',
+              value,
+              _meta: { 'qwenCode/persistModelReasoningPreference': true },
+            }),
+          ).rejects.toThrow(`Reasoning selection was not applied: ${value}`);
+          expect(generation.reasoning).toEqual({ effort: 'high' });
+          expect(generation.extra_body).toEqual(extraBody);
+        }
+        expect(
+          lastSessionMock!.persistModelReasoningPreference,
+        ).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each(['high', 'default'])(
+    'lets extra_body enable_thinking override samplingParams disable under an enabled system policy (%s)',
+    async (value) => {
+      const sessionId = `policy-on-overridden-disable-${value}`;
+      const innerConfig = await setupSessionMocks(sessionId);
+      const route = `openai/custom-policy-overridden-${value}#policy-on`;
+      const generation: {
+        model: string;
+        reasoning?: false | { effort?: string };
+        samplingParams?: Record<string, unknown>;
+        extra_body?: Record<string, unknown>;
+      } = {
+        model: `custom-policy-overridden-${value}`,
+        reasoning: { effort: 'high' },
+        samplingParams: { enable_thinking: false },
+        extra_body: { enable_thinking: true },
+      };
+      const settings = Object.assign(makeSessionSettings({ mcpServers: {} }), {
+        system: {
+          settings: {
+            model: {
+              preferences: { [route]: { reasoning: { enabled: true } } },
+            },
+          },
+        },
+      });
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      innerConfig.getModel = vi.fn(() => generation.model);
+      innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+      Object.assign(innerConfig, {
+        getModelPreferenceKey: vi.fn(() => route),
+        getResolvedModelConfig: vi.fn(() => ({
+          generationConfig: { reasoning: false },
+        })),
+      });
+      innerConfig.getReasoningEffort = vi.fn(() =>
+        generation.reasoning ? generation.reasoning.effort : undefined,
+      );
+
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        lastSessionMock!.getSettings.mockReturnValue(settings);
+
+        const result = (await agent.setSessionConfigOption({
+          sessionId,
+          configId: 'reasoning_effort',
+          value,
+          _meta: { 'qwenCode/persistModelReasoningPreference': true },
+        })) as SetSessionConfigOptionResponse;
+
+        expect(
+          result.configOptions.find((item) => item.id === 'reasoning_effort')
+            ?.currentValue,
+        ).toBe(value === 'default' ? 'default' : 'high');
+        expect(
+          lastSessionMock!.persistModelReasoningPreference,
+        ).toHaveBeenCalledWith(value);
+        expect(generation.samplingParams).toEqual({
+          enable_thinking: false,
+        });
+        expect(generation.extra_body).toEqual({ enable_thinking: true });
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each([
     [
       'persist and persistModelPreference',
       {
@@ -1456,10 +1612,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         lastSessionMock?.setSessionReasoningSelection,
       ).toHaveBeenCalledTimes(4);
       expect(lastSessionMock?.setSessionReasoningSelection.mock.calls).toEqual([
-        [undefined],
+        ['medium'],
         ['none'],
         ['medium'],
-        [undefined],
+        ['default'],
       ]);
       expect(generation.reasoning).toBeUndefined();
       expect(

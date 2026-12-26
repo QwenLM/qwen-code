@@ -236,9 +236,7 @@ export function commitSessionReasoningPersistence(options: {
     settingsKey = saved?.settingsKey;
     persisted = saved?.persisted !== false;
   }
-  session.setSessionReasoningSelection(
-    persist && persisted ? undefined : selected,
-  );
+  session.setSessionReasoningSelection(selected);
   if (
     !persisted &&
     meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true
