@@ -721,7 +721,7 @@ it('keeps recovery state consistent when collaboration toggles mid-scan', async 
   await runToggleScan(false, true, 'sr_codex_on');
 });
 async function startPendingCrew(
-  mode: 'deferred' | 'watch',
+  mode: 'deferred' | 'watch' | 'failOnce',
   recordWatchMs = 50,
 ) {
   const bridge = new FakeBridge();
@@ -730,18 +730,20 @@ async function startPendingCrew(
     collaboration: true,
     failWrites: true,
     agents: [lead, alice] as WorkspaceAgent[],
+    squads: [squad],
   };
   const { turns, orchestrator } = harness(
     {
       ...crewOptions,
       recordWatchMs,
       readAgents: async () => control.agents,
+      readSquads: async () => control.squads,
       collaborationEnabled: () => control.collaboration,
     },
     bridge,
   );
   const original = bridge.appendExternalRecord.getMockImplementation()!;
-  let deferred = mode === 'deferred';
+  let deferred = mode !== 'watch';
   bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
     if (
       request.kind === 'agent_message' &&
@@ -754,6 +756,7 @@ async function startPendingCrew(
         await new Promise<void>((resolve) => {
           releaseWrite = resolve;
         });
+        if (mode === 'failOnce') throw new Error('write failed');
         return { sessionId, recordId: '', created: true, deferred: true };
       }
     }
@@ -776,7 +779,13 @@ async function startPendingCrew(
     (run) => run.agentId === 'ag_alice',
   )!.id;
   aliceTurn.finish({ outputText: 'Fixed.' });
-  if (mode === 'deferred') {
+  if (mode === 'watch') {
+    // Wait for the first failed write before changing collaboration state.
+    await vi.waitFor(async () => {
+      const file = await readSessionAgents(projectRoot, SESSION);
+      expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
+    });
+  } else {
     await vi.waitFor(() => expect(releaseWrite).toBeDefined());
   }
   return {
@@ -816,24 +825,29 @@ it('defers a member wake when its first write crosses collaboration off', async 
   await run.orchestrator.ready();
   await vi.waitFor(() => expect(run.turns).toHaveLength(3));
 });
-it('restores a persisted pending wake after a restart', async () => {
-  const first = await startPendingCrew('watch');
-  first.control.collaboration = false;
-  first.control.failWrites = false;
-  await waitRun(first.aliceRunId);
-  await first.orchestrator.dispose();
-  const second = harness(
-    { ...crewOptions, collaborationEnabled: () => true },
-    first.bridge,
-  );
-  await second.orchestrator.ready();
-  await vi.waitFor(() => expect(second.turns).toHaveLength(1));
-  expect(second.turns[0]!.context.agentId).toBe('ag_lead');
-  await vi.waitFor(async () => {
-    const file = await readSessionAgents(projectRoot, SESSION);
-    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
-  });
-});
+it.each(['watch', 'failOnce'] as const)(
+  'restores a persisted pending wake after a restart (%s)',
+  async (mode) => {
+    const first = await startPendingCrew(mode);
+    first.control.collaboration = false;
+    await first.orchestrator.stopCollaborationRuns();
+    first.control.failWrites = false;
+    first.releaseWrite();
+    await waitRun(first.aliceRunId);
+    await first.orchestrator.dispose();
+    const second = harness(
+      { ...crewOptions, collaborationEnabled: () => true },
+      first.bridge,
+    );
+    await second.orchestrator.ready();
+    await vi.waitFor(() => expect(second.turns).toHaveLength(1));
+    expect(second.turns[0]!.context.agentId).toBe('ag_lead');
+    await vi.waitFor(async () => {
+      const file = await readSessionAgents(projectRoot, SESSION);
+      expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+    });
+  },
+);
 it('clears Codex preview and fails running steps on recorded cancel', async () => {
   let releaseWrite: (() => void) | undefined;
   const step = (status: 'running' | 'failed') =>
@@ -1571,4 +1585,234 @@ it('drops a recorded pending wake when its reply is missing from the transcript'
   });
   expect(second.turns).toHaveLength(0);
   expect(second.orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+});
+
+it('does not apply the built-in scan backoff to newly enabled Host results', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_leased',
+      agentId: remote.id,
+      status: 'running',
+      triggerRecordIds: ['rec'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+      lease: {
+        hostId: 'h1',
+        leaseId: 'L',
+        attempt: 1,
+        expiresAt: 60000,
+        lastSequence: 0,
+      },
+    });
+  });
+  const file = getSessionAgentsFilePath(projectRoot, OTHER_SESSION);
+  await updateSessionAgents(projectRoot, OTHER_SESSION, () => {});
+  await fs.chmod(file, 0);
+  let enabled = false;
+  const { orchestrator, bridge } = harness({
+    now: () => 1000,
+    readAgents: async () => [remote],
+    collaborationEnabled: () => enabled,
+  });
+  try {
+    await orchestrator.ready();
+    await orchestrator.ready();
+    expect(orchestrator.hasUnrecoveredSession(OTHER_SESSION)).toBe(true);
+  } finally {
+    await fs.chmod(file, 0o644);
+  }
+  enabled = true;
+  await orchestrator.ready();
+  const lease = {
+    sessionId: SESSION,
+    runId: 'sr_leased',
+    attempt: 1,
+    leaseId: 'L',
+  };
+  expect(
+    orchestrator.acceptHostEvents('h1', {
+      ...lease,
+      sequence: 1,
+      events: [{ type: 'text_delta', text: 'Hi' }],
+    }),
+  ).toMatchObject({ ok: true });
+  expect(
+    await orchestrator.completeHostTurn('h1', {
+      ...lease,
+      result: { status: 'completed', outputText: 'done' },
+    }),
+  ).toEqual({ ok: true });
+  expect(bridge.records).toHaveLength(1);
+});
+
+it('does not renew a removed Host lease on a still-remote agent', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_removed',
+      agentId: remote.id,
+      status: 'running',
+      triggerRecordIds: ['rec'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+      lease: {
+        hostId: 'h2',
+        leaseId: 'L',
+        attempt: 1,
+        expiresAt: 60000,
+        lastSequence: 0,
+      },
+    });
+  });
+  const { orchestrator } = harness({ readAgents: async () => [remote] });
+  expect(await orchestrator.snapshot(SESSION)).toMatchObject([
+    { status: 'offline', retryable: true },
+  ]);
+  expect(await orchestrator.liveRuns()).toEqual([]);
+  await vi.waitFor(async () => {
+    const [run] = (await readSessionAgents(projectRoot, SESSION)).runs;
+    expect(run?.status).toBe('offline');
+    expect(run?.lease).toBeUndefined();
+  });
+});
+
+it('never records a remote Codex preview on coordinator cancellation', async () => {
+  const { orchestrator, bridge } = harness({
+    readAgents: async () => [
+      {
+        ...remote,
+        execution: { mode: 'managed-host', hostIds: ['h1'], provider: 'codex' },
+      },
+    ],
+  });
+  await orchestrator.mention(SESSION, {
+    text: '@remote do it',
+    clientMessageId: 'm',
+  });
+  const { runId, attempt, leaseId } = (await orchestrator.pickupForHost('h1', [
+    'codex',
+  ]))!;
+  expect(
+    orchestrator.acceptHostEvents('h1', {
+      sessionId: SESSION,
+      runId,
+      attempt,
+      leaseId,
+      sequence: 1,
+      events: [{ type: 'text_delta', text: 'Partial reply' }],
+    }),
+  ).toMatchObject({ ok: true });
+  await orchestrator.cancel(SESSION, runId);
+  expect(bridge.records.at(-1)?.systemPayload).toMatchObject({
+    status: 'cancelled',
+    displayText: '',
+  });
+});
+
+it.each(['stop leader', 'stop member', 'disable', 'concurrent Codex'] as const)(
+  'handles a reply still being written during %s',
+  async (action) => {
+    let enabled = true;
+    const { orchestrator, bridge, turns } = harness({
+      ...crewOptions,
+      collaborationEnabled: () => enabled,
+      readAgents: async () => (enabled ? [lead, alice] : []),
+    });
+    const member = action === 'stop member';
+    const author = member ? alice : lead;
+    const append = bridge.appendExternalRecord.getMockImplementation()!;
+    let release: (() => void) | undefined;
+    bridge.appendExternalRecord.mockImplementation(
+      async (sessionId, request) => {
+        if (
+          !release &&
+          request.kind === 'agent_message' &&
+          request.payload.author.agentId === author.id
+        ) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return append(sessionId, request);
+      },
+    );
+    await orchestrator.mention(SESSION, {
+      text: '@crew work',
+      clientMessageId: 'm',
+    });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0]!.finish({ outputText: '@alice work' });
+    if (member) {
+      await vi.waitFor(() => expect(turns).toHaveLength(2));
+      turns[1]!.finish({ outputText: 'done' });
+    }
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const read = () => readSessionAgents(projectRoot, SESSION);
+    if (action === 'concurrent Codex') {
+      await orchestrator.mention(SESSION, {
+        text: '@codex quick',
+        builtinCodex: true,
+        clientMessageId: 'other',
+      });
+      await vi.waitFor(() => expect(turns).toHaveLength(2));
+      turns[1]!.finish({ outputText: 'ok' });
+      await vi.waitFor(async () =>
+        expect((await read()).runs.at(-1)?.recorded).toBe(true),
+      );
+      expect((await read()).squads?.['sq_crew']?.active).toBe(true);
+    } else if (action === 'disable') {
+      enabled = false;
+      await orchestrator.stopCollaborationRuns();
+    } else {
+      expect(await orchestrator.stopAll(SESSION)).toHaveLength(1);
+    }
+    release!();
+    await vi.waitFor(async () =>
+      expect(
+        (await read()).runs.find((r) => r.agentId === author.id)?.recorded,
+      ).toBe(true),
+    );
+    if (action === 'concurrent Codex') {
+      await vi.waitFor(() => expect(turns).toHaveLength(3));
+      turns[2]!.finish({ outputText: 'done' });
+      await vi.waitFor(() => expect(turns[3]?.context.agentId).toBe(lead.id));
+    } else {
+      expect((await read()).runs).toHaveLength(member ? 2 : 1);
+      expect(await orchestrator.liveRuns()).toEqual([]);
+    }
+  },
+);
+
+it('settles an independent squad even with a wake parked in the same session', async () => {
+  const { control, orchestrator, turns, aliceRunId } =
+    await startPendingCrew('watch');
+  control.collaboration = false;
+  control.failWrites = false;
+  await waitRun(aliceRunId);
+  const other = { ...lead, id: 'ag_other', name: 'other' };
+  control.agents = [alice, other];
+  control.squads.push({
+    ...squad,
+    id: 'sq_two',
+    name: 'two',
+    leaderAgentId: other.id,
+  });
+  control.collaboration = true;
+  await orchestrator.ready();
+  await orchestrator.ready();
+  expect(orchestrator.hasPausedWakes()).toBe(true);
+  await orchestrator.mention(SESSION, {
+    text: '@two status',
+    clientMessageId: 'second',
+  });
+  await vi.waitFor(() => expect(turns).toHaveLength(3));
+  turns[2]!.finish({ outputText: 'done' });
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_two']?.active).toBe(false);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
+  });
 });

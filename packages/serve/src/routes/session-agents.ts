@@ -686,6 +686,7 @@ export function registerSessionAgentRoutes(
       const body = (req.body ?? {}) as {
         text?: unknown;
         clientMessageId?: unknown;
+        codexOffset?: unknown;
       };
       try {
         // TODO(multi-agent): attachments on an @-mention are refused for now
@@ -693,7 +694,9 @@ export function registerSessionAgentRoutes(
         if (builtin && !(await requireCodexAvailable(runtime, res))) return;
         if (builtin) codexCwd(runtime, sessionId);
         const result = await orchestratorFor(runtime).mention(sessionId, {
-          ...(builtin ? { builtinCodex: true as const } : {}),
+          ...(builtin
+            ? { builtinCodex: true as const, codexOffset: body.codexOffset }
+            : {}),
           text: body.text,
           clientMessageId: body.clientMessageId,
         });

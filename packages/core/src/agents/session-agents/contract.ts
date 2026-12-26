@@ -183,6 +183,8 @@ export interface AgentMentionRecordPayload {
   displayText: string;
   /** Agent ids the message addressed. */
   mentionedAgentIds: string[];
+  /** UTF-16 position of the selected Codex chip in displayText, retained for retries. */
+  codexOffset?: number;
   /** Squad ids the message addressed (each runs its leader in squad mode). */
   mentionedSquadIds?: string[];
   /** Author when an agent (not the user) posted via `session_send`. */

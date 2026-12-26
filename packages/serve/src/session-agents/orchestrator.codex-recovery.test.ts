@@ -145,34 +145,52 @@ function harness(extra: Partial<SessionAgentOrchestratorOptions> = {}) {
   return { bridge, turns, orchestrator };
 }
 
-it('retries a deferred Codex mention once its record lands', async () => {
-  const { orchestrator, bridge, turns } = harness({
-    codexCwd: () => projectRoot,
-  });
-  bridge.busy = true;
-  const post = {
+it.each([
+  {
     text: '@codex deferred task',
-    clientMessageId: 'deferred',
-    builtinCodex: true as const,
-  };
-  const first = await orchestrator.mention(SESSION, post);
-  expect(first.deferred).toBe(true);
-  await vi.waitFor(() => expect(turns).toHaveLength(1));
-  turns[0]!.finish({ status: 'failed', error: 'oops' });
-  await vi.waitFor(async () => {
-    const run = (await readSessionAgents(projectRoot, SESSION)).runs.find(
-      (candidate) => candidate.id === first.runs[0]!.runId,
-    );
-    expect(run?.status).toBe('failed');
-  });
-  bridge.land();
-  const replay = await orchestrator.mention(SESSION, post);
-  expect(replay.runs).toMatchObject([{ runId: first.runs[0]!.runId }]);
-  await orchestrator.retry(SESSION, first.runs[0]!.runId);
-  await vi.waitFor(() => expect(turns).toHaveLength(2));
-  expect(turns[1]!.input.prompt).toBe('deferred task');
-  turns[1]!.finish({ outputText: 'done' });
-});
+    codexOffset: undefined,
+    expected: 'deferred task',
+  },
+  {
+    text: 'explain "@codex" @codex',
+    codexOffset: 17,
+    expected: 'explain "@codex"',
+  },
+])(
+  'retries a deferred Codex mention once its record lands ($text)',
+  async ({ text, codexOffset, expected }) => {
+    const { orchestrator, bridge, turns } = harness({
+      codexCwd: () => projectRoot,
+    });
+    bridge.busy = true;
+    const post = {
+      text,
+      codexOffset,
+      clientMessageId: 'deferred',
+      builtinCodex: true as const,
+    };
+    const first = await orchestrator.mention(SESSION, post);
+    expect(first.deferred).toBe(true);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0]!.finish({ status: 'failed', error: 'oops' });
+    await vi.waitFor(async () => {
+      const run = (await readSessionAgents(projectRoot, SESSION)).runs.find(
+        (candidate) => candidate.id === first.runs[0]!.runId,
+      );
+      expect(run?.status).toBe('failed');
+    });
+    bridge.land();
+    const replay = await orchestrator.mention(SESSION, post);
+    expect(replay.runs).toMatchObject([{ runId: first.runs[0]!.runId }]);
+    await orchestrator.retry(SESSION, first.runs[0]!.runId);
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns.map((turn) => turn.input.prompt)).toEqual([
+      expected,
+      expected,
+    ]);
+    turns[1]!.finish({ outputText: 'done' });
+  },
+);
 
 it('reuses a deferred Codex run that finished before its record landed', async () => {
   const { orchestrator, bridge, turns } = harness({
@@ -608,8 +626,12 @@ it('propagates collaboration recovery failures and retries after the lock clears
       code: 'ELOCKED',
     },
   );
+  let now = Date.now();
+  let rosterReads = 0;
   const { orchestrator } = harness({
+    now: () => now,
     readAgents: async () => {
+      rosterReads++;
       if (locked) throw lockError;
       return collaboration ? [remote] : [];
     },
@@ -621,10 +643,14 @@ it('propagates collaboration recovery failures and retries after the lock clears
   await expect(orchestrator.stopAll(SESSION, 'all')).rejects.toThrow(
     'Lock file',
   );
-  await expect(orchestrator.cancel(SESSION, 'sr_lock_running')).rejects.toThrow(
-    'Lock file',
+  const recovering = { status: 503, code: 'session_agents_recovering' };
+  await expect(
+    orchestrator.cancel(SESSION, 'sr_lock_running'),
+  ).rejects.toMatchObject(recovering);
+  await expect(orchestrator.snapshot(SESSION)).rejects.toMatchObject(
+    recovering,
   );
-  await expect(orchestrator.snapshot(SESSION)).rejects.toThrow('Lock file');
+  expect(rosterReads).toBe(2);
   const disk = await readSessionAgents(projectRoot, SESSION);
   expect(disk.runs.find((run) => run.id === 'sr_lock_queued')?.status).toBe(
     'queued',
@@ -635,6 +661,7 @@ it('propagates collaboration recovery failures and retries after the lock clears
   });
 
   locked = false;
+  now += 1001;
   expect((await orchestrator.stopAll(SESSION, 'all')).sort()).toEqual([
     'sr_lock_queued',
     'sr_lock_running',

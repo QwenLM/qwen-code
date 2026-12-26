@@ -294,6 +294,13 @@ export interface SessionAgentLiveRunSummary {
   hostId?: string;
 }
 
+interface SessionAgentMentionInput {
+  text: unknown;
+  clientMessageId: unknown;
+  builtinCodex?: true;
+  codexOffset?: unknown;
+}
+
 export interface SessionAgentMentionResult {
   /** uuid of the `agent_mention` record; empty while it is deferred. */
   recordId: string;
@@ -380,6 +387,7 @@ interface PendingPermission {
 
 interface LiveRun {
   codexPrompt?: string;
+  suppressFollowUps?: boolean;
   sessionId: string;
   run: SessionAgentRun;
   author: SessionAgentAuthor;
@@ -868,6 +876,8 @@ export class SessionAgentOrchestrator {
   private readonly recovered: Promise<void>;
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private collaborationRecoveryRerun = false;
+  private collaborationRecoveryScope?: boolean;
+  private recoveryBlocked = false;
   private collaborationRecoveryFailures = 0;
   private collaborationRecoveryRetryAt = 0;
   private collaborationRecoveryRetryTimer:
@@ -938,7 +948,7 @@ export class SessionAgentOrchestrator {
    */
   async mention(
     sessionId: string,
-    input: { text: unknown; clientMessageId: unknown; builtinCodex?: true },
+    input: SessionAgentMentionInput,
   ): Promise<SessionAgentMentionResult> {
     if (input.builtinCodex !== true) {
       return this.mentionRequest(sessionId, input);
@@ -953,7 +963,7 @@ export class SessionAgentOrchestrator {
 
   private async mentionRequest(
     sessionId: string,
-    input: { text: unknown; clientMessageId: unknown; builtinCodex?: true },
+    input: SessionAgentMentionInput,
   ): Promise<SessionAgentMentionResult> {
     this.assertRunning();
     await this.ready();
@@ -984,7 +994,9 @@ export class SessionAgentOrchestrator {
       );
     }
     const builtin = input.builtinCodex;
-    const prompt = builtin ? parseCodexPrompt(text) : undefined;
+    const prompt = builtin
+      ? parseCodexPrompt(text, input.codexOffset)
+      : undefined;
     if (builtin && (!this.codexCwd || !prompt))
       throw new SessionAgentError(
         400,
@@ -1056,6 +1068,9 @@ export class SessionAgentOrchestrator {
         payload: {
           displayText: text,
           mentionedAgentIds: targets.agents.map((agent) => agent.id),
+          ...(builtin && typeof input.codexOffset === 'number'
+            ? { codexOffset: input.codexOffset }
+            : {}),
           ...(squadLeaders.length > 0
             ? { mentionedSquadIds: squadLeaders.map(({ squad }) => squad.id) }
             : {}),
@@ -1353,6 +1368,8 @@ export class SessionAgentOrchestrator {
         (scope === 'all' ||
           (live.run.agentId === BUILTIN_CODEX.id) === (scope === 'codex')),
     );
+    // finishRun can be awaiting its first transcript write with a terminal status.
+    for (const live of runs) live.suppressFollowUps = true;
     const clearWakeIds = (state: SessionState): boolean => {
       if (scope === 'codex') return false;
       let changed = false;
@@ -1646,7 +1663,7 @@ export class SessionAgentOrchestrator {
         live.abortReason = 'collaboration_disabled';
         await this.finishRun(state, live, {
           status: 'offline',
-          outputText: live.frame.outputText ?? '',
+          outputText: '',
           error: stopError,
         });
         continue;
@@ -1681,14 +1698,19 @@ export class SessionAgentOrchestrator {
       live.controller?.abort();
     }
     this.collaborationRecovered = false;
+    this.resetCollaborationRecoveryBackoff();
     for (const state of changed) {
       await this.persist(state).catch(() => {});
     }
   }
 
   private assertSessionRecovered(sessionId: string): void {
-    if (!this.unrecoveredSessions.has(sessionId)) return;
-    throw new SessionAgentError(
+    if (this.unrecoveredSessions.has(sessionId))
+      throw this.recoveryUnavailable();
+  }
+
+  private recoveryUnavailable(): SessionAgentError {
+    return new SessionAgentError(
       503,
       'session_agents_recovering',
       'Session agent state is still recovering; retry shortly.',
@@ -2039,7 +2061,7 @@ export class SessionAgentOrchestrator {
       const state = await this.session(live.sessionId);
       await this.finishRun(state, live, {
         status: 'offline',
-        outputText: live.frame.outputText ?? '',
+        outputText: '',
         error: SESSION_AGENT_HOST_REMOVED_ERROR,
         // A queued run never started a turn: charging it the unreported-turn
         // fallback would burn the session's agent chain budget for nothing
@@ -2073,7 +2095,7 @@ export class SessionAgentOrchestrator {
           void this.session(live.sessionId).then((state) =>
             this.finishRun(state, live, {
               status: 'offline',
-              outputText: live.frame.outputText ?? '',
+              outputText: '',
               error: SESSION_AGENT_OFFLINE_ERROR,
             }),
           );
@@ -2216,13 +2238,21 @@ export class SessionAgentOrchestrator {
         continue;
       }
       const agent = agentFor(run);
-      const remoteAgent =
-        agent !== undefined && agent.execution?.mode === 'managed-host';
+      const remoteAgent = agent?.execution?.mode === 'managed-host';
       if (run.status === 'queued' && remoteAgent) {
         this.live.set(run.id, this.newLive(file.sessionId, run, agent));
         continue;
       }
-      if (run.status === 'running' && run.lease && remoteAgent) {
+      const removedHost =
+        run.lease &&
+        agent?.execution?.mode === 'managed-host' &&
+        !agent.execution.hostIds.includes(run.lease.hostId);
+      if (
+        run.status === 'running' &&
+        run.lease &&
+        remoteAgent &&
+        !removedHost
+      ) {
         const live = this.newLive(file.sessionId, run, agent);
         const program = programForAgent(agent) ?? 'qwen';
         live.author = authorFor(agent, run.lease.hostId, program);
@@ -2233,8 +2263,10 @@ export class SessionAgentOrchestrator {
         continue;
       }
       if (run.lease) this.rememberCancelledLease(file.sessionId, run);
-      run.status = 'failed';
-      run.error = SESSION_AGENT_RESTARTED_ERROR;
+      run.status = removedHost ? 'offline' : 'failed';
+      run.error = removedHost
+        ? SESSION_AGENT_HOST_REMOVED_ERROR
+        : SESSION_AGENT_RESTARTED_ERROR;
       run.endedAt = now;
       // No record: a further restart still offers it (see adoptUnrecorded).
       run.recorded = false;
@@ -2247,8 +2279,8 @@ export class SessionAgentOrchestrator {
           sessionId: file.sessionId,
           runId: run.id,
           author: authorOf(run),
-          status: 'failed',
-          error: SESSION_AGENT_RESTARTED_ERROR,
+          status: run.status,
+          error: run.error,
           activityAt: now,
           recorded: false,
           retryable: true,
@@ -2274,11 +2306,7 @@ export class SessionAgentOrchestrator {
       writeStderrLine(
         `qwen serve: session agent scan failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
       );
-      throw new SessionAgentError(
-        503,
-        'session_agents_recovering',
-        'Session agent state is still recovering; retry shortly.',
-      );
+      throw this.recoveryUnavailable();
     }
   }
 
@@ -2294,6 +2322,7 @@ export class SessionAgentOrchestrator {
   }
 
   private resetCollaborationRecoveryBackoff(): void {
+    this.recoveryBlocked = false;
     this.collaborationRecoveryFailures = 0;
     this.collaborationRecoveryRetryAt = 0;
     if (this.collaborationRecoveryRetryTimer) {
@@ -2312,40 +2341,24 @@ export class SessionAgentOrchestrator {
     this.collaborationRecoveryRetryTimer.unref?.();
   }
 
-  private recordCollaborationRecoveryFailure(): void {
-    this.collaborationRecoveryFailures += 1;
-    if (
-      this.collaborationRecoveryFailures <=
-      COLLABORATION_RECOVERY_RAPID_ATTEMPTS
-    ) {
-      return;
-    }
+  private recordCollaborationRecoveryFailure(blocked = false): void {
+    this.recoveryBlocked = blocked;
     const attempt =
-      this.collaborationRecoveryFailures -
+      ++this.collaborationRecoveryFailures -
       COLLABORATION_RECOVERY_RAPID_ATTEMPTS;
     const delayMs = Math.min(
-      COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** (attempt - 1),
+      COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** Math.max(0, attempt - 1),
       COLLABORATION_RECOVERY_RETRY_MAX_MS,
     );
-    this.collaborationRecoveryRetryAt = this.now() + delayMs;
-    if (attempt <= COLLABORATION_RECOVERY_TIMER_ATTEMPTS) {
+    if (attempt > 0) this.collaborationRecoveryRetryAt = this.now() + delayMs;
+    // An exception needs a timer even during the immediate retry window.
+    const timerAttempt = blocked ? this.collaborationRecoveryFailures : attempt;
+    if (
+      timerAttempt > 0 &&
+      timerAttempt <= COLLABORATION_RECOVERY_TIMER_ATTEMPTS
+    ) {
       this.scheduleCollaborationRecoveryRetry(delayMs);
     }
-  }
-
-  private scheduleThrownRecoveryRetry(): void {
-    this.collaborationRecoveryFailures += 1;
-    const attempt = Math.max(
-      1,
-      this.collaborationRecoveryFailures -
-        COLLABORATION_RECOVERY_RAPID_ATTEMPTS,
-    );
-    if (attempt > COLLABORATION_RECOVERY_TIMER_ATTEMPTS) return;
-    const delayMs = Math.min(
-      COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** (attempt - 1),
-      COLLABORATION_RECOVERY_RETRY_MAX_MS,
-    );
-    this.scheduleCollaborationRecoveryRetry(delayMs);
   }
 
   private async resumeCollaborationRecovery(): Promise<void> {
@@ -2354,6 +2367,11 @@ export class SessionAgentOrchestrator {
       let pass = this.collaborationRecovery;
       let starter = false;
       if (!pass) {
+        const collaboration = this.collaborationEnabled();
+        if (this.collaborationRecoveryScope !== collaboration) {
+          this.resetCollaborationRecoveryBackoff();
+          this.collaborationRecoveryScope = collaboration;
+        }
         if (!this.hasCollaborationRecoveryWork()) {
           this.resetCollaborationRecoveryBackoff();
           return;
@@ -2362,7 +2380,12 @@ export class SessionAgentOrchestrator {
           !this.collaborationRecoveryRerun &&
           this.now() < this.collaborationRecoveryRetryAt
         ) {
+          if (this.recoveryBlocked) throw this.recoveryUnavailable();
           return;
+        }
+        if (this.collaborationRecoveryRetryTimer) {
+          clearTimeout(this.collaborationRecoveryRetryTimer);
+          this.collaborationRecoveryRetryTimer = undefined;
         }
         this.collaborationRecoveryRerun = false;
         starter = true;
@@ -2383,10 +2406,14 @@ export class SessionAgentOrchestrator {
       try {
         await pass;
       } catch (error) {
-        if (starter) this.scheduleThrownRecoveryRetry();
+        if (starter) this.recordCollaborationRecoveryFailure(true);
         throw error;
       }
-      if (this.collaborationRecoveryRerun) continue;
+      if (
+        this.collaborationRecoveryRerun ||
+        this.collaborationRecoveryScope !== this.collaborationEnabled()
+      )
+        continue;
       if (this.collaborationRecovery) continue;
       if (starter) {
         if (this.hasCollaborationRecoveryWork()) {
@@ -3156,8 +3183,7 @@ export class SessionAgentOrchestrator {
     } catch (error) {
       return {
         status: controller.signal.aborted ? 'cancelled' : 'failed',
-        outputText:
-          live.author.program === 'codex' ? '' : (live.frame.outputText ?? ''),
+        outputText: '',
         error: getErrorMessage(error),
       };
     }
@@ -3436,6 +3462,7 @@ export class SessionAgentOrchestrator {
 
   private async cancelLive(state: SessionState, live: LiveRun): Promise<void> {
     const { run } = live;
+    live.suppressFollowUps = true;
     if (isTerminalSessionAgentRunStatus(run.status)) return;
     if (run.status === 'queued') {
       // Never started: nothing to write into the transcript, so the final
@@ -3458,7 +3485,7 @@ export class SessionAgentOrchestrator {
       await live.sendChain;
       await this.finishRun(state, live, {
         status: 'cancelled',
-        outputText: live.frame.outputText ?? '',
+        outputText: '',
       });
       return;
     }
@@ -3734,6 +3761,7 @@ export class SessionAgentOrchestrator {
     // What the leaders this reply owes a wake read it by. A reply whose write
     // is being retried wakes them once it lands (see watchRecord); one that
     // will never be recorded is carried to them as a post, with the error.
+    if (live.suppressFollowUps || this.stopped) wakes.length = 0;
     let wakeTrigger = recordId;
     if (!wakeTrigger && wakes.length > 0 && !watch) {
       wakeTrigger = this.addUnrecordedReply(
@@ -3818,6 +3846,15 @@ export class SessionAgentOrchestrator {
       this.watchRecord(run.id);
     }
 
+    if (
+      live.suppressFollowUps ||
+      this.stopped ||
+      !this.collaborationEnabled() ||
+      live.abortReason === 'collaboration_disabled'
+    ) {
+      followUps = [];
+      squadFollowUps = [];
+    }
     if (recordId) {
       // Squads first, so a leader also named directly runs in squad mode.
       for (const { squad, leader } of squadFollowUps) {
@@ -3831,22 +3868,24 @@ export class SessionAgentOrchestrator {
         }
       }
     }
-    const wakeDeferred =
-      wakes.length > 0 && Boolean(wakeTrigger && !this.collaborationEnabled());
+    const wakeDeferred = wakes.length > 0 && !this.collaborationEnabled();
+    // While collaboration is off, settleEngagements cannot save the watcher's wakes.
+    if (wakeDeferred) {
+      for (const { squadId, runId } of wakes) {
+        const engagement = state.file.squads?.[squadId];
+        if (
+          engagement?.active &&
+          !engagement.pendingWakeRunIds?.includes(runId)
+        ) {
+          engagement.pendingWakeRunIds = [
+            ...(engagement.pendingWakeRunIds ?? []),
+            runId,
+          ];
+        }
+      }
+    }
     if (wakeTrigger && wakes.length > 0) {
       if (wakeDeferred) {
-        for (const { squadId, runId } of wakes) {
-          const engagement = state.file.squads?.[squadId];
-          if (
-            engagement?.active &&
-            !engagement.pendingWakeRunIds?.includes(runId)
-          ) {
-            engagement.pendingWakeRunIds = [
-              ...(engagement.pendingWakeRunIds ?? []),
-              runId,
-            ];
-          }
-        }
         this.pausedWakes.push({
           sessionId: state.sessionId,
           wakes: wakes.map(({ squadId, leader, runId }) => ({
@@ -4499,15 +4538,11 @@ export class SessionAgentOrchestrator {
   }
 
   /**
-   * Whether engagements of this session may settle now: collaboration must be
-   * on, the session must not hold parked wakes, and recovery for it must be
-   * done or the session itself not be one of the unreadable ones.
+   * Settle readable sessions while collaboration is on. A parked wake
+   * holds open only its own squad, checked in settleEngagements.
    */
   private canSettleEngagements(sessionId: string): boolean {
     if (!this.collaborationEnabled()) return false;
-    if (this.pausedWakes.some((pending) => pending.sessionId === sessionId)) {
-      return false;
-    }
     return (
       this.collaborationRecovered || !this.unrecoveredSessions.has(sessionId)
     );
@@ -4585,9 +4620,7 @@ export class SessionAgentOrchestrator {
       if (outstanding.length > 0) continue;
       const leading = [...this.live.values()].some(
         (live) =>
-          live.sessionId === state.sessionId &&
-          live.run.squadId === squadId &&
-          !isTerminalSessionAgentRunStatus(live.run.status),
+          live.sessionId === state.sessionId && live.run.squadId === squadId,
       );
       if (leading) continue;
       // A member reply still being recorded will wake the leader.

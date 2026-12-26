@@ -235,7 +235,7 @@ describe('session agent routes', () => {
   });
   it('probes and dispatches only installed Codex for an owned live session', async () => {
     const app = setup({ local: true, enabled: false });
-    const input = { text: '@codex hi', clientMessageId: 'abc' };
+    const input = { text: '@codex hi', clientMessageId: 'abc', codexOffset: 0 };
     const diagnostics = await import('../session-agents/codex-diagnostics.js');
     const resolve = vi
       .spyOn(diagnostics, 'localCodex')

@@ -23,32 +23,28 @@ export const BUILTIN_CODEX: WorkspaceAgent = {
   execution: { mode: 'local', provider: 'codex' },
 };
 
-export function codexPrompt(text: unknown): string | undefined {
+export function codexPrompt(
+  text: unknown,
+  offset?: unknown,
+): string | undefined {
   if (typeof text !== 'string') return undefined;
-  const pieces: string[] = [];
-  let cursor = 0;
-  let found = false;
   for (const match of text.matchAll(MENTION_PATTERN)) {
     const name = match[1];
     if (!name || match.index === undefined) continue;
+    if (offset !== undefined && match.index !== offset) continue;
     if (text[match.index + match[0].length] === '/') continue;
     if (agentForToken([BUILTIN_CODEX], name)?.id !== BUILTIN_CODEX.id) continue;
-    found = true;
-    // Strip only the matched name: script continuations stay prompt text.
-    let start = match.index;
-    let end = start + 1 + BUILTIN_CODEX.name.length;
-    if (end < text.length && /\s/.test(text[end]!)) {
-      while (end < text.length && /\s/.test(text[end]!)) end += 1;
-    } else if (start > cursor && /\s/.test(text[start - 1]!)) {
-      while (start > cursor && /\s/.test(text[start - 1]!)) start -= 1;
-    }
-    pieces.push(text.slice(cursor, start));
-    cursor = end;
+    // Older clients only sent the text. Treat the first match as the chip.
+    const start = match.index;
+    const end = start + 1 + BUILTIN_CODEX.name.length;
+    const before = text.slice(0, start);
+    const after = text.slice(end);
+    const prompt = /^\s/.test(after)
+      ? before + after.trimStart()
+      : before.trimEnd() + after;
+    return prompt.trim() || undefined;
   }
-  if (!found) return undefined;
-  pieces.push(text.slice(cursor));
-  const prompt = pieces.join('').trim();
-  return prompt.length > 0 ? prompt : undefined;
+  return undefined;
 }
 
 export function originalCodexPrompt(
@@ -66,7 +62,11 @@ export function originalCodexPrompt(
         (pending !== undefined && item.externalRecordKey === pending)),
   );
   const payload = record?.systemPayload as
-    | { displayText?: unknown; mentionedAgentIds?: unknown }
+    | {
+        displayText?: unknown;
+        mentionedAgentIds?: unknown;
+        codexOffset?: unknown;
+      }
     | undefined;
   const targets = payload?.mentionedAgentIds;
   if (
@@ -75,7 +75,7 @@ export function originalCodexPrompt(
     targets[0] !== BUILTIN_CODEX.id
   )
     return undefined;
-  return codexPrompt(payload?.displayText);
+  return codexPrompt(payload?.displayText, payload?.codexOffset);
 }
 
 export async function runBuiltinCodex(
