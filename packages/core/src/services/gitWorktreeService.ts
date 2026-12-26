@@ -23,12 +23,19 @@ import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
-import { runGitWithFilterNeutralization } from '../utils/git-safe-exec.js';
+import {
+  hasFilterAttributes,
+  runGitWithFilterNeutralization,
+} from '../utils/git-safe-exec.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
 import { GitRepoLayout } from './git-repo-layout.js';
-import { materializeLazyWorktree, matchesLazyIndex } from './lazy-worktree.js';
+import {
+  isLazyWorktree,
+  materializeLazyWorktree,
+  matchesLazyIndex,
+} from './lazy-worktree.js';
 import { prepareLazyWorktreeCreation } from './git-worktree-lazy-creation.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
@@ -826,6 +833,37 @@ export async function worktreeHasPopulatedGitlink(
  * and a clean enclosing repo would read as "no work", authorizing the
  * destructive sinks this predicate gates.
  */
+async function runWorktreeStatusProbe(
+  worktreePath: string,
+  args: string[],
+  maxBuffer?: number,
+): Promise<{ stdout: string; stderr: string }> {
+  if (await isLazyWorktree(worktreePath)) {
+    const tracked = (
+      await runGitCapture(
+        worktreePath,
+        [...NO_EXEC_CONFIG, 'ls-files', '-z'],
+        undefined,
+        64 * 1024 * 1024,
+      )
+    ).stdout
+      .split('\0')
+      .filter(Boolean);
+    if (await hasFilterAttributes(worktreePath, tracked)) {
+      throw new Error(
+        'Lazy worktree filter attributes require manual recovery',
+      );
+    }
+    return runGitWithFilterNeutralization(worktreePath, args, { maxBuffer });
+  }
+  return runGitCapture(
+    worktreePath,
+    [...NO_EXEC_CONFIG, ...args],
+    undefined,
+    maxBuffer,
+  );
+}
+
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
@@ -860,16 +898,13 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runGitWithFilterNeutralization(
-      worktreePath,
-      [
-        '--no-optional-locks',
-        'status',
-        '--porcelain',
-        '--untracked-files=normal',
-        '--ignored=matching',
-      ],
-    );
+    const { stdout, stderr } = await runWorktreeStatusProbe(worktreePath, [
+      '--no-optional-locks',
+      'status',
+      '--porcelain',
+      '--untracked-files=normal',
+      '--ignored=matching',
+    ]);
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -1014,7 +1049,7 @@ async function hasNonCarriedWork(
     // predicate's ignored geometry, so nested ignored disposable output
     // (`packages/app/node_modules/`) is waived here exactly as capture
     // excludes it.
-    const { stdout, stderr } = await runGitWithFilterNeutralization(
+    const { stdout, stderr } = await runWorktreeStatusProbe(
       worktreePath,
       [
         '--no-optional-locks',
@@ -1024,7 +1059,7 @@ async function hasNonCarriedWork(
         '--ignored=matching',
         '-z',
       ],
-      { maxBuffer: 64 * 1024 * 1024 },
+      64 * 1024 * 1024,
     );
     if (stderr.trim().length > 0) {
       debugLogger.debug(
@@ -4135,9 +4170,19 @@ export class GitWorktreeService {
       });
       signal?.throwIfAborted();
       gitAddStarted = true;
-      await git.raw(
-        lazyCheckout.worktreeAddArgs(worktreePath, base, branchName),
+      const worktreeAddArgs = lazyCheckout.worktreeAddArgs(
+        worktreePath,
+        base,
+        branchName,
       );
+      if (lazyCheckout.lazy) {
+        await runGitWithFilterNeutralization(
+          this.sourceRepoPath,
+          worktreeAddArgs,
+        );
+      } else {
+        await git.raw(worktreeAddArgs);
+      }
       checkoutCreatedByThisCall = true;
       await lazyCheckout.initializeCheckout(worktreePath, base);
 

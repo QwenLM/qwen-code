@@ -117,7 +117,7 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     await expect(fs.stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['evil', '', 'a=b'])(
+  it.each(['evil', '', 'a=b', 'a\u2028b', 'unspecified', 'unset'])(
     'does not run repository filter %j during lazy materialization',
     async (driver) => {
       const cwd = await create();
@@ -144,11 +144,16 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
         `* filter=${driver}\n`,
       );
 
-      await materializeLazyWorktree(cwd);
-
-      expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe(
-        'original',
+      await expect(materializeLazyWorktree(cwd)).rejects.toThrow(
+        'repository filter attributes are not allowed',
       );
+
+      expect(await isLazyWorktree(cwd)).toBe(true);
+      await expect(
+        fs.readFile(path.join(cwd, 'src/a'), 'utf8'),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
       await expect(fs.stat(smudgeMarker)).rejects.toMatchObject({
         code: 'ENOENT',
       });
@@ -157,6 +162,42 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
       });
     },
   );
+
+  it('does not run repository hooks during lazy initialization', async () => {
+    const worktree = path.join(root, '.qwen/worktrees/hooked-init');
+    await fs.mkdir(path.dirname(worktree), { recursive: true });
+    await fs.appendFile(
+      path.join(root, '.git/info/exclude'),
+      '\n.qwen/worktrees/\n',
+    );
+    git(
+      root,
+      'worktree',
+      'add',
+      '-q',
+      '--detach',
+      '--no-checkout',
+      worktree,
+      base,
+    );
+    const plan = await planLazyCheckout(root, base);
+    expect(typeof plan).toBe('object');
+    const hookMarker = path.join(root, 'init-hook-ran');
+    const hook = path.join(root, '.git', 'hooks', 'post-index-change');
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.writeFile(
+      hook,
+      `#!/bin/sh\ntouch ${JSON.stringify(hookMarker)}\n`,
+      { mode: 0o700 },
+    );
+
+    await initializeLazyCheckout(worktree, base, plan as LazyPlan);
+
+    expect(await isLazyWorktree(worktree)).toBe(true);
+    await expect(fs.stat(hookMarker)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
 
   it('does not run repository hooks during lazy materialization', async () => {
     const cwd = await create();
@@ -177,7 +218,7 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     });
   });
 
-  it('does not run repository clean filters while probing worktree work', async () => {
+  it('treats a lazy worktree with filter attributes as work without running the filter', async () => {
     const cwd = await create();
     const cleanMarker = path.join(root, 'clean-probe-ran');
     const clean = path.join(root, 'clean-probe.sh');
@@ -191,7 +232,7 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     await fs.mkdir(infoDir, { recursive: true });
     await fs.writeFile(path.join(infoDir, 'attributes'), '* filter=evil\n');
 
-    expect(await worktreeHasWork(cwd)).toBe(false);
+    expect(await worktreeHasWork(cwd)).toBe(true);
     await expect(fs.stat(cleanMarker)).rejects.toMatchObject({
       code: 'ENOENT',
     });
@@ -920,6 +961,25 @@ exec /bin/sh "$@"\n`,
       cwd,
     );
   });
+  it('does not treat non-ASCII-whitespace-prefixed attribute lines as comments', async () => {
+    await fs.writeFile(
+      path.join(root, '.gitattributes'),
+      '* -text\n\uFEFF#* filter=a\u2028b\n',
+    );
+    await fs.mkdir(path.join(root, '.qwen'), { recursive: true });
+    await fs.writeFile(path.join(root, '.qwen', '\uFEFF#pwn.txt'), 'x');
+    git(root, 'add', '.gitattributes', '.qwen');
+    git(root, 'commit', '-qm', 'non-ascii attributes');
+    base = git(root, 'rev-parse', 'HEAD');
+    const result = await new GitWorktreeService(root).createUserWorktree(
+      'attrs',
+      base,
+      { detached: true, lazy: true },
+    );
+    expect(result.checkoutDecision).not.toBe('deferred:eligible');
+    expect(await isLazyWorktree(result.worktree!.path)).toBe(false);
+  });
+
   it.each([
     ['.mcp.json', '{}'],
     ['src/AGENTS.md', '@./a'],

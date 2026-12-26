@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { gitEnv } from './git-branches.js';
@@ -49,9 +49,8 @@ export async function getFilterNeutralizationEnv(
   }
   const drivers = new Set<string>();
   for (const key of listing.split('\0')) {
-    const match = /^filter\.(.*)\.(?:smudge|clean|process|required)$/i.exec(
-      key,
-    );
+    const match =
+      /^filter\.([\s\S]*)\.(?:smudge|clean|process|required)$/i.exec(key);
     if (match) drivers.add(match[1]!);
   }
   const configEnv: Record<string, string> = {};
@@ -70,6 +69,65 @@ export async function getFilterNeutralizationEnv(
   }
   if (index > 0) configEnv['GIT_CONFIG_COUNT'] = String(index);
   return configEnv;
+}
+
+export async function hasFilterAttributes(
+  cwd: string,
+  paths: readonly string[],
+): Promise<boolean> {
+  if (paths.length === 0) return false;
+  const child = spawn(
+    'git',
+    [
+      ...NO_EXEC_CONFIG,
+      ...noHooksConfig(cwd),
+      'check-attr',
+      '-a',
+      '-z',
+      '--stdin',
+    ],
+    {
+      cwd,
+      env: gitEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    },
+  );
+  const chunks: Buffer[] = [];
+  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+  child.stdin.on('error', () => {});
+  const closed = new Promise<void>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else
+        reject(
+          new Error(`git check-attr failed with exit code ${String(code)}`),
+        );
+    });
+  });
+  child.stdin.end(paths.join('\0') + '\0');
+  await closed;
+  const output = Buffer.concat(chunks);
+  let offset = 0;
+  const readField = (): Buffer | undefined => {
+    const end = output.indexOf(0, offset);
+    if (end < 0) return undefined;
+    const field = output.subarray(offset, end);
+    offset = end + 1;
+    return field;
+  };
+  while (offset < output.length) {
+    const pathField = readField();
+    const attrField = readField();
+    const valueField = readField();
+    if (!pathField || !attrField || !valueField) {
+      throw new Error('Unexpected git check-attr output');
+    }
+    if (attrField.toString('latin1').toLowerCase() === 'filter') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function runGitWithFilterNeutralization(

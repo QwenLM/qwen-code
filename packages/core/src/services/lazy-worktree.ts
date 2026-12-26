@@ -22,6 +22,7 @@ import {
 } from '../utils/gitUtils.js';
 import {
   getFilterNeutralizationEnv,
+  hasFilterAttributes,
   noHooksConfig,
   runGitWithFilterNeutralization,
 } from '../utils/git-safe-exec.js';
@@ -62,6 +63,7 @@ async function runGit(
 ): Promise<string> {
   if (
     args[0] === 'checkout-index' ||
+    args[0] === 'read-tree' ||
     args[0] === 'diff' ||
     args[0] === 'status'
   ) {
@@ -75,18 +77,18 @@ async function runGit(
 }
 
 function ordinaryAttributes(text: string) {
-  return text.split('\n').every((line) => {
-    const [pattern, ...attrs] = line.trim().split(/\s+/);
+  return text.split('\n').every((rawLine) => {
+    const line = rawLine.replace(/^[ \t\r]+|[ \t\r]+$/g, '');
+    if (!line || line.startsWith('#')) return true;
+    const [pattern, ...attrs] = line.split(/[ \t]+/);
     return (
-      !pattern ||
-      pattern.startsWith('#') ||
-      (!pattern.startsWith('[attr]') &&
-        attrs.length > 0 &&
-        attrs.every((attr) =>
-          /^(?:-?text|text=auto|eol=(?:lf|crlf)|binary|(?:linguist-[\w-]+|whitespace)=\S+)$/.test(
-            attr,
-          ),
-        ))
+      !pattern.startsWith('[attr]') &&
+      attrs.length > 0 &&
+      attrs.every((attr) =>
+        /^(?:-?text|text=auto|eol=(?:lf|crlf)|binary|(?:linguist-[\w-]+|whitespace)=\S+)$/.test(
+          attr,
+        ),
+      )
     );
   });
 }
@@ -228,6 +230,16 @@ export async function planLazyCheckout(
       !/^core\.hookspath$/m.test(config)
     )
       return 'hook-path';
+    const trackedListing = await runGit(root, [
+      'ls-tree',
+      '-r',
+      '-z',
+      '--name-only',
+      base,
+    ]);
+    if (trackedListing.includes('\uFFFD')) return 'index-entry';
+    const trackedNames = trackedListing.split('\0').filter(Boolean);
+    if (await hasFilterAttributes(root, trackedNames)) return 'attributes';
     if (
       await runGit(root, [
         'status',
@@ -407,6 +419,15 @@ export async function initializeLazyCheckout(
   try {
     lock.assertHealthy();
     await verifyCheckout(cwd, pending, base);
+    const trackedNames = (
+      await runGit(cwd, ['ls-tree', '-r', '-z', '--name-only', base])
+    )
+      .split('\0')
+      .filter(Boolean);
+    if (await hasFilterAttributes(cwd, trackedNames))
+      throw new Error(
+        'Lazy checkout refused: repository filter attributes are not allowed',
+      );
     if (await exists(pending))
       throw new Error('Lazy worktree metadata already exists');
     const identity = await checkoutIdentity(cwd, pending);
@@ -677,6 +698,10 @@ async function recoverLazyInitialization(
   if ((await checkoutIdentity(root, pending)) !== identity)
     throw new Error('Lazy worktree recovery identity changed');
   const { initial, files } = await trackedStartupFiles(root, base);
+  if (await hasFilterAttributes(root, [...initial, ...files]))
+    throw new Error(
+      'Lazy checkout refused: repository filter attributes are not allowed',
+    );
   let listing = await runGit(
     root,
     ['ls-files', '-v', '-z'],
@@ -795,6 +820,10 @@ export async function materializeLazyWorktree(cwd: string) {
         await runGit(root, ['ls-files', '-v', '-z']),
       );
     const { base, files, initial, phase, cleared, identity } = await inspect();
+    if (await hasFilterAttributes(root, [...initial, ...files]))
+      throw new Error(
+        'Lazy checkout refused: repository filter attributes are not allowed',
+      );
     const recheck = async (expectedPhase: string, expectedCleared: boolean) => {
       const checked = await inspect();
       if (
