@@ -971,6 +971,11 @@ export class SessionAgentOrchestrator {
     input: SessionAgentMentionInput,
   ): Promise<SessionAgentMentionResult> {
     this.assertRunning();
+    const stopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    const collaborationStopEpoch = this.collaborationStopEpoch;
     await this.ready();
     if (!isValidSessionAgentsSessionId(sessionId)) {
       throw new SessionAgentError(
@@ -1008,11 +1013,6 @@ export class SessionAgentOrchestrator {
         'invalid_codex_request',
         'Select @codex and enter a request.',
       );
-    const stopEpoch = this.stopEpochs.get(sessionId) ?? {
-      named: 0,
-      codex: 0,
-    };
-    const collaborationStopEpoch = this.collaborationStopEpoch;
     const roster = builtin
       ? [BUILTIN_CODEX]
       : await this.readAgents(this.workspaceCwd);
