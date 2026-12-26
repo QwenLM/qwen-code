@@ -351,6 +351,13 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(singularRefreshWorkspace.body.code).toBe(
       'workspace_scope_requires_qualified_workspace',
     );
+    const singularDeleteWorkspace = await request(harness.app).delete(
+      '/workspace/config/skills/foo/file?scope=workspace&path=x.md',
+    );
+    expect(singularDeleteWorkspace.status).toBe(400);
+    expect(singularDeleteWorkspace.body.code).toBe(
+      'workspace_scope_requires_qualified_workspace',
+    );
 
     // Bundled skill is readable but rejects edits with 403 skill_read_only.
     const bundledRead = await request(harness.app).get(
