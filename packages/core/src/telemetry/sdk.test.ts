@@ -895,6 +895,35 @@ describe('Telemetry SDK', () => {
     }
   });
 
+  it('does not log a timeout warning when forceFlushTraces completes in time', async () => {
+    const appendFileSpy = vi
+      .spyOn(fs, 'appendFile')
+      .mockResolvedValue(undefined);
+    const mkdirSpy = vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+    const flushSpy = vi
+      .spyOn(LocalSessionLlmSpanProcessor.prototype, 'forceFlush')
+      .mockResolvedValue(undefined);
+    try {
+      stub({
+        getTelemetryEnabled: false,
+        getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-flush-ok'),
+      });
+      await initializeTelemetry(mockConfig);
+      await withDebugLogFile('flush-ok-session', async () => {
+        await forceFlushTraces(50);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const timeoutWrites = appendFileSpy.mock.calls.filter((call) =>
+          String(call[1]).includes('Timed out flushing local traces'),
+        );
+        expect(timeoutWrites).toEqual([]);
+      });
+    } finally {
+      flushSpy.mockRestore();
+      appendFileSpy.mockRestore();
+      mkdirSpy.mockRestore();
+    }
+  });
+
   it('keeps instrumentation and traceparent extraction with only a logs OTLP endpoint', async () => {
     stub({
       getTelemetryEnabled: true,

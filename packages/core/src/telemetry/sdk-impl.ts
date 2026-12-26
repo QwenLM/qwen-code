@@ -222,6 +222,8 @@ export async function startTelemetrySdk(
   // here does not interleave with the TUI.
   // `?? []` defends against test mocks (`vi.mock('../config/config.js')`)
   // that auto-stub Config methods to return undefined.
+  // Resource attributes only feed external OTel export, so local-only and
+  // fully-disabled telemetry stay silent here.
   if (externalTelemetryEnabled) {
     const attrWarnings = config.getTelemetryResourceAttributeWarnings() ?? [];
     if (attrWarnings.length > 0) {

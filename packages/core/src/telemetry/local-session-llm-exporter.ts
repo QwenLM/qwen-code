@@ -27,6 +27,7 @@ import {
   type OtelLlmRequestSource,
 } from './request-telemetry-aggregation.js';
 import {
+  countLocalSessionLlmRecordLines,
   isSafeSessionTelemetryId,
   MAX_SESSION_RECORDS_ON_DISK,
   readLocalSessionLlmRecords,
@@ -527,10 +528,9 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     await this.ensureDir();
     let lineCount = this.writesSinceCompaction.get(sessionId);
     if (lineCount === undefined) {
-      const existing = await readLocalSessionLlmRecords(this.dir, sessionId, {
+      lineCount = await countLocalSessionLlmRecordLines(this.dir, sessionId, {
         maxRecords: this.compactionTriggerRecords,
       });
-      lineCount = existing.records.length;
     }
     let fileSize = 0;
     let handle: FileHandle;

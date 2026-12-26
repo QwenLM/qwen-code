@@ -97,24 +97,22 @@ export interface ReadLocalSessionLlmRecordsResult {
   readonly truncated: boolean;
 }
 
-export async function readLocalSessionLlmRecords(
+async function readLocalSessionLlmText(
   dir: string,
   sessionId: string,
-  options: { maxBytes?: number; maxRecords?: number } = {},
-): Promise<ReadLocalSessionLlmRecordsResult> {
+  maxBytes: number,
+): Promise<{ text: string; truncated: boolean } | undefined> {
   const filePath = resolveSessionTelemetryFilePath(dir, sessionId);
   if (!filePath) {
-    return { records: [], truncated: false };
+    return undefined;
   }
-  const maxBytes = options.maxBytes ?? MAX_READ_BYTES;
-  const maxRecords = options.maxRecords ?? MAX_SESSION_RECORDS_ON_DISK;
 
   let handle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
   try {
     handle = await openNoFollow(filePath, { nonBlocking: true });
     const stats = await handle.stat();
     if (!stats.isFile() || stats.size === 0) {
-      return { records: [], truncated: false };
+      return undefined;
     }
 
     let truncated = false;
@@ -144,28 +142,7 @@ export async function readLocalSessionLlmRecords(
       const firstNewline = text.indexOf('\n');
       text = firstNewline >= 0 ? text.slice(firstNewline + 1) : '';
     }
-
-    const records: OtelLlmRequestRecord[] = [];
-    for (const rawLine of text.split('\n')) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      try {
-        const parsed: unknown = JSON.parse(line);
-        if (isValidStoredRecord(parsed, sessionId)) {
-          records.push(parsed);
-        }
-      } catch {
-        // Tolerate a partial trailing line written concurrently.
-      }
-    }
-
-    if (records.length > maxRecords) {
-      return {
-        records: records.slice(-maxRecords),
-        truncated: true,
-      };
-    }
-    return { records, truncated };
+    return { text, truncated };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (
@@ -173,10 +150,64 @@ export async function readLocalSessionLlmRecords(
       code === 'ELOOP' ||
       isUnverifiableIdentityError(error)
     ) {
-      return { records: [], truncated: false };
+      return undefined;
     }
     throw error;
   } finally {
     await handle?.close().catch(() => undefined);
   }
+}
+
+export async function readLocalSessionLlmRecords(
+  dir: string,
+  sessionId: string,
+  options: { maxBytes?: number; maxRecords?: number } = {},
+): Promise<ReadLocalSessionLlmRecordsResult> {
+  const maxRecords = options.maxRecords ?? MAX_SESSION_RECORDS_ON_DISK;
+  const loaded = await readLocalSessionLlmText(
+    dir,
+    sessionId,
+    options.maxBytes ?? MAX_READ_BYTES,
+  );
+  if (!loaded) {
+    return { records: [], truncated: false };
+  }
+  const records: OtelLlmRequestRecord[] = [];
+  for (const rawLine of loaded.text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (isValidStoredRecord(parsed, sessionId)) {
+        records.push(parsed);
+      }
+    } catch {
+      // Tolerate a partial trailing line written concurrently.
+    }
+  }
+  if (records.length > maxRecords) {
+    return { records: records.slice(-maxRecords), truncated: true };
+  }
+  return { records, truncated: loaded.truncated };
+}
+
+export async function countLocalSessionLlmRecordLines(
+  dir: string,
+  sessionId: string,
+  options: { maxBytes?: number; maxRecords?: number } = {},
+): Promise<number> {
+  const maxRecords = options.maxRecords ?? MAX_SESSION_RECORDS_ON_DISK;
+  const loaded = await readLocalSessionLlmText(
+    dir,
+    sessionId,
+    options.maxBytes ?? MAX_READ_BYTES,
+  );
+  if (!loaded) return 0;
+  let count = 0;
+  for (const rawLine of loaded.text.split('\n')) {
+    if (!rawLine.trim()) continue;
+    count += 1;
+    if (count >= maxRecords) return maxRecords;
+  }
+  return count;
 }

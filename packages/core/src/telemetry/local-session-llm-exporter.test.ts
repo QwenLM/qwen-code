@@ -313,7 +313,7 @@ describe('local-session-llm-exporter', () => {
     }
   });
 
-  it('persists session-sharded JSONL, compacts when bounded, tolerates partial trailing lines, and refuses symlinks', async () => {
+  it('persists session-sharded JSONL, compacts when bounded, and tolerates partial trailing lines', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-'));
     dirsToCleanup.push(dir);
 
@@ -359,8 +359,17 @@ describe('local-session-llm-exporter', () => {
       (await readLocalSessionLlmRecords(dir, 'sess-compact')).records,
     ).toEqual(compacted.records);
 
-    if (process.platform !== 'win32') {
-      // Symlink target must be refused via O_NOFOLLOW even with matching valid JSONL.
+    await processor.shutdown();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlink targets for session telemetry reads and writes',
+    async () => {
+      const dir = await mkdtemp(
+        path.join(tmpdir(), 'qwen-local-otel-symlink-'),
+      );
+      dirsToCleanup.push(dir);
+      // Symlink targets must be refused via O_NOFOLLOW even with matching valid JSONL.
       const externalFile = path.join(dir, 'outside.txt');
       await writeFile(
         externalFile,
@@ -382,10 +391,35 @@ describe('local-session-llm-exporter', () => {
       expect(lstatSync(symlinkPath).isSymbolicLink()).toBe(true);
       const symlinkRead = await readLocalSessionLlmRecords(dir, 'sess-symlink');
       expect(symlinkRead.records).toEqual([]);
-    }
 
-    await processor.shutdown();
-  });
+      const target = path.join(dir, 'outside-target.txt');
+      await writeFile(target, 'keep-me\n', 'utf8');
+      await symlink(target, path.join(dir, 'sess-write-link.jsonl'));
+      const symlinkProcessor = new LocalSessionLlmSpanProcessor(dir, {
+        maxRecordsPerSession: 1,
+        compactionTriggerRecords: 2,
+      });
+      for (let i = 0; i < 3; i++) {
+        symlinkProcessor.onEnd(
+          fakeReadableSpan({
+            attributes: {
+              'session.id': 'sess-write-link',
+              execution_id: `exec-link-${i}`,
+              'gen_ai.request.model': 'm',
+              'llm_request.source': 'main',
+              duration_ms: 100,
+              success: true,
+            },
+            startTime: [1_700_000_000 + i, 0],
+            endTime: [1_700_000_000 + i, 100_000_000],
+          }),
+        );
+      }
+      await symlinkProcessor.forceFlush();
+      expect(await readFile(target, 'utf8')).toBe('keep-me\n');
+      await symlinkProcessor.shutdown();
+    },
+  );
 
   it('compacts by both UTF-8 byte budget and line count, counting retained lines toward the trigger', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-bytes-'));
@@ -614,7 +648,7 @@ describe('local-session-llm-exporter', () => {
     await processor.shutdown();
   });
 
-  it('sweeps orphaned compaction temp files on first write and refuses symlink writes', async () => {
+  it('sweeps orphaned compaction temp files on first write', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-orphan-'));
     dirsToCleanup.push(dir);
     const orphan = path.join(
@@ -660,35 +694,6 @@ describe('local-session-llm-exporter', () => {
     expect(
       (await readLocalSessionLlmRecords(dir, 'sess-orphan')).records,
     ).toHaveLength(1);
-
-    if (process.platform !== 'win32') {
-      const target = path.join(dir, 'outside-target.txt');
-      await writeFile(target, 'keep-me\n', 'utf8');
-      await symlink(target, path.join(dir, 'sess-write-link.jsonl'));
-      const symlinkProcessor = new LocalSessionLlmSpanProcessor(dir, {
-        maxRecordsPerSession: 1,
-        compactionTriggerRecords: 2,
-      });
-      for (let i = 0; i < 3; i++) {
-        symlinkProcessor.onEnd(
-          fakeReadableSpan({
-            attributes: {
-              'session.id': 'sess-write-link',
-              execution_id: `exec-link-${i}`,
-              'gen_ai.request.model': 'm',
-              'llm_request.source': 'main',
-              duration_ms: 100,
-              success: true,
-            },
-            startTime: [1_700_000_000 + i, 0],
-            endTime: [1_700_000_000 + i, 100_000_000],
-          }),
-        );
-      }
-      await symlinkProcessor.forceFlush();
-      expect(await readFile(target, 'utf8')).toBe('keep-me\n');
-      await symlinkProcessor.shutdown();
-    }
     await processor.shutdown();
   });
 
