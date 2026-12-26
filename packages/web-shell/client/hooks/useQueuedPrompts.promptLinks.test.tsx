@@ -207,6 +207,11 @@ function createHarness() {
 
 const promptLink = { promptLinkId: 'abcdefghijklmnop', promptLinkEdited: true };
 
+type PromptIdReply = { promptId: string };
+const turnCancel = (promptId: string) => ({
+  type: 'turn_complete',
+  data: { sessionId: 'session-a', promptId, stopReason: 'cancelled' },
+});
 type MidReply = { accepted: boolean; messageId: string };
 function deferredPromise<T>() {
   let resolve!: (v: T) => void;
@@ -658,9 +663,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       expect(getCount).toBe(1);
       expect(releaseGet1).toBeDefined();
       sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
-      await act(async () => {
-        await harness.render(IDLE_OPTS);
-      });
+      await harness.render(IDLE_OPTS);
       await actPump(() => {}, 12);
       expect(getCount).toBeGreaterThanOrEqual(2);
       expect(onAdmitted).toHaveBeenCalledTimes(1);
@@ -745,9 +748,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
         snap([], [], [midId]),
       );
       sdkMock.injectedBatches = [batch(['other'], ['other-mid'])];
-      await act(async () => {
-        await harness.render(IDLE_OPTS);
-      });
+      await harness.render(IDLE_OPTS);
       await actPump(() => {}, 12);
       expect(onAdmitted).toHaveBeenCalledTimes(1);
       await actPump(() => releasePost?.(replyOk(midId)), 8);
@@ -778,6 +779,32 @@ describe('useQueuedPrompts prompt-link attribution', () => {
           4,
         );
         await actPump(() => releasePost?.(replyOk(midId)), 8);
+        expect(onAdmitted).toHaveBeenCalledTimes(expected);
+      });
+    },
+  );
+
+  it.each([
+    ['started', 1],
+    ['never-started', 0],
+  ] as const)(
+    'honors recorded start on ordinary %s prompt stopped before late 202',
+    async (mode, expected) => {
+      const { promise: sp, resolve: release } =
+        deferredPromise<PromptIdReply>();
+      sdkMock.actions.submitPrompt.mockImplementationOnce(() => sp);
+      await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted), 2);
+        const pid = 'p-ord';
+        if (mode === 'started') {
+          await actPump(
+            () => sdkMock.publishPendingEvents([startedEvent(pid)]),
+            4,
+          );
+        }
+        await actPump(() => sdkMock.publishPendingEvents([removedEvent(pid)]));
+        await actPump(() => sdkMock.publishPendingEvents([turnCancel(pid)]));
+        await actPump(() => release({ promptId: pid }), 8);
         expect(onAdmitted).toHaveBeenCalledTimes(expected);
       });
     },

@@ -2471,10 +2471,6 @@ export function useQueuedPrompts({
             !removedBeforeAdmissionStart(
               admissionLifecycleRef.current,
               result.promptId,
-            ) &&
-            !(
-              removedBeforeResponsePromptIdsRef.current.has(result.promptId) &&
-              !pendingStartedByPromptIdRef.current.has(result.promptId)
             )
           ) {
             runAdmitted?.();
