@@ -14,8 +14,8 @@
 /* eslint-disable no-control-regex */
 /** OSC: `ESC ]` followed by any non-BEL/non-ESC bytes terminated by BEL or `ESC \`. */
 export const TERMINAL_OSC_REGEX = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-/** CSI: `ESC [` parameters then a final letter (cursor / color / erase family). */
-export const TERMINAL_CSI_REGEX = /\x1b\[[\d;?]*[a-zA-Z]/g;
+/** CSI: `ESC [` parameter bytes (0x30-0x3F), intermediate bytes (0x20-0x2F), then one final byte (0x40-0x7E). The final byte is not always a letter: bracketed-paste markers end in `~`, private-parameter sequences carry `>` / `=` / `<` in the parameter span, and cursor-style carries a space intermediate. */
+export const TERMINAL_CSI_REGEX = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 /** SS2 / SS3 / DCS leader bytes after ESC. */
 export const TERMINAL_SHIFT_DCS_REGEX = /\x1b[NOP]/g;
 /* eslint-enable no-control-regex */
@@ -28,8 +28,8 @@ export const TERMINAL_SHIFT_DCS_REGEX = /\x1b[NOP]/g;
  * Covers:
  * - OSC sequences (`\x1b]...\x07` or `\x1b]...\x1b\\`) — handled as whole
  *   units so the ST/BEL terminator is also stripped.
- * - CSI sequences (`\x1b[...<letter>`) — the common "cursor/color/erase"
- *   family.
+ * - CSI sequences (`\x1b[...<final>`) — the common "cursor/color/erase"
+ *   family, plus bracketed-paste and private-parameter forms.
  * - SS2/SS3 / DCS leaders (`\x1b[NOP]`).
  * - Any remaining C0 controls + DEL + C1 controls (`0x80-0x9F`, e.g.
  *   single-byte CSI `0x9B`, DCS `0x90`, ST `0x9C`), flattened to a space.
