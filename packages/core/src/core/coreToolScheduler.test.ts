@@ -2072,13 +2072,14 @@ describe('CoreToolScheduler', () => {
   });
 
   it('prunes the bridge-keyed retry counter across a successful bridged execution', async () => {
-    // R1-18: invalid envelopes record under the model-facing name
-    // (`tool_call:<msg>`), but a resolved envelope is renamed to the TARGET
-    // before the batch-start prune runs, so the prune alone clears a stale
-    // `tool_call:` count across a successful bridged execution. Without it
-    // (e.g. presence keyed by model-facing name) the count of 2 survives and
-    // the next two identical failures inject RETRY LOOP DETECTED prematurely,
-    // while the direct-tool isolation test (whose names never diverge) passes.
+    // R1-18: invalid envelopes record under the bridge target's identity
+    // (`<targetName>:<causeClass>`; unresolved envelopes keep the wrapper
+    // name), but a resolved envelope is renamed to the TARGET before the
+    // batch-start prune runs, so the prune alone clears a stale counter
+    // across a successful bridged execution. Without it (e.g. presence keyed
+    // by model-facing name) the count of 2 survives and the next two
+    // identical failures inject RETRY LOOP DETECTED prematurely, while the
+    // direct-tool isolation test (whose names never diverge) passes.
     const execute = vi.fn().mockResolvedValue({
       llmContent: [{ text: 'issue created' }],
       returnDisplay: 'issue created',
@@ -17448,8 +17449,12 @@ describe('CoreToolScheduler validation retry loop detection', () => {
     expect(msg).not.toContain(truncationGuidance);
     expect(msg).not.toContain(RETRY_LOOP_STOP_DIRECTIVE);
 
+    // Turn 3: the third validation failure of the same cause reaches the
+    // threshold. The cause-matched guidance (this call's truncation note)
+    // is KEPT alongside the stop directive — replacing it there would blame
+    // the tool's schema for a provider-side truncation (#13073).
     msg = await send(invalid('c3', true));
-    expect(msg).not.toContain(truncationGuidance);
+    expect(msg).toContain(truncationGuidance);
     expect(msg).toContain(RETRY_LOOP_STOP_DIRECTIVE);
   });
 

@@ -16,6 +16,11 @@ export {
   TOOL_DISCARDED_FOR_USER_MESSAGE,
 } from './tool-interruption.js';
 import {
+  recordRetryableToolError,
+  type RetryCauseClass,
+} from './retry-loop-counter.js';
+import {
+  BRIDGE_REFUSAL_RETRY_LOOP_DIRECTIVE,
   INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
   RETRY_LOOP_STOP_DIRECTIVE,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
@@ -76,7 +81,6 @@ import type { ModToolCheck } from '../mods/tool-events.js';
 import type { ChatRecordingService } from '../services/chatRecordingService.js';
 import { ManagedRuntimeOutcomeUnknownError } from '../services/execution-environment.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { getSchemaValidationRetryMessage } from '../utils/schemaValidator.js';
 import { evaluateMediaPolicyToolCall } from '../omni/policy/model-access.js';
 import { withFixedPolicyHookStop } from '../omni/policy/fixed-policy-hook-stop.js';
 import { sanitizeToolNameForProvider } from '../utils/tool-name-utils.js';
@@ -1266,6 +1270,8 @@ type SchedulerToolCallRequestInfo = ToolCallRequestInfo & {
   bridgeResolutionError?: {
     error: Error;
     type: ToolErrorType;
+    /** Resolved deferred-tool target, for per-target retry accounting. */
+    targetName?: string;
   };
 };
 
@@ -2405,7 +2411,9 @@ export class CoreToolScheduler {
       switch (newStatus) {
         case 'success': {
           // Successful execution only resets retry state for this tool
-          this.clearRetryCountsForTool(currentCall.request.name);
+          this.clearRetryCountsForTool(
+            canonicalToolName(currentCall.request.name),
+          );
           const durationMs = existingStartTime
             ? Date.now() - existingStartTime
             : undefined;
@@ -3204,6 +3212,7 @@ export class CoreToolScheduler {
         bridgeResolutionError: {
           error: resolution.error,
           type: resolution.errorType,
+          targetName: resolution.targetName,
         },
       };
     }
@@ -3360,7 +3369,7 @@ export class CoreToolScheduler {
 
   /**
    * Removes all validation retry counters for the given tool. Keys are
-   * "<toolName>:<errorMessage>", so a plain `Map.delete(toolName)` would not
+   * "<toolName>:<causeClass>", so a plain `Map.delete(toolName)` would not
    * match anything.
    */
   private clearRetryCountsForTool(toolName: string): void {
@@ -3370,28 +3379,6 @@ export class CoreToolScheduler {
         this.validationRetryCounts.delete(key);
       }
     }
-  }
-
-  /**
-   * Increments the retry counter for a (tool, errorMessage) pair and prunes any
-   * other error counters for the same tool, so a different failure on the same
-   * tool restarts the count rather than tripping the loop threshold. Shared by
-   * the truncated-Edit rejection path and the schema-validation failure path so
-   * both feed the same RETRY LOOP DETECTED detector.
-   */
-  private recordRetryableToolError(
-    toolName: string,
-    errorMessage: string,
-  ): number {
-    const errorKey = `${toolName}:${errorMessage}`;
-    const count = (this.validationRetryCounts.get(errorKey) ?? 0) + 1;
-    for (const key of this.validationRetryCounts.keys()) {
-      if (key.startsWith(`${toolName}:`) && key !== errorKey) {
-        this.validationRetryCounts.delete(key);
-      }
-    }
-    this.validationRetryCounts.set(errorKey, count);
-    return count;
   }
 
   private async _schedule(
@@ -3448,13 +3435,22 @@ export class CoreToolScheduler {
       );
 
       // Prune validation retry state per-tool, not wholesale. Keys are
-      // "<toolName>:<errorMessage>"; retain counters only for tools actually
+      // "<toolName>:<causeClass>"; retain counters only for tools actually
       // present in the current batch. Keeping every tracked tool's counters
       // whenever any current request matched caused stale counts for
       // unrelated tools to survive and fire RETRY LOOP DETECTED prematurely
       // the next time those tools were used.
       if (this.validationRetryCounts.size > 0) {
-        const currentToolNames = new Set(requestsToProcess.map((r) => r.name));
+        const currentToolNames = new Set(
+          requestsToProcess.map((r) => canonicalToolName(r.name)),
+        );
+        // A failed bridge envelope keeps the wrapper name on the request; its
+        // resolved target owns the retry counter, so the target must count as
+        // present or the prune would drop a live per-target counter.
+        for (const r of requestsToProcess) {
+          const target = r.bridgeResolutionError?.targetName;
+          if (target) currentToolNames.add(target);
+        }
         for (const key of [...this.validationRetryCounts.keys()]) {
           const sep = key.indexOf(':');
           const toolName = sep === -1 ? key : key.slice(0, sep);
@@ -3468,11 +3464,18 @@ export class CoreToolScheduler {
       const retryErrorsRecordedInBatch = new Map<string, number>();
       const recordBatchRetryableToolError = (
         toolName: string,
-        errorMessage: string,
+        causeClass: RetryCauseClass,
       ): number => {
-        const key = `${toolName}:${errorMessage}`;
+        const key = `${toolName}:${causeClass}`;
         const existingCount = retryErrorsRecordedInBatch.get(key);
-        if (existingCount !== undefined) {
+        // Write back only while the class is still live: an intervening
+        // different-cause recording in this batch legitimately restarted the
+        // count, and resurrecting the stale one would hand the call the
+        // stop directive on a count the declared semantics had just reset.
+        if (
+          existingCount !== undefined &&
+          this.validationRetryCounts.has(key)
+        ) {
           for (const trackedKey of this.validationRetryCounts.keys()) {
             if (trackedKey.startsWith(`${toolName}:`)) {
               this.validationRetryCounts.delete(trackedKey);
@@ -3481,7 +3484,11 @@ export class CoreToolScheduler {
           this.validationRetryCounts.set(key, existingCount);
           return existingCount;
         }
-        const count = this.recordRetryableToolError(toolName, errorMessage);
+        const count = recordRetryableToolError(
+          this.validationRetryCounts,
+          toolName,
+          causeClass,
+        );
         retryErrorsRecordedInBatch.set(key, count);
         return count;
       };
@@ -3575,13 +3582,24 @@ export class CoreToolScheduler {
               reqInfo.bridgeResolutionError.type ===
               ToolErrorType.INVALID_TOOL_PARAMS
             ) {
+              // A refusal (the bridge could not resolve the envelope) and the
+              // target's own argument-schema failure are different causes:
+              // the refusal's remedy is "call the tool directly", so it gets
+              // its own cause class and directive (#13073).
+              const isBridgeRefusal = bridgeError.message.startsWith(
+                DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
+              );
               const count = recordBatchRetryableToolError(
-                reqInfo.name,
-                bridgeError.message,
+                reqInfo.bridgeResolutionError?.targetName ?? reqInfo.name,
+                isBridgeRefusal ? 'bridge-refusal' : 'validation',
               );
               if (count >= VALIDATION_RETRY_LOOP_THRESHOLD) {
                 bridgeError = new Error(
-                  `${bridgeError.message}${RETRY_LOOP_STOP_DIRECTIVE}`,
+                  `${bridgeError.message}${
+                    isBridgeRefusal
+                      ? BRIDGE_REFUSAL_RETRY_LOOP_DIRECTIVE
+                      : RETRY_LOOP_STOP_DIRECTIVE
+                  }`,
                 );
               }
             }
@@ -3751,13 +3769,12 @@ export class CoreToolScheduler {
               ? TRUNCATION_EDIT_REJECTION
               : INCOMPLETE_ARGS_EDIT_REJECTION;
             const count = recordBatchRetryableToolError(
-              reqInfo.name,
-              rejectionMessage,
+              canonicalToolName(reqInfo.name),
+              truncated ? 'truncation' : 'incomplete-args',
             );
-            // The budget note is appended after the rejectionMessage key was
-            // recorded, for the same reason as the directive below: the
-            // numbers vary call-to-call, so folding them into the key would
-            // reset the retry count at every truncation (#16417).
+            // The budget note is appended after the count was recorded: its
+            // numbers vary call-to-call and never belong in the (tool, cause
+            // class) counter key (#16417).
             // The "size each part" guidance is emitted only when the usage
             // corroborates the cut (used ≥ half the limit) — a provider can
             // cut far below the configured ceiling (#16417's own DeepSeek
@@ -3778,10 +3795,9 @@ export class CoreToolScheduler {
                       `each part well under that limit.`
                     : '')
                 : '';
-            // The directive is appended after the rejectionMessage key was
-            // recorded: recordRetryableToolError prunes the tool's other keys,
-            // so folding the directive into the key would reset the count at
-            // the threshold. And the incomplete-args arm must not reuse
+            // The directive is appended after the count was recorded; its
+            // text never belongs in the (tool, cause class) counter key. The
+            // incomplete-args arm must not reuse
             // RETRY_LOOP_STOP_DIRECTIVE: this guard rejects before
             // buildInvocation, so validation never ran and "failed validation
             // ... re-examine the tool schema" would misdiagnose the cause.
@@ -3926,17 +3942,15 @@ export class CoreToolScheduler {
               ? new Error(targetMessage)
               : invocationOrError;
 
-          // Track validation retry for loop detection. Counts accumulate per
-          // (tool, error message) pair so a different validation mistake on
-          // the same tool starts fresh rather than tripping the threshold.
+          // Differently-worded validation failures share one cause bucket.
           const count = recordBatchRetryableToolError(
-            reqInfo.name,
-            getSchemaValidationRetryMessage(invocationOrError.message),
+            canonicalToolName(reqInfo.name),
+            'validation',
           );
 
           const finalError =
             count >= VALIDATION_RETRY_LOOP_THRESHOLD
-              ? new Error(`${targetMessage}${RETRY_LOOP_STOP_DIRECTIVE}`)
+              ? new Error(`${displayError.message}${RETRY_LOOP_STOP_DIRECTIVE}`)
               : displayError;
 
           return {
@@ -3953,7 +3967,7 @@ export class CoreToolScheduler {
           };
         }
         // Reset all validation retry counters for this tool since it passed validation
-        this.clearRetryCountsForTool(reqInfo.name);
+        this.clearRetryCountsForTool(canonicalToolName(reqInfo.name));
         if (hook?.result.portableApproval) {
           portableApprovals.set(
             invocationOrError,
