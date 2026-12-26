@@ -19,6 +19,7 @@ interface MockGoal {
   setAt: number;
   lastReason?: string;
   hasActivePrompt: boolean;
+  readOnly?: boolean;
   snapshot: {
     v: 2;
     activity: 'idle' | 'running' | 'verifying';
@@ -2152,5 +2153,23 @@ describe('GoalsDialog multi-workspace', () => {
     click(document.querySelector('button[aria-label="Edit goal"]'));
     expect(document.querySelector('textarea')).not.toBeNull();
     expect(document.querySelector('select')).toBeNull();
+  });
+
+  it('hides edit, pause, resume, and clear controls for readOnly persisted goals', async () => {
+    await mount([baseGoal({ sessionId: 's-ro', readOnly: true })]);
+
+    expect(
+      document.querySelector('[data-testid="goal-open-session"]'),
+    ).not.toBeNull();
+    expect(document.querySelector('button[aria-label="Edit goal"]')).toBeNull();
+    expect(
+      document.querySelector('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('button[aria-label="Resume goal"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('button[aria-label="Clear goal"]'),
+    ).toBeNull();
   });
 });

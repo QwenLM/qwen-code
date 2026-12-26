@@ -223,6 +223,12 @@ export function useModelDefaults(
   const status = feedback[scope];
   const setStatus = (next?: Feedback) =>
     setFeedback((previous) => ({ ...previous, [scope]: next }));
+  const clearTransientStatus = () =>
+    setFeedback((previous) =>
+      previous[scope]?.restartRequired
+        ? previous
+        : { ...previous, [scope]: undefined },
+    );
   const clear = () =>
     setDrafts((previous) => ({ ...previous, [scope]: undefined }));
   const discardAll = useCallback(() => {
@@ -305,7 +311,7 @@ export function useModelDefaults(
           [key]: { ...previous[scope]?.[key], ...value },
         },
       }));
-      setStatus();
+      clearTransientStatus();
     },
     footer: (
       <form
@@ -350,7 +356,7 @@ export function useModelDefaults(
             disabled={!changes.length || saving === scope}
             onClick={() => {
               clear();
-              setStatus();
+              clearTransientStatus();
             }}
           >
             {t('settings.models.cancel')}

@@ -80,6 +80,13 @@ describe('ACP -32601 error helpers and sendBridgeError', () => {
     const plain = wireMethodNotFound('qwen/control/session/branch');
     const sdkErr = RequestError.methodNotFound('qwen/control/workspace/reload');
     const wrapped = new Error('outer', { cause: plain });
+    const deepWrapped = new Error('dispatch failed', {
+      cause: new Error('rejected', { cause: plain }),
+    });
+    const cyclic = new Error('cycle');
+    (cyclic as { cause?: unknown }).cause = cyclic;
+    const cyclicObj: Record<string, unknown> = { code: -32603 };
+    cyclicObj['cause'] = cyclicObj;
 
     expect(isAcpMethodNotFoundError(plain)).toBe(true);
     expect(extractAcpMethodNotFoundMethod(plain)).toBe(
@@ -93,6 +100,19 @@ describe('ACP -32601 error helpers and sendBridgeError', () => {
     expect(extractAcpMethodNotFoundMethod(wrapped)).toBe(
       'qwen/control/session/branch',
     );
+    expect(isAcpMethodNotFoundError(deepWrapped)).toBe(true);
+    expect(extractAcpMethodNotFoundMethod(deepWrapped)).toBe(
+      'qwen/control/session/branch',
+    );
+    expect(isAcpMethodNotFoundError(cyclic)).toBe(false);
+    expect(isAcpMethodNotFoundError(cyclicObj)).toBe(false);
+    expect(
+      acpMethodNotFoundPayload({ code: -32601, message: 'Method not found' }),
+    ).toEqual({
+      code: 'not_implemented',
+      errorKind: 'not_implemented',
+      error: 'This operation is not supported by the current ACP engine.',
+    });
     expect(isAcpMethodNotFoundError({ code: -32603, message: 'boom' })).toBe(
       false,
     );
@@ -379,6 +399,12 @@ describe('HTTP routes on ACP -32601', () => {
     bridge.queryWorkspaceStatus = async (method) => {
       throw wireMethodNotFound(method);
     };
+    bridge.getWorkspaceRuntimeLifecycleSnapshot = () => ({
+      state: 'active',
+      runtimeLive: true,
+      runtimeEpoch: 7,
+      activeWork: false,
+    });
 
     const app = createServeApp(baseOpts, undefined, {
       bridge,
@@ -403,6 +429,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(wsMcpTools.body).toMatchObject({
       serverName: 'srv',
       initialized: false,
+      runtimeEpoch: 7,
       acpChannelLive: false,
       tools: [],
       errors: [{ kind: 'mcp_tools', status: 'not_started' }],
@@ -413,6 +440,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(wsMcpResources.body).toMatchObject({
       serverName: 'srv',
       initialized: false,
+      runtimeEpoch: 7,
       acpChannelLive: false,
       resources: [],
       errors: [{ kind: 'mcp_resources', status: 'not_started' }],

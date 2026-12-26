@@ -6,8 +6,9 @@
 
 import type { Application, Request, RequestHandler, Response } from 'express';
 import {
+  createIdleWorkspaceMcpResourcesStatus,
   createIdleWorkspaceMcpStatus,
-  STATUS_SCHEMA_VERSION,
+  createIdleWorkspaceMcpToolsStatus,
 } from '@qwen-code/acp-bridge/status';
 import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
@@ -163,21 +164,17 @@ function registerFor(
       res.status(200).json(
         await fallbackOnAcpMethodNotFound(
           () => runtime.bridge.getWorkspaceMcpToolsStatus(serverName),
-          () => ({
-            v: STATUS_SCHEMA_VERSION,
-            workspaceCwd: runtime.workspaceCwd,
-            serverName,
-            initialized: false,
-            acpChannelLive: false,
-            tools: [],
-            errors: [
+          () =>
+            createIdleWorkspaceMcpToolsStatus(
+              runtime.workspaceCwd,
+              serverName,
               {
-                kind: 'mcp_tools' as const,
-                status: 'not_started' as const,
                 hint: 'ACP method not supported by this engine',
+                runtimeEpoch:
+                  runtime.bridge.getWorkspaceRuntimeLifecycleSnapshot?.()
+                    ?.runtimeEpoch,
               },
-            ],
-          }),
+            ),
         ),
       );
     } catch (error) {
@@ -195,21 +192,17 @@ function registerFor(
       res.status(200).json(
         await fallbackOnAcpMethodNotFound(
           () => runtime.bridge.getWorkspaceMcpResourcesStatus(serverName),
-          () => ({
-            v: STATUS_SCHEMA_VERSION,
-            workspaceCwd: runtime.workspaceCwd,
-            serverName,
-            initialized: false,
-            acpChannelLive: false,
-            resources: [],
-            errors: [
+          () =>
+            createIdleWorkspaceMcpResourcesStatus(
+              runtime.workspaceCwd,
+              serverName,
               {
-                kind: 'mcp_resources' as const,
-                status: 'not_started' as const,
                 hint: 'ACP method not supported by this engine',
+                runtimeEpoch:
+                  runtime.bridge.getWorkspaceRuntimeLifecycleSnapshot?.()
+                    ?.runtimeEpoch,
               },
-            ],
-          }),
+            ),
         ),
       );
     } catch (error) {

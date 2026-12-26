@@ -351,6 +351,11 @@ describe('WorkspaceModelDefaultsBridge', () => {
     expect(statusText).toBe('This change requires a restart to take effect.');
     expect(statusText).not.toBe('Saved');
     expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    input(editor, '170000');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'This change requires a restart to take effect.',
+    );
   });
 
   it('reloads modelPreferences when catalogVersion increments so deleted secondary models do not linger as ghost rows', async () => {

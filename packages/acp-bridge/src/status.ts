@@ -1932,6 +1932,69 @@ export function createIdleWorkspaceMcpStatus(
   };
 }
 
+export function createIdleWorkspaceMcpToolsStatus(
+  workspaceCwd: string,
+  serverName: string,
+  options?: { hint?: string; runtimeEpoch?: number },
+): ServeWorkspaceMcpToolsStatus {
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    workspaceCwd,
+    serverName,
+    initialized: false,
+    ...(options?.runtimeEpoch !== undefined
+      ? { runtimeEpoch: options.runtimeEpoch }
+      : {}),
+    acpChannelLive: false,
+    tools: [],
+    errors: [
+      {
+        kind: 'mcp_tools',
+        status: 'not_started',
+        ...(options?.hint ? { hint: options.hint } : {}),
+      },
+    ],
+  };
+}
+
+export function createIdleWorkspaceMcpResourcesStatus(
+  workspaceCwd: string,
+  serverName: string,
+  options?: { hint?: string; runtimeEpoch?: number },
+): ServeWorkspaceMcpResourcesStatus {
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    workspaceCwd,
+    serverName,
+    initialized: false,
+    ...(options?.runtimeEpoch !== undefined
+      ? { runtimeEpoch: options.runtimeEpoch }
+      : {}),
+    acpChannelLive: false,
+    resources: [],
+    errors: [
+      {
+        kind: 'mcp_resources',
+        status: 'not_started',
+        ...(options?.hint ? { hint: options.hint } : {}),
+      },
+    ],
+  };
+}
+
+export function createIdleWorkspaceToolsStatus(
+  workspaceCwd: string,
+  acpChannelLive = true,
+): ServeWorkspaceToolsStatus {
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    workspaceCwd,
+    initialized: true,
+    acpChannelLive,
+    tools: [],
+  };
+}
+
 export function createIdleWorkspaceSkillsStatus(
   workspaceCwd: string,
 ): ServeWorkspaceSkillsStatus {

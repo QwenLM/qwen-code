@@ -25,7 +25,7 @@ import type {
 import type { BridgeChannelQuarantineSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   createIdleWorkspaceMcpStatus,
-  STATUS_SCHEMA_VERSION,
+  createIdleWorkspaceToolsStatus,
 } from '@qwen-code/acp-bridge/status';
 import {
   errorMessage,
@@ -1767,13 +1767,7 @@ async function buildFullStatus(
       collectSection('workspace.tools', () =>
         fallbackOnAcpMethodNotFound(
           () => toolsBridge.getWorkspaceToolsStatus(),
-          () => ({
-            v: STATUS_SCHEMA_VERSION,
-            workspaceCwd: ctx.workspaceCwd,
-            initialized: true as const,
-            acpChannelLive: true,
-            tools: [],
-          }),
+          () => createIdleWorkspaceToolsStatus(ctx.workspaceCwd),
         ),
       ),
       collectSection('workspace.providers', () =>

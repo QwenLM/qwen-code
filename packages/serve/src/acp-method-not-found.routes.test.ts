@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import express from 'express';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -21,6 +22,7 @@ import {
 import { AcpDispatcher } from './acp-http/dispatch.js';
 import { buildDaemonStatusResponse } from './daemon-status.js';
 import { makeOptions } from './daemon-status.test-helpers.js';
+import { registerGoalsRoutes } from './routes/goals.js';
 import { finalizeWorktreeEntryAfterSpawn } from './routes/worktree-initial-cwd.js';
 import {
   readWorkspaceSessionContext,
@@ -184,10 +186,94 @@ describe('ACP -32601 goal persistence alignment', () => {
       expect(listing.body.goals[0]).toMatchObject({
         sessionId: sidWithGoal,
         condition: 'Keep tests green',
+        readOnly: true,
       });
     } finally {
       await fs.rm(wsDir, { recursive: true, force: true });
     }
+  });
+
+  it('runs persisted -32601 goal reads concurrently, excludes complete goals, and records conflicts/errors in droppedCount', async () => {
+    const app = express();
+    const sessions = [
+      's-active',
+      's-complete',
+      's-conflict',
+      's-throw',
+      's-empty',
+    ].map((sessionId) => ({
+      sessionId,
+      workspaceCwd: WS_BOUND,
+      createdAt: '2026-06-01T12:00:00.000Z',
+      clientCount: 1,
+      hasActivePrompt: false,
+    }));
+
+    const activeRecord = reduceGoalControl(null, {
+      request: { action: 'create', objective: 'Active persisted goal' },
+      now: 1_750_000_000_000,
+      nextGoalId: 'goal-active',
+      cursor: { recordId: 'u1' },
+    })!;
+    const completeRecord = {
+      ...activeRecord,
+      goalId: 'goal-complete',
+      objective: 'Done goal',
+      status: 'complete' as const,
+    };
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let waitForSecond!: () => void;
+    const bothEntered = new Promise<void>((resolve) => {
+      waitForSecond = resolve;
+    });
+
+    registerGoalsRoutes(app, {
+      boundWorkspace: WS_BOUND,
+      bridge: {
+        listWorkspaceSessions: () => sessions,
+        getSessionGoal: async () => {
+          throw wireMethodNotFound('qwen/control/session/goal/get');
+        },
+      },
+      readPersistedGoal: async (sessionId) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          if (sessionId === 's-active') {
+            releaseFirst();
+            await bothEntered;
+            return { v: 2, goal: activeRecord, activity: 'idle' };
+          }
+          if (sessionId === 's-complete') {
+            await firstEntered;
+            waitForSecond();
+            return { v: 2, goal: completeRecord, activity: 'idle' };
+          }
+          if (sessionId === 's-conflict') return 'conflict';
+          if (sessionId === 's-throw') throw new Error('disk read failed');
+          return undefined;
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+
+    const res = await request(app).get('/goals');
+    expect(res.status).toBe(200);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    expect(res.body.droppedCount).toBe(2);
+    expect(res.body.goals).toHaveLength(1);
+    expect(res.body.goals[0]).toMatchObject({
+      sessionId: 's-active',
+      condition: 'Active persisted goal',
+      readOnly: true,
+    });
   });
 });
 
@@ -399,17 +485,19 @@ describe('ACP -32601 secondary route and helper branches', () => {
     }
   });
 
-  it('returns 501 from finalizeWorktreeEntryAfterSpawn on -32601', async () => {
+  it('rolls back orphan session and worktree before returning 501 from finalizeWorktreeEntryAfterSpawn on -32601', async () => {
     const tmpRoot = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-wt-init-')),
     );
     try {
       const wtDir = path.join(tmpRoot, 'wt');
       await fs.mkdir(wtDir, { recursive: true });
+      const events: string[] = [];
       let statusCode = 0;
       let body: unknown;
       const res = {
         status: (code: number) => {
+          events.push(`status:${code}`);
           statusCode = code;
           return {
             json: (payload: unknown) => {
@@ -418,6 +506,14 @@ describe('ACP -32601 secondary route and helper branches', () => {
           };
         },
       };
+      const deleteOrphanSession = vi.fn(async () => {
+        events.push('deleteOrphanSession');
+        return true;
+      });
+      const removeWorktree = vi.fn(async () => {
+        events.push('removeWorktree');
+        return { success: true as const };
+      });
       const result = await finalizeWorktreeEntryAfterSpawn({
         bridge: {
           changeSessionCwd: vi.fn(async () => {
@@ -429,8 +525,8 @@ describe('ACP -32601 secondary route and helper branches', () => {
         workspaceCwd: tmpRoot,
         worktreeMeta: { slug: 'wt', path: wtDir, branch: 'wt-branch' },
         allowedRoots: [tmpRoot],
-        deleteOrphanSession: async () => true,
-        removeWorktree: async () => ({ success: true as const }),
+        deleteOrphanSession,
+        removeWorktree,
         res,
         daemonLog: undefined,
       });
@@ -440,12 +536,65 @@ describe('ACP -32601 secondary route and helper branches', () => {
         code: 'not_implemented',
         method: 'qwen/control/session/cd',
       });
+      expect(deleteOrphanSession).toHaveBeenCalledTimes(1);
+      expect(removeWorktree).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        'deleteOrphanSession',
+        'removeWorktree',
+        'status:501',
+      ]);
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
   });
 
-  it('degrades workspace-qualified /workspaces/:ws/runtime/mcp and skills routes on -32601', async () => {
+  it('returns 501 not_implemented from workspace memory import batches on -32601', async () => {
+    const primaryBridge = fakeBridge();
+    const secondaryBridge = fakeBridge();
+    secondaryBridge.isWorkspaceMemoryRememberAvailable = async () => {
+      throw wireMethodNotFound(
+        'qwen/control/workspace/memory/remember/availability',
+      );
+    };
+    const primaryRuntime = makeWorkspaceRuntimeForTest({
+      workspaceId: 'primary-ws',
+      workspaceCwd: WS_BOUND,
+      primary: true,
+      bridge: primaryBridge,
+    });
+    const secondaryDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-mem-import-')),
+    );
+    try {
+      const secondaryRuntime = makeWorkspaceRuntimeForTest({
+        workspaceId: 'secondary-ws',
+        workspaceCwd: secondaryDir,
+        primary: false,
+        bridge: secondaryBridge as unknown as AcpSessionBridge,
+      });
+      const app = createServeApp(baseOpts, undefined, {
+        workspaceRegistry: createWorkspaceRegistry([
+          primaryRuntime,
+          secondaryRuntime,
+        ]),
+      });
+
+      const res = await request(app)
+        .post('/workspaces/secondary-ws/memory/import/batches')
+        .set('Host', HOST)
+        .set('Origin', ORIGIN)
+        .send({ source: { kind: 'text', text: 'remember this' } });
+      expect(res.status).toBe(501);
+      expect(res.body).toMatchObject({
+        code: 'not_implemented',
+        method: 'qwen/control/workspace/memory/remember/availability',
+      });
+    } finally {
+      await fs.rm(secondaryDir, { recursive: true, force: true });
+    }
+  });
+
+  it('degrades workspace-qualified /workspaces/:ws/runtime/mcp, tools, and skills routes on -32601', async () => {
     const primaryBridge = fakeBridge();
     const secondaryBridge = fakeBridge({
       workspaceMcpImpl: async () => {
@@ -457,6 +606,15 @@ describe('ACP -32601 secondary route and helper branches', () => {
       workspaceMcpResourcesImpl: async () => {
         throw wireMethodNotFound('qwen/status/workspace/mcp_resources');
       },
+    });
+    secondaryBridge.getWorkspaceToolsStatus = async () => {
+      throw wireMethodNotFound('qwen/status/workspace/tools');
+    };
+    secondaryBridge.getWorkspaceRuntimeLifecycleSnapshot = () => ({
+      state: 'active',
+      runtimeLive: true,
+      runtimeEpoch: 4,
+      activeWork: false,
     });
     secondaryBridge.queryWorkspaceStatus = async (method) => {
       throw wireMethodNotFound(method);
@@ -513,6 +671,7 @@ describe('ACP -32601 secondary route and helper branches', () => {
         workspaceCwd: secondaryDir,
         serverName: 'srv',
         initialized: false,
+        runtimeEpoch: 4,
         acpChannelLive: false,
         tools: [],
         errors: [{ kind: 'mcp_tools', status: 'not_started' }],
@@ -526,9 +685,21 @@ describe('ACP -32601 secondary route and helper branches', () => {
         workspaceCwd: secondaryDir,
         serverName: 'srv',
         initialized: false,
+        runtimeEpoch: 4,
         acpChannelLive: false,
         resources: [],
         errors: [{ kind: 'mcp_resources', status: 'not_started' }],
+      });
+
+      const wsTools = await request(app)
+        .get('/workspaces/secondary-ws/tools')
+        .set('Host', HOST);
+      expect(wsTools.status).toBe(200);
+      expect(wsTools.body).toMatchObject({
+        workspaceCwd: secondaryDir,
+        initialized: true,
+        acpChannelLive: true,
+        tools: [],
       });
 
       const skills = await request(app)
@@ -542,6 +713,70 @@ describe('ACP -32601 secondary route and helper branches', () => {
       });
     } finally {
       await fs.rm(secondaryDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists experimental.sessionWorkflow and returns 200 with requiresRestart when live push rejects with -32601', async () => {
+    const wsDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-sw-setting-')),
+    );
+    try {
+      const bridge = fakeBridge();
+      const published: unknown[] = [];
+      bridge.publishWorkspaceEvent = (event) => {
+        published.push(event);
+      };
+      bridge.invokeWorkspaceCommand = async (method, ..._args) => {
+        throw wireMethodNotFound(method);
+      };
+      const persistSetting = vi.fn(
+        async (_ws: string, _scope: unknown, _key: string, value: unknown) => {
+          await fs.mkdir(path.join(wsDir, '.qwen'), { recursive: true });
+          await fs.writeFile(
+            path.join(wsDir, '.qwen', 'settings.json'),
+            JSON.stringify({ experimental: { sessionWorkflow: value } }),
+          );
+        },
+      );
+      const app = createServeApp({ ...baseOpts, workspace: wsDir }, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+        persistSetting,
+      });
+
+      const res = await request(app)
+        .post('/workspace/settings')
+        .set('Host', HOST)
+        .set('Origin', ORIGIN)
+        .send({
+          scope: 'workspace',
+          key: 'experimental.sessionWorkflow',
+          value: true,
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        key: 'experimental.sessionWorkflow',
+        scope: 'workspace',
+        value: true,
+        requiresRestart: true,
+      });
+      const persisted = JSON.parse(
+        await fs.readFile(path.join(wsDir, '.qwen', 'settings.json'), 'utf-8'),
+      ) as { experimental?: { sessionWorkflow?: boolean } };
+      expect(persisted.experimental?.sessionWorkflow).toBe(true);
+      expect(published).toContainEqual(
+        expect.objectContaining({
+          type: 'settings_changed',
+          data: expect.objectContaining({
+            key: 'experimental.sessionWorkflow',
+            value: true,
+            scope: 'workspace',
+          }),
+        }),
+      );
+    } finally {
+      await fs.rm(wsDir, { recursive: true, force: true });
     }
   });
 });

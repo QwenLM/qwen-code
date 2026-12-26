@@ -137,6 +137,12 @@ interface GoalView {
    */
   hasActivePrompt: boolean;
   snapshot: BridgeSessionGoal['snapshot'];
+  /**
+   * True when the goal came from persisted disk state because the live engine
+   * does not implement goal extension methods (`-32601`). Control mutations
+   * (`POST /session/:id/goal`, `/goal/clear`) are unavailable for such rows.
+   */
+  readOnly?: true;
 }
 
 /** One resolved listing target: a workspace's live sessions and its bridge. */
@@ -171,10 +177,31 @@ async function respondWithGoals(
     const settled = await allSettledWithLimit(
       sessions,
       PROBE_CONCURRENCY,
-      async (session) => ({
+      async (
         session,
-        goal: await bridge.getSessionGoal(session.sessionId),
-      }),
+      ): Promise<{
+        session: (typeof sessions)[number];
+        snapshot: BridgeSessionGoal['snapshot'] | null;
+        readOnly?: true;
+        conflict?: true;
+      }> => {
+        try {
+          const goal = await bridge.getSessionGoal(session.sessionId);
+          return { session, snapshot: goal.snapshot };
+        } catch (err) {
+          // Exception to the brownout rule below: when the child rejects with
+          // JSON-RPC -32601 (goal ext method not implemented), fall back to
+          // any persisted goal on disk under the same concurrency limit
+          // instead of counting a permanent capability gap as unreachable.
+          if (!isAcpMethodNotFoundError(err)) throw err;
+          if (!readPersistedGoal) return { session, snapshot: null };
+          const persisted = await readPersistedGoal(session.sessionId);
+          if (persisted === 'conflict') {
+            return { session, snapshot: null, conflict: true };
+          }
+          return { session, snapshot: persisted ?? null, readOnly: true };
+        }
+      },
     );
 
     const goals: GoalView[] = [];
@@ -183,48 +210,18 @@ async function respondWithGoals(
       // A session that died between the list and the probe simply has no
       // goal to report. Dropping it keeps one bad session from hiding the
       // others, but do not drop it silently: an empty page and a page whose
-      // probes all failed look identical from the client. Exception: when the
-      // child rejects with JSON-RPC -32601 (goal ext method not implemented),
-      // fall back to any persisted goal on disk instead of counting a
-      // permanent capability gap as an unreachable-session brownout.
+      // probes all failed look identical from the client.
       if (outcome.status !== 'fulfilled') {
-        const session = sessions[index];
-        const sessionId = session?.sessionId ?? '(unknown)';
-        if (isAcpMethodNotFoundError(outcome.reason) && session) {
-          if (readPersistedGoal) {
-            try {
-              const persisted = await readPersistedGoal(session.sessionId);
-              if (persisted === 'conflict') {
-                dropped.push(`${sessionId}: session storage conflict`);
-              } else if (
-                persisted?.goal &&
-                persisted.goal.status !== 'complete'
-              ) {
-                const record = persisted.goal;
-                goals.push({
-                  sessionId: session.sessionId,
-                  displayName: session.displayName ?? null,
-                  condition: record.objective,
-                  iterations: record.turnCount,
-                  setAt: record.createdAt,
-                  ...(record.lastReason !== undefined
-                    ? { lastReason: record.lastReason }
-                    : {}),
-                  hasActivePrompt: session.hasActivePrompt,
-                  snapshot: persisted,
-                });
-              }
-            } catch (readErr) {
-              dropped.push(`${sessionId}: ${errorMessage(readErr)}`);
-            }
-          }
-          continue;
-        }
+        const sessionId = sessions[index]?.sessionId ?? '(unknown)';
         dropped.push(`${sessionId}: ${errorMessage(outcome.reason)}`);
         continue;
       }
-      const { session, goal } = outcome.value;
-      const record = goal.snapshot.goal;
+      const { session, snapshot, readOnly, conflict } = outcome.value;
+      if (conflict) {
+        dropped.push(`${session.sessionId}: session storage conflict`);
+        continue;
+      }
+      const record = snapshot?.goal;
       if (!record || record.status === 'complete') continue;
       goals.push({
         sessionId: session.sessionId,
@@ -236,7 +233,8 @@ async function respondWithGoals(
           ? { lastReason: record.lastReason }
           : {}),
         hasActivePrompt: session.hasActivePrompt,
-        snapshot: goal.snapshot,
+        snapshot,
+        ...(readOnly ? { readOnly } : {}),
       });
     }
     if (dropped.length > 0) {
