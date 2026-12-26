@@ -624,7 +624,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).toHaveBeenCalledWith('default');
       expect(
         lastSessionMock!.setSessionReasoningSelection,
-      ).toHaveBeenLastCalledWith(undefined);
+      ).toHaveBeenLastCalledWith('default');
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
