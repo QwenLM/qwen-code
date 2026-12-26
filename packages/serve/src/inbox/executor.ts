@@ -620,6 +620,7 @@ function makeAuditEntry(
 
 export interface InboxAgentExecutor extends InboxActionExecutor {
   archiveProof(actionId: string): InboxAuditEntry | undefined;
+  onUndo?: (listener: (entry: InboxAuditEntry) => void) => () => void;
   withTargetLock(
     workspaceId: string,
     sessionId: string,
@@ -673,6 +674,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   const activeDecisions = new Set<string>();
   const inFlightUndos = new Set<string>();
   const inFlightArchiveReservations: InboxAuditEntry[] = [];
+  const undoListeners = new Set<(entry: InboxAuditEntry) => void>();
   const restoredAudit = auditFilePath
     ? restoreAudit(
         auditFilePath,
@@ -1003,6 +1005,13 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       for (const key of prevLifts) liftedSessions.add(key);
       invalidateSuppressionIndex();
       throw new InboxExecutionError('Failed to persist undo', 502);
+    }
+    for (const listener of undoListeners) {
+      try {
+        listener(structuredClone(entry));
+      } catch {
+        // A failed observer cannot undo a durable commit.
+      }
     }
   }
 
@@ -1389,6 +1398,12 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   }
 
   return {
+    onUndo(listener: (entry: InboxAuditEntry) => void): () => void {
+      undoListeners.add(listener);
+      return () => {
+        undoListeners.delete(listener);
+      };
+    },
     archiveProof(actionId) {
       if (!auditFilePath) return;
       let fd: number | undefined;

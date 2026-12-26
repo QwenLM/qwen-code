@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { reply, systemText, userText } from './helpers/fake-model.js';
@@ -104,13 +105,32 @@ describe('approval mode', () => {
   });
 
   it('[H-ARG-yolo] -y runs the shell and stays out of the prompt', async () => {
-    const r = await runQwen({
-      args: ['-y', '-p', 'go'],
-      model: SHELL_SCRIPT,
-    });
-    expect(r.exitCode, 'exit code').toBe(0);
-    expect(shellRan(r), 'shell ran').toBe(true);
-    expect(userText(r.model.requests[0]!)).not.toContain('-y');
+    // Force a sandbox root containing `-y` so the check cannot hide behind a
+    // lucky random suffix.
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-e2e-'));
+    const forcedTmp = path.join(root, 'with-y');
+    await fs.mkdir(forcedTmp);
+    const previousTmpdir = process.env['TMPDIR'];
+    process.env['TMPDIR'] = forcedTmp;
+    try {
+      const r = await runQwen({
+        args: ['-y', '-p', 'go'],
+        model: SHELL_SCRIPT,
+      });
+      expect(r.exitCode, 'exit code').toBe(0);
+      expect(shellRan(r), 'shell ran').toBe(true);
+      // Injected reminders embed the sandbox path, which can contain `-y`.
+      const prompt = userText(r.model.requests[0]!).replace(
+        /<system-reminder>[\s\S]*?<\/system-reminder>/g,
+        '',
+      );
+      expect(prompt).toContain('go');
+      expect(prompt).not.toContain('-y');
+    } finally {
+      if (previousTmpdir === undefined) delete process.env['TMPDIR'];
+      else process.env['TMPDIR'] = previousTmpdir;
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });
 

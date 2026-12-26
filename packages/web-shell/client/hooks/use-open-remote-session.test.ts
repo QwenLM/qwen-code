@@ -13,6 +13,7 @@ import { DaemonTargetProvider } from '../config/daemon-target';
 import { rememberRemoteConnection } from '../config/remote-connections';
 import { I18nProvider } from '../i18n';
 import { cleanupReact, mountReact } from '../test/reactHarness';
+import { sessionSourceNavigation } from '../components/sources/session-source-navigation';
 import {
   TOAST_REQUEST_EVENT,
   type ToastRequestDetail,
@@ -237,6 +238,48 @@ describe('session links to a linked daemon', () => {
     );
     return { open, unavailable };
   }
+
+  it.each([true, false])(
+    'opens a source only in its originating shell while the parent is current (%s)',
+    async (stillCurrent) => {
+      workspacesByOrigin.set(window.location.origin, [
+        { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+      ]);
+      const sibling = mountListener();
+      const open = vi.fn();
+      let current = true;
+      function Source() {
+        const navigate = sessionSourceNavigation(
+          'parent',
+          {
+            owner: { isCurrent: () => current },
+            connectionRef: { current: {} },
+            workspaceCapabilitiesRef: { current: undefined },
+          },
+          vi.fn(),
+          useOpenRemoteSession(open, closedPanel),
+        );
+        return createElement('button', {
+          onClick: navigate({
+            type: 'session',
+            scope: 'remote',
+            daemonLink: 'devbox',
+            sessionId: 'child',
+            ...binding,
+          }),
+        });
+      }
+      const container = mountReact(
+        createElement(DaemonTargetProvider, null, createElement(Source)),
+      );
+      await act(async () => {
+        container.querySelector('button')!.click();
+        current = stillCurrent;
+      });
+      expect(open).toHaveBeenCalledTimes(stillCurrent ? 1 : 0);
+      expect(sibling.open).not.toHaveBeenCalled();
+    },
+  );
 
   it('looks up the daemon of a link and opens the session there', async () => {
     window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);

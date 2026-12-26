@@ -126,6 +126,27 @@ public enum SurfaceRegistry {
     INTERNAL_DELIVERABLE_UPLOAD_CONTENT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/deliverables/{deliverableId}/content:upload",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_DELIVERABLE_UPLOAD)),
+    INTERNAL_SESSION_PR_RECORD(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}/prs:record",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_SESSION_PR_RECORD)),
+    WEBSHELL_SESSION_PR_BIND(Method.POST, "/api/agent/web-shell/v1/sessions/prs/bind",
+            Surface.WEBSHELL, RuleClass.SESSION_PR_OPERATOR, EnumSet.of(Capability.SESSION_PR_BIND)),
+    WEBSHELL_SESSION_PR_UNBIND(Method.POST, "/api/agent/web-shell/v1/sessions/prs/unbind",
+            Surface.WEBSHELL, RuleClass.SESSION_PR_OPERATOR, EnumSet.of(Capability.SESSION_PR_UNBIND)),
+    WEBSHELL_SESSION_PR_REFRESH(Method.POST, "/api/agent/web-shell/v1/sessions/prs/refresh",
+            Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_PR_REFRESH)),
+    WEBSHELL_WORKSPACE_GITHUB_PRS(Method.POST, "/api/agent/web-shell/v1/workspaces/github/prs/list",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_FILES, EnumSet.of(Capability.WORKSPACE_GITHUB_PRS)),
+    WEBSHELL_WORKSPACE_GITHUB_PR_RESOLVE(Method.POST, "/api/agent/web-shell/v1/workspaces/github/prs/resolve",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_FILES, EnumSet.of(Capability.WORKSPACE_GITHUB_PR_RESOLVE)),
+    WEBSHELL_WORKSPACE_GITHUB_PR_FILES(Method.POST, "/api/agent/web-shell/v1/workspaces/github/prs/files",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_FILES, EnumSet.of(Capability.WORKSPACE_GITHUB_PR_FILES)),
+    WEBSHELL_WORKSPACE_GITHUB_CREDENTIALS_STATUS(Method.POST,
+            "/api/agent/web-shell/v1/workspaces/github/credentials/status",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_FILES, EnumSet.of(Capability.WORKSPACE_GITHUB_CREDENTIALS_STATUS)),
+    WEBSHELL_WORKSPACE_GITHUB_CREDENTIALS_SET(Method.POST,
+            "/api/agent/web-shell/v1/workspaces/github/credentials/set",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_FILES, EnumSet.of(Capability.WORKSPACE_GITHUB_CREDENTIALS_SET)),
     PUBLIC_SESSION_ACTIVITY_STATS(Method.GET, "/v1/agents/sessions/{sessionId}/activity-stats",
             Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_ACTIVITY_STATS)),
     WEBSHELL_SESSION_ACTIVITY_STATS(Method.POST, "/api/agent/web-shell/v1/session-activity-stats/query",
@@ -704,6 +725,10 @@ public enum SurfaceRegistry {
             "/api/agent/web-shell/v1/workspaces/files/read",
             Surface.WEBSHELL, RuleClass.WORKSPACE_FILES,
             EnumSet.of(Capability.WORKSPACE_FILES_READ)),
+    WEBSHELL_WORKSPACE_FILES_SAVE(Method.POST,
+            "/api/agent/web-shell/v1/workspaces/files/save",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_FILES,
+            EnumSet.of(Capability.WORKSPACE_FILES_SAVE)),
     WEBSHELL_WORKSPACE_FILES_UPLOAD(Method.POST,
             "/api/agent/web-shell/v1/workspaces/files/upload",
             Surface.WEBSHELL, RuleClass.WORKSPACE_FILES,
@@ -1133,6 +1158,10 @@ public enum SurfaceRegistry {
         SESSION_MODEL_STATISTICS, MODEL_HEALTH, SESSION_RESOURCES, SESSION_AGENT_TRACE,
         SESSION_ACTIVITY_STATS, SESSION_ACTIVITY, SESSION_TURN_TIMINGS,
         SESSION_WORKTREE,
+        SESSION_PR_BIND, SESSION_PR_UNBIND, SESSION_PR_REFRESH,
+        WORKSPACE_GITHUB_PRS, WORKSPACE_GITHUB_PR_RESOLVE, WORKSPACE_GITHUB_PR_FILES,
+        WORKSPACE_GITHUB_CREDENTIALS_STATUS, WORKSPACE_GITHUB_CREDENTIALS_SET,
+        STORE_SESSION_PR_RECORD,
         EXTERNAL_STORAGE_REGISTER,
         EXTERNAL_WORKSPACE_MATERIALIZE,
         WORKSPACE_INSTRUCTIONS_GET, WORKSPACE_INSTRUCTIONS_SET, USER_INSTRUCTIONS_GET, USER_INSTRUCTIONS_SET,
@@ -1189,6 +1218,7 @@ public enum SurfaceRegistry {
         WORKSPACE_DIRECTORIES,
         WORKSPACE_FILES_QUERY,
         WORKSPACE_FILES_READ,
+        WORKSPACE_FILES_SAVE,
         WORKSPACE_FILES_UPLOAD,
         WORKSPACE_FILES_UPLOAD_QUERY,
         SESSION_OPTIONS,
@@ -1456,6 +1486,15 @@ public enum SurfaceRegistry {
          * that can read the Session.
          */
         TASK_OPERATOR,
+        /**
+         * Bound Session PR binding mutations (bind/unbind): a trusted actor
+         * ({@code 401 actor_required} without one) holding the read grant
+         * ({@code 404 session_not_found} below it) and OPERATOR or above on
+         * the bound Workspace ({@code 403 session_operation_forbidden}
+         * below). No shape gate or creator-keyed facts apply: an admitted
+         * operator reaches the route's own validation.
+         */
+        SESSION_PR_OPERATOR,
         /**
          * The lifecycle family (close, archive, unarchive and delete —
          * D4's OWNER): the Session's recorded owner ({@code

@@ -370,6 +370,8 @@ const result = query({
 });
 ```
 
+`updatedInput` replaces the whole input of the call, so return every field that the tool needs. Return `input` or an empty object to run the call as it is. A changed input is validated and checked against the deny rules before it runs; if it fails, the call fails and neither version runs. In Plan mode, a shell command whose input was changed is declined. For `ask_user_question`, only the `answers` in `updatedInput` are used.
+
 ### With External MCP Servers
 
 ```typescript

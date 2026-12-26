@@ -420,8 +420,6 @@ it('records a durable Shell receipt when cancellation recovery settles a produce
 
 it.each([
   ['not-found', 'cancelled'],
-  ['settled-success', 'success'],
-  ['settled-error', 'error'],
   ['settled-not-started', 'not_started'],
   ['legacy-cancelled', 'cancelled'],
 ] as const)(
@@ -486,6 +484,36 @@ it.each([
     expect(f.requests.some((request) => /:start|:prepare/.test(request))).toBe(
       false,
     );
+  },
+);
+
+it.each([
+  ['settled-success', 'success'],
+  ['settled-error', 'error'],
+] as const)(
+  'records a durable Shell receipt for a %s execution that lost its output',
+  async (resultKind, executionStatus) => {
+    const f = await cancellationFixture(resultKind);
+    await expect(f.settle()).resolves.toMatchObject({ kind: 'ready' });
+    expect(f.cancelled()).toBe(false);
+    const authorization = await f.session.authority.harnessRunAuthorization();
+    expect(authorization.status).toBe('runnable');
+    if (authorization.status !== 'runnable') return;
+    const ref = authorization.checkpoint.tools!.items[0].outcomeRef!;
+    const journal = await LocalJsonlManagedSessionJournalStore.read({
+      transcriptPath: f.transcriptPath,
+      runtimeBaseDir: root!,
+      sessionKey: f.key,
+    });
+    const receipts = journal.events.filter(
+      (event) => event.kind === 'tool.receipt',
+    );
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].payload['toolOutcomeRef']).toEqual(ref);
+    expect(JSON.parse((await f.resources.read(ref)).toString())).toMatchObject({
+      decision: 'blocked',
+      envelope: { executionStatus },
+    });
   },
 );
 
