@@ -758,7 +758,7 @@ describe('GrepTool', () => {
     // pipe is what blocks the child forever.
     let stderrDrained: boolean[];
 
-    const fakeChild = (out: string, code: number, err = '') => {
+    const fakeChild = (out: string | Buffer, code: number, err = '') => {
       stderrDrained.push(false);
       const index = stderrDrained.length - 1;
       return {
@@ -767,11 +767,13 @@ describe('GrepTool', () => {
         },
         removeListener: () => {},
         stdout: {
+          removeListener: () => {},
           on: (event: string, cb: (c: Buffer) => void) => {
             if (event === 'data') setTimeout(() => cb(Buffer.from(out)), 0);
           },
         },
         stderr: {
+          removeListener: () => {},
           on: (event: string, cb: (c: Buffer) => void) => {
             if (event !== 'data') return;
             stderrDrained[index] = true;
@@ -788,13 +790,17 @@ describe('GrepTool', () => {
     // `grep` then either really runs, fails the way an unsupported pattern does,
     // or exits 2 after printing a match with only tolerated diagnostics.
     const stubGit = (
-      corpus: string[],
+      corpus: Array<string | Buffer>,
       { grep = 'real' }: { grep?: 'real' | 'fail' | 'benign' } = {},
     ) => {
       spawnMock.mockImplementation(
         (cmd: string, args: readonly string[], options?: unknown) => {
           if (cmd === 'git' && args[4] === 'ls-files') {
-            return fakeChild(corpus.map((f) => `${f}\0`).join(''), 0);
+            const entries = corpus.flatMap((file) => [
+              Buffer.from(file),
+              Buffer.of(0),
+            ]);
+            return fakeChild(Buffer.concat(entries), 0);
           }
           if (cmd === 'git') return fakeChild('', 2);
           if (grep === 'fail') {
@@ -1097,6 +1103,210 @@ describe('GrepTool', () => {
 
       expect(grepArgv().length).toBeGreaterThan(1);
       expect(result.llmContent).toContain('hello world');
+    });
+
+    describe.skipIf(process.platform !== 'linux')('non-UTF-8 paths', () => {
+      const raw = Buffer.from('caf\xff.txt', 'latin1');
+      const replacement = 'caf�.txt';
+      const absolute = (file: Buffer) =>
+        Buffer.concat([Buffer.from(tempRootDir + '/'), file]);
+
+      it.each(['real', 'fail'] as const)(
+        'keeps bytes distinct with system grep mode %s',
+        async (grep) => {
+          const valid = path.join(tempRootDir, replacement);
+          await fs.writeFile(absolute(raw), 'needle raw\n');
+          await fs.writeFile(valid, 'needle valid\n');
+          stubGit([raw, replacement], { grep });
+          const result = await runWithToolCallSource(
+            { kind: 'code_mode' },
+            () => run({ pattern: 'NEEDLE', glob: '*.txt' }),
+          );
+
+          expect(result.returnDisplay).toBe('Found 2 matches');
+          expectContent(
+            result,
+            raw.toString('hex'),
+            'L1: needle raw',
+            'L1: needle valid',
+          );
+          expect(result.resultFilePaths).toEqual([valid]);
+          expect(fileReadCache.check(await fs.stat(valid)).state).toBe('fresh');
+          expect(result.codeModeData).toEqual({
+            matches: [{ path: valid, line: 1, text: 'needle valid' }],
+            truncated: true,
+          });
+          expect(
+            spawnMock.mock.calls.filter(
+              ([cmd, args]) =>
+                cmd === 'git' && (args as string[])[4] === 'ls-files',
+            ),
+          ).toHaveLength(1);
+        },
+      );
+
+      it.each(['real', 'fail'] as const)(
+        'searches only listed bytes and applies the glob with system grep mode %s',
+        async (grep) => {
+          await fs.writeFile(absolute(raw), 'needle raw');
+          await fs.writeFile(
+            path.join(tempRootDir, replacement),
+            'needle decoy',
+          );
+          const dir = Buffer.from('sub/d\xfe', 'latin1');
+          const nested = Buffer.concat([
+            dir,
+            Buffer.from('/-\xfd.txt', 'latin1'),
+          ]);
+          await fs.mkdir(absolute(dir));
+          await fs.writeFile(absolute(nested), 'needle nested');
+          const link = Buffer.from('link\xff.txt', 'latin1');
+          await fs.symlink(path.join(tempRootDir, replacement), absolute(link));
+          const parent = Buffer.from('dir\xff', 'latin1');
+          await fs.symlink(tempRootDir, absolute(parent));
+          const viaLink = Buffer.concat([
+            parent,
+            Buffer.from('/' + replacement),
+          ]);
+          stubGit([raw, nested, link, viaLink, 'fileA.txt'], { grep });
+
+          const result = await run({ pattern: 'needle' });
+          expect(result.returnDisplay).toBe('Found 2 matches');
+          expectContent(result, 'L1: needle raw', 'L1: needle nested');
+          expect(result.resultFilePaths).toEqual([]);
+          expect(
+            fileReadCache.check(
+              await fs.stat(path.join(tempRootDir, replacement)),
+            ).state,
+          ).toBe('unknown');
+          const filtered = await run({
+            pattern: 'needle',
+            glob: 'sub/d*/*.txt',
+          });
+          expect(filtered.returnDisplay).toBe('Found 1 match');
+          expectContent(filtered, 'L1: needle nested');
+          for (const glob of ['*.md', replacement]) {
+            expect((await run({ pattern: 'needle', glob })).returnDisplay).toBe(
+              'No matches found',
+            );
+          }
+          const globstar = await run({ pattern: 'needle', glob: '**/*.txt' });
+          expect(globstar.returnDisplay).toBe(
+            grep === 'real' ? 'Found 1 match' : 'Found 2 matches',
+          );
+          expectContent(globstar, 'L1: needle nested');
+          if (grep === 'fail') {
+            const root = await run({ pattern: 'needle', glob: './*.txt' });
+            expect(root.returnDisplay).toBe('Found 1 match');
+            expectContent(root, 'L1: needle raw');
+          }
+        },
+      );
+
+      it.each(['root', 'subdirectory'])(
+        'rejects a %s replaced by a symlink after the listing',
+        async (level) => {
+          const outside = await fs.mkdtemp(
+            path.join(os.tmpdir(), 'grep-outside-'),
+          );
+          const directory = path.join(tempRootDir, 'sub');
+          const nested = Buffer.concat([Buffer.from('sub/'), raw]);
+          await fs.writeFile(absolute(nested), 'needle inside');
+          await fs.writeFile(
+            Buffer.concat([Buffer.from(outside + '/'), raw]),
+            'needle outside',
+          );
+          const atRoot = level === 'root';
+          stubGit(atRoot ? [raw] : ['fileA.txt', nested]);
+          const open = fs.open;
+          const spy = vi
+            .spyOn(fs, 'open')
+            .mockImplementationOnce(async (...args) => {
+              await fs.rename(directory, path.join(tempRootDir, 'moved'));
+              await fs.symlink(outside, directory);
+              return open(...args);
+            });
+          try {
+            const result = await run({
+              pattern: 'hello|needle',
+              path: atRoot ? directory + '/' : undefined,
+            });
+            expect(spy).toHaveBeenCalled();
+            expect(result.returnDisplay).toBe(
+              atRoot ? 'No matches found' : 'Found 1 match',
+            );
+            if (!atRoot) expectContent(result, 'L1: hello world');
+            expect(result.llmContent).not.toContain('needle outside');
+          } finally {
+            spy.mockRestore();
+            await fs.rm(outside, { recursive: true, force: true });
+          }
+        },
+      );
+
+      it('marks the search incomplete when the directory descriptor cannot be verified', async () => {
+        const nested = Buffer.concat([Buffer.from('sub/'), raw]);
+        await fs.writeFile(absolute(nested), 'needle');
+        stubGit([nested], { grep: 'fail' });
+        const stat = vi
+          .spyOn(fs, 'stat')
+          .mockRejectedValue(
+            Object.assign(new Error('procfs unavailable'), { code: 'ENOENT' }),
+          );
+        try {
+          const result = await runWithToolCallSource(
+            { kind: 'code_mode' },
+            () => run({ pattern: 'needle' }),
+          );
+          expect(result.codeModeData).toEqual({ matches: [], truncated: true });
+          expect(result.llmContent).not.toContain('L1: needle');
+          expect(grepArgv()).toHaveLength(0);
+        } finally {
+          stat.mockRestore();
+        }
+      });
+
+      it('closes the descriptor on cancellation during open without starting grep', async () => {
+        await fs.writeFile(absolute(raw), 'needle');
+        stubGit([raw]);
+        const controller = new AbortController();
+        const open = fs.open;
+        const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          if (Buffer.isBuffer(args[0])) controller.abort();
+          return handle;
+        });
+        try {
+          const result = await grepTool
+            .build({ pattern: 'needle' })
+            .execute(controller.signal);
+          expect(String(result.llmContent)).toMatch(/abort/i);
+          expect(grepArgv()).toHaveLength(0);
+          expect(spy.mock.results).toHaveLength(2);
+          for (const { value } of spy.mock.results) {
+            expect((await value).fd).toBe(-1);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    });
+
+    it('retries a failed listing when recursive grep also fails', async () => {
+      await fs.writeFile(
+        path.join(tempRootDir, 'ignored.txt'),
+        'hello ignored',
+      );
+      stubGit(['fileA.txt'], { grep: 'fail' });
+      spawnMock
+        .mockImplementationOnce(() => fakeChild('', 2))
+        .mockImplementationOnce(() => fakeChild('', 128));
+      const result = await run({ pattern: 'hello' });
+      expect(result.returnDisplay).toBe('Found 1 match');
+      expectContent(result, 'L1: hello world');
+      expect(result.resultFilePaths).toEqual([
+        path.join(tempRootDir, 'fileA.txt'),
+      ]);
     });
 
     it('excludes from the JavaScript strategy what the corpus does not list', async () => {
