@@ -127,7 +127,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
     const getDiscussion = vi.fn();
     const client = {
       workspaceByCwd: () => ({
-        getGitHubPullRequestDiscussion: getDiscussion,
+        getGitHubPullRequestDiscussionSummary: getDiscussion,
       }),
     };
     const portalRoot = document.createElement('div');
@@ -216,7 +216,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
   it('passes cwd+sessionId only for live worktree sessions, obeys WCAG 2.5.3 Label in Name, refreshes, and prefills matching active session', async () => {
     const getDiscussion = vi.fn(async () => makeOkResult());
     const workspaceByCwd = vi.fn(() => ({
-      getGitHubPullRequestDiscussion: getDiscussion,
+      getGitHubPullRequestDiscussionSummary: getDiscussion,
     }));
     const onPrefill = vi.fn();
     const portalRoot = document.createElement('div');
@@ -318,7 +318,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
             client={
               {
                 workspaceByCwd: () => ({
-                  getGitHubPullRequestDiscussion: getDiscussion,
+                  getGitHubPullRequestDiscussionSummary: getDiscussion,
                 }),
               } as never
             }
@@ -395,7 +395,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
             client={
               {
                 workspaceByCwd: () => ({
-                  getGitHubPullRequestDiscussion: getDiscussion,
+                  getGitHubPullRequestDiscussionSummary: getDiscussion,
                 }),
               } as never
             }
@@ -470,7 +470,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
             client={
               {
                 workspaceByCwd: () => ({
-                  getGitHubPullRequestDiscussion: getDiscussion,
+                  getGitHubPullRequestDiscussionSummary: getDiscussion,
                 }),
               } as never
             }
@@ -517,7 +517,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
             client={
               {
                 workspaceByCwd: () => ({
-                  getGitHubPullRequestDiscussion: headerGetDiscussion,
+                  getGitHubPullRequestDiscussionSummary: headerGetDiscussion,
                 }),
               } as never
             }
@@ -576,7 +576,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
             client={
               {
                 workspaceByCwd: () => ({
-                  getGitHubPullRequestDiscussion: getDiscussion,
+                  getGitHubPullRequestDiscussionSummary: getDiscussion,
                 }),
               } as never
             }
@@ -635,7 +635,7 @@ it('retries once without cwd/sessionId when a cold worktree session draws invali
     .mockRejectedValueOnce(invalidCwd)
     .mockResolvedValue(makeOkResult());
   const workspaceByCwd = vi.fn(() => ({
-    getGitHubPullRequestDiscussion: getDiscussion,
+    getGitHubPullRequestDiscussionSummary: getDiscussion,
   }));
   const portalRoot = document.createElement('div');
   document.body.appendChild(portalRoot);

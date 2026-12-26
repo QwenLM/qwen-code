@@ -171,7 +171,8 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 
 - Capability tag: `workspace_github_pr_discussion_summary` (`since: 'v1'`), registered in
   `SERVE_CAPABILITY_REGISTRY`, `capability-parity.ts` (`standing: 'absent'`),
-  `server.test.ts`, and `DAEMON_CHAT_CAPABILITY_MAP`.
+  `packages/serve/src/__tests__/server-test-fixture.ts`, and
+  `DAEMON_CHAT_CAPABILITY_MAP`.
 - Documented in `docs/developers/daemon-rest-api.openapi.json` (additive path
   and discussion schemas only; `SessionPrActivity` untouched),
   `docs/developers/rest-api-integration.md`,
@@ -187,7 +188,7 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
   `DaemonClient.ts` well within the TS file-size ratchet, and
   `packages/sdk-typescript/src/daemon/types-sync.ts` pins every SDK union and
   interface to Core's producer types at compile time.
-- `WorkspaceDaemonClient.getGitHubPullRequestDiscussion(number, options?)` is a
+- `WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary(number, options?)` is a
   thin delegating method (~10 lines) in `DaemonClient.ts`.
 
 ## 6. Web Shell UI & Three-Entry Integration
@@ -225,7 +226,7 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
     The header and overview surfaces reach the inspect action indirectly:
     both render `SessionDetailsTooltip`, whose shared `SessionDetailsContent`
     owns the PR rows and the inspect button.
-- **i18n**: independent `prDiscussion.*` namespace across EN, ZH-CN, RU
+- **i18n**: independent `prDiscussion.*` namespace across EN, JA, ZH-CN, RU
   (in `pr-discussion-messages.ts` with a Vite transcript stub), ZH-TW, and AR,
   preserving zero byte growth in the `web-templates` document runtime bundle.
 

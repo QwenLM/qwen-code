@@ -282,7 +282,7 @@ describe('github-pr-discussion SDK helpers & runtime guards', () => {
     }
   });
 
-  it('WorkspaceDaemonClient.getGitHubPullRequestDiscussion sends request with options and signal', async () => {
+  it('WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary sends request with options and signal', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -302,7 +302,7 @@ describe('github-pr-discussion SDK helpers & runtime guards', () => {
     const controller = new AbortController();
     const res = await client
       .workspaceById('primary')
-      .getGitHubPullRequestDiscussion(42, {
+      .getGitHubPullRequestDiscussionSummary(42, {
         cwd: '/work/wt',
         sessionId: 's-1',
         repo: 'QwenLM/qwen-code',

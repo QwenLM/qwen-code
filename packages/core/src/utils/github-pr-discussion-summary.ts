@@ -813,6 +813,15 @@ function isParagraphInterruptingLine(line: string): boolean {
   }
   if (trimmed.startsWith('>')) return true;
   if (trimmed.startsWith('<!--')) return true;
+  if (/^<\?/.test(trimmed)) return true;
+  if (/^<![A-Z]/.test(trimmed)) return true;
+  if (
+    /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
   const list = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)(.*)$/.exec(line);
   if (list) {
     const marker = list[2]!;
@@ -1281,7 +1290,7 @@ function stripChineseFoldRegions(markdown: string): string {
       const firstInnerLine = lineOf(span.openEnd);
       for (let i = firstInnerLine; i <= endLine; i += 1) {
         const heading = headingTitleOfLine(maskedLines[i]!);
-        if (heading && /^发现\b/.test(heading.title)) {
+        if (heading && /^发现/.test(heading.title)) {
           bodyHasChineseFindings = true;
           break;
         }
@@ -1561,7 +1570,9 @@ function stripLeadingMetricLines(
 const FINDINGS_HEADING_RE = /^(?:findings\b|发现)/i;
 
 function extractEnglishSummaryFallback(bodyAfterHeader: string): string {
-  const withoutDetails = stripDetailsBlocks(bodyAfterHeader);
+  const withoutDetails = stripDetailsBlocks(
+    stripChineseFoldRegions(bodyAfterHeader),
+  );
   const explicitSummary = extractMarkdownSection(
     withoutDetails,
     /^(?:summary|verdict|overview)\b/i,

@@ -984,9 +984,11 @@ describe('R11 block-interrupting code spans, dedented list fences and malformed 
       'Consider `foo **Critical**\n~~~info `\n~~~',
       'Consider `foo **Critical**\n> quote `bar',
       'Consider `foo **Critical**\n- item `bar',
+      'Consider `foo **Critical**\n<div> `bar',
+      'Consider `foo **Critical**\n<?php `bar',
     ];
     for (const shape of shapes) {
-      expect(parseThreadSeverity(shape), shape).toBe('critical');
+      expect(parseThreadSeverity(shape)).toBe('critical');
     }
   });
 
@@ -998,7 +1000,7 @@ describe('R11 block-interrupting code spans, dedented list fences and malformed 
       '- item\n  - nested\n  back\n      ~~~\n      code\nplain\n**[Critical]**',
     ];
     for (const shape of shapes) {
-      expect(parseThreadSeverity(shape), shape).toBe('critical');
+      expect(parseThreadSeverity(shape)).toBe('critical');
     }
   });
 
@@ -1032,12 +1034,22 @@ describe('R11 block-interrupting code spans, dedented list fences and malformed 
         '## Findings',
         '- english finding',
       ],
+      ['<details>', '## 发现', '- 问题一', '## Findings', '- english finding'],
+      [
+        '<details>',
+        '<summary>Outer notes</summary>',
+        '<details>',
+        '<summary>中文摘要</summary>',
+        '## 发现',
+        '- 问题一',
+        '</details>',
+        '## Findings',
+        '- english finding',
+      ],
     ];
     for (const lines of fixtures) {
       const report = reportOf(lines);
-      expect(report?.findingsMarkdown, lines.join('\n')).toContain(
-        'english finding',
-      );
+      expect(report?.findingsMarkdown).toContain('english finding');
       expect(report?.summaryMarkdown ?? '').not.toContain('<details');
       expect(report?.summaryMarkdown ?? '').not.toContain('<summary');
     }

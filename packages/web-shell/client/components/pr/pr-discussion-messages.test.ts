@@ -11,7 +11,7 @@ import * as realMessages from './pr-discussion-messages';
 import * as stubMessages from './pr-discussion-messages.transcript-stub';
 
 describe('pr-discussion-messages locale parity & transcript stub', () => {
-  it('ships every prDiscussion.* key across EN, zh-CN, zh-TW, ru, and ar with zero simplified glyphs in zh-TW', () => {
+  it('ships every prDiscussion.* key across EN, ja, zh-CN, zh-TW, ru, and ar with zero simplified glyphs in zh-TW', () => {
     const keys = Object.keys(realMessages.PR_DISCUSSION_MESSAGES_EN);
     expect(keys.length).toBeGreaterThan(35);
     for (const key of keys) {
@@ -32,7 +32,7 @@ describe('pr-discussion-messages locale parity & transcript stub', () => {
       };
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const lang of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const lang of ['ja', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(lang)(key, vars);
         expect(translated, `${lang}:${key}`).not.toBe(key);
         expect(translated, `${lang}:${key}`).not.toBe(en);
@@ -43,8 +43,8 @@ describe('pr-discussion-messages locale parity & transcript stub', () => {
     }
   });
 
-  it('satisfies WCAG 2.5.3 Label in Name for inspect, open-on-GitHub, and prefill accessible names across all five locales', () => {
-    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+  it('satisfies WCAG 2.5.3 Label in Name for inspect, open-on-GitHub, and prefill accessible names across all six locales', () => {
+    for (const lang of ['en', 'ja', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
       const t = getTranslator(lang);
       const inspectVisible = t('prDiscussion.inspect');
       expect(t('prDiscussion.inspectAriaLabel', { number: 42 })).toContain(

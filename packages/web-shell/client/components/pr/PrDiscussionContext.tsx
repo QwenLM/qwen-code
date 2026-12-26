@@ -144,7 +144,7 @@ export function PrDiscussionProvider({
 
         void client
           .workspaceByCwd(t.workspaceCwd)
-          .getGitHubPullRequestDiscussion(t.prNumber, {
+          .getGitHubPullRequestDiscussionSummary(t.prNumber, {
             ...(t.queryCwd && t.querySessionId
               ? {
                   cwd: t.queryCwd,

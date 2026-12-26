@@ -114,7 +114,7 @@ const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /list': 'DaemonClient.dirList',
   'GET /glob': 'DaemonClient.glob',
   'GET /workspaces/:workspace/github/prs/:number/discussion-summary':
-    'WorkspaceDaemonClient.getGitHubPullRequestDiscussion',
+    'WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary',
 };
 
 const HTTP_METHODS = ['get', 'post', 'patch', 'put', 'delete'] as const;

@@ -5,6 +5,7 @@
  */
 
 export const PR_DISCUSSION_MESSAGES_EN = {};
+export const PR_DISCUSSION_MESSAGES_JA = {};
 export const PR_DISCUSSION_MESSAGES_ZH = {};
 export const PR_DISCUSSION_MESSAGES_ZH_TW = {};
 export const PR_DISCUSSION_MESSAGES_RU = {};

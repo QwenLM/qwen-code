@@ -120,6 +120,118 @@ export const PR_DISCUSSION_MESSAGES_EN: Record<string, MessageValue> = {
   'prDiscussion.prefill.defaultAuthor': 'reviewer',
 };
 
+export const PR_DISCUSSION_MESSAGES_JA: Record<string, MessageValue> = {
+  'prDiscussion.inspect': 'ディスカッションを表示',
+  'prDiscussion.inspectAriaLabel': (v) =>
+    `PR #${v?.number ?? ''} のディスカッションを表示`,
+  'prDiscussion.inspectHint': (v) =>
+    `PR #${v?.number ?? ''} の検証レポート、未解決のレビュー、コメントを表示`,
+  'prDiscussion.title': (v) => `PR #${v?.number ?? ''} ディスカッション`,
+  'prDiscussion.refresh': '更新',
+  'prDiscussion.refreshing': '更新中…',
+  'prDiscussion.openOnGitHub': 'GitHub で開く',
+  'prDiscussion.openOnGitHubItem': (v) => `GitHub で開く — ${v?.item ?? ''}`,
+  'prDiscussion.retry': '再試行',
+  'prDiscussion.close': '閉じる',
+  'prDiscussion.loading': 'プルリクエストのディスカッションを読み込み中…',
+  'prDiscussion.loadFailed': 'PR ディスカッションの読み込みに失敗しました',
+  'prDiscussion.unavailableTitle': 'PR ディスカッションを利用できません',
+  'prDiscussion.unavailableDescription':
+    'このワークスペースは Git リポジトリではないか、デーモンホストから GitHub を照会できません。',
+  'prDiscussion.tabs.verification': '検証',
+  'prDiscussion.tabs.threads': '未解決レビュー',
+  'prDiscussion.tabs.comments': '最近のコメント',
+  'prDiscussion.state.open': 'オープン',
+  'prDiscussion.state.merged': 'マージ済み',
+  'prDiscussion.state.closed': 'クローズ',
+  'prDiscussion.reviewDecision.approved': '承認済み',
+  'prDiscussion.reviewDecision.changes_requested': '変更リクエストあり',
+  'prDiscussion.reviewDecision.review_required': 'レビュー待ち',
+  'prDiscussion.verification.empty':
+    '最近の PR コメントにサンドボックス検証レポートが見つかりません。',
+  'prDiscussion.verification.emptyWindowTruncated':
+    '最新 20 件の PR コメントにサンドボックス検証レポートが見つかりません。GitHub にさらに古いコメントがあります。',
+  'prDiscussion.verification.status.running': '検証実行中',
+  'prDiscussion.verification.status.passed': '検証成功',
+  'prDiscussion.verification.status.passed_with_findings': '指摘ありで通過',
+  'prDiscussion.verification.status.failed': '検証失敗',
+  'prDiscussion.verification.status.inconclusive': '検証は結論なし',
+  'prDiscussion.verification.status.incomplete': '検証未完了',
+  'prDiscussion.verification.reason.merge_ready': 'マージ可能',
+  'prDiscussion.verification.reason.findings': '指摘を検出',
+  'prDiscussion.verification.reason.blocked': 'ブロックされました',
+  'prDiscussion.verification.reason.flaky': '不安定テストゲート失敗',
+  'prDiscussion.verification.reason.build_failed': 'ビルド失敗',
+  'prDiscussion.verification.reason.cancelled': 'キャンセル',
+  'prDiscussion.verification.reason.timeout': 'タイムアウト',
+  'prDiscussion.verification.reason.infra_error': 'インフラ障害',
+  'prDiscussion.verification.reason.skipped': 'スキップ',
+  'prDiscussion.verification.reason.unavailable': '利用不可',
+  'prDiscussion.verification.reason.inconclusive': '結論なし',
+  'prDiscussion.verification.headMatch': (v) =>
+    `現在の HEAD (${v?.sha ?? ''}) と一致`,
+  'prDiscussion.verification.headMismatch': (v) =>
+    `レポートは ${v?.reportSha ?? '以前のコミット'} 向けで、現在の HEAD は ${v?.headSha ?? ''} です`,
+  'prDiscussion.verification.headUnrecorded':
+    'レポートにコミット SHA が記録されていません',
+  'prDiscussion.verification.summaryHeading': '概要',
+  'prDiscussion.verification.findingsHeading': '指摘事項',
+  'prDiscussion.verification.truncated':
+    'レポートの抜粋は表示用に切り詰められました。完全なレポートは GitHub で開いてください。',
+  'prDiscussion.threads.empty':
+    '最新のウィンドウに未解決のレビュースレッドはありません。',
+  'prDiscussion.threads.emptyWindowTruncated':
+    '最新 50 件のスレッドに未解決のレビュースレッドはありません。GitHub にさらに古いスレッドがあります。',
+  'prDiscussion.threads.capped': (v) =>
+    `未解決スレッド ${v?.total ?? 0} 件中 ${v?.shown ?? 0} 件を表示しています。すべて表示するには GitHub で開いてください。`,
+  'prDiscussion.threads.windowTruncated': (v) =>
+    `最新 50 件のスレッドから未解決 ${v?.shown ?? 0} 件をすべて表示しています。GitHub にさらに古いスレッドがあります。`,
+  'prDiscussion.threads.truncated': (v) =>
+    `未解決スレッド ${v?.total ?? 0}+ 件中 ${v?.shown ?? 0} 件を表示しています。すべて表示するには GitHub で開いてください。`,
+  'prDiscussion.threads.severity.critical': '重大',
+  'prDiscussion.threads.severity.suggestion': '提案',
+  'prDiscussion.threads.outdated': '古い位置',
+  'prDiscussion.threads.commentCount': (v) => `${v?.count ?? 1} 件のコメント`,
+  'prDiscussion.threads.latestReply': '最新の返信',
+  'prDiscussion.threads.commentTruncated':
+    'コメントは切り詰められました。全文は GitHub で開いて確認してください。',
+  'prDiscussion.comments.empty':
+    '最近のコメントや投稿済みレビューはありません。',
+  'prDiscussion.comments.truncated':
+    '最新のコメントのみ表示しています。完全な履歴は GitHub で開いてください。',
+  'prDiscussion.comments.kind.verify': '検証',
+  'prDiscussion.comments.kind.review': 'レビュー',
+  'prDiscussion.comments.kind.comment': 'コメント',
+  'prDiscussion.comments.reviewState.APPROVED': '承認済み',
+  'prDiscussion.comments.reviewState.CHANGES_REQUESTED': '変更リクエストあり',
+  'prDiscussion.comments.reviewState.COMMENTED': 'コメント済み',
+  'prDiscussion.comments.reviewState.DISMISSED': '却下',
+  'prDiscussion.comments.reviewState.PENDING': '保留中',
+  'prDiscussion.comments.commentTruncated':
+    'コメントは切り詰められました。全文は GitHub で開いて確認してください。',
+  'prDiscussion.prefill.button': 'セッションに挿入',
+  'prDiscussion.prefill.buttonItem': (v) =>
+    `セッションに挿入 — ${v?.item ?? ''}`,
+  'prDiscussion.prefill.verificationIntro': (v) =>
+    `PR #${v?.number ?? ''} (${v?.url ?? ''}) のサンドボックス検証の指摘を調査して修正してください:`,
+  'prDiscussion.prefill.threadIntro': (v) =>
+    `PR #${v?.number ?? ''} (${v?.location ?? ''}) の未解決のレビューコメントに対応してください:`,
+  'prDiscussion.prefill.severity': (v) => `重要度: ${v?.value ?? ''}`,
+  'prDiscussion.prefill.link': (v) => `リンク: ${v?.url ?? ''}`,
+  'prDiscussion.prefill.latestReply': (v) => `最新の返信 (${v?.author ?? ''}):`,
+  'prDiscussion.prefill.outdatedNote':
+    '注: このレビュースレッドは GitHub で古い位置としてマークされています。',
+  'prDiscussion.prefill.truncatedNote':
+    '注: この抜粋は切り詰められています。完全なコンテキストは GitHub で確認してください。',
+  'prDiscussion.prefill.omittedMiddleNote': (v) =>
+    `注: このスレッドには ${v?.count ?? 0} 件のコメントがありますが、最初と最新のみを含めています。`,
+  'prDiscussion.prefill.omittedLaterNote': (v) =>
+    `注: このスレッドには ${v?.count ?? 0} 件の後続コメントがありますが、最初のみを含めています。`,
+  'prDiscussion.prefill.staleHeadNote': (v) =>
+    `注: レポートは ${v?.reportSha ?? ''} 用に生成されましたが、現在の HEAD は ${v?.headSha ?? ''} です。`,
+  'prDiscussion.prefill.defaultAuthor': 'レビュアー',
+};
+
 export const PR_DISCUSSION_MESSAGES_ZH: Record<string, MessageValue> = {
   'prDiscussion.inspect': '查看讨论',
   'prDiscussion.inspectAriaLabel': (v) => `查看讨论（PR #${v?.number ?? ''}）`,

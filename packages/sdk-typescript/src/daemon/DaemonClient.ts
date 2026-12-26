@@ -65,7 +65,7 @@ import {
   type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
-  fetchWorkspaceGitHubPullRequestDiscussion,
+  fetchWorkspaceGitHubPullRequestDiscussionSummary,
   type DaemonGitHubPullRequestDiscussionOptions,
   type DaemonGitHubPullRequestDiscussionResult,
 } from './github-pr-discussion-summary.js';
@@ -10320,11 +10320,11 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  getGitHubPullRequestDiscussion(
+  getGitHubPullRequestDiscussionSummary(
     number: number,
     options?: DaemonGitHubPullRequestDiscussionOptions,
   ): Promise<DaemonGitHubPullRequestDiscussionResult> {
-    return fetchWorkspaceGitHubPullRequestDiscussion(
+    return fetchWorkspaceGitHubPullRequestDiscussionSummary(
       this.client,
       this.workspaceSelector,
       number,

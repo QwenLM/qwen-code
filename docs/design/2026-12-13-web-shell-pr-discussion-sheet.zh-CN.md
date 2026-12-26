@@ -73,13 +73,13 @@
 
 ### 4.3 能力位与 OpenAPI 契约
 
-- 能力位：`workspace_github_pr_discussion_summary`（`since: 'v1'`），注册于 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts`（`standing: 'absent'`）、`server.test.ts` 与 `DAEMON_CHAT_CAPABILITY_MAP`。
+- 能力位：`workspace_github_pr_discussion_summary`（`since: 'v1'`），注册于 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts`（`standing: 'absent'`）、`packages/serve/src/__tests__/server-test-fixture.ts` 与 `DAEMON_CHAT_CAPABILITY_MAP`。
 - 同步更新 `docs/developers/daemon-rest-api.openapi.json`（只增新路径与讨论 schema，不触碰 `SessionPrActivity`）、`docs/developers/rest-api-integration.md`、`docs/developers/daemon-rest-api-reference.md` 与 `docs/developers/qwen-serve-protocol.md`，由 `rest-integration-docs-contract.test.ts` 和 `rest-integration-docs-contract.discussion.test.ts` 钉死契约。
 
 ## 5. TypeScript SDK（`packages/sdk-typescript`）
 
 - 全部线协议类型、查询拼装与严格运行时响应校验守卫均放入新模块 `packages/sdk-typescript/src/daemon/github-pr-discussion-summary.ts`，确保 `DaemonClient.ts` 远低于 TS 行数棘轮上限，并在 `packages/sdk-typescript/src/daemon/types-sync.ts` 中通过编译期断言将 SDK 联合类型与接口逐一钉死到 Core 生产者类型。
-- `DaemonClient.ts` 仅新增约 10 行的薄委托方法 `WorkspaceDaemonClient.getGitHubPullRequestDiscussion(number, options?)`。
+- `DaemonClient.ts` 仅新增约 10 行的薄委托方法 `WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary(number, options?)`。
 
 ## 6. Web Shell UI 与三入口接入
 
@@ -93,7 +93,7 @@
 - **三处入口统一接入**：
   - `SessionDetailsContent` 直接读取 `PrDiscussionContext`：仅在 daemon 具备 `workspace_github_pr_discussion_summary`、工作区可信可操作（非 untrusted、非 standalone）且 PR 为可解析 GitHub PR URL 时展示入口按钮。
   - `PrDiscussionProvider` 在 `App.tsx` 单点挂载，将 `App.tsx` 行数增量压到最低，同时无缝覆盖侧栏（桌面 `SessionDetailsTooltip` + 移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）与会话总览（`SessionOverviewPanel`）。会话头与总览间接到达查看动作：二者都渲染 `SessionDetailsTooltip`，其共享 `SessionDetailsContent` 持有 PR 行与查看按钮。
-- **国际化**：使用独立 `prDiscussion.*` 键前缀覆盖 EN / ZH-CN / RU（置于 `pr-discussion-messages.ts` 并配置 Vite transcript stub）、ZH-TW 与 AR，确保 `web-templates` 文档运行时体积零增长。
+- **国际化**：使用独立 `prDiscussion.*` 键前缀覆盖 EN / JA / ZH-CN / RU（置于 `pr-discussion-messages.ts` 并配置 Vite transcript stub）、ZH-TW 与 AR，确保 `web-templates` 文档运行时体积零增长。
 
 ## 7. 验收标准
 

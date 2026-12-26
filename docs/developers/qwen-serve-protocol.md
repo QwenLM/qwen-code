@@ -2937,7 +2937,7 @@ runtime, `404 github_pr_not_found` when the pull request itself does not exist (
 (`github_cli_unavailable` or sanitized `github_pr_discussion_failed`) on host
 CLI or GraphQL failures. Responses carry `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`. The TypeScript SDK method is
-`WorkspaceDaemonClient.getGitHubPullRequestDiscussion`.
+`WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary`.
 
 ### Workspace file routes
 

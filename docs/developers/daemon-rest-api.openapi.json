@@ -3064,7 +3064,7 @@
     },
     "/workspaces/{workspace}/github/prs/{number}/discussion-summary": {
       "get": {
-        "operationId": "getGitHubPullRequestDiscussion",
+        "operationId": "getGitHubPullRequestDiscussionSummary",
         "tags": ["Workspace reads"],
         "summary": "Fetch on-demand pull request discussion summary",
         "description": "Returns a bounded, structured summary of the latest sandboxed verification report, unresolved non-PENDING inline review threads, and recent top-level comments/reviews for one pull request via the selected trusted workspace's host gh CLI.",
@@ -3079,7 +3079,7 @@
         "x-qwen-capability": "workspace_github_pr_discussion_summary",
         "x-qwen-scope": "selected-runtime",
         "x-qwen-stability": "stable",
-        "x-qwen-sdk-method": "WorkspaceDaemonClient.getGitHubPullRequestDiscussion",
+        "x-qwen-sdk-method": "WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary",
         "parameters": [
           {
             "name": "workspace",

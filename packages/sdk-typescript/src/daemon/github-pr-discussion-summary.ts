@@ -382,7 +382,7 @@ export function buildGitHubPullRequestDiscussionSuffix(
   return `/github/prs/${prNumber}/discussion-summary${query ? `?${query}` : ''}`;
 }
 
-export async function fetchWorkspaceGitHubPullRequestDiscussion(
+export async function fetchWorkspaceGitHubPullRequestDiscussionSummary(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
   workspaceSelector: string,
   prNumber: number,
