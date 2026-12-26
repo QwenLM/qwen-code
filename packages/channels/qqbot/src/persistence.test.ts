@@ -94,6 +94,7 @@ vi.mock('@qwen-code/channel-base', () => ({
     }
   },
   getGlobalQwenDir: () => '/tmp/test-qwen',
+  getWorkspaceScopeDirName: realChannelBase.getWorkspaceScopeDirName,
   sanitizeSenderName: realChannelBase.sanitizeSenderName,
   sanitizePromptText: realChannelBase.sanitizePromptText,
   sanitizeLogText: realChannelBase.sanitizeLogText,
@@ -673,6 +674,9 @@ describe('channel-base test double', () => {
       typeof import('@qwen-code/channel-base')
     >('@qwen-code/channel-base');
     const mocked = await import('@qwen-code/channel-base');
+    expect(mocked.getWorkspaceScopeDirName).toBe(
+      actual.getWorkspaceScopeDirName,
+    );
     expect(mocked.sanitizeSenderName).toBe(actual.sanitizeSenderName);
     expect(mocked.sanitizePromptText).toBe(actual.sanitizePromptText);
     expect(mocked.sanitizeLogText).toBe(actual.sanitizeLogText);
