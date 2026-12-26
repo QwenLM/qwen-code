@@ -6502,7 +6502,7 @@ export function createSessionControlPlane(
         succeeded = true;
       } catch (err) {
         if (err instanceof BridgeTimeoutError) {
-          entry.modelBoundary.settleSwitch(entry, held, false);
+          entry.modelBoundary.settleSwitch(entry, held, false, true);
         } else {
           entry.modelBoundary.settleSwitch(entry, held, true);
           entry.modelBoundary.drain(entry);
@@ -16146,7 +16146,7 @@ export function createSessionControlPlane(
           entry.modelBoundary.settleSwitch(entry, held, true);
           entry.modelBoundary.drain(entry);
         } else {
-          entry.modelBoundary.settleSwitch(entry, held, false);
+          entry.modelBoundary.settleSwitch(entry, held, false, true);
           entry.events.publish({
             type: 'model_switch_failed',
             data: {
@@ -16214,7 +16214,7 @@ export function createSessionControlPlane(
         } catch (err) {
           if (isModelChange) {
             if (err instanceof BridgeTimeoutError) {
-              entry.modelBoundary.settleSwitch(entry, held, false);
+              entry.modelBoundary.settleSwitch(entry, held, false, true);
             } else {
               entry.modelBoundary.settleSwitch(entry, held, true);
               entry.modelBoundary.drain(entry);

@@ -13,7 +13,6 @@ import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import { deferred } from './internal/bridge-test-helpers.js';
 import { SessionAttachmentStore } from './session/sessionAttachments.js';
 import { admitGoalStart, waitForAdmissionFence } from './admission-fence.js';
-import { PromptDeadlineExceededError } from './bridgeErrors.js';
 import {
   ModelTurnBoundary,
   type ModelTurnBoundaryOwner,
@@ -69,11 +68,8 @@ function boundaryMeta(extra: Record<string, unknown> = {}) {
 }
 
 function gate() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = () => resolve();
-  });
-  return { promise, release };
+  const { promise, resolve } = deferred<void>();
+  return { promise, release: () => resolve(undefined) };
 }
 
 describe('bridge session/set_model turn-boundary races', () => {
@@ -825,8 +821,8 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it.each(['valid', 'stale'] as const)(
-    'holds a restored pending intent for a newer guarded switch with a %s token',
+  it.each(['valid', 'stale', 'fails', 'times out'] as const)(
+    'settles a restored pending intent when a newer guarded switch is %s',
     async (secondGuard) => {
       const turn = deferred<void>();
       const effortGate = deferred<void>();
@@ -848,6 +844,8 @@ describe('bridge session/set_model turn-boundary races', () => {
       Object.assign(handle.agent, {
         unstable_setSessionModel: async (req: RecordedSetModelCall) => {
           setModelCalls.push(req.modelId);
+          if (secondGuard === 'fails') throw new Error('agent down');
+          if (secondGuard === 'times out') await new Promise(() => {});
           currentModel = req.modelId;
           return {};
         },
@@ -859,7 +857,10 @@ describe('bridge session/set_model turn-boundary races', () => {
           return {} as never;
         },
       );
-      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        ...(secondGuard === 'times out' ? { initializeTimeoutMs: 60 } : {}),
+      });
       try {
         const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
         const prompt = bridge.sendPrompt(session.sessionId, {
@@ -899,7 +900,7 @@ describe('bridge session/set_model turn-boundary races', () => {
           });
         const stale = guarded('stale-token');
         const second = guarded(
-          secondGuard === 'valid' ? guard?.token : 'stale-token',
+          secondGuard === 'stale' ? 'stale-token' : guard?.token,
         );
         void stale.catch(() => {});
         void second.catch(() => {});
@@ -910,12 +911,15 @@ describe('bridge session/set_model turn-boundary races', () => {
         await expect(stale).rejects.toMatchObject({ name: 'SessionBusyError' });
         if (secondGuard === 'valid') {
           await expect(second).resolves.toBeDefined();
-        } else {
+        } else if (secondGuard === 'stale') {
           await expect(second).rejects.toMatchObject({
             name: 'SessionBusyError',
           });
+        } else {
+          await expect(second).rejects.toThrow();
         }
-        const expected = secondGuard === 'valid' ? ['gamma'] : ['model-b'];
+        const failed = secondGuard === 'fails' || secondGuard === 'times out';
+        const expected = secondGuard === 'stale' ? ['model-b'] : ['gamma'];
         await vi.waitFor(() => expect(setModelCalls).toEqual(expected));
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(setModelCalls).toEqual(expected);
@@ -924,7 +928,7 @@ describe('bridge session/set_model turn-boundary races', () => {
         expect(
           (after.state['models'] as { currentModelId?: string } | undefined)
             ?.currentModelId,
-        ).toBe(expected[0]);
+        ).toBe(failed ? 'model-a' : expected[0]);
       } finally {
         turn.resolve(undefined);
         effortGate.resolve(undefined);
@@ -1170,13 +1174,9 @@ describe('bridge session/set_model turn-boundary races', () => {
           callerAbort.abort();
         }
         resolveGate.resolve([{ type: 'text', text: 'preempt' }]);
-        if (abort === 'deadline') {
-          await expect(prompt).rejects.toBeInstanceOf(
-            PromptDeadlineExceededError,
-          );
-        } else {
-          await expect(prompt).rejects.toMatchObject({ name: 'AbortError' });
-        }
+        const errorName =
+          abort === 'deadline' ? 'PromptDeadlineExceededError' : 'AbortError';
+        await expect(prompt).rejects.toMatchObject({ name: errorName });
         expect(handle.agent.promptCalls).toHaveLength(0);
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(setModelCalls).toEqual([]);
