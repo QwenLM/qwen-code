@@ -46,7 +46,7 @@
 - 仅在 `process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1'` 时，于 `configurePreviewServer` 中注册按需惰性 `/e2e/*` 夹具回退中间件（`createE2eHarnessPreviewMiddleware`）：
   - 生产 `dist/` 仅打包 `client/index.html` 与 `client/sw.js`，有意排除 29 个 `client/e2e/**/*.html` 测试夹具（供 `managed-tool-content.shadow.spec.ts`、`web-shell.smoke.spec.ts` 中的两条用例及若干组件夹具 spec 使用）。
   - 主应用导航（`/`、`/session/:id`、`/settings`）与构建产物（`/assets/*`、`/sw.js`、`/manifest.webmanifest`）始终由 `vite preview` 的静态 `dist/` 服务（`sirv`）直接响应，不触发任何开发态模块编译。
-  - 仅当请求命中 `/e2e/*` 时，中间件才惰性创建并复用单个进程内 Vite 中间件模式开发服务器（`middlewareMode: true`、`hmr: false`、`watch: null`、`appType: 'mpa'`），按需转译 `/e2e/*`、Vite 虚拟/依赖路径（`/@vite/*`、`/@react-refresh`、`/@fs/*`、`/@id/*`、`/node_modules/*`）以及 `client/` 下的真实源文件（通过路径穿越校验和 `statSync(...).isFile()` 守卫，确保 `client/live/` 等目录不会遮蔽守护进程代理路由）。
+  - 仅当请求命中 `/e2e/*` 时，中间件才惰性创建并复用单个进程内 Vite 中间件模式开发服务器（`middlewareMode: true`、`hmr: { server: previewServer.httpServer }`、`watch: null`、`appType: 'mpa'`），按需转译 `/e2e/*`、Vite 虚拟/依赖路径（`/@vite/*`、`/@react-refresh`、`/@fs/*`、`/@id/*`、`/node_modules/*`）以及 `client/` 下的真实源文件（通过路径穿越校验和 `statSync(...).isFile()` 守卫，确保 `client/live/` 等目录不会遮蔽守护进程代理路由）。
   - 惰性开发服务器挂载于 `previewServer.httpServer.once('close', ...)` 以便预览服务关闭时自动释放。
   - 未设置 `WEB_SHELL_E2E_USE_PREVIEW` 时完全不注册该中间件，保持常规 `vite preview` 与 `vite-config.test.ts` 行为不变。
 
