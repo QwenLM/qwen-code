@@ -10,7 +10,7 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import request from 'supertest';
+import { createLoopbackRequest } from '../__tests__/loopback-request.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -52,6 +52,8 @@ vi.mock('../support/utils/stdioHelpers.js', async (importOriginal) => ({
   >()),
   writeStderrLine: (line: string) => stderrLines.push(line),
 }));
+
+const request = createLoopbackRequest();
 
 function safeBody(req: Request): Record<string, unknown> {
   return req.body && typeof req.body === 'object'

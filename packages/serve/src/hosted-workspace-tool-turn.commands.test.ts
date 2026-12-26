@@ -699,6 +699,54 @@ it('propagates an unsettled command append instead of answering the tool call', 
   }
 });
 
+it.each(['bob', '*'] as const)(
+  'propagates an unsettled member send_message (%s) append instead of answering the tool call',
+  async (to) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'sync with teammates',
+    );
+    const turn = createTurn();
+    const recordsBefore = (await session.sink.project()).length;
+    const unsettled = new ManagedSessionAppendUnsettledError(
+      new Error('ack lost'),
+    );
+    const realRun = commands.runCommand.bind(commands);
+    const run = vi
+      .spyOn(commands, 'runCommand')
+      .mockImplementationOnce(async (params) => {
+        await realRun(params);
+        throw unsettled;
+      });
+    try {
+      const running = execute(turn, [
+        call(
+          { to, message: 'sync at noon' },
+          'call-unsettled-msg',
+          'send_message',
+        ),
+      ]);
+      const failure = await running.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+      expect((failure as Error).cause).toBe(unsettled);
+      const record = commands.command(commandIdOf('call-unsettled-msg'));
+      expect(record?.kind).toBe('member_message');
+      expect(
+        (await session.sink.project())
+          .slice(recordsBefore)
+          .map((entry) => entry.type),
+      ).toEqual(['assistant']);
+      const checkpoint = await runnableCheckpoint();
+      expect(checkpoint.continuation.phase).toBe('await_command');
+    } finally {
+      run.mockRestore();
+    }
+  },
+);
+
 it('answers a never-handed command as not sent when the wait bound ends', async () => {
   await seedFirstInput(
     teamMemberPreamble({ name: 'alice', teamName: 'review' }) +

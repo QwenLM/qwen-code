@@ -328,6 +328,7 @@ export const CHILD_NOTIFICATIONS = {
   mcpChanged: 'qwen/notify/session/mcp-changed',
   modeUpdate: 'qwen/notify/session/mode-update',
   modelUpdate: 'qwen/notify/session/model-update',
+  permissionCancelled: 'qwen/notify/session/permission-cancelled',
   prBinding: 'qwen/notify/session/pr-binding',
   promptSuggestion: 'qwen/notify/session/prompt-suggestion',
   recency: 'qwen/notify/session/recency',

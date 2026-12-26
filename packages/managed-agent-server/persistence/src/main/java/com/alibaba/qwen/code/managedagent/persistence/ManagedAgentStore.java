@@ -801,8 +801,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     // Programmatically transactional so turn-text rebuild OSS GET/PUT runs outside row locks.
     public void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId,
-            String eventEpoch) {
-        turnExecution.retractContinuationOutput(tenantId, sessionId, turnId, owner, harnessBootId, eventEpoch);
+            String eventEpoch, long fromSourceId) {
+        turnExecution.retractContinuationOutput(tenantId, sessionId, turnId, owner, harnessBootId, eventEpoch, fromSourceId);
     }
 
     public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId) {

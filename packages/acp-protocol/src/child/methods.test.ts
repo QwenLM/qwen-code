@@ -168,6 +168,7 @@ const CHILD_TO_DAEMON_NOTIFICATIONS = [
   'qwen/notify/session/mod-log',
   'qwen/notify/session/mode-update',
   'qwen/notify/session/model-update',
+  'qwen/notify/session/permission-cancelled',
   'qwen/notify/session/pr-binding',
   'qwen/notify/session/prompt-suggestion',
   'qwen/notify/session/recency',

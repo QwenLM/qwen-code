@@ -1539,6 +1539,34 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    public void localGithubAuthFallbackRequiresLocalProcessWithoutSsh() {
+        ManagedAgentProperties valid = new ManagedAgentProperties();
+        valid.getRuntimeBroker().setEnabled(true);
+        valid.getRuntimeBroker().setProvisioner("local-process");
+        valid.getRuntimeBroker().setCredentialKeyId("k1");
+        valid.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        valid.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        valid.validateWorkspaceFiles();
+
+        ManagedAgentProperties nonLocal = new ManagedAgentProperties();
+        nonLocal.getRuntimeBroker().setEnabled(true);
+        nonLocal.getRuntimeBroker().setProvisioner("static");
+        nonLocal.getRuntimeBroker().setCredentialKeyId("k1");
+        nonLocal.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        nonLocal.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        assertThatThrownBy(nonLocal::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+
+        ManagedAgentProperties brokerOff = new ManagedAgentProperties();
+        brokerOff.getRuntimeBroker().setEnabled(false);
+        brokerOff.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        assertThatThrownBy(brokerOff::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+    }
+
+    @Test
     void validatesLocalWarmPoolSizeDefaultAndRange() {
         ManagedAgentProperties defaults = new ManagedAgentProperties();
         assertThat(defaults.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
