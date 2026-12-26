@@ -115,6 +115,7 @@ import {
   managedSearchTargetKey,
   planManagedSessionListFetch,
   replaceManagedSessionCatalog,
+  withManagedListAttention,
   resolveManagedSearchTarget,
   syncManagedSessionSummary,
   useManagedSidebarBridge,
@@ -264,15 +265,12 @@ function mergeManagedSessionCatalog(
   current: ManagedAgentSessionSummary[],
   page: ManagedAgentSessionSummary[],
 ): ManagedAgentSessionSummary[] {
-  const known = new Map(current.map((session) => [session.sessionId, session]));
-  const merged = new Map<string, ManagedAgentSessionSummary>();
-  for (const session of page) {
-    const previous = known.get(session.sessionId);
-    merged.set(
+  const merged = new Map(
+    replaceManagedSessionCatalog(current, page).map((session) => [
       session.sessionId,
-      previous && previous.updatedAt >= session.updatedAt ? previous : session,
-    );
-  }
+      session,
+    ]),
+  );
   for (const session of current) {
     if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
   }
@@ -1222,14 +1220,9 @@ function ManagedSessionsContent({
   const selection = useRef(sessionId);
   selection.current = sessionId;
   const navigationSummaries = useMemo(
-    () => [
-      ...new Map(
-        [...sessions, ...(detail.summary ? [detail.summary] : [])].map(
-          (session) => [session.sessionId, session],
-        ),
-      ).values(),
-    ],
-    [sessions, detail.summary],
+    () =>
+      summary ? syncManagedSessionSummary(sessions, summary, true) : sessions,
+    [sessions, summary],
   );
   const lifecycleSummaries = useMemo(
     () => [
@@ -2175,12 +2168,13 @@ function ManagedSessionsContent({
           const applyUpdates = (rows: ManagedAgentSessionSummary[]) => {
             let changed = false;
             const next = rows.map((row) => {
-              const update = updates.get(row.sessionId);
+              const detail = updates.get(row.sessionId);
+              if (!detail) return row;
+              const update = withManagedListAttention(detail, row);
               if (
-                update &&
-                (update.updatedAt > row.updatedAt ||
-                  (update.updatedAt === row.updatedAt &&
-                    !valuesEqual(row, update)))
+                update.updatedAt > row.updatedAt ||
+                (update.updatedAt === row.updatedAt &&
+                  !valuesEqual(row, update))
               ) {
                 changed = true;
                 return update;
@@ -3240,7 +3234,9 @@ function ManagedSessionsContent({
           )
           .map((session) => {
             const current =
-              summary?.sessionId === session.sessionId ? summary : session;
+              summary?.sessionId === session.sessionId
+                ? withManagedListAttention(summary, session)
+                : session;
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
