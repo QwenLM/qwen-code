@@ -986,6 +986,7 @@ function computePrSuggestions({
             reasonSummary={reasonSummary}
             stale={stale}
             disabled={actionBusy}
+            actionsDisabled={pendingDispatchQueued}
             text={text}
             promptText={promptText}
             language={language}
@@ -1280,13 +1281,12 @@ export function usePrSuggestions(
     const pending = pendingDispatchRef.current;
     if (!pending) return;
     if (
-      !options ||
       activeSessionId !== pending.sessionId ||
       activeWorkspaceCwd !== pending.workspaceCwd
     ) {
       clearPendingDispatch();
     }
-  }, [activeSessionId, activeWorkspaceCwd, options, clearPendingDispatch]);
+  }, [activeSessionId, activeWorkspaceCwd, clearPendingDispatch]);
 
   useEffect(() => {
     const pending = pendingDispatchRef.current;
@@ -1529,6 +1529,7 @@ export function usePrSuggestions(
   const preflightTarget = computation?.preflightTarget;
   const preflightScopeKey = preflightTarget?.scopeKey;
   const preflightFetcher = options?.preflightConflict;
+  const hasPreflightFetcher = Boolean(preflightFetcher);
   const preflightTargetRef = useRef<PreflightTarget | undefined>(undefined);
   preflightTargetRef.current = preflightTarget;
   const preflightFetcherRef = useRef<PrConflictPreflightFetcher | undefined>(
@@ -1602,7 +1603,7 @@ export function usePrSuggestions(
         attemptedKeys.delete(preflightScopeKey);
       }
     };
-  }, [preflightScopeKey, preflightFetcher, preflightRetryVersion]);
+  }, [preflightScopeKey, hasPreflightFetcher, preflightRetryVersion]);
 
   const activeBarScope = computation?.barResult
     ? `${computation.barResult.owner}\u0000${computation.barResult.key}`

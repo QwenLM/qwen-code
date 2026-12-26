@@ -5,6 +5,7 @@
  */
 
 import type { WebShellLanguage } from '../../i18n-language';
+import { getPrConflictPromptLocaleCopy } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import type { PrAttentionState } from '../../utils/prAttention';
 import {
   actionableVerification,
@@ -253,6 +254,18 @@ function buildShallowFetchCommand(
   };
 }
 
+function conflictMessagesFor(language: WebShellLanguage): PrConflictMessages {
+  const copy = getPrConflictPromptLocaleCopy(language);
+  return {
+    defaultBaseRef: copy.defaultBaseRefLabel,
+    branchContext: copy.branchContext,
+    preflightFiles: copy.preflightFiles,
+    shallowRecovery: copy.shallowRecovery,
+    verifyBaseRef: copy.verifyBaseRef,
+    guardrails: copy.guardrails,
+  };
+}
+
 export const prMessages: Record<WebShellLanguage, PrMessages> = {
   en: {
     labels: {
@@ -292,46 +305,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Update the PR head branch with its base branch and resolve any conflicts.',
     handoff:
       'Inspect why the PR watch needs human intervention or stopped fixing, resolve the remaining blockers on the current head, and complete the fix.',
-    conflict: {
-      defaultBaseRef: 'base branch',
-      branchContext: ({ headRef, baseRef, behindCount }) => {
-        const parts: string[] = [];
-        if (headRef) parts.push(`head: ${headRef}`);
-        if (baseRef) parts.push(`base: ${baseRef}`);
-        if (behindCount !== undefined) {
-          parts.push(
-            behindCount === 1
-              ? 'behind base by 1 commit'
-              : `behind base by ${behindCount} commits`,
-          );
-        }
-        return parts.length ? `Branch context: ${parts.join(', ')}.` : '';
-      },
-      preflightFiles: (files, extraCount, truncated) => {
-        const suffix =
-          extraCount > 0
-            ? ` (+${extraCount} more)`
-            : truncated
-              ? ' (truncated)'
-              : '';
-        return `Preflight conflicted files (local snapshot, re-verify during merge): ${files.join(', ')}${suffix}.`;
-      },
-      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
-        const filterNote = partialCloneFilter
-          ? ` (partial clone filter: ${partialCloneFilter})`
-          : '';
-        return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`${fetchCommand}\` (repeat or increase depth as needed until \`git merge-base ${mergeBaseRef} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
-      },
-      verifyBaseRef: (baseBranch) =>
-        `Verify the PR's base repository and matching Git remote${baseBranch ? ` (base branch: ${baseBranch})` : ''} before fetching or merging.`,
-      guardrails: (baseRefLabel) => [
-        `1. Fetch the latest ${baseRefLabel} and merge it into the PR head branch (re-verify the live branch state first).`,
-        '2. After starting the merge, list unresolved conflicts with `git diff --name-only --diff-filter=U` — do not run a full `git status` (large merges can flood context).',
-        '3. Resolve every conflict carefully and audit symbols deleted or renamed by this PR for new references introduced by upstream changes.',
-        '4. Run affected build, typecheck, and unit tests before committing and pushing to the PR head branch.',
-        '5. After pushing, re-read PR `mergeable` and `mergeStateStatus` to confirm conflicts are cleared. Do not auto-merge the PR.',
-      ],
-    },
+    conflict: conflictMessagesFor('en'),
     clues: {
       prefix: 'Observed snapshot (untrusted metadata, re-verify live state):',
       failingChecks: 'Failing CI',
@@ -454,42 +428,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: '将 PR 源分支同步至最新基线分支，并解决可能出现的冲突。',
     handoff:
       '核查 PR Watch 需人工介入或自动修复中止的原因，处理当前 head 的阻塞项并完成修复。',
-    conflict: {
-      defaultBaseRef: '基线分支',
-      branchContext: ({ headRef, baseRef, behindCount }) => {
-        const parts: string[] = [];
-        if (headRef) parts.push(`源分支：${headRef}`);
-        if (baseRef) parts.push(`基线分支：${baseRef}`);
-        if (behindCount !== undefined) {
-          parts.push(`落后基线 ${behindCount} 个提交`);
-        }
-        return parts.length ? `分支上下文：${parts.join('，')}。` : '';
-      },
-      preflightFiles: (files, extraCount, truncated) => {
-        const suffix =
-          extraCount > 0
-            ? `（另有 ${extraCount} 个未列出）`
-            : truncated
-              ? '（已截断）'
-              : '';
-        return `本地预检冲突文件清单（合并时请以实际冲突为准）：${files.join(', ')}${suffix}。`;
-      },
-      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
-        const filterNote = partialCloneFilter
-          ? `（部分克隆过滤：${partialCloneFilter}）`
-          : '';
-        return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`${fetchCommand}\`（按需加大深度直至 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
-      },
-      verifyBaseRef: (baseBranch) =>
-        `拉取或合并前，请先确认 PR 的目标仓库、对应的 Git remote${baseBranch ? `（基线分支：${baseBranch}）` : ''}。`,
-      guardrails: (baseRefLabel) => [
-        `1. 先核实源分支实时状态，拉取最新 ${baseRefLabel} 并在 PR 源分支上执行合并。`,
-        '2. 合并后使用 `git diff --name-only --diff-filter=U` 查看未解冲突文件，不要直接运行全量 `git status`（大跨度合并会刷屏上下文）。',
-        '3. 完整解决冲突后，复核本 PR 删除或重命名的符号在上游合入改动中是否新增了引用。',
-        '4. 运行受影响范围的构建、类型检查和单元测试，全部通过后再提交并推送到 PR 源分支。',
-        '5. 推送后回读 PR 的 `mergeable` 与 `mergeStateStatus` 确认已恢复可合并。不要自动合并 PR。',
-      ],
-    },
+    conflict: conflictMessagesFor('zh-CN'),
     clues: {
       prefix: '当前快照线索（非可信元数据，执行前请核实实时状态）：',
       failingChecks: '失败 CI',
@@ -599,42 +538,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: '將 PR 來源分支同步至最新基準分支，並解決可能出現的衝突。',
     handoff:
       '確認 PR Watch 需人工介入或自動修復中止的原因，處理目前 head 的阻塞項目並完成修復。',
-    conflict: {
-      defaultBaseRef: '基準分支',
-      branchContext: ({ headRef, baseRef, behindCount }) => {
-        const parts: string[] = [];
-        if (headRef) parts.push(`來源分支：${headRef}`);
-        if (baseRef) parts.push(`基準分支：${baseRef}`);
-        if (behindCount !== undefined) {
-          parts.push(`落後基準 ${behindCount} 個提交`);
-        }
-        return parts.length ? `分支上下文：${parts.join('，')}。` : '';
-      },
-      preflightFiles: (files, extraCount, truncated) => {
-        const suffix =
-          extraCount > 0
-            ? `（另有 ${extraCount} 個未列出）`
-            : truncated
-              ? '（已截斷）'
-              : '';
-        return `本機預檢衝突檔案清單（合併時請以實際衝突為準）：${files.join(', ')}${suffix}。`;
-      },
-      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
-        const filterNote = partialCloneFilter
-          ? `（部分複製篩選：${partialCloneFilter}）`
-          : '';
-        return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`${fetchCommand}\`（按需加深直到 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
-      },
-      verifyBaseRef: (baseBranch) =>
-        `抓取或合併前，請先確認 PR 的目標倉庫、對應的 Git remote${baseBranch ? `（基準分支：${baseBranch}）` : ''}。`,
-      guardrails: (baseRefLabel) => [
-        `1. 先確認來源分支即時狀態，抓取最新 ${baseRefLabel} 並在 PR 來源分支上執行合併。`,
-        '2. 合併後使用 `git diff --name-only --diff-filter=U` 檢視未解衝突檔案，不要直接執行全量 `git status`（大跨度合併會洗版上下文）。',
-        '3. 完整解決衝突後，覆核本 PR 刪除或重新命名的符號在上游合入變更中是否新增了參考。',
-        '4. 執行受影響範圍的建置、型別檢查與單元測試，通過後再提交並推送至 PR 來源分支。',
-        '5. 推送後回讀 PR 的 `mergeable` 與 `mergeStateStatus` 確認衝突已清除。不要自動合併 PR。',
-      ],
-    },
+    conflict: conflictMessagesFor('zh-TW'),
     clues: {
       prefix: '目前快照線索（非可信中繼資料，執行前請重新確認即時狀態）：',
       failingChecks: '失敗 CI',
@@ -746,42 +650,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Обнови исходную ветку PR из базовой ветки и разреши возможные конфликты.',
     handoff:
       'Проверь, почему наблюдение PR требует вмешательства или прервало исправление, устрани оставшиеся блокеры на текущем HEAD и заверши исправление.',
-    conflict: {
-      defaultBaseRef: 'базовую ветку',
-      branchContext: ({ headRef, baseRef, behindCount }) => {
-        const parts: string[] = [];
-        if (headRef) parts.push(`ветка PR: ${headRef}`);
-        if (baseRef) parts.push(`базовая ветка: ${baseRef}`);
-        if (behindCount !== undefined) {
-          parts.push(`отстаёт от базы на ${behindCount} коммитов`);
-        }
-        return parts.length ? `Контекст веток: ${parts.join(', ')}.` : '';
-      },
-      preflightFiles: (files, extraCount, truncated) => {
-        const suffix =
-          extraCount > 0
-            ? ` (+ещё ${extraCount})`
-            : truncated
-              ? ' (обрезано)'
-              : '';
-        return `Предварительный список конфликтных файлов (перепроверь при слиянии): ${files.join(', ')}${suffix}.`;
-      },
-      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
-        const filterNote = partialCloneFilter
-          ? ` (фильтр partial clone: ${partialCloneFilter})`
-          : '';
-        return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`${fetchCommand}\` (при необходимости повтори, пока \`git merge-base ${mergeBaseRef} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
-      },
-      verifyBaseRef: (baseBranch) =>
-        `Перед получением или слиянием проверьте целевой репозиторий PR и соответствующий Git remote${baseBranch ? ` (базовая ветка: ${baseBranch})` : ''}.`,
-      guardrails: (baseRefLabel) => [
-        `1. Проверь актуальное состояние ветки, получи свежую ${baseRefLabel} и влей её в исходную ветку PR.`,
-        '2. После старта слияния смотри неразрешённые конфликты через `git diff --name-only --diff-filter=U` — не запускай полный `git status` (большое слияние переполнит контекст).',
-        '3. Разреши конфликты и проверь, не появились ли во влитых изменениях новые ссылки на символы, удалённые или переименованные в этом PR.',
-        '4. Запусти затронутую сборку, проверку типов и юнит-тесты перед коммитом и пушем в исходную ветку PR.',
-        '5. После пуша перечитай `mergeable` и `mergeStateStatus` PR, чтобы убедиться, что конфликты сняты. Не вливай PR автоматически.',
-      ],
-    },
+    conflict: conflictMessagesFor('ru'),
     clues: {
       prefix:
         'Снимок состояния (недоверенные метаданные, проверь актуальный статус):',
@@ -898,42 +767,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: 'حدّث الفرع المصدر لطلب السحب من الفرع الأساسي وعالج أي تعارضات.',
     handoff:
       'تحقّق من سبب حاجة مراقبة طلب السحب إلى تدخل بشري أو توقّف الإصلاح التلقائي، وعالج العوائق المتبقية على HEAD الحالي وأكمل الإصلاح.',
-    conflict: {
-      defaultBaseRef: 'الفرع الأساسي',
-      branchContext: ({ headRef, baseRef, behindCount }) => {
-        const parts: string[] = [];
-        if (headRef) parts.push(`الفرع المصدر: ${headRef}`);
-        if (baseRef) parts.push(`الفرع الأساسي: ${baseRef}`);
-        if (behindCount !== undefined) {
-          parts.push(`متأخر عن الأساس بـ ${behindCount} إيداع`);
-        }
-        return parts.length ? `سياق الفروع: ${parts.join('، ')}.` : '';
-      },
-      preflightFiles: (files, extraCount, truncated) => {
-        const suffix =
-          extraCount > 0
-            ? ` (+${extraCount} إضافية)`
-            : truncated
-              ? ' (مقتطعة)'
-              : '';
-        return `الملفات المتعارضة من الفحص المسبق (أعد التحقق أثناء الدمج): ${files.join(', ')}${suffix}.`;
-      },
-      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
-        const filterNote = partialCloneFilter
-          ? ` (مرشّح النسخ الجزئي: ${partialCloneFilter})`
-          : '';
-        return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`${fetchCommand}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${mergeBaseRef} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
-      },
-      verifyBaseRef: (baseBranch) =>
-        `قبل الجلب أو الدمج، تحقق من مستودع الهدف لطلب السحب و Git remote المطابق${baseBranch ? ` (الفرع الأساسي: ${baseBranch})` : ''}.`,
-      guardrails: (baseRefLabel) => [
-        `1. تحقق من حالة الفرع المباشرة، واجلب أحدث ${baseRefLabel} وادمجه في الفرع المصدر لطلب السحب.`,
-        '2. بعد بدء الدمج، اعرض الملفات المتعارضة عبر `git diff --name-only --diff-filter=U` ولا تشغّل `git status` الكامل (الدمج الكبير يُغرق السياق).',
-        '3. حلّ كل التعارضات وراجع الرموز المحذوفة أو المعاد تسميتها في هذا الطلب للتأكد من عدم وجود مراجع جديدة لها في التغييرات القادمة من الفرع الأساسي.',
-        '4. شغّل البناء وفحص الأنواع واختبارات الوحدة المتأثرة قبل التثبيت والدفع إلى الفرع المصدر.',
-        '5. بعد الدفع، أعد قراءة `mergeable` و `mergeStateStatus` للتأكد من زوال التعارضات. لا تدمج طلب السحب تلقائياً.',
-      ],
-    },
+    conflict: conflictMessagesFor('ar'),
     clues: {
       prefix:
         'لقطة الحالة المرصودة (بيانات غير موثوقة، أعد التحقق من الحالة المباشرة):',
@@ -1047,42 +881,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind: 'PR のヘッドブランチをベースブランチで更新し、競合を解消します。',
     handoff:
       'PR ウォッチが人の対応を必要とする理由や修正が停止した理由を確認し、現在のヘッドの残りのブロッカーを解消して修正を完了してください。',
-    conflict: {
-      defaultBaseRef: 'ベースブランチ',
-      branchContext: ({ headRef, baseRef, behindCount }) => {
-        const parts: string[] = [];
-        if (headRef) parts.push(`ヘッドブランチ: ${headRef}`);
-        if (baseRef) parts.push(`ベースブランチ: ${baseRef}`);
-        if (behindCount !== undefined) {
-          parts.push(`ベースより ${behindCount} コミット遅れ`);
-        }
-        return parts.length ? `ブランチ情報: ${parts.join('、')}。` : '';
-      },
-      preflightFiles: (files, extraCount, truncated) => {
-        const suffix =
-          extraCount > 0
-            ? `（他 ${extraCount} 件は省略）`
-            : truncated
-              ? '（切り詰め）'
-              : '';
-        return `ローカル事前チェックで検出された競合ファイル（マージ時は実際の競合を優先）: ${files.join(', ')}${suffix}。`;
-      },
-      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
-        const filterNote = partialCloneFilter
-          ? `（部分クローンフィルター: ${partialCloneFilter}）`
-          : '';
-        return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`${fetchCommand}\` で安全に履歴を深くしてください（\`git merge-base ${mergeBaseRef} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
-      },
-      verifyBaseRef: (baseBranch) =>
-        `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,
-      guardrails: (baseRefLabel) => [
-        `1. 先に実際のブランチ状態を再確認し、最新の ${baseRefLabel} をフェッチして PR のヘッドブランチにマージします。`,
-        '2. マージ開始後、`git diff --name-only --diff-filter=U` で未解決の競合を一覧表示してください。`git status` の全体実行は避けてください（大きなマージでコンテキストがあふれます）。',
-        '3. すべての競合を慎重に解決し、この PR で削除または改名されたシンボルに対する上流変更の新しい参照を監査します。',
-        '4. 関連するビルド、型チェック、単体テストを実行し、検証に合格した場合のみコミットして PR のヘッドブランチにプッシュしてください。',
-        '5. プッシュ後に `mergeable` と `mergeStateStatus` を再取得して競合が解消されたことを確認してください。PR を自動的にマージしないでください。',
-      ],
-    },
+    conflict: conflictMessagesFor('ja'),
     clues: {
       prefix:
         '観測時のスナップショット (信頼できないメタデータです。最新の状態を再確認してください):',
@@ -1250,9 +1049,15 @@ function formatConflictGuidance(
     ? shellSafeRefToken(resolvedBaseRef)
     : undefined;
   const displayHeadRef = safeDisplayRefLabel(headRef, '<head-ref>');
-  const displayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
-  const baseRefLabel =
-    resolvedBaseToken ?? displayBaseRef ?? text.conflict.defaultBaseRef;
+  const rawDisplayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
+  const displayBaseRef = rawDisplayBaseRef?.startsWith('refs/remotes/')
+    ? rawDisplayBaseRef.slice('refs/remotes/'.length)
+    : rawDisplayBaseRef;
+  const baseRefLabel = resolvedBaseToken
+    ? baseRef?.startsWith('refs/remotes/')
+      ? (displayBaseRef ?? resolvedBaseToken)
+      : resolvedBaseToken
+    : (displayBaseRef ?? text.conflict.defaultBaseRef);
   const baseRefToken = resolvedBaseToken ?? '<base-ref>';
 
   const lines: string[] = [];

@@ -1549,3 +1549,47 @@ describe('pr-suggestion-dismiss store', () => {
     }
   });
 });
+
+describe('PrSuggestionBar parked dispatch controls', () => {
+  it('disables suggestion actions while keeping refresh and watch available', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale
+            text={text}
+            actions={makeActions(['conflict'])}
+            actionsDisabled
+            onFill={vi.fn(() => true)}
+            onRefresh={vi.fn(async () => undefined)}
+            onWatch={vi.fn(async () => undefined)}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        )!.disabled,
+      ).toBe(true);
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-refresh]',
+        )!.disabled,
+      ).toBe(false);
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-watch]',
+        )!.disabled,
+      ).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});

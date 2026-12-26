@@ -727,17 +727,25 @@ export function resolveContainedCwdOrFail(
   return null;
 }
 
-async function resolveGitCommonDir(cwd: string): Promise<string | null> {
+async function resolveGitCommonDir(
+  cwd: string,
+  runtimeEnv?: Readonly<NodeJS.ProcessEnv>,
+): Promise<string | null> {
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync(
       'git',
-      ['rev-parse', '--git-common-dir'],
+      [
+        '--no-optional-locks',
+        ...NO_EXEC_CONFIG,
+        'rev-parse',
+        '--git-common-dir',
+      ],
       {
         cwd,
         encoding: 'utf8',
         timeout: 30_000,
-        env: gitEnv(),
+        env: gitEnv(runtimeEnv),
       },
     ));
   } catch (error) {
@@ -864,6 +872,11 @@ export async function verifyOwnedManagedWorktree(
   canonicalWorkspace: string,
   sessionId: string,
   candidateWorktreeReal: string,
+  precomputed?: {
+    readonly repoTop?: string | null;
+    readonly workspaceCommonDir?: string | null;
+    readonly candidateCommonDir?: string | null;
+  },
 ): Promise<boolean> {
   let parsedWorktreeRoot;
   try {
@@ -871,11 +884,14 @@ export async function verifyOwnedManagedWorktree(
   } catch {
     return false;
   }
-  const repoTop = await resolveGitOwnershipPath(
-    runtime,
-    canonicalWorkspace,
-    '--show-toplevel',
-  );
+  const repoTop =
+    precomputed?.repoTop !== undefined
+      ? precomputed.repoTop
+      : await resolveGitOwnershipPath(
+          runtime,
+          canonicalWorkspace,
+          '--show-toplevel',
+        );
   if (repoTop === null) return false;
 
   const allowedManagedRoots: string[] = [];
@@ -919,12 +935,20 @@ export async function verifyOwnedManagedWorktree(
 
   const [workspaceCommonDir, candidateCommonDir, candidateGitDir] =
     await Promise.all([
-      resolveGitOwnershipPath(runtime, canonicalWorkspace, '--git-common-dir'),
-      resolveGitOwnershipPath(
-        runtime,
-        candidateWorktreeReal,
-        '--git-common-dir',
-      ),
+      precomputed?.workspaceCommonDir !== undefined
+        ? precomputed.workspaceCommonDir
+        : resolveGitOwnershipPath(
+            runtime,
+            canonicalWorkspace,
+            '--git-common-dir',
+          ),
+      precomputed?.candidateCommonDir !== undefined
+        ? precomputed.candidateCommonDir
+        : resolveGitOwnershipPath(
+            runtime,
+            candidateWorktreeReal,
+            '--git-common-dir',
+          ),
       resolveGitOwnershipPath(
         runtime,
         candidateWorktreeReal,
@@ -1031,12 +1055,21 @@ export async function resolveSessionManagedGitCwd(
     return null;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: workspace,
-      encoding: 'utf8',
-      timeout: 30_000,
-      env: gitEnv(),
-    }));
+    ({ stdout } = await execFileAsync(
+      'git',
+      [
+        '--no-optional-locks',
+        ...NO_EXEC_CONFIG,
+        'rev-parse',
+        '--show-toplevel',
+      ],
+      {
+        cwd: workspace,
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: gitEnv(runtime.env?.effectiveEnv),
+      },
+    ));
   } catch (error) {
     if (isGitProbeInfrastructureError(error)) throw error;
     const stderr = (error as { stderr?: unknown }).stderr;
@@ -1094,17 +1127,6 @@ export async function resolveSessionManagedGitCwd(
   if (managedRoot === null || !isWithinRoot(requested, managedRoot)) {
     return null;
   }
-  const [workspaceCommonDir, requestedCommonDir] = await Promise.all([
-    resolveGitCommonDir(workspace),
-    resolveGitCommonDir(requested),
-  ]);
-  if (
-    workspaceCommonDir === null ||
-    requestedCommonDir === null ||
-    requestedCommonDir !== workspaceCommonDir
-  ) {
-    return null;
-  }
 
   try {
     let rawSessionId: unknown = req.query['sessionId'];
@@ -1140,6 +1162,21 @@ export async function resolveSessionManagedGitCwd(
         (worktreeRoot !== requested || snapshot.effectiveCwd !== requested)) ||
       path.dirname(worktreeRoot) !== managedRoot ||
       !isWithinRoot(requested, worktreeRoot)
+    ) {
+      return null;
+    }
+    const [workspaceCommonDir, worktreeCommonDir, requestedCommonDir] =
+      await Promise.all([
+        resolveGitCommonDir(workspace, runtime.env?.effectiveEnv),
+        resolveGitCommonDir(worktreeRoot, runtime.env?.effectiveEnv),
+        resolveGitCommonDir(requested, runtime.env?.effectiveEnv),
+      ]);
+    if (
+      workspaceCommonDir === null ||
+      worktreeCommonDir === null ||
+      requestedCommonDir === null ||
+      worktreeCommonDir !== workspaceCommonDir ||
+      requestedCommonDir !== workspaceCommonDir
     ) {
       return null;
     }
@@ -1188,6 +1225,11 @@ export async function resolveSessionManagedGitCwd(
         workspace,
         sessionId,
         worktreeRoot,
+        {
+          repoTop,
+          workspaceCommonDir,
+          candidateCommonDir: worktreeCommonDir,
+        },
       ))
     ) {
       return null;

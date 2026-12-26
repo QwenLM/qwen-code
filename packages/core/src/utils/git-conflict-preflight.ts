@@ -513,7 +513,11 @@ async function collectMergeSafetyEnv(
   deadlineMs: number,
   signal?: AbortSignal,
 ): Promise<
-  | { kind: 'ok'; env: NodeJS.ProcessEnv }
+  | {
+      kind: 'ok';
+      env: NodeJS.ProcessEnv;
+      neutralizedMergeDrivers: boolean;
+    }
   | { kind: 'timeout' | 'aborted' | 'error' }
 > {
   const res = await readMergeConfigKeysRaw(context, deadlineMs, signal);
@@ -523,7 +527,8 @@ async function collectMergeSafetyEnv(
   if (res.kind === 'error') {
     return { kind: 'error' };
   }
-  const overrides: Array<[string, string]> = [['merge.default', 'false']];
+  const overrides: Array<[string, string]> = [];
+  let neutralizedMergeDrivers = false;
   if (res.kind === 'ok') {
     const rawKeys: Buffer[] = [];
     let start = 0;
@@ -545,6 +550,7 @@ async function collectMergeSafetyEnv(
       ) {
         return { kind: 'error' };
       }
+      if (!isFilter) neutralizedMergeDrivers = true;
       overrides.push([decoded, isFilter ? '' : 'false']);
       if (isFilter) {
         requiredFilters.add(
@@ -573,7 +579,7 @@ async function collectMergeSafetyEnv(
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { kind: 'ok', env };
+  return { kind: 'ok', env, neutralizedMergeDrivers };
 }
 
 function formatRefLabel(ref: string): string {
@@ -741,23 +747,40 @@ async function readPartialCloneFilter(
   let isPartialClone = false;
   let filterValue: string | undefined;
 
+  const parseNullConfigEntries = (
+    output: string,
+  ): Array<{ key: string; value: string }> => {
+    const entries: Array<{ key: string; value: string }> = [];
+    for (const record of output.split('\0')) {
+      if (!record) continue;
+      const newline = record.indexOf('\n');
+      if (newline < 0) continue;
+      entries.push({
+        key: record.slice(0, newline),
+        value: record.slice(newline + 1),
+      });
+    }
+    return entries;
+  };
+
   // Use --get-regexp so every configured remote and every multi-valued
   // promisor entry is considered: Git treats any `promisor = true` as active.
   const filtersRes = await runGit(
     context,
-    ['config', '--get-regexp', '^remote\\..*\\.partialclonefilter$'],
+    ['config', '--null', '--get-regexp', '^remote\\..*\\.partialclonefilter$'],
     deadlineMs,
     signal,
   );
   if (filtersRes.kind === 'timeout' || filtersRes.kind === 'aborted') {
     return filtersRes;
   }
-  if (filtersRes.kind === 'ok' && filtersRes.stdout.trim()) {
+  if (filtersRes.kind === 'ok' && filtersRes.stdout) {
     const filters = new Map<string, string>();
-    for (const line of filtersRes.stdout.split('\n')) {
-      const match = /^remote\.(.*)\.partialclonefilter\s+(.+)$/.exec(line);
-      if (match?.[1] && match[2]?.trim()) {
-        filters.set(match[1], match[2].trim());
+    for (const { key, value } of parseNullConfigEntries(filtersRes.stdout)) {
+      const match = /^remote\.(.*)\.partialclonefilter$/.exec(key);
+      const cleanValue = value.trim();
+      if (match?.[1] && cleanValue) {
+        filters.set(match[1], cleanValue);
       }
     }
     const preferred =
@@ -771,17 +794,19 @@ async function readPartialCloneFilter(
 
   const promisorsRes = await runGit(
     context,
-    ['config', '--bool', '--get-regexp', '^remote\\..*\\.promisor$'],
+    ['config', '--null', '--bool', '--get-regexp', '^remote\\..*\\.promisor$'],
     deadlineMs,
     signal,
   );
   if (promisorsRes.kind === 'timeout' || promisorsRes.kind === 'aborted') {
     return promisorsRes;
   }
-  if (promisorsRes.kind === 'ok' && promisorsRes.stdout.trim()) {
-    for (const line of promisorsRes.stdout.split('\n')) {
-      const match = /^remote\.(.*)\.promisor\s+(\S+)\s*$/i.exec(line);
-      if (match?.[2]?.toLowerCase() === 'true') {
+  if (promisorsRes.kind === 'ok' && promisorsRes.stdout) {
+    for (const { key, value } of parseNullConfigEntries(promisorsRes.stdout)) {
+      if (
+        /^remote\.(.*)\.promisor$/.test(key) &&
+        value.trim().toLowerCase() === 'true'
+      ) {
         isPartialClone = true;
         break;
       }
@@ -1085,6 +1110,13 @@ export async function preflightMergeConflicts(
     };
   }
   if (mergeTreeRes.kind === 'exit' && mergeTreeRes.code === 1) {
+    if (mergeSafety.neutralizedMergeDrivers) {
+      return unavailable('error', {
+        ...resolvedMeta,
+        behindCount,
+        aheadCount,
+      });
+    }
     const parsed = decodeMergeTreeConflictedFiles(
       mergeTreeRes.stdout,
       maxFiles,

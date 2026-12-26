@@ -61,7 +61,7 @@ function Harness({
 }: {
   session: DaemonSessionSummary | undefined;
   language: WebShellLanguage;
-  options: PrSuggestionOptions;
+  options: PrSuggestionOptions | undefined;
   tracker?: PrSuggestionFillTracker;
 }) {
   const result = usePrSuggestions(
@@ -1042,6 +1042,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           'button[data-web-shell-pr-suggestion-action="conflict"]',
         );
       expect(parkedBarAction).not.toBeNull();
+      expect(parkedBarAction!.disabled).toBe(true);
       fireEvent.click(parkedBarAction!);
       await act(async () => {
         await Promise.resolve();
@@ -1423,6 +1424,102 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(compactSession.mock.invocationCallOrder[0]!).toBeLessThan(
       submit.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('keeps a parked dispatch across a temporarily-undefined options render', async () => {
+    vi.useFakeTimers();
+    try {
+      const observedAt = new Date().toISOString();
+      let resolveCompact!: () => void;
+      let acceptSubmit = false;
+      const compactSession = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveCompact = resolve;
+          }),
+      );
+      const submit = vi.fn((_prompt: string, commit?: () => void) => {
+        if (!acceptSubmit) return false;
+        commit?.();
+        return true;
+      });
+      const makeOptions = (): PrSuggestionOptions => ({
+        watch: null,
+        fill: vi.fn(() => true),
+        submit,
+        clear: vi.fn(),
+        sessionTarget: {
+          sessionId: 'sess-conflict-int',
+          workspaceCwd: '/repo/qwen-code',
+        },
+        conflictPreflight: {
+          status: 'conflicting',
+          headSha: '91c4e2b156ed',
+          behindCount: 1,
+          conflictedFiles: ['a.ts'],
+          totalConflictedFiles: 1,
+          truncated: false,
+        },
+        precompress: {
+          sessionId: 'sess-conflict-int',
+          workspaceCwd: '/repo/qwen-code',
+          tokenCount: 329_118,
+          modelSwitchedSinceLastTurn: true,
+          contextWindow: 1_000_000,
+          cooldownStore: new Map(),
+          compactSession,
+        },
+      });
+      const { rerender, unmount } = render(
+        <Harness
+          session={makeConflictSession(observedAt)}
+          language="en"
+          options={makeOptions()}
+        />,
+      );
+      const detailButton = Array.from(
+        screen.getByTestId('details').querySelectorAll('button'),
+      ).find((btn) =>
+        btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+      )!;
+      fireEvent.click(detailButton);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      resolveCompact();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <Harness
+          session={makeConflictSession(observedAt)}
+          language="en"
+          options={undefined}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+
+      acceptSubmit = true;
+      rerender(
+        <Harness
+          session={makeConflictSession(observedAt)}
+          language="en"
+          options={makeOptions()}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('defers optimistic resolving to admission and ignores retargeted prompts', async () => {

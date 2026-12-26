@@ -580,7 +580,7 @@ describe('inbox PR owner and freshness', () => {
     }
   });
 
-  it('aborts an in-flight send when the PR observation refreshes', async () => {
+  it('keeps a confirmed conflict send across a benign PR observation refresh', async () => {
     sendPrompt.mockReset();
     sendPrompt.mockResolvedValue(undefined);
     workspaceByCwd.mockReset();
@@ -593,21 +593,19 @@ describe('inbox PR owner and freshness', () => {
       activity: {
         ...pr.activity!,
         mergeable: 'conflicting' as const,
-        observedAt: new Date(now).toISOString(),
+        observedAt: new Date(now - 3000).toISOString(),
       },
     };
-    const getGitConflictPreflight = vi.fn(
-      (options?: { signal?: AbortSignal }) =>
-        new Promise((resolve) => {
-          if (options?.signal?.aborted) {
-            resolve(null);
-            return;
-          }
-          options?.signal?.addEventListener('abort', () => resolve(null), {
-            once: true,
-          });
-        }),
-    );
+    const deferred = Promise.withResolvers<{
+      status: 'conflicting';
+      headSha: string;
+      headRef: string;
+      baseRef: string;
+      baseRefRemoteName: string;
+      behindCount: number;
+      conflictedFiles: string[];
+    }>();
+    const getGitConflictPreflight = vi.fn(() => deferred.promise);
     workspaceByCwd.mockReturnValue({
       workspaceGitRemotes: vi.fn(async () => ({
         available: true,
@@ -633,7 +631,7 @@ describe('inbox PR owner and freshness', () => {
         ...conflict,
         activity: {
           ...conflict.activity,
-          observedAt: new Date(now + 1000).toISOString(),
+          observedAt: new Date(now - 1000).toISOString(),
         },
       };
       await act(async () => {
@@ -645,6 +643,23 @@ describe('inbox PR owner and freshness', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(sendPrompt).not.toHaveBeenCalled();
+      expect(getGitConflictPreflight).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        deferred.resolve({
+          status: 'conflicting',
+          headSha: conflict.activity.headSha,
+          headRef: 'feat/fix',
+          baseRef: 'refs/remotes/origin/main',
+          baseRefRemoteName: 'origin',
+          behindCount: 404,
+          conflictedFiles: ['packages/app.ts'],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(sendPrompt).toHaveBeenCalledTimes(1);
+      const sentPrompt = String(sendPrompt.mock.calls[0]?.[0]);
+      expect(sentPrompt).toContain('packages/app.ts');
+      expect(sentPrompt).toContain('behind base by 404 commits');
       unmount();
     } finally {
       workspaceByCwd.mockReset();

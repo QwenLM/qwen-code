@@ -90,6 +90,8 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
       'refs/remotes/upstream/main',
     );
     expect(trusted).toContain('upstream/main');
+    expect(trusted).toContain('1. Fetch the latest upstream/main');
+    expect(trusted).not.toContain('refs/remotes/');
     expect(trusted).toContain('shared.ts');
     expect(trusted).toContain('7');
     expect(trusted).toContain('feat/web-shell-unified-changes-panel');

@@ -162,20 +162,25 @@ export function EventInboxPrActions({
   const observedAt = pr?.activity?.observedAt;
   const prUrl = pr?.url;
   const headSha = pr?.activity?.headSha;
+  const watchEntry =
+    pr && watch ? findWatchForPr(watch.watchIndex, pr.url) : undefined;
+  const headRefName = pr?.headRefName ?? watchEntry?.watch.headRefName;
+  const baseRefName = pr?.baseRefName;
   const targetKey = JSON.stringify([
     card.sessionId,
     card.workspaceCwd,
     prUrl ?? '',
     headSha ?? '',
-    observedAt ?? '',
+    pr?.state ?? '',
     pr?.activity?.mergeable ?? '',
     summary?.kind ?? '',
-    pr?.baseRefName ?? '',
-    pr?.headRefName ?? '',
+    baseRefName ?? '',
+    headRefName ?? '',
   ]);
   const activeTargetRef = useRef(targetKey);
   activeTargetRef.current = targetKey;
   const mountedRef = useRef(true);
+  const freshRef = useRef<() => boolean>(() => false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -307,10 +312,6 @@ export function EventInboxPrActions({
         options,
       );
   }, [available, workspace.client, card.sessionId, connection.clientId]);
-  const watchEntry =
-    pr && watch ? findWatchForPr(watch.watchIndex, pr.url) : undefined;
-  const headRefName = pr?.headRefName ?? watchEntry?.watch.headRefName;
-  const baseRefName = pr?.baseRefName;
   const preflightKey = pr
     ? JSON.stringify([
         card.workspaceCwd,
@@ -318,7 +319,6 @@ export function EventInboxPrActions({
         pr.url,
         pr.activity?.headSha ?? '',
         baseRefName ?? '',
-        observedAt ?? '',
       ])
     : '';
   const preflightRequest = pr
@@ -351,6 +351,7 @@ export function EventInboxPrActions({
   const [conflictPreflight, setConflictPreflight] = useState<
     { key: string; data: PrConflictPreflightData } | undefined
   >();
+  const [preflightRetryVersion, setPreflightRetryVersion] = useState(0);
   const preflightProbeRef = useRef<
     | {
         key: string;
@@ -397,10 +398,31 @@ export function EventInboxPrActions({
     conflictPreflight?.key,
     conflictPreflightFetcher,
     preflightKey,
+    preflightRetryVersion,
   ]);
+  useEffect(() => {
+    if (!conflictProbeActive || !preflightKey) return;
+    if (conflictPreflight?.key === preflightKey) return;
+    if (preflightProbeRef.current?.key === preflightKey) return;
+    setPreflightRetryVersion((version) => version + 1);
+  }, [observedAt, conflictProbeActive, preflightKey, conflictPreflight?.key]);
   if (!target || !pr || !session) return null;
   const fresh = () =>
     inboxPrFresh(pr, Date.now(), summary?.kind === 'unresolvedThreads');
+  freshRef.current = fresh;
+  const abortStaleSend = (expectedKey: string): boolean => {
+    if (!mountedRef.current) return true;
+    if (activeTargetRef.current !== expectedKey) return true;
+    if (!freshRef.current()) {
+      setError(
+        t('eventInbox.side.actionFailed', {
+          error: t('eventInbox.agent.status.skipped_stale'),
+        }),
+      );
+      return true;
+    }
+    return false;
+  };
   const writable =
     available &&
     fresh() &&
@@ -552,13 +574,7 @@ export function EventInboxPrActions({
           resolvePreflightForPrompt(expectedKey),
           resolvePromptLanguageForSend(),
         ]);
-        if (
-          !mountedRef.current ||
-          activeTargetRef.current !== expectedKey ||
-          !fresh()
-        ) {
-          return;
-        }
+        if (abortStaleSend(expectedKey)) return;
         promptText = buildConflictPrompt(preflight, effectiveLanguage);
       }
       await sendPrompt(promptText);
@@ -590,18 +606,10 @@ export function EventInboxPrActions({
           resolvePreflightForPrompt(expectedKey),
           resolvePromptLanguageForSend(),
         ]);
-        if (
-          !mountedRef.current ||
-          activeTargetRef.current !== expectedKey ||
-          !fresh()
-        ) {
-          return;
-        }
+        if (abortStaleSend(expectedKey)) return;
         promptText = buildConflictPrompt(preflight, effectiveLanguage);
       }
-      if (activeTargetRef.current !== expectedKey || !mountedRef.current) {
-        return;
-      }
+      if (abortStaleSend(expectedKey)) return;
       const result = await dispatchInboxPrPlaybook({
         prompt: promptText,
         modelServiceId: selectedModel || undefined,

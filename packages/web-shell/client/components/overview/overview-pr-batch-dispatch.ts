@@ -91,6 +91,7 @@ export function getOverviewPrBatchTemplatePrompt(
 export type OverviewPrBatchSkipReason =
   | 'managed_only'
   | 'no_workspace'
+  | 'no_owned_pr'
   | 'busy';
 
 export interface OverviewPrBatchCandidate {
@@ -211,6 +212,18 @@ export function getPrBatchSkipReason(
     card.hasRunningBackgroundTasks
   ) {
     return 'busy';
+  }
+  const prs = card.prs;
+  if (prs && prs.length > 0) {
+    const hasOpenOwnedPr = prs.some(
+      (pr) =>
+        pr.state !== 'merged' &&
+        pr.state !== 'closed' &&
+        pr.source !== 'review' &&
+        pr.role !== 'review' &&
+        pr.role !== 'verify',
+    );
+    if (!hasOpenOwnedPr) return 'no_owned_pr';
   }
   return undefined;
 }

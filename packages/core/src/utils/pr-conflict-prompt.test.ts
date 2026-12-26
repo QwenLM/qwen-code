@@ -164,6 +164,17 @@ describe('buildPrConflictResolutionPrompt', () => {
       'git fetch --no-filter --deepen=1000 upstream main && git fetch --no-filter --deepen=1000 <head-remote> <head-branch>',
     );
     expect(shallowFork).toContain('git merge-base upstream/main HEAD');
+    expect(shallowFork).toContain(
+      'Substitute the actual remote and branch names for `<remote>`/`<base-branch>`/`<head-remote>`/`<head-branch>`/`<base-ref>` before running.',
+    );
+
+    const resolvedRefsRemote = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'refs/remotes/upstream/main',
+      baseRefResolved: true,
+    });
+    expect(resolvedRefsRemote).toContain('1. Fetch the latest upstream/main');
+    expect(resolvedRefsRemote).not.toContain('refs/remotes/');
 
     const shallowRefHeads = buildPrConflictResolutionPrompt({
       number: 12,

@@ -103,7 +103,7 @@ function normalizeConflictedFiles(
   };
 }
 
-interface ConflictPromptLocaleCopy {
+export interface ConflictPromptLocaleCopy {
   readonly defaultPrRef: string;
   readonly defaultBaseRefLabel: string;
   readonly title: (prRef: string) => string;
@@ -280,7 +280,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       const filterNote = partialCloneFilter
         ? ` (partial clone filter: ${partialCloneFilter})`
         : '';
-      return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`${fetchCommand}\` (repeat or increase depth as needed until \`git merge-base ${mergeBaseRef} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
+      return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`${fetchCommand}\` (repeat or increase depth as needed until \`git merge-base ${mergeBaseRef} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`. Substitute the actual remote and branch names for \`<remote>\`/\`<base-branch>\`/\`<head-remote>\`/\`<head-branch>\`/\`<base-ref>\` before running.`;
     },
     verifyBaseRef: (baseBranch) =>
       `Verify the PR's base repository and matching Git remote${baseBranch ? ` (base branch: ${baseBranch})` : ''} before fetching or merging.`,
@@ -318,7 +318,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       const filterNote = partialCloneFilter
         ? `（部分克隆过滤：${partialCloneFilter}）`
         : '';
-      return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`${fetchCommand}\`（按需加大深度直至 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
+      return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`${fetchCommand}\`（按需加大深度直至 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。执行前请将 \`<remote>\`/\`<base-branch>\`/\`<head-remote>\`/\`<head-branch>\`/\`<base-ref>\` 替换为实际的远端与分支名。`;
     },
     verifyBaseRef: (baseBranch) =>
       `拉取或合并前，请先确认 PR 的目标仓库、对应的 Git remote${baseBranch ? `（基线分支：${baseBranch}）` : ''}。`,
@@ -356,7 +356,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       const filterNote = partialCloneFilter
         ? `（部分複製篩選：${partialCloneFilter}）`
         : '';
-      return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`${fetchCommand}\`（按需加深直到 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
+      return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`${fetchCommand}\`（按需加深直到 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。執行前請將 \`<remote>\`/\`<base-branch>\`/\`<head-remote>\`/\`<head-branch>\`/\`<base-ref>\` 取代為實際的遠端與分支名稱。`;
     },
     verifyBaseRef: (baseBranch) =>
       `抓取或合併前，請先確認 PR 的目標倉庫、對應的 Git remote${baseBranch ? `（基準分支：${baseBranch}）` : ''}。`,
@@ -394,7 +394,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       const filterNote = partialCloneFilter
         ? ` (фильтр partial clone: ${partialCloneFilter})`
         : '';
-      return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`${fetchCommand}\` (при необходимости повтори, пока \`git merge-base ${mergeBaseRef} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
+      return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`${fetchCommand}\` (при необходимости повтори, пока \`git merge-base ${mergeBaseRef} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`. Перед запуском замени \`<remote>\`/\`<base-branch>\`/\`<head-remote>\`/\`<head-branch>\`/\`<base-ref>\` на реальные имена remote и веток.`;
     },
     verifyBaseRef: (baseBranch) =>
       `Перед получением или слиянием проверьте целевой репозиторий PR и соответствующий Git remote${baseBranch ? ` (базовая ветка: ${baseBranch})` : ''}.`,
@@ -432,7 +432,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       const filterNote = partialCloneFilter
         ? ` (مرشّح النسخ الجزئي: ${partialCloneFilter})`
         : '';
-      return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`${fetchCommand}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${mergeBaseRef} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
+      return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`${fetchCommand}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${mergeBaseRef} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`. استبدل العناصر النائبة \`<remote>\`/\`<base-branch>\`/\`<head-remote>\`/\`<head-branch>\`/\`<base-ref>\` بأسماء الـ remote والفروع الفعلية قبل التشغيل.`;
     },
     verifyBaseRef: (baseBranch) =>
       `قبل الجلب أو الدمج، تحقق من مستودع الهدف لطلب السحب و Git remote المطابق${baseBranch ? ` (الفرع الأساسي: ${baseBranch})` : ''}.`,
@@ -470,7 +470,7 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
       const filterNote = partialCloneFilter
         ? `（部分クローンフィルター: ${partialCloneFilter}）`
         : '';
-      return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`${fetchCommand}\` で安全に履歴を深くしてください（\`git merge-base ${mergeBaseRef} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
+      return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`${fetchCommand}\` で安全に履歴を深くしてください（\`git merge-base ${mergeBaseRef} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。 実行前に \`<remote>\`/\`<base-branch>\`/\`<head-remote>\`/\`<head-branch>\`/\`<base-ref>\` を実際のリモート名とブランチ名に置き換えてください。`;
     },
     verifyBaseRef: (baseBranch) =>
       `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,
@@ -483,6 +483,12 @@ const LOCALES: Record<PrConflictPromptLanguage, ConflictPromptLocaleCopy> = {
     ],
   },
 };
+
+export function getPrConflictPromptLocaleCopy(
+  language: PrConflictPromptLanguage,
+): ConflictPromptLocaleCopy {
+  return LOCALES[language] ?? LOCALES.en;
+}
 
 function formatPrRef(
   numbers: readonly number[],
@@ -536,9 +542,15 @@ export function buildPrConflictResolutionPrompt(
     ? shellSafeRefToken(resolvedBaseRef)
     : undefined;
   const displayHeadRef = safeDisplayRefLabel(headRef, '<head-ref>');
-  const displayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
-  const baseRefLabel =
-    resolvedBaseToken ?? displayBaseRef ?? copy.defaultBaseRefLabel;
+  const rawDisplayBaseRef = safeDisplayRefLabel(baseRef, '<base-ref>');
+  const displayBaseRef = rawDisplayBaseRef?.startsWith('refs/remotes/')
+    ? rawDisplayBaseRef.slice('refs/remotes/'.length)
+    : rawDisplayBaseRef;
+  const baseRefLabel = resolvedBaseToken
+    ? baseRef?.startsWith('refs/remotes/')
+      ? (displayBaseRef ?? resolvedBaseToken)
+      : resolvedBaseToken
+    : (displayBaseRef ?? copy.defaultBaseRefLabel);
   const baseRefToken = resolvedBaseToken ?? '<base-ref>';
 
   const lines: string[] = [copy.title(prRef)];

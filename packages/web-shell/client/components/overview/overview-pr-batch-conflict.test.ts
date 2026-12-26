@@ -82,6 +82,55 @@ describe('overview-pr-batch-conflict', () => {
     expect(selectOverviewBatchPr(makeCard({ prs: [] }))).toBeUndefined();
   });
 
+  it('excludes review-only and verify-only PRs from batch conflict targeting', async () => {
+    const reviewOnly = makePr({
+      number: 987,
+      url: 'https://github.com/acme/tools/pull/987',
+      source: 'review',
+    });
+    const verifyOnly = makePr({
+      number: 988,
+      url: 'https://github.com/acme/tools/pull/988',
+      role: 'verify',
+    });
+    const owned = makePr({
+      number: 42,
+      url: 'https://github.com/acme/tools/pull/42',
+    });
+    const reviewCard = makeCard({ prs: [reviewOnly] });
+    expect(selectOverviewBatchPr(reviewCard)).toBeUndefined();
+    expect(
+      selectOverviewBatchPr(makeCard({ prs: [verifyOnly] })),
+    ).toBeUndefined();
+    expect(selectOverviewBatchPr(makeCard({ prs: [reviewOnly, owned] }))).toBe(
+      owned,
+    );
+    const candidate = prepareOverviewPrBatchCandidates([reviewCard])[0]!;
+    expect(candidate.eligible).toBe(false);
+    expect(candidate.skipReason).toBe('no_owned_pr');
+    const closedOwnedCard = makeCard({
+      prs: [
+        makePr({
+          number: 43,
+          url: 'https://github.com/acme/tools/pull/43',
+          state: 'closed',
+        }),
+        reviewOnly,
+      ],
+    });
+    expect(selectOverviewBatchPr(closedOwnedCard)).toBeUndefined();
+    expect(
+      prepareOverviewPrBatchCandidates([closedOwnedCard])[0]!.skipReason,
+    ).toBe('no_owned_pr');
+    expect(
+      await resolveOverviewBatchConflictPrompt({
+        candidate,
+        uiLanguage: 'en',
+        client: {},
+      }),
+    ).toBeUndefined();
+  });
+
   it('skips preflight when the PR head SHA is unknown', async () => {
     const pr = makePr({
       activity: { observedAt, mergeable: 'conflicting' },
@@ -121,7 +170,7 @@ describe('overview-pr-batch-conflict', () => {
     });
     expect(prompt).toContain('#42');
     expect(prompt).toContain('源分支：feat/conflict');
-    expect(prompt).toContain('基线分支：refs/remotes/origin/main');
+    expect(prompt).toContain('基线分支：origin/main');
     expect(prompt).toContain('落后基线 404 个提交');
     expect(prompt).toContain('src/app.ts, src/web.ts');
     expect(prompt).toContain('git diff --name-only --diff-filter=U');

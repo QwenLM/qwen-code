@@ -685,4 +685,62 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
       host.remove();
     }
   });
+
+  it('keeps a pending preflight probe across parent re-renders with a new fetcher wrapper', async () => {
+    const now = Date.parse('2026-12-22T07:30:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const deferred = Promise.withResolvers<PrConflictPreflightData>();
+    const fetcher = vi.fn(() => deferred.promise);
+    function Probe({ tick }: { tick: number }) {
+      const result = usePrSuggestions(
+        makeConflictingSession(observedAt),
+        'en',
+        {
+          watch: null,
+          fill: vi.fn(() => true),
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          preflightConflict: (request) => fetcher(request),
+        },
+        true,
+      );
+      return (
+        <I18nProvider language="en">
+          <div data-tick={tick}>{result?.bar}</div>
+        </I18nProvider>
+      );
+    }
+    try {
+      await act(async () => {
+        root.render(<Probe tick={0} />);
+        await Promise.resolve();
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        root.render(<Probe tick={1} />);
+        await Promise.resolve();
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        deferred.resolve({
+          status: 'conflicting',
+          headSha: 'a'.repeat(40),
+          behindCount: 2,
+          conflictedFiles: ['src/app.ts'],
+          totalConflictedFiles: 1,
+          truncated: false,
+        });
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain('1 file');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });

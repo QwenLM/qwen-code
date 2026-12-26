@@ -305,6 +305,20 @@ describe('pr-messages i18n catalog', () => {
     expect(resolved).not.toContain('origin/upstream/main');
     expect(resolved).not.toContain("Verify the PR's base repository");
 
+    const resolvedRefsRemote = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'refs/remotes/upstream/main',
+        baseRefResolved: true,
+      },
+    );
+    expect(resolvedRefsRemote).toContain('1. Fetch the latest upstream/main');
+    expect(resolvedRefsRemote).not.toContain('refs/remotes/');
+
     const forkShallow = prPrompt(
       prMessages.en,
       'conflict',
@@ -323,6 +337,9 @@ describe('pr-messages i18n catalog', () => {
     );
     expect(forkShallow).toContain(
       'git merge-base refs/remotes/upstream/main HEAD',
+    );
+    expect(forkShallow).toContain(
+      'Substitute the actual remote and branch names for `<remote>`/`<base-branch>`/`<head-remote>`/`<head-branch>`/`<base-ref>` before running.',
     );
 
     const refHeadsShallow = prPrompt(

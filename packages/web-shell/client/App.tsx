@@ -23031,7 +23031,6 @@ export function App({
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
     ) => {
-      lastSubmitDeferredRef.current = false;
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
       if (sessionWriteBlockedRef.current) return false;
@@ -27101,6 +27100,10 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
+    [],
+  );
   const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
     useStatusTail({
       language: selectedLanguage,
@@ -27131,8 +27134,7 @@ export function App({
               submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
               submitBlocked: composerSubmitBlocked,
               clear: clearFollowup,
-              preflightConflict:
-                createWorkspaceConflictPreflightFetcher(workspaceClientRef),
+              preflightConflict: conflictPreflightFetcher,
               precompress: buildPrSuggestionPrecompressInput({
                 clientRef: workspaceClientRef,
                 sessionId: connection.sessionId,

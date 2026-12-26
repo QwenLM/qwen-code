@@ -28,7 +28,12 @@ export function selectOverviewBatchPr(
   const prs = card.prs ?? [];
   if (prs.length === 0) return undefined;
   const open = prs.filter(
-    (pr) => pr.state !== 'merged' && pr.state !== 'closed',
+    (pr) =>
+      pr.state !== 'merged' &&
+      pr.state !== 'closed' &&
+      pr.source !== 'review' &&
+      pr.role !== 'review' &&
+      pr.role !== 'verify',
   );
   if (open.length === 0) return undefined;
   const summary = card.prSummary;

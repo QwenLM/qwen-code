@@ -173,6 +173,7 @@ export interface PrSuggestionBarProps {
   readonly reasonSummary: string;
   readonly stale: boolean;
   readonly disabled?: boolean;
+  readonly actionsDisabled?: boolean;
   readonly stateKey?: string;
   readonly text: PrMessages;
   readonly promptText?: PrMessages;
@@ -208,6 +209,7 @@ export function PrSuggestionBar({
   reasonSummary,
   stale,
   disabled = false,
+  actionsDisabled = false,
   stateKey,
   text,
   promptText,
@@ -418,8 +420,9 @@ export function PrSuggestionBar({
   const watchDisabled = disabled || isWatchBusy || isWatchUnavailable;
   const openWatchDisabled = disabled || openingWatch;
   const refreshDisabled = disabled || refreshing;
+  const actionControlsDisabled = disabled || actionsDisabled;
   const primaryDisabled =
-    disabled ||
+    actionControlsDisabled ||
     resolvingPrimary ||
     fillPending ||
     (isDirectBehindPrimary && updatingBranch);
@@ -961,7 +964,7 @@ export function PrSuggestionBar({
               type="button"
               variant="ghost"
               size="xs"
-              disabled={disabled}
+              disabled={actionControlsDisabled}
               title={secondaryAnalyzeAction.label}
               aria-label={`PR #${prNumber}: ${secondaryAnalyzeAction.label}`}
               data-web-shell-pr-suggestion-action={secondaryAnalyzeAction.kind}
@@ -1171,7 +1174,7 @@ export function PrSuggestionBar({
                   )}
                   {canEditPrimaryPrompt && primaryAction && (
                     <DropdownMenuItem
-                      disabled={disabled}
+                      disabled={actionControlsDisabled}
                       data-web-shell-pr-suggestion-edit=""
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {

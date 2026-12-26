@@ -338,13 +338,76 @@ describe('preflightMergeConflicts (real git repositories)', () => {
 
       const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
       expect(result).toMatchObject({
-        status: 'conflicting',
+        status: 'unavailable',
+        reason: 'error',
         baseRef: 'main',
-        conflictedFiles: ['victim.txt'],
-        totalConflictedFiles: 1,
+        conflictedFiles: [],
         truncated: false,
       });
       expect(fs.existsSync(marker)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'fails closed instead of fabricating conflicts when a custom merge driver is neutralized',
+    async () => {
+      const repo = initRepo('main');
+      writeAndCommit(
+        repo,
+        {
+          'ours.txt': 'base\n',
+          '.gitattributes': 'ours.txt merge=ours\n',
+        },
+        'base',
+      );
+      git(repo, 'checkout', '-b', 'feat');
+      writeAndCommit(repo, { 'ours.txt': 'feat\n' }, 'feat');
+      git(repo, 'checkout', 'main');
+      writeAndCommit(repo, { 'ours.txt': 'main\n' }, 'main');
+      git(repo, 'checkout', 'feat');
+      git(repo, 'config', 'merge.ours.driver', 'true');
+
+      expect(() =>
+        git(
+          repo,
+          'merge-tree',
+          '--write-tree',
+          '--name-only',
+          '--no-messages',
+          '-z',
+          'main',
+          'feat',
+        ),
+      ).not.toThrow();
+
+      const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+      expect(result).toMatchObject({
+        status: 'unavailable',
+        reason: 'error',
+        baseRef: 'main',
+        conflictedFiles: [],
+      });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'honors the built-in merge.default union driver without fabricating a conflict',
+    async () => {
+      const repo = initRepo('main');
+      writeAndCommit(repo, { 'f.txt': 'base\n' }, 'base');
+      git(repo, 'checkout', '-b', 'feat');
+      writeAndCommit(repo, { 'f.txt': 'feat\n' }, 'feat');
+      git(repo, 'checkout', 'main');
+      writeAndCommit(repo, { 'f.txt': 'main\n' }, 'main');
+      git(repo, 'checkout', 'feat');
+      git(repo, 'config', 'merge.default', 'union');
+
+      const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+      expect(result).toMatchObject({
+        status: 'clean',
+        baseRef: 'main',
+        conflictedFiles: [],
+      });
     },
   );
 
@@ -421,10 +484,10 @@ describe('preflightMergeConflicts (real git repositories)', () => {
 
       const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
       expect(result).toMatchObject({
-        status: 'conflicting',
+        status: 'unavailable',
+        reason: 'error',
         baseRef: 'main',
-        conflictedFiles: ['empty.txt', 'eq.txt', 'line.txt'],
-        totalConflictedFiles: 3,
+        conflictedFiles: [],
         truncated: false,
       });
       expect(fs.existsSync(eqMarker)).toBe(false);
@@ -846,6 +909,16 @@ describe('preflightMergeConflicts (real git repositories)', () => {
       conflictedFiles: [],
       truncated: false,
     });
+  });
+
+  it('reads multi-line partialclonefilter values without fabricating config entries', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'a.txt': 'base\n' }, 'base');
+    const filter = 'blob:none\nremote.origin.partialclonefilter blob:limit=1';
+    git(repo, 'config', 'remote.origin.partialclonefilter', filter);
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result.partialCloneFilter).toBe(filter);
   });
 
   it('distinguishes non-shallow unrelated_histories (orphan branch) from shallow clones', async () => {
