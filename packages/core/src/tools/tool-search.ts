@@ -650,14 +650,16 @@ function splitCjk(term: string): string[] {
     .split(CJK_RUN)
     .flatMap((part) => {
       if (!CJK_RUN.test(part)) {
-        // Only a whole term can be a required word.
-        const word = part.replace(/^[^\p{L}\p{N}]*\+/u, '');
+        // Signs at the edges belong to the sentence, except in `c++` and `c#`.
+        const word = part
+          .replace(/^[^\p{L}\p{N}]+/u, '')
+          .replace(/(?<=[\p{L}\p{N}]{2})[^\p{L}\p{N}]+$/u, '');
         return normalizeSearchTerm(word) ?? [];
       }
       const chars = Array.from(part);
       return chars.slice(1).map((char, i) => chars[i] + char);
     })
-    .filter((part) => part !== text && /[\p{L}\p{N}]/u.test(part));
+    .filter((part) => part !== text);
 }
 
 function normalizeSearchTerm(raw: string): string | null {

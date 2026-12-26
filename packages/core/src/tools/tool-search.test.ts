@@ -576,6 +576,9 @@ describe('tokenize', () => {
     ['+天气', ['+天气']],
     ['查询+github', ['查询+github', '查询', 'github']],
     ['查询++github', ['查询++github', '查询', 'github']],
+    ['查询-github', ['查询-github', '查询', 'github']],
+    ['github-查询', ['github-查询', 'github', '查询']],
+    ['用C++编译', ['用c++编译', 'c++', '编译']],
     ['电话（+86）', ['电话（+86', '电话', '86']],
     ['票', ['票']],
   ])('adds character pairs for text without spaces: %s', (query, terms) => {
