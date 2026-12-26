@@ -5234,6 +5234,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'message.renderError': '此訊息無法顯示。',
   'tasks.title': '後臺任務',
   'tasks.empty': '當前沒有執行中的任務',
+  'tasks.waitingForInput': '等你回答',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
