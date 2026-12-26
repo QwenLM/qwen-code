@@ -75,10 +75,13 @@ import {
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import {
   assertServeHostnameNotPortSyntax,
+  createRestartWorkspaceValidator,
+  isReservedConversationWorkspacePath,
   normalizeServeListenHostname,
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
+  WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
@@ -455,6 +458,7 @@ import {
   daemonDiscoveryUrl,
   discoveryWorkspaceCwds,
   resolveDaemonDiscoveryDir,
+  startupWorkspaceCwds,
 } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 
@@ -1741,6 +1745,10 @@ export interface RunHandle {
   runtimeReady: Promise<void>;
   /** Current primary runtime for callers that must inherit its trust lifetime. */
   getPrimaryWorkspaceRuntime(): WorkspaceRuntime | undefined;
+  /** Live startup workspaces currently registered (primary first). */
+  getStartupWorkspaces?(): readonly string[];
+  /** Reserved Conversations root resolved for this daemon. */
+  getConversationsRootPath?(): string;
   /**
    * The Local Control service, once the runtime app exists.
    *
@@ -2713,6 +2721,9 @@ export function createBootstrapServeApp(input: {
     // this route never waits for it, so this is the only response that can
     // carry them during the cold window.
     pushChannelRestoreIssues(issues, getChannelRestoreFailures());
+    if (remoteOAuth) {
+      issues.push(...remoteOAuth.alertMonitor.toDaemonIssues());
+    }
     if (daemonLogStatus.health === 'degraded') {
       issues.push({
         code: 'daemon_log_degraded',
@@ -3144,7 +3155,7 @@ export function validateAndCanonicalizeWorkspaceInput(
   try {
     const stats = fs.statSync(workspace);
     if (!stats.isDirectory()) {
-      throw new Error(
+      throw new WorkspaceDirectoryUnavailableError(
         `Invalid --workspace "${workspace}": exists but is not a directory.`,
       );
     }
@@ -3152,7 +3163,7 @@ export function validateAndCanonicalizeWorkspaceInput(
     if (err && typeof err === 'object' && 'code' in err) {
       const code = (err as { code?: unknown }).code;
       if (code === 'ENOENT') {
-        throw new Error(
+        throw new WorkspaceDirectoryUnavailableError(
           `Invalid --workspace "${workspace}": directory does not exist.`,
         );
       }
@@ -3701,22 +3712,11 @@ async function runQwenServeImpl(
   // Resolve the bound workspace list. The first explicit workspace remains the
   // primary workspace for legacy APIs; later workspaces are isolated secondary
   // runtimes.
-  const isReservedConversationWorkspace = (candidate: string): boolean => {
-    const resolvedCandidate = path.resolve(candidate);
-    const resolvedRoot = path.resolve(liveConversationWorkspace.rootPath);
-    let canonicalRoot = resolvedRoot;
-    try {
-      canonicalRoot = fs.realpathSync.native(resolvedRoot);
-    } catch {
-      // The reserved root is intentionally not materialized during startup.
-    }
-    return (
-      resolvedCandidate === resolvedRoot ||
-      isWithinRoot(resolvedCandidate, resolvedRoot) ||
-      resolvedCandidate === canonicalRoot ||
-      isWithinRoot(resolvedCandidate, canonicalRoot)
+  const isReservedConversationWorkspace = (candidate: string): boolean =>
+    isReservedConversationWorkspacePath(
+      candidate,
+      liveConversationWorkspace.rootPath,
     );
-  };
   const reservedRawWorkspace = rawWorkspaces.find((workspace) =>
     isReservedConversationWorkspace(workspace),
   );
@@ -4682,6 +4682,13 @@ async function runQwenServeImpl(
   // restarted timer re-adopts it and no second process can overlap.
   let stopPrWatchOnShutdown: (() => Promise<void>) | undefined;
   let diskRegistry: WorkspaceRegistry | undefined;
+  const getCurrentStartupWorkspaces = (): string[] => {
+    const registry =
+      (runtimeApp?.locals?.['workspaceRegistry'] as
+        | WorkspaceRegistry
+        | undefined) ?? diskRegistry;
+    return registry ? startupWorkspaceCwds(registry) : [];
+  };
   const diskSpace = createManagedDiskSpaceSource(
     deps.getDiskSpaceSnapshot,
     boundWorkspace,
@@ -7892,6 +7899,12 @@ async function runQwenServeImpl(
               processStartedAt:
                 inheritedProcessStartedAt ?? startup.processStartedAt,
               getPort: () => actualPort,
+              getStartupWorkspaces: getCurrentStartupWorkspaces,
+              validateWorkspace: createRestartWorkspaceValidator(
+                validateAndCanonicalizeWorkspaceInput,
+                liveConversationWorkspace.rootPath,
+              ),
+              logWarning: writeStderrLine,
               close: () =>
                 closeDaemonForUpdateRestart({
                   lifecycle: serveAppLifecycle,
@@ -11372,6 +11385,8 @@ async function runQwenServeImpl(
           const entry = registry?.primaryEntry;
           return entry?.state === 'active' ? entry.current?.runtime : undefined;
         },
+        getStartupWorkspaces: getCurrentStartupWorkspaces,
+        getConversationsRootPath: () => liveConversationWorkspace.rootPath,
         getLocalControl: () =>
           (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
             'localControlService'

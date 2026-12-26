@@ -213,6 +213,7 @@ class HostedPublicWorkspaceIT {
     private boolean approvals;
     private boolean shell;
     private String parkedShellOutcome;
+    private boolean drainWhileWaiting;
     private String parkingSlice;
     private HostedLifecycleRelay parkingStore;
     private Process parkingReplica;
@@ -3446,6 +3447,13 @@ class HostedPublicWorkspaceIT {
         runParkingParity();
     }
 
+    @Test
+    @Timeout(150)
+    void sigtermParksAWaitingApprovalAtOnceAndANewHarnessResumesItOnMySql() throws Exception {
+        drainWhileWaiting = true;
+        shellApprovalSettlesAfterParking("allow", false, false);
+    }
+
     private List<JsonNode> runParkingParity() throws Exception {
         parkingStore = new HostedLifecycleRelay();
         parkingStore.fault(new HostedLifecycleRelay.Fault() {
@@ -3485,6 +3493,13 @@ class HostedPublicWorkspaceIT {
                 Map.of("type", "agent.session.input.message",
                         "input", List.of(Map.of("type", "input_text", "text", "G0_SHELL"))),
                 "parked-shell-turn", "actor", 202).path("turn_id").asText();
+        if (drainWhileWaiting) {
+            await().atMost(Duration.ofSeconds(35)).until(() -> jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_record"
+                    + " WHERE tenant_id = ? AND session_id = ? AND record_kind = 'ACTION' AND state = 'requested'",
+                    Integer.class, tenant, session) == 1);
+            harness.destroy();
+            assertThat(harness.waitFor(20, TimeUnit.SECONDS)).as("the drain did not wait for the approval").isTrue();
+        }
         var parkedAction = new AtomicReference<HostedParkedAction>();
         await().atMost(Duration.ofSeconds(35))
                 .failFast(() -> {
@@ -4795,7 +4810,7 @@ class HostedPublicWorkspaceIT {
                 : parkingStore != null ? parkingStore.uri().toString()
                 : "http://127.0.0.1:" + port);
         if (parkedShellOutcome != null || pullQuestion) {
-            String idleSuspendMs = "background-hook".equals(parkingSlice) ? "60000" : "3000";
+            String idleSuspendMs = drainWhileWaiting || "background-hook".equals(parkingSlice) ? "60000" : "3000";
             environment.put("QWEN_E2E_IDLE_SUSPEND_MS",
                     successor || rolling ? Long.toString(successorIdleTimeout.toMillis()) : idleSuspendMs);
         }

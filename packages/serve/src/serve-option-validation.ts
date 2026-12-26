@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   isValidMemoryBudgetMb,
@@ -19,6 +20,7 @@ import {
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import type { StandbyReplenishMode } from './types.js';
 
 const STANDBY_REPLENISH_MODES: ReadonlySet<string> = new Set([
@@ -465,4 +467,53 @@ export function validateDistinctNonNestedWorkspaces(
     `Nested --workspace values are not supported: ` +
       `${JSON.stringify(conflict.child)} is inside ${JSON.stringify(conflict.parent)}.`,
   );
+}
+
+export class WorkspaceDirectoryUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceDirectoryUnavailableError';
+  }
+}
+
+export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
+  if (error instanceof WorkspaceDirectoryUnavailableError) return true;
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+export function isReservedConversationWorkspacePath(
+  candidate: string,
+  conversationsRootPath: string,
+): boolean {
+  const resolvedCandidate = path.resolve(candidate);
+  const resolvedRoot = path.resolve(conversationsRootPath);
+  let canonicalRoot = resolvedRoot;
+  try {
+    canonicalRoot = fs.realpathSync.native(resolvedRoot);
+  } catch {
+    // The reserved root is intentionally not materialized during startup.
+  }
+  return (
+    resolvedCandidate === resolvedRoot ||
+    isWithinRoot(resolvedCandidate, resolvedRoot) ||
+    resolvedCandidate === canonicalRoot ||
+    isWithinRoot(resolvedCandidate, canonicalRoot)
+  );
+}
+
+export function createRestartWorkspaceValidator(
+  validateWorkspace: (rawWorkspace: string) => string,
+  conversationsRootPath: string,
+): (rawWorkspace: string) => string {
+  return (rawWorkspace) => {
+    const canonical = validateWorkspace(rawWorkspace);
+    if (isReservedConversationWorkspacePath(canonical, conversationsRootPath)) {
+      throw new Error(
+        `Workspace ${JSON.stringify(rawWorkspace)} is reserved for Conversations.`,
+      );
+    }
+    return canonical;
+  };
 }
