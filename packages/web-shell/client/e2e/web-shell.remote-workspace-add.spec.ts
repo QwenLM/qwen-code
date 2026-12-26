@@ -265,7 +265,7 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   ).toBeVisible();
 });
 
-test('the resumed browser lists the chosen computer directories @smoke', async ({
+test('the resumed browser lists the chosen computer directories', async ({
   page,
 }, testInfo) => {
   const local = await installHost(
@@ -340,7 +340,7 @@ test('the resumed browser lists the chosen computer directories @smoke', async (
     .toBe(REMOTE_ORIGIN);
 });
 
-test('cancelling returns to the exact source tab @smoke', async ({
+test('cancelling returns to the exact source tab', async ({
   page,
 }, testInfo) => {
   await installHost(
@@ -384,7 +384,7 @@ test('cancelling returns to the exact source tab @smoke', async ({
   ).toEqual([]);
 });
 
-test('the folder source selector can return to this computer @smoke', async ({
+test('the folder source selector can return to this computer', async ({
   page,
 }, testInfo) => {
   await installHost(
@@ -425,7 +425,7 @@ test('the folder source selector can return to this computer @smoke', async ({
   expect(new URL(page.url()).origin).toBe(sourceOrigin);
 });
 
-test('the default source browses local folders without reloading the shell @smoke', async ({
+test('the default source browses local folders without reloading the shell', async ({
   page,
 }, testInfo) => {
   const local = await installHost(
@@ -470,7 +470,7 @@ test('the default source browses local folders without reloading the shell @smok
   );
 });
 
-test('with no connected computer the folder browser opens directly @smoke', async ({
+test('with no connected computer the folder browser opens directly', async ({
   page,
 }, testInfo) => {
   const local = await installHost(

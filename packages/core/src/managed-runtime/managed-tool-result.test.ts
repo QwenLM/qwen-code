@@ -318,7 +318,9 @@ describe('Managed tool result contract', () => {
           (key) =>
             ![
               'afterSequence',
+              'createdPrs',
               'error',
+              'headRefName',
               'lastSequence',
               'result',
               'type',

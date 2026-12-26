@@ -102,10 +102,13 @@ const jobs = [
   ...[
     'test',
     'flyway-migrations',
+    'build-cli-bundle',
     'mysql-integration',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
   ].map((name) => ['sdk-java', name]),
+  ['sdk-java-flyway-open-prs', 'recheck'],
+  ['sdk-java-contract-open-prs', 'recheck'],
   ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
     'qwen-autofix',
     name,

@@ -77,14 +77,6 @@ public class HarnessCoordinator {
     private static final Set<String> POOL_OWNERSHIP_WAIT_CODES = Set.of(
             "harness_owner_still_live", "harness_placement_changed",
             "harness_placement_quiescing", "harness_placement_released");
-    // `hosted_turn_recovery_in_progress` is the ONLY refusal the daemon
-    // provably clears under its own recovery channel: the wake pump
-    // settles the park the prompt route still sees. A user Turn arriving
-    // in that window must outlive the park, whatever the shared budget
-    // already bought on durable refusals — the durable meaning stays on
-    // `hosted_turn_recovery_required` and still meets the budget.
-    private static final Set<String> TRANSIENT_RECOVERY_WINDOW_409_CODES =
-            Set.of("hosted_turn_recovery_in_progress");
     // A generation change on a bound Session is exempt from the retry
     // budget because one change is bounded by the prior generation's
     // lease. A Harness that restarts between every attempt keeps throwing
@@ -151,6 +143,11 @@ public class HarnessCoordinator {
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
     private static final Duration PLACEMENT_DRAIN_RETRY_DELAY =
             Duration.ofMillis(100);
+    // Another replica may be opening the Session, as a host does ahead of the
+    // first Turn. That open ends on its own, usually within a few seconds, so
+    // the Turn polls for it before it falls back to the charged retries.
+    private static final Duration FIRST_OPEN_POLL = Duration.ofMillis(200);
+    private static final Duration FIRST_OPEN_WAIT = Duration.ofSeconds(5);
 
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness,
@@ -614,6 +611,8 @@ public class HarnessCoordinator {
             boolean recoveringCancellation, AtomicBoolean leaseLost) {
         int readinessRetries = 0;
         long readinessDeadline = 0;
+        int firstOpenPolls = 0;
+        long firstOpenDeadline = 0;
         while (true) {
             try {
                 if (session.harnessBootId() == null) {
@@ -642,6 +641,18 @@ public class HarnessCoordinator {
                     return null;
                 }
             } catch (HarnessSessionRefusedFailure | HarnessHttpFailure refusal) {
+                if (session.harnessBootId() == null && !claimed.submissionAttempted()
+                        && isHeldElsewhere(refusal)) {
+                    if (firstOpenPolls++ == 0) {
+                        firstOpenDeadline = System.nanoTime()
+                                + Math.min(FIRST_OPEN_WAIT.toNanos(), preparationTimeout.toNanos());
+                    }
+                    if (!waitForLoad(claimed, leaseLost, refusal, firstOpenDeadline,
+                            FIRST_OPEN_POLL.toMillis())) {
+                        return null;
+                    }
+                    continue;
+                }
                 // Preserve ordinary retries, including on a mixed fleet. Only a
                 // known readiness refusal on the prepared, unsubmitted load may
                 // outlast them, granted a fresh window measured from the first
@@ -656,8 +667,8 @@ public class HarnessCoordinator {
                 if (readinessRetries == 0) {
                     readinessDeadline = System.nanoTime() + preparationTimeout.toNanos();
                 }
-                if (!waitForPreparedLoad(claimed, leaseLost, refusal, readinessDeadline,
-                        readinessRetries++)) {
+                if (!waitForLoad(claimed, leaseLost, refusal, readinessDeadline,
+                        retryDelay(retryInitialDelay, retryMaxDelay, readinessRetries++))) {
                     return null;
                 }
             }
@@ -674,10 +685,14 @@ public class HarnessCoordinator {
                 && "workspace_unavailable".equals(http.getErrorCode());
     }
 
-    private boolean waitForPreparedLoad(TurnRecord turn, AtomicBoolean leaseLost,
-            RuntimeException refusal, long deadline, int attempt) {
-        long retryAt = System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(retryDelay(retryInitialDelay, retryMaxDelay, attempt));
+    private static boolean isHeldElsewhere(RuntimeException error) {
+        return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
+                && "hosted_session_already_attached".equals(http.getErrorCode());
+    }
+
+    private boolean waitForLoad(TurnRecord turn, AtomicBoolean leaseLost,
+            RuntimeException refusal, long deadline, long delayMillis) {
+        long retryAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMillis);
         while (true) {
             if (leaseLost.get() || !preparationTurnActive(turn)) {
                 return false;
@@ -838,9 +853,11 @@ public class HarnessCoordinator {
             recoveredCancellation = "CANCELLING".equals(claimed.status());
             if (!recoveredCancellation && session.harnessBootId() != null
                     && claimed.harnessEventEpoch() != null) {
+                Long savedReply = runtimeRecovery.savedReplySequence();
                 store.retractContinuationOutput(session.tenantId(),
                         session.sessionId(), claimed.turnId(), owner,
-                        session.harnessBootId(), claimed.harnessEventEpoch());
+                        session.harnessBootId(), claimed.harnessEventEpoch(),
+                        savedReply == null ? 0 : savedReply + 1);
             }
             if (!store.bindRecoveredHarness(session.tenantId(),
                     session.sessionId(), claimed.turnId(), owner,
@@ -924,7 +941,7 @@ public class HarnessCoordinator {
                 // old generation owned (a requested approval died with that
                 // owner), a coded 409 is the honest answer and re-issuing
                 // the same cancel cannot settle the Turn either. Adopt the
-                // attach epoch below and open the stream instead: the
+                // attach epoch below and hand off to event push instead: the
                 // replay surfaces the pending Action, whose durable
                 // resolution the next redispatch settles as this cancel.
                 if (error.getStatusCode() != 409
@@ -933,13 +950,13 @@ public class HarnessCoordinator {
                     throw error;
                 }
                 LOG.info("Hosted Harness cancel lands on no live Turn;"
-                                + " streaming the parked Turn instead"
+                                + " handing off the parked Turn instead"
                                 + " tenant={} session={} turn={}",
                         claimed.tenantId(), claimed.sessionId(),
                         claimed.turnId());
             }
             // The plain attach minted this generation's own epoch: the
-            // SSE that follows must stream THAT epoch, or the daemon
+            // follow-on event push must carry THAT epoch, or the daemon
             // rejects the channel on epoch mismatch (R8-1'). Only the epoch
             // moves, though — the consumed watermark must NOT jump to the
             // attach's journal tail, or a committed-but-undelivered tail
@@ -970,7 +987,7 @@ public class HarnessCoordinator {
             // may have been admitted by the lost generation without
             // recording it (R10-4). The same live boot is safe: the
             // daemon dedupes the replayed admission, so the drive falls
-            // through to the 409 adopt and the stream. Refuse only with
+            // through to the 409 adopt and event push hand-off. Refuse only with
             // evidence the generation changed.
             if (claimed.harnessEventEpoch() == null
                     && claimed.submissionAttempted()
@@ -998,9 +1015,9 @@ public class HarnessCoordinator {
                 }
                 session = store.requireSession(session.tenantId(),
                         session.sessionId());
-                // The plain attach minted its own epoch: the stream's
+                // The plain attach minted its own epoch: the Turn's event
                 // epoch must move to this generation as well, or the
-                // follow-on SSE is rejected (R8-1').
+                // follow-on event push is rejected (R8-1').
                 current = store.findTurn(claimed.tenantId(),
                         claimed.sessionId(), claimed.turnId()).orElseThrow();
                 String priorEpoch = current.harnessEventEpoch();
@@ -1097,7 +1114,7 @@ public class HarnessCoordinator {
                     // epoch was ever recorded, yet the daemon durably holds
                     // THIS prompt accepted and unsettled — re-POSTing can
                     // never replay it. Adopt the attach's epoch with the
-                    // consumed watermark kept, then open the stream: the
+                    // consumed watermark kept, then hand off event push: the
                     // replay surfaces the parked Turn (a requested Action
                     // resolves durably, and a later redispatch drives what
                     // it unlocks — R10-4). Without the prior mark this code
@@ -1124,13 +1141,13 @@ public class HarnessCoordinator {
                             current.sessionId(), current.turnId())
                             .orElseThrow();
                     // The attach may have driven this prompt's parked
-                    // execution to a continuation-ready phase. Opening the
-                    // stream alone never settles such a park — the daemon's
+                    // execution to a continuation-ready phase. Handing off
+                    // event push alone never settles such a park — the daemon's
                     // only continuation entry is the continue route — so
                     // drive it here under the same watermark guards as the
                     // bound recovery arm (#17521). A park that is not
-                    // continuation-ready (a requested Action) keeps the
-                    // stream semantics: its durable resolution drives a
+                    // continuation-ready (a requested Action) relies on the
+                    // event replay path: its durable resolution drives a
                     // later redispatch.
                     if (runtimeRecovery != null
                             && runtimeRecovery.isContinuationReady()) {
@@ -1177,7 +1194,7 @@ public class HarnessCoordinator {
                             AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + attachment.bootId(),
                             leaseDuration)) {
                         // The Harness now holds the lease and pushes the
-                        // Turn's events; no stream opens here.
+                        // Turn's events.
                         recordDispatchState("handed_off", null, false, false);
                         return true;
                     }
@@ -1209,10 +1226,10 @@ public class HarnessCoordinator {
                 && AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode());
     }
 
-    // A Session whose work poller is reached only through its poll never streams. The holder takes the Turn's
-    // lease first, since a pusher that starts before it would be refused, and then pushes from the consumed
-    // cursor. A push the Harness refuses takes the lease back and throws, so the caller can retry the Turn. Any
-    // other failure may hide a pusher that did start, so its lease is left to lapse.
+    // The pull holder takes the Turn's lease first, since a pusher that starts before it would be refused,
+    // and then pushes from the consumed cursor. A push the Harness refuses takes the lease back and throws,
+    // so the caller can retry the Turn. Any other failure may hide a pusher that did start, so its lease is
+    // left to lapse.
     private boolean handOffToHolder(TurnRecord turn, String holderBoot, AtomicBoolean leaseLost) {
         requireLease(leaseLost);
         long deadlineNanos = System.nanoTime() + leaseDuration.toNanos();
@@ -1539,9 +1556,8 @@ public class HarnessCoordinator {
                         // the coded refusal, and re-issuing that same cancel
                         // settles nothing (the round-9 wedge). The cancellation
                         // takeover load is the only route that pays it, so it
-                        // goes out inline over THIS attachment — the stream the
-                        // coordination already runs, or a pull holder's pusher,
-                        // then lands the settle. A
+                        // goes out inline over THIS attachment — the pull
+                        // holder's event pusher then lands the settle. A
                         // load the daemon can only answer with a plain attach
                         // pays nothing at that moment, and this method runs
                         // once per lease-renewal tick (~500ms): pace the load

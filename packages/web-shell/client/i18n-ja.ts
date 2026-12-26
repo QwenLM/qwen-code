@@ -3380,6 +3380,11 @@ ${v.url}`
       : `${v?.count ?? 0} 件の選択したセッションとその会話履歴が完全に削除されます。この操作は元に戻せません。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '現在の会話も含まれており、削除後に閉じられます。',
+  'sidebar.deleteUnavailable': '削除不可',
+  'sidebar.deleteSkipped': 'スキップ予定',
+  'sidebar.deleteNotDirect': '直接削除の対象外',
+  'sidebar.deleteCascadeNote':
+    'このグループの子セッションは、確認時にアイドル状態であれば親と一緒に削除される場合があります。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '選択したセッションのうち 1 件は実行中または削除できないため、スキップされます。'
@@ -5106,6 +5111,9 @@ ${v.url}`
   'sources.attachmentsLoadFailed': (v) =>
     `アップロードされたファイルの読み込みに失敗しました: ${v?.error ?? '不明なエラー'}`,
   'sources.openOriginal': 'オリジナルを開く',
+  'sources.openSession': 'セッションを開く',
+  'sources.displayOnly': '表示のみ',
+  'sources.details': 'ソースの詳細',
   'sources.unavailable':
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',

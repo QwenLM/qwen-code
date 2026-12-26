@@ -32,6 +32,7 @@ import { DAEMON_PLAN_TOOL_CALL_ID } from './types.js';
 import { createDaemonToolResultTextPreview } from './toolPreview.js';
 import {
   capDetails,
+  capToolName,
   getFirstString,
   getOutputText,
   getString,
@@ -1214,13 +1215,23 @@ function normalizeSessionUpdate(
         const lifecycle = extractToolLifecycle(update);
         const lifecycleCallId =
           getString(update, 'toolCallId') ?? lifecycle?.callId;
-        if (!lifecycle?.toolName || !lifecycleCallId) return [];
+        const lifecycleToolName = capToolName(lifecycle?.toolName);
+        if (!lifecycleToolName || !lifecycleCallId) return [];
+        const rawParentToolCallId = extractParentToolCallId(update);
+        const parentToolCallId =
+          rawParentToolCallId && rawParentToolCallId !== lifecycleCallId
+            ? rawParentToolCallId
+            : undefined;
         return [
           {
             ...base,
             type: 'tool.update' as const,
             toolCallId: lifecycleCallId,
-            toolName: lifecycle.toolName,
+            toolName: lifecycleToolName,
+            ...(lifecycle?.subagentId
+              ? { subagentId: lifecycle.subagentId }
+              : {}),
+            ...(parentToolCallId ? { parentToolCallId } : {}),
             nameOnly: true,
           },
         ];
@@ -1424,18 +1435,20 @@ function normalizeToolUpdate(
   const resultPreview = createDaemonToolResultTextPreview(
     getString(transcript, 'resultPreviewText') ?? '',
   );
-  const toolName =
+  const lifecycle = extractToolLifecycle(update);
+  const toolName = capToolName(
     getString(update, 'toolName') ??
-    getString(update, 'name') ??
-    (metadata ? getString(metadata, 'toolName') : undefined) ??
-    (metadata ? getString(metadata, 'name') : undefined) ??
-    // Lifecycle frames name the tool only under `_meta.toolLifecycle` (see
-    // transcript-replay's `createTranscriptToolLifecycleUpdate`), so a
-    // subagent tool call whose surviving frame carries no explicit title or
-    // toolName would otherwise project as the generic "Tool". Explicit names
-    // above still win. Read it through the same validator as the metadata-only
-    // arm so one payload gets one trust decision. #16301
-    extractToolLifecycle(update)?.toolName;
+      getString(update, 'name') ??
+      (metadata ? getString(metadata, 'toolName') : undefined) ??
+      (metadata ? getString(metadata, 'name') : undefined) ??
+      // Lifecycle frames name the tool only under `_meta.toolLifecycle` (see
+      // transcript-replay's `createTranscriptToolLifecycleUpdate`), so a
+      // subagent tool call whose surviving frame carries no explicit title or
+      // toolName would otherwise project as the generic "Tool". Explicit names
+      // above still win. Read it through the same validator as the metadata-only
+      // arm so one payload gets one trust decision. #16301
+      lifecycle?.toolName,
+  );
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
   const titleIsMachine = metadata?.['titleIsMachine'];
@@ -1511,6 +1524,10 @@ function normalizeToolUpdate(
   const subagentType =
     getString(update, 'subagentType') ??
     (metadata ? getString(metadata, 'subagentType') : undefined);
+  const subagentId =
+    getString(update, 'subagentId') ??
+    (metadata ? getString(metadata, 'subagentId') : undefined) ??
+    lifecycle?.subagentId;
   const agent = extractAgentIdentity(update);
   const startedAt = numberField(metadata, 'startedAt');
   const durationMs = numberField(metadata, 'durationMs');
@@ -1533,6 +1550,7 @@ function normalizeToolUpdate(
     ...(serverId ? { serverId } : {}),
     ...(parentToolCallId ? { parentToolCallId } : {}),
     ...(subagentType ? { subagentType } : {}),
+    ...(subagentId ? { subagentId } : {}),
     ...(agent ? { agent } : {}),
     ...(typeof subagentSessionReady === 'boolean'
       ? { subagentSessionReady }
