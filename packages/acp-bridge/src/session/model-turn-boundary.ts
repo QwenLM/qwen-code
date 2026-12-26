@@ -8,6 +8,10 @@ import {
   PromptDeadlineExceededError,
   SessionNotFoundError,
 } from '../bridgeErrors.js';
+import {
+  INTERRUPTED_PROMPT_ABORT_REASON,
+  USER_CANCEL_ABORT_REASON,
+} from '../bridgeTypes.js';
 import type { EventBus } from '../eventBus.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { hasModelSwitchGuard } from './model-switch-guard.js';
@@ -377,10 +381,15 @@ export class ModelTurnBoundary {
     }
     assertLive(sessionId, owner);
     if (isClosing()) throw new SessionNotFoundError(sessionId);
-    if (waited && abortSignal?.aborted) {
+    if (abortSignal?.aborted) {
       const reason = abortSignal.reason;
-      if (reason instanceof PromptDeadlineExceededError) throw reason;
-      throw new DOMException('Prompt aborted', 'AbortError');
+      const internalCancel =
+        reason === USER_CANCEL_ABORT_REASON ||
+        reason === INTERRUPTED_PROMPT_ABORT_REASON;
+      if (waited || !internalCancel) {
+        if (reason instanceof PromptDeadlineExceededError) throw reason;
+        throw new DOMException('Prompt aborted', 'AbortError');
+      }
     }
   }
 
