@@ -49,9 +49,9 @@ export interface SkillConfig {
    * registration at all. A tool the `settings.tools.eager` allowlist omits
    * stays deferred regardless of this grant. With the direct-mode bridge
    * available, the model uses `tool_search` then `tool_call`. Code mode
-   * uses top-level `tool_search` then `exec`. To send its schema upfront, add an
-   * eager-by-default tool to `tools.eager` or a deferred-by-default tool
-   * to `tools.visible`, then restart (#9827).
+   * discovers deferred tools through `ALL_TOOLS` inside `exec`. To send a
+   * tool's schema upfront, add an eager-by-default tool to `tools.eager`
+   * or a deferred-by-default tool to `tools.visible`, then restart (#9827).
    * Malformed entries are ignored. See `applySkillAllowedTools`.
    */
   allowedTools?: string[];
