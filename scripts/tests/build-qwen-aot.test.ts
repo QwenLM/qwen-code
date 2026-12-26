@@ -19,6 +19,7 @@ import {
   collectAssets,
   digestFiles,
   isHarnessSource,
+  LEGACY_CORE_PATCHES,
   patchOnce,
 } from '../lib/qwen-aot-compile.ts';
 
@@ -73,6 +74,13 @@ describe('qwen-aot-compile', () => {
     expect(patchOnce('a b c', 'b', '$&')).toBe('a $& c');
     expect(() => patchOnce('a c', 'b', 'x')).toThrow('exactly one');
     expect(() => patchOnce('b b', 'b', 'x')).toThrow('exactly one');
+  });
+
+  it('still finds what it replaces in packages/core', () => {
+    for (const [file, ...edits] of LEGACY_CORE_PATCHES) {
+      const source = readFileSync(file, 'utf8');
+      for (const [from] of edits) patchOnce(source, from, '');
+    }
   });
 
   it('gives files with other contents another digest', () => {

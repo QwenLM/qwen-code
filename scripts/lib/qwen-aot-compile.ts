@@ -181,6 +181,45 @@ export function digestFiles(files: Iterable<[string, string]>): string {
   return hash.digest('hex');
 }
 
+type Edit = [from: string, to: string];
+
+const BOOTSTRAP = path.join(coreDist, 'bootstrap', 'bunNativesBootstrap.js');
+const importRepair = `import { repairBunNativesRuntime } from ${JSON.stringify(BOOTSTRAP)};`;
+
+/**
+ * The daemon gets the unpacked terminal addon and ripgrep, too. The resolver of
+ * the kernel cannot read the package of the addon, whose `exports` is a string,
+ * and the daemon looks for ripgrep beside the executable and above it. The
+ * tsconfig paths of packages/serve lead to the sources of the 0.x core.
+ */
+export const LEGACY_CORE_PATCHES: Array<[file: string, ...edits: Edit[]]> = [
+  [
+    path.join(legacyCore, 'src', 'utils', 'bun-pty.ts'),
+    [
+      "import { aotBundleDir } from './bundlePaths.js';",
+      `import { aotBundleDir } from './bundlePaths.js';\n${importRepair}`,
+    ],
+    [
+      'require.resolve(platformPackage);',
+      "path.join(repairBunNativesRuntime() ?? '/dev/null', 'node_modules', platformPackage, 'lib/index.js');",
+    ],
+    // The system may empty the temporary directory while a daemon runs; every
+    // terminal on macOS starts through the helper there.
+    [
+      'if (cachedNative) return cachedNative;',
+      "if (cachedNative && (process.platform !== 'darwin' || fs.existsSync(cachedNative.helperPath))) return cachedNative;",
+    ],
+  ],
+  [
+    path.join(legacyCore, 'src', 'utils', 'ripgrepUtils.ts'),
+    ['const __filename = ', `${importRepair}\nconst __filename = `],
+    [
+      "const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';",
+      "const dir = repairBunNativesRuntime();\n    return dir && path.join(dir, 'vendor', 'ripgrep', `${arch}-${platform}`, 'rg');\n    const binaryName = 'rg';",
+    ],
+  ],
+];
+
 /** Modules with other contents in the executable, by path. */
 function createReplacements(
   version: string,
@@ -200,15 +239,10 @@ export const ${name} = Object.fromEntries(
     .map(([key, entry]) => [key, ${value}]),
 );`;
   const relative = (file: string) => path.relative(generated, file);
-  const bootstrap = path.join(coreDist, 'bootstrap', 'bunNativesBootstrap.js');
-  const importRepair = `import { repairBunNativesRuntime } from ${JSON.stringify(bootstrap)};`;
   const nativesDigest = digestFiles(
     [...natives].map(([key, { source }]) => [key, source]),
   );
-  const patched = (
-    file: string,
-    ...edits: Array<[from: string, to: string]>
-  ) => {
+  const patched = (file: string, ...edits: Edit[]) => {
     try {
       const contents = edits.reduce(
         (source, [from, to]) => patchOnce(source, from, to),
@@ -269,7 +303,7 @@ export const ${name} = Object.fromEntries(
       "'--internal-stdio-guard'",
     ]),
     patched(
-      bootstrap,
+      BOOTSTRAP,
       // The kernel's key covers the paths only, so a rebuild of one version
       // would keep using the files an earlier build unpacked.
       [
@@ -310,36 +344,7 @@ export const ${name} = Object.fromEntries(
         "if (_ripgrepConfig && (_ripgrepConfig.mode === 'system' || existsSync(_ripgrepConfig.command))) {",
       ],
     ),
-    // The daemon gets the unpacked terminal addon and ripgrep, too. The resolver
-    // of the kernel cannot read the package of the addon, whose `exports` is a
-    // string, and the daemon looks for ripgrep beside the executable and above
-    // it. The tsconfig paths of packages/serve lead to the sources of the 0.x
-    // core.
-    patched(
-      path.join(legacyCore, 'src', 'utils', 'bun-pty.ts'),
-      [
-        "import { aotBundleDir } from './bundlePaths.js';",
-        `import { aotBundleDir } from './bundlePaths.js';\n${importRepair}`,
-      ],
-      [
-        'require.resolve(platformPackage);',
-        "path.join(repairBunNativesRuntime() ?? '/dev/null', 'node_modules', platformPackage, 'lib/index.js');",
-      ],
-      // The system may empty the temporary directory while a daemon runs; every
-      // terminal on macOS starts through the helper there.
-      [
-        'if (cachedNative) return cachedNative;',
-        "if (cachedNative && (process.platform !== 'darwin' || fs.existsSync(cachedNative.helperPath))) return cachedNative;",
-      ],
-    ),
-    patched(
-      path.join(legacyCore, 'src', 'utils', 'ripgrepUtils.ts'),
-      ['const __filename = ', `${importRepair}\nconst __filename = `],
-      [
-        "const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';",
-        "const dir = repairBunNativesRuntime();\n    return dir && path.join(dir, 'vendor', 'ripgrep', `${arch}-${platform}`, 'rg');\n    const binaryName = 'rg';",
-      ],
-    ),
+    ...LEGACY_CORE_PATCHES.map(([file, ...edits]) => patched(file, ...edits)),
     [
       path.join(coreDist, 'services', 'terminal', 'terminalPtyProcess.js'),
       `export * from ${JSON.stringify(path.join(qwenDist, 'aot', 'bun-terminal-pty.js'))};`,

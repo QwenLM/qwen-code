@@ -110,12 +110,10 @@ function installBun(target: string, dir: string): string {
  * the executable needs a page built for its own version.
  */
 function buildWebShell(version: string): void {
+  const outDir = path.join(root, 'packages/qwen/dist/web-shell');
   execFileSync(
     'npx',
-    [
-      ...['vite', 'build', '--logLevel', 'warn'],
-      ...['--outDir', path.join(root, 'packages/qwen/dist/web-shell')],
-    ],
+    [...['vite', 'build', '--logLevel', 'warn'], ...['--outDir', outDir]],
     {
       cwd: path.join(root, 'packages/web-shell'),
       env: {
@@ -126,6 +124,9 @@ function buildWebShell(version: string): void {
       stdio: 'inherit',
     },
   );
+  if (!readFileSync(path.join(outDir, 'sw.js'), 'utf8').includes(version)) {
+    throw new Error(`Web Shell was not built for version ${version}.`);
+  }
 }
 
 function minimalPdf(): string {

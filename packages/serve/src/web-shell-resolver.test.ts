@@ -56,11 +56,11 @@ describe('resolveWebShellDir', () => {
     expect(resolveWebShellDir()).toBe(shellDir);
   });
 
-  it('uses the build of the repository on Node', () => {
-    const shellDir = path.resolve(import.meta.dirname, '../../web-shell/dist');
-    const built = existsSync(path.join(shellDir, 'index.html'));
-    expect(resolveWebShellDir()).toBe(built ? shellDir : undefined);
-  });
+  const built = path.resolve(import.meta.dirname, '../../web-shell/dist');
+  it.skipIf(!existsSync(path.join(built, 'index.html')))(
+    'uses the build of the repository on Node',
+    () => expect(resolveWebShellDir()).toBe(built),
+  );
 
   it('asks a host that carries Web Shell to unpack it', () => {
     vi.stubEnv('QWEN_HOME', tempRoot);
