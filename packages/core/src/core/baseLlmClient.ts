@@ -48,6 +48,8 @@ import {
 import {
   CHARS_PER_TOKEN,
   estimateContentTokens,
+  estimateSystemInstructionTokens,
+  estimateToolTokens,
 } from '../services/tokenEstimation.js';
 import {
   defaultOutputCeiling,
@@ -113,54 +115,6 @@ export function isMainRoute(
     (!resolved?.authType || resolved.authType === main?.authType) &&
     (pin === undefined || pin === main?.baseUrl)
   );
-}
-
-/**
- * Estimate the tokens a `systemInstruction` occupies on the wire. It travels
- * with the request but is not part of `contents`, so a room term that measures
- * only `contents` over-budgets by exactly this much (#13208). Callers pass a
- * bare string, a `Part`, a `Part[]` or a `Content`, so normalize by shape
- * before reusing the `contents` estimator.
- */
-function estimateSystemInstructionTokens(
-  systemInstruction: GenerateContentConfig['systemInstruction'],
-): number {
-  if (!systemInstruction) return 0;
-  const value = systemInstruction as Content | Part | Part[] | string;
-  if (typeof value === 'string') {
-    return Math.ceil(value.length / CHARS_PER_TOKEN);
-  }
-  // Same shape-narrowing order `appendSystemInstruction` uses: a bare `Part`
-  // has every field optional, so `'parts' in value` alone cannot tell it apart
-  // from a `Content` — the array check on `.parts` is what decides.
-  let parts: Part[];
-  if (Array.isArray(value)) {
-    parts = value;
-  } else if (
-    typeof value === 'object' &&
-    'parts' in value &&
-    Array.isArray(value.parts)
-  ) {
-    parts = value.parts;
-  } else {
-    parts = [value as Part];
-  }
-  return estimateContentTokens([{ role: 'user', parts }]);
-}
-
-/**
- * Estimate the tokens a `tools` payload occupies on the wire. `generateJson`
- * sends the `respond_in_schema` declaration whose `parameters` is the
- * caller's whole schema — an arbitrarily large object — so a room term that
- * prices only `contents` and `systemInstruction` exact-fits the window and
- * leaves zero slack for the declaration riding along on the same request,
- * which is the unretried 400 the budget exists to prevent (#13208). The wire
- * form of a declaration is JSON whichever provider format it is translated
- * to, so charge its serialized size at the same ratio as the other terms.
- */
-function estimateToolTokens(tools: Tool[] | undefined): number {
-  if (!tools || tools.length === 0) return 0;
-  return Math.ceil(JSON.stringify(tools).length / CHARS_PER_TOKEN);
 }
 
 /**
