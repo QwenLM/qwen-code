@@ -86,7 +86,7 @@ Schema 规则：
 
 ### 写路径、显式同步与 Prune 生命周期
 
-- **写入顺序与失败保护（PR 2）**：`qwen extensions install <source> --scope workspace` 与 `link --scope workspace` 先准备或复用本机共享产物，再原子写入 `<workspace>/.qwen/extensions.json`（不再往全局 `state.json` 写入 `workspaceOverrides[ws]`）。若声明文件写入失败，保留原声明不受影响，未使用的产物安全留在缓存目录。提供 `--local-only` 标志以便仅写本机 `state.json`。
+- **写入顺序与失败保护（PR 2）**：`qwen extensions install <source> --scope workspace` 与 `link --scope workspace` 先准备或复用本机共享产物，再原子写入 `<workspace>/.qwen/extensions.json`（不再往全局 `state.json` 写入 `workspaceOverrides[ws]`）。若声明文件写入失败，保留原声明不受影响，未使用的产物安全留在缓存目录。回滚仅恢复安装工作区原有的本机选版及技能覆盖，保留其他工作区的并发写入，并跳过安装后已移除或替换的版本槽。提供 `--local-only` 标志以便仅写本机 `state.json`。
 - **工作区启停与卸载（PR 2）**：扩展由 `.qwen/extensions.json` 持有时，`enable` / `disable` 更新其 `enabled` 字段，`uninstall --scope workspace` 移除对应声明条目，但不删除本机共享产物。
 - **显式同步（PR 2）**：`qwen extensions sync` 要求 `isTrusted === true`，对每个 `missing` 声明走标准授权安装流程，并校验安装后算出的 `versionKey` / `extensionId` 与声明一致。
 - **显式清理（PR 2）**：`qwen extensions prune` 保持手动触发，同时保护 `state.json` 的 `workspaceOverrides` 与当前工作区 `.qwen/extensions.json` 引用的版本槽。基于引用的声明持有槽回收已退役：由于没有全局工作区注册表，`prune` 无法枚举所有可能引用某个声明持有槽的工作区，因此不再基于不完整的引用信息回收声明持有槽。声明持有槽的回收推迟到后续引入全局引用索引的设计。
