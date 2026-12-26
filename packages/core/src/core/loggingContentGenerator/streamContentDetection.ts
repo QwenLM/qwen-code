@@ -29,9 +29,12 @@ import { parseResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
  * preparation keeps TTFT from spanning the whole tool-call-only response.
  *
  * Chunks containing only role metadata, only usageMetadata (final summary
- * chunk), finish reasons, signature-only parts, or empty parts are NOT output
- * chunks — neither TTFT nor `gen_ai.response.time_to_first_chunk` should fire
- * on these.
+ * chunk), finish reasons, signature-only parts, or empty non-thought parts are
+ * NOT output chunks — neither TTFT nor `gen_ai.response.time_to_first_chunk`
+ * should fire on these. A `thought: true` part with no text is the deliberate
+ * exception: providers open a reasoning channel with an empty first delta
+ * (Anthropic's `<thinking>`, OpenAI Responses `reasoning_text.delta` /
+ * `reasoning_summary_text.delta`), and D1 counts reasoning as output.
  *
  * Centralised here (single predicate over the normalized GenerateContentResponse
  * shape) so the four provider generators (Anthropic / OpenAI / Gemini / Qwen)
