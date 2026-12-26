@@ -23,6 +23,7 @@ import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
 import type { Config } from '../config/config.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -389,8 +390,8 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // path — either `entryAc.signal.aborted` already true at registration
     // time, or `registry.register()` throwing — can flush via
     // `flushPartialLineBuffers` without hitting a TDZ ReferenceError.
-    const stdoutBuf = { value: '' };
-    const stderrBuf = { value: '' };
+    const stdoutBuf = { value: '', decoder: new StringDecoder('utf8') };
+    const stderrBuf = { value: '', decoder: new StringDecoder('utf8') };
     let tokenBucket = THROTTLE_BURST_SIZE;
     let lastRefill = Date.now();
 
@@ -438,7 +439,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // after flushing.
     const flushPartialLineBuffers = (): void => {
       for (const buf of [stdoutBuf, stderrBuf]) {
-        const trimmed = buf.value.trim();
+        const trimmed = (buf.value + buf.decoder.end()).trim();
         if (trimmed.length > 0) {
           throttledEmit(trimmed);
         }
@@ -518,13 +519,13 @@ class MonitorToolInvocation extends BaseToolInvocation<
     }
 
     const processLines = (
-      buffer: { value: string },
+      buffer: { value: string; decoder: StringDecoder },
       data: Buffer | string,
     ): void => {
       if (registration.status !== 'running') return;
 
       const text = stripAnsi(
-        typeof data === 'string' ? data : data.toString('utf-8'),
+        typeof data === 'string' ? data : buffer.decoder.write(data),
       );
       buffer.value += text;
 

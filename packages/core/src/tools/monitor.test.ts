@@ -1117,6 +1117,50 @@ describe('MonitorTool', () => {
       expect(callback).toHaveBeenCalledOnce();
     });
 
+    it('decodes split UTF-8 independently on interleaved stdout and stderr', async () => {
+      const callback = listen();
+      await run('some-cmd');
+      const out = Buffer.from('中文\r\n');
+      const err = Buffer.from('😀\n');
+
+      mockChild.stdout.emit('data', out.subarray(0, 1));
+      mockChild.stderr.emit('data', err.subarray(0, 2));
+      expect(callback).not.toHaveBeenCalled();
+      mockChild.stderr.emit('data', err.subarray(2));
+      mockChild.stdout.emit('data', out.subarray(1));
+
+      expect(callback).toHaveBeenCalledTimes(2);
+      expect(modelTextOf(callback, 0)).toContain('<result>😀</result>');
+      expect(modelTextOf(callback, 1)).toContain('<result>中文</result>');
+    });
+
+    it('flushes a split UTF-8 final line without a newline on close', async () => {
+      const callback = listen();
+      await run('some-cmd');
+      const bytes = Buffer.from('中文😀');
+      mockChild.stdout.emit('data', bytes.subarray(0, 8));
+      mockChild._emitExit(0);
+      mockChild.stdout.emit('data', bytes.subarray(8));
+      expect(callback).not.toHaveBeenCalled();
+      mockChild._emitClose(0);
+
+      expect(callback).toHaveBeenCalledTimes(2);
+      expect(modelTextOf(callback, 0)).toContain('<result>中文😀</result>');
+      expect(modelTextOf(callback, 1)).toContain('<status>completed</status>');
+    });
+
+    it('flushes incomplete UTF-8 once when a stream ends mid-character', async () => {
+      const callback = listen();
+      await run('some-cmd');
+      mockChild.stderr.emit('data', Buffer.from('log 中').subarray(0, -1));
+      mockChild._emitError(new Error('read failed'));
+      mockChild._emitClose(1);
+
+      expect(callback).toHaveBeenCalledTimes(2);
+      expect(modelTextOf(callback, 0)).toContain('<result>log \uFFFD</result>');
+      expect(modelTextOf(callback, 1)).toContain('<status>failed</status>');
+    });
+
     it('waits for stdio close before settling registry after process exit', async () => {
       await run('echo done');
       mockChild._emitExit(0);
