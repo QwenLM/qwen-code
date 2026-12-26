@@ -65,9 +65,18 @@ async function writeGitRepo(
 describe('managed-workspace-github', () => {
   let rootDir: string;
   let rootIdentity: { device: string; inode: string };
+  let savedEnv: Record<string, string | undefined>;
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    savedEnv = {
+      GH_CONFIG_DIR: process.env['GH_CONFIG_DIR'],
+      XDG_CONFIG_HOME: process.env['XDG_CONFIG_HOME'],
+      GIT_CEILING_DIRECTORIES: process.env['GIT_CEILING_DIRECTORIES'],
+    };
+    delete process.env['GH_CONFIG_DIR'];
+    delete process.env['XDG_CONFIG_HOME'];
+    delete process.env['GIT_CEILING_DIRECTORIES'];
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-gh-test-'));
     rootDir = await fs.realpath(tmp);
     await writeGitRepo(rootDir);
@@ -79,6 +88,10 @@ describe('managed-workspace-github', () => {
   });
 
   afterEach(async () => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await fs.rm(rootDir, { recursive: true, force: true });
   });
 
