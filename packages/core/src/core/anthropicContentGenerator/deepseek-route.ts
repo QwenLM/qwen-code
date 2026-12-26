@@ -84,3 +84,26 @@ export function resolveEffectiveBaseUrl(
   if (fromEnv) return fromEnv;
   return 'https://api.anthropic.com';
 }
+
+/**
+ * Whether the resolved baseURL is Anthropic's native API (or the SDK default
+ * when no baseURL is set). Used to gate IdeaLab-style proxy workarounds —
+ * `Authorization: Bearer` auth and the `claude-cli` User-Agent — so that
+ * users hitting `api.anthropic.com` directly keep the SDK-default
+ * `x-api-key` auth and a truthful `QwenCode` User-Agent (avoids identity
+ * misattribution in Anthropic-side logs/quotas).
+ */
+export function isAnthropicNativeBaseUrl(
+  contentGeneratorConfig: Pick<ContentGeneratorConfig, 'baseUrl'>,
+): boolean {
+  try {
+    const hostname = new URL(
+      resolveEffectiveBaseUrl(contentGeneratorConfig),
+    ).hostname
+      .toLowerCase()
+      .replace(/\.+$/, '');
+    return hostname === 'anthropic.com' || hostname.endsWith('.anthropic.com');
+  } catch {
+    return false;
+  }
+}

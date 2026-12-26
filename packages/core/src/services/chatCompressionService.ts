@@ -12,9 +12,11 @@ import {
   isMainRouteSelector,
   type GenerateTextResult,
 } from '../core/baseLlmClient.js';
+import { supportsThinkingBlockBinding } from '../core/anthropic-reasoning.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
 import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
 import {
+  isAnthropicNativeBaseUrl,
   isDeepSeekAnthropicRoute,
   resolveEffectiveBaseUrl,
 } from '../core/anthropicContentGenerator/deepseek-route.js';
@@ -1168,15 +1170,17 @@ export class ChatCompressionService {
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
       : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
-    let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
-    if (!sideQueryOnMainRoute && compactionAuthType) {
-      compactionRetryErrorCodes =
-        config.getResolvedModelConfig?.(
-          compactionAuthType,
-          compactionModelIdentity?.modelId ?? compactionModelSelector,
-          compactionModelEndpoint,
-        )?.generationConfig?.retryErrorCodes ?? compactionRetryErrorCodes;
-    }
+    const compactionRoute =
+      !sideQueryOnMainRoute && compactionAuthType
+        ? config.getResolvedModelConfig?.(
+            compactionAuthType,
+            compactionModelIdentity?.modelId ?? compactionModelSelector,
+            compactionModelEndpoint,
+          )
+        : undefined;
+    const compactionRetryErrorCodes =
+      compactionRoute?.generationConfig?.retryErrorCodes ??
+      contentGeneratorConfig.retryErrorCodes;
     // The server-reported ceiling is scoped to the route that reported it
     // (#13876): it is evidence about the endpoint and model the rejected
     // request targeted, and nothing more. A per-turn model override, or a
@@ -1592,21 +1596,29 @@ export class ChatCompressionService {
 
     if (!summaryResult) {
       abortSignal.throwIfAborted();
-      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
-      // window check may have cached input for a different summary route.
+      // Cold compression changes the prefix and disables thinking, so native
+      // Claude cannot use block_binding to discard mismatched signatures.
+      // DeepSeek Messages also drops thinking with includeThoughts:false.
       const reasoningConfig = {
         ...contentGeneratorConfig,
         authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
         baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
       };
       if (
-        sideQueryOnMainRoute &&
         compactionAuthType === AuthType.USE_ANTHROPIC &&
-        isDeepSeekAnthropicRoute(
-          reasoningConfig,
-          resolveReasoningForModel(config, reasoningConfig)?.profile,
-        )
+        ((sideQueryOnMainRoute &&
+          isDeepSeekAnthropicRoute(
+            reasoningConfig,
+            resolveReasoningForModel(config, reasoningConfig)?.profile,
+          )) ||
+          (isAnthropicNativeBaseUrl(
+            compactionRoute ?? contentGeneratorConfig,
+          ) &&
+            supportsThinkingBlockBinding(
+              compactionRoute?.id ?? contentGeneratorConfig.model,
+            )))
       ) {
+        // A prior window check may have cached input for a different route.
         stripThoughtSignatures = true;
         coldInput = undefined;
       }
