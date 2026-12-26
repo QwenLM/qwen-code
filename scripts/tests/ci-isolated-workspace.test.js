@@ -454,7 +454,6 @@ describe('standalone workspace CI', () => {
               QWEN_CI_AFFECTED_WORKSPACES: '',
               QWEN_CI_SKIP_UNIT_TESTS: '',
               QWEN_CI_UNIT_TEST_ONLY: '',
-              QWEN_CI_SKIP_UNIT_TESTS: '',
               QWEN_CI_SKIP_WORKFLOW_TESTS: '',
               QWEN_CI_TEST_CACHE_FILE: '',
               QWEN_CI_EXTRA_TESTS: '',
