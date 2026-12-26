@@ -984,7 +984,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging main b0e5d9ce and the round-3 turn-boundary fixes measures 2,148,825
 // injected JS bytes on Node 26.12.1 (component CSS 2,056,653), -36,835 vs the
 // 2,185,660 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_825;
+// Reply selection quote chips decode leading quote blocks in the read-only
+// transcript and render compact static chips; interactive composer copy stays
+// transcript-stubbed (empty locale stub) and third-party input bytes are
+// unchanged. After merging main b77f828df193 with the quote review fixes
+// (split-segment locate, full-length suffix scoring, disabled composer restore,
+// managed preview stripping, queued attachment preservation, dictation quote
+// revisions, command/history/persistence guards), the merged tree measures
+// 2,194,551 injected JS bytes (component CSS 2,057,311), about +12 KB over the
+// 2,182,267 shared-tree baseline. Re-track with the same 713 / 1,713 margins.
+// Merging main 51fe6203 with the model-scope slice measures 2,159,326 injected
+// JS bytes on Node 26.12.1 (component CSS 2,058,368), -35,225 vs the 2,194,551
+// row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_326;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -214,6 +214,8 @@ import {
   XIcon,
 } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ComposerReplyQuotes } from './composer/ComposerReplyQuotes';
+import type { ReplyQuote } from '../utils/reply-quote';
 import { FileAttachmentContent } from './FileAttachmentContent';
 import {
   WorkspaceSelector,
@@ -343,6 +345,8 @@ interface ChatEditorProps {
   submitDisabled?: boolean;
   placeholderText?: string;
   commands: CommandInfo[];
+  reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
@@ -533,6 +537,7 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
@@ -1975,6 +1980,8 @@ export const ChatEditor = memo(
       submitDisabled = false,
       placeholderText = 'Type a message...',
       commands,
+      reservedSlashCommandNames,
+      resolveSlashCommand,
       skills = [],
       onSkillsOpenChange,
       skillsLoading = false,
@@ -2099,6 +2106,7 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      onLocateReplyQuote,
       preparePastedImage,
       onImagePreview,
       draftImagePreviewInComposer,
@@ -2289,6 +2297,8 @@ export const ChatEditor = memo(
       fileDragEnabled: attachmentsEnabled,
       placeholderText,
       commands,
+      reservedSlashCommandNames,
+      resolveSlashCommand,
       skills,
       allowEmptySlashMenu:
         Boolean(onSkillsOpenChange) &&
@@ -3304,11 +3314,14 @@ export const ChatEditor = memo(
     const composerPreparing = cancelPreparing || core.submitPreparing;
     const simpleIdle =
       isSimple && !core.hasContent && !isRunning && !composerPreparing;
+    const replyQuotes = core.replyQuotes ?? [];
     const simpleEditing =
       isSimple &&
       isMobile &&
       !voiceActive &&
-      (mobileFocused || Boolean(core.mobileComposer?.value));
+      (mobileFocused ||
+        Boolean(core.mobileComposer?.value) ||
+        replyQuotes.length > 0);
     const canHold =
       simpleIdle &&
       core.mobileComposer?.value === '' &&
@@ -4154,7 +4167,8 @@ export const ChatEditor = memo(
               ? {
                   onSelect: handleAddMenuBtw,
                   disabledReason:
-                    core.hasAttachments || core.pendingImageBatchCount > 0
+                    core.handle.hasAttachments() ||
+                    core.pendingImageBatchCount > 0
                       ? t('composerAdd.btw.textOnly')
                       : isPreparing
                         ? t('common.loading')
@@ -5266,11 +5280,23 @@ export const ChatEditor = memo(
                 })}
               </div>
             )}
-            {(core.composerTags.length > 0 || core.pastedFiles.length > 0) && (
+            {(replyQuotes.length > 0 ||
+              core.composerTags.length > 0 ||
+              core.pastedFiles.length > 0) && (
               <div
                 className={styles.attachments}
                 data-web-shell-composer-attachments
               >
+                <ComposerReplyQuotes
+                  quotes={replyQuotes}
+                  isMobile={isMobile}
+                  disabled={disabled}
+                  onLocate={onLocateReplyQuote}
+                  onRemove={(i) => {
+                    core.removeReplyQuote?.(i);
+                    core.focus();
+                  }}
+                />
                 {core.composerTags.length > 0 && (
                   <TooltipPrimitive.Provider
                     delayDuration={0}
