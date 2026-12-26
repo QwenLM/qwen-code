@@ -468,77 +468,102 @@ function toRawAbsolutePath(candidate: string): string {
   return absolute.slice(0, end);
 }
 
-// Concatenate without path.join: `..` in a symlink target or a missing tail
-// must reach realpath untouched so the kernel resolves it after any symlink
-// segment that precedes it.
-function appendRawPath(base: string, tail: string): string {
-  return base.endsWith(path.sep)
-    ? `${base}${tail}`
-    : `${base}${path.sep}${tail}`;
+function splitPathSegments(target: string): {
+  root: string;
+  segments: string[];
+} {
+  const normalized =
+    process.platform === 'win32' ? target.replaceAll('/', '\\') : target;
+  const { root } = path.parse(normalized);
+  return {
+    root,
+    segments: normalized
+      .slice(root.length)
+      .split(path.sep)
+      .filter((segment) => segment.length > 0),
+  };
 }
 
+// Walks components in filesystem order so `..` pops whatever the preceding
+// symlinks resolved to, and missing components stay lexical so a later `..`
+// can still pop them (os.path.realpath(strict=False) semantics).
 function resolveCanonicalPathIfPresent(
-  candidate: string,
-  seen: ReadonlySet<string>,
-  state: { hops: number; exceeded: boolean },
-): string {
-  const resolved = path.resolve(candidate);
-  let current = toRawAbsolutePath(candidate);
-  const missing: string[] = [];
-  for (;;) {
+  absoluteCandidate: string,
+): string | undefined {
+  const { root, segments } = splitPathSegments(absoluteCandidate);
+  let current = root;
+  let hops = 0;
+  const pending = [...segments].reverse();
+  const activeSymlinks = new Set<string>();
+  const frames: Array<{ symlink: string; baseHeight: number }> = [];
+  while (pending.length > 0) {
+    while (
+      frames.length > 0 &&
+      pending.length === frames[frames.length - 1]!.baseHeight
+    ) {
+      activeSymlinks.delete(frames.pop()!.symlink);
+    }
+    const segment = pending.pop()!;
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, segment);
+    let stat: fs.Stats | undefined;
     try {
-      const canonical = fs.realpathSync.native(current);
-      return missing.length === 0
-        ? canonical
-        : path.join(canonical, ...missing.reverse());
+      stat = fs.lstatSync(next);
     } catch {
-      let link: string | undefined;
+      stat = undefined;
+    }
+    if (stat === undefined) {
+      current = next;
+      continue;
+    }
+    if (!stat.isSymbolicLink()) {
       try {
-        if (!seen.has(current) && fs.lstatSync(current).isSymbolicLink()) {
-          link = fs.readlinkSync(current);
-        }
+        current = fs.realpathSync.native(next);
       } catch {
-        // Not a symlink (or unreadable); walk to the parent below.
+        current = next;
       }
-      if (link !== undefined) {
-        if (state.hops >= MAX_SYMLINK_HOPS) {
-          state.exceeded = true;
-          return resolved;
-        }
-        state.hops += 1;
-        const parent = path.dirname(current);
-        const destination = path.isAbsolute(link)
-          ? link
-          : appendRawPath(
-              resolveCanonicalPathIfPresent(parent, seen, state),
-              link,
-            );
-        if (state.exceeded) return resolved;
-        const target =
-          missing.length === 0
-            ? destination
-            : appendRawPath(destination, missing.reverse().join(path.sep));
-        return resolveCanonicalPathIfPresent(
-          target,
-          new Set([...seen, current]),
-          state,
-        );
-      }
-      const parent = path.dirname(current);
-      if (parent === current) return resolved;
-      missing.push(path.basename(current));
-      current = parent;
+      continue;
+    }
+    if (activeSymlinks.has(next)) {
+      return path.join(next, ...[...pending].reverse());
+    }
+    if (hops >= MAX_SYMLINK_HOPS) return undefined;
+    hops += 1;
+    let link: string;
+    try {
+      link = fs.readlinkSync(next);
+    } catch {
+      current = next;
+      continue;
+    }
+    activeSymlinks.add(next);
+    frames.push({ symlink: next, baseHeight: pending.length });
+    const parts = splitPathSegments(link);
+    if (path.isAbsolute(link)) {
+      current = parts.root;
+    }
+    for (let index = parts.segments.length - 1; index >= 0; index -= 1) {
+      pending.push(parts.segments[index]!);
     }
   }
+  return current;
 }
 
 // Resolves symlinked ancestors of paths that do not exist yet, so an
 // unmaterialized reserved root can still be compared with canonical candidates.
 export function canonicalizePathIfPresent(candidate: string): string {
   const fallback = path.resolve(candidate);
-  const state = { hops: 0, exceeded: false };
-  const canonical = resolveCanonicalPathIfPresent(candidate, new Set(), state);
-  return state.exceeded ? fallback : canonical;
+  const raw = toRawAbsolutePath(candidate);
+  try {
+    return fs.realpathSync.native(raw);
+  } catch {
+    // Not fully materialized (or cyclic); resolve the components that exist.
+  }
+  return resolveCanonicalPathIfPresent(raw) ?? fallback;
 }
 
 export function isReservedConversationWorkspacePath(
@@ -549,6 +574,8 @@ export function isReservedConversationWorkspacePath(
   const resolvedRoot = path.resolve(conversationsRootPath);
   const canonicalCandidate = canonicalizePathIfPresent(candidate);
   const canonicalRoot = canonicalizePathIfPresent(conversationsRootPath);
+  // Existing components normalize case via realpath, but a differently-cased
+  // unmaterialized tail on a case-insensitive filesystem still misses.
   return (
     resolvedCandidate === resolvedRoot ||
     isWithinRoot(resolvedCandidate, resolvedRoot) ||

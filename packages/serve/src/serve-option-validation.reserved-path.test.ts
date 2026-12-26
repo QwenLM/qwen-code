@@ -115,6 +115,31 @@ describe('isReservedConversationWorkspacePath', () => {
 
 describe('canonicalizePathIfPresent', () => {
   it.skipIf(process.platform === 'win32')(
+    'resolves symlinks exposed after collapsing a missing .. tail',
+    async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-dotdot-'));
+      const realDir = path.join(tmpDir, 'real');
+      const targetDir = path.join(realDir, 'targetdir');
+      const conv = path.join(realDir, 'conv');
+      const alias = path.join(realDir, 'alias');
+      await mkdir(targetDir, { recursive: true });
+      await symlink(targetDir, conv);
+      await symlink(`ghost${path.sep}..${path.sep}conv`, alias);
+      const candidate = `${realDir}${path.sep}ghost${path.sep}..${path.sep}conv`;
+      const canonicalTarget = realpathSync.native(targetDir);
+      try {
+        expect(canonicalizePathIfPresent(candidate)).toBe(canonicalTarget);
+        expect(canonicalizePathIfPresent(alias)).toBe(canonicalTarget);
+        expect(isReservedConversationWorkspacePath(candidate, targetDir)).toBe(
+          true,
+        );
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'returns a finite fallback for a cyclic symlink',
     async () => {
       const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-cycle-'));
@@ -128,7 +153,7 @@ describe('canonicalizePathIfPresent', () => {
       await symlink(first, second);
       try {
         expect(canonicalizePathIfPresent(path.join(aliasDir, 'first'))).toBe(
-          path.join(realpathSync.native(realDir), 'second'),
+          path.join(realpathSync.native(realDir), 'first'),
         );
       } finally {
         await rm(tmpDir, { recursive: true, force: true });
