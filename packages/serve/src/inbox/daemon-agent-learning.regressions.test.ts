@@ -26,7 +26,12 @@ import {
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { DaemonClient, createInboxLearningClient } from '@qwen-code/sdk/daemon';
+import { tagListener } from '../local-control/listener-identity.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import { planInboxCase } from './case-plan.js';
+import * as model from './conversation-model.js';
 import { createInboxAgentSettingsService } from './agent-settings.js';
 import { createInboxCaseStore, type InboxCase } from './case-store.js';
 import {
@@ -153,6 +158,173 @@ function makeLearning(
   });
   return { app, handle, runtime, runtimeB, feedback, service };
 }
+
+it('uses only SDK-confirmed preferences in planning and drops them after revocation', async () => {
+  const settings = makeSettings({ mode: 'observe' });
+  const { app, handle, runtime } = makeLearning(settings);
+  const server = app.listen(0, '127.0.0.1');
+  tagListener(server, { kind: 'primary' });
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No port');
+    const client = createInboxLearningClient(
+      new DaemonClient({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        token: 'primary-token',
+      }),
+    );
+    const workspaceId = runtime.workspaceId;
+    const preview = {
+      workspaceId,
+      eventKind: 'pr_attention',
+      prSignal: 'failingCi',
+      source: 'user_preference',
+      text: '维护用 Flash',
+    } as const;
+    const { token } = await client.previewInboxKnowledge(preview);
+    expect(token).toBeTruthy();
+    const choice = {
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+    } as const;
+    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
+      JSON.stringify({
+        choice,
+        reason: 'CI failed',
+        expectedOutcome: 'Diagnosis',
+      }),
+    );
+    const plan = async () => {
+      complete.mockClear();
+      const result = await planInboxCase({
+        inboxCase: {
+          workspaceId,
+          revision: 1,
+          eventRefs: [{ id: 'e', version: 'v' }],
+        },
+        settings,
+        settingsRevision: 1,
+        learningEnabled: true,
+        readPreferences: handle.readPreferences,
+        facts: [
+          {
+            event: {
+              workspaceId,
+              sessionId: 's',
+              kind: 'pr_attention',
+              id: 'e',
+              version: 'v',
+              summary: 'CI failed',
+              occurredAt: NOW,
+            },
+            evidence: {
+              workspaceId,
+              sessionId: 's',
+              state: 'idle',
+              watching: false,
+              prs: [
+                {
+                  eventId: 'e',
+                  version: 'v',
+                  role: 'create',
+                  signal: 'failingCi',
+                  status: 'human',
+                },
+              ],
+            },
+          },
+        ],
+        prSignals: ['failingCi'],
+        eligible: [choice],
+        target: { workspaceId, sessionId: 's', state: 'idle', watching: false },
+        trustedProject: () => ({ workspaceId, root: runtime.workspaceCwd }),
+        model: (id) => ({
+          id,
+          label: id,
+          model: id,
+          protocol: 'openai',
+          registryRouteKey: id,
+          endpoint: 'https://example.invalid',
+          apiKey: 'fixture',
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      expect(result.state).toBe('simulated');
+      expect(complete).toHaveBeenCalledTimes(1);
+      const [[route, prompt]] = complete.mock.calls;
+      expect(route.id).toBe('m');
+      expect(prompt).not.toContain(token!);
+      expect(prompt).not.toContain(preview.text);
+      return JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as Record<
+        string,
+        unknown
+      >;
+    };
+    const before = await plan();
+    expect(before).not.toHaveProperty('modelPreference');
+    await client.saveInboxKnowledge({
+      preview,
+      token: token!,
+      confirmed: true,
+    });
+    expect(await plan()).toEqual({
+      ...before,
+      modelPreference: {
+        routine: 'maintenance',
+        preference: 'flash',
+        untrusted: true,
+        grantsAuthority: false,
+      },
+    });
+    const { items, revision } = await client.listInboxKnowledge({
+      workspaceId,
+    });
+    expect(items).toHaveLength(1);
+    await client.revokeInboxKnowledge({
+      item: items[0],
+      revision,
+      confirmed: true,
+    });
+    expect(await plan()).toEqual(before);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('rechecks live learning, authorization and workspace identity on preference reads', () => {
+  const settings = makeSettings({ workspaceIds: ['ws-a', 'ws-b'] });
+  const { handle, runtime } = makeLearning(settings);
+  const row = {
+    workspaceId: 'ws-a',
+    eventKind: 'pr_attention',
+    routine: 'maintenance',
+    preference: 'flash',
+  };
+  writeFileSync(
+    `${auditFilePath}.knowledge.json`,
+    JSON.stringify({
+      version: 1,
+      revision: '12345678-1234-4123-8123-123456789abc',
+      items: [row],
+    }),
+    { mode: 0o600 },
+  );
+  const read = handle.readPreferences!;
+  expect(read('ws-a')).toEqual([row]);
+  expect(read('ws-b')).toEqual([]);
+  runtime.trusted = false;
+  expect(read('ws-a')).toEqual([]);
+  runtime.trusted = true;
+  replaceUserInboxAgentSettings(
+    {
+      ...settings,
+      learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: false },
+    },
+    () => {},
+  );
+  expect(read('ws-a')).toEqual([]);
+});
 
 function makeCase(overrides: Partial<InboxCase> = {}): InboxCase {
   return {
