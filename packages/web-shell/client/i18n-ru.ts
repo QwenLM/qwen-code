@@ -7,6 +7,7 @@
 import { MANAGED_LIFECYCLE_MESSAGES_RU } from './components/managed/managed-lifecycle-messages.js';
 import { MESSAGE_DELETION_MESSAGES_RU } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_RU } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_RU } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_RU } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_RU } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_RU } from './components/artifacts/token-usage-messages.js';
@@ -92,6 +93,7 @@ export const RU: Messages = {
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...TURN_BOOKMARKS_MESSAGES_RU,
+  ...REPLY_QUOTE_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
   ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
