@@ -74,6 +74,57 @@ describe('inspectHookHealth', () => {
     expect(status.message).toContain(missing);
   });
 
+  it('probes escaped dollars in exec paths but leaves unresolved variables alone', () => {
+    const missing = join(tmpRoot(), '$HOME', 'missing');
+    const raw = join(tmpRoot(), '$$HOME', 'missing');
+    expect(
+      inspectHookHealth(
+        command({ command: missing, args: [missing], argsForDisplay: [raw] }),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(
+        command({ command: missing, args: [], commandForDisplay: raw }),
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+    expect(
+      inspectHookHealth(
+        command({ command: 'node', args: [missing], argsForDisplay: [raw] }),
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_script' });
+    expect(inspectHookHealth(command({ command: missing, args: [] }))).toEqual({
+      status: 'ok',
+    });
+    expect(
+      inspectHookHealth(
+        command({
+          command: missing,
+          args: [],
+          commandForDisplay: raw + '-different',
+        }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it.each([
+    ['$$HOME/$BIN', '$HOME/$BIN'],
+    ['$$$HOME/missing', '$$HOME/missing'],
+    ['$${QWEN_PROJECT_DIR}/tool', '${QWEN_PROJECT_DIR}/tool'],
+  ])(
+    'defers probing %s when a runtime placeholder remains',
+    (raw, resolved) => {
+      expect(
+        inspectHookHealth(
+          command({
+            command: join(tmpRoot(), resolved),
+            commandForDisplay: join(tmpRoot(), raw),
+            args: [],
+          }),
+        ),
+      ).toEqual({ status: 'ok' });
+    },
+  );
+
   it('reports ok for an existing absolute executable (exec form)', () => {
     const script = join(tmpRoot(), 'tool.sh');
     writeFileSync(script, '#!/bin/sh\nexit 0\n');

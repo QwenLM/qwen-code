@@ -711,7 +711,14 @@ function declaresEnvironmentVariables(
     } catch {
       return true;
     }
-    if (containsEnvReference(parsed, placeholders)) return true;
+    if (
+      containsEnvReference(
+        parsed,
+        placeholders,
+        format === 'agent-plugins-v1' ? 'value' : 'settings',
+      )
+    )
+      return true;
   }
   return false;
 }

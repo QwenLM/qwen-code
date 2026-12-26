@@ -136,6 +136,67 @@ describe('checkHookHealth (read-only static)', () => {
     expect(health.code).toBe('missing_executable');
   });
 
+  it.each(['absolute', 'relative'])(
+    'probes %s exec paths only when dollars are literal',
+    (kind) => {
+      const base = kind === 'absolute' ? dir : '.';
+      const command = path.join(base, '$HOME', 'missing');
+      const raw = path.join(base, '$$HOME', 'missing');
+      const exec = { type: 'command', command, args: [] };
+      expect(checkHookHealth(exec, dir)).toEqual({ status: 'ok' });
+      expect(
+        checkHookHealth({ ...exec, commandForDisplay: raw }, dir),
+      ).toMatchObject({
+        status: 'broken',
+        code: 'missing_executable',
+      });
+      expect(
+        checkHookHealth(
+          { ...exec, commandForDisplay: raw + '-different' },
+          dir,
+        ),
+      ).toEqual({ status: 'ok' });
+      const script = {
+        type: 'command',
+        command: process.execPath,
+        args: ['--inspect', command + '.js'],
+      };
+      expect(checkHookHealth(script, dir)).toEqual({ status: 'ok' });
+      expect(
+        checkHookHealth(
+          { ...script, argsForDisplay: ['--inspect', raw + '.js'] },
+          dir,
+        ),
+      ).toMatchObject({
+        status: 'broken',
+        code: 'missing_script',
+      });
+    },
+  );
+
+  it('probes literal dollars under the workspace but defers mixed unresolved paths', () => {
+    const exec = {
+      type: 'command',
+      command: '${QWEN_PROJECT_DIR}/$HOME/missing',
+      commandForDisplay: '${QWEN_PROJECT_DIR}/$$HOME/missing',
+      args: [],
+    };
+    expect(checkHookHealth(exec, dir)).toMatchObject({
+      status: 'broken',
+      code: 'missing_executable',
+    });
+    expect(
+      checkHookHealth(
+        {
+          ...exec,
+          command: '$HOME/$BIN/missing',
+          commandForDisplay: '$$HOME/$BIN/missing',
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('accepts an existing exec-form executable', () => {
     const bin = path.join(dir, 'tool');
     fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n');

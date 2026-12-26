@@ -22,6 +22,12 @@ export interface ResolveEnvVarsOptions {
   readonly preserveQoderPluginRoot?: boolean;
 }
 
+// Keep dependency scans and expansion on the same token boundaries.
+export function envReferencePattern(execHook: boolean): RegExp {
+  // Only exec hooks own dollar escaping. Shell commands may use $$ for the PID.
+  return execHook ? /\$\$|\$(?:(\w+)|{([^}]+)})/g : /\$(?:(\w+)|{([^}]+)})/g;
+}
+
 /**
  * Resolves environment variables in a string.
  * Replaces $VAR_NAME and ${VAR_NAME} with their corresponding environment variable values.
@@ -39,6 +45,9 @@ export interface ResolveEnvVarsOptions {
  * @param value - The string that may contain environment variable placeholders
  * @param customEnv - Variables consulted before `process.env`
  * @param options - Whether `process.env` is consulted at all
+ * @param execHook - Enables exec-hook semantics: `$$NAME` / `$${NAME}`
+ * collapse to literal `$NAME` / `${NAME}`, and project-directory placeholders
+ * are left for the executor
  * @returns The string with environment variables resolved
  *
  * @example
@@ -50,17 +59,18 @@ export function resolveEnvVarsInString(
   value: string,
   customEnv?: Record<string, string>,
   options: ResolveEnvVarsOptions = {},
-  preserveHookProjectDir = false,
+  execHook = false,
 ): string {
-  const envVarRegex = /\$(?:(\w+)|{([^}]+)})/g; // Find $VAR_NAME or ${VAR_NAME}
+  const envVarRegex = envReferencePattern(execHook);
   return value.replace(envVarRegex, (match, varName1, varName2) => {
+    if (match === '$$') return '$';
     const varName = varName1 || varName2;
     const normalizedVarName = varName.toUpperCase();
     if (
       normalizedVarName === 'SESSION_ID' ||
       normalizedVarName === 'QWEN_CODE_SESSION_ID' ||
       isInternalSecretEnvVar(varName) ||
-      (preserveHookProjectDir && match.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
+      (execHook && match.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
     ) {
       return match;
     }

@@ -7,7 +7,12 @@
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { describeHookTimeout } from './hook-timeout.js';
-import { HookType, type CommandHookConfig, type HookConfig } from './types.js';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  HookType,
+  type CommandHookConfig,
+  type HookConfig,
+} from './types.js';
 
 export type HookHealthLevel = 'ok' | 'warning' | 'broken';
 
@@ -89,7 +94,7 @@ export function inspectHookHealth(config: HookConfig): HookHealthStatus {
 
   const pathProblem =
     args !== undefined
-      ? inspectExecForm(command, args, text)
+      ? inspectExecForm(config, args, text)
       : inspectShellForm(command, text);
   if (pathProblem) {
     return pathProblem;
@@ -108,15 +113,16 @@ function formatCommandText(command: string, args?: string[]): string {
 }
 
 function inspectExecForm(
-  command: string,
+  config: CommandHookConfig,
   args: string[],
   text: string,
 ): HookHealthStatus | undefined {
+  const command = config.command;
   const platformProblem = inspectInvocationPlatformPaths(command, args, text);
   if (platformProblem) {
     return platformProblem;
   }
-  return inspectInvocationMissingPaths(command, args, false);
+  return inspectInvocationMissingPaths(command, args, config);
 }
 
 function inspectShellForm(
@@ -150,7 +156,6 @@ function inspectShellForm(
     const missingProblem = inspectInvocationMissingPaths(
       split.head,
       split.rest,
-      true,
     );
     if (missingProblem) {
       return missingProblem;
@@ -204,11 +209,23 @@ function inspectInvocationPlatformPaths(
 function inspectInvocationMissingPaths(
   head: string,
   rest: string[],
-  skipGlobTokens: boolean,
+  exec?: CommandHookConfig,
 ): HookHealthStatus | undefined {
-  const canProbe = (token: string): boolean =>
-    isProbeableAbsolutePath(token) &&
-    (!skipGlobTokens || !hasShellGlobOrBrace(token));
+  // An interpreter or env wrapper can consume leading arguments. Only use
+  // display metadata when it identifies a unique matching argument.
+  const canProbe = (token: string): boolean => {
+    if (!exec)
+      return isProbeableAbsolutePath(token) && !hasShellGlobOrBrace(token);
+    if (!token.includes('$')) return isProbeableAbsolutePath(token);
+    if (token === head)
+      return isProbeableAbsolutePath(token, exec.commandForDisplay);
+    const index = rest.indexOf(token);
+    return (
+      index >= 0 &&
+      index === rest.lastIndexOf(token) &&
+      isProbeableAbsolutePath(token, exec.argsForDisplay?.[index])
+    );
+  };
 
   if (canProbe(head) && !existsSync(head)) {
     return {
@@ -306,10 +323,26 @@ function inspectTimeout(
   };
 }
 
-function isProbeableAbsolutePath(token: string): boolean {
-  if (!token || token.includes('$') || token.includes('`')) {
+// Only use the raw spelling as evidence about the actual invocation.
+// Display metadata must never become a filesystem path to probe.
+export function hasLiteralHookDollars(token: string, raw?: string): boolean {
+  return (
+    typeof raw === 'string' &&
+    raw.includes('$$') &&
+    !raw.replace(/\$\$/g, '').includes('$') &&
+    raw.replace(/\$\$/g, '$') === token
+  );
+}
+
+function isProbeableAbsolutePath(token: string, raw?: string): boolean {
+  if (!token || token.includes('`')) return false;
+  // Project-directory substitutions still happen at execution.
+  if (
+    token.includes('$') &&
+    (!hasLiteralHookDollars(token, raw) ||
+      token.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
+  )
     return false;
-  }
   if (path.isAbsolute(token)) {
     return true;
   }
