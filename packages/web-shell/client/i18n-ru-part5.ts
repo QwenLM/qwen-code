@@ -209,12 +209,16 @@ export const RU_PART5: Record<
     'Модели недоступны; будет использована модель демона по умолчанию.',
   'model.none': 'Нет доступных моделей',
   'model.select': 'Выбрать модель',
+  'model.manage': 'Управление моделями',
   'model.favorites': 'Избранное',
   'model.recent': 'Недавние',
   'model.pin': 'Добавить в избранное',
   'model.unpin': 'Удалить из избранного',
-  'model.shortcuts': 'Быстрый выбор модели',
   'model.section': 'Модель',
+  'model.alias': 'Локальный псевдоним',
+  'model.samples': 'Мало данных',
+  'model.success': 'Успех',
+  'model.ttft': (v) => `Среднее TTFT ${v?.['ms']} мс`,
   'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',
   'reasoning.thinking': 'Размышление',
@@ -227,8 +231,6 @@ export const RU_PART5: Record<
   'reasoning.effort.high': 'Высокое',
   'reasoning.effort.xhigh': 'Очень высокое',
   'reasoning.effort.max': 'Максимум',
-  'reasoning.effort.hint':
-    'Включите глубокое размышление перед ответом. Выберите «Выкл.» для более быстрых ответов.',
   'reasoning.updateFailed': 'Не удалось обновить параметры размышления',
   'model.setFast': 'Задать быструю модель',
   'model.setVoice': 'Задать голосовую модель',
@@ -236,6 +238,15 @@ export const RU_PART5: Record<
   'auth.purpose.chat': 'Диалог',
   'auth.purpose.chatHint':
     'Использовать этого провайдера для диалога. Текущая модель сохраняется, если она есть в конфигурации.',
+  'auth.purpose.video': 'Генерация видео',
+  'auth.purpose.videoHint':
+    'Выберите протокол видео, поддерживаемый этим HTTPS-адресом.',
+  'auth.videoProtocol': 'Протокол видео',
+  'auth.videoBaseUrl.dashscope-video':
+    'Укажите базовый URL API, например https://example.com/api/v1. Путь video-synthesis добавится автоматически.',
+  'auth.videoBaseUrl.openai-videos':
+    'Укажите базовый URL API, например https://example.com/v1, без /videos.',
+  'model.setVideo': 'Выбрать видеомодель',
   'auth.purpose.image': 'Генерация изображений',
   'auth.purpose.voice': 'Голосовая транскрипция',
   'auth.purpose.realtime': 'Живой голос',
@@ -627,6 +638,11 @@ export const RU_PART5: Record<
   'status.disconnected': 'Нет соединения',
   'stream.cancel': 'esc — отмена',
   'stream.cancelArmed': 'Нажмите Esc ещё раз, чтобы остановить',
+  'stream.retryNow': 'Повторить сейчас',
+  'stream.retryStatus': (v) =>
+    `Повтор ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Повторная попытка ${v?.attempt ?? 0} из ${v?.maxRetries ?? 0} через ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -640,39 +656,6 @@ export const RU_PART5: Record<
   'stream.tokens': (v) => `${v?.count ?? 0} ток`,
   'stream.tokensEstimate':
     'Приблизительная оценка выходных токенов по символам потока; включает аргументы инструментов и расход субагентов.',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': 'Активность вопросов и ответов',
-  'waitingGame.usageTitle': 'Расход токенов',
-  'waitingGame.openActivity': 'Открыть активность задач',
-  'waitingGame.startGame': 'Случайная игра',
-  'waitingGame.backToHeatmap': 'Назад к активности',
-  'waitingGame.heatmap': 'Активность',
-  'waitingGame.tokens': 'Расход',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} ${ruPlural(v?.count, 'диалог', 'диалога', 'диалогов')}`,
-  'waitingGame.jumpToMessage': 'Нажмите, чтобы найти',
-  'waitingGame.tokenTotal': 'Всего токенов',
-  'waitingGame.tokenInput': 'Вход',
-  'waitingGame.tokenOutput': 'Выход',
-  'waitingGame.tokenCached': 'Кэш',
-  'waitingGame.tokenContext': 'Контекст',
-  'waitingGame.tokenEmpty': 'Данных о токенах пока нет',
-  'waitingGame.snakeControls':
-    'Стрелки / WASD — поворот · Пробел — пауза · Esc — закрыть',
-  'waitingGame.collapse': 'Свернуть',
-  'waitingGame.region': 'Мини-игра ожидания',
-  'waitingGame.score': (v) => `Счёт ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `Рекорд ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ движение · → ускорение · ← поворот · Пробел пауза/продолжить · полный столбец +50',
-  'waitingGame.paused': 'Пауза',
-  'waitingGame.pausedHint': 'Нажмите Пробел, чтобы продолжить',
-  'waitingGame.gameOver': 'Игра окончена',
-  'waitingGame.restart': 'Играть снова',
-  'waitingGame.cleared': (v) =>
-    `Убрано ${v?.count ?? 0} ${ruPlural(v?.count, 'колонка', 'колонки', 'колонок')} · +${v?.score ?? 0}`,
-  'waitingGame.mute': 'Выключить звук игры',
-  'waitingGame.unmute': 'Включить звук игры',
   'theme.current': (v) => `текущая: ${v?.theme ?? ''}`,
   'theme.auto': 'Авто',
   'theme.dark': 'Тёмная',
@@ -843,6 +826,9 @@ export const RU_PART5: Record<
   'sources.attachmentsLoadFailed': (v) =>
     `Не удалось загрузить файлы: ${v?.error ?? 'Неизвестная ошибка'}`,
   'sources.openOriginal': 'Открыть оригинал',
+  'sources.openSession': 'Открыть сессию',
+  'sources.displayOnly': 'Только просмотр',
+  'sources.details': 'Сведения об источнике',
   'sources.unavailable': 'Эта ссылка больше недоступна в этой рабочей области.',
   'environment.attachments': 'Вложения',
   'environment.artifacts': 'Артефакты',

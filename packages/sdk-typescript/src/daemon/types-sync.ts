@@ -19,12 +19,12 @@ import type {
   GitHubPrVerificationReason as CoreGitHubPrVerificationReason,
   GitHubPrVerificationReport as CoreGitHubPrVerificationReport,
   GitHubPrVerificationStatus as CoreGitHubPrVerificationStatus,
-  GitHubPullRequestDiscussion as CoreGitHubPullRequestDiscussion,
-} from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
+  GitHubPullRequestDiscussionSummary as CoreGitHubPullRequestDiscussionSummary,
+} from '@qwen-code/qwen-code-core/utils/github-pr-discussion-summary.js';
 import type {
   DaemonGitHubPrDiscussionReviewDecision,
   DaemonGitHubPrDiscussionState,
-  DaemonGitHubPrRecentComment,
+  DaemonGitHubPrSummaryRecentComment,
   DaemonGitHubPrRecentCommentKind,
   DaemonGitHubPrThreadComment,
   DaemonGitHubPrThreadSeverity,
@@ -33,7 +33,7 @@ import type {
   DaemonGitHubPrVerificationReport,
   DaemonGitHubPrVerificationStatus,
   DaemonGitHubPullRequestDiscussion,
-} from './github-pr-discussion.js';
+} from './github-pr-discussion-summary.js';
 import type { HookLifecycleEvent, HookTurnPage } from './ui/hook-lifecycle.js';
 
 import type {
@@ -44,14 +44,29 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   ServeHookEntry,
+  ServeWorkspaceMcpServerStatus,
   ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
+import type { TranscriptTimingMeta as BridgeTranscriptTimingMeta } from '@qwen-code/acp-bridge/transcriptReplay';
+import type {
+  DaemonTranscriptTimingMeta as ProtocolDaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown as ProtocolDaemonTranscriptToolPhaseBreakdown,
+} from '@qwen-code/sdk-protocol';
+import type {
+  DaemonTranscriptTimingMeta as DaemonEntryTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown as DaemonEntryTranscriptToolPhaseBreakdown,
+} from './index.js';
+import type {
+  DaemonTranscriptTimingMeta as DaemonUiTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown as DaemonUiTranscriptToolPhaseBreakdown,
+} from './ui/index.js';
 import type {
   DaemonHookEntry,
   DaemonPendingInteractionOption,
   DaemonPendingPermissionInteraction,
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
+  DaemonWorkspaceMcpServerStatus,
   DaemonWorkspaceSkillsStatus,
 } from './types.js';
 
@@ -141,6 +156,73 @@ export const skillsSnapshotWireTypesInSync: [
   SkillsSnapshotOptionalityInSync,
 ] = [true, true, true];
 
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type TimingMetaDaemonUiInSync = Assert<
+  Equal<ProtocolDaemonTranscriptTimingMeta, DaemonUiTranscriptTimingMeta>
+>;
+type TimingMetaDaemonEntryInSync = Assert<
+  Equal<ProtocolDaemonTranscriptTimingMeta, DaemonEntryTranscriptTimingMeta>
+>;
+type ToolPhaseBreakdownDaemonUiInSync = Assert<
+  Equal<
+    ProtocolDaemonTranscriptToolPhaseBreakdown,
+    DaemonUiTranscriptToolPhaseBreakdown
+  >
+>;
+type ToolPhaseBreakdownDaemonEntryInSync = Assert<
+  Equal<
+    ProtocolDaemonTranscriptToolPhaseBreakdown,
+    DaemonEntryTranscriptToolPhaseBreakdown
+  >
+>;
+type BridgeTimingMetaAssignableToProtocol = Assert<
+  BridgeTranscriptTimingMeta extends ProtocolDaemonTranscriptTimingMeta
+    ? true
+    : false
+>;
+type TimingMetaLegacyFieldsMatchBridge = Assert<
+  Equal<
+    Omit<ProtocolDaemonTranscriptTimingMeta, 'traceId' | 'phaseBreakdown'>,
+    Mutable<BridgeTranscriptTimingMeta>
+  >
+>;
+
+export const transcriptTimingWireTypesInSync: [
+  TimingMetaDaemonUiInSync,
+  TimingMetaDaemonEntryInSync,
+  ToolPhaseBreakdownDaemonUiInSync,
+  ToolPhaseBreakdownDaemonEntryInSync,
+  BridgeTimingMetaAssignableToProtocol,
+  TimingMetaLegacyFieldsMatchBridge,
+] = [true, true, true, true, true, true];
+
+type McpServerStatusObservabilityInSync = Assert<
+  Equal<
+    Pick<
+      ServeWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >,
+    Pick<
+      DaemonWorkspaceMcpServerStatus,
+      | 'configOrigin'
+      | 'source'
+      | 'removable'
+      | 'transportState'
+      | 'entryCount'
+      | 'entrySummary'
+    >
+  >
+>;
+
+export const mcpServerStatusWireTypesInSync: [
+  McpServerStatusObservabilityInSync,
+] = [true];
+
 /** Compile-time assertion pinning SDK PR discussion wire types and closed enums to Core. */
 export const githubPrDiscussionWireTypesInSync: [
   Assert<
@@ -163,8 +245,11 @@ export const githubPrDiscussionWireTypesInSync: [
   >,
   Assert<Equal<CoreGitHubPrThreadComment, DaemonGitHubPrThreadComment>>,
   Assert<Equal<CoreGitHubPrUnresolvedThread, DaemonGitHubPrUnresolvedThread>>,
-  Assert<Equal<CoreGitHubPrRecentComment, DaemonGitHubPrRecentComment>>,
+  Assert<Equal<CoreGitHubPrRecentComment, DaemonGitHubPrSummaryRecentComment>>,
   Assert<
-    Equal<CoreGitHubPullRequestDiscussion, DaemonGitHubPullRequestDiscussion>
+    Equal<
+      CoreGitHubPullRequestDiscussionSummary,
+      DaemonGitHubPullRequestDiscussion
+    >
   >,
 ] = [true, true, true, true, true, true, true, true, true, true, true];

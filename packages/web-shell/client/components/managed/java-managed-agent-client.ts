@@ -1,4 +1,9 @@
 import type {
+  DaemonGitHubPullRequest,
+  DaemonGitHubPullRequestFile,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
+import type {
   ManagedExtensionManifest,
   ManagedExtensionPin,
   ManagedExtensionCatalog,
@@ -18,6 +23,7 @@ import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-type
 import type {
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
+  ManagedWorkspaceFileSaveRequest,
   ManagedWorkspaceFileUploadRequest,
 } from './managed-agent-provider';
 import type {
@@ -27,11 +33,38 @@ import type {
   ManagedToolResultResponse,
 } from './managed-tool-result-types';
 import type {
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryRequest,
+} from './managed-deliverables-types';
+import type {
   ManagedSideQuery,
   ManagedSideQueryContext,
   ManagedSideQueryCreate,
   ManagedSideQueryPage,
 } from './managed-side-query-types';
+import type {
+  ManagedStatusChannelRetryRequest,
+  ManagedStatusChannelRetryResult,
+  ManagedStatusIncidentsQuery,
+  ManagedStatusIncidentsResponse,
+  ManagedStatusPerformanceQuery,
+  ManagedStatusPerformanceResponse,
+  ManagedStatusSessionsQuery,
+  ManagedStatusSessionsResponse,
+  ManagedStatusSummary,
+  ManagedStatusSummaryQuery,
+  ManagedStatusUsageQuery,
+  ManagedStatusUsageResponse,
+} from './status/managed-status-types';
+import {
+  adaptManagedStatusChannelRetry,
+  adaptManagedStatusIncidents,
+  adaptManagedStatusPerformance,
+  adaptManagedStatusSessions,
+  adaptManagedStatusSummary,
+  adaptManagedStatusUsage,
+} from './status/managed-status-wire-adapter';
 import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
@@ -46,12 +79,50 @@ export interface JavaAgentEnvironment {
 
 export type JavaAgentSession = Omit<
   Schemas['WebShellSession'],
-  'environment'
+  'environment' | 'prs'
 > & {
   environment?: JavaAgentEnvironment | null;
+  prs?: DaemonSessionPrInfo[] | null;
 };
 
+export interface ManagedSessionPrsResponse {
+  sessionId: string;
+  prs: DaemonSessionPrInfo[];
+}
+
+export interface ManagedWorkspaceGitHubCredentialStatus {
+  workspaceId: string;
+  configured: boolean;
+  source: 'workspace' | 'channel' | 'local_gh' | 'none';
+  host?: string | null;
+  localGhFallbackEnabled: boolean;
+}
+
+export interface ManagedWorkspaceGitHubPrListRaw {
+  protocolVersion?: number;
+  kind: string;
+  pullRequests?: DaemonGitHubPullRequest[];
+  truncated?: boolean;
+  limit?: number;
+  message?: string;
+}
+
+export interface ManagedWorkspaceGitHubPrFilesRaw {
+  protocolVersion?: number;
+  kind: string;
+  files?: DaemonGitHubPullRequestFile[];
+  hiddenCount?: number;
+  additions?: number;
+  deletions?: number;
+  headSha?: string;
+  message?: string;
+}
+
 export type JavaAgentWorkspace = Schemas['WebShellWorkspace'];
+export type ManagedModelHealthQueryRequest =
+  Schemas['WebShellModelHealthQueryRequest'];
+export type ManagedModelHealthSnapshotResponse =
+  Schemas['ManagedModelHealthSnapshot'];
 
 export type JavaAgentWorkspacePage = Schemas['WebShellWorkspacePage'];
 
@@ -62,7 +133,26 @@ export type JavaAgentSessionPage = Omit<
   data: JavaAgentSession[];
 };
 
+export type JavaAgentSessionSearchHit = Omit<
+  Schemas['WebShellSessionSearchHit'],
+  'session'
+> & {
+  session: JavaAgentSession;
+};
+
+export type JavaAgentSessionSearchResponse = Omit<
+  Schemas['WebShellSessionSearchResponse'],
+  'data'
+> & {
+  data: JavaAgentSessionSearchHit[];
+};
+
 export type JavaAgentEvent = Schemas['WebShellEvent'];
+
+export type JavaAgentConfirmExternalReattachRequest =
+  Schemas['WebShellConfirmExternalReattachRequest'];
+
+export type JavaAgentExternalReattachResult = Schemas['ExternalReattachResult'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
 
@@ -154,6 +244,13 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/query', request, signal);
   }
 
+  searchSessions(
+    request: Schemas['WebShellSessionSearchRequest'],
+    signal?: AbortSignal,
+  ): Promise<JavaAgentSessionSearchResponse> {
+    return this.post('/sessions/search', request, signal);
+  }
+
   getSession(sessionId: string, signal?: AbortSignal) {
     return this.post<JavaAgentSession>('/sessions/get', { sessionId }, signal);
   }
@@ -204,6 +301,26 @@ export class JavaManagedAgentClient {
     );
   }
 
+  async confirmSessionReattach(
+    request: JavaAgentConfirmExternalReattachRequest,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentExternalReattachResult> {
+    const response = await this.request(
+      '/session-recovery/confirm-reattach',
+      request,
+      signal,
+      false,
+    );
+    const result = (await response.json()) as JavaAgentExternalReattachResult;
+    if (
+      response.headers.get('x-qwen-idempotent-replay') === 'true' &&
+      !result.replayed
+    ) {
+      return { ...result, replayed: true };
+    }
+    return result;
+  }
+
   async renameSession(
     request: Schemas['WebShellRenameRequest'],
     signal?: AbortSignal,
@@ -237,6 +354,81 @@ export class JavaManagedAgentClient {
       { workspaceId },
       signal,
     );
+  }
+
+  bindSessionPr(
+    request: {
+      sessionId: string;
+      ref?: string;
+      number?: number;
+      url?: string;
+      state?: 'open' | 'merged' | 'closed';
+      headRefName?: string;
+      baseRefName?: string;
+      isDraft?: boolean;
+      role?: 'author' | 'review' | 'watch';
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/bind', request, signal);
+  }
+
+  unbindSessionPr(
+    request: { sessionId: string; number: number; url?: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/unbind', request, signal);
+  }
+
+  refreshSessionPrs(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/refresh', { sessionId }, signal);
+  }
+
+  listWorkspaceGitHubPrs(
+    request: {
+      workspaceId: string;
+      cwdRelative?: string;
+      state?: 'open' | 'closed' | 'merged' | 'all';
+      author?: string;
+      search?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubPrListRaw> {
+    return this.post('/workspaces/github/prs/list', request, signal);
+  }
+
+  listWorkspaceGitHubPrFiles(
+    request: { workspaceId: string; cwdRelative?: string; number: number },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubPrFilesRaw> {
+    return this.post('/workspaces/github/prs/files', request, signal);
+  }
+
+  getWorkspaceGitHubCredentialStatus(
+    workspaceId: string,
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubCredentialStatus> {
+    return this.post(
+      '/workspaces/github/credentials/status',
+      { workspaceId },
+      signal,
+    );
+  }
+
+  setWorkspaceGitHubCredential(
+    request: {
+      workspaceId: string;
+      token?: string;
+      host?: string;
+      clear?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubCredentialStatus> {
+    return this.post('/workspaces/github/credentials/set', request, signal);
   }
 
   listRuntimeNodes(signal?: AbortSignal) {
@@ -296,6 +488,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<Schemas['WebShellWorkspaceFileSnapshot']> {
     return this.post('/workspaces/files/read', request, signal);
+  }
+
+  saveWorkspaceFile(
+    request: ManagedWorkspaceFileSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceFileUploadResult']> {
+    return this.post('/workspaces/files/save', request, signal);
   }
 
   async uploadWorkspaceFile(
@@ -540,18 +739,30 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getDiagnosticStatistics(sessionId: string, signal?: AbortSignal) {
+  getDiagnosticStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
 
-  getActivityStatistics(sessionId: string, signal?: AbortSignal) {
+  getActivityStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
@@ -586,12 +797,56 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listDiagnosticTurnTimings(
+    request: Schemas['WebShellTurnTimingsQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['ManagedDiagnosticTurnTimingsPage']>(
+      '/session-turn-timings/query',
+      request,
+      signal,
+    );
+  }
+
+  getComponentTimings(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellSessionComponentTimings']>(
+      '/session-component-timings/query',
+      { sessionId },
+      signal,
+    );
+  }
+
+  getTurnTimeline(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['ManagedTurnTimeline']>(
+      '/session-turn-timeline/query',
+      { sessionId },
+      signal,
+    );
+  }
+
   getSessionMcp(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['PublicMcpCatalog']>(
       '/session-mcp/query',
       { sessionId },
       signal,
     );
+  }
+
+  async getSessionHooks(sessionId: string, signal?: AbortSignal) {
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/json');
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/hook-catalog`,
+      {
+        method: 'GET',
+        headers,
+        credentials: this.credentials,
+        signal,
+        redirect: 'error',
+      },
+    );
+    if (!response.ok) throw await toHttpError(response);
+    return (await response.json()) as Schemas['PublicHookCatalog'];
   }
 
   /**
@@ -730,6 +985,21 @@ export class JavaManagedAgentClient {
     return this.post<ManagedExtensionInspection>(
       '/workspace-extensions/inspection/query',
       { workspaceId, pin },
+      signal,
+    );
+  }
+
+  queryModelHealth(
+    request?: ManagedModelHealthQueryRequest,
+    signal?: AbortSignal,
+  ): Promise<ManagedModelHealthSnapshotResponse> {
+    const body =
+      request?.workspaceId !== undefined
+        ? { workspaceId: request.workspaceId }
+        : {};
+    return this.post<ManagedModelHealthSnapshotResponse>(
+      '/model-health/query',
+      body,
       signal,
     );
   }
@@ -974,6 +1244,76 @@ export class JavaManagedAgentClient {
       { sessionId, artifactId },
       signal,
     );
+  }
+
+  queryDeliverables(
+    request: ManagedDeliverableQueryRequest,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifactPage>(
+      '/deliverables/query',
+      request,
+      signal,
+    );
+  }
+
+  async fetchDeliverableContent(
+    sessionId: string,
+    deliverableId: string,
+    options?: ManagedDeliverableContentOptions,
+  ): Promise<Blob> {
+    const maxBytes = options?.maxBytes ?? 32 * 1024 * 1024;
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/octet-stream');
+    const path = `/v1/agents/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(deliverableId)}/content`;
+    const query =
+      options?.revision !== undefined
+        ? `?revision=${encodeURIComponent(String(options.revision))}`
+        : '';
+    const response = await this.fetchImpl(`${this.baseUrl}${path}${query}`, {
+      method: 'GET',
+      headers,
+      credentials: this.credentials,
+      signal: options?.signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw await toHttpError(response);
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader != null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw createDeliverableSizeLimitError(maxBytes);
+      }
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw createDeliverableSizeLimitError(maxBytes);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const contentType =
+        response.headers?.get?.('content-type') || 'application/octet-stream';
+      return new Blob(chunks as BlobPart[], { type: contentType });
+    }
+    const blob = await response.blob();
+    if (blob.size > maxBytes) {
+      throw createDeliverableSizeLimitError(maxBytes);
+    }
+    return blob;
   }
 
   async readArtifactRange(
@@ -1384,6 +1724,108 @@ export class JavaManagedAgentClient {
     >('/user-messages/command', { sessionId, command, idempotencyKey }, signal);
   }
 
+  async getStatusSummary(
+    query: ManagedStatusSummaryQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusSummary> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/summary',
+      query,
+      signal,
+    );
+    return adaptManagedStatusSummary(raw);
+  }
+
+  async queryStatusUsage(
+    query: ManagedStatusUsageQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusUsageResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/usage/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusUsage(raw, query.range, query.heatmapDays);
+  }
+
+  async queryStatusPerformance(
+    query: ManagedStatusPerformanceQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusPerformanceResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/performance/query',
+      { ...query, range: query.window },
+      signal,
+    );
+    return adaptManagedStatusPerformance(raw, query.window);
+  }
+
+  async queryStatusSessions(
+    query: ManagedStatusSessionsQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusSessionsResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/sessions/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusSessions(raw);
+  }
+
+  async queryStatusIncidents(
+    query: ManagedStatusIncidentsQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusIncidentsResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/incidents/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusIncidents(raw);
+  }
+
+  async retryStatusChannelDeliveries(
+    request: ManagedStatusChannelRetryRequest & { idempotencyKey: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusChannelRetryResult> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/channel-deliveries/retry',
+      request,
+      signal,
+    );
+    return adaptManagedStatusChannelRetry(raw);
+  }
+
+  private async postWithTimeout<T>(
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    const controller = new AbortController();
+    const onAbort = () =>
+      controller.abort(
+        signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+      );
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new DOMException('Status request timed out', 'TimeoutError'),
+        ),
+      timeoutMs,
+    );
+    try {
+      return await this.post<T>(path, body, controller.signal);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
   private async post<T>(
     path: string,
     body: unknown,
@@ -1497,4 +1939,12 @@ async function toHttpError(
     requestId,
     traceId,
   );
+}
+
+function createDeliverableSizeLimitError(maxBytes: number): Error {
+  const error = new Error(
+    `Deliverable content exceeds size limit (${maxBytes} bytes).`,
+  );
+  error.name = 'DeliverableSizeLimitError';
+  return error;
 }

@@ -20,6 +20,15 @@ const TITLE_SOURCES: ReadonlySet<SessionStartSource> = new Set([
   SessionStartSource.Branch,
 ]);
 
+// A first message starts the work of a session a run opens; `/clear` and
+// compaction fire again inside a run that already has its prompt.
+const FIRST_MESSAGE_SOURCES: ReadonlySet<SessionStartSource> = new Set([
+  SessionStartSource.Startup,
+  SessionStartSource.Resume,
+]);
+
+export const INITIAL_USER_MESSAGE_MAX_LENGTH = 10_000;
+
 /** The title a person or a hook gave the session; generated titles do not count. */
 export function getCustomSessionTitle(config: Config): string | undefined {
   const recording = config.getChatRecordingService?.();
@@ -27,15 +36,24 @@ export function getCustomSessionTitle(config: Config): string | undefined {
   return recording?.getCurrentCustomTitle();
 }
 
-/** Applies `sessionTitle` and `reloadSkills` from the SessionStart hooks, in hook order. */
+/**
+ * Applies `sessionTitle` and `reloadSkills` from the SessionStart hooks, in
+ * hook order, and returns the `initialUserMessage` the session should start
+ * with.
+ */
 export async function applySessionStartOutputs(
   config: Config,
   outputs: readonly HookOutput[],
   source: SessionStartSource,
-): Promise<void> {
+): Promise<string | undefined> {
   let title: string | undefined;
   let reloadSkills = false;
+  let initialUserMessage: string | undefined;
   for (const { hookSpecificOutput: output } of outputs) {
+    const message = output?.['initialUserMessage'];
+    if (typeof message === 'string' && message.trim()) {
+      initialUserMessage = message;
+    }
     const raw = output?.['sessionTitle'];
     if (typeof raw === 'string') {
       const clean = stripTerminalControlSequences(raw)
@@ -63,4 +81,13 @@ export async function applySessionStartOutputs(
       debugLogger.warn(`SessionStart reloadSkills failed: ${error}`);
     }
   }
+  if (!initialUserMessage || !FIRST_MESSAGE_SOURCES.has(source)) {
+    return undefined;
+  }
+  if (initialUserMessage.length > INITIAL_USER_MESSAGE_MAX_LENGTH) {
+    debugLogger.warn(
+      `Truncating a SessionStart initialUserMessage to ${INITIAL_USER_MESSAGE_MAX_LENGTH} characters`,
+    );
+  }
+  return initialUserMessage.slice(0, INITIAL_USER_MESSAGE_MAX_LENGTH);
 }

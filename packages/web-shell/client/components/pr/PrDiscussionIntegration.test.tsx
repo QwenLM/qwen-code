@@ -164,7 +164,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
         <WebShellPortalRootContext.Provider value={portalRoot}>
           <PrDiscussionProvider
             client={client as never}
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -190,7 +190,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
         <WebShellPortalRootContext.Provider value={portalRoot}>
           <PrDiscussionProvider
             client={client as never}
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -235,7 +235,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
         <WebShellPortalRootContext.Provider value={portalRoot}>
           <PrDiscussionProvider
             client={{ workspaceByCwd } as never}
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -322,7 +322,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
                 }),
               } as never
             }
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="other-session"
@@ -399,7 +399,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
                 }),
               } as never
             }
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -474,7 +474,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
                 }),
               } as never
             }
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -521,7 +521,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
                 }),
               } as never
             }
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -580,7 +580,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
                 }),
               } as never
             }
-            features={['workspace_github_pr_discussion']}
+            features={['workspace_github_pr_discussion_summary']}
             workspaces={WORKSPACES}
             primaryWorkspaceCwd={WORKSPACE_CWD}
             activeSessionId="sess-1"
@@ -653,7 +653,7 @@ it('retries once without cwd/sessionId when a cold worktree session draws invali
       <WebShellPortalRootContext.Provider value={portalRoot}>
         <PrDiscussionProvider
           client={{ workspaceByCwd } as never}
-          features={['workspace_github_pr_discussion']}
+          features={['workspace_github_pr_discussion_summary']}
           workspaces={WORKSPACES}
           primaryWorkspaceCwd={WORKSPACE_CWD}
           activeSessionId="sess-1"

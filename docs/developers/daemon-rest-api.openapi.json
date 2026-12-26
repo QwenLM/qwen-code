@@ -3,7 +3,7 @@
   "info": {
     "title": "Qwen Code Daemon REST API",
     "version": "v1",
-    "description": "The supported 27-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
+    "description": "The supported 28-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -1305,6 +1305,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The live session does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/retry-now": {
+      "post": {
+        "operationId": "retrySessionNow",
+        "tags": ["Prompts and events"],
+        "summary": "Skip the active retry backoff wait",
+        "description": "Wakes an active model-retry backoff wait on the live session so the next attempt runs immediately. Idempotent: returns skipped=false when no wait is active or the runtime does not support the extension.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidretry-now"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "live-session-owner",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.retryNow",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether an active backoff wait was skipped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRetryNowResult"
                 }
               }
             }
@@ -2998,21 +3062,21 @@
         }
       }
     },
-    "/workspaces/{workspace}/github/prs/{number}/discussion": {
+    "/workspaces/{workspace}/github/prs/{number}/discussion-summary": {
       "get": {
         "operationId": "getGitHubPullRequestDiscussion",
         "tags": ["Workspace reads"],
         "summary": "Fetch on-demand pull request discussion summary",
         "description": "Returns a bounded, structured summary of the latest sandboxed verification report, unresolved non-PENDING inline review threads, and recent top-level comments/reviews for one pull request via the selected trusted workspace's host gh CLI.",
         "externalDocs": {
-          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-workspacesworkspacegithubprsnumberdiscussion"
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-workspacesworkspacegithubprsnumberdiscussion-summary"
         },
         "security": [
           {
             "bearerAuth": []
           }
         ],
-        "x-qwen-capability": "workspace_github_pr_discussion",
+        "x-qwen-capability": "workspace_github_pr_discussion_summary",
         "x-qwen-scope": "selected-runtime",
         "x-qwen-stability": "stable",
         "x-qwen-sdk-method": "WorkspaceDaemonClient.getGitHubPullRequestDiscussion",
@@ -3243,6 +3307,10 @@
                   "alphabetical"
                 ]
               },
+              "groupByParent": {
+                "type": "boolean",
+                "description": "Rank active parents by descendant activity before pagination; requires `session_parent_activity_sort` and only applies to `updatedAt`, `recencyAt`, or `lastUserPromptAt` sorting."
+              },
               "parentSessionId": {
                 "type": "string",
                 "minLength": 1,
@@ -3360,6 +3428,11 @@
             "format": "date-time",
             "description": "Latest logical turn start, independent of output and maintenance writes."
           },
+          "groupSortAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Derived ISO activity time for an ancestor promoted by a descendant when groupByParent is enabled; the session's stored activity fields are unchanged."
+          },
           "displayName": {
             "type": "string"
           },
@@ -3456,6 +3529,38 @@
                 "type": "string"
               },
               "errorKind": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
                 "type": "string"
               }
             },
@@ -3945,6 +4050,11 @@
             "minimum": 1000,
             "description": "Live-session state poll interval in milliseconds. Defaults to 5000; override with QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS."
           },
+          "shell": {
+            "type": "string",
+            "enum": ["bash", "powershell", "cmd"],
+            "description": "Host shell the daemon executes shell commands with. Additive to v1; older daemons omit it and clients must not assume platform-specific quoting without it."
+          },
           "supportedLanguages": {
             "type": "array",
             "items": {
@@ -3991,6 +4101,16 @@
           },
           "sourceId": {
             "type": "string"
+          },
+          "displayName": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
+            "description": "Optional initial display title applied best-effort on fresh spawns (attached: false) before the 200 response. Values longer than 200 UTF-16 code units are truncated; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL. The response echoes displayName only when the title was applied; it is omitted for attached sessions or when the write failed."
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"],
+            "description": "Optional title provenance paired with displayName (defaults to auto). Rejected with 400 invalid_metadata if supplied without displayName."
           },
           "worktree": {
             "$ref": "#/components/schemas/WorktreeRequest"
@@ -4045,6 +4165,10 @@
           },
           "sourcePersisted": {
             "type": "boolean"
+          },
+          "displayName": {
+            "type": "string",
+            "description": "Initial or live display title when applied on a fresh spawn (attached: false)."
           },
           "modelApplied": {
             "type": "boolean",
@@ -4253,10 +4377,30 @@
           "displayName": {
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
-            "description": "The daemon first truncates values longer than 256 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
+            "description": "The daemon first truncates values longer than 200 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"
+          },
+          "unbindPr": {
+            "$ref": "#/components/schemas/SessionPrUnbindInput"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnbindInput": {
+        "type": "object",
+        "description": "Remove an existing pull request binding from the session. Mutually exclusive with `pr` in the same request; requires the `session_pr_unbind` capability.",
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\u0000-\\u001F\\u007F]*$"
           }
         },
         "additionalProperties": false
@@ -4318,7 +4462,79 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
           }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrVerification": {
+        "type": "object",
+        "required": ["status", "updatedAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "assertionsPassed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "dependentRequired": {
+          "assertionsPassed": ["assertionsFailed", "assertionsTotal"],
+          "assertionsFailed": ["assertionsPassed", "assertionsTotal"],
+          "assertionsTotal": ["assertionsPassed", "assertionsFailed"]
         },
         "additionalProperties": false
       },
@@ -4408,8 +4624,25 @@
             "minimum": 1,
             "maximum": 10000
           },
+          "changesRequestedBy": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "changesRequestedByTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
           "latestComment": {
             "$ref": "#/components/schemas/SessionPrCommentActivity"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/SessionPrVerification"
           },
           "unresolvedReviewThreads": {
             "type": "integer",
@@ -4419,6 +4652,36 @@
           "unresolvedReviewThreadsTruncated": {
             "type": "boolean",
             "const": true
+          },
+          "unresolvedReviewThreadAuthors": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/SessionPrUnresolvedReviewThreadAuthor"
+            }
+          },
+          "unresolvedReviewThreadAuthorsTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnresolvedReviewThreadAuthor": {
+        "type": "object",
+        "required": ["author", "count"],
+        "properties": {
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
           }
         },
         "additionalProperties": false
@@ -4488,6 +4751,10 @@
             "items": {
               "$ref": "#/components/schemas/SessionPr"
             }
+          },
+          "unboundPr": {
+            "$ref": "#/components/schemas/SessionPr",
+            "description": "Present when an `unbindPr` request matched and removed a binding; omitted when no binding matched."
           }
         },
         "additionalProperties": false
@@ -4512,6 +4779,16 @@
           }
         },
         "additionalProperties": true
+      },
+      "SessionRetryNowResult": {
+        "type": "object",
+        "required": ["skipped"],
+        "properties": {
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "PendingInteraction": {
         "type": "object",
@@ -4673,6 +4950,38 @@
               }
             }
           },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "pendingInteractions": {
             "type": "array",
             "items": {
@@ -4768,30 +5077,15 @@
               "$ref": "#/components/schemas/PromptContentBlock"
             }
           },
-          "pinSkills": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_file_snapshot",
-            "description": "Retain the admitted turn's managed Skill files."
-          },
-          "requireSessionSkillEffects": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_session_effects_check",
-            "description": "With pinSkills, reject before admission if a captured managed Skill requires unsupported session-scoped effects."
-          },
           "pinExtensions": {
             "type": "boolean",
             "x-qwen-capability": "turn_extension_store_lease",
-            "description": "With pinSkills and expectedExtensionGeneration, hold the managed extension store during this turn."
+            "description": "Reserve expectedExtensionGeneration while Skills use their installed paths. Requires turn_extension_lease_only and turn_extension_store_lease."
           },
           "expectedExtensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
-          },
-          "expectedSkillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "Expected admitted Skill file digest. Requires pinSkills."
           },
           "idempotencyKey": {
             "type": "string",
@@ -4865,19 +5159,10 @@
           "eventEpoch": {
             "type": "string"
           },
-          "sessionSkillEffectsChecked": {
-            "const": true,
-            "description": "The runtime checked the admitted Skill snapshot for unsupported session-scoped effects."
-          },
           "extensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The extension store generation reserved before admission."
-          },
-          "skillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "The admitted skill-file snapshot digest."
           },
           "deduplicated": {
             "type": "boolean",

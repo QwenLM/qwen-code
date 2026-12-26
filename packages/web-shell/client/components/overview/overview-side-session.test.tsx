@@ -17,8 +17,15 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import {
+  WEB_SHELL_HISTORY_PAGE_SIZE,
+  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+} from '../../constants/sessions';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import { OVERVIEW_SIDE_PANEL_STORAGE_KEY } from './overview-side-session-model';
+import {
+  OVERVIEW_SIDE_PANEL_STORAGE_KEY,
+  OVERVIEW_SPLIT_RATIO_STORAGE_KEY,
+} from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -76,6 +83,12 @@ interface ProviderMountRecord {
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
   clientId?: string;
+  historyPageSize?: number;
+  subagentTranscriptMode?: 'full' | 'summary';
+  maxBlocks?: number;
+  suppressOwnUserEcho?: boolean;
+  autoConnect?: boolean;
+  restartEventStreamOnPrompt?: boolean;
 }
 
 const activeProviders = new Map<string, ProviderMountRecord>();
@@ -116,6 +129,7 @@ let workspaceClient: {
   deleteStandaloneSessions: ReturnType<typeof vi.fn>;
   detachSession: ReturnType<typeof vi.fn>;
   updateSessionMetadata: ReturnType<typeof vi.fn>;
+  sessionContext: ReturnType<typeof vi.fn>;
   cancel: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
 };
@@ -133,12 +147,24 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     workspaceCwd,
     sessionContext,
     clientId,
+    historyPageSize,
+    subagentTranscriptMode,
+    maxBlocks,
+    suppressOwnUserEcho,
+    autoConnect,
+    restartEventStreamOnPrompt,
     children,
   }: {
     sessionId?: string;
     workspaceCwd?: string;
     sessionContext?: DaemonProductSessionContext;
     clientId?: string;
+    historyPageSize?: number;
+    subagentTranscriptMode?: 'full' | 'summary';
+    maxBlocks?: number;
+    suppressOwnUserEcho?: boolean;
+    autoConnect?: boolean;
+    restartEventStreamOnPrompt?: boolean;
     children?: React.ReactNode;
   }) => {
     React.useEffect(() => {
@@ -147,6 +173,12 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
         workspaceCwd,
         sessionContext,
         clientId,
+        historyPageSize,
+        subagentTranscriptMode,
+        maxBlocks,
+        suppressOwnUserEcho,
+        autoConnect,
+        restartEventStreamOnPrompt,
       };
       mountedProviderHistory.push(record);
       const key = `${clientId ?? ''}:${sessionId ?? ''}`;
@@ -155,7 +187,18 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
         activeProviders.delete(key);
         if (sessionId) unmountedSessionIds.push(sessionId);
       };
-    }, [clientId, sessionContext, sessionId, workspaceCwd]);
+    }, [
+      autoConnect,
+      clientId,
+      historyPageSize,
+      maxBlocks,
+      restartEventStreamOnPrompt,
+      sessionContext,
+      sessionId,
+      subagentTranscriptMode,
+      suppressOwnUserEcho,
+      workspaceCwd,
+    ]);
 
     return React.createElement(
       NestedSessionCtx.Provider,
@@ -470,6 +513,9 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       })),
       detachSession: vi.fn(async () => {}),
       updateSessionMetadata: vi.fn(async () => ({})),
+      sessionContext: vi.fn(async () => {
+        throw new Error('unexpected model probe');
+      }),
       cancel: vi.fn(async () => {}),
       closeSession: vi.fn(async () => {}),
     };
@@ -626,6 +672,110 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBe('Approve');
   });
 
+  it('shows stack context and navigates between stack members in the side pane', async () => {
+    sessionsState.sessions = [
+      makeSession('stack-base', {
+        displayName: 'Stack Base',
+        updatedAt: '2026-12-14T10:03:00.000Z',
+        prs: [
+          {
+            number: 701,
+            url: 'https://github.com/QwenLM/qwen-code/pull/701',
+            state: 'open',
+            headRefName: 'feat/stack-base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00.000Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('stack-mid', {
+        displayName: 'Stack Mid',
+        updatedAt: '2026-12-14T10:02:00.000Z',
+        prs: [
+          {
+            number: 702,
+            url: 'https://github.com/QwenLM/qwen-code/pull/702',
+            state: 'open',
+            headRefName: 'feat/stack-mid',
+            baseRefName: 'feat/stack-base',
+          },
+        ],
+      }),
+      makeSession('stack-top', {
+        displayName: 'Stack Top',
+        updatedAt: '2026-12-14T10:01:00.000Z',
+        prs: [
+          {
+            number: 703,
+            url: 'https://github.com/QwenLM/qwen-code/pull/703',
+            state: 'open',
+            headRefName: 'feat/stack-top',
+            baseRefName: 'feat/stack-mid',
+          },
+        ],
+      }),
+    ];
+
+    await renderPanel();
+    act(() => click(titleButton('Stack Mid')));
+    const sidePane = () =>
+      container!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-pane]',
+      );
+    const stackBar = () =>
+      sidePane()!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-stack]',
+      );
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-mid');
+    expect(
+      stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
+    ).toBe('2/3');
+    expect(
+      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
+        ?.textContent,
+    ).toBe('#702 (current)');
+    expect(
+      stackBar()?.querySelector(
+        '[data-web-shell-overview-side-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+
+    const baseButton = stackBar()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-stack-member="1"]',
+    )!;
+    expect(baseButton.tagName).toBe('BUTTON');
+    act(() => click(baseButton));
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-base');
+    expect(
+      stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
+    ).toBe('1/3');
+    expect(
+      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
+        ?.textContent,
+    ).toBe('#701 (current)');
+    expect(
+      stackBar()?.querySelector(
+        '[data-web-shell-overview-side-downstream-impact="2"]',
+      )?.textContent,
+    ).toContain('2 downstream');
+
+    const topButton = stackBar()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-stack-member="3"]',
+    )!;
+    act(() => click(topButton));
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-top');
+  });
+
   it('hands focus from the autofocusing composer to the pane so Escape and Alt+Arrow work immediately', async () => {
     await renderPanel();
     const sidePane = () =>
@@ -765,6 +915,51 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBe('false');
     expect(suspendSseCalls.at(-1)).toBe(true);
 
+    // Each clause of the suspension conjunction is load-bearing: an outer
+    // stream that is disconnected / loading transcript / catching up, or a
+    // side-pane connection that is not live, keeps the outer SSE alive.
+    connectionState = { ...connectionState, status: 'disconnected' };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = {
+      ...connectionState,
+      status: 'connected',
+      loadingTranscript: true,
+    };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = {
+      ...connectionState,
+      loadingTranscript: false,
+      catchingUp: true,
+    };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = { ...connectionState, catchingUp: false };
+    mockNestedSessionStatus = 'disconnected';
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    mockNestedSessionStatus = 'connected';
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(true);
+
+    // The match must also agree on workspace and product context.
+    connectionState = { ...connectionState, workspaceCwd: '/ws-other' };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = { ...connectionState, workspaceCwd: '/ws-primary' };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(true);
+    connectionState = {
+      ...connectionState,
+      sessionContext: { kind: 'standalone' },
+    };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = { ...connectionState, sessionContext: undefined };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(true);
+
     // Alt+ArrowDown skips s-voice (live voice) and lands directly on s-idle.
     act(() => {
       document.body.dispatchEvent(
@@ -841,6 +1036,131 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
+  });
+
+  it('does not suspend the outer SSE when a standalone side-pane session shares the outer session id', async () => {
+    standaloneSessions = [makeStandalone('s-current')];
+    await renderPanel();
+
+    act(() => click(titleButton('Standalone s-current')));
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-pane]'),
+    ).not.toBeNull();
+    const mounted = mountedProviderHistory.at(-1);
+    expect(mounted?.sessionId).toBe('s-current');
+    expect(mounted?.sessionContext).toEqual({ kind: 'standalone' });
+    expect(suspendSseCalls.at(-1)).toBe(false);
+  });
+
+  it('keeps the document shortcut listener stable when overview polls refresh card objects', async () => {
+    await renderPanel();
+    // Land on s-current so both queue neighbours exist.
+    act(() => click(titleButton('Approve work')));
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-next]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-session-id]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-current');
+
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    try {
+      sessionsState = {
+        ...sessionsState,
+        sessions: sessionsState.sessions.map((item) => ({ ...item })),
+      };
+      await renderPanel();
+      const keydownAdds = addSpy.mock.calls.filter(
+        ([type]) => type === 'keydown',
+      );
+      const keydownRemoves = removeSpy.mock.calls.filter(
+        ([type]) => type === 'keydown',
+      );
+      expect(keydownAdds).toHaveLength(0);
+      expect(keydownRemoves).toHaveLength(0);
+
+      // A poll that changes the navigable-neighbour set must not churn the
+      // document listener either: the handler reads navigation through the ref.
+      sessionsState = {
+        ...sessionsState,
+        sessions: sessionsState.sessions.filter(
+          (item) => item.sessionId !== 's-approve',
+        ),
+      };
+      await renderPanel();
+      expect(
+        addSpy.mock.calls.filter(([type]) => type === 'keydown'),
+      ).toHaveLength(0);
+      expect(
+        removeSpy.mock.calls.filter(([type]) => type === 'keydown'),
+      ).toHaveLength(0);
+
+      act(() => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ArrowDown',
+            altKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        container!
+          .querySelector('[data-web-shell-overview-side-session-id]')
+          ?.getAttribute('data-web-shell-overview-side-session-id'),
+      ).toBe('s-idle');
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it('captures the queue scroll position on open and restores it after closing', async () => {
+    await renderPanel();
+    const hostViewport = container!;
+    hostViewport.scrollTop = 200;
+    act(() => click(titleButton('Approve work')));
+    const listColumn = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-list-column]',
+    )!;
+    expect(listColumn).not.toBeNull();
+    expect(listColumn.scrollTop).toBe(200);
+
+    act(() => {
+      listColumn.scrollTop = 450;
+      listColumn.dispatchEvent(new Event('scroll'));
+    });
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-close]')!),
+    );
+    expect(
+      container!.querySelector('[data-web-shell-overview-list-column]'),
+    ).toBeNull();
+    expect(hostViewport.scrollTop).toBe(450);
+  });
+
+  it('hides the model column in compact queue mode when model management is enabled', async () => {
+    connectionState = {
+      ...connectionState,
+      capabilities: {
+        ...connectionState.capabilities!,
+        features: [
+          ...(connectionState.capabilities?.features ?? []),
+          'session_context',
+        ],
+      },
+    };
+    await renderPanel();
+    expect(container!.querySelectorAll('th').length).toBe(6);
+    act(() => click(titleButton('Approve work')));
+    expect(
+      container!.querySelector('[data-web-shell-overview-list-column]'),
+    ).not.toBeNull();
+    expect(container!.querySelectorAll('th').length).toBe(2);
   });
 
   it('keeps the side pane open when the active session leaves a filter and lets Next jump to the next remaining item', async () => {
@@ -927,7 +1247,10 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
         container!.querySelector('[data-web-shell-overview-side-open-tab]')!,
       ),
     );
-    expect(windowOpenSpy).toHaveBeenCalledOnce();
+    expect(windowOpenSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('split=s-idle'),
+      '_blank',
+    );
 
     act(() =>
       click(
@@ -943,6 +1266,29 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
     onOpenSession.mockClear();
+
+    // After a queue step, Open in new tab must carry the newly active session
+    // rather than the card that opened the pane.
+    windowOpenSpy.mockClear();
+    act(() => click(titleButton('Idle review')));
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-prev]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-session-id]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-current');
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-side-open-tab]')!,
+      ),
+    );
+    expect(windowOpenSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('split=s-current'),
+      '_blank',
+    );
+    expect(String(windowOpenSpy.mock.calls[0]?.[0])).not.toContain('s-idle');
 
     // Toggling Side panel off persists and restores direct navigation on row click.
     act(() =>
@@ -1030,6 +1376,82 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBeNull();
   });
 
+  it('persists split ratio while dragging the splitter and clamps during the drag', async () => {
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    const splitter = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-splitter]',
+    )!;
+    act(() => {
+      splitter.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          button: 0,
+          clientX: 538,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 640, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('50');
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 1200, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('65');
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.6500',
+    );
+  });
+
+  it('persists split ratio while dragging the splitter in RTL and clamps during the drag', async () => {
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    const shell = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-split]',
+    )!;
+    shell.style.direction = 'rtl';
+    const splitter = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-splitter]',
+    )!;
+    act(() => {
+      splitter.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          button: 0,
+          clientX: 742,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 640, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('50');
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 1200, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('30');
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.3000',
+    );
+  });
+
   it('supports keyboard splitter resizing, archived banner notice, and narrow overlay with Chinese labels', async () => {
     await renderPanel();
     act(() => click(titleButton('Approve work')));
@@ -1048,10 +1470,16 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       );
     });
     expect(splitter.getAttribute('aria-valuenow')).toBe('45');
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.4500',
+    );
     act(() => {
       splitter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
     expect(splitter.getAttribute('aria-valuenow')).toBe('42');
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.4200',
+    );
 
     // Terminal archived status in nested provider displays the archived banner.
     mockNestedSessionArchived = true;
@@ -1092,9 +1520,9 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(backButton?.getAttribute('aria-label')).toBe('返回总览');
     expect(
       container!
-        .querySelector('[data-web-shell-overview-side-open-full]')
+        .querySelector('[data-web-shell-overview-side-more]')
         ?.getAttribute('aria-label'),
-    ).toBe('全屏打开');
+    ).toBe('更多操作');
     expect(
       container!
         .querySelector('[data-web-shell-overview-side-next]')
@@ -1246,6 +1674,30 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     }
   });
 
+  it('applies embedded provider defaults and resolves the host history page size on open', async () => {
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    expect(mountedProviderHistory.at(-1)).toMatchObject({
+      historyPageSize: WEB_SHELL_HISTORY_PAGE_SIZE,
+      subagentTranscriptMode: 'summary',
+      maxBlocks: WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+      suppressOwnUserEcho: true,
+      autoConnect: true,
+    });
+
+    await renderPanel({
+      host: { ...defaultHost, historyPageSize: 120, restartSseOnPrompt: true },
+    });
+    expect(mountedProviderHistory.at(-1)).toMatchObject({
+      historyPageSize: 120,
+      restartEventStreamOnPrompt: true,
+      subagentTranscriptMode: 'summary',
+      maxBlocks: WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
+      suppressOwnUserEcho: true,
+      autoConnect: true,
+    });
+  });
+
   it('scopes the side provider to a locked secondary workspace and clears it when the locked workspace changes', async () => {
     sessionsState = {
       sessions: [
@@ -1269,5 +1721,322 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
+  });
+
+  it('keeps cards-mode side navigation on the visible monitor cards', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-approval', {
+          displayName: 'Approval task',
+          hasActivePrompt: true,
+          isWaitingForPermission: true,
+          updatedAt: '2026-12-14T10:03:00.000Z',
+        }),
+        makeSession('s-running', {
+          displayName: 'Running task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-idle', {
+          displayName: 'Idle task',
+          hasActivePrompt: false,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+
+    // A hidden list status filter must not constrain cards-mode side navigation.
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="idle"]')!,
+      ),
+    );
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    expect(
+      container!.querySelectorAll('[data-testid="live-monitor-card"]'),
+    ).toHaveLength(2);
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-approval"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-approval');
+
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-next]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-running');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!.disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      click(container!.querySelector('[data-testid="monitor-toggle-idle"]')!);
+      await Promise.resolve();
+    });
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-next]',
+    )!;
+    expect(next.disabled).toBe(false);
+    act(() => click(next));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-idle');
+  });
+
+  it('follows the rendered lineage cards, including idle siblings and focused clusters, in side navigation', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-parent', {
+          displayName: 'Parent task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:03:00.000Z',
+        }),
+        makeSession('s-child', {
+          displayName: 'Idle child',
+          hasActivePrompt: false,
+          parentSessionId: 's-parent',
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-other', {
+          displayName: 'Other task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const gridCardIds = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-grid"] [data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id'));
+    expect(gridCardIds()).toEqual(['s-parent', 's-other']);
+
+    act(() =>
+      click(container!.querySelector('[data-testid="monitor-view-lineage"]')!),
+    );
+    expect(gridCardIds()).toEqual(['s-parent', 's-child', 's-other']);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    const sideId = () =>
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id');
+    const counter = () =>
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent;
+    const nextButton = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!;
+    const previousButton = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-prev]',
+      )!;
+    expect(sideId()).toBe('s-child');
+    expect(counter()).toBe('2 / 3');
+    expect(previousButton().disabled).toBe(false);
+    expect(nextButton().disabled).toBe(false);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-lineage"]',
+        )!,
+      ),
+    );
+    expect(gridCardIds()).toEqual(['s-parent', 's-child']);
+    expect(counter()).toBe('2 / 2');
+    expect(nextButton().disabled).toBe(true);
+    act(() => click(previousButton()));
+    expect(sideId()).toBe('s-parent');
+    expect(counter()).toBe('1 / 2');
+  });
+
+  it('orders cards-mode side navigation by the rendered grid order instead of the list order', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-newer', {
+          displayName: 'Newer run',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:05:00.000Z',
+        }),
+        makeSession('s-danger', {
+          displayName: 'PR danger run',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+          prs: [
+            {
+              number: 101,
+              url: 'https://github.com/QwenLM/qwen-code/pull/101',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-14T10:00:00.000Z',
+                checks: 'failing',
+                failingChecksTotal: 1,
+                mergeable: 'conflicting',
+              },
+            },
+          ],
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    const timeSortButton = () => {
+      const header = Array.from(container!.querySelectorAll('th')).find((th) =>
+        th.textContent?.includes('Time'),
+      );
+      const button = header?.querySelector<HTMLButtonElement>('button');
+      if (!button) throw new Error('Time sort button not found');
+      return button;
+    };
+    act(() => click(timeSortButton()));
+    act(() => click(timeSortButton()));
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const gridCardIds = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-grid"] [data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id'));
+    expect(gridCardIds()).toEqual(['s-danger', 's-newer']);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-danger"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-danger');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('1 / 2');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-next]',
+    )!;
+    expect(next.disabled).toBe(false);
+    act(() => click(next));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-newer');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('2 / 2');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!.disabled,
+    ).toBe(true);
+  });
+
+  it('keeps the hidden lineage parent in cards-mode side navigation under search', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-parent', {
+          displayName: 'Parent alpha',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-child', {
+          displayName: 'Child beta',
+          hasActivePrompt: true,
+          parentSessionId: 's-parent',
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const search = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Search title, branch, PR or ID…"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(search, 'Child beta');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() =>
+      click(container!.querySelector('[data-testid="monitor-view-lineage"]')!),
+    );
+    expect(
+      container!.querySelector('[data-session-id="s-parent"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-session-id="s-child"]'),
+    ).not.toBeNull();
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-child');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('2 / 2');
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-prev]',
+    )!;
+    expect(previous.disabled).toBe(false);
+    act(() => click(previous));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-parent');
   });
 });

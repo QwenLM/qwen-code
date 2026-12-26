@@ -36,6 +36,11 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         if (!broker.getEnvironment().isEmpty()) {
             throw new IllegalStateException("Merged local Runtime provisioner does not accept extra environment");
         }
+        int warmPoolSize = broker.getLocalWarmPoolSize();
+        if (warmPoolSize < 0 || warmPoolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
+            throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
+                    + LocalWarmWorkerPool.MAX_POOL_SIZE);
+        }
         String cgroupRoot = broker.getProviderOptions().get(CGROUP_ROOT);
         if (StringUtils.isNotBlank(cgroupRoot)
                 && (!broker.isDurableLocalProcess() || !"Linux".equals(System.getProperty("os.name"))
@@ -89,6 +94,9 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());
+            }
+            if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
+                provider.withWarmPoolSize(broker.getLocalWarmPoolSize());
             }
             return provider;
         } catch (RuntimeException | Error error) {

@@ -217,7 +217,7 @@ describe('<SubagentGroupDisplay />', () => {
     );
 
     expect(lastFrame()).toContain(
-      'Reached max turns (150); increase maxTurns to continue.',
+      'Reached max turns (150); partial progress returned.',
     );
 
     rerender(
@@ -229,9 +229,9 @@ describe('<SubagentGroupDisplay />', () => {
       />,
     );
     await waitFor(() => {
-      expect(lastFrame()).toContain('Reached the maximum turn limit (150).');
-      expect(lastFrame()).toContain('Increase maxTurns');
-      expect(lastFrame()).toContain('configuration and retry.');
+      expect(lastFrame()).toContain(
+        'Reached the maximum turn limit (150); partial progress returned.',
+      );
     });
   });
 

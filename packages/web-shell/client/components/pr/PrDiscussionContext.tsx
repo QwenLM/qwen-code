@@ -96,7 +96,7 @@ export function PrDiscussionProvider({
       : runtimeCtx?.capabilities?.workspaceCwd;
 
   const supported = Boolean(
-    client && features?.includes('workspace_github_pr_discussion'),
+    client && features?.includes('workspace_github_pr_discussion_summary'),
   );
 
   const [target, setTarget] = useState<ActivePrDiscussionTarget | null>(null);

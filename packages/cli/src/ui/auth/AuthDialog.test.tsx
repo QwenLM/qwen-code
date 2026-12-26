@@ -12,7 +12,7 @@ import { SubscriptionDialog } from './SubscriptionDialog.js';
 import { LoadedSettings } from '../../config/settings.js';
 import type { Settings } from '../../config/settingsSchema.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { AuthType } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { renderWithProviders, withProviders } from '../../test-utils/render.js';
 import { UIStateContext } from '../contexts/UIStateContext.js';
 import { UIActionsContext } from '../contexts/UIActionsContext.js';
@@ -24,25 +24,9 @@ const discoverProviderModelsMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(null),
 );
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { AuthEvent } = await import(
-    '@qwen-code/qwen-code-core/telemetry/types.js'
-  );
-  const { getErrorMessage } = await import(
-    '@qwen-code/qwen-code-core/utils/errors.js'
-  );
-  const { logAuth } = await import(
-    '@qwen-code/qwen-code-core/telemetry/loggers.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/providers/index.js')),
-    AuthEvent,
-    ...(await import('@qwen-code/qwen-code-core/utils/auth-type.js')),
-    getErrorMessage,
-    logAuth,
-    discoverProviderModels: discoverProviderModelsMock,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/providers/model-discovery.js', () => ({
+  discoverProviderModels: discoverProviderModelsMock,
+}));
 
 vi.mock('./SubscriptionDialog.js', async () => {
   const { Text } = await import('ink');

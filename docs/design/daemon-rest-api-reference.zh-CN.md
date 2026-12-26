@@ -15,7 +15,7 @@ SDK 方法，才能确认基本接口信息。REST 接入指南筛选出的接�
 
 ## 目标
 
-- 为 REST 接入指南作为受支持接入面列出的 27 个路由发布 OpenAPI 3.1 定义。
+- 为 REST 接入指南作为受支持接入面列出的 28 个路由发布 OpenAPI 3.1 定义。
 - 让每个已有独立协议章节的其他 HTTP 操作都能从人类可读索引中找到，同时不把它
   加入稳定 OpenAPI 契约。
 - 为每个操作写明请求参数或请求体、成功及通用错误响应、所需 capability、所有权
@@ -34,7 +34,7 @@ SDK 方法，才能确认基本接口信息。REST 接入指南筛选出的接�
 ## 公共接口面
 
 稳定 REST 接入契约就是 `docs/developers/rest-api-integration.md` 已列出且由
-`rest-integration-docs-contract.test.ts` 守护的 27 个操作，覆盖发现、Session
+`rest-integration-docs-contract.test.ts` 守护的 28 个操作，覆盖发现、Session
 生命周期、prompt 与 SSE、权限以及只读工作区上下文。当前 daemon 还为第一方 UI
 和条件功能注册了大量其他路由；将它们写入 OpenAPI 会错误地把实现面变成兼容性
 承诺。人类可读索引可以链接已有独立协议章节的路由，但必须把它们标为稳定 OpenAPI

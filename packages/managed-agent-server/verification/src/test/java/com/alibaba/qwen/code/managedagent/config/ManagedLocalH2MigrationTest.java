@@ -7,6 +7,8 @@ import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
@@ -60,9 +62,8 @@ class ManagedLocalH2MigrationTest {
     void frozenV1BaselineDigestIsLockedAgainstInPlaceEdits() {
         assertThat(ManagedSchema.baselineDigest())
                 .as(
-                        "V1__managed_schema.sql is frozen for local H2 dogfooding continuity."
-                                + " Add an incremental V2__*.sql migration under"
-                                + " db/managed-schema/ instead of editing V1 in place.")
+                        "Do not edit V1__managed_schema.sql in place; add an incremental V<next>__*.sql migration"
+                                + " (or re-pin ManagedSchema.FROZEN_V1_SHA256 during a labeled breaking reset).")
                 .isEqualTo(ManagedSchema.FROZEN_V1_SHA256);
         List<ManagedSchema.MigrationScript> chain = ManagedSchema.migrations();
         assertThat(chain).isNotEmpty();
@@ -70,6 +71,74 @@ class ManagedLocalH2MigrationTest {
         assertThat(chain.getFirst().normalizedVersion()).isEqualTo("1");
         assertThat(ManagedSchema.compareVersionStrings("2", "10")).isNegative();
         assertThat(ManagedSchema.compareVersionStrings("1.0", "01")).isZero();
+    }
+
+    @Test
+    void upgradesRealFileBackedH2CatalogFromFrozenV1ToProductionPhaseTimings(@TempDir Path tempDir)
+            throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        DataSource v1Source = fileH2DataSource(dataDir);
+        migrateV1(v1Source, tempDir);
+        seedHistoricalLocalData(v1Source);
+        assertThat(ManagedSchema.schemaVersion(v1Source, v1Chain(), ManagedSchema.canonicalTargetTables(v1Chain())))
+                .isEqualTo(1);
+
+        DataSource upgradedSource = fileH2DataSource(dataDir);
+        Flyway upgradedFlyway =
+                Flyway.configure()
+                        .dataSource(upgradedSource)
+                        .locations(ManagedSchema.FLYWAY_LOCATION)
+                        .load();
+        new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
+
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
+        JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT version FROM flyway_schema_history"
+                                        + " WHERE success = TRUE AND version IS NOT NULL"
+                                        + " ORDER BY installed_rank",
+                                String.class))
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+        assertThat(
+                        jdbc.queryForMap(
+                                "SELECT reasoning_effort, is_model_config_reasoning FROM ma_session"
+                                        + " WHERE session_id = 'sess-v1'"))
+                .containsEntry("reasoning_effort", null)
+                .containsEntry("is_model_config_reasoning", 0);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT reasoning_effort FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT phase_timings_json FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isNull();
+        jdbc.update(
+                "UPDATE ma_turn SET phase_timings_json = '{\"claimWaitMs\":12,\"dispatchAttempts\":1}'"
+                        + " WHERE turn_id = 'turn-v1'");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT phase_timings_json FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isEqualTo("{\"claimWaitMs\":12,\"dispatchAttempts\":1}");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isEqualTo("COMPLETED");
+        var historyBeforeRestart =
+                jdbc.queryForList(
+                        "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                                + " ORDER BY installed_rank");
+        new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                                        + " ORDER BY installed_rank"))
+                .isEqualTo(historyBeforeRestart);
     }
 
     @Test
@@ -81,14 +150,9 @@ class ManagedLocalH2MigrationTest {
         DataSource v1Source = fileH2DataSource(dataDir);
 
         var strategyFactory = new ManagedSchemaConfiguration();
-        Flyway v1Flyway =
-                Flyway.configure()
-                        .dataSource(v1Source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .load();
-        strategyFactory.freshManagedSchema(v1Source).migrate(v1Flyway);
+        migrateV1(v1Source, tempDir);
         seedHistoricalLocalData(v1Source);
-        assertThat(ManagedSchema.schemaVersion(v1Source)).isEqualTo(1);
+        assertThat(ManagedSchema.schemaVersion(v1Source, v1Chain(), ManagedSchema.canonicalTargetTables(v1Chain()))).isEqualTo(1);
         assertThat(Files.exists(dataDir.resolve("database").resolve("managed.mv.db"))).isTrue();
 
         // Drives freshManagedSchema (deriving expected tables from the chain, not a hand-built table set).
@@ -261,12 +325,7 @@ class ManagedLocalH2MigrationTest {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
         var strategyFactory = new ManagedSchemaConfiguration();
-        Flyway v1Flyway =
-                Flyway.configure()
-                        .dataSource(source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .load();
-        strategyFactory.freshManagedSchema(source).migrate(v1Flyway);
+        migrateV1(source, tempDir);
         seedHistoricalLocalData(source);
 
         String tamperedV1 = ManagedSchema.ddl() + "\n-- accidental in-place baseline edit\n";
@@ -310,12 +369,7 @@ class ManagedLocalH2MigrationTest {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
         var strategyFactory = new ManagedSchemaConfiguration();
-        Flyway v1Flyway =
-                Flyway.configure()
-                        .dataSource(source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .load();
-        strategyFactory.freshManagedSchema(source).migrate(v1Flyway);
+        migrateV1(source, tempDir);
 
         JdbcTemplate jdbc = new JdbcTemplate(source);
         jdbc.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_public_child_agents");
@@ -439,14 +493,137 @@ class ManagedLocalH2MigrationTest {
         strategyFactory.freshManagedSchema(source, v2MigrationChain()).migrate(v2Flyway);
 
         // Simulate booting an older distribution that only ships V1 against the V2 H2 database.
-        Flyway v1OnlyFlyway =
-                Flyway.configure()
-                        .dataSource(source)
-                        .locations(ManagedSchema.FLYWAY_LOCATION)
-                        .load();
-        assertThatThrownBy(() -> strategyFactory.freshManagedSchema(source).migrate(v1OnlyFlyway))
+        assertThatThrownBy(() -> migrateV1(source, tempDir))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Database schema version 2 is newer than or unsupported");
+    }
+
+    private static List<ManagedSchema.MigrationScript> v1Chain() {
+        return List.of(ManagedSchema.migrations().getFirst());
+    }
+
+    private static void migrateV1(DataSource source, Path tempDir) throws Exception {
+        Path dir = Files.createDirectories(tempDir.resolve("migrations-v1"));
+        Files.writeString(dir.resolve("V1__managed_schema.sql"), ManagedSchema.ddl());
+        Flyway flyway = Flyway.configure().dataSource(source)
+                .locations("filesystem:" + dir.toAbsolutePath()).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source, v1Chain()).migrate(flyway);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4, 11, 12})
+    void upgradesFileBackedCatalogToTheShippedSchema(int version, @TempDir Path tempDir) throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        DataSource source = fileH2DataSource(dataDir);
+        Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                .target(Integer.toString(version)).load().migrate();
+        seedHistoricalLocalData(source);
+
+        DataSource reopened = fileH2DataSource(dataDir);
+        Flyway flyway = Flyway.configure().dataSource(reopened)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(13);
+        assertThat(new JdbcTemplate(reopened).queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+        assertThat(new JdbcTemplate(reopened).queryForObject(
+                "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
+                .isEqualTo("qwen-code");
+    }
+
+    @Test
+    void upgradesRealFileBackedH2CatalogFromV12CreatesStatusTablesAndIndexes(
+            @TempDir Path tempDir) throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        DataSource v12Source = fileH2DataSource(dataDir);
+        Flyway.configure().dataSource(v12Source).locations(ManagedSchema.FLYWAY_LOCATION)
+                .target("12").load().migrate();
+        seedHistoricalLocalData(v12Source);
+        JdbcTemplate v12Jdbc = new JdbcTemplate(v12Source);
+        assertThat(v12Jdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
+                        + " ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+        v12Jdbc.update(
+                "INSERT INTO ma_runtime_session (scope_id, runtime_session_id, tenant_id,"
+                        + " workspace_id, workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, harness_session_id, turn_kind, binding_id,"
+                        + " runtime_generation, session_state, record_version, last_active_at)"
+                        + " VALUES ('scope-v12', 'runtime-v12', 'local', 'ws-v1', 1, '/workspace',"
+                        + " 'digest', 'session', 'harness', 'bootstrap', 'binding', 1, 'READY', 0, 1)");
+        assertThat(v12Jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                        + " WHERE LOWER(TABLE_NAME) = 'ma_tenant_quota'",
+                Integer.class)).isZero();
+
+        DataSource upgradedSource = fileH2DataSource(dataDir);
+        Flyway upgradedFlyway = Flyway.configure().dataSource(upgradedSource)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
+
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
+        JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
+        assertThat(jdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+        assertThat(jdbc.queryForObject(
+                "SELECT session_state FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'",
+                String.class)).isEqualTo("READY");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'"
+                        + " AND mount_claim_hash IS NULL",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT display_name FROM ma_workspace WHERE workspace_id = 'ws-v1'",
+                String.class)).isEqualTo("Local Dogfood Workspace");
+        assertThat(jdbc.queryForObject(
+                "SELECT parts_json FROM ma_message WHERE item_id = 'msg-v1'",
+                String.class)).isEqualTo("[{\"type\":\"text\",\"text\":\"hello from v1\"}]");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_request_receipt", Integer.class)).isEqualTo(1);
+
+        jdbc.update("INSERT INTO ma_tenant_quota (tenant_id, gmt_create, gmt_modified)"
+                + " VALUES ('local', 1, 1)");
+        assertThat(jdbc.queryForObject(
+                "SELECT max_concurrent_turns FROM ma_tenant_quota WHERE tenant_id = 'local'",
+                Integer.class)).isEqualTo(32);
+        jdbc.update("INSERT INTO ma_usage_rollup_hourly (tenant_id, bucket_hour_ms,"
+                + " workspace_id, source_kind, model_key, model_display_name,"
+                + " gmt_create, gmt_modified)"
+                + " VALUES ('local', 3600000, 'ws-v1', 'main', ?, 'qwen', 1, 1)",
+                "a".repeat(64));
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_usage_rollup_hourly WHERE tenant_id = 'local'",
+                Integer.class)).isEqualTo(1);
+        jdbc.update("INSERT INTO ma_ops_audit_log (audit_id, operator_principal,"
+                + " action_kind, target_scope, target_id, idempotency_key,"
+                + " request_digest, reason, outcome, result_json, gmt_create)"
+                + " VALUES ('audit-v12', 'ops', 'HARNESS_DRAIN', 'HARNESS', 'harness-v12',"
+                + " 'idem-v12', ?, 'upgrade check', 'APPLIED', '{}', 1)",
+                "sha256:" + "b".repeat(64));
+        jdbc.update("INSERT INTO ma_ops_harness_drain (instance_id, is_draining, reason,"
+                + " operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                + " VALUES ('harness-v12', 1, 'upgrade check', 'ops', 'audit-v12', 1, 1)");
+        jdbc.update("INSERT INTO ma_ops_tenant_throttle (tenant_id, max_active_turns,"
+                + " reason, operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                + " VALUES ('local', 2, 'upgrade check', 'ops', 'audit-v12', 1, 1)");
+        assertThat(jdbc.queryForObject(
+                "SELECT is_draining FROM ma_ops_harness_drain WHERE instance_id = 'harness-v12'",
+                Integer.class)).isEqualTo(1);
+        for (String index : List.of(
+                "idx_ma_turn_tenant_status_modified",
+                "idx_ma_runtime_workspace_active",
+                "idx_ma_usage_rollup_tenant_hour",
+                "idx_ma_usage_rollup_tenant_ws_hour",
+                "idx_ma_ops_audit_target",
+                "idx_ma_ops_audit_created",
+                "idx_ma_ops_tenant_throttle_expiry")) {
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES"
+                            + " WHERE LOWER(INDEX_NAME) = ?",
+                    Integer.class, index)).as(index).isEqualTo(1);
+        }
     }
 
     private static Path prepareLocalDataDir(Path tempDir) throws Exception {

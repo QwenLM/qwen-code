@@ -8,10 +8,27 @@ import { arPlural, ruPlural } from '../../utils/plural.js';
 import {
   FORK_TO_MANAGED_MESSAGES_AR,
   FORK_TO_MANAGED_MESSAGES_EN,
+  FORK_TO_MANAGED_MESSAGES_JA,
   FORK_TO_MANAGED_MESSAGES_RU,
   FORK_TO_MANAGED_MESSAGES_ZH,
   FORK_TO_MANAGED_MESSAGES_ZH_TW,
 } from './fork-to-managed-messages.js';
+import {
+  WORKTREE_OWNERSHIP_MESSAGES_AR,
+  WORKTREE_OWNERSHIP_MESSAGES_EN,
+  WORKTREE_OWNERSHIP_MESSAGES_JA,
+  WORKTREE_OWNERSHIP_MESSAGES_RU,
+  WORKTREE_OWNERSHIP_MESSAGES_ZH,
+  WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
+} from './worktree-cleanup/worktree-ownership-messages.js';
+import {
+  WORKTREE_CLEANUP_MESSAGES_AR,
+  WORKTREE_CLEANUP_MESSAGES_EN,
+  WORKTREE_CLEANUP_MESSAGES_JA,
+  WORKTREE_CLEANUP_MESSAGES_RU,
+  WORKTREE_CLEANUP_MESSAGES_ZH,
+  WORKTREE_CLEANUP_MESSAGES_ZH_TW,
+} from './worktree-cleanup/worktree-cleanup-messages.js';
 
 type MessageEntry =
   | string
@@ -82,6 +99,7 @@ export const DAEMON_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemonOps.sessions.filter.running': 'Running',
   'daemonOps.sessions.filter.evicted': 'Evicted',
   'daemonOps.sessions.filter.releasable': 'Idle / releasable',
+  'daemonOps.sessions.filter.pending_permissions': 'Awaiting approvals',
   'daemonOps.sessions.filterEmpty': 'No active sessions match this filter.',
   'daemonOps.sessions.badge.evicted': (v) => `Evicted ${v?.['count'] ?? 0}`,
   'daemonOps.sessions.badge.queued': (v) => `Queued ${v?.['count'] ?? 0}`,
@@ -121,7 +139,195 @@ export const DAEMON_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'No configured channels found in this workspace.',
   'daemonOps.channel.failed': (v) =>
     `Channel restart failed: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'Stop runtime',
+  'daemonOps.workspaceStop.checking': 'Checking runtime…',
+  'daemonOps.workspaceStop.confirm': 'Confirm stop',
+  'daemonOps.workspaceStop.stopping': 'Stopping runtime…',
+  'daemonOps.workspaceStop.recheck': 'Re-check',
+  'daemonOps.workspaceStop.cancel': 'Cancel',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'Stop this workspace runtime? No active sessions will be interrupted.';
+    }
+    return count === 1
+      ? 'Stop this workspace runtime? 1 active session will be interrupted.'
+      : `Stop this workspace runtime? ${count} active sessions will be interrupted.`;
+  },
+  'daemonOps.workspaceStop.blockedTitle':
+    'Runtime cannot be stopped right now:',
+  'daemonOps.workspaceStop.notFound':
+    'This workspace has no stoppable managed runtime.',
+  'daemonOps.workspaceStop.unsupported':
+    'Stopping workspace runtimes is not supported by this daemon.',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `Workspace state changed since preview (${v?.['error'] ?? ''}). Re-check before stopping.`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) return 'Workspace runtime stopped.';
+    return count === 1
+      ? 'Workspace runtime stopped (1 session closed).'
+      : `Workspace runtime stopped (${count} sessions closed).`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `Runtime stop did not complete cleanly: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `Failed to stop runtime: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `Failed to inspect runtime: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_EN,
+  ...WORKTREE_OWNERSHIP_MESSAGES_EN,
+  ...WORKTREE_CLEANUP_MESSAGES_EN,
+};
+export const DAEMON_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'worktreeOps.filter.label': 'ワークツリーを絞り込む',
+  'worktreeOps.filter.all': 'すべて',
+  'worktreeOps.filter.safe': '削除しても安全です',
+  'worktreeOps.filter.terminalPr': 'マージ/クローズ済み PR',
+  'worktreeOps.filter.noSession': 'セッションなし',
+  'worktreeOps.filter.clean': 'クリーン',
+  'worktreeOps.filter.dirty': 'ダーティ',
+  'worktreeOps.filter.stale7d': '7 日以上非アクティブ',
+  'worktreeOps.filter.stale7dHint':
+    'リンクされたセッションの最新のアクティビティのタイムスタンプに基づきます',
+  'worktreeOps.filter.empty':
+    'このフィルターに一致するワークツリーはありません。',
+  'worktreeOps.badge.mergedPr': 'PR マージ済み',
+  'worktreeOps.badge.closedPr': 'PR クローズ済み',
+  'worktreeOps.badge.runningSession': '実行中のセッション',
+  'worktreeOps.badge.stale7d': '7 日以上非アクティブ',
+  'worktreeOps.badge.safe': '安全',
+  'worktreeOps.select.rowLabel': (v) =>
+    `ワークツリーを選択 ${v?.['name'] ?? ''}`,
+  'worktreeOps.select.selectAllSafe': '安全なものをすべて選択',
+  'worktreeOps.select.clear': '選択をクリア',
+  'worktreeOps.select.summary': (v) =>
+    `${v?.['selected'] ?? 0} 選択中 · ${v?.['safe'] ?? 0} 安全`,
+  'worktreeOps.action.safeRemove': (v) => `安全に削除 (${v?.['count'] ?? 0})`,
+  'worktreeOps.action.removeSelected': (v) =>
+    `選択項目を削除 (${v?.['count'] ?? 0})`,
+  'worktreeOps.block.main': '保護: メインのワークツリーです',
+  'worktreeOps.block.current_workspace':
+    '保護: アクティブなワークスペースのチェックアウトです',
+  'worktreeOps.block.bare': '保護: ベアリポジトリです',
+  'worktreeOps.block.locked': '保護: ロックされたワークツリーです',
+  'worktreeOps.block.running_session':
+    '保護: 実行中のセッションが接続されています',
+  'worktreeOps.block.dirty': '保護: 未コミットの変更があります',
+  'worktreeOps.block.status_pending': 'Git の状態を確認しています…',
+  'worktreeOps.block.status_unavailable':
+    '保護: Git ステータスを取得できません',
+  'worktreeOps.wizard.previewTitle': (v) =>
+    `安全な削除をプレビュー (${v?.['count'] ?? 0})`,
+  'worktreeOps.wizard.previewNotice':
+    '強制削除を使わず、安全と確認できたワークツリーのみを削除します。未コミットの作業、メインのチェックアウト、実行中のセッションは常にスキップされます。',
+  'worktreeOps.wizard.protectedSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 1
+      ? '保護されたワークツリー 1 件を自動的に除外しました'
+      : `${count} 保護されたワークツリーは自動的に除外されます`;
+  },
+  'worktreeOps.wizard.confirmRemove': (v) =>
+    `削除の確認 (${v?.['count'] ?? 0})`,
+  'worktreeOps.wizard.runningTitle': (v) =>
+    `ワークツリーを削除中 (${v?.['completed'] ?? 0}/${v?.['total'] ?? 0})`,
+  'worktreeOps.wizard.stopRemaining': '残りを停止',
+  'worktreeOps.wizard.stopping': '停止中…',
+  'worktreeOps.wizard.summaryTitle': '一括削除の概要',
+  'worktreeOps.wizard.statRemoved': (v) => `削除しました: ${v?.['count'] ?? 0}`,
+  'worktreeOps.wizard.statSkipped': (v) => `スキップ: ${v?.['count'] ?? 0}`,
+  'worktreeOps.wizard.statRefused': (v) => `拒否 / 失敗: ${v?.['count'] ?? 0}`,
+  'worktreeOps.wizard.directoryRemains': (v) =>
+    `${v?.['count'] ?? 0} Git から削除済み（ディレクトリはディスク上に残っています）`,
+  'worktreeOps.wizard.refusedListTitle': '拒否または失敗した項目',
+  'worktreeOps.wizard.skippedListTitle': 'スキップした項目',
+  'worktreeOps.wizard.abortedReason': '実行前に停止しました',
+  'worktreeOps.wizard.done': '完了',
+  'daemonOps.sessions.filterLabel': 'アクティブなセッションをフィルター',
+  'daemonOps.sessions.filter.all': 'すべて',
+  'daemonOps.sessions.filter.running': '実行中',
+  'daemonOps.sessions.filter.evicted': '破棄済み',
+  'daemonOps.sessions.filter.releasable': 'アイドル / 解放可能',
+  'daemonOps.sessions.filter.pending_permissions': '承認待ち',
+  'daemonOps.sessions.filterEmpty':
+    'このフィルターに一致するアクティブなセッションはありません。',
+  'daemonOps.sessions.badge.evicted': (v) => `削除 ${v?.['count'] ?? 0}`,
+  'daemonOps.sessions.badge.queued': (v) => `キュー済み ${v?.['count'] ?? 0}`,
+  'daemonOps.sessions.badge.longHeld': '長期保持',
+  'daemonOps.sessions.badge.pendingPermissions': (v) =>
+    `保留中の承認 ${v?.['count'] ?? 0}`,
+  'daemonOps.sessions.badge.current': '現在のタブ',
+  'daemonOps.sessions.action.open': '開く',
+  'daemonOps.sessions.action.openAria': (v) =>
+    `セッションを開く ${v?.['name'] ?? ''}`,
+  'daemonOps.sessions.action.cancel': 'ターンを停止',
+  'daemonOps.sessions.action.canceling': '停止中…',
+  'daemonOps.sessions.action.confirmCancel': '停止の確認',
+  'daemonOps.sessions.action.cancelPrompt':
+    'このセッションの実行中のターンをキャンセルしますか?',
+  'daemonOps.sessions.action.canceled': 'ターンのキャンセルを要求しました。',
+  'daemonOps.sessions.action.release': 'リリース',
+  'daemonOps.sessions.action.releasing': '解放中…',
+  'daemonOps.sessions.action.confirmRelease': 'リリースの確認',
+  'daemonOps.sessions.action.releasePrompt':
+    'このアイドル状態のセッションをデーモンのメモリからアンロードしますか？保存済みの履歴は保持されます。',
+  'daemonOps.sessions.action.released':
+    'セッションをメモリからアンロードしました。',
+  'daemonOps.sessions.action.releaseCurrentDisabled':
+    'このタブでアクティブです。解放する前にセッションを切り替えてください。',
+  'daemonOps.sessions.action.releaseRunningRefused':
+    'このセッションを解放する前に、実行中のターンを停止してください。',
+  'daemonOps.sessions.action.back': '戻る',
+  'daemonOps.sessions.action.failed': (v) =>
+    `アクションに失敗しました: ${v?.['error'] ?? ''}`,
+  'daemonOps.channel.restart': 'チャネルを再起動',
+  'daemonOps.channel.restarting': '再起動中…',
+  'daemonOps.channel.retry': 'チャンネルを再試行',
+  'daemonOps.channel.restarted': (v) => `再起動: ${v?.['channels'] ?? ''}`,
+  'daemonOps.channel.partialFailure': (v) =>
+    `再起動しました ${v?.['ok'] ?? 0}; 失敗: ${v?.['failed'] ?? ''}`,
+  'daemonOps.channel.noneConfigured':
+    'このワークスペースに設定済みのチャンネルが見つかりません。',
+  'daemonOps.channel.failed': (v) =>
+    `チャンネルの再起動に失敗しました: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'ランタイムを停止',
+  'daemonOps.workspaceStop.checking': 'ランタイムを確認しています…',
+  'daemonOps.workspaceStop.confirm': '停止の確認',
+  'daemonOps.workspaceStop.stopping': 'ランタイムを停止しています…',
+  'daemonOps.workspaceStop.recheck': '再チェック',
+  'daemonOps.workspaceStop.cancel': 'キャンセル',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'Stop this workspace runtime? No active sessions will be interrupted.';
+    }
+    return count === 1
+      ? 'このワークスペースのランタイムを停止しますか? アクティブなセッション 1 件が中断されます。'
+      : `このワークスペースのランタイムを停止しますか? ${count} 件のアクティブなセッションが中断されます。`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': '現在ランタイムを停止できません:',
+  'daemonOps.workspaceStop.notFound':
+    'このワークスペースには停止可能な管理対象ランタイムがありません。',
+  'daemonOps.workspaceStop.unsupported':
+    'このデーモンはワークスペースのランタイムの停止をサポートしていません。',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `プレビュー以降にワークスペースの状態が変更されました (${v?.['error'] ?? ''}）。停止する前に再確認してください。`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) return 'Workspace runtime stopped.';
+    return count === 1
+      ? 'ワークスペースランタイムが停止しました (1 件のセッションを終了しました)。'
+      : `ワークスペースランタイムが停止しました (${count} 件のセッションを閉じました)。`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `ランタイムの停止が正常に完了しませんでした: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `ランタイムを停止できませんでした: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `ランタイムの検査に失敗しました: ${v?.['error'] ?? ''}`,
+  ...FORK_TO_MANAGED_MESSAGES_JA,
+  ...WORKTREE_OWNERSHIP_MESSAGES_JA,
+  ...WORKTREE_CLEANUP_MESSAGES_JA,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -181,6 +387,7 @@ export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemonOps.sessions.filter.running': '运行中',
   'daemonOps.sessions.filter.evicted': '有驱逐',
   'daemonOps.sessions.filter.releasable': '空闲可释放',
+  'daemonOps.sessions.filter.pending_permissions': '待审批',
   'daemonOps.sessions.filterEmpty': '没有符合当前筛选条件的活跃会话。',
   'daemonOps.sessions.badge.evicted': (v) => `已驱逐 ${v?.['count'] ?? 0}`,
   'daemonOps.sessions.badge.queued': (v) => `排队 ${v?.['count'] ?? 0}`,
@@ -215,7 +422,39 @@ export const DAEMON_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     `已重启 ${v?.['ok'] ?? 0} 个；失败：${v?.['failed'] ?? ''}`,
   'daemonOps.channel.noneConfigured': '该工作区未发现已配置的频道。',
   'daemonOps.channel.failed': (v) => `频道重启失败：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': '停止 Runtime',
+  'daemonOps.workspaceStop.checking': '正在检查运行时…',
+  'daemonOps.workspaceStop.confirm': '确认停止',
+  'daemonOps.workspaceStop.stopping': '正在停止运行时…',
+  'daemonOps.workspaceStop.recheck': '重新检查',
+  'daemonOps.workspaceStop.cancel': '取消',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '确认停止此工作区 Runtime？当前无活跃会话受影响。'
+      : `确认停止此工作区 Runtime？将中断 ${count} 个活跃会话。`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': '当前无法停止此工作区 Runtime：',
+  'daemonOps.workspaceStop.notFound': '此工作区当前没有可停止的受管 Runtime。',
+  'daemonOps.workspaceStop.unsupported':
+    '当前 Daemon 不支持停止工作区 Runtime。',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `预检后工作区状态已变化（${v?.['error'] ?? ''}），请重新检查后再停止。`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '工作区 Runtime 已停止。'
+      : `工作区 Runtime 已停止（已关闭 ${count} 个会话）。`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `Runtime 停止未完全完成：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `停止 Runtime 失败：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `检查 Runtime 状态失败：${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_ZH,
+  ...WORKTREE_OWNERSHIP_MESSAGES_ZH,
+  ...WORKTREE_CLEANUP_MESSAGES_ZH,
 };
 
 export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -275,6 +514,7 @@ export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemonOps.sessions.filter.running': '執行中',
   'daemonOps.sessions.filter.evicted': '有驅逐',
   'daemonOps.sessions.filter.releasable': '閒置可釋放',
+  'daemonOps.sessions.filter.pending_permissions': '待審批',
   'daemonOps.sessions.filterEmpty': '沒有符合目前篩選條件的活躍工作階段。',
   'daemonOps.sessions.badge.evicted': (v) => `已驅逐 ${v?.['count'] ?? 0}`,
   'daemonOps.sessions.badge.queued': (v) => `佇列 ${v?.['count'] ?? 0}`,
@@ -311,7 +551,38 @@ export const DAEMON_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `已重新啟動 ${v?.['ok'] ?? 0} 個；失敗：${v?.['failed'] ?? ''}`,
   'daemonOps.channel.noneConfigured': '此工作區未發現已設定的頻道。',
   'daemonOps.channel.failed': (v) => `頻道重新啟動失敗：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': '停止執行時',
+  'daemonOps.workspaceStop.checking': '正在檢查執行時…',
+  'daemonOps.workspaceStop.confirm': '確認停止',
+  'daemonOps.workspaceStop.stopping': '正在停止執行時…',
+  'daemonOps.workspaceStop.recheck': '重新檢查',
+  'daemonOps.workspaceStop.cancel': '取消',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '確認停止此工作區執行時？目前無活躍工作階段受影響。'
+      : `確認停止此工作區執行時？將中斷 ${count} 個活躍工作階段。`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': '目前無法停止此工作區執行時：',
+  'daemonOps.workspaceStop.notFound': '此工作區目前沒有可停止的受管執行時。',
+  'daemonOps.workspaceStop.unsupported': '目前 Daemon 不支援停止工作區執行時。',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `預檢後工作區狀態已變化（${v?.['error'] ?? ''}），請重新檢查後再停止。`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? '工作區執行時已停止。'
+      : `工作區執行時已停止（已關閉 ${count} 個工作階段）。`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `執行時停止未完全完成：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `停止執行時失敗：${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `檢查執行時狀態失敗：${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_ZH_TW,
+  ...WORKTREE_OWNERSHIP_MESSAGES_ZH_TW,
+  ...WORKTREE_CLEANUP_MESSAGES_ZH_TW,
 };
 
 export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -385,6 +656,7 @@ export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemonOps.sessions.filter.running': 'Выполняются',
   'daemonOps.sessions.filter.evicted': 'С вытеснением',
   'daemonOps.sessions.filter.releasable': 'Простаивают',
+  'daemonOps.sessions.filter.pending_permissions': 'Ожидают подтверждения',
   'daemonOps.sessions.filterEmpty':
     'Нет активных сессий, подходящих под фильтр.',
   'daemonOps.sessions.badge.evicted': (v) => `Вытеснено ${v?.['count'] ?? 0}`,
@@ -426,7 +698,46 @@ export const DAEMON_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'В этой рабочей области не найдены настроенные каналы.',
   'daemonOps.channel.failed': (v) =>
     `Не удалось перезапустить канал: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'Остановить runtime',
+  'daemonOps.workspaceStop.checking': 'Проверка runtime…',
+  'daemonOps.workspaceStop.confirm': 'Подтвердить остановку',
+  'daemonOps.workspaceStop.stopping': 'Остановка runtime…',
+  'daemonOps.workspaceStop.recheck': 'Проверить снова',
+  'daemonOps.workspaceStop.cancel': 'Отмена',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'Остановить runtime этого рабочего пространства? Активных сессий нет.';
+    }
+    return `Остановить runtime этого рабочего пространства? Будет прервано: ${count} ${ruPlural(
+      count,
+      'активная сессия',
+      'активные сессии',
+      'активных сессий',
+    )}.`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': 'Сейчас нельзя остановить runtime:',
+  'daemonOps.workspaceStop.notFound':
+    'У этого рабочего пространства нет управляемого runtime для остановки.',
+  'daemonOps.workspaceStop.unsupported':
+    'Этот daemon не поддерживает остановку runtime рабочих пространств.',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `Состояние рабочего пространства изменилось после проверки (${v?.['error'] ?? ''}). Проверьте снова перед остановкой.`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return count === 0
+      ? 'Runtime рабочего пространства остановлен.'
+      : `Runtime рабочего пространства остановлен (закрыто: ${count}).`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `Остановка runtime не завершилась полностью: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `Не удалось остановить runtime: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `Не удалось проверить runtime: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_RU,
+  ...WORKTREE_OWNERSHIP_MESSAGES_RU,
+  ...WORKTREE_CLEANUP_MESSAGES_RU,
 };
 
 export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -499,6 +810,7 @@ export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemonOps.sessions.filter.running': 'قيد التشغيل',
   'daemonOps.sessions.filter.evicted': 'بها إزاحة',
   'daemonOps.sessions.filter.releasable': 'خاملة قابلة للتحرير',
+  'daemonOps.sessions.filter.pending_permissions': 'بانتظار الموافقة',
   'daemonOps.sessions.filterEmpty': 'لا توجد جلسات نشطة تطابق هذا المرشح.',
   'daemonOps.sessions.badge.evicted': (v) => `مُزاح ${v?.['count'] ?? 0}`,
   'daemonOps.sessions.badge.queued': (v) => `بالانتظار ${v?.['count'] ?? 0}`,
@@ -539,5 +851,54 @@ export const DAEMON_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'لم يتم العثور على قنوات مهيأة في مساحة العمل هذه.',
   'daemonOps.channel.failed': (v) =>
     `فشلت إعادة تشغيل القناة: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.trigger': 'إيقاف بيئة التشغيل',
+  'daemonOps.workspaceStop.checking': 'جارٍ فحص بيئة التشغيل…',
+  'daemonOps.workspaceStop.confirm': 'تأكيد الإيقاف',
+  'daemonOps.workspaceStop.stopping': 'جارٍ إيقاف بيئة التشغيل…',
+  'daemonOps.workspaceStop.recheck': 'إعادة الفحص',
+  'daemonOps.workspaceStop.cancel': 'إلغاء',
+  'daemonOps.workspaceStop.confirmSummary': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) {
+      return 'إيقاف بيئة تشغيل مساحة العمل هذه؟ لا توجد جلسات نشطة ستنقطع.';
+    }
+    return `إيقاف بيئة تشغيل مساحة العمل هذه؟ ستنقطع ${arPlural(
+      count,
+      '0 جلسة نشطة',
+      'جلسة نشطة واحدة',
+      'جلستان نشطتان',
+      `${count} جلسات نشطة`,
+      `${count} جلسة نشطة`,
+      `${count} جلسة نشطة`,
+    )}.`;
+  },
+  'daemonOps.workspaceStop.blockedTitle': 'لا يمكن إيقاف بيئة التشغيل حالياً:',
+  'daemonOps.workspaceStop.notFound':
+    'لا توجد بيئة تشغيل مُدارة قابلة للإيقاف في مساحة العمل هذه.',
+  'daemonOps.workspaceStop.unsupported':
+    'لا يدعم هذا الخادم إيقاف بيئات تشغيل مساحات العمل.',
+  'daemonOps.workspaceStop.staleConflict': (v) =>
+    `تغيّرت حالة مساحة العمل منذ المعاينة (${v?.['error'] ?? ''}). أعد الفحص قبل الإيقاف.`,
+  'daemonOps.workspaceStop.stopped': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    if (count === 0) return 'تم إيقاف بيئة تشغيل مساحة العمل.';
+    return `تم إيقاف بيئة تشغيل مساحة العمل (أُغلقت ${arPlural(
+      count,
+      '0 جلسة',
+      'جلسة واحدة',
+      'جلستان',
+      `${count} جلسات`,
+      `${count} جلسة`,
+      `${count} جلسة`,
+    )}).`;
+  },
+  'daemonOps.workspaceStop.incomplete': (v) =>
+    `لم يكتمل إيقاف بيئة التشغيل بالكامل: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.failed': (v) =>
+    `تعذّر إيقاف بيئة التشغيل: ${v?.['error'] ?? ''}`,
+  'daemonOps.workspaceStop.preflightFailed': (v) =>
+    `تعذّر فحص بيئة التشغيل: ${v?.['error'] ?? ''}`,
   ...FORK_TO_MANAGED_MESSAGES_AR,
+  ...WORKTREE_OWNERSHIP_MESSAGES_AR,
+  ...WORKTREE_CLEANUP_MESSAGES_AR,
 };

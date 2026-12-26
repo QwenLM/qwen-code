@@ -234,10 +234,18 @@ These are the ones a REST integration needs. Treat the rest as internal.
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`POST /session/:id/prompt`](./qwen-serve-protocol.md#post-sessionidprompt)                                                                                             | Submit. Returns `202` on **admission**, not completion                                    |
 | [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only                                                             |
+| [`POST /session/:id/retry-now`](./qwen-serve-protocol.md#post-sessionidretry-now)                                                                                       | Skip the active model-retry backoff wait                                                  |
 | [`GET /session/:id/events`](./qwen-serve-protocol.md#get-sessionidevents-sse)                                                                                           | SSE stream. Subscribe **before** prompting                                                |
 | [`GET /session/:id/transcript`](./qwen-serve-protocol.md#get-sessionidtranscript)                                                                                       | Conversation history                                                                      |
 | [`GET /session/:id/context`](./qwen-serve-protocol.md#get-sessionidcontext)                                                                                             | Top-level model, mode, and config-option state; virtual subagents return an empty `state` |
 | [`GET /session/:id/export`](./qwen-serve-protocol.md#get-sessionidexport) · [`GET /session/:id/pending-prompts`](./qwen-serve-protocol.md#get-sessionidpending-prompts) | Export the persisted transcript · list queued prompts                                     |
+
+When a live session is waiting in model-retry backoff, `GET /session/:id/status`
+(and active workspace session rows / live-state) carries an optional
+`retryStatus` object while the session SSE stream emits `retry_status` frames:
+`{sessionId, active: true, attempt, maxRetries, delayMs, retryAt, statusCode?, phase?, errorMessage?}`
+followed by `{sessionId, active: false}` once retrying clears. The state is
+live-only and never persisted; `POST /session/:id/retry-now` skips the wait.
 
 Token usage is not part of this surface: for a top-level session,
 `GET /session/:id/context` returns the live model, mode, and
@@ -256,12 +264,12 @@ in the internal [session lifecycle notes](./daemon/08-session-lifecycle.md#conte
 
 ### Read-only workspace context
 
-| Route                                                                                                                                                  | Purpose                                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| [`GET /file`](./qwen-serve-protocol.md#get-file) · [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                         | Read a file, or a byte range                                                                                                        |
-| [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob) | Path metadata, directory listing, glob                                                                                              |
-| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                  | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
-| [`GET /workspaces/:workspace/github/prs/:number/discussion`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion)                | On-demand read-only PR verification report summary, unresolved review threads, and recent comments via the host `gh` CLI            |
+| Route                                                                                                                                                   | Purpose                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [`GET /file`](./qwen-serve-protocol.md#get-file) · [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                          | Read a file, or a byte range                                                                                                        |
+| [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob)  | Path metadata, directory listing, glob                                                                                              |
+| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                   | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
+| [`GET /workspaces/:workspace/github/prs/:number/discussion-summary`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion-summary) | On-demand read-only PR verification report summary, unresolved review threads, and recent comments via the host `gh` CLI            |
 
 ## Minimal flow
 

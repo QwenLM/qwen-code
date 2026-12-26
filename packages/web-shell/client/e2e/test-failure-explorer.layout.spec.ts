@@ -79,7 +79,7 @@ async function expectFixedFrame(page: Page) {
 }
 
 for (const width of [320, 900]) {
-  test(`expanded report keeps entries, pagination and copy reachable at ${width}px @smoke`, async ({
+  test(`expanded report keeps entries, pagination and copy reachable at ${width}px`, async ({
     page,
   }) => {
     await openReport(page, width);
@@ -118,7 +118,7 @@ for (const width of [320, 900]) {
     await expectFixedFrame(page);
   });
 
-  test(`expanded report keeps diagnostics and fragment pagination reachable at ${width}px @smoke`, async ({
+  test(`expanded report keeps diagnostics and fragment pagination reachable at ${width}px`, async ({
     page,
   }) => {
     await openReport(page, width);

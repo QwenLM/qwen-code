@@ -23,6 +23,7 @@ import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
@@ -130,7 +131,9 @@ class HarnessCoordinatorDeadlockTest {
     @Test
     void storesNormalizeOnlyMysqlDeadlockVictimsToDeadlockLoserException() throws Exception {
         var injected = new AtomicReference<RuntimeException>();
-        var jdbc = new JdbcTemplate(mock(DataSource.class)) {
+        var dataSource = mock(DataSource.class);
+        when(dataSource.getConnection()).thenAnswer(ignored -> mock(Connection.class));
+        var jdbc = new JdbcTemplate(dataSource) {
             @Override
             public <T> T execute(ConnectionCallback<T> action) {
                 return null;
@@ -184,7 +187,7 @@ class HarnessCoordinatorDeadlockTest {
     }
 
     private static HarnessCoordinator coordinator(AgentStateStore store, HarnessConnector harness) {
-        return new HarnessCoordinator(store, harness, new HarnessEventProjector(), mock(RuntimeWarmer.class),
+        return new HarnessCoordinator(store, harness, mock(RuntimeWarmer.class),
                 new DirectExecutorService(), Clock.systemUTC(), new ManagedAgentProperties());
     }
 

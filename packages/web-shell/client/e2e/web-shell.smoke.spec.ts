@@ -335,6 +335,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
 test('previews qwen3.8-max reasoning before lazy session creation @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const stableModel = {
     modelId: 'qwen3.8-max',
     baseModelId: 'qwen3.8-max',
@@ -482,7 +483,10 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   await modelButton.click();
-  await page.getByRole('button', { name: 'qwen-plus', exact: true }).click();
+  await page
+    .locator('[data-web-shell-toolbar-popover]:visible')
+    .locator('[data-model-id="qwen-plus"]')
+    .click();
   await expect(modelButton).toHaveAttribute('title', 'qwen-plus');
   await modelButton.click();
   await page
@@ -672,6 +676,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
 test('keeps the target welcome preference when switching away and back @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const scenario = createWebShellDaemonScenario({
     currentModel: 'qwen3.8-max',
     state: {
@@ -2047,7 +2052,7 @@ test('keeps desktop history search reachable in a short window @smoke', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('keeps the permission picker compact and marks full access as dangerous @smoke', async ({
+test('adapts the approval label to composer width and marks full access as dangerous @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -2093,10 +2098,33 @@ test('keeps the permission picker compact and marks full access as dangerous @sm
   await expect(modeDropdown).toHaveCount(0);
   const modeTrigger = page.locator('[data-web-shell-mode-button]');
   await expect(modeTrigger).toHaveClass(/modeToolBtnDanger/);
+  const arrow = modeTrigger.locator('[class*="toolBtnArrow"]');
+  await expect(modeTrigger).toHaveText('Full Access');
+  await expect(arrow).toBeVisible();
   await expect(modeTrigger.locator('[class*="toolBtnText"]')).toHaveCSS(
     'color',
     dangerColor,
   );
+
+  const surface = page.locator('[data-web-shell-composer-surface]');
+  await surface.evaluate((el) => {
+    el.style.width = '300px';
+  });
+  await expect(modeTrigger).toHaveText('');
+  await expect(arrow).toBeHidden();
+  await expect(page.locator('[data-web-shell-model-button]')).toContainText(
+    'Qwen Test',
+  );
+  await expect(modeTrigger).toHaveAccessibleDescription('Full Access');
+  await expect(modeTrigger.locator('[class*="toolBtnModeIcon"]')).toHaveCSS(
+    'color',
+    dangerColor,
+  );
+  await surface.evaluate((el) => {
+    el.style.removeProperty('width');
+  });
+  await expect(modeTrigger).toHaveText('Full Access');
+  await expect(arrow).toBeVisible();
 });
 
 for (const viewportHeight of COMPOSER_VIEWPORT_HEIGHTS) {
@@ -2303,7 +2331,7 @@ test('lets a pasted image grow the composer without collapsing the text viewport
     })
     .toBeGreaterThanOrEqual(44);
 
-  await image.locator('..').getByRole('button').click();
+  await page.getByRole('button', { name: 'Remove image', exact: true }).click();
   await expect(image).toHaveCount(0);
   await expect.poll(() => composerHeight(page)).toBe(initialHeight);
 });

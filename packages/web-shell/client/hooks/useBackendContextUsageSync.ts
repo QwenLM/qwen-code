@@ -85,6 +85,7 @@ export function runBackendCompressSlashCommand(
   notify: (
     key: 'contextUsage.compressing' | 'contextUsage.compressUnavailable',
   ) => void,
+  instructions?: string,
 ): void {
   if (!controls?.canCompress) {
     notify(
@@ -94,7 +95,11 @@ export function runBackendCompressSlashCommand(
     );
     return;
   }
-  void controls.compress();
+  if (instructions) {
+    void controls.compress({ instructions });
+  } else {
+    void controls.compress();
+  }
 }
 
 /**

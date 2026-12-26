@@ -59,7 +59,7 @@ To remain conflict-free with sibling slices shipping in parallel:
     `verify-verdict` fall back to parsing the top-level English headline and
     `Scripted assertions:` line outside fenced code blocks.
 
-## 3. Core Layer (`packages/core/src/utils/github-pr-discussion.ts`)
+## 3. Core Layer (`packages/core/src/utils/github-pr-discussion-summary.ts`)
 
 ### 3.1 Single-Query GraphQL Fetch
 
@@ -132,7 +132,7 @@ Executes one `gh api graphql` call (never paginating):
 
 ### 4.1 Route Ownership & Security Gates
 
-- Route: `GET /workspaces/:workspace/github/prs/:number/discussion`
+- Route: `GET /workspaces/:workspace/github/prs/:number/discussion-summary`
 - Ownership classification: **`selected-runtime`** (strictly scoped to the
   `:workspace` runtime; never falls back to the primary runtime).
 - Query parameters: optional `cwd`, `sessionId` (validates that the supplied
@@ -169,7 +169,7 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 
 ### 4.3 Capability & OpenAPI Contract
 
-- Capability tag: `workspace_github_pr_discussion` (`since: 'v1'`), registered in
+- Capability tag: `workspace_github_pr_discussion_summary` (`since: 'v1'`), registered in
   `SERVE_CAPABILITY_REGISTRY`, `capability-parity.ts` (`standing: 'absent'`),
   `server.test.ts`, and `DAEMON_CHAT_CAPABILITY_MAP`.
 - Documented in `docs/developers/daemon-rest-api.openapi.json` (additive path
@@ -183,7 +183,7 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 ## 5. TypeScript SDK (`packages/sdk-typescript`)
 
 - All wire types, query construction, and strict runtime response validation
-  live in `packages/sdk-typescript/src/daemon/github-pr-discussion.ts` to keep
+  live in `packages/sdk-typescript/src/daemon/github-pr-discussion-summary.ts` to keep
   `DaemonClient.ts` well within the TS file-size ratchet, and
   `packages/sdk-typescript/src/daemon/types-sync.ts` pins every SDK union and
   interface to Core's producer types at compile time.
@@ -215,7 +215,7 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
     auto-sending.
 - **Three-entry wiring**:
   - `SessionDetailsContent` consumes `PrDiscussionContext` directly and renders
-    the inspect action only when `workspace_github_pr_discussion` is advertised,
+    the inspect action only when `workspace_github_pr_discussion_summary` is advertised,
     the session's workspace scope is trusted/operable (not untrusted or
     standalone), and the PR URL is a parseable GitHub PR URL.
   - `PrDiscussionProvider` mounts once in `App.tsx`, keeping `App.tsx` line

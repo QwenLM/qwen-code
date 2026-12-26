@@ -639,10 +639,12 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'result. That result comes back on its own, so do not ask the ' +
         'sub-session to report back (for example with send_message).\n\n' +
         '## Workspace and isolation\n' +
-        'Omit `workspace` to inherit the current workspace. Use `isolation: "worktree"` for parallel edits, not another workspace. Only select another workspace at the user’s explicit request.\n' +
-        'Set `workspace` to run the sub-session in another workspace ' +
-        "registered with this daemon, with that workspace's own instructions, " +
-        'skills and settings. A selector for the current workspace follows ' +
+        'Omit `workspace` to inherit the current workspace. Use ' +
+        '`isolation: "worktree"` for parallel edits in the current workspace.\n' +
+        'Set `workspace` when the delegated task needs to run in another ' +
+        'workspace registered with this daemon. The sub-session uses the ' +
+        "destination workspace's own instructions, skills and settings. " +
+        'A selector for the current workspace follows ' +
         'the ordinary permission flow; explicitly named workspaces stay ' +
         'blocked in Plan mode. Cross-workspace calls need one-time ' +
         'approval in default/auto-edit, use the classifier in auto, and are ' +
@@ -734,7 +736,8 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
           workspace: {
             type: 'string',
             description:
-              'Registered absolute path or ID only for user-requested cross-workspace work. Omit by default. Not for isolation.',
+              'Absolute path or ID of the registered workspace where the ' +
+              'delegated task should run. Omit to use the current workspace.',
           },
           daemon: {
             type: 'string',

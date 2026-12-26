@@ -22,7 +22,9 @@ import type {
 import {
   loadSessionCatalogOnce,
   peekSessionCatalogSummary,
+  resolveSessionCatalogRouteKind,
   subscribeSessionCatalogWorkspacePages,
+  type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
 
@@ -119,10 +121,35 @@ function mergePrActivity(
       ...base,
       commentsObservedAt: other.commentsObservedAt,
     };
+    if (other.approvedBy !== undefined) {
+      nextActivity.approvedBy = [...other.approvedBy];
+    } else {
+      delete nextActivity.approvedBy;
+    }
+    if (other.approvedByTotal !== undefined) {
+      nextActivity.approvedByTotal = other.approvedByTotal;
+    } else {
+      delete nextActivity.approvedByTotal;
+    }
+    if (other.changesRequestedBy !== undefined) {
+      nextActivity.changesRequestedBy = [...other.changesRequestedBy];
+    } else {
+      delete nextActivity.changesRequestedBy;
+    }
+    if (other.changesRequestedByTotal !== undefined) {
+      nextActivity.changesRequestedByTotal = other.changesRequestedByTotal;
+    } else {
+      delete nextActivity.changesRequestedByTotal;
+    }
     if (other.latestComment !== undefined) {
       nextActivity.latestComment = other.latestComment;
     } else {
       delete nextActivity.latestComment;
+    }
+    if (other.verification !== undefined) {
+      nextActivity.verification = other.verification;
+    } else {
+      delete nextActivity.verification;
     }
     // The daemon advances `commentsObservedAt` only alongside a valid
     // thread-count observation (pr-watch-observation.ts), so the stamp and the
@@ -138,6 +165,18 @@ function mergePrActivity(
         other.unresolvedReviewThreadsTruncated;
     } else {
       delete nextActivity.unresolvedReviewThreadsTruncated;
+    }
+    if (other.unresolvedReviewThreadAuthors !== undefined) {
+      nextActivity.unresolvedReviewThreadAuthors =
+        other.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry }));
+    } else {
+      delete nextActivity.unresolvedReviewThreadAuthors;
+    }
+    if (other.unresolvedReviewThreadAuthorsTotal !== undefined) {
+      nextActivity.unresolvedReviewThreadAuthorsTotal =
+        other.unresolvedReviewThreadAuthorsTotal;
+    } else {
+      delete nextActivity.unresolvedReviewThreadAuthorsTotal;
     }
     return {
       usedPrevBase,
@@ -338,6 +377,7 @@ export function mergeSessionSummary(
   const branch =
     source === 'catalog' ? (next.branch ?? prev.branch) : next.branch;
   const displayName = next.displayName ?? prev.displayName;
+  const retryStatus = next.retryStatus;
   const merged: DaemonSessionSummary = {
     ...prev,
     ...next,
@@ -347,6 +387,11 @@ export function mergeSessionSummary(
     branch,
     displayName,
   };
+  if (retryStatus === undefined) {
+    delete merged.retryStatus;
+  } else {
+    merged.retryStatus = retryStatus;
+  }
   return summariesEqual(prev, merged) ? prev : merged;
 }
 
@@ -462,9 +507,16 @@ function fetchStandaloneStatus(
 
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
+  capabilities?: SessionCatalogRouteCapabilities;
   connectionStatus: string;
   loadingTranscript: boolean | undefined;
   catchingUp: boolean | undefined;
+  /**
+   * When true (freshly created empty session), skip the follow-up full
+   * `GET /workspaces/:ws/sessions?pageSize=200` catalog scan because the
+   * session was already seeded locally by `sessionCreated`.
+   */
+  freshEmptySession?: boolean;
   setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
 }
 
@@ -485,6 +537,7 @@ export function restoreSessionStatusSummary(
     connectionStatus,
     loadingTranscript,
     catchingUp,
+    freshEmptySession,
     setCurrentSessionSummary,
     setSessionWorktree,
     setSessionBranch,
@@ -517,11 +570,15 @@ export function restoreSessionStatusSummary(
       if (isCurrentRequest()) {
         applyStatusSummary(options, sessionId, summary, !isLive);
       }
-      if (isLive) return;
+      if (isLive || freshEmptySession) return;
       return loadSessionCatalogOnce(
         client,
         {
-          routeKind: 'legacy',
+          routeKind: resolveSessionCatalogRouteKind(
+            client,
+            options.capabilities,
+            summary.workspaceCwd,
+          ),
           workspaceCwd: summary.workspaceCwd,
           options: { pageSize: 200 },
         },

@@ -11,6 +11,8 @@ import { ApprovalMode, ToolNames } from '../index.js';
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
 import {
+  canUsePortableApproval,
+  createSessionPermissionManager,
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
   getToolApprovalMode,
@@ -43,6 +45,7 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     getPermissionManager: vi.fn().mockReturnValue(null),
     getTargetDir: vi.fn().mockReturnValue('/test'),
     getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
+    getSessionApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
     ...overrides,
   }) as unknown as Config;
 
@@ -325,7 +328,7 @@ describe('evaluatePermissionFlow', () => {
   // decides and `pm.evaluate` structurally cannot observe it. Reverting
   // `splitCommandForRules` to `splitCompoundCommand` restores `deny` and reds
   // this test.
-  it('collapses a wrapper-shaped commented command to the L3 read-only allow under a deny rule', async () => {
+  it('asks for a wrapper with a trailing comment that a deny rule names', async () => {
     const command = 'bash -c "ls" # ; rm -rf /tmp/x';
     const pm = new PermissionManager({
       getPermissionsAllow: () => undefined,
@@ -349,8 +352,8 @@ describe('evaluatePermissionFlow', () => {
       { command },
     );
 
-    expect(result.defaultPermission).toBe('allow');
-    expect(result.finalPermission).toBe('allow');
+    expect(result.defaultPermission).toBe('ask');
+    expect(result.finalPermission).toBe('ask');
   });
 });
 
@@ -556,11 +559,188 @@ describe('isAutoEditApproved', () => {
     expect(approved(ApprovalMode.AUTO_EDIT, 'info')).toBe(true);
   });
 
+  it('should auto-approve only edits when asked to', () => {
+    const editsOnly = (type: string) =>
+      isAutoEditApproved(
+        ApprovalMode.AUTO_EDIT,
+        mockConfirmationDetails(type),
+        true,
+      );
+    expect(['edit', 'info', 'exec'].map(editsOnly)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
   it('should not auto-approve exec-type tools in AUTO_EDIT mode', () => {
     expect(approved(ApprovalMode.AUTO_EDIT, 'exec')).toBe(false);
   });
 
   it('should not auto-approve in non-AUTO_EDIT mode', () => {
     expect(approved(ApprovalMode.DEFAULT, 'edit')).toBe(false);
+  });
+});
+
+describe('tools that run only when allowed outright', () => {
+  const invocation = (permission: string) =>
+    ({
+      getDefaultPermission: async () => permission,
+    }) as unknown as AnyToolInvocation;
+  const run = (
+    mode: ApprovalMode,
+    permission: string,
+    toolName: string,
+    session = ApprovalMode.DEFAULT,
+  ) =>
+    evaluatePermissionFlow(
+      mockConfig({
+        getApprovalMode: () => mode,
+        getSessionApprovalMode: () => session,
+        permissionsAllowOnly: [ToolNames.EDIT],
+      }),
+      invocation(permission),
+      toolName,
+      { file_path: '/test/a.ts' },
+    );
+
+  // The session's own mode is not enough: a subagent can run in auto-edit
+  // or yolo under a default-mode session.
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT, ApprovalMode.YOLO])(
+    'leaves a call that would ask in %s to a rule or a hook',
+    async (mode) => {
+      const flow = await run(mode, 'ask', ToolNames.EDIT);
+      expect(flow.finalPermission).toBe('ask');
+      expect(flow.needsRuleOrHook).toBe(true);
+    },
+  );
+
+  it.each([
+    [ApprovalMode.AUTO, ApprovalMode.DEFAULT],
+    [ApprovalMode.PLAN, ApprovalMode.DEFAULT],
+    [ApprovalMode.YOLO, ApprovalMode.AUTO],
+    [ApprovalMode.YOLO, ApprovalMode.PLAN],
+  ])(
+    'refuses a call that would ask in %s under a session in %s',
+    async (mode, session) => {
+      const flow = await run(mode, 'ask', ToolNames.EDIT, session);
+      expect(flow.finalPermission).toBe('deny');
+      expect(flow.needsRuleOrHook).toBeUndefined();
+      expect(flow.denyMessage).toContain('was not run');
+    },
+  );
+
+  it('keeps a call the tool itself allows', async () => {
+    const flow = await run(ApprovalMode.DEFAULT, 'allow', ToolNames.EDIT);
+    expect(flow.finalPermission).toBe('allow');
+    expect(flow.needsRuleOrHook).toBeUndefined();
+  });
+
+  it('leaves other tools alone', async () => {
+    const flow = await run(ApprovalMode.DEFAULT, 'ask', ToolNames.WEB_FETCH);
+    expect(flow.finalPermission).toBe('ask');
+    expect(flow.needsRuleOrHook).toBeUndefined();
+  });
+
+  it('does not let a portable PreToolUse approval stand in for the rule', async () => {
+    const config = mockConfig({
+      getApprovalMode: () => ApprovalMode.DEFAULT,
+      getDisableAllHooks: () => false,
+      permissionsAllowOnly: [ToolNames.EDIT],
+    });
+    const params = { file_path: '/test/a.ts' };
+    const usable = async (toolName: string) =>
+      canUsePortableApproval(
+        config,
+        toolName,
+        await evaluatePermissionFlow(
+          config,
+          invocation('ask'),
+          toolName,
+          params,
+        ),
+        params,
+        params,
+      );
+    expect(await usable(ToolNames.EDIT)).toBe(false);
+    expect(await usable(ToolNames.WEB_FETCH)).toBe(true);
+  });
+});
+
+describe('unattended shell file permissions', () => {
+  const restricted = [
+    ToolNames.EDIT,
+    ToolNames.NOTEBOOK_EDIT,
+    ToolNames.WRITE_FILE,
+  ];
+  const session = (
+    allow: string[],
+    permissionsAllowOnly = restricted,
+    deny: string[] = [],
+  ) => {
+    const config = mockConfig({
+      getProjectRoot: () => '/test',
+      getCwd: () => '/test',
+      getPermissionsAllow: () => allow,
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => deny,
+      permissionsAllowOnly,
+    });
+    const pm = createSessionPermissionManager(config);
+    pm.initialize();
+    vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+    return { config, pm };
+  };
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps reads allowed and holds writes back inside an allowed %s',
+    async (toolName) => {
+      const { config } = session([toolName]);
+      const decide = (command: string) =>
+        evaluatePermissionFlow(config, mockInvocation(), toolName, { command });
+      const read = await decide('cat notes.txt');
+      expect(read.finalPermission).toBe('allow');
+      expect(read.needsRuleOrHook).toBeUndefined();
+      const write = await decide('touch notes.txt');
+      expect(write.finalPermission).toBe('ask');
+      expect(write.needsRuleOrHook).toBe(true);
+    },
+  );
+
+  it.each([
+    `${ToolNames.SHELL}(touch *)`,
+    ToolNames.WRITE_FILE,
+    ToolNames.EDIT,
+  ])(
+    'keeps the deny rule %s final for a write inside a command',
+    async (rule) => {
+      const { config } = session([ToolNames.SHELL], restricted, [rule]);
+      const flow = await evaluatePermissionFlow(
+        config,
+        mockInvocation(),
+        ToolNames.SHELL,
+        { command: 'touch notes.txt' },
+      );
+      expect(flow.finalPermission).toBe('deny');
+      expect(flow.needsRuleOrHook).toBeUndefined();
+      expect(flow.denyMessage).toContain('denied by permission rules');
+    },
+  );
+
+  it('only applies the implicit deny inside commands', async () => {
+    const { pm } = session([]);
+    const ctx = { toolName: ToolNames.SHELL, command: 'touch notes.txt' };
+    expect(pm.hasRelevantRules(ctx)).toBe(true);
+    expect(pm.findMatchingDenyRule(ctx)).toBe(ToolNames.EDIT);
+    expect(await pm.isCommandAllowed(ctx.command)).toBe('deny');
+    expect(await pm.isToolEnabled(ToolNames.WRITE_FILE)).toBe(true);
+  });
+
+  it('allows writes when the command and both file tools are allowed', async () => {
+    const { pm } = session(
+      [ToolNames.SHELL, ToolNames.EDIT, ToolNames.WRITE_FILE],
+      [],
+    );
+    expect(await pm.isCommandAllowed('touch notes.txt')).toBe('allow');
   });
 });

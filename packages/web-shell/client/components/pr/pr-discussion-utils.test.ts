@@ -61,7 +61,7 @@ describe('extractPrDiscussionErrorMessage', () => {
   it('prefers the SDK-curated cause over the opaque JSON-RPC envelope string', () => {
     const error = Object.assign(
       new Error(
-        'GET /workspaces/:workspace/github/prs/:number/discussion: gh: API rate limit exceeded',
+        'GET /workspaces/:workspace/github/prs/:number/discussion-summary: gh: API rate limit exceeded',
       ),
       {
         status: 502,

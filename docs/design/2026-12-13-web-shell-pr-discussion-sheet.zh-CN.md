@@ -26,7 +26,7 @@
   - `reason`：`'merge_ready' | 'findings' | 'blocked' | 'flaky' | 'build_failed' | 'cancelled' | 'timeout' | 'infra_error' | 'skipped' | 'unavailable' | 'inconclusive'`
   - 机器标记（`<!-- qwen-triage:verify -->`、`<!-- qwen-triage:verify-verdict=<status>:<reason> -->`、`<!-- qwen-triage:verify-state=running -->`、`<!-- qwen-triage:verify-head=<sha> -->`）**仅**在评论第 1 行起的连续 HTML 注释头中生效，免疫正文或代码块内的伪造标记；缩进 ≥4 空格（或 tab）的开头属于 Markdown 缩进代码块而非 HTML 块，同样拒绝，≤3 空格的前导缩进按 CommonMark 仍有效，头注释之间的空行允许；缺少 `verify-verdict` 的旧评论回退解析代码块之外的英文标题行与 `Scripted assertions:` 行。
 
-## 3. Core 层（`packages/core/src/utils/github-pr-discussion.ts`）
+## 3. Core 层（`packages/core/src/utils/github-pr-discussion-summary.ts`）
 
 ### 3.1 单次 GraphQL 查询
 
@@ -52,7 +52,7 @@
 
 ### 4.1 路由归属与安全守卫
 
-- 路由：`GET /workspaces/:workspace/github/prs/:number/discussion`
+- 路由：`GET /workspaces/:workspace/github/prs/:number/discussion-summary`
 - 归属分类：**`selected-runtime`**（严格绑定到 `:workspace` 解析出的受信任 runtime，绝不回退到 primary runtime）。
 - 查询参数：可选 `cwd`、`sessionId`（校验传入 `cwd` 归属于该会话，未传 `cwd` 时忽略）、`repo`（`[host/]owner/repo`）与 `refresh`（`1` / `true` 绕过 TTL 缓存）。
 - 完整镜像 `GET /workspaces/:workspace/github/prs/:number/files` 的每一道门控：
@@ -73,12 +73,12 @@
 
 ### 4.3 能力位与 OpenAPI 契约
 
-- 能力位：`workspace_github_pr_discussion`（`since: 'v1'`），注册于 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts`（`standing: 'absent'`）、`server.test.ts` 与 `DAEMON_CHAT_CAPABILITY_MAP`。
+- 能力位：`workspace_github_pr_discussion_summary`（`since: 'v1'`），注册于 `SERVE_CAPABILITY_REGISTRY`、`capability-parity.ts`（`standing: 'absent'`）、`server.test.ts` 与 `DAEMON_CHAT_CAPABILITY_MAP`。
 - 同步更新 `docs/developers/daemon-rest-api.openapi.json`（只增新路径与讨论 schema，不触碰 `SessionPrActivity`）、`docs/developers/rest-api-integration.md`、`docs/developers/daemon-rest-api-reference.md` 与 `docs/developers/qwen-serve-protocol.md`，由 `rest-integration-docs-contract.test.ts` 和 `rest-integration-docs-contract.discussion.test.ts` 钉死契约。
 
 ## 5. TypeScript SDK（`packages/sdk-typescript`）
 
-- 全部线协议类型、查询拼装与严格运行时响应校验守卫均放入新模块 `packages/sdk-typescript/src/daemon/github-pr-discussion.ts`，确保 `DaemonClient.ts` 远低于 TS 行数棘轮上限，并在 `packages/sdk-typescript/src/daemon/types-sync.ts` 中通过编译期断言将 SDK 联合类型与接口逐一钉死到 Core 生产者类型。
+- 全部线协议类型、查询拼装与严格运行时响应校验守卫均放入新模块 `packages/sdk-typescript/src/daemon/github-pr-discussion-summary.ts`，确保 `DaemonClient.ts` 远低于 TS 行数棘轮上限，并在 `packages/sdk-typescript/src/daemon/types-sync.ts` 中通过编译期断言将 SDK 联合类型与接口逐一钉死到 Core 生产者类型。
 - `DaemonClient.ts` 仅新增约 10 行的薄委托方法 `WorkspaceDaemonClient.getGitHubPullRequestDiscussion(number, options?)`。
 
 ## 6. Web Shell UI 与三入口接入
@@ -91,7 +91,7 @@
   - 顶栏提供刷新（`refresh: true`）、在 GitHub 打开与关闭按钮；具备清晰的加载态、不可用态、可重试错误态与各分区空态。
   - 「带入会话」（`onPrefillPrompt`）：仅当宿主为当前匹配的活跃可写会话提供回调时显示，将 PR 号、文件行号与摘要预填至输入框，不自动发送。
 - **三处入口统一接入**：
-  - `SessionDetailsContent` 直接读取 `PrDiscussionContext`：仅在 daemon 具备 `workspace_github_pr_discussion`、工作区可信可操作（非 untrusted、非 standalone）且 PR 为可解析 GitHub PR URL 时展示入口按钮。
+  - `SessionDetailsContent` 直接读取 `PrDiscussionContext`：仅在 daemon 具备 `workspace_github_pr_discussion_summary`、工作区可信可操作（非 untrusted、非 standalone）且 PR 为可解析 GitHub PR URL 时展示入口按钮。
   - `PrDiscussionProvider` 在 `App.tsx` 单点挂载，将 `App.tsx` 行数增量压到最低，同时无缝覆盖侧栏（桌面 `SessionDetailsTooltip` + 移动 `SessionActionSheet`）、会话头（`SessionPrHeaderStatus`）与会话总览（`SessionOverviewPanel`）。会话头与总览间接到达查看动作：二者都渲染 `SessionDetailsTooltip`，其共享 `SessionDetailsContent` 持有 PR 行与查看按钮。
 - **国际化**：使用独立 `prDiscussion.*` 键前缀覆盖 EN / ZH-CN / RU（置于 `pr-discussion-messages.ts` 并配置 Vite transcript stub）、ZH-TW 与 AR，确保 `web-templates` 文档运行时体积零增长。
 

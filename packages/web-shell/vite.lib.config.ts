@@ -1,6 +1,7 @@
 import { pierreResources } from './pierre-build';
 import { exceljsBrowser } from './exceljs-build';
 import { defineConfig, normalizePath, type Plugin } from 'vite';
+import { webShellThemes } from './theme-build';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -296,6 +297,30 @@ function injectCssModules(): Plugin {
 export const TRANSCRIPT_STUBS = new Map(
   [
     [
+      './client/components/WatchFixCheckCollapseRow.tsx',
+      './client/components/WatchFixCheckCollapseRow.transcript-stub.ts',
+    ],
+    [
+      './client/components/watch-fix-check-messages.ts',
+      './client/components/watch-fix-check-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-tool.ts',
+      './client/components/messages/autofix-pr-tool.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-tool-messages.ts',
+      './client/components/messages/autofix-pr-tool-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/AutofixPrCommandMessage.tsx',
+      './client/components/messages/AutofixPrCommandMessage.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/autofix-pr-command.ts',
+      './client/components/messages/autofix-pr-command.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/AssistantMessageRow.tsx',
       './client/components/messages/AssistantMessageRow.transcript-stub.tsx',
     ],
@@ -316,8 +341,20 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/HookStatistics.transcript-stub.tsx',
     ],
     [
+      './client/components/TurnSummaryTooltip.tsx',
+      './client/components/TurnSummaryTooltip.transcript-stub.tsx',
+    ],
+    [
       './client/components/message-deletion-messages.ts',
       './client/components/message-deletion-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/turn-bookmarks-messages.ts',
+      './client/components/turn-bookmarks-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/MessageBookmarkButton.tsx',
+      './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
     [
       './client/trajectory/TrajectoryLink.tsx',
@@ -328,6 +365,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/trajectory/execution-messages.transcript-stub.ts',
     ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
+    [
+      './client/components/composer/shell-mode-messages.ts',
+      './client/components/composer/shell-mode-messages.transcript-stub.ts',
+    ],
     [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
@@ -355,6 +396,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/token-usage-messages.ts',
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/composer/composer-compression-strip-messages.ts',
+      './client/components/composer/composer-compression-strip-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/composer/context-compression-modes-messages.ts',
+      './client/components/composer/context-compression-modes-messages.transcript-stub.ts',
     ],
     [
       './client/voice/messages.ts',
@@ -417,6 +466,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/context-compression-ux-messages.ts',
+      './client/components/context-compression-ux-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/managed/managed-deliverables-messages.ts',
+      './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/artifacts/turn-output-snapshot-download.ts',
       './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
     ],
@@ -441,6 +498,18 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/working-fold-messages.ts',
+      './client/components/sidebar/working-fold-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/background-status-messages.ts',
+      './client/components/background-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/BackgroundShellCard.tsx',
+      './client/components/messages/BackgroundShellCard.transcript-stub.tsx',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
@@ -459,6 +528,18 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/typography/font-scale-messages.ts',
       './client/typography/font-scale-messages.transcript-stub.ts',
+    ],
+    [
+      './client/chat-noise-mode/chat-noise-mode-messages.ts',
+      './client/chat-noise-mode/chat-noise-mode-messages.transcript-stub.ts',
+    ],
+    [
+      './client/chat-noise-mode/use-chat-noise-mode-filter.ts',
+      './client/chat-noise-mode/use-chat-noise-mode-filter.transcript-stub.ts',
+    ],
+    [
+      './client/components/HistoryScrollSnapshot.tsx',
+      './client/components/HistoryScrollSnapshot.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/workspace-hooks-messages.ts',
@@ -489,6 +570,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/portable-session-messages.ts',
+      './client/components/dialogs/portable-session-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-ops-messages.ts',
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
@@ -503,6 +588,26 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s3-messages.ts',
       './client/components/dialogs/workspace-prs-s3-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/workspace-prs-s4-messages.ts',
+      './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/scheduled-task-webhook-messages.ts',
+      './client/components/dialogs/scheduled-task-webhook-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr-panel/pr-panel-messages.ts',
+      './client/components/pr-panel/pr-panel-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr-panel/pr-link.ts',
+      './client/components/pr-panel/pr-link.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/image-proxy-auth.ts',
+      './client/components/messages/image-proxy-auth.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',
@@ -533,6 +638,22 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
     ],
     [
+      './client/components/workflow/goal-stages-messages.ts',
+      './client/components/workflow/goal-stages-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/team-messages.ts',
+      './client/components/team/team-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/TeamOpenActions.tsx',
+      './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/new-session-policy-messages.ts',
+      './client/components/new-session-policy-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/tasks/ShellTaskDetail.tsx',
       './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
     ],
@@ -544,8 +665,17 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/event-inbox/event-inbox-messages.ts',
       './client/components/event-inbox/event-inbox-messages.transcript-stub.ts',
     ],
+    [
+      './client/components/channels/channel-events-messages.ts',
+      './client/components/channels/channel-events-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/channels/channels-hub-messages.ts',
+      './client/components/channels/channels-hub-messages.transcript-stub.ts',
+    ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
+    ['./client/i18n-ja.ts', './client/i18n-ja.transcript-stub.ts'],
     ['./client/i18n-ru-part1.ts', './client/i18n-ru-part1.transcript-stub.ts'],
     ['./client/i18n-ru-part2.ts', './client/i18n-ru-part2.transcript-stub.ts'],
     ['./client/i18n-ru-part3.ts', './client/i18n-ru-part3.transcript-stub.ts'],
@@ -580,6 +710,7 @@ function stubTranscriptModules(): Plugin {
 
 export default defineConfig(({ mode }) => ({
   plugins: [
+    webShellThemes(mode),
     pierreResources(),
     exceljsBrowser(),
     ...(mode === 'transcript' ? [stubTranscriptModules()] : []),
@@ -626,12 +757,17 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
-    // Only the managed-host pass owns its outDir, so it can safely empty it;
-    // the other passes share `dist/` with the app build.
-    emptyOutDir: mode === 'managed-host',
+    // Only the managed-host pass (or an isolated staging outDir) owns its
+    // outDir, so it can safely empty it; the other passes share `dist/` with
+    // the app build.
+    emptyOutDir:
+      mode === 'managed-host' || Boolean(process.env['WEB_SHELL_LIB_OUT_DIR']),
     // Outside `dist/`: the app build empties that directory, which would
     // silently delete a host bundle a maintainer had just produced.
-    outDir: mode === 'managed-host' ? 'dist-managed-host' : 'dist',
+    outDir:
+      mode === 'managed-host'
+        ? 'dist-managed-host'
+        : process.env['WEB_SHELL_LIB_OUT_DIR'] || 'dist',
     // Same floor as the app build: the lib bundle minifies the same xterm
     // (it is not external), and Vite 5's default target lowers its logical
     // assignments into code that throws on the first mode query. Also covers

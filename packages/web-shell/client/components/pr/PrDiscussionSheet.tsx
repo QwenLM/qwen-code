@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  DaemonGitHubPrRecentComment,
+  DaemonGitHubPrSummaryRecentComment,
   DaemonGitHubPrUnresolvedThread,
   DaemonGitHubPrVerificationReport,
   DaemonGitHubPrVerificationStatus,
@@ -633,7 +633,7 @@ function CommentsTabPanel({
   touchTarget,
 }: {
   discussion: DaemonGitHubPullRequestDiscussion;
-  comments: readonly DaemonGitHubPrRecentComment[];
+  comments: readonly DaemonGitHubPrSummaryRecentComment[];
   touchTarget: boolean;
 }) {
   const { t, language } = useI18n();

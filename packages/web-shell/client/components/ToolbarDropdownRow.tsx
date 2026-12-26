@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import type {
   ComponentProps,
   KeyboardEvent as ReactKeyboardEvent,
@@ -17,8 +17,18 @@ import type {
   WebShellModelPickerOptions,
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
+import { channelAliasFor, validChannelKey } from '../utils/model-channel';
+import { resolveModelVendor } from '../utils/modelVendor';
+import { ChannelAlias, ModelChannel } from './ModelChannel';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import { ModelPickerContent } from './ModelPickerContent';
+import {
+  formatModelHealthMetric,
+  type WebShellModelRouteHealth,
+} from './model-health';
+import { buildModelRowTitle, ModelHealthMetaRow } from './ModelHealthBadge';
 import type { ModelShortcutItem } from './model-shortcuts';
+import { ModelVendorIcon } from './ModelVendorIcon';
 import { UnavailableModelTooltip } from './UnavailableModelTooltip';
 import type { ToolbarDropdownItem } from './toolbarDropdown';
 import styles from './ChatEditor.module.css';
@@ -95,6 +105,9 @@ export interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
   disabled?: boolean;
   tooltip?: string;
   danger?: boolean;
+  authType?: string;
+  baseUrl?: string;
+  envKey?: string;
 }
 
 export type ModelPickerContext = Omit<
@@ -115,6 +128,9 @@ export function ToolbarDropdownRow({
   overlayRoot,
   hoverCardManaged,
   reasoningLabel,
+  health,
+  mobileSheet,
+  language = '',
   onHoverRow,
   onFocusRow,
   onClearHover,
@@ -132,14 +148,24 @@ export function ToolbarDropdownRow({
   overlayRoot: HTMLElement | null;
   hoverCardManaged?: boolean;
   reasoningLabel?: string;
+  health?: WebShellModelRouteHealth;
+  mobileSheet?: boolean;
+  language?: string;
   onHoverRow?: (id: string, rowElement: HTMLElement) => void;
   onFocusRow?: (id: string, rowElement: HTMLElement) => void;
   onClearHover?: () => void;
   onRowKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   const [customActive, setCustomActive] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const selected = item.id === activeId && !item.disabled;
+  const activeHealth = !item.disabled ? health : undefined;
+  const activeHealthSummary = activeHealth
+    ? formatModelHealthMetric(activeHealth, language)
+    : '';
+  const vendor = pickerContext ? resolveModelVendor(item) : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
     entries && Object.hasOwn(entries, item.id) ? entries[item.id] : undefined;
@@ -172,7 +198,45 @@ export function ToolbarDropdownRow({
       reasoningLabel,
     ],
   );
-  const nativeContent = hasCheckItems ? (
+  const channelKey = showModelChannels
+    ? validChannelKey(item.channelKey)
+    : undefined;
+  const channelAlias = channelKey ? channelAliasFor(channelKey) : '';
+  const ariaLabel = pickerContext
+    ? channelKey
+      ? customActive
+        ? `${item.label} ${channelAlias ? `${channelAlias} ` : ''}#${channelKey.slice(0, 8)}`
+        : undefined
+      : item.label
+    : undefined;
+  const nativeContent = channelKey ? (
+    <>
+      {hasRichItems && (
+        <span className={styles.dropdownItemIcon}>{item.icon}</span>
+      )}
+      <span className={styles.dropdownItemContent}>
+        {reasoningLabel ? (
+          <span className={styles.dropdownItemNameRow}>
+            <ModelChannel channelKey={channelKey} label={item.label} />
+            <span
+              className={styles.dropdownItemEffort}
+              data-web-shell-model-row-effort=""
+            >
+              {reasoningLabel}
+            </span>
+          </span>
+        ) : (
+          <ModelChannel channelKey={channelKey} label={item.label} />
+        )}
+        {!pickerContext && item.description && (
+          <span className={styles.dropdownItemDesc}>{item.description}</span>
+        )}
+      </span>
+      {activeHealth && !mobileSheet && activeHealthSummary && (
+        <ModelHealthMetaRow health={activeHealth} language={language} />
+      )}
+    </>
+  ) : hasCheckItems ? (
     <>
       {hasRichItems && (
         <span className={styles.dropdownItemIcon}>{item.icon}</span>
@@ -195,6 +259,9 @@ export function ToolbarDropdownRow({
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
       </span>
+      {activeHealth && !mobileSheet && activeHealthSummary && (
+        <ModelHealthMetaRow health={activeHealth} language={language} />
+      )}
     </>
   ) : (
     item.label
@@ -204,8 +271,12 @@ export function ToolbarDropdownRow({
       ref={setRowElement}
       type="button"
       className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
-      title={item.disabled || customActive ? undefined : item.label}
-      aria-label={pickerContext ? item.label : undefined}
+      title={
+        item.disabled || customActive
+          ? undefined
+          : buildModelRowTitle(item.label, activeHealth, language)
+      }
+      aria-label={ariaLabel}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
@@ -234,7 +305,13 @@ export function ToolbarDropdownRow({
     >
       {pickerContext && (
         <span className={styles.modelIndicator}>
-          {selected ? <CheckIcon /> : <ModelIcon />}
+          {selected ? (
+            <CheckIcon />
+          ) : vendor ? (
+            <ModelVendorIcon vendor={vendor} />
+          ) : (
+            <ModelIcon />
+          )}
         </span>
       )}
       {context && (mount || customActive) ? (
@@ -257,6 +334,42 @@ export function ToolbarDropdownRow({
       )}
     </button>
   );
+  if (mobileSheet && activeHealth && activeHealthSummary && !mount) {
+    const healthRow = (
+      <div className={styles.mobileHealthRow}>
+        {button}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={`${activeHealthSummary} — ${buildModelRowTitle(item.label, activeHealth, language)}`}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <ModelHealthMetaRow health={activeHealth} language={language} />
+        </button>
+        {expanded && (
+          <div
+            className={styles.mobileHealthDetail}
+            data-web-shell-model-health-detail=""
+          >
+            {buildModelRowTitle(item.label, activeHealth, language)}
+          </div>
+        )}
+      </div>
+    );
+    return channelKey ? (
+      <ChannelAlias key={channelKey} channelKey={channelKey}>
+        {healthRow}
+      </ChannelAlias>
+    ) : (
+      healthRow
+    );
+  }
+  if (channelKey && !item.disabled)
+    return (
+      <ChannelAlias key={channelKey} channelKey={channelKey}>
+        {button}
+      </ChannelAlias>
+    );
   return item.disabled ? (
     <UnavailableModelTooltip
       enabled={!customActive}
