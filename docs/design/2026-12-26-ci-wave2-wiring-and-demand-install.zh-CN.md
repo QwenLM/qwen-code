@@ -56,10 +56,10 @@ Wave 2 已在 `main` 上合入了四个独立的 CI 加速基础设施，但尚�
 - **仅限 PR 的选择步骤**：`Select affected unit tests` 仅在 `pull_request` 且 `ci_profile == 'full'`、`affected_workspaces != ''`、`skip_unit_tests != 'true'` 时执行。
 - **可信 diff 来源**：
   - 当 `merge-base-tip.sh` 已将 `BASE_TIP_SHA` 试合并到 `HEAD` 时，执行 `node scripts/ci/select-affected-tests.mjs --base "${BASE_TIP_SHA}" --head HEAD --workspaces "${AFFECTED_WORKSPACES}" --timings`。
-  - 否则（PR head 已包含最新基线），通过可信 GitHub Compare API（`repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}`）将变更文件列表传入 `select-affected-tests.mjs`。
+  - 否则（PR head 已包含最新基线），通过可信 GitHub Compare API（`repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}`）将变更文件列表传入 `select-affected-tests.mjs`，且通过 jq `error(...)` 在 `base_commit.sha != merge_base_commit.sha` 时 fail-closed 报错退出；任意失败均会保持 `affected_tests_file` 未设置（`QWEN_CI_AFFECTED_TESTS_FILE` 为空），从而使该 lane 回退运行完整 workspace 单测套件。
 - **确定性分片划分（`.github/scripts/ci/resolve-affected-shard.mjs`）**：
   - 将仓库相对路径（`packages/cli/src/foo.test.ts`）转换为 workspace 相对路径（`src/foo.test.ts`），遇到路径穿越或前缀不匹配时 fail-closed 回退为 `FULL`。
-  - 当 `mode === 'selected'` 且 `files.length === 0` 时直接跳过该 workspace（输出 `[affected-tests] <ws>: 0 affected test files (skipping)`）。
+  - 当 `mode === 'selected'` 且 `files.length === 0` 时，**仅当**该 workspace 的 `test:ci` 脚本是单一纯 Vitest 命令（`isPlainVitestTestCi`）才直接跳过该 workspace（输出 `[affected-tests] <ws>: 0 affected test files (skipping)`）；若 `test:ci` 包含非 Vitest 前置步骤（例如 `typecheck:public-surface` 或 `npm run build`），`resolve-affected-shard.mjs` 会 fail-closed 回退为 `FULL`。
   - 当 `files.length > 0` 且启用 `--shard=K/N` 时，按排序去重后的索引轮询分配（`idx % N === K - 1`）。分配到 0 个文件的分片直接跳过而不启动 Vitest；分配到非空列表的分片以 `run_suite npm run test:ci --workspace=<ws> -- <files...> <non-shard-args...>` 运行（保留 `--passWithNoTests`、`--retry` 与 RPC 重试能力，不再二次传 `--shard`）。
   - 任意异常、畸形 JSON、缺失 workspace 项或 `mode !== 'selected'` 均 fail-closed 回退到完整 workspace `test:ci`。所有模式下均完整保留 `QWEN_CI_EXTRA_TESTS`。
 
