@@ -656,6 +656,17 @@ export class JavaManagedAgentClient {
     return this.post('/actions/query', request, signal);
   }
 
+  queryActionsBatch(
+    request: Schemas['WebShellActionBatchRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellActionBatchResponse']>(
+      '/actions/query-batch',
+      request,
+      signal,
+    );
+  }
+
   listTasks(
     request: Schemas['WebShellTaskQueryRequest'],
     signal?: AbortSignal,

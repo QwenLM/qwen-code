@@ -1152,6 +1152,103 @@ export function createJavaManagedAgentProvider(
           ).values(),
         ];
       },
+      async listPendingBatch(targets, { signal }) {
+        const complete = new Map<string, ManagedAgentPendingAction[]>();
+        let pending = targets.map((target) => ({
+          target: { ...target, cursor: undefined as string | undefined },
+          cursors: new Set<string>(),
+          actions: new Map<string, ManagedAgentPendingAction>(),
+        }));
+        while (pending.length) {
+          signal?.throwIfAborted();
+          let results;
+          try {
+            ({ results } = await client.queryActionsBatch(
+              { targets: pending.map(({ target }) => target), limit: 20 },
+              signal,
+            ));
+          } catch (error) {
+            if (
+              signal?.aborted ||
+              (error instanceof Error && error.name === 'AbortError')
+            )
+              throw error;
+            break;
+          }
+          if (
+            !Array.isArray(results) ||
+            results.length !== pending.length ||
+            results.some(
+              (result, i) => result?.sessionId !== pending[i]!.target.sessionId,
+            )
+          )
+            break;
+          const next: typeof pending = [];
+          for (const [i, result] of results.entries()) {
+            const state = pending[i]!;
+            const { target, cursors, actions } = state;
+            const { sessionId } = target;
+            try {
+              const single = 'error' in result;
+              if (
+                single &&
+                ('page' in result || result.error !== 'page_too_large')
+              )
+                continue;
+              do {
+                signal?.throwIfAborted();
+                const page = single
+                  ? await client.queryActions({ ...target, limit: 20 }, signal)
+                  : result.page;
+                if (
+                  !Array.isArray(page.data) ||
+                  page.data.length > 20 ||
+                  typeof page.hasMore !== 'boolean'
+                )
+                  break;
+                for (const action of page.data) {
+                  if (
+                    typeof action.sessionId !== 'string' ||
+                    !action.sessionId.trim() ||
+                    typeof action.actionId !== 'string' ||
+                    !action.actionId.trim() ||
+                    (!target.includeChildren &&
+                      action.sessionId !== sessionId) ||
+                    (action.kind === 'question' &&
+                      !Array.isArray(action.questions))
+                  )
+                    throw new Error('Invalid batch Action');
+                  for (const item of toPendingAction(action)) {
+                    actions.set(`${item.sessionId}:${item.actionId}`, item);
+                  }
+                }
+                if (!page.hasMore) {
+                  complete.set(sessionId, [...actions.values()]);
+                  break;
+                }
+                const cursor = page.nextCursor;
+                if (
+                  typeof cursor !== 'string' ||
+                  !cursor.trim() ||
+                  cursors.has(cursor)
+                )
+                  break;
+                cursors.add(cursor);
+                target.cursor = cursor;
+                if (!single) next.push(state);
+              } while (single);
+            } catch (error) {
+              if (
+                signal?.aborted ||
+                (error instanceof Error && error.name === 'AbortError')
+              )
+                throw error;
+            }
+          }
+          pending = next;
+        }
+        return complete;
+      },
       async respond(action, response, command) {
         if ((action.kind === 'question') !== (typeof response !== 'string')) {
           throw new Error('Action response kind does not match the request');
@@ -1890,6 +1987,9 @@ function toSessionSummary(
         ? { approvalModeChange: true }
         : {}),
       ...(session.capabilities?.actions === true ? { actions: true } : {}),
+      ...(session.capabilities?.actionQueryBatch === true
+        ? { actionQueryBatch: true }
+        : {}),
       ...(session.capabilities?.childAgents === true
         ? { childAgents: true }
         : {}),
