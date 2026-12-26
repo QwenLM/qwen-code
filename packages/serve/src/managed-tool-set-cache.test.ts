@@ -48,8 +48,10 @@ import {
 import {
   ManagedToolSetCache,
   pickManagedToolMap,
+  pickManagedToolSet,
   RESIDENT_MANAGED_TOOL_NAMES,
   restrictManagedToolMapToResident,
+  restrictManagedToolSetToResident,
 } from './managed-tool-set-cache.js';
 import {
   ManagedContextInstallations,
@@ -92,7 +94,7 @@ describe('ManagedToolSetCache', () => {
     fs.rmSync(outsideDir, { recursive: true, force: true });
   });
 
-  it('matches createManagedToolSet admitted tool names and instantiates tools lazily', () => {
+  it('matches createManagedToolSet admitted tool names and instantiates tools lazily', async () => {
     const reference = createManagedToolSet(workspaceA, 'ref-session-parity');
     const cached = cache.getOrCreate({
       sessionId: 'lazy-session-1',
@@ -104,6 +106,10 @@ describe('ManagedToolSetCache', () => {
     expect([...cached.tools.keys()].sort()).toEqual(
       [...reference.tools.keys()].sort(),
     );
+    expect(cached.sessionModel).toEqual({
+      model: 'managed-runtime-worker',
+      identity: 'managed-runtime-worker',
+    });
     expect(cached.tools.size).toBe(reference.tools.size);
     expect(cached.tools.has(ReadFileTool.Name)).toBe(true);
     expect(cached.tools.has(ShellTool.Name)).toBe(true);
@@ -111,23 +117,37 @@ describe('ManagedToolSetCache', () => {
     // Querying size/has/keys must not eagerly construct any tool.
     expect(cache.getInstantiatedToolNames('lazy-session-1')).toEqual([]);
 
-    const readTool = cached.tools.get(ReadFileTool.Name);
+    const readTool = await cached.resolveTool!(ReadFileTool.Name);
     expect(readTool).toBeInstanceOf(ReadFileTool);
-    expect(cache.getInstantiatedToolNames('lazy-session-1')).toEqual([
-      ReadFileTool.Name,
-    ]);
-    // Re-fetching returns the same instance without touching other tools.
     expect(cached.tools.get(ReadFileTool.Name)).toBe(readTool);
     expect(cache.getInstantiatedToolNames('lazy-session-1')).toEqual([
       ReadFileTool.Name,
     ]);
-    expect(cached.tools.get('unknown_tool')).toBeUndefined();
+    // Re-fetching returns the same instance without touching other tools.
+    expect(await cached.resolveTool!(ReadFileTool.Name)).toBe(readTool);
     expect(cache.getInstantiatedToolNames('lazy-session-1')).toEqual([
       ReadFileTool.Name,
     ]);
+    expect(await cached.resolveTool!('unknown_tool')).toBeUndefined();
+    expect(cache.getInstantiatedToolNames('lazy-session-1')).toEqual([
+      ReadFileTool.Name,
+    ]);
+
+    const concurrent = cache.getOrCreate({
+      sessionId: 'lazy-session-concurrent',
+      directory: workspaceA,
+      workspaceRoot: workspaceA,
+      resident: false,
+    });
+    const [firstConcurrent, secondConcurrent] = await Promise.all([
+      concurrent.resolveTool!(ReadFileTool.Name),
+      concurrent.resolveTool!(ReadFileTool.Name),
+    ]);
+    expect(firstConcurrent).toBeDefined();
+    expect(secondConcurrent).toBe(firstConcurrent);
   });
 
-  it('reuses Config and tools on cache hits and rebuilds when directory, workspaceRoot, or resident changes', () => {
+  it('reuses Config and tools on cache hits and rebuilds when directory, workspaceRoot, or resident changes', async () => {
     const contextRunSpy = vi.spyOn(sessionIdContext, 'run');
 
     const first = cache.getOrCreate({
@@ -141,7 +161,7 @@ describe('ManagedToolSetCache', () => {
     expect(cache.getInstantiatedToolNames('reuse-session')).toEqual([]);
     expect(getSessionProjectDir('reuse-session')).toBeDefined();
 
-    const firstRead = first.tools.get(ReadFileTool.Name);
+    const firstRead = await first.resolveTool!(ReadFileTool.Name);
     // +1 call for lazy ReadFileTool instantiation.
     expect(contextRunSpy).toHaveBeenCalledTimes(2);
 
@@ -152,7 +172,7 @@ describe('ManagedToolSetCache', () => {
       resident: false,
     });
     expect(second === first).toBe(true);
-    expect(second.tools.get(ReadFileTool.Name)).toBe(firstRead);
+    expect(await second.resolveTool!(ReadFileTool.Name)).toBe(firstRead);
     expect(contextRunSpy).toHaveBeenCalledTimes(2);
 
     // Changing directory evicts the stale entry and rebuilds Config.
@@ -190,9 +210,9 @@ describe('ManagedToolSetCache', () => {
     expect(residentSet === reRooted).toBe(false);
     expect(contextRunSpy).toHaveBeenCalledTimes(5);
     expect([...residentSet.tools.keys()]).toEqual(RESIDENT_MANAGED_TOOL_NAMES);
-    expect(residentSet.tools.get(ShellTool.Name)).toBeUndefined();
-    expect(residentSet.tools.get(GlobTool.Name)).toBeUndefined();
-    expect(residentSet.tools.get(ReadFileTool.Name)).toBeInstanceOf(
+    expect(await residentSet.resolveTool!(ShellTool.Name)).toBeUndefined();
+    expect(await residentSet.resolveTool!(GlobTool.Name)).toBeUndefined();
+    expect(await residentSet.resolveTool!(ReadFileTool.Name)).toBeInstanceOf(
       ReadFileTool,
     );
     expect(contextRunSpy).toHaveBeenCalledTimes(6);
@@ -201,7 +221,7 @@ describe('ManagedToolSetCache', () => {
     ]);
   });
 
-  it('keeps pickManagedToolMap and restrictManagedToolMapToResident lazy', () => {
+  it('keeps pickManagedToolSet and restrictManagedToolSetToResident lazy', async () => {
     const full = cache.getOrCreate({
       sessionId: 'filter-session',
       directory: workspaceA,
@@ -209,28 +229,37 @@ describe('ManagedToolSetCache', () => {
       resident: false,
     });
 
-    const picked = pickManagedToolMap(full.tools, GlobTool.Name);
-    expect(picked.size).toBe(1);
-    expect(picked.has(GlobTool.Name)).toBe(true);
-    expect(picked.has(ReadFileTool.Name)).toBe(false);
+    const pickedSet = pickManagedToolSet(full, GlobTool.Name);
+    expect(pickedSet.tools.size).toBe(1);
+    expect(pickedSet.tools.has(GlobTool.Name)).toBe(true);
+    expect(pickedSet.tools.has(ReadFileTool.Name)).toBe(false);
+    expect(await pickedSet.resolveTool!(ReadFileTool.Name)).toBeUndefined();
     expect(cache.getInstantiatedToolNames('filter-session')).toEqual([]);
 
-    const restricted = restrictManagedToolMapToResident(picked);
-    expect(restricted.size).toBe(0);
-    expect(restricted.get(GlobTool.Name)).toBeUndefined();
+    const restrictedSet = restrictManagedToolSetToResident(pickedSet);
+    expect(restrictedSet.tools.size).toBe(0);
+    expect(await restrictedSet.resolveTool!(GlobTool.Name)).toBeUndefined();
     expect(cache.getInstantiatedToolNames('filter-session')).toEqual([]);
 
-    const residentView = restrictManagedToolMapToResident(full.tools);
-    expect([...residentView.keys()]).toEqual(RESIDENT_MANAGED_TOOL_NAMES);
+    const residentSet = restrictManagedToolSetToResident(full);
+    expect([...residentSet.tools.keys()]).toEqual(RESIDENT_MANAGED_TOOL_NAMES);
     expect(cache.getInstantiatedToolNames('filter-session')).toEqual([]);
-    expect(residentView.get(EditTool.Name)).toBeInstanceOf(EditTool);
+    expect(await residentSet.resolveTool!(EditTool.Name)).toBeInstanceOf(
+      EditTool,
+    );
     expect(cache.getInstantiatedToolNames('filter-session')).toEqual([
       EditTool.Name,
     ]);
 
-    // Iterating entries/values/forEach honors the ReadonlyMap contract lazily.
+    // Resolve remaining resident tools, then verify ReadonlyMap views lazily reflect them.
+    await residentSet.resolveTool!(ReadFileTool.Name);
+    await residentSet.resolveTool!(WriteFileTool.Name);
+    const residentView = restrictManagedToolMapToResident(
+      pickManagedToolMap(full.tools, EditTool.Name),
+    );
+    expect(residentView.get(EditTool.Name)).toBeInstanceOf(EditTool);
     const seen: string[] = [];
-    residentView.forEach((tool, name) => {
+    residentSet.tools.forEach((tool, name) => {
       seen.push(`${name}:${tool.name}`);
     });
     expect(seen).toEqual([
@@ -238,10 +267,10 @@ describe('ManagedToolSetCache', () => {
       'write_file:write_file',
       'edit:edit',
     ]);
-    expect([...residentView.values()].map((t) => t.name)).toEqual(
+    expect([...residentSet.tools.values()].map((t) => t.name)).toEqual(
       RESIDENT_MANAGED_TOOL_NAMES,
     );
-    expect([...residentView].map(([name]) => name)).toEqual(
+    expect([...residentSet.tools].map(([name]) => name)).toEqual(
       RESIDENT_MANAGED_TOOL_NAMES,
     );
     // Still did not instantiate non-resident tools such as run_shell_command.
@@ -519,7 +548,9 @@ describe('ManagedToolSetCache', () => {
     const controller = new AbortController();
 
     // 1. ReadFileTool: repeated reads observe fresh disk edits (fileReadCacheDisabled: true).
-    const readTool = toolSet.tools.get(ReadFileTool.Name) as ReadFileTool;
+    const readTool = (await toolSet.resolveTool!(
+      ReadFileTool.Name,
+    )) as ReadFileTool;
     const fileA = path.join(workspaceA, 'a.txt');
     const fileB = path.join(workspaceA, 'b.txt');
     fs.writeFileSync(fileA, 'alpha-v1');
@@ -542,7 +573,9 @@ describe('ManagedToolSetCache', () => {
     expect(String(read3.llmContent)).toContain('beta-v1');
 
     // 2. WriteFileTool: consecutive writes to different and existing files succeed without prior-read bleed.
-    const writeTool = toolSet.tools.get(WriteFileTool.Name) as WriteFileTool;
+    const writeTool = (await toolSet.resolveTool!(
+      WriteFileTool.Name,
+    )) as WriteFileTool;
     const written1 = path.join(workspaceA, 'w1.txt');
     const written2 = path.join(workspaceA, 'w2.txt');
     await writeTool.buildAndExecute(
@@ -561,7 +594,7 @@ describe('ManagedToolSetCache', () => {
     expect(fs.readFileSync(written2, 'utf8')).toBe('two');
 
     // 3. EditTool: consecutive edits on distinct files do not leak state.
-    const editTool = toolSet.tools.get(EditTool.Name) as EditTool;
+    const editTool = (await toolSet.resolveTool!(EditTool.Name)) as EditTool;
     await editTool.buildAndExecute(
       { file_path: written1, old_string: 'one-updated', new_string: 'one-v3' },
       controller.signal,
@@ -574,7 +607,7 @@ describe('ManagedToolSetCache', () => {
     expect(fs.readFileSync(written2, 'utf8')).toBe('two-v2');
 
     // 4. GlobTool: repeated pattern queries reflect new files and stay contained.
-    const globTool = toolSet.tools.get(GlobTool.Name) as GlobTool;
+    const globTool = (await toolSet.resolveTool!(GlobTool.Name)) as GlobTool;
     fs.writeFileSync(path.join(workspaceA, 'first.ts'), 'export {};\n');
     const glob1 = await globTool.buildAndExecute(
       { pattern: '*.ts' },
@@ -590,7 +623,7 @@ describe('ManagedToolSetCache', () => {
     expect(String(glob2.llmContent)).toContain('second.ts');
 
     // 5. ShellTool: consecutive commands run independently with correct session env.
-    const shellTool = toolSet.tools.get(ShellTool.Name) as ShellTool;
+    const shellTool = (await toolSet.resolveTool!(ShellTool.Name)) as ShellTool;
     const shell1 = await sessionIdContext.run(sessionId, () =>
       shellTool.buildAndExecute(
         {
@@ -615,7 +648,9 @@ describe('ManagedToolSetCache', () => {
 
     // 6. TodoWriteTool: consecutive updates overwrite cleanly on disk without
     // accumulating per-prompt reminder maps on the cached worker Config.
-    const todoTool = toolSet.tools.get(TodoWriteTool.Name) as TodoWriteTool;
+    const todoTool = (await toolSet.resolveTool!(
+      TodoWriteTool.Name,
+    )) as TodoWriteTool;
     const sessionIdSpy = vi.spyOn(
       ManagedWorkerToolConfig.prototype,
       'getSessionId',
@@ -678,7 +713,9 @@ describe('ManagedToolSetCache', () => {
     }
 
     // 7. WebFetchTool (managed mode): enforces HTTPS-only validation across repeated calls.
-    const webFetchTool = toolSet.tools.get(WebFetchTool.Name) as WebFetchTool;
+    const webFetchTool = (await toolSet.resolveTool!(
+      WebFetchTool.Name,
+    )) as WebFetchTool;
     expect(
       webFetchTool.validateToolParams({
         url: 'http://example.com/plain',
@@ -716,9 +753,9 @@ describe('ManagedToolSetCache', () => {
     });
 
     // 8. RecordArtifactTool: consecutive calls record distinct workspace files cleanly.
-    const artifactTool = toolSet.tools.get(
+    const artifactTool = (await toolSet.resolveTool!(
       RecordArtifactTool.Name,
-    ) as RecordArtifactTool;
+    )) as RecordArtifactTool;
     const art1 = await artifactTool.buildAndExecute(
       { title: 'Report A', workspacePath: 'a.txt' },
       controller.signal,
@@ -731,9 +768,9 @@ describe('ManagedToolSetCache', () => {
     expect(art2.artifacts?.[0]?.workspacePath).toBe('b.txt');
 
     // 9. ManagedAutomationGateTool: consecutive gate commands return independent results.
-    const gateTool = toolSet.tools.get(
+    const gateTool = (await toolSet.resolveTool!(
       ManagedAutomationGateTool.Name,
-    ) as ManagedAutomationGateTool;
+    )) as ManagedAutomationGateTool;
     const gate1 = await gateTool.buildAndExecute(
       { gate: `"${process.execPath}" -e ""` },
       controller.signal,
@@ -755,18 +792,16 @@ describe('ManagedToolSetCache', () => {
     });
   });
 
-  it('dramatically outperforms repeated cold createManagedToolSet calls on hot hits', () => {
+  it('dramatically outperforms repeated cold createManagedToolSet calls on hot hits', async () => {
     const iterations = 150;
     // Warm up one call on each path to avoid first-call JIT skew.
     createManagedToolSet(workspaceA, 'bench-cold-warmup');
-    cache
-      .getOrCreate({
-        sessionId: 'bench-hot',
-        directory: workspaceA,
-        workspaceRoot: workspaceA,
-        resident: false,
-      })
-      .tools.get(ReadFileTool.Name);
+    await cache.getOrCreate({
+      sessionId: 'bench-hot',
+      directory: workspaceA,
+      workspaceRoot: workspaceA,
+      resident: false,
+    }).resolveTool!(ReadFileTool.Name);
 
     const coldStart = performance.now();
     for (let i = 0; i < iterations; i += 1) {
@@ -783,7 +818,9 @@ describe('ManagedToolSetCache', () => {
         workspaceRoot: workspaceA,
         resident: false,
       });
-      expect(set.tools.get(ReadFileTool.Name)).toBeInstanceOf(ReadFileTool);
+      expect(await set.resolveTool!(ReadFileTool.Name)).toBeInstanceOf(
+        ReadFileTool,
+      );
     }
     const hotMs = performance.now() - hotStart;
 

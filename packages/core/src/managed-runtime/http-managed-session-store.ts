@@ -1431,9 +1431,10 @@ class ManagedSessionStoreHttpClient {
     receipt?: HostedHarnessReleaseReceipt;
   };
   /**
-   * The re-acquisition a lapsed lease started. Seal and local stop await it
-   * so they never read the grant-less window as "never held a writer", and a
-   * late grant is sealed instead of adopted by a closed client.
+   * The re-acquisition a lapsed lease started. Concurrent writers, lifecycle
+   * operations, seal, and local stop await it so requests run on the newly
+   * acquired lease and a late grant is sealed instead of adopted by a closed
+   * client.
    */
   private acquirePromise: Promise<void> | undefined;
   private renewingAuthority?: ManagedSessionLifecycleAuthority;
@@ -1825,6 +1826,7 @@ class ManagedSessionStoreHttpClient {
 
   async authorizeLifecycle(kind?: 'close' | 'delete'): Promise<void> {
     if (kind) await this.assertWritable();
+    else if (this.acquirePromise !== undefined) await this.acquirePromise;
     const grant = this.grant;
     if (!grant)
       throw new ManagedSessionRecordError(
@@ -1937,9 +1939,18 @@ class ManagedSessionStoreHttpClient {
   }
 
   async acquireWriter(): Promise<void> {
+    await this.acquireGrant(false);
+    this.scheduleRenewal();
+  }
+
+  private async acquireGrant(allowExisting: boolean): Promise<void> {
     if (this.ownershipRelease)
       throw corrupt('ownership release has fenced this writer.');
-    if (this.grant !== undefined || this.sealed || this.locallyStopped) {
+    if (
+      (!allowExisting && this.grant !== undefined) ||
+      this.sealed ||
+      this.locallyStopped
+    ) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session writer is already opened or sealed.',
       );
@@ -1963,7 +1974,6 @@ class ManagedSessionStoreHttpClient {
     debugLogger.debug(
       `Managed Session Store writer acquired: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${grant.writerGeneration} journalRevision=${grant.journalRevision} committedSequence=${grant.committedSequence} leaseUntil=${new Date(grant.leaseUntil).toISOString()}`,
     );
-    this.scheduleRenewal();
   }
 
   async readJournal(maxBytes?: number): Promise<ManagedSessionJournalScan> {
@@ -2391,7 +2401,10 @@ class ManagedSessionStoreHttpClient {
     if (!this.requireGrant().activationLeaseRenewal) return undefined;
     let reacquiring = false;
     try {
-      if (this.requireGrant().leaseUntil <= Date.now()) {
+      if (
+        this.requireGrant().leaseUntil <= Date.now() ||
+        this.acquirePromise !== undefined
+      ) {
         reacquiring = true;
         await this.reacquireWriter();
         reacquiring = false;
@@ -2951,7 +2964,11 @@ class ManagedSessionStoreHttpClient {
             'the HTTP Managed Session writer is not active.',
           );
         }
-        if (this.grant.leaseUntil <= Date.now()) await this.reacquireWriter();
+        if (
+          this.grant.leaseUntil <= Date.now() ||
+          this.acquirePromise !== undefined
+        )
+          await this.reacquireWriter();
         const head = parseRestoreHead(
           await this.json(
             `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}`,
@@ -3980,6 +3997,11 @@ class ManagedSessionStoreHttpClient {
       request.placementEpoch < 1
     )
       throw corrupt('ownership release does not match the writer.');
+    // Propagate a failed re-acquire instead of freezing the release body
+    // against the restored expired grant, which the Store no longer leases.
+    if (!this.ownershipRelease) {
+      await this.acquirePromise;
+    }
     if (!this.ownershipRelease) {
       const grant = this.grant;
       if (grant === undefined || this.locallyStopped) {
@@ -4078,6 +4100,7 @@ class ManagedSessionStoreHttpClient {
   }
 
   async quiesceOwnership(placement: HostedHarnessPlacement): Promise<void> {
+    if (this.acquirePromise !== undefined) await this.acquirePromise;
     const grant = this.requireGrant();
     const response = asRecord(
       await this.json('/writers:quiesce-ownership', 'POST', {
@@ -4175,8 +4198,8 @@ class ManagedSessionStoreHttpClient {
       throw corrupt('ownership release has fenced this writer.');
     if (this.retirementJoin)
       throw corrupt('original CSI writer admission is closed.');
-    // A concurrent re-acquisition owns the grant-less window; wait for it
-    // instead of reading it as a writer that was never acquired.
+    // Wait for a concurrent re-acquisition so this call runs against the fresh
+    // grant instead of sending a renewal with the lapsed one.
     if (this.acquirePromise !== undefined)
       await this.acquirePromise.catch(() => undefined);
     const grant = this.requireGrant();
@@ -4186,37 +4209,25 @@ class ManagedSessionStoreHttpClient {
   }
 
   /**
-   * Replaces a writer lease that lapsed. The expired grant is put back when
-   * the acquisition itself fails, so a later settlement asks the Store again
-   * instead of finding a writer-less client and fencing the log.
+   * Replaces a lapsed writer lease while keeping the expired grant installed
+   * across `/writers:acquire`, restoring it on failure or local stop.
    */
   private async reacquireWriter(): Promise<void> {
+    if (this.acquirePromise !== undefined) return this.acquirePromise;
     const expired = this.grant;
     this.stopRenewal();
     await this.renewPromise?.catch(() => undefined);
     // A seal on its way to the Store decides this writer's end first. The
-    // Store gives a sealed head a new writer generation on acquire, so an
-    // acquire that lands after the seal would reopen the Session behind it,
-    // and one that lands first would make the seal meet a newer writer. A
-    // seal that starts during this wait replaces sealsAnswered, so wait
-    // again until none has. Then acquireWriter refuses a sealed client, and
-    // one whose seal may have landed.
+    // Store gives a sealed head a new writer generation on acquire, so wait
+    // until all in-flight seals finish before acquireGrant checks closed state.
     let answered = this.sealsAnswered;
     while (answered !== undefined) {
       await answered;
       answered =
         answered === this.sealsAnswered ? undefined : this.sealsAnswered;
     }
-    // A renewal in flight may have answered after the caller saw the lease
-    // lapse; it moved the lease forward and re-armed the timer, so keep that
-    // grant. Dropping it for an acquire, which a Store holding the Session's
-    // lifecycle can delay, leaves authorizeLifecycle, and any caller that
-    // reads the grant without first waiting in ensureWriter, refusing
-    // locally until the acquire answers. Only a lease that moved past the
-    // lapsed one counts: a refused renewal leaves the lapsed lease in place,
-    // and a commit, a head adoption or a journal read copies it into a new
-    // grant; in either case a wall-clock step back could make the lapsed
-    // lease look live.
+    if (this.acquirePromise !== undefined) return this.acquirePromise;
+    // A renewal in flight may have moved the lease forward past the lapsed one.
     if (
       expired !== undefined &&
       this.grant !== undefined &&
@@ -4224,31 +4235,25 @@ class ManagedSessionStoreHttpClient {
       this.grant.leaseUntil > Date.now()
     )
       return;
-    // No renewal may fire while there is no grant: renewWriter() would
-    // throw out of the timer callback. The wait may have re-armed the
-    // timer (for example, a renewal that answered schedules the next one,
-    // and a renewal the timer started or joined that met a transient error
-    // schedules a retry); reaching this line after that takes a wall-clock
-    // step back, or a renewed lease that ran out between that re-arm and
-    // the check above. A successful acquire arms its own timer; a failed
-    // one restores the lapsed grant without one.
+    // No renewal may fire while an acquire is in flight; arm the timer only
+    // after acquirePromise clears on success.
     this.stopRenewal();
-    this.grant = undefined;
     const acquire = (async () => {
-      await this.acquireWriter();
-      // A seal or local stop that started while the POST was in flight must
-      // not leave the newly acquired lease live on a closed client.
-      if (this.sealed || this.locallyStopped) await this.sealGrant();
+      try {
+        await this.acquireGrant(true);
+        // A seal or local stop that started while the POST was in flight must
+        // not leave the newly acquired lease live on a closed client.
+        if (this.sealed || this.locallyStopped) await this.sealGrant();
+      } catch (error) {
+        this.grant = expired;
+        throw error;
+      } finally {
+        this.acquirePromise = undefined;
+      }
+      this.scheduleRenewal();
     })();
     this.acquirePromise = acquire;
-    try {
-      await acquire;
-    } catch (error) {
-      this.grant = expired;
-      throw error;
-    } finally {
-      if (this.acquirePromise === acquire) this.acquirePromise = undefined;
-    }
+    return acquire;
   }
 
   private renewWriter(): Promise<void> {
@@ -4264,6 +4269,9 @@ class ManagedSessionStoreHttpClient {
           'the HTTP Managed Session writer is locally stopped.',
         ),
       );
+    }
+    if (this.acquirePromise !== undefined) {
+      return this.acquirePromise.then(() => this.renewWriter());
     }
     if (this.renewPromise !== undefined) {
       if (
@@ -4377,6 +4385,7 @@ class ManagedSessionStoreHttpClient {
       this.sealed ||
       this.locallyStopped ||
       this.retirementJoin ||
+      this.acquirePromise !== undefined ||
       this.grant === undefined ||
       this.grant.leaseUntil <= Date.now()
     )

@@ -2312,7 +2312,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="table"]',
     ) as HTMLTableElement;
     expect(renderedTable.dataset.layout).toBe('scroll');
-    expect(renderedTable.style.minWidth).toBe('720px');
+    expect(renderedTable.style.minWidth).toBe('760px');
     expect(renderedTable.style.tableLayout).toBe('fixed');
     expect(renderedTable.querySelectorAll('col')).toHaveLength(headers.length);
     expect(
@@ -2321,8 +2321,8 @@ describe('SessionOverviewPanel', () => {
     ).toBe('260px');
     expect(headers.at(-1)?.textContent).toContain('Actions');
     expect(headers.at(-1)?.className).toContain('text-center');
-    expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
-    expect((cells.at(-1) as HTMLElement).style.width).toBe('180px');
+    expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
+    expect((cells.at(-1) as HTMLElement).style.width).toBe('220px');
     expect(cells.at(-1)?.firstElementChild?.className).toContain(
       'justify-center',
     );
@@ -2417,7 +2417,7 @@ describe('SessionOverviewPanel', () => {
         parseFloat((headers[1] as HTMLElement).style.width),
       ).toBeGreaterThan(260);
       expect((headers[1] as HTMLElement).style.minWidth).toBe('260px');
-      expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
+      expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
       const columnWidth = Array.from(table.querySelectorAll('col')).reduce(
         (total, column) => total + parseFloat(column.style.width),
         0,
@@ -2468,8 +2468,8 @@ describe('SessionOverviewPanel', () => {
       });
       Object.defineProperties(horizontalScroller, {
         scrollLeft: { configurable: true, writable: true, value: 0 },
-        clientWidth: { configurable: true, value: 500 },
-        scrollWidth: { configurable: true, value: 900 },
+        clientWidth: { configurable: true, value: 1200 },
+        scrollWidth: { configurable: true, value: 1800 },
       });
       Object.defineProperties(viewport, {
         clientHeight: { configurable: true, value: 400 },
@@ -2584,8 +2584,8 @@ describe('SessionOverviewPanel', () => {
     ) as HTMLElement;
     Object.defineProperties(scrollContainer, {
       scrollLeft: { configurable: true, value: 100 },
-      clientWidth: { configurable: true, value: 500 },
-      scrollWidth: { configurable: true, value: 900 },
+      clientWidth: { configurable: true, value: 1200 },
+      scrollWidth: { configurable: true, value: 1800 },
     });
     act(() => scrollContainer.dispatchEvent(new Event('scroll')));
     const cells = Array.from(rows()[0]!.querySelectorAll('td'));
